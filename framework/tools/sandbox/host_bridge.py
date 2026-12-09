@@ -84,20 +84,25 @@ class SandboxHostBridge:
 
         Sandbox tools execute on a dedicated thread pool, but integration
         credential resolution uses the tenant asyncpg pool bound to the
-        application's event loop. When ``event_loop`` is provided and
-        running, schedule ``handle_async`` back onto that loop instead of
-        spinning up a fresh loop with ``asyncio.run``.
+        application's event loop, so ``handle_async`` is scheduled back onto
+        ``event_loop``. A bridge without a running application loop is a
+        wiring error: a fresh loop would use pool connections bound to
+        another loop.
         """
-        coro = self.handle_async(method, params or {})
         loop = self._event_loop
-        if loop is not None and loop.is_running():
-            future = asyncio.run_coroutine_threadsafe(coro, loop)
-            try:
-                return future.result(timeout=_HOST_RPC_TIMEOUT_SECONDS)
-            except futures.TimeoutError as exc:
-                future.cancel()
-                raise TimeoutError(f"Sandbox host RPC {method!r} timed out after {_HOST_RPC_TIMEOUT_SECONDS}s") from exc
-        return asyncio.run(coro)
+        if loop is None or not loop.is_running():
+            raise ToolError(
+                "Sandbox host RPC needs the application event loop",
+                tool_name=self._context.tool_name,
+                is_retryable=False,
+                error_type="SANDBOX_HOST_ERROR",
+            )
+        future = asyncio.run_coroutine_threadsafe(self.handle_async(method, params or {}), loop)
+        try:
+            return future.result(timeout=_HOST_RPC_TIMEOUT_SECONDS)
+        except futures.TimeoutError as exc:
+            future.cancel()
+            raise TimeoutError(f"Sandbox host RPC {method!r} timed out after {_HOST_RPC_TIMEOUT_SECONDS}s") from exc
 
     async def handle_async(self, method: str, params: dict[str, Any]) -> Any:
         if method == "http.request":

@@ -13,7 +13,8 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [AF-6/dev-auth-bypass](#af_6_dev_auth_bypass) | test switches the dev auth bypass | block | visitor |
 | [AF-7/app-dependency-override](#af_7_app_dependency_override) | hand-written override on the shared app | block | visitor |
 | [ASYNC-1/ASYNC](#async_1_async) | blocking call in async code | ratchet | ruff |
-| [ASYNC-1/asyncio-run](#async_1_asyncio_run) | asyncio.run outside a process entrypoint | ratchet | visitor |
+| [ASYNC-1/asyncio-run](#async_1_asyncio_run) | asyncio.run outside a process entrypoint | block | visitor |
+| [ASYNC-1/default-executor](#async_1_default_executor) | auth or S3 work on the shared default executor | block | visitor |
 | [ASYNC-2/cancel-swallow](#async_2_cancel_swallow) | CancelledError caught on its own and not re-raised | block | visitor |
 | [ASYNC-2/cancelled-with-others](#async_2_cancelled_with_others) | cancellation caught with ordinary errors and not re-raised | block | visitor |
 | [ASYNC-2/suppressed-cancellation](#async_2_suppressed_cancellation) | streaming cleanup swallows cancellation | block | visitor |
@@ -407,12 +408,13 @@ async def wait() -> None:
 
 ## ASYNC-1/asyncio-run: asyncio.run outside a process entrypoint
 
-- Mode: ratchet
+- Mode: block
 - Detector: visitor in `rules/async_1_asyncio_run.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/tenant_provisioning*, framework/workers/tenant_provisioning_worker.py, framework/document_parsing/parser_worker.py
-- Waiver: `# allow[ASYNC-1/asyncio-run:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
-- Fix: Library code is called from a running loop: make the function async and await it. Only process entrypoints (tenant_provisioning*.py, tenant_provisioning_worker.py, parser_worker.py) start an event loop.
-- Good example in the tree: `framework/workers/tenant_provisioning_worker.py:51`
+- Waiver: `# allow[ASYNC-1/asyncio-run:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
+- Why: A second event loop in a worker thread blocks that thread for the whole coroutine and cannot use any loop-bound resource (DB pools, Redis, httpx clients) of the application loop.
+- Fix: Library code is called from a running loop: make the function async and await it; a worker thread hands work back with `asyncio.run_coroutine_threadsafe(coro, app_loop)`. Only process entrypoints start a loop: an `if __name__ == "__main__":` block, the tenant provisioning and parser child processes (excluded above), or a sync teardown that first checked `asyncio.get_running_loop()` raised RuntimeError (no loop is running).
+- Good example in the tree: `framework/tools/sandbox/host_bridge.py`
 
 Violation (`framework/rules_fixture.py`):
 
@@ -422,6 +424,23 @@ import asyncio
 
 def sync_wrapper(coro):
     return asyncio.run(coro)
+```
+
+Violation (`framework/teams/example_client.py`):
+
+```python
+import asyncio
+
+
+async def validate(validator, token) -> None:
+    await asyncio.to_thread(lambda: asyncio.run(validator.validate(token)))
+
+
+def close_sync(client, close) -> None:
+    try:
+        client.flush()
+    except RuntimeError:
+        asyncio.run(close(client))
 ```
 
 Compliant (`framework/document_parsing/parser_worker.py`):
@@ -435,6 +454,84 @@ def main() -> None:
 
 
 async def serve() -> None: ...
+```
+
+Compliant (`framework/database/example_cli.py`):
+
+```python
+import asyncio
+
+
+async def main() -> None: ...
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+Compliant (`framework/utils/example_pool.py`):
+
+```python
+import asyncio
+
+
+async def close(client) -> None: ...
+
+
+def close_sync(client, schedule) -> None:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        asyncio.run(close(client))
+        return
+    schedule(close(client))
+```
+
+<a id="async_1_default_executor"></a>
+
+## ASYNC-1/default-executor: auth or S3 work on the shared default executor
+
+- Mode: block
+- Detector: visitor in `rules/async_1_default_executor.py`
+- Scope: app/middleware/**, app/auth_*.py, framework/security/jwks.py, framework/slack/user_links.py, framework/teams/**, framework/services/s3_service.py
+- Waiver: `# allow[ASYNC-1/default-executor:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
+- Why: The default executor is one small pool shared by the whole process. A burst of long S3 transfers queued there used to stall JWKS lookups, so every authenticated request waited behind uploads.
+- Fix: Token verification needs no thread: get signing keys from `AsyncJwksCache` (framework.security.jwks). Blocking S3 SDK calls run on the S3 pool: `_in_s3_pool(fn)` or `run_with_timeout(fn, ..., _executor=get_s3_executor())` (framework.utils.executors).
+- Good example in the tree: `framework/services/s3_service.py`
+
+Violation (`framework/services/s3_service.py`):
+
+```python
+import asyncio
+
+from framework.utils.timeout_utils import run_with_timeout
+
+
+async def upload(client, body) -> None:
+    await asyncio.to_thread(client.put_object, body)
+
+
+async def head(client) -> None:
+    await run_with_timeout(client.head_object, wrap_errors=False)
+
+
+async def delete(client) -> None:
+    await asyncio.get_running_loop().run_in_executor(None, client.delete_object)
+```
+
+Compliant (`framework/services/s3_service.py`):
+
+```python
+from framework.utils.executors import get_s3_executor, run_in_executor_with_context
+from framework.utils.timeout_utils import run_with_timeout
+
+
+async def upload(client, body) -> None:
+    await run_in_executor_with_context(get_s3_executor(), client.put_object, body)
+
+
+async def head(client) -> None:
+    await run_with_timeout(client.head_object, wrap_errors=False, _executor=get_s3_executor())
 ```
 
 <a id="async_2_cancel_swallow"></a>

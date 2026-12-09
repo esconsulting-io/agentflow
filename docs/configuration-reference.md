@@ -176,6 +176,7 @@ Read once when `config.settings` (or `config.tenant_database`) is imported, and 
 | `DB_REGISTRY_SHUTDOWN_TIMEOUT_SECONDS` | float | `20.0` |  |  |
 | `DB_TENANT_IDLE_TTL_SECONDS` | float | `900.0` |  |  |
 | `DB_TENANT_SWEEP_INTERVAL_SECONDS` | float | `60.0` |  |  |
+| `DEFAULT_EXECUTOR_MAX_WORKERS` | positive int | `"32"` |  | The asyncio default executor (asyncio.to_thread, run_in_executor(None, ...)), set at startup instead of the implicit min(32, cpu + 4). |
 | `ENCRYPTION_KEY` | string | `unset` |  |  |
 | `EVALUATION_CANDIDATE_CONCURRENCY_LIMIT` | positive int | `"8"` |  | Independently bounded candidate and judge stages per evaluation job. Provider calls also obey LLM_CONCURRENCY_LIMIT and user, tenant and run budget admission. The handoff queue is judge-sized. |
 | `EVALUATION_JUDGE_CONCURRENCY_LIMIT` | positive int | `"4"` |  | Maximum concurrent scoring continuations per evaluation job; also bounds its scoring handoff queue. |
@@ -239,6 +240,7 @@ Read once when `config.settings` (or `config.tenant_database`) is imported, and 
 | `RUNTIME_SCOPE_PARTITIONING_ENABLED` | bool | `False` | rollout, remove by 0.30.0 | runtime scope partitioning cutover |
 | `RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_BATCH_SIZE` | positive int (capped) | `"1000"` |  | Cap each scheduled runtime-policy cleanup transaction so retention cannot produce an unbounded delete or long-running lock footprint. |
 | `RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_RUN_LIMIT` | positive int (capped) | `"10000"` |  | A run may use several independently committed batches to catch up after an outage, but cannot monopolize the worker indefinitely. |
+| `S3_EXECUTOR_MAX_WORKERS` | positive int | `"16"` |  | The dedicated pool for blocking S3 SDK calls, so long transfers can't starve the default executor. |
 | `SANDBOX_TOOL_THREADPOOL_MAX_WORKERS` | positive int | `"32"` |  |  |
 | `SCHEDULED_JOB_EXECUTION_RETENTION_DAYS` | positive int | `"7"` |  | The scheduled_job_execution_reaper deletes completed and failed scheduler execution rows older than this, keeping each job's latest failure for diagnosis. |
 | `SLACK_EVENT_RECEIPT_RETENTION_DAYS` | positive int | `"7"` |  | The slack_event_receipt_reaper deletes processed, failed and ignored Slack event receipts older than this; Slack stops retrying a delivery within hours. |

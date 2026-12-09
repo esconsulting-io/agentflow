@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlsplit
 import uuid
 
@@ -247,9 +248,6 @@ async def test_id_token_verification_pins_slack_issuer_audience_nonce_and_access
     nonce = "nonce"
     decode_arguments = {}
 
-    async def run_with_timeout(_operation, **_kwargs):
-        return SimpleNamespace(key="signing-key")
-
     def decode(token, key, **kwargs):
         decode_arguments.update({"token": token, "key": key, **kwargs})
         return {
@@ -264,7 +262,11 @@ async def test_id_token_verification_pins_slack_issuer_audience_nonce_and_access
             "https://slack.com/team_id": "T123",
         }
 
-    monkeypatch.setattr(service_module, "run_with_timeout", run_with_timeout)
+    monkeypatch.setattr(
+        service_module,
+        "slack_jwks",
+        SimpleNamespace(signing_key=AsyncMock(return_value=SimpleNamespace(key="signing-key"))),
+    )
     monkeypatch.setattr(service_module.jwt, "decode", decode)
 
     claims = await SlackUserLinkService()._verify_id_token(

@@ -6,6 +6,7 @@ from datetime import timedelta
 import os
 import time
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
@@ -296,8 +297,8 @@ async def test_self_link_uses_the_bot_installed_in_the_workspace_without_a_defau
         # Slack's JWKS fetch and HTTP transport are the only replaced boundaries.
         monkeypatch.setattr(
             service_module,
-            "_slack_jwks_client",
-            SimpleNamespace(get_signing_key_from_jwt=lambda _token: SimpleNamespace(key=signing_key.public_key())),
+            "slack_jwks",
+            SimpleNamespace(signing_key=AsyncMock(return_value=SimpleNamespace(key=signing_key.public_key()))),
         )
         async with httpx.AsyncClient(transport=httpx.MockTransport(slack)) as client:
             link = await link_service.complete(

@@ -315,3 +315,10 @@ async def test_custom_api_bridge_fails_before_secret_lookup(monkeypatch: pytest.
     keys.assert_not_called()
     if not declared:
         service.get_runtime_definition.assert_not_called()
+
+
+def test_host_bridge_without_the_application_loop_refuses_instead_of_starting_one() -> None:
+    bridge = SandboxHostBridge(SandboxHostContext(tool_name="customer_quote", tenant_id="tenant-a"))
+
+    with pytest.raises(ToolError, match="application event loop"):
+        bridge.handle("http.request", {})

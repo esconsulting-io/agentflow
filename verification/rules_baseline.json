@@ -25,12 +25,6 @@
       "framework/utils/timeout_utils.py": 1,
       "framework/workers/batch_capacity.py": 1
     },
-    "ASYNC-1/asyncio-run": {
-      "framework/teams/client.py": 1,
-      "framework/tools/sandbox/host_bridge.py": 1,
-      "framework/utils/redis_pool.py": 1
-    },
-    "ASYNC-1/asyncio-run-waived": {},
     "CFG-1/settings-module-import": {
       "app/agent_start_service.py": 1,
       "app/endpoints/admin_scopes.py": 1,
@@ -1505,7 +1499,6 @@
       "tests/integration/test_scoped_kb_ownership_migration.py": 1,
       "tests/integration/test_settings_catalog_read_leases.py": 2,
       "tests/integration/test_slack_bots.py": 1,
-      "tests/integration/test_slack_user_self_linking.py": 1,
       "tests/integration/test_stored_inline_revisions.py": 1,
       "tests/integration/test_subagent_handoff_config_guards.py": 1,
       "tests/integration/test_tenant_bootstrap_startup_deferral.py": 1,

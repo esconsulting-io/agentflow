@@ -229,7 +229,7 @@ async def test_authenticated_callback_queues_once_and_ignores_unrelated_messages
 
     from app.endpoints.teams import router
     from framework.database.migration_models import BatchJob
-    from framework.teams.client import activity_validator
+    from framework.teams.client import bot_framework_jwks
     from framework.teams.models import TeamsBotSettings
     from framework.teams.service import save_bot
     from framework.utils.encryption import get_encryption_service
@@ -249,12 +249,11 @@ async def test_authenticated_callback_queues_once_and_ignores_unrelated_messages
         )
     )
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    validator = activity_validator(app_id)
-    monkeypatch.setattr(
-        validator._service_validator._jwks_client,
-        "get_signing_key_from_jwt",
-        lambda _token: SimpleNamespace(key=key.public_key()),
-    )
+
+    async def _signing_key(_token):
+        return SimpleNamespace(key=key.public_key())
+
+    monkeypatch.setattr(bot_framework_jwks, "signing_key", _signing_key)
     url = "https://smba.trafficmanager.net/amer/"
     claims = {
         "iss": "https://api.botframework.com",

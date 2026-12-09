@@ -206,6 +206,19 @@ async def create_public_resource_session() -> aiohttp.ClientSession:
     )
 
 
+_JWKS_TIMEOUT_SECONDS = 10.0
+
+
+async def fetch_jwks(url: str) -> dict[str, Any]:
+    """GET a JWKS document with the shared pool: the ``fetch`` every ``AsyncJwksCache`` owner passes in."""
+    response = await get_shared_http_client().get(url, timeout=_JWKS_TIMEOUT_SECONDS)
+    response.raise_for_status()
+    payload = response.json()
+    if not isinstance(payload, dict):
+        raise ValueError("JWKS response is not a JSON object")
+    return payload
+
+
 def get_shared_http_client() -> Any:
     """Acquire the native HTTP pool and repair SDK bindings only when previously installed."""
     pool = shared_http_pool

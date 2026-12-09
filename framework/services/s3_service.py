@@ -19,7 +19,7 @@ import os
 from pathlib import Path, PurePosixPath
 import tempfile
 import threading
-from typing import Any, Literal, TypedDict, overload
+from typing import Any, Literal, TypedDict, TypeVar, overload
 import unicodedata
 from urllib.parse import urlparse
 from uuid import UUID
@@ -33,6 +33,7 @@ from framework.database.connection import validate_tenant_name
 from framework.knowledge.sources.slide_asset_keys import slide_asset_original_key
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.async_tasks import await_cancellation_safe
+from framework.utils.executors import get_s3_executor, run_in_executor_with_context
 from framework.utils.local_ttl_cache import MISSING
 from framework.utils.lru_cache import LruCache
 from framework.utils.timeout_utils import DEFAULT_TIMEOUTS, run_with_timeout
@@ -65,6 +66,14 @@ class S3ObjectMetadata(S3ObjectSummary):
 
     content_type: str
     metadata: dict[str, str]
+
+
+T = TypeVar("T")
+
+
+async def _in_s3_pool(func: Callable[..., T], *args: Any) -> T:
+    """Run a blocking S3 SDK call on the dedicated S3 pool (never the shared default executor)."""
+    return await run_in_executor_with_context(get_s3_executor(), func, *args)
 
 
 class S3PurgeIncomplete(RuntimeError):
@@ -381,7 +390,7 @@ class S3Service:
                 )
             return created
 
-        created = await run_with_timeout(provision_sync, wrap_errors=False)
+        created = await run_with_timeout(provision_sync, wrap_errors=False, _executor=get_s3_executor())
         logger.info(f"Provisioned S3 bucket for tenant '{self.tenant}': bucket={self.bucket_name}, created={created}")
         return created
 
@@ -452,6 +461,7 @@ class S3Service:
             delete_sync,
             timeout=_TENANT_BUCKET_DELETE_TIMEOUT_SECONDS,
             wrap_errors=False,
+            _executor=get_s3_executor(),
         )
         logger.info(f"Deleted S3 bucket for tenant '{self.tenant}': bucket={self.bucket_name}, deleted={deleted}")
         return deleted
@@ -501,7 +511,7 @@ class S3Service:
         )
 
         ticket = await begin_kb_storage_write(self.tenant, s3_key, expected_created_at=expected_created_at)
-        completion = asyncio.create_task(asyncio.to_thread(upload_sync))
+        completion = asyncio.create_task(_in_s3_pool(upload_sync))
         try:
             await asyncio.wait_for(asyncio.shield(completion), timeout=DEFAULT_TIMEOUTS["general"])
         except (TimeoutError, asyncio.CancelledError):
@@ -565,7 +575,7 @@ class S3Service:
             finally:
                 body.close()
 
-        return await run_with_timeout(read_sync, wrap_errors=False)
+        return await run_with_timeout(read_sync, wrap_errors=False, _executor=get_s3_executor())
 
     async def upload_file(
         self,
@@ -652,7 +662,7 @@ class S3Service:
             )
 
             ticket = await begin_kb_storage_write(self.tenant, s3_key, expected_created_at=expected_kb_created_at)
-            transfer = asyncio.create_task(asyncio.to_thread(upload_sync))
+            transfer = asyncio.create_task(_in_s3_pool(upload_sync))
             try:
 
                 async def wait_transfer() -> None:
@@ -687,7 +697,7 @@ class S3Service:
                 raise TenantStorageNotProvisioned(self.tenant, self.bucket_name) from error
             raise
         # codeql[py/path-injection]
-        size = await asyncio.to_thread(os.path.getsize, pending.local_file_path)
+        size = await _in_s3_pool(os.path.getsize, pending.local_file_path)
         logger.info(f"Uploaded to S3: {pending.s3_key} ({size:,} bytes)")
         return pending.s3_key
 
@@ -713,7 +723,7 @@ class S3Service:
             def get_object_sync():
                 return self._get_s3_client().get_object(Bucket=self.bucket_name, Key=s3_key)["Body"].read()
 
-            return await run_with_timeout(get_object_sync, wrap_errors=False)
+            return await run_with_timeout(get_object_sync, wrap_errors=False, _executor=get_s3_executor())
 
         owns_temp_file = False
         if local_file_path is None:
@@ -729,7 +739,7 @@ class S3Service:
         def download_sync():
             return self._get_s3_client().download_file(self.bucket_name, s3_key, local_file_path)
 
-        completion = asyncio.create_task(asyncio.to_thread(download_sync))
+        completion = asyncio.create_task(_in_s3_pool(download_sync))
         try:
             try:
                 await asyncio.wait_for(asyncio.shield(completion), timeout=DEFAULT_TIMEOUTS["general"])
@@ -757,7 +767,7 @@ class S3Service:
             def delete_sync():
                 return self._get_s3_client().delete_object(Bucket=self.bucket_name, Key=s3_key)
 
-            await run_with_timeout(delete_sync, wrap_errors=False)
+            await run_with_timeout(delete_sync, wrap_errors=False, _executor=get_s3_executor())
             logger.info(f"Deleted from S3: {s3_key}")
             return True
         except ClientError as e:
@@ -785,7 +795,7 @@ class S3Service:
                 collected.extend(page.get("Contents", []) or [])
             return collected
 
-        objects = await run_with_timeout(list_sync, wrap_errors=False)
+        objects = await run_with_timeout(list_sync, wrap_errors=False, _executor=get_s3_executor())
         return [
             {
                 "key": obj["Key"],
@@ -803,7 +813,7 @@ class S3Service:
             def head_sync():
                 return self._get_s3_client().head_object(Bucket=self.bucket_name, Key=s3_key)
 
-            await run_with_timeout(head_sync, wrap_errors=False)
+            await run_with_timeout(head_sync, wrap_errors=False, _executor=get_s3_executor())
             return True
         except ClientError as e:
             if is_s3_object_missing_error(e):
@@ -824,7 +834,7 @@ class S3Service:
         def head_sync():
             return self._get_s3_client().head_object(Bucket=self.bucket_name, Key=s3_key)
 
-        response = await run_with_timeout(head_sync, wrap_errors=False)
+        response = await run_with_timeout(head_sync, wrap_errors=False, _executor=get_s3_executor())
         return {
             "key": s3_key,
             "size": response["ContentLength"],
@@ -955,7 +965,7 @@ class S3Service:
                 raise
 
         # Do not leave a retired-prefix delete running after its job releases the activity intent.
-        await await_cancellation_safe(asyncio.to_thread(purge_sync))
+        await await_cancellation_safe(_in_s3_pool(purge_sync))
 
     async def delete_kb_files(self, kb_id: str, s3_keys: list[str] | None = None) -> int:
         """Delete S3 files for a knowledge base. Returns count deleted.
@@ -1002,7 +1012,7 @@ class S3Service:
             count = 0
             for start in range(0, len(selected), batch_size):
                 batch = selected[start : start + batch_size]
-                count += await run_with_timeout(delete_sync, batch, wrap_errors=False)
+                count += await run_with_timeout(delete_sync, batch, wrap_errors=False, _executor=get_s3_executor())
             return count
 
         deleted = await delete_keys(keys)

@@ -8,7 +8,7 @@ that use threadpools, ensuring production resilience.
 import asyncio
 from collections.abc import Callable
 from concurrent.futures import Executor
-import functools
+import contextvars
 import inspect
 from typing import TypeVar
 
@@ -45,6 +45,10 @@ async def run_with_timeout(
             default pool can't starve sandboxed tools.
         *args, **kwargs: Arguments for func
 
+    A sync ``func`` runs with the caller's contextvars (tenant, request, trace). A timeout abandons its thread: the
+    caller gets the timeout, but the thread runs ``func`` to completion and keeps its pool slot until then, so a
+    non-idempotent operation must settle its outcome itself (see ``S3Service._run_upload``).
+
     Returns:
         Result of func execution
 
@@ -61,10 +65,12 @@ async def run_with_timeout(
         else:
             # Sync function - use run_in_executor
             loop = asyncio.get_running_loop()
-            result = await asyncio.wait_for(
-                loop.run_in_executor(_executor, functools.partial(func, *args, **kwargs)),
-                timeout=timeout,
-            )
+            context = contextvars.copy_context()
+
+            def call() -> T:
+                return context.run(func, *args, **kwargs)
+
+            result = await asyncio.wait_for(loop.run_in_executor(_executor, call), timeout=timeout)
         return result
     except asyncio.TimeoutError as e:
         if not wrap_errors:

@@ -58,6 +58,7 @@ from framework.identity.principal import (
     local_dev_principal_ref,
     parse_token_use,
 )
+from framework.llm.http_client import fetch_jwks
 from framework.llm.service_tier import set_tenant_service_tier
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import (
@@ -74,9 +75,9 @@ from framework.plugins.registry import (
     is_builtin_provider,
     plugin_registry,
 )
+from framework.security.jwks import AsyncJwksCache
 from framework.security.jwks_clients import jwks_clients as _jwks
 from framework.services.tenant_config_service import get_tenant_service_tier
-from framework.utils.timeout_utils import run_with_timeout
 from framework.utils.validation import is_exact_str
 
 logger = get_logger()
@@ -304,36 +305,20 @@ def _get_user_trust_entries() -> list[Auth0TrustEntry]:
     )
 
 
-def _get_jwks_client_for_issuer(issuer: str) -> jwt.PyJWKClient:
+def _get_jwks_client_for_issuer(issuer: str) -> AsyncJwksCache:
     issuer = _issuer_cache_key(issuer)
     cached = _jwks.by_key.get(issuer)
-    if cached is not None:
-        return cached
-
-    with _jwks.lock:
-        cached = _jwks.by_key.get(issuer)
-        if cached is None:
-            # cache_keys=True wraps get_signing_key in an LRU cache so the
-            # cryptography RSA public-key object is materialized once per kid
-            # (until rotation) instead of being rebuilt from the full JWK set
-            # on every authenticated request. PyJWT auto-refreshes the JWK set
-            # on an unknown kid, so key rotation stays correct.
-            cached = jwt.PyJWKClient(f"{issuer}/.well-known/jwks.json", cache_keys=True)
-            _jwks.by_key[issuer] = cached
+    if cached is None:
+        # Known kids are served from memory; an unknown kid (key rotation) refreshes the set, rate-limited.
+        cached = _jwks.by_key[issuer] = AsyncJwksCache(f"{issuer}/.well-known/jwks.json", fetch=fetch_jwks)
     return cached
 
 
-def _get_jwks_client_for_url(jwks_url: str) -> jwt.PyJWKClient:
+def _get_jwks_client_for_url(jwks_url: str) -> AsyncJwksCache:
     cache_key = f"jwks:{jwks_url.strip()}"
     cached = _jwks.by_key.get(cache_key)
-    if cached is not None:
-        return cached
-
-    with _jwks.lock:
-        cached = _jwks.by_key.get(cache_key)
-        if cached is None:
-            cached = jwt.PyJWKClient(jwks_url.strip(), cache_keys=True)
-            _jwks.by_key[cache_key] = cached
+    if cached is None:
+        cached = _jwks.by_key[cache_key] = AsyncJwksCache(jwks_url.strip(), fetch=fetch_jwks)
     return cached
 
 
@@ -384,11 +369,7 @@ async def _verify_token_against_trust_entries(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=f"Invalid {principal_label} token")
 
     jwks_client = _get_jwks_client_for_issuer(entry.issuer)
-    signing_key = await run_with_timeout(
-        lambda: jwks_client.get_signing_key_from_jwt(token),
-        timeout=15,
-        wrap_errors=False,
-    )
+    signing_key = await jwks_client.signing_key(token)
     claims = jwt.decode(
         token,
         signing_key.key,
@@ -410,11 +391,7 @@ async def _verify_auth_service_token(token: str, *, unverified_claims: dict | No
 
     try:
         jwks_client = _get_jwks_client_for_url(trust_config.jwks_url)
-        signing_key = await run_with_timeout(
-            lambda: jwks_client.get_signing_key_from_jwt(token),
-            timeout=15,
-            wrap_errors=False,
-        )
+        signing_key = await jwks_client.signing_key(token)
         verified_claims = jwt.decode(
             token,
             signing_key.key,

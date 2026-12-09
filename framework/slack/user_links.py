@@ -24,7 +24,9 @@ from framework.database.migration_models import (
     SlackUserLink,
 )
 from framework.identity.principal import parse_canonical_principal_id
+from framework.llm.http_client import fetch_jwks
 from framework.oauth.flow_states import consume_flow_state, new_flow_state, required
+from framework.security.jwks import AsyncJwksCache
 from framework.services.slack_integration_service import (
     SlackInstallationNotFoundError,
     get_slack_integration_service,
@@ -33,7 +35,6 @@ from framework.services.slack_integration_service import (
 from framework.slack.user_link_store import WorkspaceIdentityConflict, bind_workspace_identity
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.encryption import get_encryption_service
-from framework.utils.timeout_utils import run_with_timeout
 from framework.utils.validation import is_exact_str
 
 SLACK_OPENID_AUTHORIZE_URL = "https://slack.com/openid/connect/authorize"
@@ -45,7 +46,8 @@ SLACK_OPENID_SCOPES = "openid profile email"
 SLACK_USER_LINK_STATE_TTL_SECONDS = 10 * 60
 
 _LOCAL_HTTP_REDIRECT_HOSTS = {"127.0.0.1", "::1", "localhost"}
-_slack_jwks_client = jwt.PyJWKClient(SLACK_OPENID_JWKS_URL, cache_keys=True)
+# Slack OpenID signing keys, fetched on the event loop (see framework.security.jwks for the cache contract).
+slack_jwks = AsyncJwksCache(SLACK_OPENID_JWKS_URL, fetch=fetch_jwks)
 
 
 class SlackUserLinkError(RuntimeError):
@@ -432,11 +434,7 @@ class SlackUserLinkService:
         nonce_hash: str,
     ) -> dict[str, Any]:
         try:
-            signing_key = await run_with_timeout(
-                lambda: _slack_jwks_client.get_signing_key_from_jwt(id_token),
-                timeout=15,
-                wrap_errors=False,
-            )
+            signing_key = await slack_jwks.signing_key(id_token)
             claims = jwt.decode(
                 id_token,
                 signing_key.key,

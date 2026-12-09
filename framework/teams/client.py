@@ -2,32 +2,51 @@
 
 from __future__ import annotations
 
-import asyncio
-from functools import lru_cache
+import re
 from urllib.parse import quote, urlsplit
 from uuid import UUID
 
 import httpx
 import jwt
-from microsoft_teams.apps.auth.token_validator import InboundActivityTokenValidator
+from microsoft_teams.api.auth.cloud_environment import PUBLIC
+from microsoft_teams.apps.auth.token_validator import JWT_LEEWAY_SECONDS
 
 from framework.database.migration_models import TeamsBot
+from framework.llm.http_client import fetch_jwks
+from framework.security.jwks import AsyncJwksCache
 from framework.utils.encryption import get_encryption_service
 
-
-@lru_cache(maxsize=128)
-def activity_validator(client_id: UUID) -> InboundActivityTokenValidator:
-
-    return InboundActivityTokenValidator(str(client_id))
+BOT_FRAMEWORK_ISSUER = "https://api.botframework.com"
+# The Bot Framework signing keys, fetched on the event loop (the SDK validator uses blocking PyJWKClient I/O).
+# Cache contract: see AsyncJwksCache; one per process, keyed by kid; bot_framework_jwks.clear() resets it in tests.
+bot_framework_jwks = AsyncJwksCache(
+    re.sub(r"/openidconfiguration$", "/keys", PUBLIC.openid_metadata_url), fetch=fetch_jwks
+)
 
 
 async def validate_activity_token(client_id: UUID, bearer: str, service_url: str) -> None:
+    """Accept only a Bot Framework token signed by Microsoft for this bot and this connector.
+
+    Same checks as the Teams SDK's service-token validator (issuer, audience, signature, expiry, serviceurl claim),
+    with the signing key from the async JWKS cache so validation never leaves the event loop.
+    """
     unverified = jwt.decode(bearer, options={"verify_signature": False}, algorithms=["RS256"])
-    if unverified.get("iss") != "https://api.botframework.com" or "exp" not in unverified:
+    if unverified.get("iss") != BOT_FRAMEWORK_ISSUER or "exp" not in unverified:
         raise jwt.InvalidTokenError("Unsupported Microsoft activity issuer")
-    validator = activity_validator(client_id)
-    # The SDK uses synchronous PyJWKClient network I/O when its signing key cache is cold.
-    await asyncio.to_thread(lambda: asyncio.run(validator.validate_token(bearer, service_url=service_url)))
+    signing_key = await bot_framework_jwks.signing_key(bearer)
+    app_id = str(client_id)
+    payload = jwt.decode(
+        bearer,
+        signing_key.key,
+        algorithms=["RS256"],
+        audience=[app_id, f"api://{app_id}", f"api://botid-{app_id}"],
+        issuer=[PUBLIC.token_issuer],
+        options={"require": ["exp"]},
+        leeway=JWT_LEEWAY_SECONDS,
+    )
+    token_service_url = payload.get("serviceurl")
+    if not isinstance(token_service_url, str) or token_service_url.rstrip("/") != service_url.rstrip("/"):
+        raise jwt.InvalidTokenError("Teams activity token serviceurl does not match the activity")
 
 
 def require_connector_url(service_url: str) -> str:

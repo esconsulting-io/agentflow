@@ -49,6 +49,7 @@ from framework.tools.result_cache import get_result_cache
 from framework.tools.sandbox.probe import customer_sandbox_required, customer_toolkits_enabled, probe_sandbox_runner
 from framework.tools.tool_pool import init_tool_pools, shutdown_tool_pools
 from framework.utils.async_tasks import drain_background_tasks
+from framework.utils.executors import configure_default_executor, shutdown_executors
 from framework.workers import (
     conversation_run_reaper,
     mcp_projection_refresh_worker,
@@ -200,6 +201,8 @@ async def lifespan(app: FastAPI):
     # process-wide with run_with_timeout and every other run_in_executor).
 
     init_tool_pools()
+    # Size the default executor on purpose; S3 SDK calls use their own pool (framework.utils.executors).
+    configure_default_executor(asyncio.get_running_loop())
     _check_customer_toolkit_sandbox(app)
 
     # Initialize with new database-driven architecture
@@ -336,6 +339,7 @@ async def lifespan(app: FastAPI):
         # Stop accepting queued tool work before service/database teardown.
         # Blocking sync tools cannot be force-cancelled, so give running work
         # a bounded drain window without pinning the event loop forever.
+        shutdown_executors()
         try:
             await shutdown_tool_pools(timeout=SHUTDOWN_TASK_TIMEOUT)
         except Exception as tool_pool_error:  # noqa: BLE001 — shutdown must not raise

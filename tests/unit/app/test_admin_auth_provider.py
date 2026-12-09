@@ -235,7 +235,7 @@ async def test_signed_machine_trust_is_independent_of_admin_provider(monkeypatch
     monkeypatch.setattr(
         auth,
         "_get_jwks_client_for_issuer",
-        lambda _issuer: SimpleNamespace(get_signing_key_from_jwt=lambda _token: SimpleNamespace(key=key.public_key())),
+        lambda _issuer: SimpleNamespace(signing_key=AsyncMock(return_value=SimpleNamespace(key=key.public_key()))),
     )
     provider = AsyncMock()
     monkeypatch.setattr(plugin_registry, "get_admin_auth_provider", lambda _name: provider)
@@ -284,7 +284,7 @@ async def test_default_provider_keeps_signed_user_auth(monkeypatch):
     monkeypatch.setattr(
         auth,
         "_get_jwks_client_for_issuer",
-        lambda _issuer: SimpleNamespace(get_signing_key_from_jwt=lambda _token: SimpleNamespace(key=key.public_key())),
+        lambda _issuer: SimpleNamespace(signing_key=AsyncMock(return_value=SimpleNamespace(key=key.public_key()))),
     )
     provider = AsyncMock()
     monkeypatch.setattr(plugin_registry, "get_admin_auth_provider", lambda _name: provider)

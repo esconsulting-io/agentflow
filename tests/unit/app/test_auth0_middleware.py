@@ -225,10 +225,11 @@ def _auth_service_token(
 
 
 def _install_auth_service_jwks(monkeypatch: pytest.MonkeyPatch, jwks: dict) -> None:
-    def fake_fetch_data(_self):
+    async def fake_fetch(_url):
         return jwks
 
-    monkeypatch.setattr(auth0_middleware.jwt.PyJWKClient, "fetch_data", fake_fetch_data)
+    monkeypatch.setattr(auth0_middleware, "fetch_jwks", fake_fetch)
+    monkeypatch.setattr(auth0_middleware._jwks, "by_key", {})
 
 
 @pytest.mark.protected_behavior("security-0186")
@@ -238,7 +239,7 @@ def test_get_jwks_client_for_issuer_reuses_cached_client_for_same_issuer(monkeyp
             self.url = url
             self.kwargs = kwargs
 
-    monkeypatch.setattr(auth0_middleware.jwt, "PyJWKClient", DummyClient)
+    monkeypatch.setattr(auth0_middleware, "AsyncJwksCache", DummyClient)
     monkeypatch.setattr(auth0_middleware._jwks, "by_key", {})
 
     first = auth0_middleware._get_jwks_client_for_issuer("https://issuer-a.example.com/")
@@ -246,7 +247,6 @@ def test_get_jwks_client_for_issuer_reuses_cached_client_for_same_issuer(monkeyp
 
     assert first is second
     assert first.url == "https://issuer-a.example.com/.well-known/jwks.json"
-    assert first.kwargs == {"cache_keys": True}
 
 
 @pytest.mark.protected_behavior("security-0185")
@@ -256,7 +256,7 @@ def test_get_jwks_client_for_issuer_caches_by_issuer(monkeypatch):
             self.url = url
             self.kwargs = kwargs
 
-    monkeypatch.setattr(auth0_middleware.jwt, "PyJWKClient", DummyClient)
+    monkeypatch.setattr(auth0_middleware, "AsyncJwksCache", DummyClient)
     monkeypatch.setattr(auth0_middleware._jwks, "by_key", {})
 
     first = auth0_middleware._get_jwks_client_for_issuer("https://issuer-a.example.com/")
@@ -268,7 +268,7 @@ def test_get_jwks_client_for_issuer_caches_by_issuer(monkeypatch):
 
 
 @pytest.mark.protected_behavior("security-0187")
-def test_get_jwks_client_materializes_signing_key_once_per_kid(monkeypatch):
+async def test_get_jwks_client_materializes_signing_key_once_per_kid(monkeypatch):
     import json
 
     from cryptography.hazmat.primitives.asymmetric import rsa
@@ -283,23 +283,22 @@ def test_get_jwks_client_materializes_signing_key_once_per_kid(monkeypatch):
 
     fetch_calls = {"count": 0}
 
-    def fake_fetch_data(_self):
+    async def fake_fetch(_url):
         fetch_calls["count"] += 1
         return jwks
 
-    monkeypatch.setattr(pyjwt.PyJWKClient, "fetch_data", fake_fetch_data)
+    monkeypatch.setattr(auth0_middleware, "fetch_jwks", fake_fetch)
     monkeypatch.setattr(auth0_middleware._jwks, "by_key", {})
 
     client = auth0_middleware._get_jwks_client_for_issuer("https://issuer.example.com/")
 
     token = pyjwt.encode({"sub": "user-1"}, private_key, algorithm="RS256", headers={"kid": kid})
 
-    first_key = client.get_signing_key_from_jwt(token)
-    second_key = client.get_signing_key_from_jwt(token)
+    first_key = await client.signing_key(token)
+    second_key = await client.signing_key(token)
 
-    # cache_keys=True memoizes get_signing_key(kid): the same resolved PyJWK
-    # instance is returned, so the cryptography RSA object is built only once
-    # per kid rather than rebuilt from the full JWK set on every request.
+    # The cache keeps the resolved PyJWK per kid: the same instance is returned, so the cryptography RSA
+    # object is built only once per kid rather than rebuilt from the full JWK set on every request.
     assert first_key is second_key
     assert fetch_calls["count"] == 1
 
@@ -341,12 +340,9 @@ async def test_verify_machine_token_uses_audiences_bound_to_matching_issuer(monk
             seen["jwks_url"] = url
             seen["jwks_kwargs"] = kwargs
 
-        def get_signing_key_from_jwt(self, token: str) -> SimpleNamespace:
+        async def signing_key(self, token: str) -> SimpleNamespace:
             seen["signing_token"] = token
             return SimpleNamespace(key="public-key")
-
-    async def fake_run_with_timeout(callback, **_kwargs):
-        return callback()
 
     def fake_decode(token, key="", **kwargs):
         if kwargs.get("options", {}).get("verify_signature") is False:
@@ -365,9 +361,8 @@ async def test_verify_machine_token_uses_audiences_bound_to_matching_issuer(monk
         "https://contoso.example.com/|https://agent.staging.contoso.example,"
         "https://agentflow.example.com/|https://api.useagentflow.co",
     )
-    monkeypatch.setattr(auth0_middleware.jwt, "PyJWKClient", DummyClient)
+    monkeypatch.setattr(auth0_middleware, "AsyncJwksCache", DummyClient)
     monkeypatch.setattr(auth0_middleware.jwt, "decode", fake_decode)
-    monkeypatch.setattr(auth0_middleware, "run_with_timeout", fake_run_with_timeout)
     monkeypatch.setattr(auth0_middleware._jwks, "by_key", {})
 
     claims = await auth0_middleware._verify_machine_token("token-value")
@@ -415,7 +410,7 @@ async def test_verify_user_token_rejects_untrusted_issuer_without_fetching_jwks(
         "https://contoso.example.com/|https://dev.api.contoso.example/,"
         "https://agentflow.example.com/|https://api.useagentflow.co",
     )
-    monkeypatch.setattr(auth0_middleware.jwt, "PyJWKClient", fail_jwks_client)
+    monkeypatch.setattr(auth0_middleware, "AsyncJwksCache", fail_jwks_client)
     monkeypatch.setattr(auth0_middleware.jwt, "decode", fake_decode)
 
     with pytest.raises(HTTPException) as exc_info:

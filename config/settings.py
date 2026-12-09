@@ -183,6 +183,11 @@ AGENTFLOW_EVALUATION_CHAT_TIMEOUT_SECONDS = _positive_int_env("AGENTFLOW_EVALUAT
 # killed).
 TOOL_THREADPOOL_MAX_WORKERS = _positive_int_env("TOOL_THREADPOOL_MAX_WORKERS", "96")
 SANDBOX_TOOL_THREADPOOL_MAX_WORKERS = _positive_int_env("SANDBOX_TOOL_THREADPOOL_MAX_WORKERS", "32")
+# The asyncio default executor (asyncio.to_thread, run_in_executor(None, ...)), set at startup instead of the
+# implicit min(32, cpu + 4).
+DEFAULT_EXECUTOR_MAX_WORKERS = _positive_int_env("DEFAULT_EXECUTOR_MAX_WORKERS", "32")
+# The dedicated pool for blocking S3 SDK calls, so long transfers can't starve the default executor.
+S3_EXECUTOR_MAX_WORKERS = _positive_int_env("S3_EXECUTOR_MAX_WORKERS", "16")
 
 # ============ TIMEOUT AND RETRY CONFIGURATIONS ============
 DEFAULT_EXECUTABLE_TIMEOUT = 300  # 5 minutes — base Executable class default

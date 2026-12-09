@@ -1,20 +1,21 @@
-"""The process's PyJWKClient per issuer or JWKS URL, used by the auth middleware to verify bearer tokens."""
+"""The process's signing-key cache per issuer or JWKS URL, used by the auth middleware to verify bearer tokens."""
 
 from __future__ import annotations
 
-import threading
-
-import jwt
+from framework.security.jwks import AsyncJwksCache
 
 
 class JwksClients:
-    """One PyJWKClient per issuer or JWKS URL, so key sets are fetched and cached once; writes hold ``lock``."""
+    """One ``AsyncJwksCache`` per issuer or ``jwks:<url>``, so key sets are fetched and cached once.
 
-    __slots__ = ("by_key", "lock")
+    Cache contract: bounded by the trust configuration; entries live for the process. Lookups and inserts happen on
+    the event loop with no await between them, so no lock is needed; tests reset it by replacing ``by_key``.
+    """
+
+    __slots__ = ("by_key",)
 
     def __init__(self) -> None:
-        self.by_key: dict[str, jwt.PyJWKClient] = {}
-        self.lock = threading.Lock()
+        self.by_key: dict[str, AsyncJwksCache] = {}
 
 
 jwks_clients = JwksClients()

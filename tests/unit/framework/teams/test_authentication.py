@@ -8,18 +8,17 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 import jwt
 import pytest
 
-from framework.teams.client import activity_validator, require_connector_url, validate_activity_token
+from framework.teams.client import bot_framework_jwks, require_connector_url, validate_activity_token
 
 
 async def test_microsoft_signature_bot_audience_and_connector_are_all_required(monkeypatch):
     app_id = uuid4()
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    validator = activity_validator(app_id)
-    monkeypatch.setattr(
-        validator._service_validator._jwks_client,
-        "get_signing_key_from_jwt",
-        lambda _token: SimpleNamespace(key=key.public_key()),
-    )
+
+    async def _signing_key(_token):
+        return SimpleNamespace(key=key.public_key())
+
+    monkeypatch.setattr(bot_framework_jwks, "signing_key", _signing_key)
     service_url = "https://smba.trafficmanager.net/amer/"
     claims = {
         "iss": "https://api.botframework.com",
