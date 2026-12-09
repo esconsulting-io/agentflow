@@ -1065,8 +1065,8 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M32-sleep-time-between-stage-pause",
         "framework/memory/sleep_time.py",
-        "return settings.AGENTFLOW_SLEEP_TIME_ENABLED and tenant_id not in _pricing_blocked_tenants",
-        "return tenant_id not in _pricing_blocked_tenants",
+        "return settings.AGENTFLOW_SLEEP_TIME_ENABLED and tenant_id not in _local.pricing_blocked_tenants",
+        "return tenant_id not in _local.pricing_blocked_tenants",
         "An admitted memory call starts additional paid Wiki work after maintenance is paused.",
         (
             "tests/unit/framework/test_memory_sleep_time.py::"

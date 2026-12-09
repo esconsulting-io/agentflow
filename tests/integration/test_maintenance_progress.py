@@ -25,13 +25,13 @@ pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixt
 
 @pytest.fixture(autouse=True)
 def isolate_pricing_circuit_breaker():
-    blocked = set(sleep_time._pricing_blocked_tenants)
-    sleep_time._pricing_blocked_tenants.clear()
+    blocked = set(sleep_time._local.pricing_blocked_tenants)
+    sleep_time._local.pricing_blocked_tenants.clear()
     try:
         yield
     finally:
-        sleep_time._pricing_blocked_tenants.clear()
-        sleep_time._pricing_blocked_tenants.update(blocked)
+        sleep_time._local.pricing_blocked_tenants.clear()
+        sleep_time._local.pricing_blocked_tenants.update(blocked)
 
 
 @pytest.fixture
@@ -1251,7 +1251,7 @@ async def test_wiki_missing_pricing_reaches_outer_circuit_and_releases_no_dispat
     sleep_time.schedule_memory_creation(identity, user, processing_tenant)
     await captured.pop()
 
-    assert processing_tenant in sleep_time._pricing_blocked_tenants
+    assert processing_tenant in sleep_time._local.pricing_blocked_tenants
     rows = await _rows(db, identity)
     assert rows[0]["completed_seq"] == 1
     assert rows[1]["claim_token"] is None
