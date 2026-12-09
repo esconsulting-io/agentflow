@@ -39,8 +39,8 @@ class _Session:
     def __init__(self) -> None:
         self.executions: list[tuple[str, dict[str, Any]]] = []
 
-    async def execute(self, statement: Any, params: dict[str, Any]) -> None:
-        self.executions.append((" ".join(str(statement).split()), params))
+    async def execute(self, statement: Any, params: dict[str, Any] | None = None) -> None:
+        self.executions.append((" ".join(str(statement).split()), params or {}))
 
     def statements(self) -> list[str]:
         return [sql.split(" WHERE ")[0] for sql, _ in self.executions]
@@ -107,8 +107,8 @@ async def test_new_secret_rewrites_ciphertext_and_requires_reconnect(stored: dic
     assert statements[0].startswith("UPDATE mcp_servers")
     assert statements[1:] == [
         "UPDATE mcp_credentials SET status = 'needs_reauth', updated_at = :updated_at",
-        "UPDATE mcp_oauth_states SET flow_status = 'failed', failure_reason = :failure_reason, "
-        "consumed_at = :consumed_at",
+        "UPDATE oauth_flow_states SET flow_status=:flow_status, failure_reason=:failure_reason, "
+        "consumed_at=:consumed_at",
     ]
     params = session.executions[0][1]
     assert params["oauth_client_id"] == "client-b"

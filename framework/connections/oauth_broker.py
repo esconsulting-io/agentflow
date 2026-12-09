@@ -54,11 +54,11 @@ from framework.connections.store import (
     save_user_oauth_connection,
 )
 from framework.database.connection import get_database, require_current_tenant
-from framework.database.migration_models import ConnectionOauthState
 from framework.integrations import action_completion
 from framework.integrations.failure_ledger import record_integration_success
 from framework.integrations.manifests import CONNECTION_PROVIDERS, IntegrationManifest, get_connection_provider
 from framework.logging.enhanced_logger import get_logger
+from framework.oauth.flow_states import discard_flow_state, load_flow_state, new_flow_state, required
 from framework.oauth.protocol import (
     OAuthClient,
     build_authorization_url,
@@ -274,18 +274,20 @@ async def start_connection_flow(
     )
     now = utc_now_aware()
     expires_at = now + timedelta(seconds=CONNECTION_OAUTH_STATE_TTL_SECONDS)
-    await session.execute(sa.delete(ConnectionOauthState).where(ConnectionOauthState.expires_at < now))
     session.add(
-        ConnectionOauthState(
+        new_flow_state(
+            kind="connection",
             state=state,
             provider_id=provider_id,
             user_id=user_id,
-            requested_capabilities=list(requested),
-            requested_scopes=list(scopes),
             redirect_uri=redirect_uri,
-            completion_url=completion_url,
-            verifier_ciphertext=encrypted.ciphertext,
-            key_id=encrypted.key_id,
+            payload={
+                "requested_capabilities": list(requested),
+                "requested_scopes": list(scopes),
+                "completion_url": completion_url,
+                "verifier_ciphertext": encrypted.ciphertext,
+                "key_id": encrypted.key_id,
+            },
             expires_at=expires_at,
             created_at=now,
         )
@@ -319,21 +321,20 @@ async def peek_connection_flow(session: AsyncSession, *, state: str) -> Connecti
     parsed = _parse_state(state)
     if parsed is None or parsed.tenant != _current_tenant():
         return None
-    row: Any = await session.get(ConnectionOauthState, state)
+    row = await load_flow_state(session, kind="connection", state=state)
     if row is None or row.consumed_at is not None or row.expires_at <= utc_now_aware():
         return None
-    if not hmac.compare_digest(parsed.binding, _binding_digest(user_id=row.user_id, completion_url=row.completion_url)):
+    completion_url = row.payload["completion_url"]
+    if not hmac.compare_digest(
+        parsed.binding, _binding_digest(user_id=required(row.user_id, "user_id"), completion_url=completion_url)
+    ):
         return None
-    return ConnectionFlowHandoff(provider_id=row.provider_id, completion_url=row.completion_url)
+    return ConnectionFlowHandoff(provider_id=required(row.provider_id, "provider_id"), completion_url=completion_url)
 
 
 async def discard_connection_flow(session: AsyncSession, *, state: str) -> None:
     """Consume a pending flow the provider denied or returned without a code. Commits."""
-    await session.execute(
-        sa.update(ConnectionOauthState)
-        .where(ConnectionOauthState.state == state, ConnectionOauthState.consumed_at.is_(None))
-        .values(consumed_at=utc_now_aware())
-    )
+    await discard_flow_state(session, kind="connection", state=state, now=utc_now_aware())
     await session.commit()
 
 
@@ -352,27 +353,28 @@ async def _consume_flow(session: AsyncSession, *, state: str, user_id: str) -> _
     tenant = _current_tenant()
     if parsed is None or parsed.tenant != tenant:
         raise ConnectionFlowError("Invalid or expired connection flow")
-    row: Any = (
-        await session.execute(
-            sa.select(ConnectionOauthState).where(ConnectionOauthState.state == state).with_for_update()
-        )
-    ).scalar_one_or_none()
+    row = await load_flow_state(session, kind="connection", state=state, for_update=True)
     if row is None or row.consumed_at is not None or row.expires_at <= utc_now_aware():
         raise ConnectionFlowError("Invalid or expired connection flow")
-    if not hmac.compare_digest(parsed.binding, _binding_digest(user_id=row.user_id, completion_url=row.completion_url)):
+    payload = row.payload
+    provider_id = required(row.provider_id, "provider_id")
+    row_user_id = required(row.user_id, "user_id")
+    if not hmac.compare_digest(
+        parsed.binding, _binding_digest(user_id=row_user_id, completion_url=payload["completion_url"])
+    ):
         raise ConnectionFlowError("Invalid or expired connection flow")
     row.consumed_at = utc_now_aware()
     consumed = _ConsumedFlow(
-        provider_id=row.provider_id,
-        user_id=row.user_id,
-        requested_capabilities=tuple(row.requested_capabilities),
-        requested_scopes=tuple(row.requested_scopes),
-        redirect_uri=row.redirect_uri,
+        provider_id=provider_id,
+        user_id=row_user_id,
+        requested_capabilities=tuple(payload["requested_capabilities"]),
+        requested_scopes=tuple(payload["requested_scopes"]),
+        redirect_uri=required(row.redirect_uri, "redirect_uri"),
         code_verifier=get_key_provider()
         .decrypt(
-            EncryptedSecret(key_id=row.key_id, ciphertext=row.verifier_ciphertext),
+            EncryptedSecret(key_id=payload["key_id"], ciphertext=payload["verifier_ciphertext"]),
             associated_data=_state_associated_data(
-                tenant=tenant, state=state, provider_id=row.provider_id, user_id=row.user_id
+                tenant=tenant, state=state, provider_id=provider_id, user_id=row_user_id
             ),
         )
         .decode("utf-8"),

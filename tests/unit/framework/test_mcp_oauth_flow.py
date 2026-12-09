@@ -41,6 +41,7 @@ from framework.mcp.oauth_flow import (
     validate_redirect_uri,
 )
 from framework.mcp.service import McpService
+from framework.oauth.flow_states import state_hash
 from framework.oauth.protocol import apply_client_authentication
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.encryption import get_encryption_service
@@ -150,7 +151,7 @@ class _FakeResult:
 
 
 class _FakeState:
-    """Mutable stand-in for an McpOauthState ORM row."""
+    """Mutable stand-in for an ``oauth_flow_states`` row of kind ``mcp_server``."""
 
     def __init__(self, **kwargs: Any) -> None:
         self.state = kwargs["state"]
@@ -165,12 +166,26 @@ class _FakeState:
         self.server = kwargs.get("server")
         self.flow_status = kwargs.get("flow_status", "pending")
         self.credential_grant_id = kwargs.get("credential_grant_id")
+        self.flow_kind = "mcp_server"
+        self._state_hash = kwargs.get("state_hash")
+
+    @property
+    def state_hash(self) -> str:
+        return self._state_hash or state_hash(self.state)
+
+    @property
+    def payload(self) -> Any:
+        return self.encrypted_payload
+
+    @payload.setter
+    def payload(self, value: Any) -> None:
+        self.encrypted_payload = value
 
 
 class _FakeSession:
     """Minimal async session supporting the OAuth-flow DB operations.
 
-    Recognizes select/delete against ``mcp_oauth_states`` and routes credential
+    Recognizes select/delete against ``oauth_flow_states`` and routes credential
     inserts through a captured ``upsert_credential`` rather than SQL.
     """
 
@@ -212,7 +227,7 @@ class _FakeSession:
             # Filter by state == :value if a where clause references state.
             state_value = _extract_state_filter(statement)
             if state_value is not None:
-                row = self.store.get(state_value)
+                row = next((row for row in self.store.values() if row.state_hash == state_value), None)
                 return _FakeResult([row] if row is not None else [])
             return _FakeResult(list(self.store.values()))
         if isinstance(statement, Delete):
@@ -224,18 +239,20 @@ class _FakeSession:
         raise AssertionError(f"unexpected statement: {statement!r}")
 
     def add(self, obj: Any) -> None:
-        # The flow only adds McpOauthState ORM instances; copy into a _FakeState.
-        self.store[obj.state] = _FakeState(
-            state=obj.state,
+        # The flow only adds OAuthFlowState ORM instances; copy into a _FakeState keyed by the state hash.
+        row = _FakeState(
+            state=obj.state_hash,
+            state_hash=obj.state_hash,
             server_id=obj.server_id,
-            credential_scope=obj.credential_scope,
+            credential_scope="user" if obj.user_id is not None else "tenant",
             user_id=obj.user_id,
             redirect_uri=obj.redirect_uri,
-            encrypted_payload=obj.encrypted_payload,
+            encrypted_payload=obj.payload,
             expires_at=obj.expires_at,
             consumed_at=obj.consumed_at,
             created_at=obj.created_at,
         )
+        self.store[obj.state_hash] = row
 
     async def commit(self) -> None:
         self.committed += 1
@@ -255,7 +272,7 @@ def _extract_state_filter(statement: Any) -> str | None:
     for criterion in _iter_binary(whereclause):
         right = getattr(criterion, "right", None)
         value = getattr(right, "value", None)
-        if isinstance(value, str):
+        if isinstance(value, str) and len(value) == 64:
             return value
     return None
 
@@ -618,8 +635,8 @@ async def test_start_authorization_persists_state_and_builds_url(configured_reso
             session=session,
         )
 
-    assert result.state in store
-    row = store[result.state]
+    assert state_hash(result.state) in store
+    row = store[state_hash(result.state)]
     assert row.credential_scope == "user"
     assert row.user_id == "auth0|owner"
     assert row.redirect_uri == REDIRECT_URI

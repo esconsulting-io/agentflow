@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterable
 from contextlib import suppress
+from datetime import timedelta
 
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,6 +22,7 @@ from framework.mcp.models import McpServerRecord
 from framework.mcp.oauth_flow import OAUTH_STATE_TTL_SECONDS
 from framework.mcp.service import McpService, McpServiceError
 from framework.mcp.token_refresh import oauth_token_needs_refresh, refresh_oauth_credential
+from framework.oauth.flow_states import complete_grant_flows
 from framework.registry import tool_registry
 from framework.security.redaction import redact_text
 from framework.utils.async_tasks import bounded_gather
@@ -193,23 +195,25 @@ async def activate_projected_oauth_grant(
     activated = await McpService.activate_oauth_grant(
         server_id=server.id, credential_id=credential.id, oauth_grant_id=credential.oauth_grant_id, session=session
     )
+    completed_flows = await complete_grant_flows(
+        session,
+        server_id=server.id,
+        user_id=credential.user_id,
+        grant_id=credential.oauth_grant_id,
+        keep_for=timedelta(seconds=OAUTH_STATE_TTL_SECONDS),
+    )
+    # Cards bound to the grant, and cards started by a flow this grant completed (flows are stored by state hash).
     states = await session.execute(
         sa.text(
-            "WITH completed AS (UPDATE mcp_oauth_states SET flow_status = 'completed', failure_reason = NULL, "
-            "expires_at=clock_timestamp()+make_interval(secs=>:result_ttl) "
-            "WHERE server_id = CAST(:server_id AS uuid) AND user_id = :user_id "
-            "AND credential_grant_id = CAST(:grant_id AS uuid) AND consumed_at IS NOT NULL "
-            "AND flow_status = 'pending' RETURNING state) SELECT state FROM completed "
-            "UNION SELECT action_flow_id AS state FROM integration_action_requests "
-            "WHERE user_id=:user_id AND credential_grant_id=CAST(:grant_id AS uuid) "
-            "AND resolved_at IS NULL AND dismissed_at IS NULL AND action_flow_id IS NOT NULL "
-            "AND action_entry_id IS NOT NULL"
+            "SELECT action_flow_id AS state FROM integration_action_requests "
+            "WHERE user_id = :user_id AND resolved_at IS NULL AND dismissed_at IS NULL AND action_flow_id IS NOT NULL "
+            "AND ((credential_grant_id = CAST(:grant_id AS uuid) AND action_entry_id IS NOT NULL) "
+            "OR encode(sha256(convert_to(action_flow_id, 'UTF8')), 'hex') = ANY(CAST(:flow_hashes AS text[])))"
         ),
         {
-            "server_id": server.id,
             "user_id": credential.user_id,
             "grant_id": credential.oauth_grant_id,
-            "result_ttl": OAUTH_STATE_TTL_SECONDS,
+            "flow_hashes": sorted(completed_flows),
         },
     )
     payload = credential.plaintext_payload()

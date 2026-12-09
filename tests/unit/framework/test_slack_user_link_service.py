@@ -35,6 +35,9 @@ class _Result:
     def one_or_none(self):
         return self._row
 
+    def scalar_one_or_none(self):
+        return self._row
+
     def scalars(self):
         return self
 
@@ -162,10 +165,8 @@ async def test_start_uses_separate_openid_scopes_pkce_and_hashed_state(monkeypat
 async def test_consume_state_is_atomic_and_bound_to_every_identity_dimension(monkeypatch: pytest.MonkeyPatch) -> None:
     row = SimpleNamespace(
         bot_id=WORKSPACE_BOT_ID,
-        expected_slack_team_id="T123",
         redirect_uri=REDIRECT_URI,
-        nonce_hash="n" * 64,
-        encrypted_code_verifier="ciphertext",
+        payload={"expected_slack_team_id": "T123", "nonce_hash": "n" * 64, "encrypted_code_verifier": "ciphertext"},
     )
     session = _Session([_Result(row=row), _Result(row=None)])
     service = SlackUserLinkService()
@@ -187,13 +188,15 @@ async def test_consume_state_is_atomic_and_bound_to_every_identity_dimension(mon
     compiled = str(session.statements[0].compile(compile_kwargs={"literal_binds": False}))
     for required_column in (
         "state_hash",
-        "tenant_id",
-        "principal_id",
+        "flow_kind",
+        "payload",
+        "user_id",
         "redirect_uri",
         "expires_at",
+        "consumed_at IS NULL",
     ):
         assert required_column in compiled
-    assert compiled.lstrip().startswith("DELETE FROM slack_user_link_oauth_states")
+    assert compiled.lstrip().startswith("UPDATE oauth_flow_states")
 
     with pytest.raises(SlackUserLinkStateError, match="already used"):
         await service._consume_state(

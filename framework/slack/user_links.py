@@ -22,9 +22,9 @@ from config.settings import settings
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import (
     SlackUserLink,
-    SlackUserLinkOAuthState,
 )
 from framework.identity.principal import parse_canonical_principal_id
+from framework.oauth.flow_states import consume_flow_state, new_flow_state, required
 from framework.services.slack_integration_service import (
     SlackInstallationNotFoundError,
     get_slack_integration_service,
@@ -212,17 +212,19 @@ class SlackUserLinkService:
             raise SlackUserLinkConfigurationError("Slack user linking state encryption is not configured.") from exc
 
         async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
-            await session.execute(sa.delete(SlackUserLinkOAuthState).where(SlackUserLinkOAuthState.expires_at <= now))
             session.add(
-                SlackUserLinkOAuthState(
-                    state_hash=_sha256_hex(state),
+                new_flow_state(
+                    kind="slack_user_link",
+                    state=state,
                     tenant_id=tenant_id,
-                    principal_id=exact_principal_id,
+                    user_id=exact_principal_id,
                     bot_id=bot_id,
-                    expected_slack_team_id=exact_team_id,
                     redirect_uri=exact_redirect_uri,
-                    nonce_hash=_sha256_hex(nonce),
-                    encrypted_code_verifier=encrypted_code_verifier,
+                    payload={
+                        "expected_slack_team_id": exact_team_id,
+                        "nonce_hash": _sha256_hex(nonce),
+                        "encrypted_code_verifier": encrypted_code_verifier,
+                    },
                     expires_at=expires_at,
                     created_at=now,
                 )
@@ -335,36 +337,26 @@ class SlackUserLinkService:
     ) -> _ConsumedSlackUserLinkState:
         now = utc_now_aware()
         async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
-            result = await session.execute(
-                sa.delete(SlackUserLinkOAuthState)
-                .where(
-                    SlackUserLinkOAuthState.state_hash == _sha256_hex(state),
-                    SlackUserLinkOAuthState.tenant_id == tenant_id,
-                    SlackUserLinkOAuthState.principal_id == principal_id,
-                    SlackUserLinkOAuthState.redirect_uri == redirect_uri,
-                    SlackUserLinkOAuthState.expires_at > now,
-                )
-                .returning(
-                    SlackUserLinkOAuthState.bot_id,
-                    SlackUserLinkOAuthState.expected_slack_team_id,
-                    SlackUserLinkOAuthState.redirect_uri,
-                    SlackUserLinkOAuthState.nonce_hash,
-                    SlackUserLinkOAuthState.encrypted_code_verifier,
-                )
+            row = await consume_flow_state(
+                session,
+                kind="slack_user_link",
+                state=state,
+                now=now,
+                bound_to={"tenant_id": tenant_id, "user_id": principal_id, "redirect_uri": redirect_uri},
             )
-            row = result.one_or_none()
             await session.commit()
         if row is None:
             raise SlackUserLinkStateError("Slack user linking state is invalid, expired, or already used.")
+        payload = row.payload
         try:
-            code_verifier = get_encryption_service().decrypt(row.encrypted_code_verifier)
+            code_verifier = get_encryption_service().decrypt(payload["encrypted_code_verifier"])
         except ValueError as exc:
             raise SlackUserLinkConfigurationError("Slack user linking state could not be decrypted.") from exc
         return _ConsumedSlackUserLinkState(
-            bot_id=row.bot_id,
-            expected_slack_team_id=row.expected_slack_team_id,
-            redirect_uri=row.redirect_uri,
-            nonce_hash=row.nonce_hash,
+            bot_id=required(row.bot_id, "bot_id"),
+            expected_slack_team_id=payload["expected_slack_team_id"],
+            redirect_uri=required(row.redirect_uri, "redirect_uri"),
+            nonce_hash=payload["nonce_hash"],
             code_verifier=code_verifier,
         )
 

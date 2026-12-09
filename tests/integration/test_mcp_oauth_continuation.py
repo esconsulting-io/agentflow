@@ -46,10 +46,10 @@ async def test_owned_oauth_continuation_is_exact_and_never_restored_from_payload
             await session.execute(sa.text("UPDATE mcp_servers SET auth_type='oauth' WHERE id=:id"), {"id": server_id})
             await session.execute(
                 sa.text("""
-                INSERT INTO mcp_oauth_states(state,server_id,credential_scope,user_id,redirect_uri,
-                    encrypted_payload,expires_at,consumed_at,flow_status,credential_grant_id)
-                VALUES (:state,:server,'user',:user,'https://app.example.com/callback','{}',:expires,
-                    :now,'completed',:grant)
+                INSERT INTO oauth_flow_states(state_hash,flow_kind,server_id,user_id,redirect_uri,
+                    payload,expires_at,consumed_at,flow_status,credential_grant_id)
+                VALUES (encode(sha256(convert_to(:state,'UTF8')),'hex'),'mcp_server',:server,:user,
+                    'https://app.example.com/callback','{}',:expires,:now,'completed',:grant)
             """),
                 {
                     "state": flow_id,
@@ -96,7 +96,7 @@ async def test_owned_oauth_continuation_is_exact_and_never_restored_from_payload
         # A delayed outbox delivery must remain authorized after the next OAuth start prunes expired flows.
         async with card.db.async_session_factory() as session, session.begin():
             deleted = await session.execute(
-                sa.text("DELETE FROM mcp_oauth_states WHERE expires_at < :now"), {"now": utc_now_aware()}
+                sa.text("DELETE FROM oauth_flow_states WHERE expires_at < :now"), {"now": utc_now_aware()}
             )
             assert deleted.rowcount == 1
         authority = await mint()

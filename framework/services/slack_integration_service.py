@@ -31,7 +31,6 @@ from framework.database.migration_models import (
     SlackBot,
     SlackEventReceipt,
     SlackInstallation,
-    SlackOAuthState,
     SlackThreadBinding,
     SlackUserLink,
 )
@@ -50,6 +49,7 @@ from framework.integrations.shared_grants import (
 )
 from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
+from framework.oauth.flow_states import consume_flow_state, new_flow_state
 from framework.security.fingerprints import credential_fingerprint
 from framework.security.redaction import redact_text, redact_value
 from framework.slack import event_receipts
@@ -686,24 +686,19 @@ class SlackIntegrationService:
         expires_at = now + timedelta(seconds=SLACK_OAUTH_STATE_TTL_SECONDS)
 
         async with self._database_for_tenant(tenant) as db:
-            # Each attempt is its own transaction: a state collision rolls back the expired-state cleanup with it.
+            # Each attempt is its own transaction: a state collision rolls it back.
             for attempt in range(3):
                 state = new_slack_oauth_state()
                 try:
                     async with write_scope(db, session) as write_session:
-                        if attempt == 0:
-                            if await write_session.get(SlackBot, self.bot_id) is None:
-                                raise SlackAppNotConfiguredError("Slack bot not found.")
-                            await write_session.execute(
-                                sa.delete(SlackOAuthState)
-                                .where(SlackOAuthState.bot_id == self.bot_id)
-                                .where(SlackOAuthState.expires_at < now)
-                            )
+                        if attempt == 0 and await write_session.get(SlackBot, self.bot_id) is None:
+                            raise SlackAppNotConfiguredError("Slack bot not found.")
                         write_session.add(
-                            SlackOAuthState(
-                                bot_id=self.bot_id,
+                            new_flow_state(
+                                kind="slack_install",
                                 state=state,
-                                admin_user_id=admin,
+                                bot_id=self.bot_id,
+                                user_id=admin,
                                 redirect_uri=_resolve_oauth_redirect_uri(redirect_uri),
                                 expires_at=expires_at,
                                 created_at=now,
@@ -732,41 +727,20 @@ class SlackIntegrationService:
         now = utc_now_aware()
 
         async with self._database_for_tenant(tenant) as db, write_scope(db, session) as session:
-            result = await session.execute(self._valid_oauth_state_query(normalized_state).with_for_update())
-            oauth_state = result.scalar_one_or_none()
-            if oauth_state is None or self._oauth_state_is_invalid(
-                oauth_state,
-                admin=admin,
-                expected_redirect_uri=expected_redirect_uri,
+            consumed = await consume_flow_state(
+                session,
+                kind="slack_install",
+                state=normalized_state,
                 now=now,
-            ):
+                # The state row lives in the tenant's own database (`_database_for_tenant`), so the tenant is bound.
+                bound_to={
+                    "bot_id": self.bot_id,
+                    "user_id": admin,
+                    "redirect_uri": expected_redirect_uri,
+                },
+            )
+            if consumed is None:
                 raise ValueError("Invalid or expired Slack OAuth state.")
-            oauth_state.consumed_at = now
-
-    def _valid_oauth_state_query(self, state: str):
-        return (
-            sa.select(SlackOAuthState)
-            .where(SlackOAuthState.bot_id == self.bot_id)
-            .where(SlackOAuthState.state == state)
-        )
-
-    def _oauth_state_is_invalid(
-        self,
-        oauth_state: SlackOAuthState | None,
-        *,
-        admin: str,
-        expected_redirect_uri: str | None,
-        now: datetime,
-    ) -> bool:
-        if oauth_state is None:
-            return True
-        # The state row lives in the tenant's own database (`_database_for_tenant`), so the tenant is already bound.
-        return (
-            oauth_state.admin_user_id != admin
-            or oauth_state.redirect_uri != expected_redirect_uri
-            or oauth_state.consumed_at is not None
-            or oauth_state.expires_at <= now
-        )
 
     async def exchange_oauth_code(
         self,

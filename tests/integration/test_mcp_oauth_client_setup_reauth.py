@@ -30,6 +30,7 @@ from framework.mcp.service import (
     McpService,
     McpServiceError,
 )
+from framework.oauth.flow_states import state_hash
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.encryption import get_encryption_service
 
@@ -109,13 +110,13 @@ async def _seed_credentials_and_flows(server_id: str) -> dict[str, str]:
         for state, consumed_at in (("pending", None), ("consumed", now)):
             await session.execute(
                 sa.text("""
-                    INSERT INTO mcp_oauth_states (
-                        state, server_id, credential_scope, user_id, redirect_uri, encrypted_payload,
+                    INSERT INTO oauth_flow_states (
+                        state_hash, flow_kind, server_id, user_id, redirect_uri, payload,
                         expires_at, consumed_at, flow_status
                     )
                     VALUES (
-                        :state, :server_id, 'user', :user_id, :redirect_uri, CAST(:payload AS jsonb),
-                        :expires_at, :consumed_at, 'pending'
+                        encode(sha256(convert_to(:state, 'UTF8')), 'hex'), 'mcp_server', :server_id, :user_id,
+                        :redirect_uri, CAST(:payload AS jsonb), :expires_at, :consumed_at, 'pending'
                     )
                 """),
                 {
@@ -143,19 +144,21 @@ async def _credential_statuses(server_id: str) -> dict[str, str]:
 
 
 async def _flow_states(server_id: str) -> dict[str, tuple[str, str | None, bool]]:
+    """Flows keyed by state hash, except the seeded fixtures, which keep their ``pending``/``consumed`` labels."""
+    fixture_labels = {state_hash(f"{server_id}-{label}"): label for label in ("pending", "consumed")}
     db = await get_database()
     async with db.async_session_factory() as session:
         rows = await session.execute(
             sa.text("""
-                SELECT state, flow_status, failure_reason, consumed_at IS NOT NULL
-                FROM mcp_oauth_states
+                SELECT state_hash, flow_status, failure_reason, consumed_at IS NOT NULL
+                FROM oauth_flow_states
                 WHERE server_id = :server_id
             """),
             {"server_id": server_id},
         )
         return {
-            state.removeprefix(f"{server_id}-"): (flow_status, failure_reason, consumed)
-            for state, flow_status, failure_reason, consumed in rows.all()
+            fixture_labels.get(hashed, hashed): (flow_status, failure_reason, consumed)
+            for hashed, flow_status, failure_reason, consumed in rows.all()
         }
 
 
@@ -346,7 +349,7 @@ async def test_connect_started_before_a_client_change_cannot_store_the_old_grant
                 )
 
         flows = await _flow_states(server.id)
-        assert flows[started_flow.state] == ("failed", OAUTH_FLOW_FAILURE_CLIENT_SETUP_CHANGED, True)
+        assert flows[state_hash(started_flow.state)] == ("failed", OAUTH_FLOW_FAILURE_CLIENT_SETUP_CHANGED, True)
     finally:
         release.set()
         if not connect.done():
@@ -466,7 +469,11 @@ async def test_configuration_changed_during_token_exchange_cannot_accept_the_old
             )
             is None
         )
-        assert (await _flow_states(server.id))[flow.state] == ("failed", OAUTH_FLOW_FAILURE_CLIENT_SETUP_CHANGED, True)
+        assert (await _flow_states(server.id))[state_hash(flow.state)] == (
+            "failed",
+            OAUTH_FLOW_FAILURE_CLIENT_SETUP_CHANGED,
+            True,
+        )
     finally:
         release.set()
         if task is not None:

@@ -18,8 +18,9 @@ import sqlalchemy as sa
 
 from app.endpoints import slack_admin
 from framework.database.connection import get_async_session, parse_database_url
-from framework.database.migration_models import Agent, SlackBot, SlackUserLink, SlackUserLinkOAuthState
+from framework.database.migration_models import Agent, OAuthFlowState, SlackBot, SlackUserLink
 from framework.database.postgresql import PostgreSQLDatabase
+from framework.oauth.flow_states import new_flow_state
 from framework.services.slack_integration_service import SlackIntegrationService
 from framework.slack import user_links as service_module
 from framework.slack.user_links import (
@@ -78,16 +79,20 @@ async def test_slack_user_link_state_and_identity_conflicts_are_concurrency_safe
             session.add(SlackBot(id=bot_id, agent_id=agent_id, name=f"State bot {suffix}"))
             await session.flush()
             session.add(
-                SlackUserLinkOAuthState(
-                    state_hash=_sha256_hex(state),
+                new_flow_state(
+                    kind="slack_user_link",
+                    state=state,
                     tenant_id="tenant-a",
-                    principal_id=principal_a,
+                    user_id=principal_a,
                     bot_id=bot_id,
-                    expected_slack_team_id=team_id,
                     redirect_uri=redirect_uri,
-                    nonce_hash="n" * 64,
-                    encrypted_code_verifier="encrypted-verifier",
+                    payload={
+                        "expected_slack_team_id": team_id,
+                        "nonce_hash": "n" * 64,
+                        "encrypted_code_verifier": "encrypted-verifier",
+                    },
                     expires_at=utc_now_aware() + timedelta(days=1),
+                    created_at=utc_now_aware(),
                 )
             )
             await session.commit()
@@ -158,9 +163,7 @@ async def test_slack_user_link_state_and_identity_conflicts_are_concurrency_safe
             )
     finally:
         async with database.async_session_factory() as session:
-            await session.execute(
-                sa.delete(SlackUserLinkOAuthState).where(SlackUserLinkOAuthState.state_hash == _sha256_hex(state))
-            )
+            await session.execute(sa.delete(OAuthFlowState).where(OAuthFlowState.state_hash == _sha256_hex(state)))
             await session.execute(sa.delete(SlackUserLink).where(SlackUserLink.slack_team_id == team_id))
             await session.execute(sa.delete(SlackBot).where(SlackBot.id == bot_id))
             await session.execute(sa.delete(Agent).where(Agent.id == agent_id))
@@ -253,9 +256,7 @@ async def test_self_link_uses_the_bot_installed_in_the_workspace_without_a_defau
         async with get_async_session() as session:
             state_row = (
                 await session.execute(
-                    sa.select(SlackUserLinkOAuthState).where(
-                        SlackUserLinkOAuthState.state_hash == _sha256_hex(started.state)
-                    )
+                    sa.select(OAuthFlowState).where(OAuthFlowState.state_hash == _sha256_hex(started.state))
                 )
             ).scalar_one()
             assert state_row.bot_id == installed.bot_id

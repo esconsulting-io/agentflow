@@ -175,8 +175,6 @@ TABLE_LIFECYCLE: dict[str, Lifecycle] = {
         window="CLIENT_REQUEST_FENCE_RETENTION_DAYS (default 7 days) after the producer drained or was recovered and "
         "any stop was confirmed",
     ),
-    # framework/connections/oauth_broker.py:279
-    "connection_oauth_states": Bounded(by="in-flight OAuth flows; expired rows swept when the next flow starts"),
     # framework/connections/store.py:471
     "connections": Bounded(by="connected accounts per user/provider; replaced in place, deleted on disconnect"),
     "conversation_citation_handles": Cascade(parent="conversations"),
@@ -311,7 +309,6 @@ TABLE_LIFECYCLE: dict[str, Lifecycle] = {
     "llm_usage_events": Keep(reason="Usage ledger: one row per provider request; immutable, reports rebuild from it."),
     "mcp_credentials": Cascade(parent="mcp_servers"),
     # framework/mcp/oauth_flow.py:674,857
-    "mcp_oauth_states": Bounded(by="in-flight MCP OAuth flows; expired rows swept when the next flow starts"),
     "mcp_registered_oauth_clients": Cascade(parent="mcp_servers"),
     "mcp_servers": Bounded(by="configured MCP servers; deleted explicitly"),  # framework/mcp/service.py:1238
     "mcp_user_tool_access": Cascade(parent="mcp_servers"),
@@ -320,6 +317,13 @@ TABLE_LIFECYCLE: dict[str, Lifecycle] = {
     "mention_type_availability": Bounded(by="one row per mention type"),
     "mention_types": Bounded(by="mention type catalog entries"),
     "nonblocking_questions": Cascade(parent="conversations"),
+    # framework/workers/scheduled_job_handlers.py handle_oauth_flow_state_reaper (framework/oauth/flow_states.py)
+    "oauth_flow_states": Retention(
+        job_type="oauth_flow_state_reaper",
+        clock="expires_at",
+        window="past expires_at (minutes after the flow starts; MCP outcomes stay their keep_for window); an "
+        "exchanged MCP code whose grant still awaits projection is kept until projection settles it",
+    ),
     # framework/services/outbox_service.py:261; docs/outbox-recovery.md:56
     "persistence_outbox": Bounded(by="pending intents; deleted on apply. Parked/exhausted rows are kept for operators"),
     "persistence_outbox_llm_usage": Cascade(parent="persistence_outbox"),  # usage columns of one outbox row
@@ -376,12 +380,7 @@ TABLE_LIFECYCLE: dict[str, Lifecycle] = {
     ),
     "slack_installations": Bounded(by="one row per bot per Slack workspace"),  # slack_integration_service.py:1113
     # framework/services/slack_integration_service.py:685
-    "slack_oauth_states": Bounded(by="in-flight Slack OAuth flows; expired rows swept when the next flow starts"),
     "slack_thread_bindings": Cascade(parent="conversations"),
-    # framework/slack/user_links.py:215
-    "slack_user_link_oauth_states": Bounded(
-        by="in-flight link flows; consumed, expired rows swept when the next starts",
-    ),
     "slack_user_links": Bounded(by="one row per linked Slack user"),
     "slack_workspace_access": Bounded(by="one row per Slack workspace"),
     # migrations/versions/0252_tenant_catalog_readiness.py:27

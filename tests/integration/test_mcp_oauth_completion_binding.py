@@ -391,15 +391,20 @@ async def test_late_claim_gets_processing_window_without_allowing_a_second_code(
     browsers, oauth_server, provider, monkeypatch
 ):
     from framework.mcp import oauth_flow
+    from framework.oauth.flow_states import DELETE_EXPIRED_BATCH
     from framework.utils.datetime_utils import utc_now_aware
 
     browser = browsers["initiator"]
     flow = await _start(browser, oauth_server.id)
+    original_deadline = utc_now_aware() + timedelta(seconds=1)
     db = await get_database()
     async with db.async_session_factory() as session, session.begin():
         await session.execute(
-            sa.text("UPDATE mcp_oauth_states SET expires_at=:expires WHERE state=:state"),
-            {"expires": utc_now_aware() + timedelta(seconds=1), "state": flow},
+            sa.text(
+                "UPDATE oauth_flow_states SET expires_at=:expires "
+                "WHERE state_hash=encode(sha256(convert_to(:state,'UTF8')),'hex')"
+            ),
+            {"expires": original_deadline, "state": flow},
         )
     entered, release = asyncio.Event(), asyncio.Event()
 
@@ -417,11 +422,18 @@ async def test_late_claim_gets_processing_window_without_allowing_a_second_code(
         async with db.async_session_factory() as session, session.begin():
             row = (
                 await session.execute(
-                    sa.text("SELECT consumed_at,expires_at FROM mcp_oauth_states WHERE state=:state"), {"state": flow}
+                    sa.text(
+                        "SELECT consumed_at,expires_at FROM oauth_flow_states "
+                        "WHERE state_hash=encode(sha256(convert_to(:state,'UTF8')),'hex')"
+                    ),
+                    {"state": flow},
                 )
             ).one()
             assert row.expires_at == row.consumed_at + timedelta(seconds=oauth_flow.OAUTH_STATE_TTL_SECONDS)
-            await oauth_flow._delete_expired_states(session, now=row.consumed_at + timedelta(seconds=2))
+        # The reaper reads the database clock, so wait until the unclaimed deadline has really passed.
+        await asyncio.sleep((original_deadline - utc_now_aware()).total_seconds() + 0.5)
+        async with db.async_session_factory() as session, session.begin():
+            await session.execute(DELETE_EXPIRED_BATCH, {"limit": 1000})
         assert await _flow_status(browser, oauth_server.id, flow) == "pending"
         replay = await browser.client.post(
             f"/mcp-servers/{oauth_server.id}/oauth-flows/{flow}/complete", json={"code": "second-code"}
@@ -443,10 +455,10 @@ async def test_standalone_pending_grant_status_outlives_authorization_deadline_o
 ):
     from framework.mcp.oauth_flow import (
         OAUTH_STATE_TTL_SECONDS,
-        _delete_expired_states,
         exchange_authorization_pending_completion,
     )
     from framework.mcp.projection_refresh import refresh_user_projection
+    from framework.oauth.flow_states import DELETE_EXPIRED_BATCH
     from framework.utils.datetime_utils import utc_now_aware
 
     browser = browsers["initiator"]
@@ -462,10 +474,13 @@ async def test_standalone_pending_grant_status_outlives_authorization_deadline_o
     db = await get_database()
     async with db.async_session_factory() as session, session.begin():
         await session.execute(
-            sa.text("UPDATE mcp_oauth_states SET expires_at=:expires WHERE state=:state"),
+            sa.text(
+                "UPDATE oauth_flow_states SET expires_at=:expires "
+                "WHERE state_hash=encode(sha256(convert_to(:state,'UTF8')),'hex')"
+            ),
             {"expires": utc_now_aware() - timedelta(seconds=1), "state": flow},
         )
-        await _delete_expired_states(session, now=utc_now_aware())
+        await session.execute(DELETE_EXPIRED_BATCH, {"limit": 1000})
     assert await _flow_status(browser, oauth_server.id, flow) == "pending"
     foreign = await browsers["other"].client.get(f"/mcp-servers/{oauth_server.id}/oauth-flows/{flow}")
     assert foreign.status_code == 403, foreign.text
@@ -476,11 +491,18 @@ async def test_standalone_pending_grant_status_outlives_authorization_deadline_o
         assert await _flow_status(browser, oauth_server.id, flow) == "completed"
         async with db.async_session_factory() as session, session.begin():
             expires = await session.scalar(
-                sa.text("SELECT expires_at FROM mcp_oauth_states WHERE state=:state"), {"state": flow}
+                sa.text(
+                    "SELECT expires_at FROM oauth_flow_states "
+                    "WHERE state_hash=encode(sha256(convert_to(:state,'UTF8')),'hex')"
+                ),
+                {"state": flow},
             )
             assert expires > utc_now_aware() + timedelta(seconds=OAUTH_STATE_TTL_SECONDS - 10)
             await session.execute(
-                sa.text("UPDATE mcp_oauth_states SET expires_at=:expires WHERE state=:state"),
+                sa.text(
+                    "UPDATE oauth_flow_states SET expires_at=:expires "
+                    "WHERE state_hash=encode(sha256(convert_to(:state,'UTF8')),'hex')"
+                ),
                 {"expires": utc_now_aware() - timedelta(seconds=1), "state": flow},
             )
     else:
@@ -494,7 +516,7 @@ async def test_standalone_pending_grant_status_outlives_authorization_deadline_o
         )
         assert replacement.oauth_grant_id != result.credential.oauth_grant_id
     async with db.async_session_factory() as session, session.begin():
-        await _delete_expired_states(session, now=utc_now_aware())
+        await session.execute(DELETE_EXPIRED_BATCH, {"limit": 1000})
     expired = await browser.client.get(f"/mcp-servers/{oauth_server.id}/oauth-flows/{flow}")
     assert expired.status_code == 404 and expired.json()["code"] == "mcp_oauth_flow_not_found"
 
@@ -506,7 +528,10 @@ async def test_unclaimed_expired_state_still_cannot_exchange_any_code(browsers, 
     flow = await _start(browser, oauth_server.id)
     async with (await get_database()).async_session_factory() as session, session.begin():
         await session.execute(
-            sa.text("UPDATE mcp_oauth_states SET expires_at=:expires WHERE state=:state"),
+            sa.text(
+                "UPDATE oauth_flow_states SET expires_at=:expires "
+                "WHERE state_hash=encode(sha256(convert_to(:state,'UTF8')),'hex')"
+            ),
             {"expires": utc_now_aware() - timedelta(seconds=1), "state": flow},
         )
     rejected = await browser.client.post(

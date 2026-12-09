@@ -358,7 +358,10 @@ async def test_real_agent_resumes_after_owned_integration_add_and_reads_document
                 )
                 assert (
                     await session.scalar(
-                        sa.text("SELECT credential_grant_id FROM mcp_oauth_states WHERE state=:state"),
+                        sa.text(
+                            "SELECT credential_grant_id FROM oauth_flow_states "
+                            "WHERE state_hash=encode(sha256(convert_to(:state,'UTF8')),'hex')"
+                        ),
                         {"state": flow["flow_id"]},
                     )
                     == credential.oauth_grant_id

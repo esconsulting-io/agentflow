@@ -11,7 +11,7 @@ How each table in a tenant database stops growing, for sizing storage on a self-
 - **kept**: rows grow with use and are kept on purpose; the note says why.
 - **unbounded**: rows grow with traffic and nothing deletes them yet. Plan storage for these.
 
-Totals: bounded 67, cascade 63, kept 34, retention 14, unbounded 6.
+Totals: bounded 63, cascade 63, kept 34, retention 15, unbounded 6.
 
 | Table | Lifecycle | Notes |
 | --- | --- | --- |
@@ -66,7 +66,6 @@ Totals: bounded 67, cascade 63, kept 34, retention 14, unbounded 6.
 | `catalog_ownership_activation` | bounded | singleton (CHECK id = 1) |
 | `client_request_cancellation_fences` | retention | The `client_request_fence_reaper` job deletes rows by `created_at` after CLIENT_REQUEST_FENCE_RETENTION_DAYS (default 7 days) once no admission remains; the replay window. |
 | `client_request_execution_admissions` | retention | The `client_request_fence_reaper` job deletes rows by `drained_at` after CLIENT_REQUEST_FENCE_RETENTION_DAYS (default 7 days) after the producer drained or was recovered and any stop was confirmed. |
-| `connection_oauth_states` | bounded | in-flight OAuth flows; expired rows swept when the next flow starts |
 | `connections` | bounded | connected accounts per user/provider; replaced in place, deleted on disconnect |
 | `conversation_citation_handles` | cascade | Deleted with its `conversations` row. |
 | `conversation_context_refs` | cascade | Deleted with its `conversations` row. |
@@ -140,7 +139,6 @@ Totals: bounded 67, cascade 63, kept 34, retention 14, unbounded 6.
 | `llm_usage_adjustments` | kept | Append-only usage adjustments; immutable ledger. |
 | `llm_usage_events` | kept | Usage ledger: one row per provider request; immutable, reports rebuild from it. |
 | `mcp_credentials` | cascade | Deleted with its `mcp_servers` row. |
-| `mcp_oauth_states` | bounded | in-flight MCP OAuth flows; expired rows swept when the next flow starts |
 | `mcp_registered_oauth_clients` | cascade | Deleted with its `mcp_servers` row. |
 | `mcp_servers` | bounded | configured MCP servers; deleted explicitly |
 | `mcp_user_tool_access` | cascade | Deleted with its `mcp_servers` row. |
@@ -148,6 +146,7 @@ Totals: bounded 67, cascade 63, kept 34, retention 14, unbounded 6.
 | `mention_type_availability` | bounded | one row per mention type |
 | `mention_types` | bounded | mention type catalog entries |
 | `nonblocking_questions` | cascade | Deleted with its `conversations` row. |
+| `oauth_flow_states` | retention | The `oauth_flow_state_reaper` job deletes rows by `expires_at` after past expires_at (minutes after the flow starts; MCP outcomes stay their keep_for window); an exchanged MCP code whose grant still awaits projection is kept until projection settles it. |
 | `persistence_outbox` | bounded | pending intents; deleted on apply. Parked/exhausted rows are kept for operators |
 | `persistence_outbox_llm_usage` | cascade | Deleted with its `persistence_outbox` row. |
 | `principal_display_profiles` | bounded | one row per principal per scope partition (upserted) |
@@ -173,9 +172,7 @@ Totals: bounded 67, cascade 63, kept 34, retention 14, unbounded 6.
 | `slack_bots` | bounded | one row per Slack bot binding |
 | `slack_event_receipts` | retention | The `slack_event_receipt_reaper` job deletes rows by `received_at` after SLACK_EVENT_RECEIPT_RETENTION_DAYS (default 7 days) once processed, failed or ignored. |
 | `slack_installations` | bounded | one row per bot per Slack workspace |
-| `slack_oauth_states` | bounded | in-flight Slack OAuth flows; expired rows swept when the next flow starts |
 | `slack_thread_bindings` | cascade | Deleted with its `conversations` row. |
-| `slack_user_link_oauth_states` | bounded | in-flight link flows; consumed, expired rows swept when the next starts |
 | `slack_user_links` | bounded | one row per linked Slack user |
 | `slack_workspace_access` | bounded | one row per Slack workspace |
 | `system_catalog_state` | bounded | singleton (CHECK id = 1) |

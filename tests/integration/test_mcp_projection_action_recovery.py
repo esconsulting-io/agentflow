@@ -60,9 +60,10 @@ async def test_first_projection_recovers_only_current_bound_card_after_flow_clea
                 },
             )
             await session.execute(
-                sa.text("""INSERT INTO mcp_oauth_states(state,server_id,credential_scope,user_id,
-                redirect_uri,encrypted_payload,expires_at,consumed_at,flow_status,credential_grant_id)
-                VALUES (:flow,:server,'user',:user,'https://app.example.com/callback','{}',:expires,:consumed,'pending',:grant)"""),
+                sa.text("""INSERT INTO oauth_flow_states(state_hash,flow_kind,server_id,user_id,
+                redirect_uri,payload,expires_at,consumed_at,flow_status,credential_grant_id)
+                VALUES (encode(sha256(convert_to(:flow,'UTF8')),'hex'),'mcp_server',:server,:user,
+                'https://app.example.com/callback','{}',:expires,:consumed,'pending',:grant)"""),
                 {
                     "flow": flow_id,
                     "server": server.id,
@@ -74,10 +75,16 @@ async def test_first_projection_recovers_only_current_bound_card_after_flow_clea
             )
             # Flow state is ephemeral: older cleanup or restoration may already have pruned it.
             await session.execute(
-                sa.text("DELETE FROM mcp_oauth_states WHERE expires_at<:now"), {"now": utc_now_aware()}
+                sa.text("DELETE FROM oauth_flow_states WHERE expires_at<:now"), {"now": utc_now_aware()}
             )
             assert (
-                await session.scalar(sa.text("SELECT count(*) FROM mcp_oauth_states WHERE state=:id"), {"id": flow_id})
+                await session.scalar(
+                    sa.text(
+                        "SELECT count(*) FROM oauth_flow_states "
+                        "WHERE state_hash=encode(sha256(convert_to(:id,'UTF8')),'hex')"
+                    ),
+                    {"id": flow_id},
+                )
                 == 0
             )
 

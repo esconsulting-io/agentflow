@@ -34,6 +34,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [DATA-5/raw-liveness-predicate](#data_5_raw_liveness_predicate) | liveness spelled from a paired lifecycle flag instead of the model's live() | block | visitor |
 | [DATA-6/table](#data_6_table) | SQLAlchemy Table declared outside the model files | block | visitor |
 | [DATA-6/unreferenced-table](#data_6_unreferenced_table) | declared table that no code reads or writes | block | script |
+| [DATA-7/oauth-flow-state-store](#data_7_oauth_flow_state_store) | OAuth flow state outside the one store | block | visitor |
 | [DATA-7/outbox-overload](#data_7_outbox_overload) | outbox state read from last_error, or usage columns on persistence_outbox | block | visitor |
 | [DATA-7/raw-skip-locked](#data_7_raw_skip_locked) | SKIP LOCKED claim outside the queue_claim helpers | block | visitor |
 | [DATA-7/reaper-batch](#data_7_reaper_batch) | retention delete is not a bounded LIMIT ... SKIP LOCKED batch | block | visitor |
@@ -1627,6 +1628,65 @@ QUERY_TABLE = Job.__table__
 - Why: Dead tables ship in every tenant database, cost migrations and backups, and read as live: a reader of a dead table silently returns nothing (CQ-011).
 - Fix: Delete the table (ORM model or Table() and a DROP migration). If it must stay until a DROP migration, list it in RETIRED_TABLES; if it is kept as evidence, list it in RETAINED_EVIDENCE_TABLES; if database triggers maintain it, list it in UNREFERENCED_TABLE_ALLOWLIST. All three live in framework/database/sql_managed_schema.py and need a reason.
 - Good example in the tree: `framework/database/sql_managed_schema.py`
+
+<a id="data_7_oauth_flow_state_store"></a>
+
+## DATA-7/oauth-flow-state-store: OAuth flow state outside the one store
+
+- Mode: block
+- Detector: visitor in `rules/data_7_oauth_flow_state_store.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Waiver: `# allow[DATA-7/oauth-flow-state-store:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
+- Why: Four OAuth flow-state tables had four expiry conventions, clock types and delete-expired paths (CQ-094). One table, one consume helper and one sweeper keep single-use and expiry semantics identical everywhere.
+- Fix: Use framework/oauth/flow_states.py: new_flow_state() to start a flow, consume_flow_state() to use it, and the oauth_flow_state_reaper job for expiry. Add a flow_kind there rather than a new table.
+- Good example in the tree: `framework/slack/user_links.py`
+
+Violation (`framework/rules_fixture.py`):
+
+```python
+import sqlalchemy as sa
+
+from framework.database.base import Base
+from framework.database.migration_models import OAuthFlowState
+
+
+class GithubOAuthState(Base):
+    __tablename__ = "github_oauth_states"
+
+
+SWEEP = sa.text("DELETE FROM oauth_flow_states WHERE expires_at < now()")
+
+
+def pending(session):
+    return session.get(OAuthFlowState, "x")
+```
+
+Compliant (`framework/rules_fixture.py`):
+
+```python
+from framework.oauth.flow_states import consume_flow_state, new_flow_state
+
+NOTE = "oauth_flow_states is described here, but no query runs"
+
+
+async def finish(session, state, now):
+    session.add(new_flow_state(kind="connection", state=state, expires_at=now, created_at=now))
+    return await consume_flow_state(session, kind="connection", state=state, now=now)
+```
+
+Compliant (`framework/oauth/flow_states.py`):
+
+```python
+import sqlalchemy as sa
+
+from framework.database.migration_models import OAuthFlowState
+
+SWEEP = sa.text("DELETE FROM oauth_flow_states WHERE expires_at < statement_timestamp()")
+
+
+def key(state_hash: str):
+    return OAuthFlowState.state_hash == state_hash
+```
 
 <a id="data_7_outbox_overload"></a>
 

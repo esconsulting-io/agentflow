@@ -51,7 +51,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import environment as envvars
 from framework.database.connection import get_database, validate_tenant_name
-from framework.database.migration_models import McpCredential, McpOauthState, McpRegisteredOauthClient
+from framework.database.migration_models import McpCredential, McpRegisteredOauthClient
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp.credentials import (
     McpCredentialRecord,
@@ -65,6 +65,13 @@ from framework.mcp.models import (
     validate_oauth_scopes_string,
 )
 from framework.mcp.service import OAUTH_FLOW_FAILURE_CLIENT_SETUP_CHANGED, McpService, McpServiceError
+from framework.oauth.flow_states import (
+    complete_consumed_flow,
+    fail_pending_flow,
+    load_flow_state,
+    new_flow_state,
+    required,
+)
 from framework.oauth.protocol import (
     OAuthClient,
     OAuthOriginError,
@@ -669,23 +676,12 @@ async def revoke_oauth_credentials(
     return "revoked" if "revoked" in outcomes else "not_supported"
 
 
-async def _delete_expired_states(session: AsyncSession, *, now: datetime) -> None:
-    current_pending_grant = sa.exists().where(
-        McpCredential.server_id == McpOauthState.server_id,
-        McpCredential.user_id == McpOauthState.user_id,
-        McpCredential.credential_scope == "user",
-        McpCredential.auth_type == "oauth",
-        McpCredential.oauth_grant_id == McpOauthState.credential_grant_id,
-        McpCredential.status == "pending_projection",
-    )
-    await session.execute(
-        sa.delete(McpOauthState).where(
-            McpOauthState.expires_at < now,
-            ~sa.and_(
-                McpOauthState.consumed_at.is_not(None), McpOauthState.flow_status == "pending", current_pending_grant
-            ),
-        )
-    )
+_STATE_TTL = timedelta(seconds=OAUTH_STATE_TTL_SECONDS)
+
+
+def _flow_credential_scope(row: Any) -> CredentialScope:
+    # A tenant-wide grant has no member; a member grant always names one (ck_oauth_flow_states_user).
+    return "user" if row.user_id is not None else "tenant"
 
 
 @dataclass(frozen=True)
@@ -837,7 +833,7 @@ async def start_authorization(
         raise _redacted("Failed to encrypt MCP OAuth state payload")
 
     now = utc_now_aware()
-    expires_at = now + timedelta(seconds=OAUTH_STATE_TTL_SECONDS)
+    expires_at = now + _STATE_TTL
 
     def authorization_url_for_state(state: str) -> str:
         return build_authorization_url(
@@ -851,7 +847,6 @@ async def start_authorization(
         )
 
     async def persist(session: AsyncSession) -> tuple[str, str]:
-        await _delete_expired_states(session, now=now)
         for _attempt in range(_STATE_INSERT_ATTEMPTS):
             state = (
                 build_direct_callback_state(tenant_id=direct_callback_tenant)
@@ -860,13 +855,13 @@ async def start_authorization(
             )
             authorization_url = authorization_url_for_state(state)
             session.add(
-                McpOauthState(
+                new_flow_state(
+                    kind="mcp_server",
                     state=state,
                     server_id=server.id,
-                    credential_scope=credential_scope,
-                    user_id=user_id,
+                    user_id=user_id if credential_scope == "user" else None,
                     redirect_uri=redirect_uri,
-                    encrypted_payload=encrypted_payload,
+                    payload=encrypted_payload,
                     expires_at=expires_at,
                     created_at=now,
                 )
@@ -912,8 +907,7 @@ async def _read_oauth_state_binding(
     now = utc_now_aware()
 
     async def fetch(read_session: AsyncSession) -> OauthStateBinding | None:
-        result = await read_session.execute(sa.select(McpOauthState).where(McpOauthState.state == state))
-        row: Any = result.scalar_one_or_none()
+        row = await load_flow_state(read_session, kind="mcp_server", state=state)
         if row is None or (not include_consumed and row.consumed_at is not None):
             return None
         if row.expires_at <= now:
@@ -940,10 +934,10 @@ async def _read_oauth_state_binding(
                 return None
         return OauthStateBinding(
             server_id=str(row.server_id),
-            credential_scope=cast(CredentialScope, row.credential_scope),
+            credential_scope=_flow_credential_scope(row),
             user_id=row.user_id,
-            redirect_uri=row.redirect_uri,
-            flow_status=cast(Literal["pending", "completed", "failed"], getattr(row, "flow_status", "pending")),
+            redirect_uri=required(row.redirect_uri, "redirect_uri"),
+            flow_status=cast(Literal["pending", "completed", "failed"], row.flow_status),
         )
 
     if session is not None:
@@ -963,13 +957,10 @@ async def peek_oauth_completion_url(*, state: str) -> str | None:
         return None
     now = utc_now_aware()
     async with (await get_database()).async_session_factory() as raw_session:
-        result = await cast(AsyncSession, raw_session).execute(
-            sa.select(McpOauthState).where(McpOauthState.state == state)
-        )
-        row: Any = result.scalar_one_or_none()
+        row = await load_flow_state(cast(AsyncSession, raw_session), kind="mcp_server", state=state)
     if row is None or row.expires_at <= now or row.consumed_at is not None:
         return None
-    payload = decrypt_mcp_credential_payload(row.encrypted_payload)
+    payload = decrypt_mcp_credential_payload(row.payload)
     if not isinstance(payload, dict):
         raise _redacted("MCP OAuth state payload is malformed")
     completion_url = payload.get("completion_url")
@@ -982,12 +973,10 @@ async def validate_authorization_response_issuer(*, state: str, issuer: str | No
     """Bind a callback issuer to the encrypted flow before handing its code to the app."""
     async with (await get_database()).async_session_factory() as raw_session:
         session = cast(AsyncSession, raw_session)
-        row: Any = (
-            await session.execute(sa.select(McpOauthState).where(McpOauthState.state == state).with_for_update())
-        ).scalar_one_or_none()
+        row = await load_flow_state(session, kind="mcp_server", state=state, for_update=True)
         if row is None or row.consumed_at is not None or row.expires_at <= utc_now_aware():
             raise _redacted("Invalid or expired MCP OAuth state")
-        payload = decrypt_mcp_credential_payload(row.encrypted_payload)
+        payload = decrypt_mcp_credential_payload(row.payload)
         if not isinstance(payload, dict):
             raise _redacted("MCP OAuth state payload is malformed")
         expected = payload.get("authorization_server")
@@ -1000,7 +989,7 @@ async def validate_authorization_response_issuer(*, state: str, issuer: str | No
         except ValueError as exc:
             raise _redacted(str(exc)) from exc
         payload["issuer_validated"] = True
-        row.encrypted_payload = encrypt_mcp_credential_payload(payload)
+        row.payload = encrypt_mcp_credential_payload(payload)
         await session.commit()
 
 
@@ -1032,19 +1021,18 @@ async def _consume_state(
     redirect_uri: str,
 ) -> _ConsumedState:
     now = utc_now_aware()
-    result = await session.execute(sa.select(McpOauthState).where(McpOauthState.state == state).with_for_update())
-    row: Any = result.scalar_one_or_none()
+    row = await load_flow_state(session, kind="mcp_server", state=state, for_update=True)
     if (
         row is None
         or str(row.server_id) != server_id
-        or row.credential_scope != credential_scope
+        or _flow_credential_scope(row) != credential_scope
         or row.user_id != user_id
         or row.redirect_uri != redirect_uri
         or row.consumed_at is not None
         or row.expires_at <= now
     ):
         raise _redacted("Invalid or expired MCP OAuth state")
-    payload = decrypt_mcp_credential_payload(row.encrypted_payload)
+    payload = decrypt_mcp_credential_payload(row.payload)
     if not isinstance(payload, dict):
         raise _redacted("MCP OAuth state payload is malformed")
     try:
@@ -1067,7 +1055,7 @@ async def _consume_state(
     client_setup_fingerprint = payload.get("client_setup_fingerprint")
     row.consumed_at = now
     # Authorization has ended; the same bounded TTL now covers processing, never a second code claim.
-    row.expires_at = now + timedelta(seconds=OAUTH_STATE_TTL_SECONDS)
+    row.expires_at = now + _STATE_TTL
     return _ConsumedState(
         server_id=server_id,
         credential_scope=credential_scope,
@@ -1231,7 +1219,7 @@ async def exchange_authorization_pending_completion(
             # Only this exchange owns the consumed claim; a rejected replay must never fail it.
             consumed.state_row.flow_status = "failed"
             consumed.state_row.failure_reason = reason
-            consumed.state_row.expires_at = utc_now_aware() + timedelta(seconds=OAUTH_STATE_TTL_SECONDS)
+            consumed.state_row.expires_at = utc_now_aware() + _STATE_TTL
             await active_session.commit()
 
         owns_client = client is None
@@ -1346,18 +1334,14 @@ async def mark_oauth_flow_failed(
     safe_reason = reason if reason in {"provider_denied", "exchange_failed", "invalid_callback"} else "exchange_failed"
 
     async def mark(write_session: AsyncSession) -> None:
-        conditions = [McpOauthState.state == state, McpOauthState.flow_status == "pending"]
-        if only_unconsumed:
-            conditions.append(McpOauthState.consumed_at.is_(None))
-        await write_session.execute(
-            sa.update(McpOauthState)
-            .where(*conditions)
-            .values(
-                flow_status="failed",
-                failure_reason=safe_reason,
-                consumed_at=utc_now_aware(),
-                expires_at=utc_now_aware() + timedelta(seconds=OAUTH_STATE_TTL_SECONDS),
-            )
+        await fail_pending_flow(
+            write_session,
+            kind="mcp_server",
+            state=state,
+            reason=safe_reason,
+            now=utc_now_aware(),
+            keep_for=_STATE_TTL,
+            only_unconsumed=only_unconsumed,
         )
 
     if session is not None:
@@ -1373,20 +1357,10 @@ async def mark_oauth_flow_completed(*, state: str, session: AsyncSession | None 
     """Mark a consumed direct flow complete after its user tool projection is stored."""
 
     async def mark(write_session: AsyncSession) -> None:
-        result = await write_session.execute(
-            sa.update(McpOauthState)
-            .where(
-                McpOauthState.state == state,
-                McpOauthState.flow_status == "pending",
-                McpOauthState.consumed_at.is_not(None),
-            )
-            .values(
-                flow_status="completed",
-                failure_reason=None,
-                expires_at=utc_now_aware() + timedelta(seconds=OAUTH_STATE_TTL_SECONDS),
-            )
+        changed = await complete_consumed_flow(
+            write_session, kind="mcp_server", state=state, now=utc_now_aware(), keep_for=_STATE_TTL
         )
-        if cast(sa.CursorResult[Any], result).rowcount != 1:
+        if changed != 1:
             raise McpOauthFlowError("MCP OAuth flow changed before completion")
 
     if session is not None:

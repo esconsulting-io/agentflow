@@ -53,6 +53,7 @@ from framework.mcp.models import (
     validate_uuid_string,
 )
 from framework.mcp.server_updates import retire_credentials_after_server_update, write_server_update
+from framework.oauth.flow_states import fail_pending_server_flows
 from framework.security.redaction import redact_text
 from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.services.execution_locks import acquire_locks, agent_lock_key, tool_lock_key
@@ -433,15 +434,8 @@ async def _require_reconnect_after_oauth_client_change(server_id: str, *, sessio
         """),
         {"server_id": server_id, "updated_at": now},
     )
-    await session.execute(
-        sa.text("""
-            UPDATE mcp_oauth_states
-            SET flow_status = 'failed', failure_reason = :failure_reason, consumed_at = :consumed_at
-            WHERE server_id = :server_id
-              AND flow_status = 'pending'
-              AND consumed_at IS NULL
-        """),
-        {"server_id": server_id, "failure_reason": OAUTH_FLOW_FAILURE_CLIENT_SETUP_CHANGED, "consumed_at": now},
+    await fail_pending_server_flows(
+        session, server_id=server_id, reason=OAUTH_FLOW_FAILURE_CLIENT_SETUP_CHANGED, now=utc_now_aware()
     )
 
 

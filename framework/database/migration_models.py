@@ -1642,23 +1642,76 @@ class SlackWorkspaceAccess(Base):
     )
 
 
-class SlackOAuthState(Base):
-    """Short-lived Slack OAuth CSRF state bound to a tenant admin install flow."""
+class OAuthFlowState(Base):
+    """One short-lived, single-use OAuth authorization flow, for every integration that runs one.
 
-    __tablename__ = "slack_oauth_states"
+    The row is keyed by the SHA-256 of the ``state`` sent to the provider, so the raw state is never stored.
+    ``flow_kind`` names the integration and decides which subject columns are set. ``payload`` holds the
+    kind's remaining fields; anything secret in it is ciphertext. Only ``framework/oauth/flow_states.py``
+    reads or writes this table (rule DATA-7/oauth-flow-state-store), and the ``oauth_flow_state_reaper``
+    job deletes expired rows.
+    """
+
+    __tablename__ = "oauth_flow_states"
     __mapper_args__ = {"eager_defaults": True}
 
-    state: Mapped[str] = mapped_column(String(512), primary_key=True)
-    bot_id: Mapped[uuid.UUID] = mapped_column(
-        postgresql.UUID(as_uuid=True), ForeignKey("slack_bots.id"), nullable=False
+    state_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    flow_kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    bot_id: Mapped[uuid.UUID | None] = mapped_column(
+        postgresql.UUID(as_uuid=True), ForeignKey("slack_bots.id", ondelete="CASCADE"), nullable=True
     )
-    admin_user_id: Mapped[str] = mapped_column(String(255), nullable=False)
-    redirect_uri: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    server_id: Mapped[uuid.UUID | None] = mapped_column(
+        postgresql.UUID(as_uuid=True), ForeignKey("mcp_servers.id", ondelete="CASCADE"), nullable=True
+    )
+    provider_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    credential_grant_id: Mapped[uuid.UUID | None] = mapped_column(postgresql.UUID(as_uuid=True), nullable=True)
+    redirect_uri: Mapped[str | None] = mapped_column(Text, nullable=True)
+    payload: Mapped[Any] = mapped_column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    flow_status: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default=sa.text("'pending'::character varying")
+    )
+    failure_reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
-    __table_args__ = (Index("idx_slack_oauth_states_expires", "expires_at"),)
+    __table_args__ = (
+        CheckConstraint("state_hash ~ '^[0-9a-f]{64}$'", name="ck_oauth_flow_states_state_hash"),
+        CheckConstraint(
+            "flow_kind IN ('slack_install', 'slack_user_link', 'mcp_server', 'connection')",
+            name="ck_oauth_flow_states_flow_kind",
+        ),
+        CheckConstraint(
+            "flow_status IN ('pending', 'completed', 'failed')",
+            name="ck_oauth_flow_states_flow_status",
+        ),
+        CheckConstraint("jsonb_typeof(payload) = 'object'", name="ck_oauth_flow_states_payload"),
+        CheckConstraint(
+            "user_id IS NULL OR (user_id = btrim(user_id) AND user_id <> '')",
+            name="ck_oauth_flow_states_user",
+        ),
+        CheckConstraint(
+            "(flow_kind = 'slack_install' AND bot_id IS NOT NULL AND payload ? 'tenant_id' AND user_id IS NOT NULL) "
+            "OR (flow_kind = 'slack_user_link' AND bot_id IS NOT NULL AND payload ? 'tenant_id' "
+            "AND user_id LIKE 'afp:v1:human:%' AND redirect_uri IS NOT NULL) "
+            "OR (flow_kind = 'mcp_server' AND server_id IS NOT NULL AND redirect_uri IS NOT NULL) "
+            "OR (flow_kind = 'connection' AND provider_id IS NOT NULL AND user_id IS NOT NULL "
+            "AND redirect_uri IS NOT NULL)",
+            name="ck_oauth_flow_states_subject",
+        ),
+        CheckConstraint(
+            "credential_grant_id IS NULL OR flow_kind = 'mcp_server'",
+            name="ck_oauth_flow_states_grant",
+        ),
+        Index("idx_oauth_flow_states_expires_at", "expires_at"),
+        Index(
+            "idx_oauth_flow_states_mcp_server",
+            "server_id",
+            "user_id",
+            postgresql_where=sa.text("flow_kind = 'mcp_server'"),
+        ),
+    )
 
 
 class SlackUserLink(Base):
@@ -1703,60 +1756,6 @@ class SlackUserLink(Base):
             postgresql_where=sa.text("is_active"),
         ),
         Index("idx_slack_user_links_email", "slack_team_id", "email"),
-    )
-
-
-class SlackUserLinkOAuthState(Base):
-    """Short-lived hashed state for a human Slack OIDC self-link flow."""
-
-    __tablename__ = "slack_user_link_oauth_states"
-    __mapper_args__ = {"eager_defaults": True}
-
-    id: Mapped[uuid.UUID] = mapped_column(
-        postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()")
-    )
-    state_hash: Mapped[str] = mapped_column(String(64), nullable=False)
-    tenant_id: Mapped[str] = mapped_column(String(255), nullable=False)
-    principal_id: Mapped[str] = mapped_column(String(255), nullable=False)
-    bot_id: Mapped[uuid.UUID] = mapped_column(
-        postgresql.UUID(as_uuid=True),
-        ForeignKey("slack_bots.id", ondelete="CASCADE", name="fk_slack_user_link_state_bot"),
-        nullable=False,
-    )
-    expected_slack_team_id: Mapped[str] = mapped_column(String(64), nullable=False)
-    redirect_uri: Mapped[str] = mapped_column(String(2048), nullable=False)
-    nonce_hash: Mapped[str] = mapped_column(String(64), nullable=False)
-    encrypted_code_verifier: Mapped[str] = mapped_column(Text, nullable=False)
-    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
-
-    __table_args__ = (
-        sa.CheckConstraint(
-            "state_hash = btrim(state_hash) AND length(state_hash) = 64",
-            name="ck_slack_link_state_hash",
-        ),
-        sa.CheckConstraint(
-            "tenant_id = btrim(tenant_id) AND tenant_id <> ''",
-            name="ck_slack_link_state_tenant",
-        ),
-        sa.CheckConstraint(
-            "principal_id = btrim(principal_id) AND principal_id LIKE 'afp:v1:human:%'",
-            name="ck_slack_link_state_principal",
-        ),
-        sa.CheckConstraint(
-            "expected_slack_team_id = btrim(expected_slack_team_id) AND expected_slack_team_id <> ''",
-            name="ck_slack_link_state_team",
-        ),
-        sa.CheckConstraint(
-            "redirect_uri = btrim(redirect_uri) AND redirect_uri <> ''",
-            name="ck_slack_link_state_redirect",
-        ),
-        sa.CheckConstraint(
-            "nonce_hash = btrim(nonce_hash) AND length(nonce_hash) = 64",
-            name="ck_slack_link_nonce_hash",
-        ),
-        sa.UniqueConstraint("state_hash", name="uq_slack_user_link_oauth_state_hash"),
-        Index("idx_slack_user_link_oauth_states_expires", "expires_at"),
     )
 
 
@@ -3742,42 +3741,6 @@ class McpRegisteredOauthClient(Base):
     __table_args__ = (
         CheckConstraint("client_key ~ '^[0-9a-f]{64}$'", name="check_mcp_registered_oauth_client_key"),
         CheckConstraint("jsonb_typeof(encrypted_payload) = 'object'", name="check_mcp_registered_oauth_client_payload"),
-    )
-
-
-class McpOauthState(Base):
-    """Short-lived MCP OAuth authorization-flow state."""
-
-    __tablename__ = "mcp_oauth_states"
-    __mapper_args__ = {"eager_defaults": True}
-
-    state: Mapped[str] = mapped_column(String(255), primary_key=True)
-    server_id: Mapped[uuid.UUID] = mapped_column(
-        postgresql.UUID(as_uuid=True), ForeignKey("mcp_servers.id", ondelete="CASCADE"), nullable=False
-    )
-    credential_grant_id: Mapped[uuid.UUID | None] = mapped_column(postgresql.UUID(as_uuid=True), nullable=True)
-    credential_scope: Mapped[str] = mapped_column(String(16), nullable=False)
-    user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    redirect_uri: Mapped[str] = mapped_column(Text, nullable=False)
-    encrypted_payload: Mapped[Any] = mapped_column(JSONB, nullable=False)
-    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    flow_status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
-    failure_reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
-
-    __table_args__ = (
-        CheckConstraint("credential_scope IN ('tenant', 'user')", name="check_mcp_oauth_states_scope"),
-        CheckConstraint(
-            "flow_status IN ('pending', 'completed', 'failed')",
-            name="check_mcp_oauth_states_flow_status",
-        ),
-        CheckConstraint(
-            "(credential_scope = 'tenant' AND user_id IS NULL) OR "
-            "(credential_scope = 'user' AND user_id IS NOT NULL AND user_id = btrim(user_id) AND user_id <> '')",
-            name="check_mcp_oauth_states_user_scope",
-        ),
-        Index("idx_mcp_oauth_states_expires_at", "expires_at"),
     )
 
 
@@ -6135,34 +6098,6 @@ class ConnectionModel(Base):
             unique=True,
             postgresql_where=sa.text("owner_kind = 'workspace' AND is_default"),
         ),
-    )
-
-
-class ConnectionOauthState(Base):
-    """A pending, single-use OAuth authorization flow for a member connecting a provider account."""
-
-    __tablename__ = "connection_oauth_states"
-
-    state: Mapped[str] = mapped_column(String(255), primary_key=True)
-    provider_id: Mapped[str] = mapped_column(String(128), nullable=False)
-    user_id: Mapped[str] = mapped_column(String(255), nullable=False)
-    requested_capabilities: Mapped[Any] = mapped_column(JSONB, nullable=False)
-    requested_scopes: Mapped[Any] = mapped_column(JSONB, nullable=False)
-    redirect_uri: Mapped[str] = mapped_column(Text, nullable=False)
-    completion_url: Mapped[str] = mapped_column(Text, nullable=False)
-    verifier_ciphertext: Mapped[str] = mapped_column(Text, nullable=False)
-    key_id: Mapped[str] = mapped_column(String(64), nullable=False)
-    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
-
-    __table_args__ = (
-        CheckConstraint("user_id = btrim(user_id) AND user_id <> ''", name="check_connection_oauth_states_user"),
-        CheckConstraint(
-            "jsonb_typeof(requested_capabilities) = 'array' AND jsonb_typeof(requested_scopes) = 'array'",
-            name="check_connection_oauth_states_arrays",
-        ),
-        Index("idx_connection_oauth_states_expires_at", "expires_at"),
     )
 
 

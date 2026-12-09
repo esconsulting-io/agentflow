@@ -54,6 +54,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.memory import maintenance_progress, sleep_time
 from framework.memory.maintenance_progress import MaintenanceReconciliation
 from framework.memory.sleep_time import sleep_time_enabled
+from framework.oauth import flow_states as oauth_flow_states
 from framework.services import goal_continuation_reconciliation
 from framework.services.goal_service import GoalService
 from framework.services.prompt_composition_service import handle_prompt_composition
@@ -92,6 +93,7 @@ DEFAULT_SCHEDULED_JOBS: tuple[dict[str, Any], ...] = (
     {"job_type": "runtime_scope_policy_snapshot_reaper", "schedule": "15 4 * * *", "timezone": "UTC"},
     {"job_type": "conversation_wake_budget_reaper", "schedule": "*/15 * * * *", "timezone": "UTC"},
     {"job_type": "wiki_page_version_reaper", "schedule": "30 4 * * *", "timezone": "UTC"},
+    {"job_type": "oauth_flow_state_reaper", "schedule": "*/15 * * * *", "timezone": "UTC"},
     {"job_type": "sleep_time_maintenance_reconciliation", "schedule": "*/15 * * * *", "timezone": "UTC"},
     {"job_type": "scheduled_job_execution_reaper", "schedule": "0 5 * * *", "timezone": "UTC"},
     {"job_type": "slack_event_receipt_reaper", "schedule": "10 5 * * *", "timezone": "UTC"},
@@ -434,6 +436,12 @@ async def handle_client_request_fence_reaper(tenant_id: str, config: dict[str, A
     }
 
 
+async def handle_oauth_flow_state_reaper(_tenant_id: str, config: dict[str, Any]) -> dict[str, Any]:
+    """Delete expired OAuth flow states (Slack, Slack user link, MCP, connections) in bounded batches."""
+    result = await _reap(oauth_flow_states.DELETE_EXPIRED_BATCH, {}, config)
+    return {"deleted_flow_states": result.deleted, "backlog_may_remain": result.backlog_may_remain}
+
+
 async def handle_system_kb_reindex(tenant_id: str, config: dict[str, Any]) -> dict[str, Any]:
     """Enqueue effectful system-KB work onto the durable batch worker."""
     force_rebuild = config.get("force_rebuild", False)
@@ -539,6 +547,7 @@ def register_all_handlers() -> None:
     register_job_handler("runtime_scope_policy_snapshot_reaper", handle_runtime_scope_policy_snapshot_reaper)
     register_job_handler("conversation_wake_budget_reaper", handle_conversation_wake_budget_reaper)
     register_job_handler("wiki_page_version_reaper", handle_wiki_page_version_reaper)
+    register_job_handler("oauth_flow_state_reaper", handle_oauth_flow_state_reaper)
     register_job_handler("sleep_time_maintenance_reconciliation", handle_sleep_time_maintenance_reconciliation)
     register_job_handler("scheduled_job_execution_reaper", handle_scheduled_job_execution_reaper)
     register_job_handler("slack_event_receipt_reaper", handle_slack_event_receipt_reaper)
