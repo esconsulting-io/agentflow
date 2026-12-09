@@ -2,9 +2,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from framework.billing import assistant_metadata
+from framework.billing.assistant_metadata import build_assistant_metadata
 from framework.observability.request_debug import DEBUG_CAPTURE_METRIC_KEY
 from framework.services import timeline_service
-from framework.services.timeline_service import _terminal_outcome_metadata, build_assistant_metadata
+from framework.services.timeline_service import _terminal_outcome_metadata
 
 
 @pytest.mark.parametrize(
@@ -203,7 +205,7 @@ def test_build_assistant_metadata_logs_provider_derivation_miss(monkeypatch: pyt
 
 
 def test_build_assistant_metadata_derives_provider_from_model_prefix(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(timeline_service, "get_model_provider", lambda _model, default=None: default)
+    monkeypatch.setattr(assistant_metadata, "get_model_provider", lambda _model, default=None: default)
     metric = SimpleNamespace(
         id="metric_call_4",
         conversation_id="conv_1",
@@ -229,7 +231,7 @@ def test_build_assistant_metadata_handles_provider_lookup_failure(monkeypatch: p
     def raise_lookup_error(_model, default=None):
         raise RuntimeError("registry unavailable")
 
-    monkeypatch.setattr(timeline_service, "get_model_provider", raise_lookup_error)
+    monkeypatch.setattr(assistant_metadata, "get_model_provider", raise_lookup_error)
     monkeypatch.setattr(
         timeline_service.logger,
         "warning",
@@ -262,6 +264,7 @@ def test_build_assistant_metadata_handles_provider_lookup_failure(monkeypatch: p
                     "model": "openai/gpt-5.4-mini",
                     "error": "registry unavailable",
                 },
+                "exc_info": True,
             },
         )
     ]

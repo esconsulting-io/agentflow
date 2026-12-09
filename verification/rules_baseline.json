@@ -586,7 +586,6 @@
       "framework/services/slack_integration_service.py": 1,
       "framework/services/slide_deck_jobs.py": 1,
       "framework/services/tenant_config_service.py": 4,
-      "framework/services/timeline_service.py": 1,
       "framework/slack/follow_up_prompts.py": 1,
       "framework/streaming/capacity.py": 3,
       "framework/streaming/conversation_stream_notifications.py": 3,
@@ -1044,7 +1043,6 @@
       "framework/agents/tool_executor.py": 10,
       "framework/llm/litellm_service.py": 5,
       "framework/services/tenant_llm_service.py": 8,
-      "framework/services/timeline_service.py": 5,
       "framework/streaming/artifact_middleware.py": 11,
       "framework/tools/tool.py": 1
     },
