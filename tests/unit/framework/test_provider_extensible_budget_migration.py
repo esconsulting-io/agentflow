@@ -166,19 +166,11 @@ def test_budget_migration_installs_staged_activation_without_rewriting_history()
 
 
 def test_budget_orm_contract_matches_partition_and_tenant_local_keys() -> None:
-    from framework.database.migration_models import (
-        BudgetCapacityGrant,
-        BudgetCounterEvent,
-        BudgetMonthlyBalance,
-        BudgetOperation,
-        BudgetOperationCounter,
-        BudgetProjectionCursor,
-        LLMUsageEvent,
-        PersistenceOutbox,
-        UsageDailyRollup,
-    )
+    from framework.database.migration_models import Base, LLMUsageEvent, PersistenceOutbox
 
-    balance = BudgetMonthlyBalance.__table__
+    # The 0195 tables are retired (no ORM class); their physical metadata stays until the DROP migration.
+    tables = Base.metadata.tables
+    balance = tables["budget_monthly_balances"]
     assert set(balance.primary_key.columns) == {balance.c.period_start, balance.c.counter_key}
     assert "tenant_id" not in balance.c
     assert {
@@ -193,21 +185,21 @@ def test_budget_orm_contract_matches_partition_and_tenant_local_keys() -> None:
     } <= set(balance.c.keys())
 
     for table in (
-        BudgetCapacityGrant.__table__,
-        BudgetOperation.__table__,
-        BudgetOperationCounter.__table__,
-        BudgetCounterEvent.__table__,
+        tables["budget_capacity_grants"],
+        tables["budget_operations"],
+        tables["budget_operation_counters"],
+        tables["budget_counter_events"],
     ):
         assert table.dialect_options["postgresql"]["partition_by"] == "RANGE (period_start)"
         assert "tenant_id" not in table.c
-    assert UsageDailyRollup.__table__.dialect_options["postgresql"]["partition_by"] == "RANGE (usage_day)"
+    assert tables["usage_daily_rollups"].dialect_options["postgresql"]["partition_by"] == "RANGE (usage_day)"
 
-    operation = BudgetOperation.__table__
+    operation = tables["budget_operations"]
     assert {"tenant_shard_key", "policy_digest", "redis_epoch", "outcome_certainty"} <= set(operation.c.keys())
     recovery_index = next(index for index in operation.indexes if index.name == "budget_operations_recovery_idx")
     assert "planned" in str(recovery_index.dialect_options["postgresql"]["where"])
 
-    grant = BudgetCapacityGrant.__table__
+    grant = tables["budget_capacity_grants"]
     grant_recovery_index = next(index for index in grant.indexes if index.name == "budget_capacity_grants_recovery_idx")
     assert tuple(column.name for column in grant_recovery_index.columns) == (
         "period_start",
@@ -215,8 +207,8 @@ def test_budget_orm_contract_matches_partition_and_tenant_local_keys() -> None:
         "expires_at",
         "grant_id",
     )
-    assert "redis_capacity_returned" in BudgetCounterEvent.__table__.c
-    assert set(BudgetProjectionCursor.__table__.c.keys()) == {
+    assert "redis_capacity_returned" in tables["budget_counter_events"].c
+    assert set(tables["budget_projection_cursors"].c.keys()) == {
         "projection_name",
         "cursor_created_at",
         "cursor_event_id",

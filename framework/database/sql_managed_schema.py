@@ -1,10 +1,58 @@
 """Physical metadata for SQL-managed tenant tables and retained migration evidence.
 
 Historical migrations own their triggers, privileges, sequence ownership and backfills.
+
+``RETIRED_TABLES`` are still created by historical migrations but nothing reads or writes them: they keep physical
+metadata here only so schema-drift checks match the database until their DROP migration lands. They have no ORM
+class. ``RETAINED_EVIDENCE_TABLES`` are archives nothing reads that are kept as financial evidence and never dropped.
+``UNREFERENCED_TABLE_ALLOWLIST`` names the live tables that no application code names because database
+triggers maintain them. Each value is ``"<case>: <reason>"`` with a waiver case that DATA-6/unreferenced-table
+(``rules/data_6_unreferenced_table.py``) declares.
 """
 
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
+
+# Retired: the 0195 budget schema (dormant since 0199) and one-time migration evidence (0158, 0212, 0231, 0252) that
+# nothing reads.
+# DROP migration: follows the first stable release that no longer reads budget_monthly_balances (CQ-011).
+RETIRED_TABLES: dict[str, str] = {
+    "budget_capacity_grants": "retired: dormant 0195 provider-extensible budget schema; no reader or writer",
+    "budget_counter_events": "retired: dormant 0195 provider-extensible budget schema; no reader or writer",
+    "budget_dimension_set_members": "retired: dormant 0195 provider-extensible budget schema; no reader or writer",
+    "budget_dimension_sets": "retired: dormant 0195 provider-extensible budget schema; no reader or writer",
+    "budget_legacy_capture": "retired: one-time capture written by migration 0195; no reader",
+    "budget_monthly_balances": "retired: dormant 0195 balances; read_budget_status now reads the funder authority",
+    "budget_operation_counters": "retired: dormant 0195 provider-extensible budget schema; no reader or writer",
+    "budget_operations": "retired: dormant 0195 provider-extensible budget schema; no reader or writer",
+    "budget_projection_cursors": "retired: dormant 0195 provider-extensible budget schema; no reader or writer",
+    "budget_redis_state": "retired: singleton seeded by migration 0195; no reader or writer",
+    "budget_reporting_lineage_members": "retired: child of budget_reporting_lineages; no reader or writer",
+    "budget_reporting_lineages": "retired: single legacy lineage seeded by migration 0212; no reader",
+    "budget_schema_state": "retired: singleton seeded by migration 0195; no reader or writer",
+    "budget_subjects": "retired: subjects seeded by migration 0212; no reader or writer",
+    "guardrail_assignment_runtime_backfill": "retired: 0158 downgrade-only marker; no reader or writer",
+    "guardrail_runtime_catalog_backfill": "retired: 0158 downgrade-only marker; no reader or writer",
+    "legacy_attempt_cutoff": "retired: 0231 cutoff, folded into budget_opening_attempts by 0388; no reader",
+    "system_catalog_state": "retired: 0252 singleton; no reader or writer",
+    "usage_daily_rollups": "retired: dormant 0195 rollups, superseded by usage_summary_*; no reader or writer",
+    "usage_rollup_events": "retired: dormant 0195 rollup ledger, superseded by usage_summary_*; no reader or writer",
+}
+
+# Kept on purpose although nothing reads them: archives of financial evidence. Never dropped.
+RETAINED_EVIDENCE_TABLES: dict[str, str] = {
+    "legacy_estimate_conflict_archive": "retained-evidence: retained financial evidence (decision 2026-12-08)",
+    "legacy_usage_outbox_archive": "retained-evidence: retained financial evidence (decision 2026-12-08)",
+    "rejected_admission_usage_archive": "retained-evidence: retained financial evidence (decision 2026-12-08)",
+}
+
+# Live tables no application code names: database triggers maintain them.
+UNREFERENCED_TABLE_ALLOWLIST: dict[str, str] = {
+    "budget_cutover_rebuild_receipts": "trigger-maintained: 0388 cutover evidence; financial_cohort_immutable guard",
+    "budget_opening_attempts": "trigger-maintained: 0388 financial cohort; financial_cohort_immutable guards it",
+    "budget_opening_receipts": "trigger-maintained: 0388 financial cohort; financial_cohort_immutable guards it",
+    "icon_asset_references": "trigger-maintained: sync_icon_asset_references (0448) on every icon-bearing table",
+}
 
 
 def declare_sql_managed_tables(metadata: sa.MetaData) -> None:
@@ -15,6 +63,11 @@ def declare_sql_managed_tables(metadata: sa.MetaData) -> None:
     _declare_funder_policy_tables(metadata)
     _declare_backfill_and_exposure_tables(metadata)
     _declare_retained_evidence_tables(metadata)
+    _declare_retired_budget_identity_tables(metadata)
+    _declare_retired_budget_balance_tables(metadata)
+    _declare_retired_budget_operation_tables(metadata)
+    _declare_retired_budget_counter_tables(metadata)
+    _declare_retired_usage_archives(metadata)
 
 
 def _declare_budget_and_catalog_tables(metadata: sa.MetaData) -> None:
@@ -564,4 +617,532 @@ def _declare_retained_evidence_tables(metadata: sa.MetaData) -> None:
         sa.Column("lease_owner", sa.String(64)),
         sa.Column("lease_expires_at", sa.DateTime(timezone=True)),
         sa.CheckConstraint("id = 1", name="system_catalog_state_singleton"),
+    )
+
+
+def _declare_retired_budget_identity_tables(metadata: sa.MetaData) -> None:
+    """``RETIRED_TABLES``: 0195 budget subjects, dimension sets, reporting lineages and singletons."""
+    # Opaque provider-owned enforcement or attribution identity.
+    sa.Table(
+        "budget_subjects",
+        metadata,
+        sa.Column("subject_key", sa.Text, primary_key=True),
+        sa.Column("provider", sa.Text, nullable=False),
+        sa.Column("subject_type", sa.Text, nullable=False),
+        sa.Column("subject_id", sa.Text, nullable=False),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+        sa.CheckConstraint(
+            "provider <> '' AND provider = btrim(provider) AND subject_type <> '' AND subject_type = "
+            "btrim(subject_type) AND subject_id <> '' AND subject_id = btrim(subject_id)",
+            name="budget_subjects_identity_check",
+        ),
+        sa.CheckConstraint(
+            "length(subject_key) = 64",
+            name="budget_subjects_key_check",
+        ),
+        sa.UniqueConstraint("provider", "subject_type", "subject_id"),
+    )
+    # Canonical registered dimension tuple used by counters and rollups.
+    sa.Table(
+        "budget_dimension_sets",
+        metadata,
+        sa.Column("dimension_set_key", sa.Text, primary_key=True),
+        sa.Column("schema_version", sa.SmallInteger, nullable=False),
+        sa.Column("dimensions", postgresql.JSONB, nullable=False),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+        sa.CheckConstraint(
+            "length(dimension_set_key) = 64 AND schema_version > 0 AND jsonb_typeof(dimensions) = 'object'",
+            name="budget_dimension_sets_check",
+        ),
+    )
+    # Typed member projection for indexed dimension reads.
+    sa.Table(
+        "budget_dimension_set_members",
+        metadata,
+        sa.Column(
+            "dimension_set_key",
+            sa.Text,
+            sa.ForeignKey("budget_dimension_sets.dimension_set_key", ondelete="CASCADE"),
+            primary_key=True,
+        ),
+        sa.Column("dimension_name", sa.Text, primary_key=True),
+        sa.Column("dimension_value", sa.Text, nullable=False),
+        sa.CheckConstraint(
+            "dimension_name <> '' AND dimension_name = btrim(dimension_name) AND dimension_value <> '' AND "
+            "dimension_value = btrim(dimension_value)",
+            name="budget_dimension_set_members_check",
+        ),
+    )
+    # Immutable call-time reporting ancestry document.
+    sa.Table(
+        "budget_reporting_lineages",
+        metadata,
+        sa.Column("lineage_key", sa.Text, primary_key=True),
+        sa.Column("schema_version", sa.SmallInteger, nullable=False),
+        sa.Column("lineage_document", postgresql.JSONB, nullable=False),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+        sa.CheckConstraint(
+            "length(lineage_key) = 64 AND schema_version > 0 AND jsonb_typeof(lineage_document) = 'array'",
+            name="budget_reporting_lineages_check",
+        ),
+    )
+    # Typed immutable lineage member used by entitlement-bound reports.
+    sa.Table(
+        "budget_reporting_lineage_members",
+        metadata,
+        sa.Column(
+            "lineage_key",
+            sa.Text,
+            sa.ForeignKey("budget_reporting_lineages.lineage_key", ondelete="CASCADE"),
+            primary_key=True,
+        ),
+        sa.Column("ordinal", sa.SmallInteger, primary_key=True),
+        sa.Column("provider", sa.Text, nullable=False),
+        sa.Column("subject_type", sa.Text, nullable=False),
+        sa.Column("subject_id", sa.Text, nullable=False),
+        sa.CheckConstraint(
+            "ordinal >= 0 AND provider <> '' AND provider = btrim(provider) AND subject_type <> '' AND "
+            "subject_type = btrim(subject_type) AND subject_id <> '' AND subject_id = btrim(subject_id)",
+            name="budget_reporting_lineage_members_check",
+        ),
+    )
+    # Fenced resumable activation state for one tenant database.
+    sa.Table(
+        "budget_schema_state",
+        metadata,
+        sa.Column("singleton_id", sa.SmallInteger, primary_key=True, server_default=sa.text("1")),
+        sa.Column("state", sa.Text, nullable=False),
+        sa.Column("owner_generation", sa.BigInteger, nullable=False, server_default=sa.text("0")),
+        sa.Column("compatible_writer_generation", sa.BigInteger, nullable=False, server_default=sa.text("0")),
+        sa.Column("source_snapshot", postgresql.JSONB, nullable=True),
+        sa.Column("source_cursor", postgresql.JSONB, nullable=True),
+        sa.Column("stable_boundary", postgresql.JSONB, nullable=True),
+        sa.Column("rows_captured", sa.BigInteger, nullable=False, server_default=sa.text("0")),
+        sa.Column("rows_backfilled", sa.BigInteger, nullable=False, server_default=sa.text("0")),
+        sa.Column("rows_replayed", sa.BigInteger, nullable=False, server_default=sa.text("0")),
+        sa.Column("policy_digest", sa.Text, nullable=True),
+        sa.Column("reconciliation_digest", sa.Text, nullable=True),
+        sa.Column("error_state", postgresql.JSONB, nullable=True),
+        sa.Column("lease_owner", sa.Text, nullable=True),
+        sa.Column("lease_expires_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("activated_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+        sa.CheckConstraint(
+            "owner_generation >= 0 AND compatible_writer_generation >= 0 AND rows_captured >= 0 AND "
+            "rows_backfilled >= 0 AND rows_replayed >= 0",
+            name="budget_schema_state_counts_check",
+        ),
+        sa.CheckConstraint(
+            "singleton_id = 1",
+            name="budget_schema_state_singleton_check",
+        ),
+        sa.CheckConstraint(
+            "state IN ( 'schema_ready', 'capture_ready', 'backfilling', 'catching_up', 'validating', "
+            "'cutover_fenced', 'active', 'failed' )",
+            name="budget_schema_state_value_check",
+        ),
+    )
+    # PostgreSQL-authorized Redis admission epoch and recovery fence.
+    sa.Table(
+        "budget_redis_state",
+        metadata,
+        sa.Column("singleton_id", sa.SmallInteger, primary_key=True, server_default=sa.text("1")),
+        sa.Column("redis_epoch", sa.BigInteger, nullable=False, server_default=sa.text("1")),
+        sa.Column("state", sa.Text, nullable=False, server_default=sa.text("'recovering'")),
+        sa.Column("recovery_generation", sa.BigInteger, nullable=False, server_default=sa.text("0")),
+        sa.Column("recovery_digest", sa.Text, nullable=True),
+        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+        sa.CheckConstraint(
+            "redis_epoch > 0 AND recovery_generation >= 0 AND state IN ('active', 'recovering', 'fenced') "
+            "AND (recovery_digest IS NULL OR length(recovery_digest) = 64)",
+            name="budget_redis_state_check",
+        ),
+        sa.CheckConstraint(
+            "singleton_id = 1",
+            name="budget_redis_state_singleton_check",
+        ),
+    )
+
+
+def _declare_retired_budget_balance_tables(metadata: sa.MetaData) -> None:
+    """``RETIRED_TABLES``: 0195 projection cursors, monthly balances and the legacy capture."""
+    # Transactional keyset cursor for an asynchronous budget projection.
+    sa.Table(
+        "budget_projection_cursors",
+        metadata,
+        sa.Column("projection_name", sa.Text, primary_key=True),
+        sa.Column(
+            "cursor_created_at",
+            sa.DateTime(timezone=True),
+            nullable=False,
+            server_default=sa.text("'-infinity'::timestamp with time zone"),
+        ),
+        sa.Column(
+            "cursor_event_id",
+            postgresql.UUID(as_uuid=True),
+            nullable=False,
+            server_default=sa.text("'00000000-0000-0000-0000-000000000000'::uuid"),
+        ),
+        sa.Column("version", sa.BigInteger, nullable=False, server_default=sa.text("1")),
+        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+        sa.CheckConstraint(
+            "projection_name <> '' AND projection_name = btrim(projection_name) AND version > 0",
+            name="budget_projection_cursors_check",
+        ),
+    )
+    # Small authoritative monthly state updated only by refill and settlement folds.
+    sa.Table(
+        "budget_monthly_balances",
+        metadata,
+        sa.Column("period_start", sa.Date, primary_key=True),
+        sa.Column("counter_key", sa.Text, primary_key=True),
+        sa.Column("subject_key", sa.Text, sa.ForeignKey("budget_subjects.subject_key"), nullable=False),
+        sa.Column("counter_kind", sa.Text, nullable=False),
+        sa.Column(
+            "dimension_set_key", sa.Text, sa.ForeignKey("budget_dimension_sets.dimension_set_key"), nullable=False
+        ),
+        sa.Column("monthly_cap_usd", sa.Numeric(20, 8), nullable=False),
+        sa.Column("policy_fingerprint", sa.Text, nullable=False),
+        sa.Column("counter_generation", sa.BigInteger, nullable=False, server_default=sa.text("1")),
+        sa.Column("redis_recovery_generation", sa.BigInteger, nullable=False, server_default=sa.text("0")),
+        sa.Column("published_redis_epoch", sa.BigInteger, nullable=False, server_default=sa.text("0")),
+        sa.Column("committed_cost_usd", sa.Numeric(), nullable=False, server_default=sa.text("0")),
+        sa.Column("unsettled_reserved_usd", sa.Numeric(20, 8), nullable=False, server_default=sa.text("0")),
+        sa.Column("outstanding_granted_usd", sa.Numeric(20, 8), nullable=False, server_default=sa.text("0")),
+        sa.Column("retained_recovery_usd", sa.Numeric(20, 8), nullable=False, server_default=sa.text("0")),
+        sa.Column("settlement_watermark", sa.BigInteger, nullable=False, server_default=sa.text("0")),
+        sa.Column("next_grant_sequence", sa.BigInteger, nullable=False, server_default=sa.text("1")),
+        sa.Column("request_count", sa.BigInteger, nullable=False, server_default=sa.text("0")),
+        sa.Column("over_limit", sa.Boolean, nullable=False, server_default=sa.false()),
+        sa.Column("version", sa.BigInteger, nullable=False, server_default=sa.text("1")),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+        sa.CheckConstraint(
+            "length(counter_key) = 64 AND length(subject_key) = 64 AND length(dimension_set_key) = 64 AND "
+            "length(policy_fingerprint) = 64 AND counter_kind <> '' AND counter_kind = btrim(counter_kind)",
+            name="budget_monthly_balances_key_check",
+        ),
+        sa.CheckConstraint(
+            "monthly_cap_usd >= 0 AND committed_cost_usd >= 0 AND unsettled_reserved_usd >= 0 AND "
+            "outstanding_granted_usd >= 0 AND retained_recovery_usd >= 0",
+            name="budget_monthly_balances_money_check",
+        ),
+        sa.CheckConstraint(
+            "counter_generation > 0 AND redis_recovery_generation >= 0 AND published_redis_epoch >= 0 AND "
+            "settlement_watermark >= 0 AND next_grant_sequence > 0 AND request_count >= 0 AND version > 0",
+            name="budget_monthly_balances_state_check",
+        ),
+        sa.Index("budget_monthly_balances_subject_period_idx", "subject_key", "period_start", "counter_kind"),
+        sa.Index(
+            "budget_monthly_balances_recovery_generation_idx",
+            "redis_recovery_generation",
+            "period_start",
+            "counter_key",
+        ),
+        sa.Index(
+            "budget_monthly_balances_published_epoch_idx",
+            "published_redis_epoch",
+            "period_start",
+            "counter_key",
+        ),
+        sa.Index(
+            "budget_monthly_balances_retained_recovery_idx",
+            "period_start",
+            "counter_key",
+            postgresql_where=sa.text("retained_recovery_usd > 0"),
+        ),
+    )
+    # Bounded transition queue for live legacy spend writes during activation.
+    sa.Table(
+        "budget_legacy_capture",
+        metadata,
+        sa.Column("capture_id", sa.BigInteger, sa.Identity(always=True), primary_key=True),
+        sa.Column("source_table", sa.Text, nullable=False),
+        sa.Column("source_id", sa.Text, nullable=False),
+        sa.Column("source_period_start", sa.Date, nullable=False),
+        sa.Column("source_updated_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("processed_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("captured_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+        sa.CheckConstraint(
+            "source_table IN ('llm_usage_events', 'persistence_outbox') AND source_id <> '' AND source_id = "
+            "btrim(source_id)",
+            name="budget_legacy_capture_source_check",
+        ),
+        sa.UniqueConstraint("source_table", "source_id"),
+        sa.Index(
+            "budget_legacy_capture_pending_idx",
+            "capture_id",
+            postgresql_where=sa.text("processed_at IS NULL"),
+        ),
+    )
+
+
+def _declare_retired_budget_operation_tables(metadata: sa.MetaData) -> None:
+    """``RETIRED_TABLES``: 0195 capacity grants and budget operations."""
+    # Partitioned fenced transfer of durable capacity to one Redis epoch.
+    sa.Table(
+        "budget_capacity_grants",
+        metadata,
+        sa.Column("period_start", sa.Date, primary_key=True),
+        sa.Column(
+            "grant_id", postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()")
+        ),
+        sa.Column("counter_key", sa.Text, nullable=False),
+        sa.Column("counter_generation", sa.BigInteger, nullable=False),
+        sa.Column("policy_fingerprint", sa.Text, nullable=False),
+        sa.Column("redis_epoch", sa.BigInteger, nullable=False),
+        sa.Column("refill_id", postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column("grant_sequence", sa.BigInteger, nullable=False),
+        sa.Column("settlement_watermark", sa.BigInteger, nullable=False),
+        sa.Column("capacity_usd", sa.Numeric(20, 8), nullable=False),
+        sa.Column("reclaimed_capacity_usd", sa.Numeric(20, 8), nullable=False, server_default=sa.text("0")),
+        sa.Column("proof_digest", sa.Text, nullable=False),
+        sa.Column("state", sa.Text, nullable=False, server_default=sa.text("'issued'")),
+        sa.Column("issued_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+        sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("applied_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("reclaimed_at", sa.DateTime(timezone=True), nullable=True),
+        sa.CheckConstraint(
+            "counter_generation > 0 AND redis_epoch > 0 AND grant_sequence > 0 AND settlement_watermark >= 0 "
+            "AND capacity_usd >= 0 AND reclaimed_capacity_usd >= 0 AND reclaimed_capacity_usd <= "
+            "capacity_usd AND length(policy_fingerprint) = 64 AND length(proof_digest) = 64 AND state IN "
+            "('issued', 'applied', 'reclaimed', 'fenced')",
+            name="budget_capacity_grants_check",
+        ),
+        sa.ForeignKeyConstraint(
+            ["period_start", "counter_key"],
+            ["budget_monthly_balances.period_start", "budget_monthly_balances.counter_key"],
+        ),
+        sa.UniqueConstraint("period_start", "counter_key", "counter_generation", "redis_epoch", "grant_sequence"),
+        sa.UniqueConstraint("period_start", "counter_key", "counter_generation", "redis_epoch", "refill_id"),
+        sa.UniqueConstraint("period_start", "proof_digest"),
+        sa.Index(
+            "budget_capacity_grants_recovery_idx",
+            "period_start",
+            "state",
+            "expires_at",
+            "grant_id",
+            postgresql_where=sa.text("state IN ('issued', 'applied')"),
+        ),
+        sa.Index(
+            "budget_capacity_grants_epoch_recovery_idx",
+            "redis_epoch",
+            "period_start",
+            "grant_id",
+            postgresql_where=sa.text("state IN ('issued', 'applied')"),
+        ),
+        postgresql_partition_by="RANGE (period_start)",
+    )
+    # Partitioned append-oriented pre-provider and settlement journal.
+    sa.Table(
+        "budget_operations",
+        metadata,
+        sa.Column("period_start", sa.Date, primary_key=True),
+        sa.Column(
+            "operation_id", postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()")
+        ),
+        sa.Column("event_key", sa.Text, nullable=False),
+        sa.Column("tenant_shard_key", sa.Text, nullable=False),
+        sa.Column("subject_key", sa.Text, sa.ForeignKey("budget_subjects.subject_key"), nullable=False),
+        sa.Column("attribution_subject_key", sa.Text, sa.ForeignKey("budget_subjects.subject_key"), nullable=False),
+        sa.Column("state", sa.Text, nullable=False, server_default=sa.text("'planned'")),
+        sa.Column("policy_id", sa.Text, nullable=False),
+        sa.Column("policy_version", sa.BigInteger, nullable=False),
+        sa.Column("policy_digest", sa.Text, nullable=False),
+        sa.Column("pricing_version", sa.Text, nullable=False),
+        sa.Column("redis_epoch", sa.BigInteger, nullable=False),
+        sa.Column("reservation_token", postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column("attempt_snapshot", postgresql.JSONB, nullable=True),
+        sa.Column("reserved_cost_usd", sa.Numeric(20, 8), nullable=False),
+        sa.Column("actual_cost_usd", sa.Numeric(), nullable=True),
+        sa.Column("actual_over_reserve", sa.Boolean, nullable=False, server_default=sa.false()),
+        sa.Column("outcome_certainty", sa.Text, nullable=False, server_default=sa.text("'not_invoked'")),
+        sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+        sa.Column("provider_started_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("settled_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("released_at", sa.DateTime(timezone=True), nullable=True),
+        sa.CheckConstraint(
+            "length(tenant_shard_key) = 64 AND length(policy_digest) = 64 AND policy_id <> '' AND policy_id "
+            "= btrim(policy_id) AND policy_version > 0 AND pricing_version <> '' AND pricing_version = "
+            "btrim(pricing_version) AND redis_epoch > 0 AND reserved_cost_usd >= 0 AND (attempt_snapshot IS "
+            "NULL OR jsonb_typeof(attempt_snapshot) = 'object') AND (actual_cost_usd IS NULL OR "
+            "actual_cost_usd >= 0) AND state IN ('planned', 'reserved', 'settled', 'proven_no_spend', "
+            "'recovery_required') AND outcome_certainty IN ('not_invoked', 'billable', 'proven_no_spend', "
+            "'uncertain')",
+            name="budget_operations_check",
+        ),
+        sa.UniqueConstraint("period_start", "event_key"),
+        sa.UniqueConstraint("period_start", "reservation_token"),
+        sa.Index(
+            "budget_operations_recovery_idx",
+            "period_start",
+            "expires_at",
+            "operation_id",
+            postgresql_where=sa.text("state IN ('planned', 'reserved', 'recovery_required')"),
+        ),
+        postgresql_partition_by="RANGE (period_start)",
+    )
+
+
+def _declare_retired_budget_counter_tables(metadata: sa.MetaData) -> None:
+    """``RETIRED_TABLES``: 0195 operation counters, counter events and usage rollups."""
+    # Partition-aware reservation allocation for one operation counter.
+    sa.Table(
+        "budget_operation_counters",
+        metadata,
+        sa.Column("period_start", sa.Date, primary_key=True),
+        sa.Column("operation_id", postgresql.UUID(as_uuid=True), primary_key=True),
+        sa.Column("counter_key", sa.Text, primary_key=True),
+        sa.Column("counter_generation", sa.BigInteger, nullable=False),
+        sa.Column("redis_epoch", sa.BigInteger, nullable=False),
+        sa.Column("grant_sequence_watermark", sa.BigInteger, nullable=False),
+        sa.Column("reservation_digest", sa.Text, nullable=False),
+        sa.Column("reserved_cost_usd", sa.Numeric(20, 8), nullable=False),
+        sa.Column("actual_cost_usd", sa.Numeric(), nullable=True),
+        sa.CheckConstraint(
+            "length(counter_key) = 64 AND length(reservation_digest) = 64 AND counter_generation > 0 AND "
+            "redis_epoch > 0 AND grant_sequence_watermark >= 0 AND reserved_cost_usd >= 0 AND "
+            "(actual_cost_usd IS NULL OR actual_cost_usd >= 0)",
+            name="budget_operation_counters_check",
+        ),
+        sa.ForeignKeyConstraint(
+            ["period_start", "operation_id"],
+            ["budget_operations.period_start", "budget_operations.operation_id"],
+            ondelete="CASCADE",
+        ),
+        sa.ForeignKeyConstraint(
+            ["period_start", "counter_key"],
+            ["budget_monthly_balances.period_start", "budget_monthly_balances.counter_key"],
+        ),
+        sa.Index(
+            "budget_operation_counters_reconcile_idx",
+            "period_start",
+            "counter_key",
+            "counter_generation",
+            "operation_id",
+        ),
+        postgresql_partition_by="RANGE (period_start)",
+    )
+    # Partitioned append-only reservation and settlement transition.
+    sa.Table(
+        "budget_counter_events",
+        metadata,
+        sa.Column("period_start", sa.Date, primary_key=True),
+        sa.Column(
+            "event_id", postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()")
+        ),
+        sa.Column("settlement_sequence", sa.BigInteger, sa.Identity(always=True), nullable=False),
+        sa.Column("operation_id", postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column("counter_key", sa.Text, nullable=False),
+        sa.Column("redis_epoch", sa.BigInteger, nullable=False),
+        sa.Column("counter_generation", sa.BigInteger, nullable=False),
+        sa.Column("event_kind", sa.Text, nullable=False),
+        sa.Column("reserved_cost_usd", sa.Numeric(20, 8), nullable=False),
+        sa.Column("actual_cost_usd", sa.Numeric(), nullable=True),
+        sa.Column("redis_capacity_returned", sa.Boolean, nullable=False, server_default=sa.false()),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+        sa.CheckConstraint(
+            "redis_epoch > 0 AND counter_generation > 0 AND reserved_cost_usd >= 0 AND (actual_cost_usd IS "
+            "NULL OR actual_cost_usd >= 0) AND event_kind IN ('reserved', 'settled', 'released', "
+            "'recovery_required', 'correction')",
+            name="budget_counter_events_check",
+        ),
+        sa.ForeignKeyConstraint(
+            ["period_start", "operation_id", "counter_key"],
+            [
+                "budget_operation_counters.period_start",
+                "budget_operation_counters.operation_id",
+                "budget_operation_counters.counter_key",
+            ],
+            ondelete="CASCADE",
+        ),
+        sa.UniqueConstraint("period_start", "operation_id", "counter_key", "event_kind"),
+        sa.Index(
+            "budget_counter_events_watermark_idx",
+            "period_start",
+            "counter_key",
+            "counter_generation",
+            "settlement_sequence",
+        ),
+        postgresql_partition_by="RANGE (period_start)",
+    )
+    # Partitioned rebuildable daily reporting projection.
+    sa.Table(
+        "usage_daily_rollups",
+        metadata,
+        sa.Column("usage_day", sa.Date, primary_key=True),
+        sa.Column("rollup_schema", sa.Text, primary_key=True),
+        sa.Column("lineage_key", sa.Text, sa.ForeignKey("budget_reporting_lineages.lineage_key"), primary_key=True),
+        sa.Column("subject_key", sa.Text, sa.ForeignKey("budget_subjects.subject_key"), primary_key=True),
+        sa.Column("attribution_subject_key", sa.Text, sa.ForeignKey("budget_subjects.subject_key"), primary_key=True),
+        sa.Column(
+            "dimension_set_key", sa.Text, sa.ForeignKey("budget_dimension_sets.dimension_set_key"), primary_key=True
+        ),
+        sa.Column("total_cost_usd", sa.Numeric(), nullable=False, server_default=sa.text("0")),
+        sa.Column("embedding_cost_usd", sa.Numeric(), nullable=False, server_default=sa.text("0")),
+        sa.Column("input_tokens", sa.BigInteger, nullable=False, server_default=sa.text("0")),
+        sa.Column("output_tokens", sa.BigInteger, nullable=False, server_default=sa.text("0")),
+        sa.Column("cached_tokens", sa.BigInteger, nullable=False, server_default=sa.text("0")),
+        sa.Column("cache_write_tokens", sa.BigInteger, nullable=False, server_default=sa.text("0")),
+        sa.Column("reasoning_tokens", sa.BigInteger, nullable=False, server_default=sa.text("0")),
+        sa.Column("request_count", sa.BigInteger, nullable=False, server_default=sa.text("0")),
+        sa.Column("source_event_count", sa.BigInteger, nullable=False, server_default=sa.text("0")),
+        sa.Column("source_cost_digest", sa.Text, nullable=True),
+        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+        sa.CheckConstraint(
+            "total_cost_usd >= 0 AND embedding_cost_usd >= 0 AND input_tokens >= 0 AND output_tokens >= 0 "
+            "AND cached_tokens >= 0 AND cache_write_tokens >= 0 AND reasoning_tokens >= 0 AND request_count "
+            ">= 0 AND source_event_count >= 0 AND (source_cost_digest IS NULL OR length(source_cost_digest) "
+            "= 64)",
+            name="usage_daily_rollups_values_check",
+        ),
+        sa.Index(
+            "usage_daily_rollups_subject_day_idx",
+            "subject_key",
+            "usage_day",
+            "rollup_schema",
+            "attribution_subject_key",
+        ),
+        sa.Index(
+            "usage_daily_rollups_attribution_day_idx",
+            "attribution_subject_key",
+            "usage_day",
+            "rollup_schema",
+            "lineage_key",
+        ),
+        postgresql_partition_by="RANGE (usage_day)",
+    )
+    # Idempotency marker for one event-to-rollup projection.
+    sa.Table(
+        "usage_rollup_events",
+        metadata,
+        sa.Column("usage_day", sa.Date, primary_key=True),
+        sa.Column("usage_event_key", sa.Text, primary_key=True),
+        sa.Column("rollup_schema", sa.Text, primary_key=True),
+        sa.Column("dimension_set_key", sa.Text, primary_key=True),
+        sa.Column("applied_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+        postgresql_partition_by="RANGE (usage_day)",
+    )
+
+
+def _declare_retired_usage_archives(metadata: sa.MetaData) -> None:
+    """``RETIRED_TABLES``: 0230 evidence archives of the legacy usage outbox and estimate conflicts."""
+    # Historical receipts excluded from accounting by migration 0230, not replayable jobs.
+    sa.Table(
+        "legacy_usage_outbox_archive",
+        metadata,
+        sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True),
+        sa.Column("archived_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+        sa.Column("source_row", postgresql.JSONB, nullable=False),
+    )
+    # Fixed historical synthetic-estimate conflicts; evidence only, never replayed.
+    sa.Table(
+        "legacy_estimate_conflict_archive",
+        metadata,
+        sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True),
+        sa.Column("archived_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+        sa.Column("source_row", postgresql.JSONB, nullable=False),
+        sa.Column("durable_row", postgresql.JSONB, nullable=False),
     )

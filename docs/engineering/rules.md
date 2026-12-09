@@ -32,6 +32,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [DATA-2/naive-clock](#data_2_naive_clock) | UTC-naive clock helper | ratchet | visitor |
 | [DATA-5/raw-liveness-predicate](#data_5_raw_liveness_predicate) | liveness spelled from a paired lifecycle flag instead of the model's live() | block | visitor |
 | [DATA-6/table](#data_6_table) | SQLAlchemy Table declared outside the model files | block | visitor |
+| [DATA-6/unreferenced-table](#data_6_unreferenced_table) | declared table that no code reads or writes | block | script |
 | [DATA-7/reaper-batch](#data_7_reaper_batch) | retention delete is not a bounded LIMIT ... SKIP LOCKED batch | block | visitor |
 | [DATA-1/closed-vocabulary](#data_1_closed_vocabulary) | string status/type/kind column without a closed vocabulary | ratchet | script |
 | [DATA-2/naive-timestamp](#data_2_naive_timestamp) | DateTime without a time zone | ratchet | script |
@@ -1555,6 +1556,18 @@ from framework.database.migration_models import Job
 
 QUERY_TABLE = Job.__table__
 ```
+
+<a id="data_6_unreferenced_table"></a>
+
+## DATA-6/unreferenced-table: declared table that no code reads or writes
+
+- Mode: block
+- Detector: script in `rules/data_6_unreferenced_table.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py, scripts/**; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/migration_models.py, framework/database/sql_managed_schema.py, framework/database/table_lifecycle.py
+- Waiver: none
+- Why: Dead tables ship in every tenant database, cost migrations and backups, and read as live: a reader of a dead table silently returns nothing (CQ-011).
+- Fix: Delete the table (ORM model or Table() and a DROP migration). If it must stay until a DROP migration, list it in RETIRED_TABLES; if it is kept as evidence, list it in RETAINED_EVIDENCE_TABLES; if database triggers maintain it, list it in UNREFERENCED_TABLE_ALLOWLIST. All three live in framework/database/sql_managed_schema.py and need a reason.
+- Good example in the tree: `framework/database/sql_managed_schema.py`
 
 <a id="data_7_reaper_batch"></a>
 

@@ -11,9 +11,12 @@ DYNAMIC = (
     _.do_ping,  # SQLAlchemy dialect hook (framework/database/asyncpg_dialect.py) called by the pool's pre-ping
     _.get_tokenizer,  # chonkie embedding-handler hook (framework/knowledge/chunking.py)
     _.model_post_init,  # pydantic model hook
+    _.RETAINED_EVIDENCE_TABLES,  # read from source by rules/data_6_unreferenced_table.py (DATA-6), never imported
+    _.RETIRED_TABLES,  # read from source by rules/data_6_unreferenced_table.py (DATA-6), never imported
     _.register_scoped_config_section,  # extension contribution API, documented in docs/scope-references.md
     _.server_info_stamp,  # overrides the MCP SDK server property that stamps server identity
     _.set_exc_info,  # ddtrace span interface implemented by the no-op span (framework/observability/_noop.py)
+    _.UNREFERENCED_TABLE_ALLOWLIST,  # read from source by rules/data_6_unreferenced_table.py (DATA-6), never imported
     _.YouTubeClientSingleton,  # registered by the @client decorator; resolved by name "youtube"
 )
 
