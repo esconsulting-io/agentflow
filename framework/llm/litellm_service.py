@@ -54,9 +54,6 @@ import uuid
 import warnings
 
 from config.settings import (
-    AGENTFLOW_BUDGET_REDIS_MAX_CONNECTIONS,
-    AGENTFLOW_BUDGET_REDIS_POOL_WAIT_MS,
-    AGENTFLOW_BUDGET_REDIS_SOCKET_TIMEOUT_MS,
     DEFAULT_LLM_CONCURRENCY_LIMIT,
     LITELLM_TIMEOUT,
     LLM_RATE_LIMIT_RPM_PER_TENANT,
@@ -69,7 +66,6 @@ from config.settings import (
     LLM_STREAM_RETRY_MAX_DELAY,
     LLM_STREAM_RETRY_MAX_TOTAL,
     LLM_STREAM_TERMINAL_RECEIPT_TIMEOUT,
-    REDIS_URL,
 )
 from framework.billing import (
     dispatch_admission,
@@ -130,6 +126,7 @@ from framework.context.tool_context import (
 )
 from framework.database.connection import require_matching_tenant_identity
 from framework.execution import root_turn_authority
+from framework.llm import counter_redis
 from framework.llm._prompt_cache import (
     _apply_anthropic_history_cache,
     _apply_anthropic_prompt_cache,
@@ -248,7 +245,6 @@ from framework.services.tenant_llm_service import (
 from framework.utils.async_tasks import await_cancellation_safe, fire_and_forget
 from framework.utils.lru_cache import LruCache
 from framework.utils.rate_limit import increment_window_counter
-from framework.utils.redis_pool import SharedRedis
 
 # LiteLLM's ModelResponse Pydantic model defines choices as Union[Choices, StreamingChoices].
 # When serializing non-streaming responses, Pydantic warns that Choices doesn't match
@@ -1595,10 +1591,7 @@ def _emit_llm_histograms_async(
         coro.close()  # avoid "coroutine never awaited" RuntimeWarning
 
 
-# --- Per-tenant budget enforcement ---
-# Actual spend is read from durable usage state (llm_usage_events plus pending
-# record_llm_usage outbox rows). This Redis client holds only the per-minute
-# rate-limit counters; it is never a spend ledger.
+# --- Per-tenant rate limits (counters live in framework.llm.counter_redis) ---
 
 _RATE_LIMIT_WINDOW_SECONDS = 60
 
@@ -1659,39 +1652,6 @@ async def _capture_chat_charge_plan(
     )
 
 
-def _build_budget_redis() -> Any:
-    """One loop's budget and rate-limit counter client, or None when Redis is unset or the client cannot be made."""
-    if not REDIS_URL:
-        return None
-    try:
-        from framework.budget.escrow import create_budget_redis_client
-
-        client = create_budget_redis_client(
-            REDIS_URL,
-            max_connections=AGENTFLOW_BUDGET_REDIS_MAX_CONNECTIONS,
-            pool_wait_seconds=AGENTFLOW_BUDGET_REDIS_POOL_WAIT_MS / 1000,
-            socket_timeout_seconds=AGENTFLOW_BUDGET_REDIS_SOCKET_TIMEOUT_MS / 1000,
-        )
-    except Exception as e:  # noqa: BLE001 - callers decide whether Redis is required
-        logger.warning(f"LLM shared counter Redis unavailable ({e})")
-        return None
-    logger.info(f"Budget enforcement: Redis-backed ({REDIS_URL.split('@')[-1]})")
-    return client
-
-
-# Budget and rate-limit counter clients, one per event loop (``redis.asyncio`` clients are loop-bound).
-budget_redis = SharedRedis(build=_build_budget_redis)
-
-
-def _get_budget_redis() -> Any:
-    return budget_redis.get_nowait()
-
-
-async def close_llm_counter_redis() -> None:
-    """Close the running loop's budget and rate-limit counter client."""
-    await budget_redis.close()
-
-
 def _llmobs_payloads_enabled() -> bool:
     return (
         llmobs.llmobs_active()
@@ -1700,7 +1660,7 @@ def _llmobs_payloads_enabled() -> bool:
 
 
 def _require_budget_redis() -> Any:
-    redis_client = _get_budget_redis()
+    redis_client = counter_redis.get_llm_counter_redis()
     if redis_client is None:
         raise BudgetEnforcementUnavailable(
             "Budget enforcement requires Redis but no budget Redis client is available (REDIS_URL is "

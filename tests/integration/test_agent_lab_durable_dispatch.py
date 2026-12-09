@@ -39,12 +39,11 @@ async def drain_lane_worker(tenant):
 async def fake_lab_provider(monkeypatch):
     from config import settings as config_settings
     from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime
-    from framework.llm import litellm_service
     from framework.utils import redis_pool
 
     redis_url = os.environ["PROVIDER_ACCOUNTING_TEST_REDIS_URL"]
     monkeypatch.setattr(config_settings, "REDIS_URL", redis_url)
-    monkeypatch.setattr(litellm_service, "REDIS_URL", redis_url)
+    monkeypatch.setattr("framework.llm.counter_redis.REDIS_URL", redis_url)
     redis_pool.reset_shared_redis()
     await close_funder_runtime()
     await start_funder_runtime()

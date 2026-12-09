@@ -114,7 +114,7 @@ async def _close_loop_bound_test_clients() -> None:
     async with AsyncExitStack() as clients:
         for module_name, close in (
             ("framework.llm.http_client", "close_shared_http_client"),
-            ("framework.llm.litellm_service", "close_llm_counter_redis"),
+            ("framework.llm.counter_redis", "close_llm_counter_redis"),
             ("framework.utils.redis_pool", "close_shared_redis"),
         ):
             module = sys.modules.get(module_name)
@@ -140,9 +140,9 @@ async def _clean_loop_environment(monkeypatch):
     # and prevents stable test IDs from sharing locks/counters across runs.
     monkeypatch.delenv("REDIS_URL", raising=False)
     monkeypatch.setattr(config_settings, "REDIS_URL", None)
-    litellm_service = sys.modules.get("framework.llm.litellm_service")
-    if litellm_service is not None:
-        monkeypatch.setattr(litellm_service, "REDIS_URL", None)
+    counter_redis = sys.modules.get("framework.llm.counter_redis")
+    if counter_redis is not None:
+        monkeypatch.setattr(counter_redis, "REDIS_URL", None)
     await _close_loop_bound_test_clients()
     _prepare_clean_test_environment()
     async with AsyncExitStack() as cleanup:
@@ -171,9 +171,9 @@ def _service_free_environment(monkeypatch):
 
     monkeypatch.delenv("REDIS_URL", raising=False)
     monkeypatch.setattr(config_settings, "REDIS_URL", None)
-    litellm_service = sys.modules.get("framework.llm.litellm_service")
-    if litellm_service is not None:
-        monkeypatch.setattr(litellm_service, "REDIS_URL", None)
+    counter_redis = sys.modules.get("framework.llm.counter_redis")
+    if counter_redis is not None:
+        monkeypatch.setattr(counter_redis, "REDIS_URL", None)
     _prepare_clean_test_environment()
     yield
     _finish_clean_test_environment()

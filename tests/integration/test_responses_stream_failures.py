@@ -18,7 +18,8 @@ from framework.agents.agent import Agent
 from framework.context.tool_context import clear_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.llm import litellm_service as litellm_service_module
-from framework.llm.litellm_service import LiteLLMService, close_llm_counter_redis
+from framework.llm.counter_redis import close_llm_counter_redis
+from framework.llm.litellm_service import LiteLLMService
 from framework.models.enums import MessageRole
 from framework.models.executable import EventType, ExecutionContext
 from framework.services.tenant_llm_service import get_tenant_llm_service
@@ -213,7 +214,7 @@ async def _run_agent(*, processing_tenant: str, funded_processing_tenant, monkey
     )
     await close_llm_counter_redis()
     monkeypatch.setenv("REDIS_URL", TEST_REDIS_URL)
-    monkeypatch.setattr(litellm_service_module, "REDIS_URL", TEST_REDIS_URL)
+    monkeypatch.setattr("framework.llm.counter_redis.REDIS_URL", TEST_REDIS_URL)
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-responses-eof")
 
     agent = Agent(

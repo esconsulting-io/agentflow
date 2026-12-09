@@ -25,7 +25,7 @@ from framework.database.connection import (
     tenant_context,
 )
 from framework.database.tenant_provisioning import TenantProvisioner
-from framework.llm.litellm_service import close_llm_counter_redis
+from framework.llm.counter_redis import close_llm_counter_redis
 from framework.tenant_discovery import build_tenant_database_url
 from framework.utils.encryption import get_encryption_service
 from tests.fixtures.guardrail_conversations import bound_session_tenant
@@ -478,7 +478,6 @@ async def _agent_runtime(processing_tenant, monkeypatch) -> AsyncIterator[Comple
     from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime
     from framework.context.tool_context import clear_context
     from framework.execution.runtime_partition import bound_scope_partition
-    from framework.llm import litellm_service
     from framework.models.agent_models import AgentConfig
     from framework.services.conversation_service import ConversationService
     from framework.utils import redis_pool
@@ -489,7 +488,7 @@ async def _agent_runtime(processing_tenant, monkeypatch) -> AsyncIterator[Comple
     redis_url = os.environ.get("PROVIDER_ACCOUNTING_TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
     monkeypatch.setenv("REDIS_URL", redis_url)
     monkeypatch.setattr(config_settings, "REDIS_URL", redis_url)
-    monkeypatch.setattr(litellm_service, "REDIS_URL", redis_url)
+    monkeypatch.setattr("framework.llm.counter_redis.REDIS_URL", redis_url)
     redis_pool.reset_shared_redis()
     await close_funder_runtime()
     await start_funder_runtime()

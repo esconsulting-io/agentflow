@@ -21,7 +21,6 @@ import sqlalchemy as sa
 from app.endpoints.llm import _model_option_from_id
 from framework.billing.code_pricing import code_catalog_rate_card
 from framework.database.connection import get_database
-from framework.llm import litellm_service as litellm_service_module
 from framework.llm.litellm_service import LiteLLMService
 from framework.llm.model_registry import ModelSpec
 from framework.llm.providers import litellm_transport
@@ -113,7 +112,7 @@ async def _run_turn(
         tenant, disabled_providers=[], enabled_models=[model], updated_by=canonical_test_user_id(user_id)
     )
     monkeypatch.setenv("REDIS_URL", TEST_REDIS_URL)
-    monkeypatch.setattr(litellm_service_module, "REDIS_URL", TEST_REDIS_URL)
+    monkeypatch.setattr("framework.llm.counter_redis.REDIS_URL", TEST_REDIS_URL)
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
     monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
     token = current_auth_principal.set(

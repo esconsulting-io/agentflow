@@ -2750,7 +2750,7 @@ async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_
 
     redis_url = os.environ.get("PROVIDER_ACCOUNTING_TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
     monkeypatch.setenv("REDIS_URL", redis_url)
-    monkeypatch.setattr(llm, "REDIS_URL", redis_url)
+    monkeypatch.setattr("framework.llm.counter_redis.REDIS_URL", redis_url)
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
     principal = authenticated_principal_fixture(
         user_id=canonical_test_user_id(f"eval-recorded-{uuid4().hex}"),

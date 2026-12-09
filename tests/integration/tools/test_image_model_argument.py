@@ -22,7 +22,6 @@ import pytest_asyncio
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, tenant_context
-from framework.llm import litellm_service as llm
 from framework.models.executable import Event, EventType
 from framework.services import image_generation_service as images
 from framework.services.conversation_service import ConversationService
@@ -91,7 +90,7 @@ async def workspace(processing_tenant, funded_processing_tenant, monkeypatch) ->
     redis_url = os.environ.get("PROVIDER_ACCOUNTING_TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
     monkeypatch.setenv("REDIS_URL", redis_url)
     monkeypatch.setattr(config_settings, "REDIS_URL", redis_url)
-    monkeypatch.setattr(llm, "REDIS_URL", redis_url)
+    monkeypatch.setattr("framework.llm.counter_redis.REDIS_URL", redis_url)
     redis_pool.reset_shared_redis()
     await close_funder_runtime()
     await start_funder_runtime()

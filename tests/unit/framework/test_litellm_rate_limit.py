@@ -3,11 +3,8 @@ from __future__ import annotations
 import pytest
 
 from framework.context.tool_context import clear_context, set_auth_principal
-from framework.llm import litellm_service
-from framework.llm.litellm_service import (
-    LLMRateLimitExceeded,
-    admit_llm_request,
-)
+from framework.llm import counter_redis, litellm_service
+from framework.llm.litellm_service import LLMRateLimitExceeded, admit_llm_request
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 _ALICE_USER_ID = canonical_test_user_id("auth0|alice")
@@ -17,9 +14,9 @@ _ALICE_USER_ID = canonical_test_user_id("auth0|alice")
 def _isolate_rate_limit_state(monkeypatch):
     clear_context()
     set_auth_principal(authenticated_principal_fixture(user_id="auth0|alice", tenant_name="tenant-a"))
-    monkeypatch.setattr(litellm_service, "_get_budget_redis", lambda: None)
     monkeypatch.setattr(litellm_service, "LLM_RATE_LIMIT_RPM_PER_TENANT", None)
     monkeypatch.setattr(litellm_service, "LLM_RATE_LIMIT_RPM_PER_USER", None)
+    monkeypatch.setattr(counter_redis, "get_llm_counter_redis", lambda: None)
     yield
     clear_context()
 
@@ -44,27 +41,25 @@ class _RateLimitRedis:
 
 
 async def test_preflight_uses_authenticated_user_id(monkeypatch):
-    captured: dict[str, str | None] = {}
-
-    async def rate_limit(tenant_id: str | None, user_id: str | None, context=None):  # noqa: ARG001
-        captured["rate_limit_user_id"] = user_id
-
+    redis = _RateLimitRedis()
     set_auth_principal(authenticated_principal_fixture(user_id="auth0|subject-user", tenant_name="tenant-a"))
-    monkeypatch.setattr(litellm_service, "_check_llm_rate_limit_for_user", rate_limit)
+    monkeypatch.setattr(litellm_service, "LLM_RATE_LIMIT_RPM_PER_USER", 1)
 
+    monkeypatch.setattr(counter_redis, "get_llm_counter_redis", lambda: redis)
     await admit_llm_request("tenant-a")
 
     expected = canonical_test_user_id("auth0|subject-user")
-    # Monetary admission happens at dispatch arming, not RPM preflight.
-    assert captured == {"rate_limit_user_id": expected}
+    # Monetary admission happens at dispatch arming, not RPM preflight: only the user's RPM counter moved.
+    [key] = redis.store
+    assert key.startswith(f"rate_limit:llm:user:tenant-a:{expected}:")
 
 
 async def test_rate_limit_blocks_and_rolls_back_user_capacity(monkeypatch):
     redis = _RateLimitRedis()
-    monkeypatch.setattr(litellm_service, "_get_budget_redis", lambda: redis)
     monkeypatch.setattr(litellm_service, "LLM_RATE_LIMIT_RPM_PER_TENANT", 1)
     monkeypatch.setattr(litellm_service, "LLM_RATE_LIMIT_RPM_PER_USER", 2)
 
+    monkeypatch.setattr(counter_redis, "get_llm_counter_redis", lambda: redis)
     await admit_llm_request("tenant-a")
     with pytest.raises(LLMRateLimitExceeded) as exc_info:
         await admit_llm_request("tenant-a")
@@ -96,9 +91,8 @@ async def test_rate_limit_reservation_trace_survives_admit_and_block(monkeypatch
     probe that disappears exactly when the limiter bites is worthless.
     """
     redis = _RateLimitRedis()
-    monkeypatch.setattr(litellm_service, "_get_budget_redis", lambda: redis)
     monkeypatch.setattr(litellm_service, "LLM_RATE_LIMIT_RPM_PER_TENANT", 1)
-
+    monkeypatch.setattr(counter_redis, "get_llm_counter_redis", lambda: redis)
     admitted: dict = {}
     await admit_llm_request("tenant-a", response_metadata=admitted)
 

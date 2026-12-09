@@ -375,12 +375,11 @@ async def test_successful_chat_turn_consumes_the_receipts_in_its_input(chat, mon
     """Fails if a foreground /chat turn that read a receipt leaves it pending, so the rerun would repeat it."""
     from config import settings as config_settings
     from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime
-    from framework.llm import litellm_service
     from framework.utils import redis_pool
 
     redis_url = os.environ.get("PROVIDER_ACCOUNTING_TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
     monkeypatch.setattr(config_settings, "REDIS_URL", redis_url)
-    monkeypatch.setattr(litellm_service, "REDIS_URL", redis_url)
+    monkeypatch.setattr("framework.llm.counter_redis.REDIS_URL", redis_url)
     redis_pool.reset_shared_redis()
     await close_funder_runtime()
     await start_funder_runtime()

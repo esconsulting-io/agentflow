@@ -168,7 +168,7 @@ async def test_second_root_wait_survives_worker_and_redis_loss_without_repeating
     ):
         monkeypatch.setattr(settings, setting, True)
     monkeypatch.setenv("OPENROUTER_API_KEY", "local-chain-wire-key")
-    monkeypatch.setattr(litellm_service, "REDIS_URL", settings.REDIS_URL)
+    monkeypatch.setattr("framework.llm.counter_redis.REDIS_URL", settings.REDIS_URL)
     sink = tmp_path / "chain-deliveries.jsonl"
     requests = []
     model = "openrouter/anthropic/claude-sonnet-4.6"

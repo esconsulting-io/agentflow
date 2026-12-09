@@ -43,11 +43,10 @@ from framework.billing.pricing import compute_cost
 from framework.billing.usage_adjustments import LlmUsageAdjustment, insert_llm_usage_adjustment_in_session
 from framework.database.connection import get_database, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
-from framework.llm import litellm_service
+from framework.llm import counter_redis
 from framework.services.outbox_handler_names import HANDLER_RECORD_LLM_USAGE
 from framework.services.outbox_handlers import _record_llm_usage
 from framework.tenant_discovery import build_tenant_database_url
-from framework.utils.redis_pool import SharedRedis
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.process_settings import configure_process_settings
 from tests.integration.api.canonical_usage_columns import (
@@ -101,8 +100,9 @@ _EXECUTION_CHARGE_CONSTRAINT = "llm_usage_events_execution_charge_envelope_check
 @pytest.fixture(autouse=True)
 def _use_real_budget_redis(clean_test_environment, monkeypatch):
     if _CONFIGURED_REDIS_URL:
-        monkeypatch.setattr(litellm_service, "REDIS_URL", _CONFIGURED_REDIS_URL)
-        monkeypatch.setattr(litellm_service, "budget_redis", SharedRedis(build=litellm_service._build_budget_redis))
+        monkeypatch.setattr(counter_redis, "REDIS_URL", _CONFIGURED_REDIS_URL)
+        # Drop clients built before the URL was set so the next counter lookup connects to the real Redis.
+        counter_redis.counter_clients.reset()
 
 
 def _assert_absent(payload: dict[str, object], fields: tuple[str, ...]) -> None:

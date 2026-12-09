@@ -25,8 +25,8 @@ from framework.agents.tool_executor import ToolExecutor
 from framework.context.tool_context import clear_context
 from framework.database.base import ConversationPartData
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.llm import litellm_service as litellm_service_module
-from framework.llm.litellm_service import LiteLLMService, close_llm_counter_redis
+from framework.llm.counter_redis import close_llm_counter_redis
+from framework.llm.litellm_service import LiteLLMService
 from framework.llm.llm_config import LLMGenerationConfig
 from framework.llm.model_registry import get_model_spec
 from framework.models.agent_models import AgentConfig
@@ -333,7 +333,7 @@ async def test_conversation_stored_on_a_retired_bedrock_model_loads_and_continue
     )
     await close_llm_counter_redis()
     monkeypatch.setenv("REDIS_URL", _TEST_REDIS_URL)
-    monkeypatch.setattr(litellm_service_module, "REDIS_URL", _TEST_REDIS_URL)
+    monkeypatch.setattr("framework.llm.counter_redis.REDIS_URL", _TEST_REDIS_URL)
     principal = authenticated_principal_fixture(
         user_id=_STUB_USER_ID, tenant_name=processing_tenant, runtime_budget_context=funded_processing_tenant[0]
     )

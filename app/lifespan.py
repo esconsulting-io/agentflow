@@ -34,8 +34,8 @@ from framework.extensions.api_routes import mount_extension_api_routers
 from framework.extensions.loader import load_configured_extensions
 from framework.extensions.shutdown import run_extension_shutdown_hooks
 from framework.knowledge import kb_registry
+from framework.llm.counter_redis import close_llm_counter_redis
 from framework.llm.http_client import close_shared_http_client, get_shared_http_client, prewarm_provider_connections
-from framework.llm.litellm_service import close_llm_counter_redis
 from framework.llm.provider_metadata_http import close_provider_metadata_client
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp.session_pool import close_mcp_sessions

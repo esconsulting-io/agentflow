@@ -19,8 +19,8 @@ from framework.context.tool_context import clear_context
 from framework.database.base import ConversationPartData
 from framework.database.connection import tenant_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.llm import litellm_service as litellm_service_module
-from framework.llm.litellm_service import LiteLLMService, close_llm_counter_redis
+from framework.llm.counter_redis import close_llm_counter_redis
+from framework.llm.litellm_service import LiteLLMService
 from framework.models.enums import MessageRole
 from framework.models.executable import EventType, ExecutionContext
 from framework.services.conversation_service import ConversationService
@@ -194,7 +194,7 @@ async def _prepare_tenant(processing_tenant: str, model: str, monkeypatch: pytes
     )
     await close_llm_counter_redis()
     monkeypatch.setenv("REDIS_URL", TEST_REDIS_URL)
-    monkeypatch.setattr(litellm_service_module, "REDIS_URL", TEST_REDIS_URL)
+    monkeypatch.setattr("framework.llm.counter_redis.REDIS_URL", TEST_REDIS_URL)
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-responses-store-gate")
     monkeypatch.setenv("XAI_API_KEY", "xai-test-responses-store-gate")
 

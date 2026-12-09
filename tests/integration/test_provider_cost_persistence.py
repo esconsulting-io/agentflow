@@ -34,6 +34,7 @@ from framework.budget.providers import tenant_budget_context
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.llm import litellm_service as litellm_service_module
+from framework.llm.counter_redis import close_llm_counter_redis
 from framework.llm.litellm_service import LiteLLMService
 from framework.llm.providers import litellm_transport
 from framework.observability.usage_context import LLMUsageContext
@@ -161,9 +162,9 @@ async def _prepare_real_runtime_governance(
         enabled_models=[model],
         updated_by=canonical_test_user_id(updated_by),
     )
-    await litellm_service_module.close_llm_counter_redis()
+    await close_llm_counter_redis()
     monkeypatch.setenv("REDIS_URL", TEST_REDIS_URL)
-    monkeypatch.setattr(litellm_service_module, "REDIS_URL", TEST_REDIS_URL)
+    monkeypatch.setattr("framework.llm.counter_redis.REDIS_URL", TEST_REDIS_URL)
 
 
 async def _assert_runtime_cost_persisted(
