@@ -164,7 +164,7 @@ agent is not chatted with, run, delegated to, or assignable as a sub-agent; Main
 | `framework/prompts/block_registry.py` | Prompt block registry, decorators, cache behavior, and metadata |
 | `framework/prompts/runtime_blocks.py` | Prompt block placement into system/user messages and reminders |
 | `config/settings.py` | Centralized configuration |
-| `app/router_catalog.py` | Built-in route group imports used by ASGI |
+| `app/router_catalog.py` | Built-in routers and the order ASGI mounts them in |
 | `pyproject.toml` | Ruff + pytest configuration |
 | `.pre-commit-config.yaml` | Pre-commit hooks (ruff, bandit, detect-private-key) |
 | `docker-compose.yml` | Services: API, Redis, PostgreSQL, Nginx, DataDog |

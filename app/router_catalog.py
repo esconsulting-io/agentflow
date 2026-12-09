@@ -1,6 +1,4 @@
-"""Explicit HTTP router catalog, loaded by ASGI rather than package imports."""
-
-# Endpoints module
+"""Explicit HTTP router catalog: every built-in router and the order ASGI mounts it in."""
 
 # Endpoint modules split out of ``execution`` that register routes on the shared
 # ``execution_router`` / ``internal_execution_router`` objects via decorators.
@@ -25,8 +23,11 @@ from app.endpoints.agent_mcp_exposure import router as agent_mcp_exposure_router
 from app.endpoints.agent_portability import router as agent_portability_router
 from app.endpoints.agent_versions import router as agent_versions_router
 from app.endpoints.agents import router as agents_router
+from app.endpoints.approval import router as approval_router
 from app.endpoints.artifact_type_versions import router as artifact_type_versions_router
 from app.endpoints.artifact_types import router as artifact_types_router
+from app.endpoints.artifact_views import router as artifact_views_router
+from app.endpoints.artifacts import router as artifacts_router
 from app.endpoints.attachments import router as attachments_router, universal_router as universal_attachments_router
 from app.endpoints.batches import router as batches_router
 from app.endpoints.brand_profile import router as brand_profile_router
@@ -47,10 +48,12 @@ from app.endpoints.execution import internal_router as internal_execution_router
 from app.endpoints.files import router as files_router
 from app.endpoints.goal_continuations import router as goal_continuations_internal_router
 from app.endpoints.guardrails import router as guardrails_router
+from app.endpoints.icons import router as icons_router
 from app.endpoints.integration_action_completion import router as integration_action_completion_router
 from app.endpoints.integration_actions import router as integration_actions_router
 from app.endpoints.integration_assignments import router as integration_assignments_router
 from app.endpoints.integrations import router as integrations_router
+from app.endpoints.knowledge_bases import router as knowledge_bases_router
 from app.endpoints.knowledge_bases_catalog import router as knowledge_bases_catalog_router
 from app.endpoints.llm import internal_router as llm_internal_router, router as llm_router
 from app.endpoints.llm_decisions import router as decisions_router
@@ -66,6 +69,7 @@ from app.endpoints.outbox_operations import router as outbox_operations_router
 from app.endpoints.prompt_block_versions import router as prompt_block_versions_router
 from app.endpoints.prompt_blocks import router as prompt_blocks_router
 from app.endpoints.prompts import router as prompts_router
+from app.endpoints.questions import router as questions_router
 from app.endpoints.resource_drafts import router as resource_drafts_router
 from app.endpoints.runs import router as runs_router
 from app.endpoints.runtime_auth import router as runtime_auth_router
@@ -89,83 +93,93 @@ from app.endpoints.tools import router as tools_router
 from app.endpoints.usage import router as usage_router
 from app.endpoints.wiki import router as wiki_router
 
-# Export all routers
-__all__ = [
-    "outbox_operations_router",
-    "decisions_router",
-    "budget_router",
-    "admin_router",
-    "admin_scopes_router",
-    "scopes_runtime_router",
-    "agent_lab_router",
-    "agents_router",
-    "resource_drafts_router",
-    "agent_versions_router",
-    "agent_portability_router",
-    "agent_lab_evaluations_router",
-    "agent_lab_post_promotion_router",
-    "agent_lab_comparisons_router",
-    "agent_lab_datasets_router",
-    "agent_lab_source_changes_router",
-    "conversation_dataset_questions_router",
-    "agent_mcp_exposure_router",
-    "manifests_router",
-    "meta_router",
-    "memory_router",
-    "mention_types_router",
-    "connections_oauth_callback_router",
-    "connections_router",
-    "mcp_oauth_callback_router",
-    "mcp_servers_router",
-    "mcp_connections_router",
-    "mcp_catalog_review_router",
-    "integration_actions_router",
-    "integration_action_completion_router",
-    "integration_assignments_router",
-    "mcp_onboarding_router",
-    "execution_router",
-    "internal_execution_router",
-    "knowledge_bases_catalog_router",
-    "cancellation_router",
-    "delegation_events_router",
-    "attachments_router",
-    "universal_attachments_router",
-    "conversations_router",
-    "prompts_router",
-    "prompt_blocks_router",
-    "prompt_block_versions_router",
-    "runs_router",
-    "runtime_auth_router",
-    "scheduled_jobs_internal_router",
-    "settings_router",
-    "slack_admin_router",
-    "slack_events_router",
-    "teams_router",
-    "slack_user_links_router",
-    "tenant_provisioning_internal_router",
-    "tenant_provisioning_router",
-    "usage_router",
-    "llm_router",
-    "llm_internal_router",
-    "batches_router",
-    "files_router",
-    "goal_continuations_internal_router",
-    "integrations_router",
-    "skills_router",
-    "guardrails_router",
-    "artifact_types_router",
-    "document_viewer_router",
-    "evals_router",
-    "evaluation_configurations_router",
-    "brand_profile_router",
-    "tenant_settings_router",
-    "conversation_topics_router",
-    "toolkits_router",
-    "tools_router",
-    "tool_draft_preview_router",
-    "skill_draft_preview_router",
-    "tool_versions_router",
-    "artifact_type_versions_router",
-    "catalog_origins_router",
-    "wiki_router",
-]
+# Customer-facing routers mount under /api/v1. Internal routers keep fixed
+# paths for M2M callers; / /health /ready stay at root for ALB probes.
+V1_ROUTERS = (
+    resource_drafts_router,
+    icons_router,
+    admin_router,
+    admin_scopes_router,
+    scopes_runtime_router,
+    guardrails_router,
+    agent_lab_router,
+    agents_router,
+    agent_versions_router,
+    agent_portability_router,
+    agent_lab_evaluations_router,
+    agent_lab_post_promotion_router,
+    agent_lab_comparisons_router,
+    agent_lab_datasets_router,
+    agent_lab_source_changes_router,
+    conversation_dataset_questions_router,
+    agent_mcp_exposure_router,
+    approval_router,
+    artifact_types_router,
+    artifacts_router,
+    artifact_views_router,
+    attachments_router,
+    batches_router,
+    brand_profile_router,
+    budget_router,
+    cancellation_router,
+    catalog_origins_router,
+    delegation_events_router,
+    runs_router,
+    conversations_router,
+    document_viewer_router,
+    evals_router,
+    evaluation_configurations_router,
+    execution_router,
+    files_router,
+    integrations_router,
+    knowledge_bases_catalog_router,
+    knowledge_bases_router,
+    llm_router,
+    decisions_router,
+    manifests_router,
+    connections_oauth_callback_router,
+    connections_router,
+    mcp_oauth_callback_router,
+    integration_actions_router,
+    integration_action_completion_router,
+    integration_assignments_router,
+    mcp_servers_router,
+    mcp_connections_router,
+    mcp_catalog_review_router,
+    mcp_onboarding_router,
+    memory_router,
+    mention_types_router,
+    meta_router,
+    prompt_blocks_router,
+    prompt_block_versions_router,
+    prompts_router,
+    questions_router,
+    runtime_auth_router,
+    settings_router,
+    skills_router,
+    slack_admin_router,
+    slack_events_router,
+    teams_router,
+    slack_user_links_router,
+    tenant_provisioning_router,
+    tenant_settings_router,
+    conversation_topics_router,
+    toolkits_router,
+    tools_router,
+    tool_draft_preview_router,
+    skill_draft_preview_router,
+    tool_versions_router,
+    artifact_type_versions_router,
+    universal_attachments_router,
+    usage_router,
+    wiki_router,
+)
+
+INTERNAL_ROUTERS = (
+    outbox_operations_router,
+    tenant_provisioning_internal_router,
+    goal_continuations_internal_router,
+    internal_execution_router,
+    llm_internal_router,
+    scheduled_jobs_internal_router,
+)

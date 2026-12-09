@@ -26,12 +26,6 @@ from app.api_errors import (
     retry_after_from_headers,
 )
 from app.domain_errors import domain_http_exception
-from app.endpoints.approval import router as approval_router
-from app.endpoints.artifact_views import router as artifact_views_router
-from app.endpoints.artifacts import router as artifacts_router
-from app.endpoints.icons import router as icons_router
-from app.endpoints.knowledge_bases import router as knowledge_bases_router
-from app.endpoints.questions import router as questions_router
 from app.lifespan import lifespan
 from app.mcp_server.oauth.config import load_oauth_server_config
 from app.mcp_server.oauth.routes import router as agent_mcp_oauth_router
@@ -42,85 +36,7 @@ from app.middleware.rate_limit import HeavyRouteRateLimitMiddleware
 from app.middleware.request_size_limit import RequestSizeLimitMiddleware, get_max_request_body_bytes
 from app.middleware.tracing_middleware import TracingMiddleware
 from app.openapi_schema import document_json_values, document_sse_models
-from app.router_catalog import (
-    admin_router,
-    admin_scopes_router,
-    agent_lab_comparisons_router,
-    agent_lab_datasets_router,
-    agent_lab_evaluations_router,
-    agent_lab_post_promotion_router,
-    agent_lab_router,
-    agent_lab_source_changes_router,
-    agent_mcp_exposure_router,
-    agent_portability_router,
-    agent_versions_router,
-    agents_router,
-    artifact_type_versions_router,
-    artifact_types_router,
-    attachments_router,
-    batches_router,
-    brand_profile_router,
-    budget_router,
-    cancellation_router,
-    catalog_origins_router,
-    connections_oauth_callback_router,
-    connections_router,
-    conversation_dataset_questions_router,
-    conversation_topics_router,
-    conversations_router,
-    decisions_router,
-    delegation_events_router,
-    document_viewer_router,
-    evals_router,
-    evaluation_configurations_router,
-    execution_router,
-    files_router,
-    goal_continuations_internal_router,
-    guardrails_router,
-    integration_action_completion_router,
-    integration_actions_router,
-    integration_assignments_router,
-    integrations_router,
-    internal_execution_router,
-    knowledge_bases_catalog_router,
-    llm_internal_router,
-    llm_router,
-    manifests_router,
-    mcp_catalog_review_router,
-    mcp_connections_router,
-    mcp_oauth_callback_router,
-    mcp_onboarding_router,
-    mcp_servers_router,
-    memory_router,
-    mention_types_router,
-    meta_router,
-    outbox_operations_router,
-    prompt_block_versions_router,
-    prompt_blocks_router,
-    prompts_router,
-    resource_drafts_router,
-    runs_router,
-    runtime_auth_router,
-    scheduled_jobs_internal_router,
-    scopes_runtime_router,
-    settings_router,
-    skill_draft_preview_router,
-    skills_router,
-    slack_admin_router,
-    slack_events_router,
-    slack_user_links_router,
-    teams_router,
-    tenant_provisioning_internal_router,
-    tenant_provisioning_router,
-    tenant_settings_router,
-    tool_draft_preview_router,
-    tool_versions_router,
-    toolkits_router,
-    tools_router,
-    universal_attachments_router,
-    usage_router,
-    wiki_router,
-)
+from app.router_catalog import INTERNAL_ROUTERS, V1_ROUTERS
 from app.schemas.system import HealthResponse, ReadinessResponse, RootResponse
 from config.settings import local_development_features_enabled, production_like_environment, settings
 from framework.agents.registry_errors import AgentRegistryUnavailable
@@ -772,103 +688,11 @@ async def global_exception_handler(request: Request, exc: Exception):
     return _attach_cors_headers(request, response)
 
 
-# Customer-facing routers mount under /api/v1. Internal routers keep fixed
-# paths for M2M callers; / /health /ready stay at root for ALB probes.
-_V1_ROUTERS = (
-    resource_drafts_router,
-    icons_router,
-    admin_router,
-    admin_scopes_router,
-    scopes_runtime_router,
-    guardrails_router,
-    agent_lab_router,
-    agents_router,
-    agent_versions_router,
-    agent_portability_router,
-    agent_lab_evaluations_router,
-    agent_lab_post_promotion_router,
-    agent_lab_comparisons_router,
-    agent_lab_datasets_router,
-    agent_lab_source_changes_router,
-    conversation_dataset_questions_router,
-    agent_mcp_exposure_router,
-    approval_router,
-    artifact_types_router,
-    artifacts_router,
-    artifact_views_router,
-    attachments_router,
-    batches_router,
-    brand_profile_router,
-    budget_router,
-    cancellation_router,
-    catalog_origins_router,
-    delegation_events_router,
-    runs_router,
-    conversations_router,
-    document_viewer_router,
-    evals_router,
-    evaluation_configurations_router,
-    execution_router,
-    files_router,
-    integrations_router,
-    knowledge_bases_catalog_router,
-    knowledge_bases_router,
-    llm_router,
-    decisions_router,
-    manifests_router,
-    connections_oauth_callback_router,
-    connections_router,
-    mcp_oauth_callback_router,
-    integration_actions_router,
-    integration_action_completion_router,
-    integration_assignments_router,
-    mcp_servers_router,
-    mcp_connections_router,
-    mcp_catalog_review_router,
-    mcp_onboarding_router,
-    memory_router,
-    mention_types_router,
-    meta_router,
-    prompt_blocks_router,
-    prompt_block_versions_router,
-    prompts_router,
-    questions_router,
-    runtime_auth_router,
-    settings_router,
-    skills_router,
-    slack_admin_router,
-    slack_events_router,
-    teams_router,
-    slack_user_links_router,
-    tenant_provisioning_router,
-    tenant_settings_router,
-    conversation_topics_router,
-    toolkits_router,
-    tools_router,
-    tool_draft_preview_router,
-    skill_draft_preview_router,
-    tool_versions_router,
-    artifact_type_versions_router,
-    universal_attachments_router,
-    usage_router,
-    wiki_router,
-)
-
-_INTERNAL_ROUTERS = (
-    outbox_operations_router,
-    tenant_provisioning_internal_router,
-    goal_continuations_internal_router,
-    internal_execution_router,
-    llm_internal_router,
-    scheduled_jobs_internal_router,
-)
-
-
 def _mount_routers() -> None:
     """Attach every router to the FastAPI app under its canonical prefix."""
-    for router in _V1_ROUTERS:
+    for router in V1_ROUTERS:
         app.include_router(router, prefix="/api/v1")
-    for router in _INTERNAL_ROUTERS:
+    for router in INTERNAL_ROUTERS:
         app.include_router(router)
     if settings.AGENT_MCP_SERVER_ENABLED:
         # Agent MCP servers and their OAuth authorization server live at the origin root (/mcp/x/..., /oauth/...,
