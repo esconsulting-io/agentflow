@@ -108,7 +108,6 @@ from framework.services.outbox_service import (
 from framework.services.question_answer_follow_up import enqueue_question_answer_follow_up_job
 from framework.services.run_callback_delivery import RUN_CALLBACK_HANDLER, deliver_run_callback
 from framework.streaming.conversation_stream_notifications import notify_conversation_streams_changed
-from framework.tools.result_cache import CACHED_RESULTS_TABLE
 from framework.utils.datetime_utils import as_utc_aware
 from framework.utils.validation import require_trimmed_str
 
@@ -162,7 +161,11 @@ async def _absorb_integrity_error(exc: IntegrityError, handler: str, payload: di
     return False
 
 
-async def _cleanup_deleted_conversations(payload: dict[str, Any], *, session: AsyncSession) -> OutboxPostCommit:
+async def _cleanup_deleted_conversations(
+    payload: dict[str, Any],
+    *,
+    session: AsyncSession,  # noqa: ARG001 - outbox handler signature; the cascade already removed the cache rows
+) -> OutboxPostCommit:
     from framework.agents.history_rebuilder import (  # noqa: PLC0415  # LAYER-1: cycle, framework.agents.history_rebuilder imports this module at load time
         invalidate_history_caches,
     )
@@ -172,7 +175,8 @@ async def _cleanup_deleted_conversations(payload: dict[str, Any], *, session: As
         raise ValueError("conversation_ids must be a non-empty list of conversation identifiers")
     if get_current_tenant() is None:
         raise RuntimeError("Deleted conversation cleanup requires the worker's tenant database scope")
-    await session.execute(sa.delete(CACHED_RESULTS_TABLE).where(CACHED_RESULTS_TABLE.c.conversation_id.in_(ids)))
+    # cached_results rows already went with their conversations (FK ON DELETE CASCADE, CQ-096);
+    # what is left outside the database is the history caches.
     for conversation_id in ids:
         await invalidate_history_caches(conversation_id)
 

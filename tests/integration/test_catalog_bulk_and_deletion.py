@@ -288,26 +288,33 @@ async def test_parent_reconciliation_cost_counts_and_cycle_rollback(processing_t
 
 
 @pytest.mark.parametrize("count", [1, 20])
-async def test_deleted_conversation_cache_cleanup_uses_one_sql_statement(processing_tenant, cleanup_database, count):
+async def test_deleted_conversation_cache_rows_go_with_the_conversation(processing_tenant, cleanup_database, count):
     from framework.tools.result_cache import CACHED_RESULTS_TABLE
 
     db = cleanup_database
     ids = [str(uuid4()) for _ in range(count)]
+    kept = str(uuid4())
+    kept_cached_id = "cr_" + uuid4().hex[:12]
     async with db.async_session_factory() as session, session.begin():
-        # cached_results.conversation_id references conversations(id).
-        session.add_all([Conversation(id=ident, origin_type="user_chat") for ident in ids])
+        session.add_all([Conversation(id=ident, origin_type="user_chat") for ident in [*ids, kept]])
         await session.flush()
         await session.execute(
             sa.insert(CACHED_RESULTS_TABLE),
-            [{"id": "cr_" + uuid4().hex[:12], "conversation_id": ident, "data": {}} for ident in ids],
+            [{"id": "cr_" + uuid4().hex[:12], "conversation_id": ident, "data": {}} for ident in ids]
+            + [{"id": kept_cached_id, "conversation_id": kept, "data": {}}],
         )
+    async with db.async_session_factory() as session, session.begin():
+        await session.execute(sa.delete(Conversation).where(Conversation.id.in_(ids)))
+    # cached_results.conversation_id is ON DELETE CASCADE: the rows are gone before cleanup runs.
+    async with db.async_session_factory() as session:
+        assert set((await session.scalars(sa.select(CACHED_RESULTS_TABLE.c.id))).all()) == {kept_cached_id}
     await outbox_service.enqueue_outbox(
         outbox_handler_names.HANDLER_CLEANUP_DELETED_CONVERSATIONS, {"conversation_ids": ids}, apply_inline=False
     )
     statements = []
 
     def record(_conn, _cursor, statement, _params, _context, _many):
-        if statement.startswith("DELETE FROM cached_results"):
+        if "cached_results" in statement:
             statements.append(statement)
 
     sa.event.listen(db.engine.sync_engine, "before_cursor_execute", record)
@@ -315,6 +322,6 @@ async def test_deleted_conversation_cache_cleanup_uses_one_sql_statement(process
         assert await outbox_service.drain_outbox() == 1
     finally:
         sa.event.remove(db.engine.sync_engine, "before_cursor_execute", record)
-    assert len(statements) == 1
+    assert statements == []
     async with db.async_session_factory() as session:
-        assert await session.scalar(sa.select(sa.func.count()).select_from(CACHED_RESULTS_TABLE)) == 0
+        assert set((await session.scalars(sa.select(CACHED_RESULTS_TABLE.c.id))).all()) == {kept_cached_id}
