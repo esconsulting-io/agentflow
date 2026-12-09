@@ -18,8 +18,8 @@ def _isolate_rate_limit_state(monkeypatch):
     clear_context()
     set_auth_principal(authenticated_principal_fixture(user_id="auth0|alice", tenant_name="tenant-a"))
     monkeypatch.setattr(litellm_service, "_get_budget_redis", lambda: None)
-    monkeypatch.setattr(litellm_service, "LLM_RATE_LIMIT_RPM_PER_TENANT", 0)
-    monkeypatch.setattr(litellm_service, "LLM_RATE_LIMIT_RPM_PER_USER", 0)
+    monkeypatch.setattr(litellm_service, "LLM_RATE_LIMIT_RPM_PER_TENANT", None)
+    monkeypatch.setattr(litellm_service, "LLM_RATE_LIMIT_RPM_PER_USER", None)
     yield
     clear_context()
 

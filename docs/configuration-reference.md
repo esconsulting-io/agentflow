@@ -73,10 +73,10 @@ Typed `Settings` fields, read once at startup through `config.settings.settings`
 | `CORS_ALLOWED_ORIGIN_REGEX` | str \| None | `None` |  | Regex of allowed CORS origins; None allows localhost/127.0.0.1 on any port when LOCAL_DEVELOPMENT is on, and no regex otherwise. |
 | `CUSTOMER_TOOLKITS_ENABLED` | bool | `True` | capability | Expose the tenant-managed customer toolkit import, list and validate endpoints in this deployment. |
 | `CUSTOMER_TOOLKITS_REQUIRE_SANDBOX_RUNNER` | bool \| None | `None` |  | Require Deno sandbox runner readiness before customer toolkits run; None requires it whenever ENVIRONMENT is not a development environment. |
-| `DD_DOGSTATSD_PORT` | int | `8125` |  | DogStatsD UDP port for Datadog metrics; the runtime reads DD_DOGSTATSD_PORT directly from the environment. |
+| `DD_DOGSTATSD_PORT` | int | `8125` |  | DogStatsD UDP port for Datadog metrics. |
 | `DD_LLMOBS_CAPTURE_CONTENT` | bool | `False` | vendor | Capture raw prompt and tool content in Datadog LLM Observability spans; when off, traces are recorded without content. |
 | `DD_LLMOBS_ENABLED` | bool | `False` | vendor | Datadog LLM Observability; the runtime reads DD_LLMOBS_ENABLED directly from the environment. |
-| `DD_TRACE_ENABLED` | bool | `False` | vendor | Datadog APM tracing and DogStatsD metrics; the runtime reads DD_TRACE_ENABLED directly from the environment, and only true enables them. |
+| `DD_TRACE_ENABLED` | bool | `False` | vendor | Datadog APM tracing and DogStatsD metrics; the runtime reads DD_TRACE_ENABLED directly from the environment in the same boolean dialect. |
 | `DETACHED_RUN_HARD_CEILING_SECONDS` | float | `21600` |  | Wall-clock ceiling in seconds since start after which a detached chat run is cancelled, even while it is still emitting. |
 | `DETACHED_RUN_IDLE_CANCEL_SECONDS` | float | `120` |  | Seconds a detached chat run (no SSE subscriber) may emit no events before it is cancelled; an inactivity timeout, not a duration cap. |
 | `DEV_AUTH_BYPASS` | bool | `False` | development | Development only: requests without a bearer token act as the mock dev user; startup fails outside local development. |
@@ -152,8 +152,8 @@ Read once when `config.settings` (or `config.tenant_database`) is imported, and 
 | `AGENTFLOW_FIRST_PARTY_MODULES` | string | `unset` |  |  |
 | `AGENTFLOW_FOREGROUND_APPROVAL_SUCCESSORS_ENABLED` | bool | `False` | rollout, remove by 0.30.0 | Older reconcilers treat a completed predecessor as failure of the still-waiting run. Enable only after all readers/workers support linked successor checkpoints. |
 | `AGENTFLOW_FOREGROUND_STEP_RECOVERY_ENABLED` | bool | `False` | rollout, remove by 0.30.0 | Capture new approval phases and fully joined ordinary roots; historical work remains outcome-unknown. |
-| `AGENTFLOW_HEAVY_ROUTE_PRINCIPAL_RPM` | string | `"15"` |  |  |
-| `AGENTFLOW_HEAVY_ROUTE_RPM` | string | `"30"` |  |  |
+| `AGENTFLOW_HEAVY_ROUTE_PRINCIPAL_RPM` | int (>= 1) | `15` |  |  |
+| `AGENTFLOW_HEAVY_ROUTE_RPM` | int (>= 0) | `30` |  | 0 turns the per-tenant heavy-route limit off. |
 | `AGENTFLOW_LEGACY_M2M_AUTH_ENABLED` | bool | `True` | rollout, remove by 0.30.0 | legacy direct machine-to-machine authentication path |
 | `AGENTFLOW_PROVIDER_BATCH_HOLD_MARGIN_HOURS` | positive int | `"48"` |  | A native provider batch can still be billed until its provider completion window closes, so its hold outlives the generic unknown window: it expires only after that window (``PROVIDER_BATCH_COMPLETION_WINDOW_HOURS``) plus this margin for providers that finish late and for poll/settlement retries. |
 | `AGENTFLOW_RUNTIME_AUTH_PROVIDER` | string | `"default"` |  |  |
@@ -166,7 +166,7 @@ Read once when `config.settings` (or `config.tenant_database`) is imported, and 
 | `AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED` | bool | `False` | operational | Resume newly active conversations separately from the historical recovery scan. |
 | `AGENTFLOW_TENANT_MAPPING_PROVIDER` | string | `"default"` |  |  |
 | `AGENTFLOW_TOOL_PACKAGES` | string | `"tools"` |  |  |
-| `AGENTFLOW_UNATTENDED_APPROVAL_TIMEOUT_SECONDS` | string | `"86400"` |  | An approval requested by an automated (workflow) run waits this long for the owner (24 hours by default, A7) before it expires with a recorded timeout outcome. Bounded by the shared approval timeout contract (30..86400 seconds). |
+| `AGENTFLOW_UNATTENDED_APPROVAL_TIMEOUT_SECONDS` | int (>= 30, <= 86400) | `86400` |  | An approval requested by an automated (workflow) run waits this long for the owner (24 hours by default, A7) before it expires with a recorded timeout outcome. Bounded by the shared approval timeout contract (30..86400 seconds). |
 | `AGENT_LAB_TRACE_PHASE_RETENTION_DAYS` | positive int | `"21"` |  | Waterfall/debug rows are profiling data, not conversation history. Datadog carries long-tail operational observability; this sidecar keeps short-term UI debugging data on its own retention clock. |
 | `ASYNC_STALE_RECOVERY_MAX_ATTEMPTS` | positive int | `"3"` |  |  |
 | `AUTH0_CLAIM_KEY` | string | `"agentflow"` |  |  |
@@ -180,23 +180,23 @@ Read once when `config.settings` (or `config.tenant_database`) is imported, and 
 | `DEFAULT_EXECUTOR_MAX_WORKERS` | positive int | `"32"` |  | The asyncio default executor (asyncio.to_thread, run_in_executor(None, ...)), set at startup instead of the implicit min(32, cpu + 4). |
 | `EVALUATION_CANDIDATE_CONCURRENCY_LIMIT` | positive int | `"8"` |  | Independently bounded candidate and judge stages per evaluation job. Provider calls also obey LLM_CONCURRENCY_LIMIT and user, tenant and run budget admission. The handoff queue is judge-sized. |
 | `EVALUATION_JUDGE_CONCURRENCY_LIMIT` | positive int | `"4"` |  | Maximum concurrent scoring continuations per evaluation job; also bounds its scoring handoff queue. |
-| `GOAL_ATTENTION_NUDGE_AFTER_SECONDS` | string | `str(GOAL_CONTINUATION_STALE_AFTER_SECONDS)` |  |  |
-| `GOAL_ATTENTION_REMINDER_AFTER_SECONDS` | string | `str(2 * 24 * 60 * 60)` |  |  |
+| `GOAL_ATTENTION_NUDGE_AFTER_SECONDS` | int (>= 1) | `GOAL_CONTINUATION_STALE_AFTER_SECONDS` |  |  |
+| `GOAL_ATTENTION_REMINDER_AFTER_SECONDS` | int (>= 1) | `2 * 24 * 60 * 60` |  |  |
 | `GOAL_BACKGROUND_JOB_MAX_ATTEMPTS` | positive int | `"3"` |  |  |
-| `GOAL_CONTINUATION_RECONCILE_LIMIT` | string | `"25"` |  |  |
-| `GOAL_CONTINUATION_STALE_AFTER_SECONDS` | string | `str(7 * 24 * 60 * 60)` |  |  |
-| `GOAL_DEFAULT_WAIT_CHECK_IN_SECONDS` | string | `str(3 * 24 * 60 * 60)` |  |  |
+| `GOAL_CONTINUATION_RECONCILE_LIMIT` | int (>= 1) | `25` |  |  |
+| `GOAL_CONTINUATION_STALE_AFTER_SECONDS` | int (>= 1) | `7 * 24 * 60 * 60` |  |  |
+| `GOAL_DEFAULT_WAIT_CHECK_IN_SECONDS` | int (>= 1) | `3 * 24 * 60 * 60` |  |  |
 | `GOAL_MAX_BACKGROUND_TURNS_PER_DAY` | positive int | `"20"` |  |  |
 | `GOAL_MAX_BACKGROUND_TURNS_TOTAL` | positive int | `"200"` |  |  |
-| `GOAL_TIMED_CONTINUATION_STALE_GRACE_SECONDS` | string | `"300"` |  |  |
+| `GOAL_TIMED_CONTINUATION_STALE_GRACE_SECONDS` | int (>= 0) | `300` |  |  |
 | `GOAL_UNDECLARED_TURN_DEFAULT_WAIT_SECONDS` | positive int | `"3600"` |  |  |
 | `GUARDRAIL_BACKGROUND_LLM_TIMEOUT_SECONDS` | positive int | `"120"` |  |  |
 | `GUARDRAIL_LLM_TIMEOUT_SECONDS` | positive int | `"15"` |  | Framework code names no model: every LLM call resolves its model through the tenant model waterfall (explicit choice -> tenant Default model -> cheapest enabled model with the call's capabilities). Temperature has no default: an unset temperature is omitted so the provider default applies. |
-| `HISTORY_COMPACTION_THRESHOLD_PCT` | string | `"90"` |  | Compaction threshold as a percentage of the model's context window. Before every model request the exact outbound payload (system prompt, history and tool schemas) plus the reserved output is measured against this share of the window; over it, everything before the current user turn is folded into one handoff summary. |
-| `HISTORY_KEEP_MESSAGES` | string | `"5"` |  | Default number of recent user messages a compaction carries forward verbatim beside the handoff summary (the agent's ``keep_messages`` overrides it). |
-| `HISTORY_RECENT_USER_MESSAGES_MAX_TOKENS` | string | `"20000"` |  | Token budget for those verbatim user messages, newest first. |
-| `HISTORY_SUMMARY_MAX_TOKENS` | string | `"10000"` |  | Summary generation budget. ``SUMMARY_MAX_TOKENS`` caps the summarizer's output; ``SUMMARY_TIMEOUT_SECONDS`` is the hard timeout per summary call. |
-| `HISTORY_SUMMARY_TIMEOUT_SECONDS` | string | `"30"` |  |  |
+| `HISTORY_COMPACTION_THRESHOLD_PCT` | float (> 0.0, <= 100.0) | `90.0` |  | Compaction threshold as a percentage of the model's context window. Before every model request the exact outbound payload (system prompt, history and tool schemas) plus the reserved output is measured against this share of the window; over it, everything before the current user turn is folded into one handoff summary. |
+| `HISTORY_KEEP_MESSAGES` | int (>= 0) | `5` |  | Default number of recent user messages a compaction carries forward verbatim beside the handoff summary (the agent's ``keep_messages`` overrides it). |
+| `HISTORY_RECENT_USER_MESSAGES_MAX_TOKENS` | int (>= 0) | `20000` |  | Token budget for those verbatim user messages, newest first. |
+| `HISTORY_SUMMARY_MAX_TOKENS` | int (>= 1) | `10000` |  | Summary generation budget. ``SUMMARY_MAX_TOKENS`` caps the summarizer's output; ``SUMMARY_TIMEOUT_SECONDS`` is the hard timeout per summary call. |
+| `HISTORY_SUMMARY_TIMEOUT_SECONDS` | float (> 0.0) | `30.0` |  |  |
 | `LITELLM_DEBUG` | bool | `False` | vendor | LiteLLM debug logging |
 | `LITELLM_TIMEOUT` | positive int | `str(math.ceil(LLM_STREAM_FIRST_CHUNK_TIMEOUT))` |  | Request timeout (seconds) for the process-wide LiteLLMService. |
 | `LLM_ACCOUNTING_DB_CONCURRENCY` | positive int | `"4"` |  | Usage-budget reads and durable usage writes share each tenant's SQLAlchemy pool with request traffic. Keep their independent admission limit below the tenant admission limit (default 11; pool_size=1, max_overflow=10) so batch fan-out cannot consume every checkout slot. 2 was sized against a spend read that scanned the tenant-month of llm_usage_events and held its slot for the whole scan; the tenant_month_spend counter makes it a primary-key lookup, so a slot is now held briefly enough to admit more of them without starving requests. |
@@ -205,8 +205,8 @@ Read once when `config.settings` (or `config.tenant_database`) is imported, and 
 | `LLM_BUDGET_PER_USER_ENABLED_DEFAULT` | bool | `True` | capability | default for per-user LLM budgets on new tenants |
 | `LLM_CONCURRENCY_LIMIT` | positive int | `"30"` |  | Local chat/Responses provider capacity. Each tenant can use up to half (rounded up). Durable jobs and bulk chat share the remaining half and leave one tenant slot for foreground traffic. Limits of one permit allow both kinds of work serially. |
 | `LLM_LONG_TOOL_REQUEST_TIMEOUT` | positive float | `"240"` |  | Long-running artifact tools have larger tool-level execution budgets but still use the shared LiteLLM service underneath. Keep the global provider request timeout short for normal chat while letting those tools opt into a larger per-request window. |
-| `LLM_RATE_LIMIT_RPM_PER_TENANT` | string | `"0"` |  | Shared, cross-replica request-per-minute limits for outbound LLM calls. A value <= 0 disables that limiter; the local semaphore above still provides per-process backpressure. |
-| `LLM_RATE_LIMIT_RPM_PER_USER` | string | `"0"` |  |  |
+| `LLM_RATE_LIMIT_RPM_PER_TENANT` | positive int, 0 = off | `unset` |  | Shared, cross-replica request-per-minute limits for outbound LLM calls. Unset or 0 disables that limiter (None); a negative value fails startup. The local semaphore above still provides per-process backpressure. |
+| `LLM_RATE_LIMIT_RPM_PER_USER` | positive int, 0 = off | `unset` |  |  |
 | `LLM_REQUEST_SNAPSHOT_ENABLED` | bool | `True` | operational | Durable capture of the assembled request input (system/developer prefix, serialized tool schema, and the provider request) for every LLM call, enqueued via the same outbox path as the usage event. Default ON; set to false to disable capture entirely. |
 | `LLM_REQUEST_SNAPSHOT_RETENTION_DAYS` | positive int | `"30"` |  | The llm_request_snapshot_reaper scheduled job deletes snapshot rows older than this, then sweeps any blob no longer referenced by a surviving snapshot. |
 | `LLM_STREAM_FIRST_CHUNK_TIMEOUT` | positive float | `"300"` |  | Separate, larger budget for the gap *before the first chunk* — the window where the provider is doing server-side work that emits nothing on the wire (o-series high reasoning effort, large Anthropic extended-thinking blocks, long tool-planning preambles). Applying the tight inter-chunk ``LLM_STREAM_IDLE_TIMEOUT`` here would abort legitimate long reasoning, so the pre-first-chunk wait gets its own, more generous bound. Still finite so a provider that never responds at all can't pin a slot indefinitely. |
@@ -218,10 +218,10 @@ Read once when `config.settings` (or `config.tenant_database`) is imported, and 
 | `LLM_STREAM_RETRY_MAX_TOTAL` | positive float | `"30.0"` |  |  |
 | `LLM_STREAM_TERMINAL_RECEIPT_TIMEOUT` | positive float | `"5"` |  | Total receipt collection after a consumer exits; a chatty provider cannot renew this deadline. |
 | `MAX_SSE_CONNECTIONS` | string | `unset` |  | Deprecated alias: the value of MAX_SSE_CONNECTIONS_PER_REPLICA and MAX_SSE_CONNECTIONS_FLEET when either is unset. Honoured for one release; startup logs a warning while it is set. |
-| `MAX_SSE_CONNECTIONS_FLEET` | string | `LEGACY_MAX_SSE_CONNECTIONS or "200"` |  | Concurrent SSE streams across every replica (Redis sorted set agentflow:sse:active_connections). 0 refuses every stream. Without reachable Redis, production-like environments refuse new streams. |
-| `MAX_SSE_CONNECTIONS_PER_REPLICA` | string | `LEGACY_MAX_SSE_CONNECTIONS or "200"` |  | Concurrent SSE streams in one API process (local semaphore; applies with or without Redis). 0 refuses every stream. |
-| `MAX_SSE_CONNECTIONS_PER_TENANT` | string | `"50"` |  | Concurrent SSE streams per tenant, fleet-wide (Redis). |
-| `MAX_SSE_CONNECTIONS_PER_USER` | string | `"10"` |  | Concurrent SSE streams per user, fleet-wide (Redis). |
+| `MAX_SSE_CONNECTIONS_FLEET` | int (>= 0) | `_LEGACY_SSE_CAP` |  | Concurrent SSE streams across every replica (Redis sorted set agentflow:sse:active_connections). 0 refuses every stream. Without reachable Redis, production-like environments refuse new streams. |
+| `MAX_SSE_CONNECTIONS_PER_REPLICA` | int (>= 0) | `_LEGACY_SSE_CAP` |  | Concurrent SSE streams in one API process (local semaphore; applies with or without Redis). 0 refuses every stream. |
+| `MAX_SSE_CONNECTIONS_PER_TENANT` | int (>= 0) | `50` |  | Concurrent SSE streams per tenant, fleet-wide (Redis). |
+| `MAX_SSE_CONNECTIONS_PER_USER` | int (>= 0) | `10` |  | Concurrent SSE streams per user, fleet-wide (Redis). |
 | `MCP_CATALOG_MAX_CACHE_SECONDS` | positive int | `"3600"` |  | Server freshness hints control refresh scheduling, independently of authorization staleness. |
 | `MCP_TOKEN_REFRESH_LEAD_SECONDS` | positive int | `"600"` |  | Refresh credentials that expire within this lead time on each scan. |
 | `MCP_TOKEN_REFRESH_WORKER_ENABLED` | bool | `True` | operational | Background MCP OAuth token refresh worker. Proactively refreshes active, refreshable oauth credentials before they expire so the request path rarely pays the refresh round trip. Enabled by default; set to false to disable on replicas that should not run it. |
@@ -234,12 +234,12 @@ Read once when `config.settings` (or `config.tenant_database`) is imported, and 
 | `MCP_TOOL_PROJECTION_REFRESH_WORKER_INTERVAL_SECONDS` | positive int | `"60"` |  |  |
 | `MCP_TOOL_PROJECTION_TTL_SECONDS` | positive int | `"900"` |  | Per-user MCP tool projections are refreshed independently from OAuth tokens. Worker replicas refresh stored snapshots; conversation startup performs no remote I/O. |
 | `REDIS_URL` | string | `unset` |  |  |
-| `RETRIEVAL_QUERY_CAPTION_MAX_CHARS` | string | `"600"` |  |  |
-| `RETRIEVAL_QUERY_CAPTION_MAX_IMAGES` | string | `"4"` |  | Caption-first retrieval: when a chat turn carries image attachments, the KB search query text is enriched with a short vision-model caption of each image (instead of dropping the image). These bound the per-turn captioning cost. |
+| `RETRIEVAL_QUERY_CAPTION_MAX_CHARS` | int (>= 1) | `600` |  |  |
+| `RETRIEVAL_QUERY_CAPTION_MAX_IMAGES` | int (>= 0) | `4` |  | Caption-first retrieval: when a chat turn carries image attachments, the KB search query text is enriched with a short vision-model caption of each image (instead of dropping the image). These bound the per-turn captioning cost. |
 | `RUNTIME_SCOPE_PARTITIONING_DRAIN_CONFIRMED` | bool | `False` | rollout, remove by 0.30.0 | operator confirmation that pre-partitioning work drained |
 | `RUNTIME_SCOPE_PARTITIONING_ENABLED` | bool | `False` | rollout, remove by 0.30.0 | runtime scope partitioning cutover |
-| `RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_BATCH_SIZE` | positive int (capped) | `"1000"` |  | Cap each scheduled runtime-policy cleanup transaction so retention cannot produce an unbounded delete or long-running lock footprint. |
-| `RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_RUN_LIMIT` | positive int (capped) | `"10000"` |  | A run may use several independently committed batches to catch up after an outage, but cannot monopolize the worker indefinitely. |
+| `RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_BATCH_SIZE` | positive int (capped) (<= 5000) | `"1000"` |  | Cap each scheduled runtime-policy cleanup transaction so retention cannot produce an unbounded delete or long-running lock footprint. |
+| `RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_RUN_LIMIT` | positive int (capped) (<= 50000) | `"10000"` |  | A run may use several independently committed batches to catch up after an outage, but cannot monopolize the worker indefinitely. |
 | `S3_EXECUTOR_MAX_WORKERS` | positive int | `"16"` |  | The dedicated pool for blocking S3 SDK calls, so long transfers can't starve the default executor. |
 | `SANDBOX_TOOL_THREADPOOL_MAX_WORKERS` | positive int | `"32"` |  |  |
 | `SCHEDULED_JOB_EXECUTION_RETENTION_DAYS` | positive int | `"7"` |  | The scheduled_job_execution_reaper deletes completed and failed scheduler execution rows older than this, keeping each job's latest failure for diagnosis. |

@@ -17,6 +17,7 @@ from ddtrace.trace import tracer as _dd_tracer
 
 from config import environment as envvars
 from config.env_types import parse_bool
+from config.settings import settings
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.backend import MetricsSink, ObservabilityBackend, Span, Tracer
 
@@ -96,7 +97,7 @@ def build_backend(*, metrics: bool, traces: bool, log_correlation: bool, llm_tra
     sink: MetricsSink | None = None
     if metrics and apm:
         host = envvars.DD_AGENT_HOST.get("localhost")
-        port = int(envvars.DD_DOGSTATSD_PORT.get("8125"))
+        port = settings.DD_DOGSTATSD_PORT
         sink = _DogStatsdSink(DogStatsd(host=host, port=port, namespace="agentflow"))
     tracer: Tracer | None = _DdTracer() if traces and apm else None
     llmobs: Any | None = None

@@ -34,28 +34,68 @@ _ASYMMETRIC_JWT_ALGORITHMS = frozenset(
 os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 
 
+def _int_env(name: str, default: int, *, ge: int, le: int | None = None) -> int:
+    """Read an integer environment setting held to ``ge`` (and ``le``); unset is ``default``, a bad value fails fast."""
+    raw = os.getenv(name)
+    if raw is None:
+        value = default
+    else:
+        try:
+            value = int(raw)
+        except ValueError as exc:
+            raise ValueError(f"{name} must be an integer") from exc
+    if value < ge:
+        raise ValueError(f"{name} must be a positive integer" if ge == 1 else f"{name} must be at least {ge}")
+    if le is not None and value > le:
+        raise ValueError(f"{name} must be at most {le}")
+    return value
+
+
 def _positive_int_env(name: str, default: str) -> int:
     """Read a positive integer environment setting, failing fast on bad values."""
-    value = int(os.getenv(name, default))
-    if value <= 0:
-        raise ValueError(f"{name} must be a positive integer")
-    return value
+    return _int_env(name, int(default), ge=1)
 
 
 def _bounded_positive_int_env(name: str, default: str, *, maximum: int) -> int:
     """Read a positive integer capped by a code-owned operational safety limit."""
-    value = _positive_int_env(name, default)
-    if value > maximum:
-        raise ValueError(f"{name} must be at most {maximum}")
+    return _int_env(name, int(default), ge=1, le=maximum)
+
+
+def _optional_positive_int_env(name: str) -> int | None:
+    """Read an opt-in positive limit; unset or ``0`` means off (``None``), and a negative value fails fast."""
+    value = _int_env(name, 0, ge=0)
+    return value or None
+
+
+def _float_env(
+    name: str, default: float, *, gt: float | None = None, ge: float | None = None, le: float | None = None
+) -> float:
+    """Read a finite float environment setting within its bounds; unset is ``default``, a bad value fails fast."""
+    raw = os.getenv(name)
+    if raw is None:
+        value = default
+    else:
+        try:
+            value = float(raw)
+        except ValueError as exc:
+            raise ValueError(f"{name} must be a number") from exc
+    if not math.isfinite(value):
+        raise ValueError(f"{name} must be a finite number")
+    if gt is not None and value <= gt:
+        raise ValueError(f"{name} must be greater than {gt:g}")
+    if ge is not None and value < ge:
+        raise ValueError(f"{name} must be at least {ge:g}")
+    if le is not None and value > le:
+        raise ValueError(f"{name} must be at most {le:g}")
     return value
 
 
 def _positive_finite_float_env(name: str, default: str) -> float:
     """Read a finite positive setting before creating budgets, timers, or retry loops."""
-    value = float(os.getenv(name, default))
-    if not math.isfinite(value) or value <= 0.0:
-        raise ValueError(f"{name} must be a finite float greater than 0")
-    return value
+    try:
+        return _float_env(name, float(default), gt=0.0)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a finite float greater than 0") from exc
 
 
 def _optional_deadline_seconds_env(name: str) -> float | None:
@@ -64,9 +104,12 @@ def _optional_deadline_seconds_env(name: str) -> float | None:
     A negative or non-finite value is a typo rather than a choice, so it fails
     fast instead of silently becoming "no deadline" or "expire immediately".
     """
-    value = float(os.getenv(name) or "0")
-    if not math.isfinite(value) or value < 0.0:
-        raise ValueError(f"{name} must be a finite number of seconds, or 0 to disable")
+    if not os.getenv(name):
+        return None
+    try:
+        value = _float_env(name, 0.0, ge=0.0)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a finite number of seconds, or 0 to disable") from exc
     return value or None
 
 
@@ -135,14 +178,14 @@ def _goal_feature_tenant_allowlist_env() -> frozenset[str] | None:
 
 
 GOAL_FEATURE_TENANT_ALLOWLIST = _goal_feature_tenant_allowlist_env()
-GOAL_CONTINUATION_STALE_AFTER_SECONDS = int(os.getenv("GOAL_CONTINUATION_STALE_AFTER_SECONDS", str(7 * 24 * 60 * 60)))
-GOAL_TIMED_CONTINUATION_STALE_GRACE_SECONDS = int(os.getenv("GOAL_TIMED_CONTINUATION_STALE_GRACE_SECONDS", "300"))
-GOAL_CONTINUATION_RECONCILE_LIMIT = int(os.getenv("GOAL_CONTINUATION_RECONCILE_LIMIT", "25"))
-GOAL_ATTENTION_NUDGE_AFTER_SECONDS = int(
-    os.getenv("GOAL_ATTENTION_NUDGE_AFTER_SECONDS", str(GOAL_CONTINUATION_STALE_AFTER_SECONDS))
+GOAL_CONTINUATION_STALE_AFTER_SECONDS = _int_env("GOAL_CONTINUATION_STALE_AFTER_SECONDS", 7 * 24 * 60 * 60, ge=1)
+GOAL_TIMED_CONTINUATION_STALE_GRACE_SECONDS = _int_env("GOAL_TIMED_CONTINUATION_STALE_GRACE_SECONDS", 300, ge=0)
+GOAL_CONTINUATION_RECONCILE_LIMIT = _int_env("GOAL_CONTINUATION_RECONCILE_LIMIT", 25, ge=1)
+GOAL_ATTENTION_NUDGE_AFTER_SECONDS = _int_env(
+    "GOAL_ATTENTION_NUDGE_AFTER_SECONDS", GOAL_CONTINUATION_STALE_AFTER_SECONDS, ge=1
 )
-GOAL_ATTENTION_REMINDER_AFTER_SECONDS = int(os.getenv("GOAL_ATTENTION_REMINDER_AFTER_SECONDS", str(2 * 24 * 60 * 60)))
-GOAL_DEFAULT_WAIT_CHECK_IN_SECONDS = int(os.getenv("GOAL_DEFAULT_WAIT_CHECK_IN_SECONDS", str(3 * 24 * 60 * 60)))
+GOAL_ATTENTION_REMINDER_AFTER_SECONDS = _int_env("GOAL_ATTENTION_REMINDER_AFTER_SECONDS", 2 * 24 * 60 * 60, ge=1)
+GOAL_DEFAULT_WAIT_CHECK_IN_SECONDS = _int_env("GOAL_DEFAULT_WAIT_CHECK_IN_SECONDS", 3 * 24 * 60 * 60, ge=1)
 ASYNC_STALE_RECOVERY_MAX_ATTEMPTS = _positive_int_env("ASYNC_STALE_RECOVERY_MAX_ATTEMPTS", "3")
 GOAL_BACKGROUND_JOB_MAX_ATTEMPTS = _positive_int_env("GOAL_BACKGROUND_JOB_MAX_ATTEMPTS", "3")
 GOAL_UNDECLARED_TURN_DEFAULT_WAIT_SECONDS = _positive_int_env("GOAL_UNDECLARED_TURN_DEFAULT_WAIT_SECONDS", "3600")
@@ -253,15 +296,14 @@ DEFAULT_LLM_CONCURRENCY_LIMIT = _positive_int_env("LLM_CONCURRENCY_LIMIT", "30")
 # is now held briefly enough to admit more of them without starving requests.
 DEFAULT_LLM_ACCOUNTING_DB_CONCURRENCY = _positive_int_env("LLM_ACCOUNTING_DB_CONCURRENCY", "4")
 
-# Shared, cross-replica request-per-minute limits for outbound LLM calls. A
-# value <= 0 disables that limiter; the local semaphore above still provides
-# per-process backpressure.
-LLM_RATE_LIMIT_RPM_PER_TENANT = int(os.getenv("LLM_RATE_LIMIT_RPM_PER_TENANT", "0"))
-LLM_RATE_LIMIT_RPM_PER_USER = int(os.getenv("LLM_RATE_LIMIT_RPM_PER_USER", "0"))
-HEAVY_ROUTE_PRINCIPAL_RPM = int(os.getenv("AGENTFLOW_HEAVY_ROUTE_PRINCIPAL_RPM", "15"))
-if HEAVY_ROUTE_PRINCIPAL_RPM < 1:
-    raise ValueError("AGENTFLOW_HEAVY_ROUTE_PRINCIPAL_RPM must be positive")
-HEAVY_ROUTE_RATE_LIMIT_RPM = int(os.getenv("AGENTFLOW_HEAVY_ROUTE_RPM", "30"))
+# Shared, cross-replica request-per-minute limits for outbound LLM calls. Unset
+# or 0 disables that limiter (None); a negative value fails startup. The local
+# semaphore above still provides per-process backpressure.
+LLM_RATE_LIMIT_RPM_PER_TENANT = _optional_positive_int_env("LLM_RATE_LIMIT_RPM_PER_TENANT")
+LLM_RATE_LIMIT_RPM_PER_USER = _optional_positive_int_env("LLM_RATE_LIMIT_RPM_PER_USER")
+HEAVY_ROUTE_PRINCIPAL_RPM = _int_env("AGENTFLOW_HEAVY_ROUTE_PRINCIPAL_RPM", 15, ge=1)
+# 0 turns the per-tenant heavy-route limit off.
+HEAVY_ROUTE_RATE_LIMIT_RPM = _int_env("AGENTFLOW_HEAVY_ROUTE_RPM", 30, ge=0)
 
 # ============ SSE STREAMING ============
 # Seconds of producer silence before an SSE stream sends a heartbeat comment.
@@ -272,31 +314,23 @@ SSE_CONNECTION_SLOT_TTL_SECONDS = _positive_int_env("SSE_CONNECTION_SLOT_TTL_SEC
 # Deprecated alias: the value of MAX_SSE_CONNECTIONS_PER_REPLICA and MAX_SSE_CONNECTIONS_FLEET when either is unset.
 # Honoured for one release; startup logs a warning while it is set.
 LEGACY_MAX_SSE_CONNECTIONS = os.getenv("MAX_SSE_CONNECTIONS")
+# The deprecated alias as a number: the default for the two caps below.
+_LEGACY_SSE_CAP = _int_env("MAX_SSE_CONNECTIONS", 200, ge=0)
 # Concurrent SSE streams in one API process (local semaphore; applies with or without Redis). 0 refuses every stream.
-MAX_SSE_CONNECTIONS_PER_REPLICA = int(os.getenv("MAX_SSE_CONNECTIONS_PER_REPLICA", LEGACY_MAX_SSE_CONNECTIONS or "200"))
+MAX_SSE_CONNECTIONS_PER_REPLICA = _int_env("MAX_SSE_CONNECTIONS_PER_REPLICA", _LEGACY_SSE_CAP, ge=0)
 # Concurrent SSE streams across every replica (Redis sorted set agentflow:sse:active_connections). 0 refuses every
 # stream. Without reachable Redis, production-like environments refuse new streams.
-MAX_SSE_CONNECTIONS_FLEET = int(os.getenv("MAX_SSE_CONNECTIONS_FLEET", LEGACY_MAX_SSE_CONNECTIONS or "200"))
+MAX_SSE_CONNECTIONS_FLEET = _int_env("MAX_SSE_CONNECTIONS_FLEET", _LEGACY_SSE_CAP, ge=0)
 # Concurrent SSE streams per tenant, fleet-wide (Redis).
-MAX_SSE_CONNECTIONS_PER_TENANT = int(os.getenv("MAX_SSE_CONNECTIONS_PER_TENANT", "50"))
+MAX_SSE_CONNECTIONS_PER_TENANT = _int_env("MAX_SSE_CONNECTIONS_PER_TENANT", 50, ge=0)
 # Concurrent SSE streams per user, fleet-wide (Redis).
-MAX_SSE_CONNECTIONS_PER_USER = int(os.getenv("MAX_SSE_CONNECTIONS_PER_USER", "10"))
-for _sse_cap_name, _sse_cap in (
-    ("MAX_SSE_CONNECTIONS_PER_REPLICA", MAX_SSE_CONNECTIONS_PER_REPLICA),
-    ("MAX_SSE_CONNECTIONS_FLEET", MAX_SSE_CONNECTIONS_FLEET),
-    ("MAX_SSE_CONNECTIONS_PER_TENANT", MAX_SSE_CONNECTIONS_PER_TENANT),
-    ("MAX_SSE_CONNECTIONS_PER_USER", MAX_SSE_CONNECTIONS_PER_USER),
-):
-    if _sse_cap < 0:
-        raise ValueError(f"{_sse_cap_name} must be zero or a positive integer")
+MAX_SSE_CONNECTIONS_PER_USER = _int_env("MAX_SSE_CONNECTIONS_PER_USER", 10, ge=0)
 
 # ============ UNATTENDED APPROVALS ============
 # An approval requested by an automated (workflow) run waits this long for the
 # owner (24 hours by default, A7) before it expires with a recorded timeout
 # outcome. Bounded by the shared approval timeout contract (30..86400 seconds).
-UNATTENDED_APPROVAL_TIMEOUT_SECONDS = int(os.getenv("AGENTFLOW_UNATTENDED_APPROVAL_TIMEOUT_SECONDS", "86400"))
-if not 30 <= UNATTENDED_APPROVAL_TIMEOUT_SECONDS <= 86400:
-    raise ValueError("AGENTFLOW_UNATTENDED_APPROVAL_TIMEOUT_SECONDS must be an integer between 30 and 86400")
+UNATTENDED_APPROVAL_TIMEOUT_SECONDS = _int_env("AGENTFLOW_UNATTENDED_APPROVAL_TIMEOUT_SECONDS", 86400, ge=30, le=86400)
 
 # ============ PER-TENANT LLM BUDGET ============
 LLM_BUDGET_PER_TENANT = _positive_finite_float_env("LLM_BUDGET_PER_TENANT", "100.0")
@@ -449,19 +483,19 @@ DB_MAX_CONNECTIONS_PER_PROCESS: int | None = (
 # tool schemas) plus the reserved output is measured against this share of the
 # window; over it, everything before the current user turn is folded into one
 # handoff summary.
-HISTORY_COMPACTION_THRESHOLD_PCT = float(os.getenv("HISTORY_COMPACTION_THRESHOLD_PCT", "90"))
+HISTORY_COMPACTION_THRESHOLD_PCT = _float_env("HISTORY_COMPACTION_THRESHOLD_PCT", 90.0, gt=0.0, le=100.0)
 
 # Default number of recent user messages a compaction carries forward verbatim
 # beside the handoff summary (the agent's ``keep_messages`` overrides it).
-HISTORY_KEEP_MESSAGES = int(os.getenv("HISTORY_KEEP_MESSAGES", "5"))
+HISTORY_KEEP_MESSAGES = _int_env("HISTORY_KEEP_MESSAGES", 5, ge=0)
 
 # Token budget for those verbatim user messages, newest first.
-HISTORY_RECENT_USER_MESSAGES_MAX_TOKENS = int(os.getenv("HISTORY_RECENT_USER_MESSAGES_MAX_TOKENS", "20000"))
+HISTORY_RECENT_USER_MESSAGES_MAX_TOKENS = _int_env("HISTORY_RECENT_USER_MESSAGES_MAX_TOKENS", 20000, ge=0)
 
 # Summary generation budget. ``SUMMARY_MAX_TOKENS`` caps the summarizer's
 # output; ``SUMMARY_TIMEOUT_SECONDS`` is the hard timeout per summary call.
-HISTORY_SUMMARY_MAX_TOKENS = int(os.getenv("HISTORY_SUMMARY_MAX_TOKENS", "10000"))
-HISTORY_SUMMARY_TIMEOUT_SECONDS = float(os.getenv("HISTORY_SUMMARY_TIMEOUT_SECONDS", "30"))
+HISTORY_SUMMARY_MAX_TOKENS = _int_env("HISTORY_SUMMARY_MAX_TOKENS", 10000, ge=1)
+HISTORY_SUMMARY_TIMEOUT_SECONDS = _float_env("HISTORY_SUMMARY_TIMEOUT_SECONDS", 30.0, gt=0.0)
 
 # ============ RETRIEVAL DEFAULTS ============
 DEFAULT_RETRIEVAL_TOP_K = 10
@@ -471,8 +505,8 @@ DEFAULT_RETRIEVAL_SEARCH_TYPE = "hybrid"
 # Caption-first retrieval: when a chat turn carries image attachments, the KB
 # search query text is enriched with a short vision-model caption of each image
 # (instead of dropping the image). These bound the per-turn captioning cost.
-RETRIEVAL_QUERY_CAPTION_MAX_IMAGES = int(os.getenv("RETRIEVAL_QUERY_CAPTION_MAX_IMAGES", "4"))
-RETRIEVAL_QUERY_CAPTION_MAX_CHARS = int(os.getenv("RETRIEVAL_QUERY_CAPTION_MAX_CHARS", "600"))
+RETRIEVAL_QUERY_CAPTION_MAX_IMAGES = _int_env("RETRIEVAL_QUERY_CAPTION_MAX_IMAGES", 4, ge=0)
+RETRIEVAL_QUERY_CAPTION_MAX_CHARS = _int_env("RETRIEVAL_QUERY_CAPTION_MAX_CHARS", 600, ge=1)
 
 # ============ RECOMMENDER DEFAULTS ============
 DEFAULT_RECOMMENDER_SYSTEM_PROMPT = (
@@ -1272,15 +1306,10 @@ class Settings(BaseSettings):
         default=False,
         description=(
             "Datadog APM tracing and DogStatsD metrics; the runtime reads DD_TRACE_ENABLED directly from the "
-            "environment, and only true enables them."
+            "environment in the same boolean dialect."
         ),
     )
-    DD_DOGSTATSD_PORT: int = Field(
-        default=8125,
-        description=(
-            "DogStatsD UDP port for Datadog metrics; the runtime reads DD_DOGSTATSD_PORT directly from the environment."
-        ),
-    )
+    DD_DOGSTATSD_PORT: int = Field(default=8125, ge=1, le=65535, description="DogStatsD UDP port for Datadog metrics.")
     DD_LLMOBS_ENABLED: StrictEnvBool = Field(
         default=False,
         description="Datadog LLM Observability; the runtime reads DD_LLMOBS_ENABLED directly from the environment.",

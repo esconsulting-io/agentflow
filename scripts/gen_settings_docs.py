@@ -40,6 +40,7 @@ _PARSERS = {
     "_positive_finite_float_env": "positive float",
     "_optional_deadline_seconds_env": "seconds, 0 = none",
     "_float_env": "float",
+    "_optional_positive_int_env": "positive int, 0 = off",
     "_int_env": "int",
     "getenv": "string",
     "get": "string",
@@ -89,6 +90,19 @@ def _default(node: ast.Call, source: str) -> str:
     return "unset"
 
 
+_BOUND_SYMBOLS = {"gt": ">", "ge": ">=", "lt": "<", "le": "<=", "maximum": "<="}
+
+
+def _bounds(node: ast.Call, source: str) -> str:
+    """`` (>= 1, <= 100)`` from a parser's bound keywords, or nothing."""
+    parts = [
+        f"{_BOUND_SYMBOLS[keyword.arg]} {ast.get_source_segment(source, keyword.value)}"
+        for keyword in node.keywords
+        if keyword.arg in _BOUND_SYMBOLS
+    ]
+    return f" ({', '.join(parts)})" if parts else ""
+
+
 def module_env_reads(root: Path = ROOT) -> list[Entry]:
     entries: dict[str, Entry] = {}
     for rel in SCANNED:
@@ -117,7 +131,7 @@ def module_env_reads(root: Path = ROOT) -> list[Entry]:
             entries[variable] = Entry(
                 name=variable,
                 source=f"{rel}:{node.lineno}",
-                parsed_as=_PARSERS[name],
+                parsed_as=_PARSERS[name] + _bounds(node, source),
                 default=_default(node, source),
                 description=_comment_above(lines, line) or _comment_above(lines, node.lineno),
             )

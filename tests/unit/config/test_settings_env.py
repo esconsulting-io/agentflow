@@ -575,7 +575,7 @@ def test_split_sse_caps_override_the_deprecated_alias():
 def test_negative_sse_cap_refuses_startup():
     result = _import_with_env("import config.settings", MAX_SSE_CONNECTIONS_FLEET="-1")
     assert result.returncode == 1
-    assert "MAX_SSE_CONNECTIONS_FLEET must be zero or a positive integer" in result.stderr
+    assert "MAX_SSE_CONNECTIONS_FLEET must be at least 0" in result.stderr
 
 
 @pytest.mark.parametrize(

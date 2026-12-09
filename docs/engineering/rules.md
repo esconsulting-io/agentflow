@@ -27,6 +27,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [CFG-1/env-access](#cfg_1_env_access) | process environment read outside config/ | block | visitor |
 | [CFG-1/settings-module-import](#cfg_1_settings_module_import) | `from config import settings` imports the settings module | ratchet | visitor |
 | [CFG-2/env-bool-parse](#cfg_2_env_bool_parse) | environment value parsed as a boolean outside config/env_types.py | block | visitor |
+| [CFG-2/env-numeric-parse](#cfg_2_env_numeric_parse) | environment value converted with bare int()/float(), without bounds | block | visitor |
 | [CFG-3/master-key-read](#cfg_3_master_key_read) | ENCRYPTION_KEY read outside config/master_key.py | block | visitor |
 | [CONN-2/redis-client](#conn_2_redis_client) | Redis client or pool built outside the factories | block | visitor |
 | [CONN-2/redis-eval](#conn_2_redis_eval) | inline Redis EVAL | ratchet | visitor |
@@ -1454,6 +1455,40 @@ STATUS = {"status": "true"}["status"] == "true"
 
 def has_endpoint() -> bool:
     return bool(envvars.AURORA_ENDPOINT.get() and envvars.AURORA_USERNAME.get())
+```
+
+<a id="cfg_2_env_numeric_parse"></a>
+
+## CFG-2/env-numeric-parse: environment value converted with bare int()/float(), without bounds
+
+- Mode: block
+- Detector: visitor in `rules/cfg_2_env_numeric_parse.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Waiver: none
+- Why: A bare int(os.getenv(...)) accepts negatives, zero and (for float) inf/nan, so a typo becomes a disabled limit or an instant timeout instead of a startup error.
+- Fix: Give the setting bounds: a `Settings` field with `Field(ge=..., le=...)` (and `allow_inf_nan=False` for floats), or in config/settings.py `_int_env(NAME, default, ge=..., le=...)` / `_float_env(...)`. Model a limit where 0 means off as `int | None` (`_optional_positive_int_env`).
+- Good example in the tree: `config/settings.py:40`
+
+Violation (`framework/rules_fixture.py`):
+
+```python
+import os
+
+from config import environment as envvars
+
+LIMIT = int(os.getenv("LIMIT", "10"))
+RATIO = float(os.environ.get("RATIO", "0.5"))
+PORT = int(envvars.DD_DOGSTATSD_PORT.get("8125"))
+DEADLINE = float(os.getenv("DEADLINE") or "0")
+```
+
+Compliant (`framework/rules_fixture.py`):
+
+```python
+from config.settings import _int_env
+
+LIMIT = _int_env("LIMIT", 10, ge=1)
+COUNT = int("3")
 ```
 
 <a id="cfg_3_master_key_read"></a>

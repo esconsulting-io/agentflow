@@ -1999,7 +1999,7 @@ async def _check_llm_rate_limit_for_user(tenant_id: str | None, user_id: str | N
 
     reserved_keys: list[str] = []
     try:
-        if user_id and LLM_RATE_LIMIT_RPM_PER_USER > 0:
+        if user_id and LLM_RATE_LIMIT_RPM_PER_USER is not None:
             reserved_keys.append(
                 await _reserve_rate_limit_counter(
                     key=_rate_limit_key(scope="user", tenant_id=tenant_id, user_id=user_id),
@@ -2010,7 +2010,7 @@ async def _check_llm_rate_limit_for_user(tenant_id: str | None, user_id: str | N
                 )
             )
 
-        if LLM_RATE_LIMIT_RPM_PER_TENANT > 0:
+        if LLM_RATE_LIMIT_RPM_PER_TENANT is not None:
             reserved_keys.append(
                 await _reserve_rate_limit_counter(
                     key=_rate_limit_key(scope="tenant", tenant_id=tenant_id),
@@ -2051,8 +2051,8 @@ async def admit_llm_request(
     user_id = get_usage_principal_id()
     rate_limit_result: dict[str, Any] = {
         "has_user_id": bool(user_id),
-        "tenant_limit_enabled": LLM_RATE_LIMIT_RPM_PER_TENANT > 0,
-        "user_limit_enabled": LLM_RATE_LIMIT_RPM_PER_USER > 0,
+        "tenant_limit_enabled": LLM_RATE_LIMIT_RPM_PER_TENANT is not None,
+        "user_limit_enabled": LLM_RATE_LIMIT_RPM_PER_USER is not None,
     }
     with _diagnostic_span(
         response_metadata,
