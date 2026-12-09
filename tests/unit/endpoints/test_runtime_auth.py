@@ -412,7 +412,7 @@ def configured_runtime(monkeypatch: pytest.MonkeyPatch, registry_snapshot):
     auth_provider.snapshot_service = snapshot_service
     auth_provider.scope_resolver = scope_resolver
     monkeypatch.setattr(runtime_sessions, "_persist_runtime_snapshot", snapshot_service.persist)
-    monkeypatch.setattr(auth0_middleware, "_load_runtime_snapshot", snapshot_service.load)
+    monkeypatch.setattr(auth0_middleware, "load_runtime_snapshot", snapshot_service.load)
     return auth_provider
 
 

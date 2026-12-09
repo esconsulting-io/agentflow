@@ -13,11 +13,14 @@ from __future__ import annotations
 
 from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
+import jwt
 import pytest
 from starlette.requests import Request
 
 from app.middleware import auth0_middleware, rate_limit
 from framework.identity.principal import PrincipalRef
+from framework.security.jwks import AsyncJwksCache
+from tests.fixtures.signed_tokens import LEGACY_AUTH0_ISSUER
 
 _HEAVY_SCOPE_PATH = "/api/v1/batches"
 
@@ -72,52 +75,38 @@ def _patch_tenant_binding(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(auth0_middleware, "set_tenant_context", lambda _name: None)
 
 
+_AUTH_SERVICE_ISSUER = "https://auth.example.com/"
+_AUTH_SERVICE_AUDIENCE = "https://api.useagentflow.co"
+
+
 class _VerifierSpies:
-    """Counting stubs for the three signed verifiers, returning canned claims."""
+    """Count signature verifications per verifier by spying on the JWKS signing-key lookup."""
 
-    def __init__(self) -> None:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.calls: dict[str, int] = {"user": 0, "machine": 0, "auth_service": 0}
+        real_lookup = AsyncJwksCache.signing_key
+        spies = self
 
-    def install(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        *,
-        user_claims: dict | None = None,
-        machine_claims: dict | None = None,
-        auth_service_claims: dict | None = None,
-        unverified_claims: dict | None = None,
-    ) -> None:
-        # The signature-independent classification peek routes to the right
-        # verifier. Default to a plain user payload (no gty/sub-@clients, no
-        # auth-service issuer) so an opaque test token routes to ``_verify_user``.
-        peek = unverified_claims if unverified_claims is not None else {"sub": "auth0|user-1"}
+        async def counting_lookup(client, token):
+            claims = jwt.decode(token, options={"verify_signature": False})
+            if claims.get("iss") == _AUTH_SERVICE_ISSUER:
+                spies.calls["auth_service"] += 1
+            elif claims.get("gty") == "client-credentials":
+                spies.calls["machine"] += 1
+            else:
+                spies.calls["user"] += 1
+            return await real_lookup(client, token)
 
-        def _unverified(_token: str) -> dict:
-            return dict(peek)
+        monkeypatch.setattr(AsyncJwksCache, "signing_key", counting_lookup)
 
-        monkeypatch.setattr(auth0_middleware, "_unverified_token_claims", _unverified)
 
-        async def _user(_token: str) -> dict:
-            self.calls["user"] += 1
-            if user_claims is None:
-                raise HTTPException(status_code=401, detail="Invalid user token")
-            return dict(user_claims)
-
-        async def _machine(_token: str) -> dict:
-            self.calls["machine"] += 1
-            if machine_claims is None:
-                raise HTTPException(status_code=401, detail="Invalid machine token")
-            return dict(machine_claims)
-
-        async def _auth_service(_token: str, *, unverified_claims: dict | None = None) -> dict:
-            self.calls["auth_service"] += 1
-            if auth_service_claims is None:
-                raise HTTPException(status_code=401, detail="Invalid auth-service token")
-            return dict(auth_service_claims)
-
-        monkeypatch.setattr(auth0_middleware, "_verify_user_token", _user)
-        monkeypatch.setattr(auth0_middleware, "_verify_machine_token", _machine)
-        monkeypatch.setattr(auth0_middleware, "_verify_auth_service_token", _auth_service)
+def _configure_auth_service(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(auth0_middleware.settings, "AUTH_SERVICE_ISSUER", _AUTH_SERVICE_ISSUER)
+    monkeypatch.setattr(auth0_middleware.settings, "AUTH_SERVICE_AUDIENCE", _AUTH_SERVICE_AUDIENCE)
+    monkeypatch.setattr(
+        auth0_middleware.settings, "AUTH_SERVICE_JWKS_URL", f"{_AUTH_SERVICE_ISSUER}.well-known/jwks.json"
+    )
+    monkeypatch.setattr(auth0_middleware.settings, "AUTH_SERVICE_ALGORITHMS", ["RS256"])
 
 
 def _credentials(token: str) -> HTTPAuthorizationCredentials:
@@ -125,28 +114,21 @@ def _credentials(token: str) -> HTTPAuthorizationCredentials:
 
 
 @pytest.mark.protected_behavior("security-0232")
-async def test_user_token_verified_exactly_once_across_middleware_and_principal(monkeypatch):
+async def test_user_token_verified_exactly_once_across_middleware_and_principal(legacy_auth0, monkeypatch):
     from framework.context.tool_context import clear_context
 
     _patch_tenant_binding(monkeypatch)
     monkeypatch.setattr(rate_limit, "get_shared_redis", _no_redis)
-    monkeypatch.setattr(
-        auth0_middleware.settings,
-        "AUTH0_USER_TRUSTED_ISSUER_AUDIENCES",
-        "https://agentflow.example.com/|https://api.useagentflow.co",
-    )
 
-    spies = _VerifierSpies()
+    spies = _VerifierSpies(monkeypatch)
     user_claims = {
-        "iss": "https://agentflow.example.com/",
         "sub": "auth0|user-1",
         "email": "user@example.com",
         "name": "User Name",
         f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
     }
-    spies.install(monkeypatch, user_claims=user_claims)
 
-    token = "user.heavy.token"
+    token = legacy_auth0.token(user_claims)
     scope = _heavy_scope(token)
 
     status = await _drive_middleware(scope)
@@ -166,7 +148,7 @@ async def test_user_token_verified_exactly_once_across_middleware_and_principal(
         principal.user_id
         == PrincipalRef(
             provider="auth0",
-            issuer="https://agentflow.example.com",
+            issuer=LEGACY_AUTH0_ISSUER.rstrip("/"),
             subject="auth0|user-1",
             kind="human",
         ).user_id
@@ -177,27 +159,21 @@ async def test_user_token_verified_exactly_once_across_middleware_and_principal(
 
 
 @pytest.mark.protected_behavior("security-0230")
-async def test_machine_token_verified_exactly_once_across_middleware_and_principal(monkeypatch):
+async def test_machine_token_verified_exactly_once_across_middleware_and_principal(legacy_auth0, monkeypatch):
     from framework.context.tool_context import clear_context
 
     _patch_tenant_binding(monkeypatch)
     monkeypatch.setattr(rate_limit, "get_shared_redis", _no_redis)
 
-    spies = _VerifierSpies()
+    spies = _VerifierSpies(monkeypatch)
     machine_claims = {
-        "iss": "https://agentflow.example.com/",
         "sub": "svc-client@clients",
         "gty": "client-credentials",
         "azp": "svc-client-id",
         f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
     }
-    spies.install(
-        monkeypatch,
-        machine_claims=machine_claims,
-        unverified_claims={"sub": "svc-client@clients", "gty": "client-credentials"},
-    )
 
-    token = "machine.heavy.token"
+    token = legacy_auth0.token(machine_claims)
     scope = _heavy_scope(token)
 
     status = await _drive_middleware(scope)
@@ -215,7 +191,7 @@ async def test_machine_token_verified_exactly_once_across_middleware_and_princip
         principal.user_id
         == PrincipalRef(
             provider="auth0",
-            issuer="https://agentflow.example.com",
+            issuer=LEGACY_AUTH0_ISSUER.rstrip("/"),
             subject="svc-client@clients",
             kind="service",
         ).user_id
@@ -225,28 +201,24 @@ async def test_machine_token_verified_exactly_once_across_middleware_and_princip
 
 
 @pytest.mark.protected_behavior("security-0226")
-async def test_auth_service_token_verified_exactly_once_across_middleware_and_principal(monkeypatch):
+async def test_auth_service_token_verified_exactly_once_across_middleware_and_principal(legacy_auth0, monkeypatch):
     from framework.context.tool_context import clear_context
 
     _patch_tenant_binding(monkeypatch)
     monkeypatch.setattr(rate_limit, "get_shared_redis", _no_redis)
-    monkeypatch.setattr(auth0_middleware.settings, "AUTH_SERVICE_ISSUER", "https://auth.example.com/")
+    _configure_auth_service(monkeypatch)
 
-    spies = _VerifierSpies()
+    spies = _VerifierSpies(monkeypatch)
     auth_service_claims = {
-        "iss": "https://auth.example.com/",
+        "iss": _AUTH_SERVICE_ISSUER,
+        "aud": _AUTH_SERVICE_AUDIENCE,
         "sub": "auth0|user-1",
         "token_use": "user_exchange",
         "tenant": "tenant-good",
         "name": "User Name",
     }
-    spies.install(
-        monkeypatch,
-        auth_service_claims=auth_service_claims,
-        unverified_claims={"iss": "https://auth.example.com/", "sub": "auth0|user-1"},
-    )
 
-    token = "auth-service.heavy.token"
+    token = legacy_auth0.token(auth_service_claims)
     scope = _heavy_scope(token)
 
     status = await _drive_middleware(scope)
@@ -274,29 +246,22 @@ async def test_auth_service_token_verified_exactly_once_across_middleware_and_pr
 
 
 @pytest.mark.protected_behavior("security-0233")
-async def test_user_token_verified_exactly_once_with_get_current_user(monkeypatch):
+async def test_user_token_verified_exactly_once_with_get_current_user(legacy_auth0, monkeypatch):
     """Heavy routes use ``get_current_user``; it must reuse the cached verify."""
     from framework.context.tool_context import clear_context
 
     _patch_tenant_binding(monkeypatch)
     monkeypatch.setattr(rate_limit, "get_shared_redis", _no_redis)
-    monkeypatch.setattr(
-        auth0_middleware.settings,
-        "AUTH0_USER_TRUSTED_ISSUER_AUDIENCES",
-        "https://agentflow.example.com/|https://api.useagentflow.co",
-    )
 
-    spies = _VerifierSpies()
+    spies = _VerifierSpies(monkeypatch)
     user_claims = {
-        "iss": "https://agentflow.example.com/",
         "sub": "auth0|user-1",
         "email": "user@example.com",
         "name": "User Name",
         f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
     }
-    spies.install(monkeypatch, user_claims=user_claims)
 
-    token = "user.heavy.token"
+    token = legacy_auth0.token(user_claims)
     scope = _heavy_scope(token)
 
     assert await _drive_middleware(scope) == 204
@@ -312,7 +277,7 @@ async def test_user_token_verified_exactly_once_with_get_current_user(monkeypatc
         principal.user_id
         == PrincipalRef(
             provider="auth0",
-            issuer="https://agentflow.example.com",
+            issuer=LEGACY_AUTH0_ISSUER.rstrip("/"),
             subject="auth0|user-1",
             kind="human",
         ).user_id
@@ -321,25 +286,18 @@ async def test_user_token_verified_exactly_once_with_get_current_user(monkeypatc
 
 
 @pytest.mark.protected_behavior("security-0228")
-async def test_dependency_token_differs_from_cache_verifies_fresh(monkeypatch):
+async def test_dependency_token_differs_from_cache_verifies_fresh(legacy_auth0, monkeypatch):
     """A cache entry is reused ONLY for the byte-for-byte identical token."""
     from framework.context.tool_context import clear_context
 
     _patch_tenant_binding(monkeypatch)
-    monkeypatch.setattr(
-        auth0_middleware.settings,
-        "AUTH0_USER_TRUSTED_ISSUER_AUDIENCES",
-        "https://agentflow.example.com/|https://api.useagentflow.co",
-    )
 
-    spies = _VerifierSpies()
+    spies = _VerifierSpies(monkeypatch)
     user_claims = {
-        "iss": "https://agentflow.example.com/",
         "sub": "auth0|user-1",
         "name": "User Name",
         f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
     }
-    spies.install(monkeypatch, user_claims=user_claims)
 
     # Pre-seed the request-scoped cache for a DIFFERENT token.
     scope: dict[str, object] = {
@@ -353,7 +311,7 @@ async def test_dependency_token_differs_from_cache_verifies_fresh(monkeypatch):
     }
     request = Request(scope, _receive)
 
-    token = "user.real.token"
+    token = legacy_auth0.token(user_claims)
     try:
         principal = await auth0_middleware.get_current_principal(request, _credentials(token))
     finally:
@@ -365,7 +323,7 @@ async def test_dependency_token_differs_from_cache_verifies_fresh(monkeypatch):
         principal.user_id
         == PrincipalRef(
             provider="auth0",
-            issuer="https://agentflow.example.com",
+            issuer=LEGACY_AUTH0_ISSUER.rstrip("/"),
             subject="auth0|user-1",
             kind="human",
         ).user_id
@@ -377,29 +335,22 @@ async def test_dependency_token_differs_from_cache_verifies_fresh(monkeypatch):
 
 
 @pytest.mark.protected_behavior("security-0231")
-async def test_non_heavy_route_dependency_verifies_once_on_cache_miss(monkeypatch):
+async def test_non_heavy_route_dependency_verifies_once_on_cache_miss(legacy_auth0, monkeypatch):
     """No middleware ran (no cache) → the dependency verifies exactly once."""
     from framework.context.tool_context import clear_context
 
     _patch_tenant_binding(monkeypatch)
-    monkeypatch.setattr(
-        auth0_middleware.settings,
-        "AUTH0_USER_TRUSTED_ISSUER_AUDIENCES",
-        "https://agentflow.example.com/|https://api.useagentflow.co",
-    )
 
-    spies = _VerifierSpies()
+    spies = _VerifierSpies(monkeypatch)
     user_claims = {
-        "iss": "https://agentflow.example.com/",
         "sub": "auth0|user-1",
         "name": "User Name",
         f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
     }
-    spies.install(monkeypatch, user_claims=user_claims)
 
     # Fresh scope with no pre-populated state (mimics a non-heavy route).
     request = Request({"type": "http", "headers": []}, _receive)
-    token = "user.token"
+    token = legacy_auth0.token(user_claims)
     try:
         principal = await auth0_middleware.get_current_principal(request, _credentials(token))
     finally:
@@ -410,7 +361,7 @@ async def test_non_heavy_route_dependency_verifies_once_on_cache_miss(monkeypatc
 
 
 @pytest.mark.protected_behavior("security-0229")
-async def test_forged_token_cannot_mint_bucket_and_dependency_still_401s(monkeypatch):
+async def test_forged_token_cannot_mint_bucket_and_dependency_still_401s(legacy_auth0, monkeypatch):
     """A token whose signature cannot be verified buckets on the peer IP (no
     spoofed tenant) AND is rejected by the dependency. The #386 guarantee holds:
     nothing the limiter wrote can turn an unverifiable token into a principal."""
@@ -418,15 +369,6 @@ async def test_forged_token_cannot_mint_bucket_and_dependency_still_401s(monkeyp
 
     _patch_tenant_binding(monkeypatch)
     monkeypatch.setattr(rate_limit, "get_shared_redis", _no_redis)
-    monkeypatch.setattr(
-        auth0_middleware.settings,
-        "AUTH0_USER_TRUSTED_ISSUER_AUDIENCES",
-        "https://agentflow.example.com/|https://api.useagentflow.co",
-    )
-
-    spies = _VerifierSpies()
-    # All verifiers reject (None claims → raise) — an unverifiable/forged token.
-    spies.install(monkeypatch)
 
     token = "forged.tenant.token"
     scope = _heavy_scope(token)
@@ -457,7 +399,7 @@ async def test_forged_token_cannot_mint_bucket_and_dependency_still_401s(monkeyp
         "   ",
     ],
 )
-async def test_verified_tenant_from_token_never_raises_on_malformed_token(monkeypatch, token):
+async def test_verified_tenant_from_token_never_raises_on_malformed_token(legacy_auth0, monkeypatch, token):
     """``verified_tenant_from_token`` is contracted best-effort and ``raises
     nothing``: it runs in the pre-auth heavy-route limiter, so any escaping
     exception would 500 the request before the FastAPI auth dependency. Drive the
@@ -466,11 +408,6 @@ async def test_verified_tenant_from_token_never_raises_on_malformed_token(monkey
     short-circuited, and pin that every undecodable/garbage token resolves to
     ``None`` with no raise (falling back to the non-spoofable IP identity)."""
     _patch_tenant_binding(monkeypatch)
-    monkeypatch.setattr(
-        auth0_middleware.settings,
-        "AUTH0_USER_TRUSTED_ISSUER_AUDIENCES",
-        "https://agentflow.example.com/|https://api.useagentflow.co",
-    )
 
     request = Request(_heavy_scope(token), _receive)
     assert await auth0_middleware.verified_tenant_from_token(request, token) is None
@@ -479,21 +416,14 @@ async def test_verified_tenant_from_token_never_raises_on_malformed_token(monkey
 
 
 @pytest.mark.protected_behavior("security-0227")
-async def test_bucket_identity_uses_cached_verified_tenant(monkeypatch):
+async def test_bucket_identity_uses_cached_verified_tenant(legacy_auth0, monkeypatch):
     """Bucket identity is unchanged: a verified token still buckets on tenant."""
-    monkeypatch.setattr(
-        auth0_middleware.settings,
-        "AUTH0_USER_TRUSTED_ISSUER_AUDIENCES",
-        "https://agentflow.example.com/|https://api.useagentflow.co",
-    )
-    spies = _VerifierSpies()
+    spies = _VerifierSpies(monkeypatch)
     user_claims = {
-        "iss": "https://agentflow.example.com/",
         "sub": "auth0|user-1",
         f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
     }
-    spies.install(monkeypatch, user_claims=user_claims)
 
-    request = Request(_heavy_scope("user.token"), _receive)
+    request = Request(_heavy_scope(legacy_auth0.token(user_claims)), _receive)
     assert await rate_limit._bucket_identity(request) == "tenant:tenant-good"
     assert spies.calls["user"] == 1

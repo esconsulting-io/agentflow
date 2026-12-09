@@ -1,3 +1,4 @@
+from datetime import timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -16,9 +17,12 @@ import config.settings as config_settings
 from framework.billing import usage_recording
 from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
 from framework.budget.providers import tenant_budget_context
-from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
+from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef, local_dev_principal_ref
 from framework.plugins import AuthPrincipal, ScopeRef, TenantMapping
+from framework.plugins.contracts import ScopeOption, ScopePath
 from framework.plugins.registry import ProviderKind, plugin_registry
+from framework.security.jwks import AsyncJwksCache
+from framework.security.jwks_clients import jwks_clients
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
@@ -34,6 +38,12 @@ def _async_returning(value):
         return value
 
     return _factory
+
+
+@pytest.fixture(autouse=True)
+def _fresh_jwks_clients(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every test builds its own JWKS clients and leaves none cached for the next."""
+    monkeypatch.setattr(jwks_clients, "by_key", {})
 
 
 @pytest.fixture(autouse=True)
@@ -54,10 +64,7 @@ def _credentials() -> HTTPAuthorizationCredentials:
     return HTTPAuthorizationCredentials(scheme="Bearer", credentials="test-token")
 
 
-def _machine_credentials() -> HTTPAuthorizationCredentials:
-    token = auth0_middleware.jwt.encode(
-        {"gty": "client-credentials", "sub": "svc-client@clients"}, key="", algorithm="none"
-    )
+def _bearer(token: str) -> HTTPAuthorizationCredentials:
     return HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
 
 
@@ -78,6 +85,19 @@ def _runtime_snapshot_claims(*, provider: str) -> dict[str, object]:
     }
 
 
+class _AcceptingScopeResolver:
+    """Confirms every persisted scope path as still current."""
+
+    async def resolve_validated_scope_path(self, *, principal: AuthPrincipal, path: tuple[ScopeRef, ...]) -> ScopePath:
+        return ScopePath(segments=tuple(ScopeOption(ref=ref, display_name=ref.scope_id) for ref in path))
+
+
+def _accept_runtime_scope_paths(monkeypatch: pytest.MonkeyPatch) -> None:
+    resolver = _AcceptingScopeResolver()
+    monkeypatch.setattr(config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "runtime-provider")
+    monkeypatch.setattr(plugin_registry, "get_scope_resolver", lambda _provider_id: resolver)
+
+
 def _install_runtime_snapshot(
     monkeypatch: pytest.MonkeyPatch,
     payload: object,
@@ -94,7 +114,15 @@ def _install_runtime_snapshot(
             payload["scopePath"] = [{"provider": "runtime-provider", "scopeType": "account", "scopeId": "one"}]
             payload["scopePartitionEnforced"] = True
             payload["effectiveConfigDetail"] = {"resourceDecisions": []}
-            monkeypatch.setattr(auth0_middleware, "_validate_runtime_snapshot_scope", AsyncMock())
+            payload["principal"] = {
+                "provider": "runtime-provider",
+                "issuer": "https://runtime-provider.test",
+                "subject": "runtime-subject",
+                "principalType": "user",
+                "scopes": [],
+                **(payload.get("principal") or {}),
+            }
+            _accept_runtime_scope_paths(monkeypatch)
     if include_budget_context and isinstance(payload, dict):
         payload = dict(payload)
         payload.setdefault(
@@ -111,7 +139,7 @@ def _install_runtime_snapshot(
             policy_digest="d46e73f8a1885d32d616a33f0341336bc5063f774f1e3330406b3bf7621be407",
         )
 
-    monkeypatch.setattr(auth0_middleware, "_load_runtime_snapshot", load_snapshot)
+    monkeypatch.setattr(auth0_middleware, "load_runtime_snapshot", load_snapshot)
 
 
 def _principal(
@@ -193,7 +221,6 @@ def _configure_auth_service(
     monkeypatch.setattr(auth0_middleware.settings, "AUTH_SERVICE_AUDIENCE", audience)
     monkeypatch.setattr(auth0_middleware.settings, "AUTH_SERVICE_JWKS_URL", jwks_url)
     monkeypatch.setattr(auth0_middleware.settings, "AUTH_SERVICE_ALGORITHMS", ["RS256"])
-    monkeypatch.setattr(auth0_middleware._jwks, "by_key", {})
 
 
 def _auth_service_token(
@@ -229,7 +256,7 @@ def _install_auth_service_jwks(monkeypatch: pytest.MonkeyPatch, jwks: dict) -> N
         return jwks
 
     monkeypatch.setattr(auth0_middleware, "fetch_jwks", fake_fetch)
-    monkeypatch.setattr(auth0_middleware._jwks, "by_key", {})
+    monkeypatch.setattr(jwks_clients, "by_key", {})
 
 
 @pytest.mark.protected_behavior("security-0186")
@@ -240,7 +267,6 @@ def test_get_jwks_client_for_issuer_reuses_cached_client_for_same_issuer(monkeyp
             self.kwargs = kwargs
 
     monkeypatch.setattr(auth0_middleware, "AsyncJwksCache", DummyClient)
-    monkeypatch.setattr(auth0_middleware._jwks, "by_key", {})
 
     first = auth0_middleware._get_jwks_client_for_issuer("https://issuer-a.example.com/")
     second = auth0_middleware._get_jwks_client_for_issuer("https://issuer-a.example.com")
@@ -257,7 +283,6 @@ def test_get_jwks_client_for_issuer_caches_by_issuer(monkeypatch):
             self.kwargs = kwargs
 
     monkeypatch.setattr(auth0_middleware, "AsyncJwksCache", DummyClient)
-    monkeypatch.setattr(auth0_middleware._jwks, "by_key", {})
 
     first = auth0_middleware._get_jwks_client_for_issuer("https://issuer-a.example.com/")
     second = auth0_middleware._get_jwks_client_for_issuer("https://issuer-b.example.com/")
@@ -288,7 +313,6 @@ async def test_get_jwks_client_materializes_signing_key_once_per_kid(monkeypatch
         return jwks
 
     monkeypatch.setattr(auth0_middleware, "fetch_jwks", fake_fetch)
-    monkeypatch.setattr(auth0_middleware._jwks, "by_key", {})
 
     client = auth0_middleware._get_jwks_client_for_issuer("https://issuer.example.com/")
 
@@ -363,7 +387,6 @@ async def test_verify_machine_token_uses_audiences_bound_to_matching_issuer(monk
     )
     monkeypatch.setattr(auth0_middleware, "AsyncJwksCache", DummyClient)
     monkeypatch.setattr(auth0_middleware.jwt, "decode", fake_decode)
-    monkeypatch.setattr(auth0_middleware._jwks, "by_key", {})
 
     claims = await auth0_middleware._verify_machine_token("token-value")
 
@@ -449,11 +472,7 @@ async def test_get_current_user_accepts_auth_service_user_token(monkeypatch):
     )
     _install_auth_service_jwks(monkeypatch, jwks)
 
-    async def fail_auth0_user_verification(_token: str) -> dict:
-        raise AssertionError("auth-service tokens must not fall back to Auth0 user verification")
-
     seen: list[str | None] = []
-    monkeypatch.setattr(auth0_middleware, "_verify_user_token", fail_auth0_user_verification)
 
     def bind_database_tenant(name):
         seen.append(name)
@@ -506,10 +525,6 @@ async def test_get_current_principal_accepts_auth_service_machine_without_snc_he
     )
     _install_auth_service_jwks(monkeypatch, jwks)
 
-    async def fail_legacy_machine_verification(_token: str) -> dict:
-        raise AssertionError("auth-service machine tokens must not use legacy Auth0 M2M verification")
-
-    monkeypatch.setattr(auth0_middleware, "_verify_machine_token", fail_legacy_machine_verification)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
 
     try:
@@ -544,11 +559,6 @@ async def test_get_current_user_rejects_auth_service_machine_token_on_user_path(
     )
     _install_auth_service_jwks(monkeypatch, jwks)
 
-    async def fail_auth0_user_verification(_token: str) -> dict:
-        raise AssertionError("auth-service machine token must not fall back to Auth0 user verification")
-
-    monkeypatch.setattr(auth0_middleware, "_verify_user_token", fail_auth0_user_verification)
-
     with pytest.raises(HTTPException) as exc_info:
         await auth0_middleware.get_current_user(
             _request(), HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
@@ -571,11 +581,6 @@ async def test_invalid_auth_service_token_does_not_fallback_to_auth0(monkeypatch
     )
     _install_auth_service_jwks(monkeypatch, jwks)
 
-    async def fail_auth0_user_verification(_token: str) -> dict:
-        raise AssertionError("invalid auth-service tokens must fail closed without Auth0 fallback")
-
-    monkeypatch.setattr(auth0_middleware, "_verify_user_token", fail_auth0_user_verification)
-
     with pytest.raises(HTTPException) as exc_info:
         await auth0_middleware.get_current_user(
             _request(), HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
@@ -586,26 +591,17 @@ async def test_invalid_auth_service_token_does_not_fallback_to_auth0(monkeypatch
 
 
 @pytest.mark.protected_behavior("security-0184")
-async def test_get_current_user_uses_legacy_auth0_when_issuer_does_not_match_auth_service(monkeypatch):
+async def test_get_current_user_uses_legacy_auth0_when_issuer_does_not_match_auth_service(legacy_auth0, monkeypatch):
     _configure_auth_service(monkeypatch)
-    token, _jwks = _auth_service_token(
+    token = legacy_auth0.token(
         {
-            "sub": canonical_test_user_id("auth0|legacy-user"),
-            "tenant": "tenant-good",
-        },
-        issuer="https://legacy-auth0.example.com/",
-    )
-
-    async def fake_verify_user_token(_token: str) -> dict:
-        assert _token == token
-        return {
             "sub": canonical_test_user_id("auth0|legacy-user"),
             "email": "legacy@example.com",
             f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
             f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant_id": "account-a",
         }
+    )
 
-    monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
 
     principal = await auth0_middleware.get_current_user(
@@ -620,46 +616,42 @@ async def test_get_current_user_uses_legacy_auth0_when_issuer_does_not_match_aut
 
 
 @pytest.mark.protected_behavior("security-0178")
-async def test_get_current_user_rejects_invalid_tenant_claim(monkeypatch):
-    async def fake_verify_user_token(_token: str) -> dict:
-        return {
-            "sub": canonical_test_user_id("auth0|user-1"),
-            "email": "user@example.com",
-            "name": "User Name",
-            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant.with.dot",
-        }
+async def test_get_current_user_rejects_invalid_tenant_claim(legacy_auth0, monkeypatch):
+    user_claims = {
+        "sub": canonical_test_user_id("auth0|user-1"),
+        "email": "user@example.com",
+        "name": "User Name",
+        f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant.with.dot",
+    }
 
     def fail_if_set_tenant_called(_tenant_name: str | None) -> None:
         raise AssertionError("set_current_tenant should not be called for invalid tenant claims")
 
-    monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", fail_if_set_tenant_called)
 
     with pytest.raises(HTTPException) as exc_info:
-        await auth0_middleware.get_current_user(_request(), _credentials())
+        await auth0_middleware.get_current_user(_request(), _bearer(legacy_auth0.token(user_claims)))
 
     assert exc_info.value.status_code == 403
     assert exc_info.value.detail == "User account has an invalid tenant mapping. Contact your administrator."
 
 
 @pytest.mark.protected_behavior("security-0175")
-async def test_get_current_user_fails_closed_when_tenant_context_set_fails(monkeypatch):
-    async def fake_verify_user_token(_token: str) -> dict:
-        return {
-            "sub": canonical_test_user_id("auth0|user-1"),
-            "email": "user@example.com",
-            "name": "User Name",
-            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
-        }
+async def test_get_current_user_fails_closed_when_tenant_context_set_fails(legacy_auth0, monkeypatch):
+    user_claims = {
+        "sub": canonical_test_user_id("auth0|user-1"),
+        "email": "user@example.com",
+        "name": "User Name",
+        f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
+    }
 
     def failing_set_current_tenant(_tenant_name: str | None) -> None:
         raise ValueError("contextvar failure")
 
-    monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", failing_set_current_tenant)
 
     with pytest.raises(HTTPException) as exc_info:
-        await auth0_middleware.get_current_user(_request(), _credentials())
+        await auth0_middleware.get_current_user(_request(), _bearer(legacy_auth0.token(user_claims)))
 
     assert exc_info.value.status_code == 503
     assert exc_info.value.detail == "Unable to initialize tenant context for this request."
@@ -668,36 +660,34 @@ async def test_get_current_user_fails_closed_when_tenant_context_set_fails(monke
 @pytest.mark.protected_behavior("security-0172")
 @pytest.mark.parametrize("permissions", [[], ["agentflow:admin"]])
 async def test_get_current_user_authorizes_from_primary_permissions_with_a_legacy_tenant_claim(
-    monkeypatch, permissions
+    legacy_auth0, monkeypatch, permissions
 ):
     # A tenant can still arrive under the old namespace while permissions use the issuer's primary namespace.
     _configure_legacy_claims(monkeypatch)
     monkeypatch.setattr(auth0_middleware, "AUTH0_CLAIM_NAMESPACE", "https://useagentflow.co/")
     monkeypatch.setattr(auth0_middleware, "AUTH0_KEY_PREFIX", "https://useagentflow.co/")
 
-    async def fake_verify_user_token(_token: str) -> dict:
-        return {
-            "sub": canonical_test_user_id("auth0|user-1"),
-            "email": "user@example.com",
-            "name": "User Name",
-            "given_name": "Ada",
-            "family_name": "Lovelace",
-            "firstName": "Unsupported",
-            "lastName": "Alias",
-            f"{_LEGACY_CLAIM_NAMESPACE}tenant": "tenant-good",
-            "https://useagentflow.co/permissions": permissions,
-            "https://untrusted.example/permissions": ["agentflow:admin"],
-        }
+    user_claims = {
+        "sub": canonical_test_user_id("auth0|user-1"),
+        "email": "user@example.com",
+        "name": "User Name",
+        "given_name": "Ada",
+        "family_name": "Lovelace",
+        "firstName": "Unsupported",
+        "lastName": "Alias",
+        f"{_LEGACY_CLAIM_NAMESPACE}tenant": "tenant-good",
+        "https://useagentflow.co/permissions": permissions,
+        "https://untrusted.example/permissions": ["agentflow:admin"],
+    }
 
     seen: list[str | None] = []
 
     def capture_set_current_tenant(tenant_name: str | None) -> None:
         seen.append(tenant_name)
 
-    monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", capture_set_current_tenant)
 
-    user = await auth0_middleware.get_current_user(_request(), _credentials())
+    user = await auth0_middleware.get_current_user(_request(), _bearer(legacy_auth0.token(user_claims)))
 
     assert user.identity.subject == canonical_test_user_id("auth0|user-1")
     assert user.email == "user@example.com"
@@ -715,27 +705,27 @@ async def test_get_current_user_authorizes_from_primary_permissions_with_a_legac
 
 
 @pytest.mark.protected_behavior("security-0146")
-async def test_auth0_user_token_uses_verified_subject_as_canonical_user_id(monkeypatch, _reset_usage_context):
+async def test_auth0_user_token_uses_verified_subject_as_canonical_user_id(
+    legacy_auth0, monkeypatch, _reset_usage_context
+):
     from framework.context.tool_context import get_tenant_context
     from framework.observability.usage_context import get_usage_principal_id
 
-    async def fake_verify_user_token(_token: str) -> dict:
-        return {
-            "sub": canonical_test_user_id("auth0|subject-user"),
-            "email": "user@example.com",
-            "name": "User Name",
-            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
-            f"{auth0_middleware.AUTH0_KEY_PREFIX}user_id": "external-product-row",
-            f"{auth0_middleware.AUTH0_KEY_PREFIX}actor_user_id": "external-product-actor",
-            "user_id": "top-level-product-row",
-            "actor_user_id": "top-level-product-actor",
-        }
+    user_claims = {
+        "sub": canonical_test_user_id("auth0|subject-user"),
+        "email": "user@example.com",
+        "name": "User Name",
+        f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
+        f"{auth0_middleware.AUTH0_KEY_PREFIX}user_id": "external-product-row",
+        f"{auth0_middleware.AUTH0_KEY_PREFIX}actor_user_id": "external-product-actor",
+        "user_id": "top-level-product-row",
+        "actor_user_id": "top-level-product-actor",
+    }
 
-    monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
 
     try:
-        user = await auth0_middleware.get_current_user(_request(), _credentials())
+        user = await auth0_middleware.get_current_user(_request(), _bearer(legacy_auth0.token(user_claims)))
         tenant_context = get_tenant_context()
     finally:
         pass
@@ -749,34 +739,31 @@ async def test_auth0_user_token_uses_verified_subject_as_canonical_user_id(monke
 @pytest.mark.protected_behavior("security-0145")
 @pytest.mark.parametrize("invalid_subject", ["", "   ", " auth0|subject-user "])
 async def test_auth0_user_token_rejects_invalid_authenticated_subject(
+    legacy_auth0,
     monkeypatch,
     _reset_usage_context,
     invalid_subject: str,
 ):
-    async def fake_verify_user_token(_token: str) -> dict:
-        return {
-            "sub": invalid_subject,
-            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
-        }
-
-    monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
+    user_claims = {
+        "sub": invalid_subject,
+        f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
+    }
 
     with pytest.raises(HTTPException) as exc_info:
-        await auth0_middleware.get_current_user(_request(), _credentials())
+        await auth0_middleware.get_current_user(_request(), _bearer(legacy_auth0.token(user_claims)))
 
     assert exc_info.value.status_code == 401
     assert exc_info.value.detail == "Invalid token: missing user ID"
 
 
 @pytest.mark.protected_behavior("security-0176")
-async def test_get_current_user_ignores_scope_tenant_override_when_mapping_provider_default(monkeypatch):
-    async def fake_verify_user_token(_token: str) -> dict:
-        return {
-            "sub": canonical_test_user_id("auth0|user-1"),
-            "email": "user@example.com",
-            "name": "User Name",
-            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "contoso",
-        }
+async def test_get_current_user_ignores_scope_tenant_override_when_mapping_provider_default(legacy_auth0, monkeypatch):
+    user_claims = {
+        "sub": canonical_test_user_id("auth0|user-1"),
+        "email": "user@example.com",
+        "name": "User Name",
+        f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "contoso",
+    }
 
     provider = _FakeTenantMappingProvider(tenant_name="contoso_sandbox")
     snapshot = plugin_registry.snapshot()
@@ -785,7 +772,6 @@ async def test_get_current_user_ignores_scope_tenant_override_when_mapping_provi
     try:
         _replace_provider("tenant_mapping", "contoso", provider)
         monkeypatch.setattr(config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "default")
-        monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
         monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda tenant: seen.append(tenant))
 
         user = await auth0_middleware.get_current_user(
@@ -797,7 +783,7 @@ async def test_get_current_user_ignores_scope_tenant_override_when_mapping_provi
                     "x-agentflow-scope-type": "product",
                 }
             ),
-            _credentials(),
+            _bearer(legacy_auth0.token(user_claims)),
         )
     finally:
         plugin_registry.restore(snapshot)
@@ -808,15 +794,15 @@ async def test_get_current_user_ignores_scope_tenant_override_when_mapping_provi
 
 
 @pytest.mark.protected_behavior("security-0171")
-async def test_get_current_user_applies_verified_scope_tenant_override(monkeypatch):
-    async def fake_verify_user_token(_token: str) -> dict:
-        return {
-            "sub": canonical_test_user_id("auth0|user-1"),
-            "email": "user@example.com",
-            "name": "User Name",
-            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "contoso",
-        }
+async def test_get_current_user_applies_verified_scope_tenant_override(legacy_auth0, monkeypatch):
+    user_claims = {
+        "sub": canonical_test_user_id("auth0|user-1"),
+        "email": "user@example.com",
+        "name": "User Name",
+        f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "contoso",
+    }
 
+    token = legacy_auth0.token(user_claims)
     provider = _FakeTenantMappingProvider(tenant_name="contoso_sandbox")
     snapshot = plugin_registry.snapshot()
     seen: list[str | None] = []
@@ -824,7 +810,6 @@ async def test_get_current_user_applies_verified_scope_tenant_override(monkeypat
     try:
         _replace_provider("tenant_mapping", "contoso", provider)
         monkeypatch.setattr(config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "contoso")
-        monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
         monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda tenant: seen.append(tenant))
 
         user = await auth0_middleware.get_current_user(
@@ -836,7 +821,7 @@ async def test_get_current_user_applies_verified_scope_tenant_override(monkeypat
                     "x-agentflow-scope-type": "product",
                 }
             ),
-            _credentials(),
+            _bearer(token),
         )
     finally:
         plugin_registry.restore(snapshot)
@@ -846,7 +831,7 @@ async def test_get_current_user_applies_verified_scope_tenant_override(monkeypat
     assert len(provider.calls) == 1
     principal, scope = provider.calls[0]
     assert principal.tenant_name == "contoso"
-    assert principal.metadata["source_token"] == "test-token"
+    assert principal.metadata["source_token"] == token
     assert scope == ScopeRef(
         provider="contoso",
         scope_type="product",
@@ -855,13 +840,14 @@ async def test_get_current_user_applies_verified_scope_tenant_override(monkeypat
 
 
 @pytest.mark.protected_behavior("security-0181")
-async def test_get_current_user_requires_scope_headers_when_external_mapping_provider_configured(monkeypatch):
-    async def fake_verify_user_token(_token: str) -> dict:
-        return {
-            "sub": canonical_test_user_id("auth0|user-1"),
-            "email": "user@example.com",
-            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "contoso",
-        }
+async def test_get_current_user_requires_scope_headers_when_external_mapping_provider_configured(
+    legacy_auth0, monkeypatch
+):
+    user_claims = {
+        "sub": canonical_test_user_id("auth0|user-1"),
+        "email": "user@example.com",
+        f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "contoso",
+    }
 
     provider = _FakeTenantMappingProvider(tenant_name="contoso_sandbox")
     snapshot = plugin_registry.snapshot()
@@ -869,7 +855,6 @@ async def test_get_current_user_requires_scope_headers_when_external_mapping_pro
     try:
         _replace_provider("tenant_mapping", "contoso", provider)
         monkeypatch.setattr(config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "contoso")
-        monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
         monkeypatch.setattr(
             auth0_middleware,
             "set_current_tenant",
@@ -879,7 +864,7 @@ async def test_get_current_user_requires_scope_headers_when_external_mapping_pro
         with pytest.raises(HTTPException) as exc_info:
             await auth0_middleware.get_current_user(
                 _request({"snc-tenant": "contoso_sandbox"}),
-                _credentials(),
+                _bearer(legacy_auth0.token(user_claims)),
             )
     finally:
         plugin_registry.restore(snapshot)
@@ -890,13 +875,12 @@ async def test_get_current_user_requires_scope_headers_when_external_mapping_pro
 
 
 @pytest.mark.protected_behavior("security-0179")
-async def test_get_current_user_rejects_scope_tenant_override_mismatch(monkeypatch):
-    async def fake_verify_user_token(_token: str) -> dict:
-        return {
-            "sub": canonical_test_user_id("auth0|user-1"),
-            "email": "user@example.com",
-            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "contoso",
-        }
+async def test_get_current_user_rejects_scope_tenant_override_mismatch(legacy_auth0, monkeypatch):
+    user_claims = {
+        "sub": canonical_test_user_id("auth0|user-1"),
+        "email": "user@example.com",
+        f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "contoso",
+    }
 
     provider = _FakeTenantMappingProvider(tenant_name="other_tenant")
     snapshot = plugin_registry.snapshot()
@@ -904,7 +888,6 @@ async def test_get_current_user_rejects_scope_tenant_override_mismatch(monkeypat
     try:
         _replace_provider("tenant_mapping", "contoso", provider)
         monkeypatch.setattr(config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "contoso")
-        monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
         monkeypatch.setattr(
             auth0_middleware,
             "set_current_tenant",
@@ -921,7 +904,7 @@ async def test_get_current_user_rejects_scope_tenant_override_mismatch(monkeypat
                         "x-agentflow-scope-type": "product",
                     }
                 ),
-                _credentials(),
+                _bearer(legacy_auth0.token(user_claims)),
             )
     finally:
         plugin_registry.restore(snapshot)
@@ -931,24 +914,22 @@ async def test_get_current_user_rejects_scope_tenant_override_mismatch(monkeypat
 
 
 @pytest.mark.protected_behavior("security-0170")
-async def test_get_current_user_accepts_optional_profile_claims(monkeypatch):
-    async def fake_verify_user_token(_token: str) -> dict:
-        return {
-            "sub": canonical_test_user_id("auth0|user-1"),
-            "given_name": "Ada",
-            "family_name": "Lovelace",
-            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
-        }
+async def test_get_current_user_accepts_optional_profile_claims(legacy_auth0, monkeypatch):
+    user_claims = {
+        "sub": canonical_test_user_id("auth0|user-1"),
+        "given_name": "Ada",
+        "family_name": "Lovelace",
+        f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
+    }
 
     seen: dict[str, object] = {}
 
     def capture_set_current_tenant(tenant_name: str | None) -> None:
         seen["tenant"] = tenant_name
 
-    monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", capture_set_current_tenant)
 
-    user = await auth0_middleware.get_current_user(_request(), _credentials())
+    user = await auth0_middleware.get_current_user(_request(), _bearer(legacy_auth0.token(user_claims)))
 
     assert user.identity.subject == canonical_test_user_id("auth0|user-1")
     assert user.email is None
@@ -958,12 +939,7 @@ async def test_get_current_user_accepts_optional_profile_claims(monkeypatch):
 
 
 @pytest.mark.protected_behavior("security-0180")
-async def test_get_current_user_rejects_when_user_verification_fails(monkeypatch):
-    async def fake_verify_user_token(_token: str) -> dict:
-        raise HTTPException(status_code=401, detail="Invalid user token")
-
-    monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
-
+async def test_get_current_user_rejects_when_user_verification_fails(legacy_auth0, monkeypatch):
     with pytest.raises(HTTPException) as exc_info:
         await auth0_middleware.get_current_user(_request(), _credentials())
 
@@ -972,34 +948,28 @@ async def test_get_current_user_rejects_when_user_verification_fails(monkeypatch
 
 
 @pytest.mark.protected_behavior("security-0163")
-async def test_get_current_principal_rejects_machine_token_without_required_headers(monkeypatch):
-    async def fake_verify_machine_token(_token: str) -> dict:
-        return {"sub": "svc-client@clients", "gty": "client-credentials"}
-
-    monkeypatch.setattr(auth0_middleware, "_verify_machine_token", fake_verify_machine_token)
+async def test_get_current_principal_rejects_machine_token_without_required_headers(legacy_auth0, monkeypatch):
+    machine_claims = {"sub": "svc-client@clients", "gty": "client-credentials"}
 
     with pytest.raises(HTTPException) as exc_info:
-        await auth0_middleware.get_current_principal(_request(), _machine_credentials())
+        await auth0_middleware.get_current_principal(_request(), _bearer(legacy_auth0.token(machine_claims)))
 
     assert exc_info.value.status_code == 403
     assert exc_info.value.detail == "Machine token is missing required tenant claim."
 
 
 @pytest.mark.protected_behavior("security-0162")
-async def test_get_current_principal_rejects_invalid_machine_tenant_header(monkeypatch):
-    async def fake_verify_machine_token(_token: str) -> dict:
-        return {
-            "sub": "svc-client@clients",
-            "gty": "client-credentials",
-            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "bad.tenant",
-        }
-
-    monkeypatch.setattr(auth0_middleware, "_verify_machine_token", fake_verify_machine_token)
+async def test_get_current_principal_rejects_invalid_machine_tenant_header(legacy_auth0, monkeypatch):
+    machine_claims = {
+        "sub": "svc-client@clients",
+        "gty": "client-credentials",
+        f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "bad.tenant",
+    }
 
     with pytest.raises(HTTPException) as exc_info:
         await auth0_middleware.get_current_principal(
             _request({"snc-tenant": "bad.tenant", "snc-userid": "svc-client@clients"}),
-            _machine_credentials(),
+            _bearer(legacy_auth0.token(machine_claims)),
         )
 
     assert exc_info.value.status_code == 403
@@ -1007,16 +977,13 @@ async def test_get_current_principal_rejects_invalid_machine_tenant_header(monke
 
 
 @pytest.mark.protected_behavior("security-0165")
-async def test_get_current_principal_requires_machine_token_tenant_claim(monkeypatch):
-    async def fake_verify_machine_token(_token: str) -> dict:
-        return {"sub": "svc-client@clients", "gty": "client-credentials"}
-
-    monkeypatch.setattr(auth0_middleware, "_verify_machine_token", fake_verify_machine_token)
+async def test_get_current_principal_requires_machine_token_tenant_claim(legacy_auth0, monkeypatch):
+    machine_claims = {"sub": "svc-client@clients", "gty": "client-credentials"}
 
     with pytest.raises(HTTPException) as exc_info:
         await auth0_middleware.get_current_principal(
             _request({"snc-tenant": "tenant-good", "snc-userid": "svc-client@clients"}),
-            _machine_credentials(),
+            _bearer(legacy_auth0.token(machine_claims)),
         )
 
     assert exc_info.value.status_code == 403
@@ -1024,24 +991,22 @@ async def test_get_current_principal_requires_machine_token_tenant_claim(monkeyp
 
 
 @pytest.mark.protected_behavior("security-0144")
-async def test_auth0_machine_token_accepts_signed_delegated_actor(monkeypatch, _reset_usage_context):
-    async def fake_verify_machine_token(_token: str) -> dict:
-        return {
-            "sub": "trusted-control-plane@clients",
-            "gty": "client-credentials",
-            "scope": "agentflow:delegate agentflow:conversations",
-            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
-            f"{auth0_middleware.AUTH0_KEY_PREFIX}actor_user_id": "auth0|user-1",
-            f"{auth0_middleware.AUTH0_KEY_PREFIX}actor_issuer": "https://users.example.com/",
-            f"{auth0_middleware.AUTH0_KEY_PREFIX}actor_provider": "auth0",
-        }
+async def test_auth0_machine_token_accepts_signed_delegated_actor(legacy_auth0, monkeypatch, _reset_usage_context):
+    machine_claims = {
+        "sub": "trusted-control-plane@clients",
+        "gty": "client-credentials",
+        "scope": "agentflow:delegate agentflow:conversations",
+        f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
+        f"{auth0_middleware.AUTH0_KEY_PREFIX}actor_user_id": "auth0|user-1",
+        f"{auth0_middleware.AUTH0_KEY_PREFIX}actor_issuer": "https://users.example.com/",
+        f"{auth0_middleware.AUTH0_KEY_PREFIX}actor_provider": "auth0",
+    }
 
-    monkeypatch.setattr(auth0_middleware, "_verify_machine_token", fake_verify_machine_token)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
 
     principal = await auth0_middleware.get_current_principal(
         _request({"snc-tenant": "tenant-good"}),
-        _machine_credentials(),
+        _bearer(legacy_auth0.token(machine_claims)),
         SecurityScopes(scopes=["agentflow:conversations"]),
     )
 
@@ -1099,20 +1064,17 @@ async def test_auth0_machine_delegation_rejects_partial_actor_claims(monkeypatch
 
 
 @pytest.mark.protected_behavior("security-0164")
-async def test_get_current_principal_rejects_mismatched_machine_tenant_claim(monkeypatch):
-    async def fake_verify_machine_token(_token: str) -> dict:
-        return {
-            "sub": "svc-client@clients",
-            "gty": "client-credentials",
-            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-from-token",
-        }
-
-    monkeypatch.setattr(auth0_middleware, "_verify_machine_token", fake_verify_machine_token)
+async def test_get_current_principal_rejects_mismatched_machine_tenant_claim(legacy_auth0, monkeypatch):
+    machine_claims = {
+        "sub": "svc-client@clients",
+        "gty": "client-credentials",
+        f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-from-token",
+    }
 
     with pytest.raises(HTTPException) as exc_info:
         await auth0_middleware.get_current_principal(
             _request({"snc-tenant": "tenant-from-header", "snc-userid": "svc-client@clients"}),
-            _machine_credentials(),
+            _bearer(legacy_auth0.token(machine_claims)),
         )
 
     assert exc_info.value.status_code == 403
@@ -1120,27 +1082,25 @@ async def test_get_current_principal_rejects_mismatched_machine_tenant_claim(mon
 
 
 @pytest.mark.protected_behavior("security-0160")
-async def test_get_current_principal_accepts_machine_with_claim_only_tenant(monkeypatch):
-    async def fake_verify_machine_token(_token: str) -> dict:
-        return {
-            "sub": "svc-client@clients",
-            "gty": "client-credentials",
-            "azp": "svc-client-id",
-            "scope": "agentflow:m2m",
-            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
-        }
+async def test_get_current_principal_accepts_machine_with_claim_only_tenant(legacy_auth0, monkeypatch):
+    machine_claims = {
+        "sub": "svc-client@clients",
+        "gty": "client-credentials",
+        "azp": "svc-client-id",
+        "scope": "agentflow:m2m",
+        f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
+    }
 
     seen: list[str | None] = []
 
     def capture_set_current_tenant(tenant_name: str | None) -> None:
         seen.append(tenant_name)
 
-    monkeypatch.setattr(auth0_middleware, "_verify_machine_token", fake_verify_machine_token)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", capture_set_current_tenant)
 
     principal = await auth0_middleware.get_current_principal(
         _request(),
-        _machine_credentials(),
+        _bearer(legacy_auth0.token(machine_claims)),
     )
 
     assert principal.principal_kind == "service"
@@ -1166,28 +1126,21 @@ def test_auth_service_token_classification_rejects_unknown_and_contradictory_kin
 
 
 @pytest.mark.protected_behavior("security-0167")
-async def test_get_current_principal_uses_user_path_when_user_token_is_valid(monkeypatch):
-    async def fake_verify_user_token(_token: str) -> dict:
-        return {
-            "sub": canonical_test_user_id("auth0|user-1"),
-            "email": "user@example.com",
-            "name": "User Name",
-            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
-        }
-
-    async def fail_machine_verification(_token: str) -> dict:
-        raise AssertionError("_verify_machine_token should not be called for valid user tokens")
-
+async def test_get_current_principal_uses_user_path_when_user_token_is_valid(legacy_auth0, monkeypatch):
+    user_claims = {
+        "sub": canonical_test_user_id("auth0|user-1"),
+        "email": "user@example.com",
+        "name": "User Name",
+        f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
+    }
     seen: list[str | None] = []
 
     def capture_set_current_tenant(tenant_name: str | None) -> None:
         seen.append(tenant_name)
 
-    monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
-    monkeypatch.setattr(auth0_middleware, "_verify_machine_token", fail_machine_verification)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", capture_set_current_tenant)
 
-    principal = await auth0_middleware.get_current_principal(_request(), _credentials())
+    principal = await auth0_middleware.get_current_principal(_request(), _bearer(legacy_auth0.token(user_claims)))
 
     assert principal.principal_kind == "human"
     assert principal.identity.subject == canonical_test_user_id("auth0|user-1")
@@ -1196,72 +1149,49 @@ async def test_get_current_principal_uses_user_path_when_user_token_is_valid(mon
 
 
 @pytest.mark.protected_behavior("security-0168")
-async def test_get_current_principal_verifies_machine_token_exactly_once(monkeypatch):
-    """A machine token is routed by its unverified claims and verified once.
+async def test_get_current_principal_verifies_machine_token_exactly_once(legacy_auth0, monkeypatch):
+    """A machine token is routed by its unverified claims and its signature is checked once.
 
-    Previously every request verified as a user first and re-verified as a
-    machine on failure (two JWKS lookups + two decodes for every machine
-    call). The unverified ``gty``/``sub`` peek now selects the machine
-    verifier directly, so ``_verify_user_token`` is never called and the
-    machine token is verified a single time.
+    Previously every request verified as a user first and re-verified as a machine on failure (two JWKS lookups
+    and two decodes for every machine call).
     """
-    verify_calls: list[str] = []
+    signing_key_lookups: list[str] = []
+    real_lookup = AsyncJwksCache.signing_key
 
-    def fake_unverified_decode(_token, **kwargs):
-        assert kwargs["options"]["verify_signature"] is False
-        return {"sub": "svc-client@clients", "gty": "client-credentials"}
+    async def counting_lookup(self, token):
+        signing_key_lookups.append(token)
+        return await real_lookup(self, token)
 
-    async def fake_verify_user_token(_token: str) -> dict:
-        raise AssertionError("_verify_user_token must not run for a machine-classified token")
-
-    async def fake_verify_machine_token(_token: str) -> dict:
-        verify_calls.append("machine")
-        return {
-            "sub": "svc-client@clients",
-            "gty": "client-credentials",
-            "azp": "svc-client-id",
-            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
-        }
-
-    monkeypatch.setattr(auth0_middleware.jwt, "decode", fake_unverified_decode)
-    monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
-    monkeypatch.setattr(auth0_middleware, "_verify_machine_token", fake_verify_machine_token)
+    monkeypatch.setattr(AsyncJwksCache, "signing_key", counting_lookup)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
+    token = legacy_auth0.machine_token(
+        {"azp": "svc-client-id", f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good"}
+    )
 
     principal = await auth0_middleware.get_current_principal(
         _request({"snc-tenant": "tenant-good", "snc-userid": "svc-client@clients"}),
-        _credentials(),
+        _bearer(token),
     )
 
     assert principal.principal_kind == "service"
     assert principal.identity.subject == "svc-client@clients"
     assert principal.credential_identity.subject == "svc-client@clients"
-    assert verify_calls == ["machine"]
+    assert signing_key_lookups == [token]
 
 
 @pytest.mark.protected_behavior("security-0161")
-async def test_get_current_principal_machine_token_surfaces_machine_failure_once(monkeypatch):
+async def test_get_current_principal_machine_token_surfaces_machine_failure_once(legacy_auth0):
     """A machine-classified token that fails machine verification surfaces that
     exception directly, without first attempting (and discarding) user
     verification."""
-
-    def fake_unverified_decode(_token, **_kwargs):
-        return {"sub": "svc-client@clients", "gty": "client-credentials"}
-
-    async def fake_verify_user_token(_token: str) -> dict:
-        raise AssertionError("_verify_user_token must not run for a machine-classified token")
-
-    async def fake_verify_machine_token(_token: str) -> dict:
-        raise HTTPException(status_code=401, detail="Machine token has expired")
-
-    monkeypatch.setattr(auth0_middleware.jwt, "decode", fake_unverified_decode)
-    monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
-    monkeypatch.setattr(auth0_middleware, "_verify_machine_token", fake_verify_machine_token)
+    expired = legacy_auth0.token(
+        {"sub": "svc-client@clients", "gty": "client-credentials"}, expires_in=timedelta(minutes=-5)
+    )
 
     with pytest.raises(HTTPException) as exc_info:
         await auth0_middleware.get_current_principal(
             _request({"snc-tenant": "tenant-good", "snc-userid": "svc-client@clients"}),
-            _credentials(),
+            _bearer(expired),
         )
 
     assert exc_info.value.status_code == 401
@@ -1269,60 +1199,32 @@ async def test_get_current_principal_machine_token_surfaces_machine_failure_once
 
 
 @pytest.mark.protected_behavior("security-0166")
-async def test_get_current_principal_user_token_uses_user_path_after_unverified_peek(monkeypatch):
-    """A non-machine unverified payload still resolves through the user path,
-    and the machine verifier is never consulted for a valid user token."""
+async def test_get_current_principal_user_token_uses_user_path_after_unverified_peek(legacy_auth0):
+    """A non-machine unverified payload is verified as a user credential, never as a machine one."""
+    token = legacy_auth0.token(
+        {"sub": canonical_test_user_id("auth0|user-1"), f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good"}
+    )
 
-    def fake_unverified_decode(_token, **_kwargs):
-        return {"sub": canonical_test_user_id("auth0|user-1")}
+    kind, claims = await auth0_middleware.verify_token_for_request(_request(), token, purpose="principal")
 
-    async def fake_verify_user_token(_token: str) -> dict:
-        return {
-            "sub": canonical_test_user_id("auth0|user-1"),
-            "email": "user@example.com",
-            "name": "User Name",
-            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
-        }
-
-    async def fail_machine_verification(_token: str) -> dict:
-        raise AssertionError("_verify_machine_token should not be called for valid user tokens")
-
-    monkeypatch.setattr(auth0_middleware.jwt, "decode", fake_unverified_decode)
-    monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
-    monkeypatch.setattr(auth0_middleware, "_verify_machine_token", fail_machine_verification)
-    monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
-
-    principal = await auth0_middleware.get_current_principal(_request(), _credentials())
-
-    assert principal.principal_kind == "human"
-    assert principal.identity.subject == canonical_test_user_id("auth0|user-1")
-    assert principal.tenant_name == "tenant-good"
+    assert kind == "user"
+    assert claims["sub"] == canonical_test_user_id("auth0|user-1")
 
 
 @pytest.mark.protected_behavior("security-0210")
 @pytest.mark.parametrize("claims", [None, {"sub": "auth0|user-1"}], ids=["undecodable", "user"])
-async def test_rejected_user_credential_cannot_retry_under_machine_trust(monkeypatch, claims):
-    """An undecodable/user credential preserves its verifier's exact refusal and never gains machine trust."""
-    refusal = HTTPException(401, "Invalid user token")
+async def test_rejected_user_credential_cannot_retry_under_machine_trust(legacy_auth0, claims):
+    """An undecodable/user credential keeps the user verifier's refusal and never gains machine trust."""
+    if claims is None:
+        token = "not-a-jwt"
+    else:
+        # Signed by the trusted key but for an audience only a machine retry could have accepted.
+        token = legacy_auth0.token({**claims, "aud": "https://machine-only.agentflow.test"})
 
-    def peek(_token, **_kwargs):
-        if claims is None:
-            raise auth0_middleware.jwt.DecodeError("not a jwt")
-        return claims
-
-    async def reject_user(_token):
-        raise refusal
-
-    async def unexpected_machine(_token):
-        pytest.fail("A rejected user credential entered machine verification")
-
-    monkeypatch.setattr(auth0_middleware.jwt, "decode", peek)
-    monkeypatch.setattr(auth0_middleware, "_verify_user_token", reject_user)
-    monkeypatch.setattr(auth0_middleware, "_verify_machine_token", unexpected_machine)
     with pytest.raises(HTTPException) as caught:
-        await auth0_middleware.get_current_principal(_request(), _credentials())
+        await auth0_middleware.get_current_principal(_request(), _bearer(token))
+
     assert (caught.value.status_code, caught.value.detail) == (401, "Invalid user token")
-    assert caught.value is refusal
 
 
 @pytest.mark.protected_behavior("security-0190")
@@ -1332,18 +1234,17 @@ async def test_get_optional_user_returns_none_without_credentials(monkeypatch):
 
 @pytest.mark.protected_behavior("security-0189")
 async def test_get_optional_user_returns_dev_user_when_bypass_enabled_without_credentials(dev_auth_bypass, monkeypatch):
-    expected_dev_user = _principal(user_id=canonical_test_user_id("dev|local-user"), tenant="dev-tenant")
     seen: list[str | None] = []
 
     def capture_set_current_tenant(tenant_name: str | None) -> None:
         seen.append(tenant_name)
 
-    monkeypatch.setattr(auth0_middleware, "_get_dev_user", _async_returning(expected_dev_user))
+    monkeypatch.setenv("DEV_TENANT_NAME", "dev-tenant")
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", capture_set_current_tenant)
 
     user = await auth0_middleware.get_optional_user(_request(), None)
 
-    assert user == expected_dev_user
+    assert (user.identity, user.tenant_name) == (local_dev_principal_ref(), "dev-tenant")
     assert seen == ["dev-tenant"]
 
 
@@ -1352,12 +1253,10 @@ async def test_get_optional_user_dev_bypass_ignores_service_tier_lookup_failure(
     from framework.llm.service_tier import clear_tenant_service_tier
     from framework.services import tenant_config_service
 
-    expected_dev_user = _principal(user_id=canonical_test_user_id("dev|local-user"), tenant="dev-tenant")
-
     async def _get_tenant_service_tier() -> str | None:
         raise RuntimeError("tenant context unavailable")
 
-    monkeypatch.setattr(auth0_middleware, "_get_dev_user", _async_returning(expected_dev_user))
+    monkeypatch.setenv("DEV_TENANT_NAME", "dev-tenant")
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _tenant_name: None)
     monkeypatch.setattr(tenant_config_service, "get_tenant_service_tier", _get_tenant_service_tier)
     monkeypatch.setattr("app.middleware.auth0_middleware.get_tenant_service_tier", _get_tenant_service_tier)
@@ -1367,7 +1266,7 @@ async def test_get_optional_user_dev_bypass_ignores_service_tier_lookup_failure(
     finally:
         clear_tenant_service_tier()
 
-    assert user == expected_dev_user
+    assert (user.identity, user.tenant_name) == (local_dev_principal_ref(), "dev-tenant")
 
 
 @pytest.mark.protected_behavior("security-0191")
@@ -1391,18 +1290,17 @@ async def test_get_optional_user_uses_get_current_user_when_credentials_present(
 async def test_get_current_user_returns_dev_user_when_bypass_enabled_and_no_credentials(
     dev_auth_bypass, monkeypatch, headers
 ):
-    expected_dev_user = _principal(user_id=canonical_test_user_id("dev|local-user"), tenant="dev-tenant")
     seen: list[str | None] = []
 
     def capture_set_current_tenant(tenant_name: str | None) -> None:
         seen.append(tenant_name)
 
-    monkeypatch.setattr(auth0_middleware, "_get_dev_user", _async_returning(expected_dev_user))
+    monkeypatch.setenv("DEV_TENANT_NAME", "dev-tenant")
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", capture_set_current_tenant)
 
     user = await auth0_middleware.get_current_user(_request(headers), None)
 
-    assert user == expected_dev_user
+    assert (user.identity, user.tenant_name) == (local_dev_principal_ref(), "dev-tenant")
     assert seen == ["dev-tenant"]
 
 
@@ -1598,25 +1496,23 @@ def _reset_service_tier_context():
 
 
 @pytest.mark.protected_behavior("security-0222")
-async def test_user_token_sets_usage_context_to_human(monkeypatch, _reset_usage_context):
+async def test_user_token_sets_usage_context_to_human(legacy_auth0, monkeypatch, _reset_usage_context):
     """A real user Auth0 token populates ContextVars as ``(user_id, "human")``."""
     from framework.observability.usage_context import (
         get_usage_principal_id,
         get_usage_principal_type,
     )
 
-    async def fake_verify_user_token(_token: str) -> dict:
-        return {
-            "sub": canonical_test_user_id("auth0|user-1"),
-            "email": "user@example.com",
-            "name": "User Name",
-            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
-        }
+    user_claims = {
+        "sub": canonical_test_user_id("auth0|user-1"),
+        "email": "user@example.com",
+        "name": "User Name",
+        f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
+    }
 
-    monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
 
-    await auth0_middleware.get_current_user(_request(), _credentials())
+    await auth0_middleware.get_current_user(_request(), _bearer(legacy_auth0.token(user_claims)))
 
     assert get_usage_principal_id() is not None
     assert get_usage_principal_type() == "human"
@@ -1800,7 +1696,6 @@ async def test_cancellation_route_accepts_only_the_scoped_signed_automation_owne
 
     issuer, audience = "https://tenant.auth0.test/", "https://agentflow-runtime.test"
     monkeypatch.setattr(auth0_middleware.settings, "AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES", f"{issuer}|{audience}")
-    monkeypatch.setattr(auth0_middleware._jwks, "by_key", {})
     prefix = auth0_middleware.AUTH0_KEY_PREFIX
     token, jwks = _auth_service_token(
         {
@@ -1915,32 +1810,28 @@ async def test_auth_service_machine_rejects_actor_user_id_claim():
 
 
 @pytest.mark.protected_behavior("security-0219")
-async def test_runtime_session_uses_signed_canonical_user_id(monkeypatch, _reset_usage_context):
+async def test_runtime_session_uses_signed_canonical_user_id(runtime_session_signer, monkeypatch, _reset_usage_context):
     from framework.context.tool_context import get_tenant_context
     from framework.observability.usage_context import get_usage_principal_id
 
-    async def fake_verify_runtime_session_token(_token: str, *, unverified_claims: dict | None = None) -> dict:
-        return {
-            "iss": "agentflow://runtime",
-            "sub": "runtime-provider|credential-subject",
-            "user_id": PrincipalRef(
-                provider="oidc",
-                issuer="https://login.example.com/",
-                subject="oidc|originating-user",
-                kind="human",
-            ).user_id,
-            auth0_middleware.AUTH0_CLAIM_KEY: {"user_id": "external-product-row"},
-            "email": "runtime@example.com",
-            "tenant": "tenant-good",
-            "principal_type": "user",
-            "principal_provider": "oidc",
-            "principal_issuer": "https://login.example.com/",
-            "principal_subject": "oidc|originating-user",
-            **_runtime_snapshot_claims(provider="oidc"),
-        }
+    runtime_claims = {
+        "sub": "runtime-provider|credential-subject",
+        "user_id": PrincipalRef(
+            provider="oidc",
+            issuer="https://login.example.com/",
+            subject="oidc|originating-user",
+            kind="human",
+        ).user_id,
+        auth0_middleware.AUTH0_CLAIM_KEY: {"user_id": "external-product-row"},
+        "email": "runtime@example.com",
+        "tenant": "tenant-good",
+        "principal_type": "user",
+        "principal_provider": "oidc",
+        "principal_issuer": "https://login.example.com/",
+        "principal_subject": "oidc|originating-user",
+        **_runtime_snapshot_claims(provider="oidc"),
+    }
 
-    monkeypatch.setattr(auth0_middleware, "_verify_runtime_session_token", fake_verify_runtime_session_token)
-    monkeypatch.setattr(auth0_middleware, "_matches_configured_runtime_session_issuer", lambda _claims: True)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
     _install_runtime_snapshot(
         monkeypatch,
@@ -1957,7 +1848,7 @@ async def test_runtime_session_uses_signed_canonical_user_id(monkeypatch, _reset
     )
 
     try:
-        user = await auth0_middleware.get_current_user(_request(), _credentials())
+        user = await auth0_middleware.get_current_user(_request(), _bearer(runtime_session_signer(runtime_claims)))
         tenant_context = get_tenant_context()
     finally:
         pass
@@ -1970,28 +1861,26 @@ async def test_runtime_session_uses_signed_canonical_user_id(monkeypatch, _reset
 
 
 @pytest.mark.protected_behavior("security-0212")
-async def test_runtime_session_does_not_use_email_as_missing_name(monkeypatch, _reset_usage_context):
-    async def fake_verify_runtime_session_token(_token: str, *, unverified_claims: dict | None = None) -> dict:
-        return {
-            "iss": "agentflow://runtime",
-            "sub": "runtime-provider|credential-subject",
-            "user_id": PrincipalRef(
-                provider="oidc",
-                issuer="https://login.example.com/",
-                subject="oidc|originating-user",
-                kind="human",
-            ).user_id,
-            "email": "runtime@example.com",
-            "tenant": "tenant-good",
-            "principal_type": "user",
-            "principal_provider": "oidc",
-            "principal_issuer": "https://login.example.com/",
-            "principal_subject": "oidc|originating-user",
-            **_runtime_snapshot_claims(provider="oidc"),
-        }
+async def test_runtime_session_does_not_use_email_as_missing_name(
+    runtime_session_signer, monkeypatch, _reset_usage_context
+):
+    runtime_claims = {
+        "sub": "runtime-provider|credential-subject",
+        "user_id": PrincipalRef(
+            provider="oidc",
+            issuer="https://login.example.com/",
+            subject="oidc|originating-user",
+            kind="human",
+        ).user_id,
+        "email": "runtime@example.com",
+        "tenant": "tenant-good",
+        "principal_type": "user",
+        "principal_provider": "oidc",
+        "principal_issuer": "https://login.example.com/",
+        "principal_subject": "oidc|originating-user",
+        **_runtime_snapshot_claims(provider="oidc"),
+    }
 
-    monkeypatch.setattr(auth0_middleware, "_verify_runtime_session_token", fake_verify_runtime_session_token)
-    monkeypatch.setattr(auth0_middleware, "_matches_configured_runtime_session_issuer", lambda _claims: True)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
     # The token is opaque: identity travels in the session snapshot.
     _install_runtime_snapshot(
@@ -2004,7 +1893,7 @@ async def test_runtime_session_does_not_use_email_as_missing_name(monkeypatch, _
         },
     )
 
-    user = await auth0_middleware.get_current_user(_request(), _credentials())
+    user = await auth0_middleware.get_current_user(_request(), _bearer(runtime_session_signer(runtime_claims)))
 
     assert user.email == "runtime@example.com"
     assert user.name is None
@@ -2100,7 +1989,7 @@ async def test_runtime_session_rejects_stale_opaque_snapshot(monkeypatch, _reset
         raise RuntimeSessionReplayError("generation changed")
 
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
-    monkeypatch.setattr(auth0_middleware, "_load_runtime_snapshot", stale_snapshot)
+    monkeypatch.setattr(auth0_middleware, "load_runtime_snapshot", stale_snapshot)
 
     with pytest.raises(HTTPException) as exc_info:
         await auth0_middleware._build_runtime_session_principal(_opaque_runtime_claims())
@@ -2115,7 +2004,7 @@ async def test_runtime_session_reports_snapshot_store_outage_as_retryable(monkey
         raise RuntimeError("database unavailable")
 
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
-    monkeypatch.setattr(auth0_middleware, "_load_runtime_snapshot", unavailable_snapshot)
+    monkeypatch.setattr(auth0_middleware, "load_runtime_snapshot", unavailable_snapshot)
 
     with pytest.raises(HTTPException) as exc_info:
         await auth0_middleware._build_runtime_session_principal(_opaque_runtime_claims())
@@ -2215,64 +2104,58 @@ async def test_runtime_session_rejects_non_object_effective_config(
 @pytest.mark.protected_behavior("security-0213")
 @pytest.mark.parametrize("invalid_user_id", [None, "", "   ", " oidc|originating-user "])
 async def test_runtime_session_rejects_invalid_canonical_user_id(
+    runtime_session_signer,
     monkeypatch,
     _reset_usage_context,
     invalid_user_id: object,
 ):
-    async def fake_verify_runtime_session_token(_token: str, *, unverified_claims: dict | None = None) -> dict:
-        claims = {
-            "iss": "agentflow://runtime",
-            "sub": "runtime-provider|credential-subject",
-            "user_id": invalid_user_id,
-            "email": "runtime@example.com",
-            "tenant": "tenant-good",
-            "principal_type": "user",
-            "principal_provider": "oidc",
-            "principal_issuer": "https://login.example.com/",
-            "principal_subject": "oidc|originating-user",
-            "runtime": {
-                "principal": {
-                    "userId": "external-runtime-profile-row",
-                    "email": "runtime@example.com",
-                    "displayName": "Runtime User",
-                }
-            },
-        }
-        return claims
+    runtime_claims = {
+        "sub": "runtime-provider|credential-subject",
+        "user_id": invalid_user_id,
+        "email": "runtime@example.com",
+        "tenant": "tenant-good",
+        "principal_type": "user",
+        "principal_provider": "oidc",
+        "principal_issuer": "https://login.example.com/",
+        "principal_subject": "oidc|originating-user",
+        "runtime": {
+            "principal": {
+                "userId": "external-runtime-profile-row",
+                "email": "runtime@example.com",
+                "displayName": "Runtime User",
+            }
+        },
+    }
 
-    monkeypatch.setattr(auth0_middleware, "_verify_runtime_session_token", fake_verify_runtime_session_token)
-    monkeypatch.setattr(auth0_middleware, "_matches_configured_runtime_session_issuer", lambda _claims: True)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
 
     with pytest.raises(HTTPException) as exc_info:
-        await auth0_middleware.get_current_user(_request(), _credentials())
+        await auth0_middleware.get_current_user(_request(), _bearer(runtime_session_signer(runtime_claims)))
 
     assert exc_info.value.status_code == 401
     assert exc_info.value.detail == "Invalid runtime session token: user_id must be a non-empty string without padding."
 
 
 @pytest.mark.protected_behavior("security-0199")
-async def test_machine_token_sets_usage_context_to_service(monkeypatch, _reset_usage_context):
+async def test_machine_token_sets_usage_context_to_service(legacy_auth0, monkeypatch, _reset_usage_context):
     """A verified M2M token uses its authenticated subject as the service ID."""
     from framework.observability.usage_context import (
         get_usage_principal_id,
         get_usage_principal_type,
     )
 
-    async def fake_verify_machine_token(_token: str) -> dict:
-        return {
-            "sub": "svc-client@clients",
-            "gty": "client-credentials",
-            "azp": "svc-client-id",
-            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
-        }
+    machine_claims = {
+        "sub": "svc-client@clients",
+        "gty": "client-credentials",
+        "azp": "svc-client-id",
+        f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
+    }
 
-    monkeypatch.setattr(auth0_middleware, "_verify_machine_token", fake_verify_machine_token)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
 
     user = await auth0_middleware.get_current_principal(
         _request({"snc-tenant": "tenant-good", "snc-userid": "svc-client@clients"}),
-        _machine_credentials(),
+        _bearer(legacy_auth0.token(machine_claims)),
     )
 
     assert user.identity.subject == "svc-client@clients"
@@ -2282,20 +2165,17 @@ async def test_machine_token_sets_usage_context_to_service(monkeypatch, _reset_u
 
 
 @pytest.mark.protected_behavior("security-0198")
-async def test_machine_token_rejects_user_header_that_does_not_match_authenticated_subject(monkeypatch):
-    async def fake_verify_machine_token(_token: str) -> dict:
-        return {
-            "sub": "svc-client@clients",
-            "gty": "client-credentials",
-            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
-        }
-
-    monkeypatch.setattr(auth0_middleware, "_verify_machine_token", fake_verify_machine_token)
+async def test_machine_token_rejects_user_header_that_does_not_match_authenticated_subject(legacy_auth0, monkeypatch):
+    machine_claims = {
+        "sub": "svc-client@clients",
+        "gty": "client-credentials",
+        f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
+    }
 
     with pytest.raises(HTTPException) as exc_info:
-        await auth0_middleware._get_machine_principal(
+        await auth0_middleware.get_current_principal(
             _request({"snc-tenant": "tenant-good", "snc-userid": "fabricated-user-row"}),
-            "token",
+            _bearer(legacy_auth0.token(machine_claims)),
         )
 
     assert exc_info.value.status_code == 403
@@ -2303,20 +2183,17 @@ async def test_machine_token_rejects_user_header_that_does_not_match_authenticat
 
 
 @pytest.mark.protected_behavior("security-0197")
-async def test_machine_token_rejects_padded_user_header(monkeypatch):
-    async def fake_verify_machine_token(_token: str) -> dict:
-        return {
-            "sub": "svc-client@clients",
-            "gty": "client-credentials",
-            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
-        }
-
-    monkeypatch.setattr(auth0_middleware, "_verify_machine_token", fake_verify_machine_token)
+async def test_machine_token_rejects_padded_user_header(legacy_auth0, monkeypatch):
+    machine_claims = {
+        "sub": "svc-client@clients",
+        "gty": "client-credentials",
+        f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
+    }
 
     with pytest.raises(HTTPException) as exc_info:
-        await auth0_middleware._get_machine_principal(
+        await auth0_middleware.get_current_principal(
             _request({"snc-tenant": "tenant-good", "snc-userid": " svc-client@clients "}),
-            "token",
+            _bearer(legacy_auth0.token(machine_claims)),
         )
 
     assert exc_info.value.status_code == 403
@@ -2324,52 +2201,48 @@ async def test_machine_token_rejects_padded_user_header(monkeypatch):
 
 
 @pytest.mark.protected_behavior("security-0183")
-async def test_get_current_user_sets_tenant_service_tier(monkeypatch, _reset_service_tier_context):
+async def test_get_current_user_sets_tenant_service_tier(legacy_auth0, monkeypatch, _reset_service_tier_context):
     from framework.llm.service_tier import get_chat_service_tier
     from framework.services import tenant_config_service
 
-    async def fake_verify_user_token(_token: str) -> dict:
-        return {
-            "sub": canonical_test_user_id("auth0|user-1"),
-            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
-        }
+    user_claims = {
+        "sub": canonical_test_user_id("auth0|user-1"),
+        f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
+    }
 
     async def fake_get_tenant_service_tier() -> str:
         return "priority"
 
-    monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
     monkeypatch.setattr(tenant_config_service, "get_tenant_service_tier", fake_get_tenant_service_tier)
     monkeypatch.setattr("app.middleware.auth0_middleware.get_tenant_service_tier", fake_get_tenant_service_tier)
 
-    await auth0_middleware.get_current_user(_request(), _credentials())
+    await auth0_middleware.get_current_user(_request(), _bearer(legacy_auth0.token(user_claims)))
 
     assert get_chat_service_tier() == "priority"
 
 
 @pytest.mark.protected_behavior("security-0194")
-async def test_machine_principal_sets_tenant_service_tier(monkeypatch, _reset_service_tier_context):
+async def test_machine_principal_sets_tenant_service_tier(legacy_auth0, monkeypatch, _reset_service_tier_context):
     from framework.llm.service_tier import get_chat_service_tier
     from framework.services import tenant_config_service
 
-    async def fake_verify_machine_token(_token: str) -> dict:
-        return {
-            "sub": "svc-client@clients",
-            "gty": "client-credentials",
-            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
-        }
+    machine_claims = {
+        "sub": "svc-client@clients",
+        "gty": "client-credentials",
+        f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
+    }
 
     async def fake_get_tenant_service_tier() -> str:
         return "flex"
 
-    monkeypatch.setattr(auth0_middleware, "_verify_machine_token", fake_verify_machine_token)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
     monkeypatch.setattr(tenant_config_service, "get_tenant_service_tier", fake_get_tenant_service_tier)
     monkeypatch.setattr("app.middleware.auth0_middleware.get_tenant_service_tier", fake_get_tenant_service_tier)
 
     await auth0_middleware.get_current_principal(
         _request({"snc-tenant": "tenant-good", "snc-userid": "svc-client@clients"}),
-        _machine_credentials(),
+        _bearer(legacy_auth0.token(machine_claims)),
     )
 
     assert get_chat_service_tier() == "flex"
@@ -2383,18 +2256,12 @@ async def test_dev_auth_bypass_sets_usage_context_to_human(dev_auth_bypass, monk
         get_usage_principal_type,
     )
 
-    expected_dev_user = _principal(user_id=canonical_test_user_id("dev|local-user"), tenant="dev-tenant")
-
-    monkeypatch.setattr(
-        auth0_middleware,
-        "_get_dev_user",
-        _async_returning(auth0_middleware._bind_authenticated_principal(expected_dev_user)),
-    )
+    monkeypatch.setenv("DEV_TENANT_NAME", "dev-tenant")
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
 
     await auth0_middleware.get_current_user(_request(), None)
 
-    assert get_usage_principal_id() == expected_dev_user.user_id
+    assert get_usage_principal_id() == local_dev_principal_ref().user_id
     assert get_usage_principal_type() == "human"
 
 
@@ -2425,7 +2292,7 @@ def test_principal_ids_do_not_collide_across_issuer_or_kind():
 
 
 @pytest.mark.protected_behavior("security-0221")
-async def test_user_token_binds_tool_context_tenant(monkeypatch):
+async def test_user_token_binds_tool_context_tenant(legacy_auth0, monkeypatch):
     """A real user token makes ``get_tenant_id()`` return the JWT tenant.
 
     Without this the conversations cached-result GET endpoints (which only
@@ -2434,17 +2301,15 @@ async def test_user_token_binds_tool_context_tenant(monkeypatch):
     """
     from framework.context.tool_context import get_tenant_context, get_tenant_id
 
-    async def fake_verify_user_token(_token: str) -> dict:
-        return {
-            "sub": canonical_test_user_id("auth0|user-1"),
-            "email": "user@example.com",
-            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
-        }
+    user_claims = {
+        "sub": canonical_test_user_id("auth0|user-1"),
+        "email": "user@example.com",
+        f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
+    }
 
-    monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
 
-    principal = await auth0_middleware.get_current_user(_request(), _credentials())
+    principal = await auth0_middleware.get_current_user(_request(), _bearer(legacy_auth0.token(user_claims)))
 
     assert get_tenant_id() == "tenant-good"
     # User id is bound too — the tenant binding must not clobber it to None.
@@ -2452,7 +2317,7 @@ async def test_user_token_binds_tool_context_tenant(monkeypatch):
 
 
 @pytest.mark.protected_behavior("security-0193")
-async def test_machine_principal_binds_tool_context_tenant(monkeypatch):
+async def test_machine_principal_binds_tool_context_tenant(legacy_auth0, monkeypatch):
     """A verified M2M principal binds ``get_tenant_id()`` to the token tenant.
 
     The scheduled background paths a machine principal drives must be able to
@@ -2460,20 +2325,18 @@ async def test_machine_principal_binds_tool_context_tenant(monkeypatch):
     """
     from framework.context.tool_context import get_tenant_context, get_tenant_id
 
-    async def fake_verify_machine_token(_token: str) -> dict:
-        return {
-            "sub": "svc-client@clients",
-            "gty": "client-credentials",
-            "azp": "svc-client-id",
-            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
-        }
+    machine_claims = {
+        "sub": "svc-client@clients",
+        "gty": "client-credentials",
+        "azp": "svc-client-id",
+        f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
+    }
 
-    monkeypatch.setattr(auth0_middleware, "_verify_machine_token", fake_verify_machine_token)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
 
     principal = await auth0_middleware.get_current_principal(
         _request({"snc-tenant": "tenant-good", "snc-userid": "svc-client@clients"}),
-        _machine_credentials(),
+        _bearer(legacy_auth0.token(machine_claims)),
     )
 
     assert get_tenant_id() == "tenant-good"
@@ -2486,9 +2349,7 @@ async def test_dev_bypass_binds_tool_context_tenant(dev_auth_bypass, monkeypatch
     tool-context tenant just like real principals."""
     from framework.context.tool_context import get_tenant_id
 
-    expected_dev_user = _principal(user_id=canonical_test_user_id("dev|local-user"), tenant="dev-tenant")
-
-    monkeypatch.setattr(auth0_middleware, "_get_dev_user", _async_returning(expected_dev_user))
+    monkeypatch.setenv("DEV_TENANT_NAME", "dev-tenant")
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
 
     await auth0_middleware.get_current_user(_request(), None)

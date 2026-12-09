@@ -119,7 +119,7 @@ def mcp_client(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, _State]:
     async def same_budget_context(*, principal, context):
         return context
 
-    monkeypatch.setattr(auth0_middleware, "_apply_tenant_service_tier_context", no_service_tier)
+    monkeypatch.setattr(auth0_middleware, "get_tenant_service_tier", no_service_tier)
     monkeypatch.setattr(auth0_middleware, "attach_budget_guardrail_identity", same_budget_context)
 
     async def fake_grant_lookup(*, public_id: str, grant_id: str):

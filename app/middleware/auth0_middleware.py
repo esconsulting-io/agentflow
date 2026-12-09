@@ -1093,7 +1093,7 @@ async def _build_auth_service_principal(
     )
 
 
-async def _load_runtime_snapshot(
+async def load_runtime_snapshot(
     *,
     snapshot_id: uuid.UUID,
     principal_key: str,
@@ -1280,7 +1280,7 @@ async def _build_runtime_session_principal(claims: dict) -> AuthenticatedPrincip
             issuer=identity.issuer,
             subject=identity.subject,
         )
-        snapshot = await _load_runtime_snapshot(
+        snapshot = await load_runtime_snapshot(
             snapshot_id=snapshot_id,
             principal_key=principal_key,
             session_family=session_family,
