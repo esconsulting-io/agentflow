@@ -27,6 +27,12 @@ uv run pytest tests/e2e tests/api -m "e2e or live or real_api" --no-cov
 # Eval implementation tests: fast tests for the eval tooling itself.
 uv run pytest tests/unit/scripts/eval tests/unit/scripts/test_eval_utils.py tests/unit/scripts/test_eval_replay_scope.py --no-cov
 
+# One CI database-security shard, exactly as CI runs it (needs DATABASE_URL and REDIS_URL).
+make test-db SHARD=3/14
+
+# Tests related to what you changed against origin/main; TIER=unit runs only the service-free tiers.
+make test-changed TIER=unit
+
 # CI gate: skip-policy check plus the repository CI pytest expression.
 uv run bash scripts/run_ci_tests.sh
 

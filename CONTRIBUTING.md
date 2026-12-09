@@ -79,6 +79,9 @@ Add or change tests for any behavior you change.
 
 - **No services:** `make test` runs `tests/unit` and `tests/component`. They are hermetic: no PostgreSQL, Redis or
   network beyond loopback. CI runs the same tiers in its unit shards.
+- **Sandbox assets:** `make test-env` provisions what CI's test environment does: the pinned Deno, the Pyodide
+  assets (`scripts/fetch_pyodide_assets.py`) and the semantic chunking model, under `~/.cache`. Re-running it
+  changes nothing once they are in place.
 - **Database tier:** every other test directory needs PostgreSQL (with pgvector) and Redis. `DATABASE_URL` only
   locates the server: each pytest session creates, migrates and drops its own `test-session-*` database. With the
   Docker services from `docker compose --profile database up -d postgres redis`:
@@ -86,11 +89,18 @@ Add or change tests for any behavior you change.
   ```bash
   export DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/postgres
   export REDIS_URL=redis://localhost:6379/0
-  CI_TEST_SHARD=serial uv run bash scripts/run_ci_tests.sh
+  make test-db SHARD=3/14     # the shard CI runs as "test / database-security 3"
+  make test-db                # the whole tier in one process
   ```
 
-  This tier takes about 80 minutes in one process (`scripts/ci_serial_durations.json`); CI splits it across 14
-  database-security shards. Run the modules you touched while iterating.
+  `make test-db` runs `scripts/run_ci_tests.sh` with `CI_TEST_SHARD=serial` and the same shard index, total and
+  environment as the CI job, so a red CI shard reproduces with its number. The whole tier takes about 80 minutes in
+  one process (`scripts/ci_serial_durations.json`); each of CI's 14 shards holds about 6 minutes of it. Pass pytest flags with
+  `ARGS="--collect-only -q"`.
+- **What you changed:** `make test-changed` runs the test modules that changed or import, directly or transitively,
+  a module changed against `origin/main` (`BASE=<ref>` for another). `TIER=unit` keeps only `tests/unit` and
+  `tests/component`, which need no services. The selection over-approximates and ignores non-Python changes; CI
+  still runs everything.
 
 Never commit secrets. CI runs gitleaks with [`.gitleaks.toml`](.gitleaks.toml); mark a confirmed fake fixture on its
 line with `pragma: allowlist secret`.

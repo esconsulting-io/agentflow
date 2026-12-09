@@ -4,7 +4,7 @@ UNIT_SHARD_TARGETS := test-unit-shard-0 test-unit-shard-1 test-unit-shard-2
 # AgentFlow Makefile - uv-native developer and Docker workflows
 # =============================================================================
 
-.PHONY: help sync lock check-lock start dev dev-db prod-full stop restart restart-dev logs logs-follow status build build-no-cache clean shell shell-root test test-quick test-unit-parallel $(UNIT_SHARD_TARGETS) test-ci test-ci-local test-skip-policy test-verbose test-budget-integration coverage format lint rules rules-update rules-test rules-explain new-rule type-check security db-setup db-migrate db-migrate-all db-migrate-docker db-migrate-main-docker db-check db-reset db-shell db-shell-local db-current db-history db-heads db-autogenerate-check db-upgrade db-downgrade db-new-migration db-seed sync-code sync-code-docker redis-shell local-s3-start local-s3-stop s3-create-bucket monitor health doctor debug security-scan update prune backup-volumes
+.PHONY: help sync lock check-lock start dev dev-db prod-full stop restart restart-dev logs logs-follow status build build-no-cache clean shell shell-root test test-quick test-unit-parallel $(UNIT_SHARD_TARGETS) test-db test-changed test-env test-ci test-ci-local test-skip-policy test-verbose test-budget-integration coverage format lint rules rules-update rules-test rules-explain new-rule type-check security db-setup db-migrate db-migrate-all db-migrate-docker db-migrate-main-docker db-check db-reset db-shell db-shell-local db-current db-history db-heads db-autogenerate-check db-upgrade db-downgrade db-new-migration db-seed sync-code sync-code-docker redis-shell local-s3-start local-s3-stop s3-create-bucket monitor health doctor debug security-scan update prune backup-volumes
 
 # Default target
 .DEFAULT_GOAL := help
@@ -26,6 +26,15 @@ UV_SYNC := $(UV) sync --locked
 PYTHON_BIN := $(UV_RUN) python
 ALEMBIC_CMD := $(UV_RUN) alembic
 DOCTOR_BASE_URL ?= http://localhost:8001
+# Test targets. SHARD=i/N picks the i-th of N database-security shards (1-based, as CI names the jobs).
+SHARD ?= 1/1
+BASE ?= origin/main
+TIER ?= all
+# Sandbox assets, pinned and placed as .github/actions/test-environment provisions them in CI.
+DENO_VERSION := $(shell sed -n 's/^ *deno-version: *//p' .github/actions/test-environment/action.yml)
+DENO_DIR := $(HOME)/.cache/agentflow-deno/$(DENO_VERSION)
+DENO_BIN := $(DENO_DIR)/deno
+PYODIDE_DIR := $(HOME)/.cache/agentflow-pyodide/assets
 
 help: ## Show this help message
 	@echo -e "$(BLUE)AgentFlow Commands$(NC)\n"
@@ -122,6 +131,45 @@ test-unit-parallel: ## Run all CI unit/component shards concurrently with fail-f
 
 $(UNIT_SHARD_TARGETS): test-unit-shard-%:
 	@CI_TEST_SHARD=unit CI_UNIT_SHARD_INDEX=$* CI_UNIT_SHARD_TOTAL=$(words $(UNIT_SHARD_TARGETS)) CI_REPORT_DIR=test-reports/local-unit-$* $(UV_RUN) bash scripts/run_ci_tests.sh -x
+
+test-db: ## Run CI database-security shard SHARD=i/N (default 1/1: the whole tier); needs DATABASE_URL, REDIS_URL
+	@case "$(SHARD)" in [1-9]*/[1-9]*) ;; *) echo "usage: make test-db SHARD=i/N (1 <= i <= N)"; exit 2;; esac
+	@index=$$(echo "$(SHARD)" | cut -d/ -f1); total=$$(echo "$(SHARD)" | cut -d/ -f2); \
+	if [ "$$index" -gt "$$total" ]; then echo "usage: make test-db SHARD=i/N (1 <= i <= N)"; exit 2; fi; \
+	if [ -z "$${AGENTFLOW_DENO_PATH:-}" ] && [ -x "$(DENO_BIN)" ]; then export AGENTFLOW_DENO_PATH="$(DENO_BIN)"; fi; \
+	if [ -z "$${AGENTFLOW_PYODIDE_DIR:-}" ] && [ -d "$(PYODIDE_DIR)" ]; then export AGENTFLOW_PYODIDE_DIR="$(PYODIDE_DIR)"; fi; \
+	CI_TEST_SHARD=serial CI_CHECK_TEST_SKIPS=0 \
+	CI_SERIAL_SHARD_INDEX=$$((index - 1)) CI_SERIAL_SHARD_TOTAL=$$total \
+	CI_REPORT_DIR=test-reports/local-serial-$$index \
+	OPENAI_API_KEY=dummy-openai-key-for-testing DEV_AUTH_BYPASS=true \
+	BUDGET_TEST_REDIS_URL="$${BUDGET_TEST_REDIS_URL:-$${REDIS_URL%/*}/1}" \
+	PROVIDER_ACCOUNTING_TEST_REDIS_URL="$${PROVIDER_ACCOUNTING_TEST_REDIS_URL:-$${REDIS_URL:-}}" \
+	$(UV_RUN) bash scripts/run_ci_tests.sh $(ARGS)
+
+test-changed: ## Run tests related to files changed vs BASE (default origin/main); TIER=unit skips database tests
+	@tests="$$($(PYTHON_BIN) scripts/changed_tests.py --base "$(BASE)" --tier "$(TIER)")" || exit $$?; \
+	if [ -z "$$tests" ]; then echo "No tests relate to the files changed against $(BASE)."; exit 0; fi; \
+	echo "$$tests" | sed 's/^/  /'; \
+	$(UV_RUN) pytest $$tests -m "not real_api and not live and not performance" --no-cov $(ARGS)
+
+test-env: ## Provision the sandbox test assets CI uses (Deno, Pyodide, semantic model); safe to re-run
+	@if [ -x "$(DENO_BIN)" ]; then echo "Deno $(DENO_VERSION) already at $(DENO_BIN)"; else \
+		case "$$(uname -s)-$$(uname -m)" in \
+			Darwin-arm64) target=aarch64-apple-darwin;; Darwin-x86_64) target=x86_64-apple-darwin;; \
+			Linux-x86_64) target=x86_64-unknown-linux-gnu;; Linux-aarch64) target=aarch64-unknown-linux-gnu;; \
+			*) echo "No Deno build for $$(uname -s)-$$(uname -m)"; exit 1;; \
+		esac; \
+		mkdir -p "$(DENO_DIR)" && \
+		curl -fsSL -o "$(DENO_DIR)/deno.zip" \
+			"https://github.com/denoland/deno/releases/download/v$(DENO_VERSION)/deno-$$target.zip" && \
+		unzip -oq "$(DENO_DIR)/deno.zip" -d "$(DENO_DIR)" && rm -f "$(DENO_DIR)/deno.zip" && \
+		"$(DENO_BIN)" --version | head -1; \
+	fi
+	@python3 -I scripts/fetch_pyodide_assets.py "$(PYODIDE_DIR)"
+	@$(PYTHON_BIN) scripts/prefetch_semantic_model.py
+	@command -v redis-server >/dev/null || echo "Optional: install redis-server for the Redis crash and restart tests."
+	@echo "make test-db uses these automatically. For other runs:"
+	@echo "  export AGENTFLOW_DENO_PATH=$(DENO_BIN) AGENTFLOW_PYODIDE_DIR=$(PYODIDE_DIR)"
 
 test-ci: ## Run CI-safe comprehensive tests
 	@echo -e "$(BLUE)Running CI tests...$(NC)"
