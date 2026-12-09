@@ -4471,6 +4471,9 @@ SQL = "SELECT * FROM a ORDER BY id LIMIT :limit OFFSET :offset"
 
 def built(n: int) -> str:
     return f"SELECT * FROM a LIMIT ${n} OFFSET ${n + 1}"
+
+
+LITERAL = "SELECT * FROM a ORDER BY id LIMIT 10 OFFSET 10"
 ```
 
 Compliant (`framework/rules_fixture.py`):
@@ -4482,6 +4485,7 @@ def first(query):
 
 KEY = "SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY"
 SQL = "SELECT * FROM a WHERE (created_at, id) < (:at, :id) ORDER BY created_at DESC, id DESC LIMIT :n"
+FENCE = "SELECT * FROM (SELECT id FROM a ORDER BY id OFFSET 0) fenced"
 ```
 
 <a id="qry_4_per_item_await"></a>

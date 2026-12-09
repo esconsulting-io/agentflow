@@ -1341,7 +1341,6 @@
       "framework/batch/provider_batch_recovery.py": 1,
       "framework/database/_attachments_mixin.py": 2,
       "framework/database/_conversation_parts_mixin.py": 2,
-      "framework/database/_conversation_recovery_mixin.py": 1,
       "framework/database/_memory_mixin.py": 2,
       "framework/database/postgresql.py": 5,
       "framework/knowledge/kb_catalog_reads.py": 1,

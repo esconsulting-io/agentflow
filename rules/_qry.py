@@ -24,7 +24,8 @@ _TIMEOUT_SETTING = re.compile(r"\b(statement_timeout|lock_timeout|idle_in_transa
 _PROFILE_CALLS = frozenset({"apply_profile", "apply_profile_asyncpg"})
 # Both spellings of a transaction-local hnsw setting: `SET LOCAL hnsw.x = ..` and `set_config('hnsw.x', .., true)`.
 _HNSW_SET = re.compile(r"SET\s+LOCAL\s+hnsw\.|set_config\(\s*'hnsw\.", re.IGNORECASE)
-_SQL_OFFSET = re.compile(r"\bOFFSET\s+(?::|\$|\{|%\(|\d)")
+# A literal `OFFSET 0` is a planner fence (it keeps a subquery from being flattened), not pagination.
+_SQL_OFFSET = re.compile(r"\bOFFSET\s+(?::|\$|\{|%\(|(?!0\b)\d)")
 _PAGE_NAMES = re.compile(r"(^|_)(page|offset)(_|$)|^start_(idx|index)$")
 _LIST_ROUTE_PARAMS = frozenset({"limit", "cursor", "page_size", "before", "after", "max_results"})
 _GETTER_PREFIXES = ("get_", "load_", "fetch_", "read_", "find_")
