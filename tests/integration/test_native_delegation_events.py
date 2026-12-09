@@ -727,7 +727,7 @@ async def test_retained_stop_drains_the_actual_producer_and_its_descendants_with
             from framework.batch import job_store, subtree_cancellation
             from framework.database.base import ConversationPartData
             from framework.services.execution_contract import build_execution_part_id
-            from framework.utils.datetime_utils import utc_now_naive
+            from framework.utils.datetime_utils import utc_now_aware
             from tests.fixtures.conversation_history import insert_historical_conversation_parts
 
             # Explicit retained business history; the Stop source itself is the
@@ -756,7 +756,7 @@ async def test_retained_stop_drains_the_actual_producer_and_its_descendants_with
                         root_call_id=old_config["root_call_id"],
                         tool_name=old_config["tool_name"],
                         status="queued",
-                        started_at=utc_now_naive(),
+                        started_at=utc_now_aware(),
                         input_data={"input": "Already cancelled retained work"},
                     )
                 )

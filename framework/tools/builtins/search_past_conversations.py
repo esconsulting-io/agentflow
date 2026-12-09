@@ -19,7 +19,7 @@ from framework.memory.conversation_records import (
 )
 from framework.models.enums import NON_INTERACTIVE_ORIGIN_TYPE_FILTER
 from framework.services.conversation_service import ConversationService
-from framework.utils.datetime_utils import as_utc_naive
+from framework.utils.datetime_utils import as_utc_aware
 from framework.utils.validation import validate_iso_datetime_tz
 
 _SEARCH_LIMIT = 6
@@ -110,7 +110,7 @@ async def search_past_conversations(
         )
 
     started_after = (
-        as_utc_naive(
+        as_utc_aware(
             validate_iso_datetime_tz(
                 start_datetime,
                 field_name="start_datetime",
@@ -121,7 +121,7 @@ async def search_past_conversations(
         else None
     )
     started_before = (
-        as_utc_naive(
+        as_utc_aware(
             validate_iso_datetime_tz(
                 end_datetime,
                 field_name="end_datetime",

@@ -98,13 +98,13 @@ async def test_action_follow_up_is_atomic_idempotent_and_snapshot_guarded(monkey
 
     # Rewriting conversation history does not undo an accepted client intent.
     # Its receipt can leave the visible transcript without permitting another follow-up.
-    from framework.utils.datetime_utils import utc_now_naive
+    from framework.utils.datetime_utils import utc_now_aware
 
     async with db.async_session_factory() as session:
         await session.execute(
             sa.update(ConversationPart)
             .where(ConversationPart.id == event("accepted")["part_id"])
-            .values(replaced_at=utc_now_naive())
+            .values(replaced_at=utc_now_aware())
         )
         await session.commit()
     assert await submit("accepted", "an older snapshot") is False

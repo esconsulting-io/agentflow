@@ -6,7 +6,7 @@ Execution service for managing tool calls, agent executions, and metrics.
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 import uuid
 
@@ -39,7 +39,7 @@ from framework.services.execution_contract import (
     validate_execution_status,
 )
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
-from framework.utils.datetime_utils import as_utc_aware, as_utc_naive, utc_now_naive
+from framework.utils.datetime_utils import as_utc_aware, utc_now_aware
 from framework.utils.loop_local import LoopKeyed
 
 if TYPE_CHECKING:
@@ -74,7 +74,7 @@ def _database_datetime(value: datetime | None, field_name: str) -> datetime | No
         return None
     if not isinstance(value, datetime):
         raise ValueError(f"{field_name} must be a datetime")
-    return value.astimezone(timezone.utc).replace(tzinfo=None) if value.tzinfo else value
+    return as_utc_aware(value)
 
 
 def _optional_seq_arg(seq: int | None) -> int | None:
@@ -330,7 +330,7 @@ class ExecutionService:
             error_type=metrics.error_type,
             error_message=metrics.error_message,
             custom_metrics=metrics.custom_metrics,
-            timestamp=utc_now_naive(),
+            timestamp=utc_now_aware(),
         )
         db = await get_database()
         return await db.create_execution_metric(metric_data)
@@ -386,7 +386,7 @@ class ExecutionService:
                 status=status,
                 display_metadata=json_object_arg(display_metadata, "display_metadata"),
                 extra_metadata=json_object_arg(extra_metadata, "extra_metadata"),
-                started_at=utc_now_naive(),
+                started_at=utc_now_aware(),
             ),
             operation="start_execution_part",
         )
@@ -554,7 +554,7 @@ class ExecutionService:
         # before the subtraction that derives ``duration_ms``.
         completed_at = _database_datetime(completed_at, "completed_at")
         if completed_at is None:
-            completed_at = utc_now_naive()
+            completed_at = utc_now_aware()
 
         response_part_id = build_execution_response_part_id(part_id)
         request_updates: dict[str, Any] = {
@@ -625,7 +625,7 @@ class ExecutionService:
                 call_id=call_id,
                 parent_call_id=parent_call_id,
                 root_call_id=root_call_id,
-                started_at=_database_datetime(started_at, "started_at") or utc_now_naive(),
+                started_at=_database_datetime(started_at, "started_at") or utc_now_aware(),
                 completed_at=_database_datetime(completed_at, "completed_at"),
                 display_metadata=_agent_transcript_display_metadata(AGENT_TEXT_PART_TYPE),
                 extra_metadata=_agent_transcript_extra_metadata(AGENT_TEXT_PART_TYPE, extra_metadata),
@@ -652,7 +652,7 @@ class ExecutionService:
     ) -> ConversationPartData:
         """Write a reasoning-summary segment as a first-class conversation_part."""
         generated_part_id = part_id or f"seg_{uuid.uuid4().hex[:12]}"
-        persisted_started_at = _database_datetime(started_at, "started_at") or utc_now_naive()
+        persisted_started_at = _database_datetime(started_at, "started_at") or utc_now_aware()
         persisted_completed_at = _database_datetime(completed_at, "completed_at")
         return await _create_conversation_part(
             ConversationPartData(
@@ -745,7 +745,7 @@ class ExecutionService:
             metadata["error_message"] = error_info.get("error_message")
             metadata.update(classification_from_error_info(error_info))
         if stream_state in {"completed", "failed_partial", "cancelled_partial"}:
-            updates["completed_at"] = _database_datetime(completed_at, "completed_at") or utc_now_naive()
+            updates["completed_at"] = _database_datetime(completed_at, "completed_at") or utc_now_aware()
         return await db.update_conversation_part(
             part_id,
             updates,
@@ -785,8 +785,8 @@ class ExecutionService:
             label=label,
         )
         request_seq, response_seq_value = _trace_phase_seqs(seq, response_seq)
-        started = _database_datetime(started_at, "started_at") or utc_now_naive()
-        completed = _database_datetime(completed_at, "completed_at") or utc_now_naive()
+        started = _database_datetime(started_at, "started_at") or utc_now_aware()
+        completed = _database_datetime(completed_at, "completed_at") or utc_now_aware()
         request_input = json_object_arg(input_data, "input_data")
         response_output = json_object_arg(output_data, "output_data")
         response_error = json_object_arg(error_info, "error_info") if error_info is not None else None
@@ -796,17 +796,12 @@ class ExecutionService:
         request_part_id = build_execution_part_id(conversation_id, call_id)
         response_part_id = build_execution_response_part_id(request_part_id)
         db = await get_database()
-        # ``agent_lab_trace_phase_payloads.created_at`` is a timestamptz
-        # column; ``started``/``completed`` stay naive for the
-        # ``conversation_parts`` (naive) columns and the duration below.
         trace_payloads = [
-            TracePhasePayloadWrite(
-                part_id=request_part_id, payload={"input_data": request_input}, created_at=as_utc_aware(started)
-            ),
+            TracePhasePayloadWrite(part_id=request_part_id, payload={"input_data": request_input}, created_at=started),
             TracePhasePayloadWrite(
                 part_id=response_part_id,
                 payload={"output_data": response_output, "error_info": response_error},
-                created_at=as_utc_aware(completed),
+                created_at=completed,
             ),
         ]
         request_updates = {
@@ -895,7 +890,7 @@ class ExecutionService:
         """
         db = await get_database()
         return await db.update_conversation_part(
-            part_id, {"replaced_at": utc_now_naive()}, bump_conversation_activity=True
+            part_id, {"replaced_at": utc_now_aware()}, bump_conversation_activity=True
         )
 
     @staticmethod
@@ -940,7 +935,7 @@ class ExecutionService:
                 call_id=call_id,
                 parent_call_id=parent_call_id if parent_call_id is not None else call_id,
                 root_call_id=root_call_id,
-                started_at=utc_now_naive(),
+                started_at=utc_now_aware(),
                 extra_metadata=metadata,
             ),
             operation="record_interaction_event",
@@ -974,7 +969,7 @@ class ExecutionService:
                 enrichment_data=user_turn_metadata,
                 parent_call_id=parent_call_id,
                 root_call_id=root_call_id,
-                started_at=as_utc_naive(started_at),
+                started_at=as_utc_aware(started_at),
             ),
             operation="record_delegated_query",
         )

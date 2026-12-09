@@ -570,7 +570,7 @@ async def _queue_protected_intent(writer, kind, monkeypatch, *, seq=1):
             seq=0,
         )
         from app.endpoints.direct_runs import _complete_direct_tool_execution_part
-        from framework.utils.datetime_utils import utc_now_naive
+        from framework.utils.datetime_utils import utc_now_aware
         from tests.fixtures.principals import set_full_context_fixture
 
         set_full_context_fixture(None, get_current_tenant(), writer.user_id)
@@ -580,7 +580,7 @@ async def _queue_protected_intent(writer, kind, monkeypatch, *, seq=1):
             result={"partial": "Completed evidence"},
             status="failed",
             error_info={"type": "fixture_failure", "message": "Child failed"},
-            completed_at=utc_now_naive(),
+            completed_at=utc_now_aware(),
             is_sub_agent=True,
         )
         async with (await get_database()).async_session_factory() as session:

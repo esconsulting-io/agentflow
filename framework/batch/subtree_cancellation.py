@@ -691,7 +691,7 @@ _STOPPED_SINCE = """
     UNION SELECT call_id FROM conversation_parts
     WHERE conversation_id = :conversation_id AND call_id IN (SELECT call_id FROM execution_descendants)
       AND part_type IN ('sub_agent_request', 'tool_request') AND status = 'cancelled'
-      AND completed_at >= CAST(:since AS timestamptz) AT TIME ZONE 'UTC'
+      AND completed_at >= CAST(:since AS timestamptz)
 """
 
 _FENCE_SQL = (

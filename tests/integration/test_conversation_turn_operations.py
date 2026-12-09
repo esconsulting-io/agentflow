@@ -14,7 +14,7 @@ from app.endpoints import execution
 from framework.database.base import AttachmentData
 from framework.database.connection import get_async_session, get_database
 from framework.services.conversation_service import ConversationService
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.test_failed_turn_retry import (  # noqa: F401
     _failed_turn,
@@ -53,7 +53,7 @@ async def test_typed_turn_and_repeated_regeneration_keep_attachment_override_int
             filename="evidence.txt",
             file_type="txt",
             file_size=10,
-            uploaded_at=utc_now_naive(),
+            uploaded_at=utc_now_aware(),
             metadata={"uploaded_by_user_id": harness.user_id},
         )
     )

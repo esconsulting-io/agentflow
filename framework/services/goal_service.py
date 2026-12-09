@@ -83,7 +83,7 @@ from framework.services.system_events import (
     write_system_event_in_session,
 )
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
-from framework.utils.datetime_utils import as_utc_aware, as_utc_naive
+from framework.utils.datetime_utils import as_utc_aware
 
 logger = get_logger()
 
@@ -3360,7 +3360,7 @@ class GoalService:
                 "status": status,
                 "version": version,
                 "event_sequence": event_sequence,
-                "updated_at": as_utc_naive(now),  # conversations.updated_at is still naive (DATA-2)
+                "updated_at": as_utc_aware(now),
             },
         )
         if getattr(result, "rowcount", None) == 0:
@@ -3406,7 +3406,7 @@ class GoalService:
                     "source_type": GOAL_MARKER_SOURCE_TYPE,
                     "goal_id": goal.id,
                     "reminder_metadata_key": ATTENTION_REMINDERS_METADATA_KEY,
-                    "updated_at": as_utc_naive(now),  # conversation_markers is still naive (DATA-2)
+                    "updated_at": as_utc_aware(now),
                 },
             )
             return
@@ -3466,7 +3466,7 @@ class GoalService:
                 "source_type": GOAL_MARKER_SOURCE_TYPE,
                 "goal_id": goal.id,
                 "value_json": _json_dumps(goal_attention_marker_value(goal)),
-                "updated_at": as_utc_naive(now),  # conversation_markers is still naive (DATA-2)
+                "updated_at": as_utc_aware(now),
             },
         )
 

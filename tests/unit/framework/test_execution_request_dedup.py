@@ -47,7 +47,7 @@ from framework.models.memory_policy import MemoryPolicy
 from framework.services.artifact_service import ArtifactService
 from framework.services.execution_contract import build_execution_part_id
 from framework.tools.tool_manager import ToolManager
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.request_lock import TEST_LOCK_OWNER, grant_request_lock, request_lock_outcomes
 from tests.fixtures.root_turn import patch_root_turn_ownership
@@ -1582,7 +1582,7 @@ async def test_direct_subagent_cancels_started_profile_read_when_prompt_configs_
         return user_settings_fixture(), parent
 
     async def resolve_conversation(**_kwargs):
-        now = utc_now_naive()
+        now = utc_now_aware()
         return exec_mod.ConversationResolveResult(
             was_created=True,
             conversation=ConversationData(
@@ -2133,7 +2133,7 @@ async def test_existing_chat_response_payload_terminal_and_running_shapes(monkey
         "get_conversation",
         AsyncMock(return_value=SimpleNamespace(origin_metadata=None)),
     )
-    fresh = utc_now_naive()
+    fresh = utc_now_aware()
     failed_run = SimpleNamespace(
         id="run-1",
         status="failed",
@@ -2175,7 +2175,7 @@ async def test_existing_chat_response_payload_terminal_and_running_shapes(monkey
 
 
 def _replay_run(**overrides) -> SimpleNamespace:
-    fresh = utc_now_naive()
+    fresh = utc_now_aware()
     data = {
         "id": "run-1",
         "status": "running",
@@ -2217,7 +2217,7 @@ async def test_existing_chat_response_payload_recovers_abandoned_run(monkeypatch
     from app import agent_start_service as exec_mod
 
     _patch_replay_deps(monkeypatch, exec_mod)
-    abandoned = _replay_run(updated_at=utc_now_naive() - timedelta(hours=1))
+    abandoned = _replay_run(updated_at=utc_now_aware() - timedelta(hours=1))
     recovered = _replay_run(
         status="failed",
         error_info={"error_type": "StaleConversationRun", "recovered": True},
@@ -2244,8 +2244,8 @@ async def test_existing_chat_response_payload_leaves_heartbeating_run_in_flight(
 
     _patch_replay_deps(monkeypatch, exec_mod)
     long_but_alive = _replay_run(
-        started_at=utc_now_naive() - timedelta(hours=3),
-        updated_at=utc_now_naive() - timedelta(seconds=30),
+        started_at=utc_now_aware() - timedelta(hours=3),
+        updated_at=utc_now_aware() - timedelta(seconds=30),
     )
     reap_orphaned_run = AsyncMock()
     monkeypatch.setattr(exec_mod.ConversationService, "list_runs", AsyncMock(return_value=[long_but_alive]))
@@ -2268,7 +2268,7 @@ async def test_existing_chat_response_payload_yields_to_concurrent_terminal_outc
     from app import agent_start_service as exec_mod
 
     _patch_replay_deps(monkeypatch, exec_mod)
-    observed = _replay_run(updated_at=utc_now_naive() - timedelta(hours=1))
+    observed = _replay_run(updated_at=utc_now_aware() - timedelta(hours=1))
     settled = _replay_run(status="completed")
     list_runs = AsyncMock(side_effect=[[observed], [settled]])
     monkeypatch.setattr(exec_mod.ConversationService, "list_runs", list_runs)

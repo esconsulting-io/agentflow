@@ -37,7 +37,7 @@ from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.services.catalog_ownership import require_catalog_writes_available
 from framework.services.catalog_scope_policy import catalog_owner_path
 from framework.services.scoped_resource_binding_service import upsert_scoped_resource_binding_in_session
-from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 
 _AUTHORING_SURFACE = "artifacts_settings"
 
@@ -494,10 +494,10 @@ async def finalize_custom_artifact_draft(
                 **metadata,
                 CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY: context.model_dump(mode="json"),
             }
-        conversation.updated_at = utc_now_naive()
+        conversation.updated_at = utc_now_aware()
         conversation.replay_version += 1
 
-        marker_now = utc_now_naive()
+        marker_now = utc_now_aware()
         await session.execute(
             update(ConversationMarker)
             .where(ConversationMarker.id == review_marker_id(draft.conversation_id, draft.id))

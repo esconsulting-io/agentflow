@@ -22,7 +22,7 @@ from framework.database.base import ConversationPartData
 from framework.database.migration_models import BatchJob, Conversation, ConversationPart, ConversationRun
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.json_types import JsonObject
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 
 if TYPE_CHECKING:
     from framework.execution.root_turn_authority import RootTurnLease
@@ -246,7 +246,7 @@ async def persist_child_notice_in_session(
             content=content,
             root_call_id=root_call_id,
             extra_metadata=metadata,
-            started_at=utc_now_naive(),
+            started_at=utc_now_aware(),
         ),
         session=session,
     )

@@ -35,7 +35,7 @@ from framework.services.evaluation_run_service import (
     EvaluationRunService,
 )
 from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
-from framework.utils.datetime_utils import as_utc_naive
+from framework.utils.datetime_utils import as_utc_aware
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.api.canonical_usage_columns import (
@@ -324,7 +324,7 @@ async def test_judge_trace_shows_the_delegation_and_only_the_root_agents_final_r
                     },
                 )
         # This reader consumes an already completed candidate transcript, not a live producer.
-        part_time = as_utc_naive(started)
+        part_time = as_utc_aware(started)
         child_request_id = build_execution_part_id(conversation_id, sub_agent_call_id)
         tool_request_id = build_execution_part_id(conversation_id, tool_call_id)
         await insert_historical_conversation_parts(

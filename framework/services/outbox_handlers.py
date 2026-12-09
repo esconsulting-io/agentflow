@@ -109,7 +109,7 @@ from framework.services.question_answer_follow_up import enqueue_question_answer
 from framework.services.run_callback_delivery import RUN_CALLBACK_HANDLER, deliver_run_callback
 from framework.streaming.conversation_stream_notifications import notify_conversation_streams_changed
 from framework.tools.result_cache import CACHED_RESULTS_TABLE
-from framework.utils.datetime_utils import as_utc_aware, as_utc_naive
+from framework.utils.datetime_utils import as_utc_aware
 from framework.utils.validation import require_trimmed_str
 
 logger = get_logger()
@@ -193,16 +193,6 @@ def _outbox_parse_iso(value: Any, field_name: str) -> datetime | None:
         raise ValueError(f"Outbox {field_name} must be an ISO datetime string") from exc
 
 
-def _outbox_naive_datetime(value: Any, field_name: str) -> datetime | None:
-    """Parse an ISO string for a ``timestamp without time zone`` column.
-
-    ``conversation_parts.started_at`` / ``completed_at`` are naive UTC by
-    design, so normalize to naive UTC.
-    """
-    parsed = _outbox_parse_iso(value, field_name)
-    return as_utc_naive(parsed) if parsed is not None else None
-
-
 def _outbox_aware_datetime(value: Any, field_name: str) -> datetime | None:
     """Parse an ISO string for a ``timestamptz`` column.
 
@@ -263,7 +253,7 @@ async def _complete_execution_part(payload: dict[str, Any], *, session: Any | No
         # Stamped by the producer when the work finished, not by this worker
         # when the row is applied — the gap between the two is outbox lag and
         # does not belong in the execution's duration.
-        completed_at=_outbox_naive_datetime(payload.get("completed_at"), "completed_at"),
+        completed_at=_outbox_aware_datetime(payload.get("completed_at"), "completed_at"),
         session=session,
     )
     if cleanup is None:
@@ -308,8 +298,8 @@ async def _record_agent_text_segment(payload: dict[str, Any], *, session: Any | 
             extra_metadata=_outbox_json_object(payload.get("extra_metadata"), "extra_metadata"),
             part_id=payload.get("part_id"),
             status=payload.get("status"),
-            started_at=_outbox_naive_datetime(payload.get("started_at"), "started_at"),
-            completed_at=_outbox_naive_datetime(payload.get("completed_at"), "completed_at"),
+            started_at=_outbox_aware_datetime(payload.get("started_at"), "started_at"),
+            completed_at=_outbox_aware_datetime(payload.get("completed_at"), "completed_at"),
             session=session,
         )
     except IntegrityError as exc:
@@ -340,8 +330,8 @@ async def _record_agent_reasoning_segment(payload: dict[str, Any], *, session: A
             seq=seq,
             extra_metadata=extra_metadata,
             part_id=payload.get("part_id"),
-            started_at=_outbox_naive_datetime(payload.get("started_at"), "started_at"),
-            completed_at=_outbox_naive_datetime(payload.get("completed_at"), "completed_at"),
+            started_at=_outbox_aware_datetime(payload.get("started_at"), "started_at"),
+            completed_at=_outbox_aware_datetime(payload.get("completed_at"), "completed_at"),
             session=session,
         )
     except IntegrityError as exc:

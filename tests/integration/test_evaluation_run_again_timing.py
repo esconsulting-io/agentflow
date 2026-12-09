@@ -1,6 +1,6 @@
 """Frozen run reuse and approval waits use real persisted evidence, without provider calls."""
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import os
 from uuid import uuid4
@@ -110,7 +110,7 @@ async def test_run_again_preserves_frozen_inputs_and_reports_union_of_approval_w
             await _run_again_questions(request.model_copy(update={"question_set_ids": ["different-set"]}))
 
         # Two overlapping gates [0,200s] and [100,240s] wait 240s, not 340s.
-        start = datetime(2026, 10, 17, 12)
+        start = datetime(2026, 10, 17, 12, tzinfo=timezone.utc)
         root = f"root_{uuid4().hex}"
         async with get_async_session() as session, session.begin():
             session.add(Conversation(id=conversation_id, origin_type="user_chat", owner_user_id=principal.user_id))

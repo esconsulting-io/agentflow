@@ -34,7 +34,7 @@ from framework.services.run_callback_delivery import (
     enqueue_run_completion_callback,
     sign_callback_body,
 )
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.encryption import get_encryption_service
 
 _BODY = {"run_id": "run-1", "conversation_id": "conv-1", "message_id": "msg-1", "run_status": "completed"}
@@ -96,7 +96,7 @@ async def _registered_outbox_payload(monkeypatch: pytest.MonkeyPatch, *, run_id:
 
 
 def _run(**overrides: Any) -> ConversationRunData:
-    now = utc_now_naive()
+    now = utc_now_aware()
     fields: dict[str, Any] = {
         "id": "run-1",
         "conversation_id": "conv-1",

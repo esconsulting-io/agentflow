@@ -19,7 +19,7 @@ from framework.services.execution_contract import (
 )
 from framework.services.sub_agent_messaging_service import SubAgentJob
 from framework.tools.runtime_context import ToolRuntimeContext
-from framework.utils.datetime_utils import as_utc_naive, utc_now_aware
+from framework.utils.datetime_utils import as_utc_aware, utc_now_aware
 
 
 async def continue_sub_agent(
@@ -105,7 +105,7 @@ async def continue_sub_agent(
                 "message_kind": "parent_agent_message",
             },
             seq=seq + 1,
-            started_at=as_utc_naive(started_at),
+            started_at=as_utc_aware(started_at),
         )
     )
     existing = await create_job_in_session(
@@ -147,7 +147,7 @@ async def continue_sub_agent(
             display_metadata=previous_request.display_metadata,
             seq=seq,
             status="queued",
-            started_at=as_utc_naive(started_at),
+            started_at=as_utc_aware(started_at),
             extra_metadata={"continued_from_task_id": previous_task_id},
         ),
         commit=False,

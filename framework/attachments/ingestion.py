@@ -56,7 +56,7 @@ from framework.llm.usage_helpers import count_local_tokens
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
 from framework.services.s3_service import get_s3_service
-from framework.utils.datetime_utils import iso_or_none, utc_now_naive
+from framework.utils.datetime_utils import as_utc_aware, iso_or_none, utc_now_aware
 from framework.vision.types import MAX_IMAGE_SIZE, VISION_FILE_TYPES
 
 logger = get_logger()
@@ -590,12 +590,11 @@ async def save_attachment_metadata(metadata: dict[str, Any], tenant: str | None 
 
         uploaded_at = metadata.get("uploaded_at")
         if isinstance(uploaded_at, str):
-            parsed = datetime.fromisoformat(uploaded_at)
-            uploaded_at = parsed.replace(tzinfo=None)
+            uploaded_at = as_utc_aware(datetime.fromisoformat(uploaded_at))
         elif uploaded_at is None:
-            uploaded_at = utc_now_naive()
-        elif hasattr(uploaded_at, "tzinfo") and uploaded_at.tzinfo is not None:
-            uploaded_at = uploaded_at.replace(tzinfo=None)
+            uploaded_at = utc_now_aware()
+        elif isinstance(uploaded_at, datetime):
+            uploaded_at = as_utc_aware(uploaded_at)
 
         attachment_data = AttachmentData(
             id=metadata["file_id"],

@@ -1202,9 +1202,9 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M43-maintenance-enrollment-utc",
-        "migrations/versions/0220_conversation_maintenance_progress.py",
-        "DEFAULT (clock_timestamp() AT TIME ZONE 'UTC')",
-        "DEFAULT clock_timestamp()",
+        "migrations/versions/0462_conversation_timestamptz.py",
+        '    _clock_defaults("clock_timestamp()")\n',
+        "    _clock_defaults(\"(clock_timestamp() AT TIME ZONE 'UTC')\")\n",
         "A non-UTC database session shifts the historical enrollment boundary.",
         ("tests/integration/test_maintenance_progress.py::test_part_and_enrollment_epoch_defaults_share_utc_clock",),
         requires_database=True,

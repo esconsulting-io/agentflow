@@ -71,7 +71,7 @@ from framework.services.outbox_handler_names import HANDLER_TRIGGER_CHILD_MESSAG
 from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
 from framework.services.response_write_fences import WriterIntentTarget, capture_current_writer_in_session
 from framework.tools.runtime_context import ToolRuntimeContext
-from framework.utils.datetime_utils import as_utc_naive
+from framework.utils.datetime_utils import as_utc_aware
 from framework.utils.db_session import session_scope
 
 logger = get_logger()
@@ -526,7 +526,7 @@ async def persist_parent_agent_message(
         part_type="user",
         seq=seq,
         content=content,
-        started_at=as_utc_naive(started_at),
+        started_at=as_utc_aware(started_at),
         parent_call_id=parent_call_id,
         root_call_id=root_call_id,
         extra_metadata={

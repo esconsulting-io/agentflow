@@ -30,7 +30,7 @@ from framework.services.outbox_service import drain_outbox
 from framework.services.tenant_llm_service import chat_model_waterfall, get_tenant_llm_service
 from framework.services.tool_service import ToolService
 from framework.utils.async_tasks import drain_background_tasks
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 from tests.integration.test_html_canvas_persistence import _OWNER, _artifacts, _canvas_writer
 from tests.utils.real_data_factory import RealTestDataFactory
@@ -152,7 +152,7 @@ async def _dispatch(workspace: _Workspace, tool_name: str, arguments: dict[str, 
             part_type="user",
             seq=await ConversationService.reserve_conversation_part_seq_block(workspace.conversation_id, 1),
             content="Make it",
-            started_at=utc_now_naive(),
+            started_at=utc_now_aware(),
         )
     )
     call_id = RealTestDataFactory.create_unique_id("call")
@@ -191,7 +191,7 @@ async def _dispatch(workspace: _Workspace, tool_name: str, arguments: dict[str, 
                 call_id=root_call_id,
                 root_call_id=root_call_id,
                 content="Done.",
-                started_at=utc_now_naive(),
+                started_at=utc_now_aware(),
             )
         )
         await drain_background_tasks(timeout=30)

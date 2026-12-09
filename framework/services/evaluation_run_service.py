@@ -477,8 +477,8 @@ def _execution_metrics_select(conversation_ids: Select[Any]) -> Select[Any]:
             ConversationPart.conversation_id,
             ConversationPart.root_call_id,
             func.range_agg(
-                func.tsrange(
-                    sql_cast(ConversationPart.extra_metadata["approval_requested_at"].astext, DateTime),
+                func.tstzrange(
+                    sql_cast(ConversationPart.extra_metadata["approval_requested_at"].astext, DateTime(timezone=True)),
                     ConversationPart.started_at,
                     "[)",
                 )

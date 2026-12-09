@@ -28,7 +28,7 @@ from framework.database.connection import close_database, get_database
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.response_write_fences import standalone_conversation_writer
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 
 pytestmark = [
     pytest.mark.integration,
@@ -47,7 +47,7 @@ async def test_visible_part_insert_bumps_last_message_at_and_clamp_is_monotonic(
     across multiple visible writes.
     """
     db = await get_database()
-    base_ts = utc_now_naive()
+    base_ts = utc_now_aware()
     conv = await ConversationService.create_conversation(
         title="last_message_at clamp", owner_user_id=get_user_id(), agent_id=get_agent_id()
     )

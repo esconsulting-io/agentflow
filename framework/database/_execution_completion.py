@@ -8,7 +8,7 @@ from typing import Any, cast as typing_cast
 
 from framework.database.migration_models import ConversationPart
 from framework.services.execution_contract import response_part_type_for_request
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 
 
 def stamp_completion_timing(
@@ -17,7 +17,7 @@ def stamp_completion_timing(
     """Give both rows the same ``completed_at`` and ``duration_ms``; returns the completion time."""
     completed_at = response_values.get("completed_at") or request_values.get("completed_at")
     if completed_at is None:
-        completed_at = utc_now_naive()
+        completed_at = utc_now_aware()
     elif not isinstance(completed_at, datetime):
         raise ValueError("Execution completion completed_at must be a datetime")
 

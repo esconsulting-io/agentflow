@@ -22,7 +22,7 @@ fixed while growing the wait: a correct ``duration_ms`` does not move.
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -45,9 +45,9 @@ PART_ID = build_execution_part_id(CONVERSATION_ID, TOOL_CALL_ID)
 
 # A tool that is dispatched at DISPATCHED_AT, actually starts at RUN_STARTED_AT
 # and finishes at FINISHED_AT: 300ms of queue wait in front of 250ms of work.
-DISPATCHED_AT = datetime(2026, 8, 8, 12, 0, 0)
-RUN_STARTED_AT = datetime(2026, 8, 8, 12, 0, 0, 300_000)
-FINISHED_AT = datetime(2026, 8, 8, 12, 0, 0, 550_000)
+DISPATCHED_AT = datetime(2026, 8, 8, 12, 0, 0, tzinfo=timezone.utc)
+RUN_STARTED_AT = datetime(2026, 8, 8, 12, 0, 0, 300_000, tzinfo=timezone.utc)
+FINISHED_AT = datetime(2026, 8, 8, 12, 0, 0, 550_000, tzinfo=timezone.utc)
 WORK_MS = 250
 QUEUE_WAIT_MS = 300
 
@@ -211,9 +211,9 @@ async def _drive_direct_tool_stream(monkeypatch: pytest.MonkeyPatch) -> list[dic
 
 async def test_direct_tool_completion_carries_the_producer_clock(monkeypatch: pytest.MonkeyPatch) -> None:
     """The endpoint stamps the instant it saw the tool finish, on the real clock."""
-    before = datetime.utcnow() - timedelta(seconds=1)
+    before = datetime.now(timezone.utc) - timedelta(seconds=1)
     payloads = await _drive_direct_tool_stream(monkeypatch)
-    after = datetime.utcnow() + timedelta(seconds=1)
+    after = datetime.now(timezone.utc) + timedelta(seconds=1)
 
     completions = [payload for payload in payloads if payload["handler"] == "complete_execution_part"]
     assert completions, f"no completion was outboxed; saw {[payload['handler'] for payload in payloads]}"
@@ -230,7 +230,7 @@ async def test_direct_tool_duration_ignores_however_long_the_outbox_took(monkeyp
     applied by the real outbox handler against the real completion path, with
     the handler's fallback clock parked an hour after the tool finished.
     """
-    monkeypatch.setattr(direct_runs, "utc_now_naive", lambda: FINISHED_AT)
+    monkeypatch.setattr(direct_runs, "utc_now_aware", lambda: FINISHED_AT)
     payloads = await _drive_direct_tool_stream(monkeypatch)
     completion = next(payload for payload in payloads if payload["handler"] == "complete_execution_part")
 
@@ -239,7 +239,7 @@ async def test_direct_tool_duration_ignores_however_long_the_outbox_took(monkeyp
         rows = _tool_request_row(status="running", started_at=RUN_STARTED_AT)
         _install_database(monkeypatch, rows)
         monkeypatch.setattr(
-            "framework.services.execution_service.utc_now_naive",
+            "framework.services.execution_service.utc_now_aware",
             lambda lag=outbox_lag: FINISHED_AT + lag,
         )
         await _complete_execution_part({key: value for key, value in completion.items() if key != "handler"})
@@ -254,7 +254,7 @@ async def test_direct_tool_duration_ignores_however_long_the_outbox_took(monkeyp
 async def _drive_background_job(monkeypatch: pytest.MonkeyPatch, rows: dict[str, _FakePartRow]) -> dict[str, Any]:
     """Run one background job through the real ``_execute_background_job``."""
     _install_database(monkeypatch, rows)
-    monkeypatch.setattr(processor, "utc_now_naive", lambda: RUN_STARTED_AT)
+    monkeypatch.setattr(processor, "utc_now_aware", lambda: RUN_STARTED_AT)
     monkeypatch.setattr(processor, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
     monkeypatch.setattr(
         processor,

@@ -17,7 +17,7 @@ from framework.services.conversation_service import (
     STALE_CONVERSATION_RUN_AFTER,
     ConversationService,
 )
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from framework.workers import conversation_run_reaper
 
 
@@ -65,9 +65,9 @@ async def test_sweep_orphaned_runs_cuts_off_at_the_heartbeat_window(monkeypatch:
         AsyncMock(return_value=type("_Db", (), {"fail_orphaned_conversation_runs": fail_stale})()),
     )
 
-    before = utc_now_naive()
+    before = utc_now_aware()
     await ConversationService.sweep_orphaned_runs(limit=25)
-    after = utc_now_naive()
+    after = utc_now_aware()
 
     kwargs = fail_stale.await_args.kwargs
     assert kwargs["limit"] == 25
@@ -96,7 +96,7 @@ async def test_reaper_and_targeted_recovery_write_the_same_row_shape(monkeypatch
             )()
         ),
     )
-    stamped = utc_now_naive() - STALE_CONVERSATION_RUN_AFTER - timedelta(minutes=1)
+    stamped = utc_now_aware() - STALE_CONVERSATION_RUN_AFTER - timedelta(minutes=1)
     run = ConversationRunData(
         id="run-1",
         conversation_id="conv-1",

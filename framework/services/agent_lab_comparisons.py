@@ -32,7 +32,7 @@ from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUs
 from framework.services.agent_lab_recommendations import _response_text
 from framework.services.conversation_service import ConversationService
 from framework.services.tenant_llm_service import resolve_tenant_model
-from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 
 COMPARISON_EVENT = "comparison_judgment"
 COMPARISON_TIMEOUT_SECONDS = 90
@@ -185,8 +185,8 @@ async def _save(receipt: AgentLabComparisonReceipt, evidence: ComparisonInput) -
                     part_type="system_event",
                     seq=seq,
                     content=content,
-                    started_at=utc_now_naive(),
-                    completed_at=utc_now_naive(),
+                    started_at=utc_now_aware(),
+                    completed_at=utc_now_aware(),
                     extra_metadata={
                         "agent_lab_event": COMPARISON_EVENT,
                         "show_in_history": False,
@@ -209,14 +209,14 @@ async def _save(receipt: AgentLabComparisonReceipt, evidence: ComparisonInput) -
                     ConversationPart.id == receipt.id,
                     ConversationPart.conversation_id == receipt.session_id,
                 )
-                .values(content=content, completed_at=utc_now_naive())
+                .values(content=content, completed_at=utc_now_aware())
             )
         await session.execute(
             update(Conversation)
             .where(Conversation.id == receipt.session_id)
             .values(
                 replay_version=Conversation.replay_version + 1,
-                updated_at=utc_now_naive(),
+                updated_at=utc_now_aware(),
             )
         )
         await session.commit()

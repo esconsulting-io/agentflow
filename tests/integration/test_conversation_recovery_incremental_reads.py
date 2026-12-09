@@ -1313,7 +1313,7 @@ async def test_artifact_controls_populated_upgrade_late_decision_rollback_and_de
 
 
 async def test_run_clock_and_recent_display_use_scoped_ordered_index(processing_tenant):
-    from datetime import datetime
+    from datetime import datetime, timezone
     import json
 
     from sqlalchemy import event, text
@@ -1326,13 +1326,14 @@ async def test_run_clock_and_recent_display_use_scoped_ordered_index(processing_
     try:
         async with db.async_session_factory() as session:
             for conversation, count, timestamp in (
-                (target, 20000, datetime(2000, 1, 1)),
-                (other, 50000, datetime(2020, 1, 1)),
+                (target, 20000, datetime(2000, 1, 1, tzinfo=timezone.utc)),
+                (other, 50000, datetime(2020, 1, 1, tzinfo=timezone.utc)),
             ):
                 await session.execute(
                     text(
                         "INSERT INTO conversation_runs(id,conversation_id,status,started_at,updated_at) "
-                        "SELECT :prefix||n,:conversation,'completed',CAST(:time AS timestamp),CAST(:time AS timestamp) "
+                        "SELECT :prefix||n,:conversation,'completed',"
+                        "CAST(:time AS timestamptz),CAST(:time AS timestamptz) "
                         "FROM generate_series(1,:count) n"
                     ),
                     {"prefix": uuid4().hex, "conversation": conversation.id, "time": timestamp, "count": count},
@@ -1349,7 +1350,7 @@ async def test_run_clock_and_recent_display_use_scoped_ordered_index(processing_
                 token = await db.get_conversation_stream_change_token(target.id)
             finally:
                 event.remove(db.engine.sync_engine, "before_execute", capture_clock)
-            assert token["runs_updated_at"] == datetime(2000, 1, 1)
+            assert token["runs_updated_at"] == datetime(2000, 1, 1, tzinfo=timezone.utc)
             assert len(clock_statements) == 1
             clock = (
                 await session.scalar(

@@ -26,7 +26,7 @@ from framework.registry import tool_registry
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.conversation_service import ConversationService
 from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE, USER_ASSIGNMENT_SOURCE
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.shared_cache import SharedCache
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 
@@ -132,7 +132,7 @@ async def test_removed_tool_history_replays_and_sync_retires_tenant_rows(
     effective = await tool_registry.get_effective_tools_for_agent(user_agent_name)
     assert removed_tool not in {tool.name for tool in effective}
 
-    started_at = utc_now_naive()
+    started_at = utc_now_aware()
     stored_input = {
         "input_text": "Forecast: rainy, 75F, wind 12 mph.",
         "description_of_fields_and_attributes": "conditions (string), temperature_f (integer), wind_mph (integer)",

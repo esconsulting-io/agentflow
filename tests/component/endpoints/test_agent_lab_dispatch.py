@@ -9,7 +9,7 @@ import pytest
 from app.endpoints import agent_lab_dispatch as dispatch
 from app.endpoints.shared import BaseAgentRequest
 from framework.database.base import AGENT_LAB_ORIGIN_TYPE, ConversationData, ConversationPartData
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 
 
 @pytest.fixture
@@ -27,15 +27,15 @@ def stored_lane(monkeypatch):
     }
     parent = ConversationData(
         id="session",
-        created_at=utc_now_naive(),
-        updated_at=utc_now_naive(),
+        created_at=utc_now_aware(),
+        updated_at=utc_now_aware(),
         origin_type=AGENT_LAB_ORIGIN_TYPE,
         metadata={"agent_lab": {"candidates": [candidate]}},
     )
     child = ConversationData(
         id="child",
-        created_at=utc_now_naive(),
-        updated_at=utc_now_naive(),
+        created_at=utc_now_aware(),
+        updated_at=utc_now_aware(),
         agent_id="agent",
         origin_type=AGENT_LAB_ORIGIN_TYPE,
         metadata={"agent_lab": {"experiment_id": "session", "candidate_id": "slot"}},

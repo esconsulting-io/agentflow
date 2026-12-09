@@ -1103,7 +1103,7 @@ async def test_llm_receives_combined_context(monkeypatch, tmp_path):
     from framework.database.connection import get_database
     from framework.execution.root_turn_authority import current_root_turn
     from framework.services.conversation_service import ConversationService
-    from framework.utils.datetime_utils import utc_now_naive
+    from framework.utils.datetime_utils import utc_now_aware
     from tests.utils.unified_test_utils import TestServiceFactory
 
     services = TestServiceFactory.setup_clean_test_environment()
@@ -1130,7 +1130,7 @@ async def test_llm_receives_combined_context(monkeypatch, tmp_path):
                 filename="doc.txt",
                 file_type=".txt",
                 file_size=21,
-                uploaded_at=utc_now_naive(),
+                uploaded_at=utc_now_aware(),
                 metadata={
                     "uploaded_by_user_id": TEST_USER.user_id,
                     "agent_id": agent_id,

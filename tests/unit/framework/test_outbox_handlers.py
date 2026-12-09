@@ -11,7 +11,7 @@ which silently returned False in production.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -39,7 +39,6 @@ from framework.services.outbox_handlers import (
     _complete_execution_part,
     _goal_progress_after_artifact_action,
     _outbox_aware_datetime,
-    _outbox_naive_datetime,
     _record_agent_text_segment,
     _record_llm_usage,
     _validate_artifact_action_user,
@@ -545,20 +544,14 @@ def test_outbox_aware_datetime_returns_aware_utc_for_timestamptz_columns() -> No
     assert _outbox_aware_datetime(None, "created_at") is None
 
 
-def test_outbox_naive_datetime_keeps_naive_utc_for_wall_clock_columns() -> None:
-    """``conversation_parts.started_at``/``completed_at`` are naive UTC by
-    design — the helper normalizes to naive UTC and never attaches tzinfo."""
-    from datetime import datetime
+def test_outbox_part_timestamps_are_aware_utc() -> None:
+    """``conversation_parts.started_at``/``completed_at`` are timestamptz: an offset is
+    converted to UTC, and a naive string from a payload queued before the change is read as UTC."""
+    offset = _outbox_aware_datetime("2026-07-07T09:00:00-04:00", "started_at")
+    assert offset == datetime(2026, 7, 7, 13, 0, 0, tzinfo=timezone.utc)
 
-    naive = _outbox_naive_datetime("2026-07-07T09:00:00-04:00", "started_at")
-    assert naive == datetime(2026, 7, 7, 13, 0, 0)
-    assert naive.tzinfo is None
-
-    already_naive = _outbox_naive_datetime("2026-07-07T13:00:00", "started_at")
-    assert already_naive == datetime(2026, 7, 7, 13, 0, 0)
-    assert already_naive.tzinfo is None
-
-    assert _outbox_naive_datetime(None, "started_at") is None
+    queued_naive = _outbox_aware_datetime("2026-07-07T13:00:00", "started_at")
+    assert queued_naive == datetime(2026, 7, 7, 13, 0, 0, tzinfo=timezone.utc)
 
 
 @pytest.mark.asyncio
@@ -636,7 +629,7 @@ async def test_complete_execution_part_handler_forwards_the_executor_stamped_com
         }
     )
 
-    assert captured["completed_at"] == datetime(2026, 8, 8, 12, 0, 0)
+    assert captured["completed_at"] == datetime(2026, 8, 8, 12, 0, 0, tzinfo=timezone.utc)
 
 
 @pytest.mark.asyncio

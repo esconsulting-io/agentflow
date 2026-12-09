@@ -142,7 +142,7 @@ from framework.services.goal_service import GoalService
 from framework.services.settings_service import get_settings_service
 from framework.services.tenant_llm_service import resolve_vision_model
 from framework.utils.async_tasks import fire_and_forget
-from framework.utils.datetime_utils import as_utc_naive
+from framework.utils.datetime_utils import as_utc_aware
 from framework.vision.attachment_images import count_attachment_images
 from framework.vision.content_parts import extract_text_from_content
 from framework.vision.message_formatter import is_ready_vision_file
@@ -638,7 +638,7 @@ async def _reserve_seq_and_persist_user_message(
     the very next request.
     """
     started_at = (
-        accepted_started_at if accepted_started_at is not None else as_utc_naive(eval_environment_now(eval_environment))
+        accepted_started_at if accepted_started_at is not None else as_utc_aware(eval_environment_now(eval_environment))
     )
     if reserved_seq_task is not None:
         initial_seq = await reserved_seq_task

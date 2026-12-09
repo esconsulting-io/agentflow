@@ -12,7 +12,7 @@ from framework.batch import job_store
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent as AgentRow, Conversation, ConversationPart
 from framework.services.execution_contract import build_execution_part_id
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -47,7 +47,7 @@ async def test_processing_child_claim_and_request_are_settled_before_runtime_sig
                 tool_name="research_child",
                 input_data={"input": "Research this"},
                 status="running",
-                started_at=utc_now_naive(),
+                started_at=utc_now_aware(),
             )
         )
         await session.commit()

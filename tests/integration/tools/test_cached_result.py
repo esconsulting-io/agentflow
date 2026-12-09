@@ -52,7 +52,7 @@ from framework.tools.result_bounding import (
 from framework.tools.result_cache import get_result_cache
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.async_tasks import drain_background_tasks
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 
 pytestmark = [
@@ -160,7 +160,7 @@ async def test_cr_prefix_round_trips_cached_result(monkeypatch, disposable_proce
             tool_name=tool_name,
             input_data={},
             status="running",
-            started_at=utc_now_naive(),
+            started_at=utc_now_aware(),
         )
     )
     app = FastAPI()
@@ -220,7 +220,7 @@ async def test_cr_prefix_round_trips_cached_result(monkeypatch, disposable_proce
                 tool_name=tool_name,
                 output_data=legacy,
                 status="completed",
-                started_at=utc_now_naive(),
+                started_at=utc_now_aware(),
             )
         )
         await stored_state(request_id, {"status": "completed"})
@@ -339,16 +339,16 @@ async def test_cr_prefix_round_trips_cached_result(monkeypatch, disposable_proce
                     tool_name=tool_name,
                     output_data=legacy,
                     status="completed",
-                    started_at=utc_now_naive(),
+                    started_at=utc_now_aware(),
                     extra_metadata={CACHED_TOOL_RESULT_KEY: handle},
                 )
             )
             with pytest.raises(ToolError, match="unique active source"):
                 await get_cached_result(cache_id, runtime=runtime)
             assert (await client.get(url)).status_code == 404
-            await stored_state(duplicate_id, {"replaced_at": utc_now_naive()})
+            await stored_state(duplicate_id, {"replaced_at": utc_now_aware()})
             assert (await client.get(url)).json()["data"] == payload
-            await stored_state(response_id, {"replaced_at": utc_now_naive()})
+            await stored_state(response_id, {"replaced_at": utc_now_aware()})
             assert await cache.get_source(conversation_id, cache_id) is not None
             with pytest.raises(ToolError, match="unique active source"):
                 await get_cached_result(cache_id, runtime=runtime)
@@ -483,7 +483,7 @@ async def test_principal_tenant_binding_resolves_cached_result():
 
 @pytest.mark.asyncio
 async def test_art_prefix_round_trips_artifact(report_catalog):
-    base_ts = utc_now_naive()
+    base_ts = utc_now_aware()
     artifact_content = {"title": "Quarterly update", "content": "All systems are operating normally."}
     conv = await _conversation(
         title="art round trip",
@@ -518,7 +518,7 @@ async def test_art_prefix_round_trips_artifact(report_catalog):
 
 @pytest.mark.asyncio
 async def test_call_id_resolves_to_tool_response_output_data():
-    base_ts = utc_now_naive()
+    base_ts = utc_now_aware()
     output_data = {"hits": [{"text": "first chunk"}, {"text": "second chunk"}]}
     call_id = f"call_search_web_{uuid.uuid4().hex[:8]}"
     conv = await _conversation(
@@ -583,7 +583,7 @@ async def test_oversized_value_pages_back_completely_for_every_source_class(repo
     short_items = [10] * 5_000
     payload = {**fields, "content": long_text, "rows": rows, "short_items": short_items, "status": "ok"}
     budget_tokens = 2_000
-    base_ts = utc_now_naive()
+    base_ts = utc_now_aware()
     suffix = uuid.uuid4().hex[:8]
     call_id = f"call_oversized_{suffix}"
     conv = await _conversation(title="oversized paging")
@@ -716,7 +716,7 @@ async def test_query_finds_every_text_offset_and_list_item_for_every_source_clas
     expected_indices = sorted([index for index in range(150) if index % 7 == 0] + [4])
     payload = {"content": long_text, "rows": rows, "status": "ok"}
     budget_tokens = 2_000
-    base_ts = utc_now_naive()
+    base_ts = utc_now_aware()
     suffix = uuid.uuid4().hex[:8]
     call_id = f"call_search_{suffix}"
     conv = await _conversation(title="search stored result")
@@ -843,7 +843,7 @@ async def test_rebuilt_history_fit_to_a_model_points_back_to_the_complete_persis
         "summary": "x" * (budget_tokens // 2),
         "records": [{"id": f"rec_{index}", "body": "z" * 200} for index in range(1_500)],
     }
-    base_ts = utc_now_naive()
+    base_ts = utc_now_aware()
     suffix = uuid.uuid4().hex[:8]
     call_id = f"call_large_{suffix}"
     conv = await _conversation(title="rebuilt history fit")
@@ -951,7 +951,7 @@ async def test_root_history_snapshot_from_the_v1_envelope_release_is_rebuilt_not
     model = "anthropic/claude-sonnet-4-5"
     budget_tokens = tool_result_budget_tokens(model)
     output_data = {"records": [{"id": f"rec_{index}", "body": "z" * 200} for index in range(1_500)]}
-    base_ts = utc_now_naive()
+    base_ts = utc_now_aware()
     suffix = uuid.uuid4().hex[:8]
     call_id = f"call_v1_{suffix}"
     conv = await _conversation(title="v1 envelope root snapshot")
@@ -1055,7 +1055,7 @@ async def test_sub_agent_history_snapshot_from_the_v1_envelope_release_is_rebuil
                 root_call_id="root_1",
                 seq=10,
                 status="completed",
-                started_at=utc_now_naive(),
+                started_at=utc_now_aware(),
             ),
             ConversationPartData(
                 id=f"dq_{uuid.uuid4().hex[:12]}",
@@ -1065,7 +1065,7 @@ async def test_sub_agent_history_snapshot_from_the_v1_envelope_release_is_rebuil
                 root_call_id="root_1",
                 content="summarize the records",
                 seq=11,
-                started_at=utc_now_naive(),
+                started_at=utc_now_aware(),
             ),
             ConversationPartData(
                 id=f"seg_{uuid.uuid4().hex[:12]}",
@@ -1077,7 +1077,7 @@ async def test_sub_agent_history_snapshot_from_the_v1_envelope_release_is_rebuil
                 content="The records are summarized.",
                 seq=12,
                 status="completed",
-                started_at=utc_now_naive(),
+                started_at=utc_now_aware(),
             ),
         )
 
@@ -1114,7 +1114,7 @@ async def test_sub_agent_history_snapshot_from_the_v1_envelope_release_is_rebuil
 
 @pytest.mark.asyncio
 async def test_running_call_id_raises_retryable_not_ready_error():
-    base_ts = utc_now_naive()
+    base_ts = utc_now_aware()
     suffix = uuid.uuid4().hex[:8]
     call_id = f"call_running_{suffix}"
     conv = await _conversation(title="call_id not ready")
@@ -1153,7 +1153,7 @@ async def test_running_call_id_raises_retryable_not_ready_error():
 
 @pytest.mark.asyncio
 async def test_call_id_from_other_conversation_raises():
-    base_ts = utc_now_naive()
+    base_ts = utc_now_aware()
     call_id = f"call_xtenant_{uuid.uuid4().hex[:8]}"
 
     conv_a = (await _conversation(title="conv a")).id

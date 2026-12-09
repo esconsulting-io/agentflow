@@ -44,7 +44,7 @@ from framework.models.kb_retrieval_options import KBRetrievalOptions
 from framework.models.memory_policy import MemoryPolicy
 from framework.services.conversation_service import ConversationService
 from framework.tools.tool_manager import ToolManager
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.request_lock import grant_request_lock
 from tests.fixtures.root_turn import patch_root_turn_ownership
@@ -67,7 +67,7 @@ def _auth_user() -> AuthenticatedPrincipal:
 
 
 def _make_conversation(metadata: dict[str, Any] | None = None) -> ConversationData:
-    now = utc_now_naive()
+    now = utc_now_aware()
     return ConversationData(
         id=_CONVERSATION_ID,
         origin_type="user_chat",
@@ -93,7 +93,7 @@ def _make_part(
         part_type=part_type,
         seq=seq,
         content="hello",
-        started_at=utc_now_naive(),
+        started_at=utc_now_aware(),
         replaced_at=replaced_at,
     )
 
@@ -523,7 +523,7 @@ def test_regenerate_retains_the_applied_agent_switch_notice(
         if notice_state == "different_agent":
             original_notice.extra_metadata["chat_change_to_id"] = "unselected-agent"
         elif notice_state == "replaced":
-            original_notice.replaced_at = utc_now_naive()
+            original_notice.replaced_at = utc_now_aware()
         elif notice_state == "other_conversation":
             original_notice.conversation_id = _OTHER_CONVERSATION_ID
         active_notices.append(original_notice)

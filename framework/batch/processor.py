@@ -256,7 +256,7 @@ from framework.tools.clean_validation import (
 from framework.tools.result_serialization import sub_agent_result_for_parent, tool_result_artifact_ids
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
 from framework.tools.tool import get_full_tool_result
-from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.validation import require_trimmed_str
 
 if TYPE_CHECKING:
@@ -3454,7 +3454,7 @@ async def _execute_background_job(
             # there makes ``duration_ms`` the queue wait plus the work.
             if conversation_id:
                 await ExecutionService.begin_queued_execution_part(
-                    build_execution_part_id(conversation_id, tool_call_id), started_at=utc_now_naive()
+                    build_execution_part_id(conversation_id, tool_call_id), started_at=utc_now_aware()
                 )
         except (ValueError, TypeError, RuntimeError) as e:
             logger.warning(

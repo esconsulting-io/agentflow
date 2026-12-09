@@ -32,7 +32,7 @@ from framework.services.execution_contract import build_execution_part_id, build
 from framework.services.outbox_handler_names import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services.outbox_service import drain_outbox, enqueue_outbox
 from framework.tools.tool import Tool
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from framework.workers.batch_worker import BatchJobWorker
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -99,7 +99,7 @@ async def completion(processing_tenant, processing_tool_catalog, monkeypatch, re
     # The completed child is pre-existing business history, not a current
     # producer/claim proof. Only the subsequent follow-up delivery executes live.
     seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=2)
-    now = utc_now_naive()
+    now = utc_now_aware()
     call_id, root_call_id = f"call_{suffix}", f"root_{suffix}"
     await insert_historical_conversation_parts(
         ConversationPartData(

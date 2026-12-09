@@ -70,8 +70,8 @@ _TEST_USER_ID = canonical_test_user_id("duration-tester")
 
 # One tool that takes WORK_MS to run, dispatched at DISPATCHED_AT. Everything
 # between dispatch and RESOLVED_AT is somebody else's wait.
-DISPATCHED_AT = datetime(2026, 8, 8, 12, 0, 0)
-REQUESTED_AT = datetime(2026, 8, 8, 12, 0, 0, 100_000)
+DISPATCHED_AT = datetime(2026, 8, 8, 12, 0, 0, tzinfo=timezone.utc)
+REQUESTED_AT = datetime(2026, 8, 8, 12, 0, 0, 100_000, tzinfo=timezone.utc)
 WORK_MS = 250
 
 
@@ -152,7 +152,7 @@ async def _run_approved_tool(
     def _scripted_now() -> datetime:
         return next(readings)
 
-    monkeypatch.setattr(executable_approval, "utc_now_naive", _scripted_now)
+    monkeypatch.setattr(executable_approval, "utc_now_aware", _scripted_now)
 
     tool = _approval_calc_tool()
     events: list[Any] = []
@@ -179,7 +179,7 @@ async def _run_approved_tool(
 
 async def _start_gated_tool_row(monkeypatch: pytest.MonkeyPatch, conversation_id: str, call_id: str) -> None:
     """Write the request row the way the tool executor does: at dispatch."""
-    monkeypatch.setattr("framework.services.execution_service.utc_now_naive", lambda: DISPATCHED_AT)
+    monkeypatch.setattr("framework.services.execution_service.utc_now_aware", lambda: DISPATCHED_AT)
     await ExecutionService.start_execution_part(
         call_id=call_id,
         conversation_id=conversation_id,
@@ -309,7 +309,7 @@ async def test_approval_restamp_preserves_the_rows_dispatch_metadata(
     call_id = f"call_{uuid.uuid4().hex[:12]}"
     async with _live_writer(conversation_id, call_id):
         with monkeypatch.context() as patch:
-            patch.setattr("framework.services.execution_service.utc_now_naive", lambda: DISPATCHED_AT)
+            patch.setattr("framework.services.execution_service.utc_now_aware", lambda: DISPATCHED_AT)
             await ExecutionService.start_execution_part(
                 call_id=call_id,
                 conversation_id=conversation_id,
@@ -502,7 +502,7 @@ async def test_recovered_duration_ignores_however_late_the_sweep_ran() -> None:
         await _crashed_async_job(
             conversation_id=conversation_id,
             call_id=call_id,
-            part_started_at=(stopped_at - timedelta(milliseconds=WORK_MS)).replace(tzinfo=None),
+            part_started_at=(stopped_at - timedelta(milliseconds=WORK_MS)),
             item_processed_at=stopped_at,
         )
 
@@ -532,7 +532,7 @@ async def test_recovered_failure_is_dated_by_the_worker_not_the_sweep(monkeypatc
     await _crashed_async_job(
         conversation_id=conversation_id,
         call_id=call_id,
-        part_started_at=(stopped_at - timedelta(milliseconds=WORK_MS)).replace(tzinfo=None),
+        part_started_at=(stopped_at - timedelta(milliseconds=WORK_MS)),
         item_processed_at=stopped_at,
         item_status="failed",
     )
@@ -575,7 +575,7 @@ async def test_recovery_marks_a_row_it_cannot_date_instead_of_inventing_one() ->
     await _crashed_async_job(
         conversation_id=conversation_id,
         call_id=call_id,
-        part_started_at=(datetime.now(timezone.utc) - timedelta(seconds=600)).replace(tzinfo=None),
+        part_started_at=(datetime.now(timezone.utc) - timedelta(seconds=600)),
         item_processed_at=None,
     )
 

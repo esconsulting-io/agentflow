@@ -162,7 +162,7 @@ from framework.streaming.conversation_stream_notifications import (
     notify_conversation_stream_changed,
     notify_conversation_streams_changed,
 )
-from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope
 from framework.utils.settings_merge import merge_settings_objects
 
@@ -831,7 +831,7 @@ class PostgreSQLDatabase(
                         "metadata": metadata.op("||")(cast({TITLE_STATE_KEY: state.model_dump()}, JSONB)),
                     }
                 self._apply_updates(db_conversation, updates)
-                db_conversation.updated_at = utc_now_naive()
+                db_conversation.updated_at = utc_now_aware()
 
                 await session.commit()
                 await notify_conversation_stream_changed(conversation_id)
@@ -875,7 +875,7 @@ class PostgreSQLDatabase(
                     stmt,
                     {
                         "delta": json.dumps(metadata_delta),
-                        "updated_at": utc_now_naive(),
+                        "updated_at": utc_now_aware(),
                         "conversation_id": conversation_id,
                     },
                 )
@@ -918,7 +918,7 @@ class PostgreSQLDatabase(
                         "conversation_id": conversation_id,
                         "expected_auto": json.dumps(expected_auto),
                         "next_auto": json.dumps(next_auto),
-                        "updated_at": utc_now_naive(),
+                        "updated_at": utc_now_aware(),
                     },
                 )
                 updated = (typing_cast(CursorResult[Any], result).rowcount or 0) > 0  # stubs: DML is Result
@@ -955,7 +955,7 @@ class PostgreSQLDatabase(
         also lets a retry reuse a child created by an interrupted older attempt
         instead of creating a second candidate conversation.
         """
-        now = utc_now_naive()
+        now = utc_now_aware()
         async with self.async_session_factory() as session, session.begin():
             parent_result = await session.execute(
                 select(Conversation).where(Conversation.id == session_id).with_for_update()
@@ -1141,7 +1141,7 @@ class PostgreSQLDatabase(
                         "conversation_id": conversation_id,
                         "checkpoint_json": checkpoint_json,
                         "expected_updated_at": expected_updated_at,
-                        "updated_at": utc_now_naive(),
+                        "updated_at": utc_now_aware(),
                     },
                 )
                 row = result.first()
@@ -1316,7 +1316,7 @@ class PostgreSQLDatabase(
                     {
                         "conversation_id": conversation_id,
                         "checkpoint_json": json.dumps(checkpoint),
-                        "updated_at": utc_now_naive(),
+                        "updated_at": utc_now_aware(),
                     },
                 )
                 if result.first() is None:
@@ -1421,7 +1421,7 @@ class PostgreSQLDatabase(
                         "scope_key": scope_key,
                         "checkpoint_json": checkpoint_json,
                         "expected_updated_at": expected_updated_at,
-                        "updated_at": utc_now_naive(),
+                        "updated_at": utc_now_aware(),
                     },
                 )
                 row = result.first()
@@ -1791,7 +1791,7 @@ class PostgreSQLDatabase(
         refs: Sequence[ConversationContextRefData],
     ) -> list[ConversationContextRefData]:
         """Replace a conversation's context refs with the provided exact set."""
-        now = utc_now_naive()
+        now = utc_now_aware()
         desired_refs = dedupe_conversation_context_refs(refs)
         desired_by_key: dict[tuple[str, str, str, str], ConversationContextRefData] = {}
         for ref in desired_refs:
@@ -1982,7 +1982,7 @@ class PostgreSQLDatabase(
 
     async def refresh_conversation_run_activity(self, run_id: str) -> ConversationRunData | None:
         """Refresh only an in-flight run; terminal rows are immutable."""
-        now = utc_now_naive()
+        now = utc_now_aware()
         async with self.async_session_factory() as session:
             result = await session.execute(
                 text(
@@ -2019,7 +2019,7 @@ class PostgreSQLDatabase(
         """
         if status not in CONVERSATION_RUN_TERMINAL_STATUSES:
             raise ValueError(f"Conversation run final status must be terminal: {status!r}")
-        now = utc_now_naive()
+        now = utc_now_aware()
         async with self.async_session_factory() as session:
             await _fence_root_run(session, run_id)
             from framework.services.response_write_fences import seal_root_writer_in_session
@@ -2093,7 +2093,7 @@ class PostgreSQLDatabase(
         run without a live owner is also orphaned once the exact revision read
         by the caller stopped heartbeating before ``stale_before``.
         """
-        now = utc_now_naive()
+        now = utc_now_aware()
         async with self.async_session_factory() as session:
             result = await session.execute(
                 text(
@@ -2203,7 +2203,7 @@ class PostgreSQLDatabase(
                 ),
                 {
                     "stale_before": stale_before,
-                    "now": utc_now_naive(),
+                    "now": utc_now_aware(),
                     "error_info": json.dumps(error_info),
                     "limit": limit,
                 },
@@ -2262,7 +2262,7 @@ class PostgreSQLDatabase(
                     "evaluations": {**evaluations, evaluation_key: {**evaluation, **evaluation_updates}},
                 }
                 db_run.extra_metadata = typing_cast(Any, metadata)
-                db_run.updated_at = typing_cast(Any, utc_now_naive())
+                db_run.updated_at = typing_cast(Any, utc_now_aware())
                 await scoped_session.flush()
                 if session is None:
                     await scoped_session.commit()
@@ -2316,7 +2316,7 @@ class PostgreSQLDatabase(
                         "run_id": run_id,
                         "evaluation_key": evaluation_key,
                         "payload": json.dumps(payload),
-                        "updated_at": utc_now_naive(),
+                        "updated_at": utc_now_aware(),
                     },
                 )
                 conversation_id = result.scalar_one_or_none()
@@ -2575,7 +2575,7 @@ class PostgreSQLDatabase(
                 if "value" in updates and not isinstance(updates["value"], dict):
                     raise ValueError("Conversation marker value must be a JSON object")
                 self._apply_updates(db_marker, updates)
-                db_marker.updated_at = utc_now_naive()
+                db_marker.updated_at = utc_now_aware()
                 if typing_cast(str, db_marker.state) == "resolved" and db_marker.resolved_at is None:
                     db_marker.resolved_at = db_marker.updated_at
 
@@ -2588,7 +2588,7 @@ class PostgreSQLDatabase(
 
     async def resolve_conversation_marker(self, marker_id: str) -> ConversationMarkerData | None:
         """Resolve a conversation marker."""
-        now = utc_now_naive()
+        now = utc_now_aware()
         async with self.async_session_factory() as session, session.begin():
             await session.execute(
                 select(GoalRun.id)
@@ -2623,7 +2623,7 @@ class PostgreSQLDatabase(
         marker_ids: Sequence[str],
     ) -> list[ConversationMarkerData] | None:
         """Validate and resolve an attention-marker batch atomically."""
-        now = utc_now_naive()
+        now = utc_now_aware()
         async with self.async_session_factory() as session, session.begin():
             await session.execute(
                 select(GoalRun.id)
@@ -2695,7 +2695,7 @@ class PostgreSQLDatabase(
         session: AsyncSession,
         artifact_type: str,
     ) -> list[str]:
-        now = utc_now_naive()
+        now = utc_now_aware()
         result = await session.execute(
             text(
                 """
@@ -2755,7 +2755,7 @@ class PostgreSQLDatabase(
                       AND part.extra_metadata->>'trigger_type' = 'artifact_action'
                       AND CAST(:review_resolves_on AS jsonb)
                           ? (part.extra_metadata->>'artifact_action')
-                      AND part.started_at >= instance.updated_at AT TIME ZONE 'UTC'
+                      AND part.started_at >= instance.updated_at
                     """
                 ),
                 {
@@ -4442,7 +4442,7 @@ class PostgreSQLDatabase(
             if not isinstance(extra_metadata, dict):
                 raise ValueError("Artifact system event payload requires object extra_metadata")
 
-            now = utc_now_naive()
+            now = utc_now_aware()
             db_part = await session.get(ConversationPart, part_id)
             if db_part is not None:
                 db_part_conversation_id = typing_cast(str, db_part.conversation_id)
@@ -4464,7 +4464,7 @@ class PostgreSQLDatabase(
                 await session.execute(
                     text(
                         "UPDATE conversations "
-                        "SET updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamp), :now), "
+                        "SET updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamptz), :now), "
                         "    replay_version = replay_version + 1, "
                         "    structural_version = structural_version + 1 "
                         "WHERE id = :conversation_id"
@@ -4526,7 +4526,7 @@ class PostgreSQLDatabase(
             await session.execute(
                 text(
                     "UPDATE conversations "  # noqa: S608  # QRY-5[literal-fragment]: structural_clause is '' or the literal structural_version bump
-                    "SET updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamp), :now), "
+                    "SET updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamptz), :now), "
                     "    replay_version = replay_version + 1, "
                     "    append_seq = append_seq + 1"
                     f"{structural_clause} "

@@ -35,8 +35,8 @@ SCHEDULE = "*/5 * * * *"
 # Historical inactive chats stay outside collection; new activity on an old chat can qualify.
 ELIGIBLE = f"""
     {TOPIC_POPULATION_SQL}
-    AND c.last_message_at >= (SELECT activity_start_at AT TIME ZONE 'UTC' FROM conversation_topic_settings)
-    AND c.last_message_at <= (now() AT TIME ZONE 'UTC') - interval '24 hours'
+    AND c.last_message_at >= (SELECT activity_start_at FROM conversation_topic_settings)
+    AND c.last_message_at <= now() - interval '24 hours'
     AND NOT EXISTS (SELECT 1 FROM conversation_runs r WHERE r.conversation_id = c.id
                     AND r.status IN ('queued', 'running'))
     AND EXISTS (SELECT 1 FROM conversation_parts cp WHERE cp.conversation_id = c.id
@@ -233,7 +233,7 @@ async def candidates(limit: int, cutoff: datetime | None = None) -> list[str]:
             LEFT JOIN conversation_topic_progress p ON p.conversation_id=c.id
             WHERE {ELIGIBLE} AND (SELECT enabled FROM conversation_topic_settings)
             AND (CAST(:cutoff AS timestamptz) IS NULL
-                OR c.last_message_at <= CAST(:cutoff AS timestamptz) AT TIME ZONE 'UTC' - interval '24 hours')
+                OR c.last_message_at <= CAST(:cutoff AS timestamptz) - interval '24 hours')
             AND (p.conversation_id IS NULL OR ({RETRYABLE}))
             ORDER BY c.last_message_at, c.id LIMIT :limit
         """),  # noqa: S608  # QRY-5[module-constant]: ELIGIBLE/RETRYABLE module constants

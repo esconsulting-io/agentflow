@@ -34,7 +34,7 @@ from framework.models.enums import ExecutionType
 from framework.services.chat_configuration_events import write_root_agent_chat_configuration_change_event
 from framework.services.conversation_service import ConversationService
 from framework.services.timeline_service import TimelineBuilder
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 
 pytestmark = [
@@ -166,7 +166,7 @@ def _make_metric(
 
 async def test_single_regenerate_replaces_user_and_assistant_pair():
     """Regenerate at U1 in [U1, A1] marks both as replaced and excludes them from the active view."""
-    base_ts = utc_now_naive()
+    base_ts = utc_now_aware()
     conv = await ConversationService.create_conversation(
         title="single regenerate",
     )
@@ -239,7 +239,7 @@ async def test_single_regenerate_replaces_user_and_assistant_pair():
 
 async def test_mid_conversation_regenerate_cascades_forward():
     """Regenerate at U2 in [U1, A1, U2, A2, U3, A3] replaces U2..A3 and leaves U1, A1 active."""
-    base_ts = utc_now_naive()
+    base_ts = utc_now_aware()
     conv = await ConversationService.create_conversation(
         title="mid regenerate",
     )
@@ -302,7 +302,7 @@ async def test_mid_conversation_regenerate_cascades_forward():
 
 async def test_mark_replaced_skips_already_replaced_rows():
     """A second mark_parts_replaced_from_seq leaves earlier replaced_at timestamps intact."""
-    base_ts = utc_now_naive()
+    base_ts = utc_now_aware()
     conv = await ConversationService.create_conversation(
         title="double regenerate",
     )
@@ -351,7 +351,7 @@ async def test_mark_replaced_skips_already_replaced_rows():
 async def test_execution_metrics_survive_regenerate():
     """Cost data persists for both old and new turns after a regenerate."""
     db = await get_database()
-    base_ts = utc_now_naive()
+    base_ts = utc_now_aware()
     conv = await ConversationService.create_conversation(
         title="metrics survive",
     )
@@ -424,7 +424,7 @@ async def test_execution_metrics_survive_regenerate():
 
 async def test_sub_agent_history_excludes_replaced_invocations():
     """A regenerate that supersedes a sub-agent invocation hides its history from the next run."""
-    base_ts = utc_now_naive()
+    base_ts = utc_now_aware()
     conv = await ConversationService.create_conversation(
         title="subagent history",
     )
@@ -517,7 +517,7 @@ async def test_sub_agent_history_excludes_replaced_invocations():
 
 async def test_pending_injections_excludes_replaced_parts():
     """Active-view injection lookup ignores replaced rows."""
-    base_ts = utc_now_naive()
+    base_ts = utc_now_aware()
     conv = await ConversationService.create_conversation(
         title="injections",
     )
@@ -579,7 +579,7 @@ async def test_pending_injections_excludes_replaced_parts():
 
 async def test_seq_reservation_monotonic_after_regenerate():
     """reserve_conversation_part_seq_block returns seqs greater than the max replaced seq."""
-    base_ts = utc_now_naive()
+    base_ts = utc_now_aware()
     conv = await ConversationService.create_conversation(
         title="seq monotonicity",
     )
@@ -651,7 +651,7 @@ async def test_invalidate_memory_checkpoint_clears_active_summary():
 async def test_active_view_message_count_excludes_replaced():
     """``list_conversation_message_parts`` reflects only the active view."""
     db = await get_database()
-    base_ts = utc_now_naive()
+    base_ts = utc_now_aware()
     conv = await ConversationService.create_conversation(
         title="message count filtering",
     )
@@ -696,7 +696,7 @@ async def test_get_conversation_parts_include_replaced_returns_all_rows():
     turn was just cascade-replaced.
     """
     db = await get_database()
-    base_ts = utc_now_naive()
+    base_ts = utc_now_aware()
     conv = await ConversationService.create_conversation(
         title="include_replaced flag",
     )
@@ -744,7 +744,7 @@ async def test_concurrent_split_target_regenerates_serialize_at_conversation_row
     import asyncio
 
     db = await get_database()
-    base_ts = utc_now_naive()
+    base_ts = utc_now_aware()
     conv = await ConversationService.create_conversation(
         title="split-target race",
     )

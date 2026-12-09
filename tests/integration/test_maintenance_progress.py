@@ -16,7 +16,7 @@ import sqlalchemy as sa
 
 from framework.database.connection import get_database
 from framework.memory import maintenance_progress as progress, sleep_time
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.principals import canonical_test_user_id
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
@@ -1292,7 +1292,7 @@ async def test_new_turn_wakeup_survives_an_in_flight_claim(conversation, process
     first = asyncio.create_task(captured.pop())
     await first_started.wait()
     async with db.async_session_factory() as session:
-        now = utc_now_naive()
+        now = utc_now_aware()
         await session.execute(
             sa.text("UPDATE conversations SET next_conversation_part_seq = 4, updated_at = :now WHERE id = :id"),
             {"id": identity, "now": now},
@@ -1326,7 +1326,7 @@ async def test_part_and_enrollment_epoch_defaults_share_utc_clock(conversation):
         eligible_since = await session.scalar(
             sa.text("INSERT INTO conversation_maintenance_epoch DEFAULT VALUES RETURNING eligible_since")
         )
-        utc_now = utc_now_naive()
+        utc_now = utc_now_aware()
         part_started_at = await session.scalar(
             sa.text("""INSERT INTO conversation_parts (id, conversation_id, part_type, seq, content)
                        VALUES (:part, :conversation, 'user', 2, 'Post-enrollment turn') RETURNING started_at"""),

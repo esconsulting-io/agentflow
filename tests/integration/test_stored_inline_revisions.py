@@ -21,7 +21,7 @@ from framework.database.base import ConversationPartData
 from framework.database.connection import get_async_session, get_database
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.shared_cache import SharedCache
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
@@ -115,7 +115,7 @@ async def test_stored_supersede_and_failed_in_place_revisions_replay_render_and_
             },
         )
 
-    started_at = utc_now_naive()
+    started_at = utc_now_aware()
     texts = {
         "agent-original": f"Here is the draft.\n\n{_marker(original.id, 'complete')}",
         "agent-replacement": f"Revised.\n\n{_marker(replacement.id, 'complete')}",

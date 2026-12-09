@@ -57,7 +57,7 @@ from framework.services.execution_contract import TERMINAL_OUTCOME_BLOCKED
 from framework.services.tenant_llm_service import TenantModelPolicy, get_tenant_llm_service
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.async_tasks import bounded_gather, fire_and_forget
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 
 logger = get_logger()
 
@@ -451,7 +451,7 @@ async def _replace_or_insert_blocked_assistant_part(
     replacement_message: str,
 ) -> bool:
     db = await get_database()
-    now = utc_now_naive()
+    now = utc_now_aware()
 
     async with db.async_session_factory() as session, session.begin():
         lock_result = await session.execute(
@@ -660,8 +660,8 @@ async def _bump_conversation_for_visible_guardrail_block(
     await session.execute(
         text(
             "UPDATE conversations "
-            "SET updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamp), :now), "
-            "    last_message_at = GREATEST(COALESCE(last_message_at, 'epoch'::timestamp), :now), "
+            "SET updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamptz), :now), "
+            "    last_message_at = GREATEST(COALESCE(last_message_at, 'epoch'::timestamptz), :now), "
             "    replay_version = replay_version + 1, "
             "    structural_version = structural_version + 1 "
             "WHERE id = :conversation_id"

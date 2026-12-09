@@ -94,7 +94,7 @@ from framework.tools.auth import require_tool_runtime_policy
 from framework.tools.result_serialization import sub_agent_result_for_parent, tool_result_to_storage
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.async_tasks import bounded_gather
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.serialization import safe_json_serialize
 from framework.utils.validation import is_unpadded_str
@@ -245,7 +245,7 @@ async def _direct_tool_persisting_stream(
         # The tool is finished by the time this is reached — the terminal event
         # was just observed, or the stream just raised. Everything from here on
         # is the write, and the write is deferred.
-        completed_at = utc_now_naive()
+        completed_at = utc_now_aware()
         completion_attempted = True
         await _complete_direct_tool_execution_part(
             conversation_id=conversation_id,

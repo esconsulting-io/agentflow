@@ -17,7 +17,7 @@ from framework.evals.datasets import QuestionTurn
 from framework.evals.judge_input import JUDGE_INSTRUCTIONS
 from framework.services.conversation_service import ConversationService
 from framework.services.evaluation_run_service import EvaluationRunService
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.integration.test_evaluation_bulk_actions import evaluation_harness
 from tests.integration.test_evaluation_run_persistence import _eventually, _SlowProviderLLM
@@ -334,7 +334,7 @@ async def test_rejudging_an_attempt_recorded_before_turns_finds_its_answer(harne
                 "message_mode": "instruction",
                 "continue_after_reply": False,
             },
-            started_at=utc_now_naive(),
+            started_at=utc_now_aware(),
         )
     )
     await ConversationService.add_user_message_part(

@@ -235,14 +235,14 @@ async def test_callback_outbox_failure_rolls_back_terminal_cas(conversation, pro
         await session.commit()
     database = await get_database()
     assert await database.fail_orphaned_conversation_runs(
-        stale_before=postgresql.utc_now_naive(), error_info={"error_type": "callback_sweep_proof"}, limit=1
+        stale_before=postgresql.utc_now_aware(), error_info={"error_type": "callback_sweep_proof"}, limit=1
     ) == [conversation.id]
     outbox_id, payload = await read_callback_delivery(run_id)
     assert payload["body"]["run_status"] == "failed"
     assert payload["body"]["run_id"] == run_id
     assert (
         await database.fail_orphaned_conversation_runs(
-            stale_before=postgresql.utc_now_naive(), error_info={"error_type": "callback_sweep_proof"}, limit=1
+            stale_before=postgresql.utc_now_aware(), error_info={"error_type": "callback_sweep_proof"}, limit=1
         )
         == []
     )

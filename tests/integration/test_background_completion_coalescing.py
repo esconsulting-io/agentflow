@@ -475,7 +475,7 @@ async def test_yielded_background_turn_settles_its_run_without_failure(completio
 
 async def test_a_yielded_logical_goal_turn_retries_with_a_new_run_and_one_budget_entry(completion_intent):
     """A foreground interruption must not strand the immutable run or replay an already-completed seed."""
-    from framework.utils.datetime_utils import utc_now_naive
+    from framework.utils.datetime_utils import utc_now_aware
     from tests.integration.tools.background_children import count_database_statements
 
     state = completion_intent
@@ -510,7 +510,7 @@ async def test_a_yielded_logical_goal_turn_retries_with_a_new_run_and_one_budget
     first = await ConversationService.get_run_by_root_call_id(logical_root)
     assert first is not None and first.status == "cancelled"
     assert len(state.provider_calls) == 1
-    cutoff = utc_now_naive() - timedelta(hours=24)
+    cutoff = utc_now_aware() - timedelta(hours=24)
     async with count_database_statements() as before_statements:
         before = await ConversationService.count_goal_background_turns(
             state.cid, since=cutoff, exclude_root_call_id="other"

@@ -41,7 +41,7 @@ from framework.services.conversation_service import ConversationService
 from framework.services.response_write_fences import revoke_response_writers_in_session
 from framework.services.system_events import SystemEventTriggerType
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 
 _REQUEST_PART_TYPES = ("tool_request", "sub_agent_request")
 _RESPONSE_PART_TYPES = ("tool_response", "sub_agent_response")
@@ -311,7 +311,7 @@ async def accept_chat_turn(
         )
         receipt = {
             **await with_prompt_fingerprint(session, accepted_request),
-            "accepted_at": utc_now_naive().isoformat(),
+            "accepted_at": utc_now_aware().isoformat(),
             "user_started_at": user_started_at.isoformat(),
             "prior_user_seq": prior_user_seq,
         }
@@ -662,7 +662,7 @@ async def _retire_failed_attempt_parts(
     the turn points at the retired output, so it is cleared in the same
     transaction.
     """
-    now = utc_now_naive()
+    now = utc_now_aware()
     attempt_roots = sa.select(ConversationRun.root_call_id).where(
         ConversationRun.conversation_id == conversation_id,
         ConversationRun.message_id == message_id,

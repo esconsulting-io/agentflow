@@ -36,7 +36,7 @@ from framework.services.service_registry import ServiceRegistry
 from framework.services.tenant_llm_service import chat_model_waterfall, get_tenant_llm_service
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.async_tasks import drain_background_tasks
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 from tests.integration.test_html_canvas_persistence import _OWNER, _canvas_writer
 from tests.utils.real_data_factory import RealTestDataFactory
@@ -539,7 +539,7 @@ async def _dispatch(
             part_type="user",
             seq=await ConversationService.reserve_conversation_part_seq_block(council.conversation_id, 1),
             content="Convene the council",
-            started_at=utc_now_naive(),
+            started_at=utc_now_aware(),
         )
     )
     call_id = RealTestDataFactory.create_unique_id("call")

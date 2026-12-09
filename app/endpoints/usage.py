@@ -1047,7 +1047,7 @@ def _percent_change(current: Decimal | int | float | None, baseline: Decimal | i
 
 
 def _history_since(value: datetime) -> datetime:
-    return value.astimezone(timezone.utc).replace(tzinfo=None)
+    return value.astimezone(timezone.utc)
 
 
 def _empty_by_day(range_: RangeLiteral, now: datetime) -> list[UsageByDay]:

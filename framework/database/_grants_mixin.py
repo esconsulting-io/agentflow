@@ -29,7 +29,7 @@ from framework.database.migration_models import (
     ConversationUserState,
 )
 from framework.logging.enhanced_logger import get_logger
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
 
 logger = get_logger()
@@ -239,7 +239,7 @@ class _GrantsMixin(GrantsHost):
             grant.access_level,
         )
         grant_source = validate_conversation_grant_source(grant.grant_source)
-        now = utc_now_naive()
+        now = utc_now_aware()
         try:
             async with write_scope(self, session) as session:
                 stmt = (
@@ -291,7 +291,7 @@ class _GrantsMixin(GrantsHost):
                 db_grant = await session.get(ConversationGrant, grant_id)
                 if db_grant is None or db_grant.conversation_id != conversation_id or db_grant.revoked_at is not None:
                     return False
-                now = utc_now_naive()
+                now = utc_now_aware()
                 db_grant.revoked_at = now
                 db_grant.updated_at = now
                 return True
@@ -344,7 +344,7 @@ class _GrantsMixin(GrantsHost):
                 }
             )
 
-        now = utc_now_naive()
+        now = utc_now_aware()
         try:
             async with write_scope(self, session) as session:
                 await session.execute(
@@ -518,7 +518,7 @@ class _GrantsMixin(GrantsHost):
         """Stamp per-user ``last_read_at`` for a grant-visible conversation."""
         try:
             async with write_scope(self, session) as session:
-                now = utc_now_naive()
+                now = utc_now_aware()
                 access_stmt = select(Conversation.id).where(
                     Conversation.id == conversation_id,
                     Conversation.is_active,

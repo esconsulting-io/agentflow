@@ -15,7 +15,7 @@ from framework.database.base import (
     ConversationMarkerData,
 )
 from framework.logging.enhanced_logger import get_logger
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 
 logger = get_logger()
 
@@ -89,14 +89,14 @@ def review_marker_projector(
         if stream_status in _TERMINAL_UNUSABLE_STREAM_STATUSES:
             if existing is None or existing.state == "resolved":
                 return existing
-            now = utc_now_naive()
+            now = utc_now_aware()
             return existing.model_copy(update={"state": "resolved", "updated_at": now, "resolved_at": now})
 
         review_resolved = any(state.get(action_name) is True for action_name in spec.review_resolves_on)
         if review_resolved and existing is not None:
             if existing.state == "resolved":
                 return existing
-            now = utc_now_naive()
+            now = utc_now_aware()
             return existing.model_copy(update={"state": "resolved", "updated_at": now, "resolved_at": now})
         if review_resolved and not allow_missing_resolved:
             raise RuntimeError(f"Review marker projection missing for artifact_id={artifact.id!r}")
@@ -125,7 +125,7 @@ def review_marker_projector(
         ):
             return existing
 
-        now = utc_now_naive()
+        now = utc_now_aware()
         return ConversationMarkerData(
             id=existing.id if existing is not None else review_marker_id(artifact.conversation_id, artifact.id),
             conversation_id=artifact.conversation_id,

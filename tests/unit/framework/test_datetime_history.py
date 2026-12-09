@@ -325,7 +325,7 @@ async def test_eval_environment_run_stamps_the_same_bytes_live_and_on_rebuild(mo
 
     # The row carries the environment moment, so the live stamp and the rebuild
     # stamp are the same call on the same value.
-    assert persisted["started_at"] == CORE_EVAL_REFERENCE_DATETIME.astimezone(timezone.utc).replace(tzinfo=None)
+    assert persisted["started_at"] == CORE_EVAL_REFERENCE_DATETIME.astimezone(timezone.utc)
     live = {"role": "user", "content": "what is the status?"}
     stamp_user_message(live, resolve_user_turn_started_at(started_at, datetime(2030, 1, 1, tzinfo=timezone.utc)))
     rebuilt = {"role": "user", "content": "what is the status?"}

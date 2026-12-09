@@ -1,6 +1,6 @@
 """Protect the conversation stream wire payload against structural truncation."""
 
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 from uuid import uuid4
 
@@ -31,7 +31,7 @@ async def test_conversation_stream_delivers_nested_event_content_unchanged(proce
             }
         ]
     }
-    now = datetime(2026, 1, 1)
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
     async with db.async_session_factory() as session:
         session.add(Conversation(id=conversation_id, origin_type="user_chat"))
         await session.flush()

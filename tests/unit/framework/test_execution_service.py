@@ -541,8 +541,8 @@ async def test_record_agent_reasoning_segment_persists_with_completed_timestamp(
         "trace_transcript": True,
         "trace_phase_name": "reasoning_output",
     }
-    assert result.started_at == started_at.replace(tzinfo=None)
-    assert result.completed_at == completed_at.replace(tzinfo=None)
+    assert result.started_at == started_at
+    assert result.completed_at == completed_at
 
 
 @pytest.mark.asyncio
@@ -565,7 +565,7 @@ async def test_record_agent_reasoning_segment_allows_missing_completed_timestamp
     )
 
     assert result.part_type == AGENT_REASONING_PART_TYPE
-    assert result.started_at == started_at.replace(tzinfo=None)
+    assert result.started_at == started_at
     assert result.completed_at is None
 
 

@@ -35,7 +35,7 @@ from framework.services.goal_service import (
 )
 from framework.services.goal_wake import wake_goal
 from framework.services.goal_wake_types import WakeReason
-from framework.utils.datetime_utils import as_utc_naive
+from framework.utils.datetime_utils import as_utc_aware
 
 logger = get_logger()
 _MAX_ATTENTION_REMINDERS = 3
@@ -335,7 +335,7 @@ async def _list_attention_reminder_goal_ids(
         return []
     db = await get_database()
     async with db.async_session_factory() as session:
-        cutoff = await database_clock.now_naive(session) - timedelta(seconds=attention_reminder_after_seconds)
+        cutoff = await database_clock.utc_now(session) - timedelta(seconds=attention_reminder_after_seconds)
         result = await session.execute(
             sa.text(
                 f"""
@@ -356,8 +356,8 @@ async def _list_attention_reminder_goal_ids(
                             g.extra_metadata->'{ATTENTION_REMINDERS_METADATA_KEY}'->>'last_sent_at' from 11
                         ) ~ '[+-]|[zZ]$'
                         THEN (g.extra_metadata->'{ATTENTION_REMINDERS_METADATA_KEY}'->>'last_sent_at')::timestamptz
-                             AT TIME ZONE 'UTC'
-                        ELSE (g.extra_metadata->'{ATTENTION_REMINDERS_METADATA_KEY}'->>'last_sent_at')::timestamp END,
+                        ELSE (g.extra_metadata->'{ATTENTION_REMINDERS_METADATA_KEY}'->>'last_sent_at')::timestamp
+                             AT TIME ZONE 'UTC' END,
                         m.created_at
                       ) <= :cutoff
                 ORDER BY m.created_at ASC
@@ -381,7 +381,7 @@ async def _record_attention_reminder(
     *,
     attention_reminder_after_seconds: int,
 ) -> None:
-    now = await database_clock.now_naive()
+    now = await database_clock.utc_now()
     snapshot = await GoalService.get_goal(goal_id)
     if snapshot is None or snapshot.goal.status != "waiting" or snapshot.goal.archived_at is not None:
         return
@@ -461,7 +461,7 @@ def _attention_reminder_state(snapshot: GoalSnapshot) -> _AttentionReminderState
         raise GoalServiceError(f"Goal {snapshot.goal.id} has invalid attention reminder state") from exc
     return _AttentionReminderState(
         count=count,
-        last_sent_at=as_utc_naive(parsed_last_sent_at),
+        last_sent_at=as_utc_aware(parsed_last_sent_at),
         original_status_message=original_status_message,
     )
 

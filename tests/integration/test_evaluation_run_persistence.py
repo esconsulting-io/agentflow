@@ -4325,8 +4325,8 @@ async def test_run_detail_reports_each_attempts_own_cost_time_tokens_and_tool_ca
         row = root_runs[conversation_id]
         return (
             ("available", row.duration_ms / 1000),
-            row.started_at.isoformat(),
-            row.completed_at.isoformat(),
+            row.started_at.isoformat().replace("+00:00", "Z"),
+            row.completed_at.isoformat().replace("+00:00", "Z"),
         )
 
     def measures(attempt: dict) -> tuple:

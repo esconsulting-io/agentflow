@@ -16,7 +16,7 @@ from framework.services.conversation_service import ConversationService
 from framework.services.outbox_handler_names import HANDLER_CLEANUP_DELETED_CONVERSATIONS
 from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 
 
 class AgentLabCandidateConflict(ValueError):
@@ -111,7 +111,7 @@ async def commit_candidate_change(
                 await session.execute(
                     update(Conversation)
                     .where(Conversation.id == child_data.id)
-                    .values(agent_id=replacement["agent_id"], updated_at=utc_now_naive())
+                    .values(agent_id=replacement["agent_id"], updated_at=utc_now_aware())
                 )
             else:
                 await session.execute(delete(Conversation).where(Conversation.id == child_data.id))
@@ -130,7 +130,7 @@ async def commit_candidate_change(
             )
         values: dict[str, Any] = {
             "extra_metadata": {**parent_data.metadata, "agent_lab": next_payload},
-            "updated_at": utc_now_naive(),
+            "updated_at": utc_now_aware(),
         }
         if responses is not None:
             values.update(

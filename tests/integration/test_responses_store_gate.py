@@ -27,7 +27,7 @@ from framework.services.conversation_service import ConversationService
 from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.tools.tool import Tool
 from framework.utils.async_tasks import drain_background_tasks
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.tenant_model_policy import clear_default_council_models
@@ -351,7 +351,7 @@ async def test_replayed_artifact_revision_sends_its_elided_arguments_as_valid_re
     arguments the model must correct, or when elided arguments are not JSON the Responses provider accepts."""
     await _prepare_tenant(processing_tenant, OPENAI_MODEL, monkeypatch)
     conversation = await ConversationService.create_conversation(owner_user_id=canonical_test_user_id(USER_ID))
-    started_at = utc_now_naive()
+    started_at = utc_now_aware()
     body = "Quarterly body " * 400
     call = {
         "artifact_id": "art_replayed",
@@ -464,7 +464,7 @@ async def test_a_replayed_call_uses_the_alias_its_tool_is_advertised_under(
     runtime name instead of the alias the same request advertises for the tool."""
     await _prepare_tenant(processing_tenant, OPENAI_MODEL, monkeypatch)
     conversation = await ConversationService.create_conversation(owner_user_id=canonical_test_user_id(USER_ID))
-    started_at = utc_now_naive()
+    started_at = utc_now_aware()
     tool_name = "Record Lookup"
     common = {
         "conversation_id": conversation.id,

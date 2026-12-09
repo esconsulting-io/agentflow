@@ -17,7 +17,7 @@ from framework.database.connection import close_database, get_database
 from framework.database.migration_models import ConversationPart
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 
 pytestmark = [pytest.mark.integration]
@@ -60,7 +60,7 @@ def _make_part(
 
 async def test_get_sub_agent_history_parts_filters_by_agent_and_before_seq():
     db = await get_database()
-    base_ts = utc_now_naive()
+    base_ts = utc_now_aware()
 
     conv = await ConversationService.create_conversation(
         title="Sub-agent history contract test",
@@ -232,7 +232,7 @@ async def _start_invocation(
     status: str = "running",
 ) -> None:
     """Seed pre-protocol invocation history for database readers, not live dispatch."""
-    started_at = utc_now_naive()
+    started_at = utc_now_aware()
     await insert_historical_conversation_parts(
         ConversationPartData(
             id=build_execution_part_id(conversation_id, call_id),
@@ -279,7 +279,7 @@ async def _finish_invocation(*, conversation_id: str, call_id: str, status: str,
         request = await session.get(ConversationPart, request_id)
         assert request is not None
         request.status = status
-        request.completed_at = utc_now_naive()
+        request.completed_at = utc_now_aware()
         response = ConversationPartData(
             id=build_execution_response_part_id(request_id),
             conversation_id=conversation_id,

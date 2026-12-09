@@ -34,7 +34,7 @@ from framework.services.outbox_handler_names import HANDLER_COMPLETE_EXECUTION_P
 from framework.services.outbox_handlers import register_default_outbox_handlers
 from framework.services.outbox_service import enqueue_outbox_and_apply
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 
 pytestmark = [
     pytest.mark.integration,
@@ -439,7 +439,7 @@ async def test_model_output_with_nul_characters_persists_as_replacement_characte
                 "error_info": None,
                 "status": "completed",
                 "extra_metadata": {},
-                "completed_at": utc_now_naive().isoformat(),
+                "completed_at": utc_now_aware().isoformat(),
             },
         )
         await ExecutionService.begin_assistant_message_state(

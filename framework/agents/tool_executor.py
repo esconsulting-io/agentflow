@@ -153,7 +153,7 @@ from framework.tools.tool import (
     is_private_artifact_read_result,
 )
 from framework.utils.async_tasks import fire_and_forget
-from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope
 
 if TYPE_CHECKING:
@@ -3394,7 +3394,7 @@ class ToolExecutor:
                             # to, in wall clock. Sent so the row's ``completed_at``
                             # is when the tool finished rather than when the outbox
                             # worker got round to applying the write.
-                            tool_completed_at = utc_now_naive()
+                            tool_completed_at = utc_now_aware()
                             cached_meta: dict[str, Any] = {
                                 "tool_timing_ms": tool_timing_ms,
                                 "terminal_event_seq": dispatch_outcome.terminal_part_seq,

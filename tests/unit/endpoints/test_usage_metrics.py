@@ -1,7 +1,7 @@
 import asyncio
 from collections import defaultdict
 from contextlib import suppress
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import cast
 import uuid
@@ -174,11 +174,11 @@ def test_conversation_part_error_info_persists_none_as_sql_null() -> None:
     assert ConversationPart.error_info.type.none_as_null is True
 
 
-def test_history_since_converts_aware_timestamp_to_naive_utc() -> None:
+def test_history_since_converts_aware_timestamp_to_utc() -> None:
     since = datetime.fromisoformat("2026-07-13T03:00:00+03:00")
 
-    assert _history_since(since) == datetime(2026, 7, 13)
-    assert _history_since(since).tzinfo is None
+    assert _history_since(since) == datetime(2026, 7, 13, tzinfo=timezone.utc)
+    assert _history_since(since).utcoffset() == timedelta(0)
 
 
 def test_sub_agent_calls_cte_does_not_select_error_info() -> None:

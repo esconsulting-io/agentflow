@@ -365,7 +365,9 @@ async def test_goal_reconciler_due_sets_ignore_application_clock_skew(timer_goal
             assert reminders == [future.goal.id]
         stored = await GoalService.get_goal(future.goal.id)
         assert stored.goal.extra_metadata[ATTENTION_REMINDERS_METADATA_KEY]["last_sent_at"] == expected[future.goal.id]
-        assert reconciliation._attention_reminder_state(stored).last_sent_at == now - timedelta(hours=49)
+        assert reconciliation._attention_reminder_state(stored).last_sent_at == (now - timedelta(hours=49)).replace(
+            tzinfo=timezone.utc
+        )
     finally:
         async with db.async_session_factory() as session, session.begin():
             await session.execute(sa.delete(Conversation).where(Conversation.id == future_conversation))

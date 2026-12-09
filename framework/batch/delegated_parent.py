@@ -24,7 +24,7 @@ from framework.services.sub_agent_messaging_service import (
     delegated_conversation_is_stopped,
 )
 from framework.tools.runtime_context import build_tool_runtime_context
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope
 from framework.utils.validation import require_trimmed_str
 
@@ -131,7 +131,7 @@ async def deliver_to_delegated_manager(
         parent_call_id=manager_call_id,
         root_call_id=root_call_id,
         extra_metadata={"injected": True, "ui_hidden": True, "message_kind": message_kind, "task_id": source_job_id},
-        started_at=utc_now_naive(),
+        started_at=utc_now_aware(),
     )
     try:
         with bound_scope_partition(source.scope_partition_key):

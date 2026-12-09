@@ -10,7 +10,7 @@ from framework.database.base import ConversationData
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.services.artifact_review_markers import review_marker_id
 from framework.services.artifact_service import ArtifactService
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.artifact_contracts import MINIMAL_CONTENT_BY_TYPE
 from tests.utils.real_data_factory import RealTestDataFactory
 
@@ -27,7 +27,7 @@ async def test_discarding_a_tool_draft_resolves_its_needs_review_marker() -> Non
     db = await get_database()
     owner_id = RealTestDataFactory.create_unique_id("tool_draft_owner")
     conversation_id = RealTestDataFactory.create_unique_id("conv_tool_draft")
-    now = utc_now_naive()
+    now = utc_now_aware()
     try:
         await db.create_conversation(
             ConversationData(

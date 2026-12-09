@@ -62,7 +62,7 @@ from framework.streaming.conversation_stream_notifications import (
     notify_conversation_stream_changed,
     notify_conversation_streams_changed,
 )
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope
 from framework.workflow_output import WORKFLOW_OUTPUT_METADATA_KEY
 
@@ -197,7 +197,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
             output_data=part.output_data,
             error_info=part.error_info,
             status=part.status,
-            started_at=part.started_at or utc_now_naive(),
+            started_at=part.started_at or utc_now_aware(),
             completed_at=part.completed_at,
             duration_ms=part.duration_ms,
             display_metadata=part.display_metadata,
@@ -231,10 +231,10 @@ class _ConversationPartsMixin(ConversationPartsHost):
         await session.execute(
             text(
                 "UPDATE conversations "  # noqa: S608  # QRY-5[literal-fragment]: structural_clause is '' or the literal structural_version bump; values are binds
-                "SET updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamp), :now), "
+                "SET updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamptz), :now), "
                 "    last_message_at = CASE "
                 "        WHEN :is_visible "
-                "        THEN GREATEST(COALESCE(last_message_at, 'epoch'::timestamp), :now) "
+                "        THEN GREATEST(COALESCE(last_message_at, 'epoch'::timestamptz), :now) "
                 "        ELSE last_message_at "
                 "    END, "
                 "    replay_version = replay_version + 1, "
@@ -243,7 +243,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
                 "WHERE id = :conversation_id"
             ),
             {
-                "now": utc_now_naive(),
+                "now": utc_now_aware(),
                 "is_visible": is_visible,
                 "conversation_id": part.conversation_id,
                 **params,
@@ -468,11 +468,11 @@ class _ConversationPartsMixin(ConversationPartsHost):
         await session.execute(
             text(
                 "UPDATE conversations "
-                "SET updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamp), :now), "
+                "SET updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamptz), :now), "
                 "    replay_version = replay_version + 1 "
                 "WHERE id = :conversation_id"
             ),
-            {"now": utc_now_naive(), "conversation_id": conversation_id},
+            {"now": utc_now_aware(), "conversation_id": conversation_id},
         )
 
     async def _reserve_conversation_part_seq_block_in_session(
@@ -727,7 +727,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
             canonical_replay_change = self._apply_part_updates(db_part, updates)
 
             if updates.get("status") in ["completed", "failed", "cancelled"] and db_part.completed_at is None:
-                db_part.completed_at = utc_now_naive()
+                db_part.completed_at = utc_now_aware()
             structural_bump = bump_structural_version or canonical_replay_change
             if bump_conversation_activity:
                 # Visibility is computed against the POST-setattr ORM
@@ -758,16 +758,16 @@ class _ConversationPartsMixin(ConversationPartsHost):
                 await active_session.execute(
                     text(
                         "UPDATE conversations "  # noqa: S608  # QRY-5[literal-fragment]: replay_clause is built from literal replay/structural_version bumps; values are binds
-                        "SET updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamp), :now), "
+                        "SET updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamptz), :now), "
                         "    last_message_at = CASE "
                         "        WHEN :is_visible "
-                        "        THEN GREATEST(COALESCE(last_message_at, 'epoch'::timestamp), :now) "
+                        "        THEN GREATEST(COALESCE(last_message_at, 'epoch'::timestamptz), :now) "
                         "        ELSE last_message_at "
                         f"    END{replay_clause} "
                         "WHERE id = :conversation_id"
                     ),
                     {
-                        "now": utc_now_naive(),
+                        "now": utc_now_aware(),
                         "is_visible": is_visible,
                         "conversation_id": db_part.conversation_id,
                     },
@@ -930,11 +930,11 @@ class _ConversationPartsMixin(ConversationPartsHost):
             await active_session.execute(
                 text(
                     "UPDATE conversations "  # noqa: S608  # QRY-5[literal-fragment]: history_cursor_clauses holds only literal version-bump clauses; values are binds
-                    "SET updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamp), :now), "
+                    "SET updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamptz), :now), "
                     f"    {', '.join(history_cursor_clauses)} "
                     "WHERE id = :conversation_id"
                 ),
-                {"now": utc_now_naive(), "conversation_id": request_row.conversation_id},
+                {"now": utc_now_aware(), "conversation_id": request_row.conversation_id},
             )
 
             if commit:
@@ -1803,7 +1803,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
         fails before its assistant turn lands leaves no state pointing at the
         replaced turn.
         """
-        now = utc_now_naive()
+        now = utc_now_aware()
         try:
             replaced_parts: list[tuple[str, str | None]] = []
             async with self.async_session_factory() as session, session.begin():
@@ -1957,7 +1957,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
                         """
                     ),
                     {
-                        "now": utc_now_naive(),
+                        "now": utc_now_aware(),
                         "part_id": part_id,
                         "conversation_id": conversation_id,
                     },
@@ -1975,7 +1975,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
                              WHERE id = :conversation_id
                             """
                         ),
-                        {"now": utc_now_naive(), "conversation_id": conversation_id},
+                        {"now": utc_now_aware(), "conversation_id": conversation_id},
                     )
             if replaced:
                 await notify_conversation_stream_changed(conversation_id)
@@ -2074,7 +2074,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
     async def _replace_response_roots_in_session(
         self, session: AsyncSession, conversation_id: str, root_call_ids: Sequence[str]
     ) -> list[tuple[str, str | None]]:
-        now = utc_now_naive()
+        now = utc_now_aware()
         result = await session.execute(
             text(
                 """

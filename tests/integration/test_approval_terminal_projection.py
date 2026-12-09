@@ -123,7 +123,7 @@ async def test_terminal_approval_clears_attention_and_hydrates_outcome_and_wait_
         await session.commit()
     change_token_before = await db.get_conversation_stream_change_token(conversation_id)
     # Marker polling must observe resolution even when the application clock lags PostgreSQL.
-    monkeypatch.setattr("framework.database.postgresql.utc_now_naive", lambda: now - timedelta(minutes=1))
+    monkeypatch.setattr("framework.database.postgresql.utc_now_aware", lambda: now - timedelta(minutes=1))
     if repair_existing:
         assert await ArtifactService.resolve_terminal_approval_markers() == 1
     else:

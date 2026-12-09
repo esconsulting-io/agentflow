@@ -16,7 +16,7 @@ the bump fires with the correct conversation_id and visibility flag.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -61,8 +61,8 @@ class _FakePartRow:
         self.output_data = None
         self.error_info = None
         self.status = "completed"
-        self.started_at = datetime(2026, 4, 26, 12, 0)
-        self.completed_at = datetime(2026, 4, 26, 12, 0)
+        self.started_at = datetime(2026, 4, 26, 12, 0, tzinfo=timezone.utc)
+        self.completed_at = datetime(2026, 4, 26, 12, 0, tzinfo=timezone.utc)
         self.duration_ms = 0
         self.replaced_at = None
         self.display_metadata = {}
@@ -353,7 +353,7 @@ async def test_create_user_message_part_bumps_last_message_at():
         part_type="user",
         seq=1,
         content="hi there",
-        started_at=datetime(2026, 5, 14, 9, 0),
+        started_at=datetime(2026, 5, 14, 9, 0, tzinfo=timezone.utc),
     )
     await db.create_conversation_part(part)
 
@@ -395,7 +395,7 @@ async def test_create_conversation_part_with_attachments_flushes_part_before_lin
         part_type="user",
         seq=1,
         content="image attached",
-        started_at=datetime(2026, 6, 9, 13, 30),
+        started_at=datetime(2026, 6, 9, 13, 30, tzinfo=timezone.utc),
     )
 
     await db.create_conversation_part_with_attachments(part, ["file_1"])
@@ -545,7 +545,7 @@ async def test_complete_execution_part_atomic_bumps_parent_updated_at():
     bump = bumps[0]
     assert bump["params"]["conversation_id"] == "conv_atomic"
     assert isinstance(bump["params"]["now"], datetime)
-    assert "GREATEST(COALESCE(updated_at, 'epoch'::timestamp), :now)" in str(bump["stmt"])
+    assert "GREATEST(COALESCE(updated_at, 'epoch'::timestamptz), :now)" in str(bump["stmt"])
     # Tool-completion path must not touch ``last_message_at`` — the column
     # only moves on user-visible parts (the conditional CASE expression is
     # specific to ``create_conversation_part`` + ``update_conversation_part``).
@@ -563,7 +563,7 @@ async def test_complete_execution_part_atomic_copies_replaced_at_to_new_response
     request_row = _FakePartRow(part_id="call_replaced", conversation_id="conv_atomic")
     request_row.part_type = "tool_request"
     request_row.status = "running"
-    request_row.replaced_at = datetime(2026, 4, 26, 12, 30)
+    request_row.replaced_at = datetime(2026, 4, 26, 12, 30, tzinfo=timezone.utc)
     db = make_postgresql_db()
     db._async_session_factory = _SessionFactory(captured, part_row=request_row)
 
@@ -1075,12 +1075,12 @@ async def test_create_conversation_part_uses_greatest_monotonic_clamp():
     assert len(bumps) == 1
     stmt = bumps[0]["stmt"]
     sql = str(stmt)
-    assert "updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamp), :now)" in sql
-    assert "GREATEST(COALESCE(last_message_at, 'epoch'::timestamp), :now)" in sql
+    assert "updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamptz), :now)" in sql
+    assert "GREATEST(COALESCE(last_message_at, 'epoch'::timestamptz), :now)" in sql
 
     compiled = str(stmt.compile(dialect=postgresql.dialect()))
-    assert "GREATEST(COALESCE(updated_at, 'epoch'::timestamp), %(now)s)" in compiled
-    assert "GREATEST(COALESCE(last_message_at, 'epoch'::timestamp), %(now)s)" in compiled
+    assert "GREATEST(COALESCE(updated_at, 'epoch'::timestamptz), %(now)s)" in compiled
+    assert "GREATEST(COALESCE(last_message_at, 'epoch'::timestamptz), %(now)s)" in compiled
     assert "WHEN %(is_visible)s" in compiled
     assert "WHERE id = %(conversation_id)s" in compiled
 
@@ -1137,7 +1137,7 @@ async def test_update_conversation_part_unhide_post_bump_bumps_last_message_at(
     """Inverse of the moderation case: a previously-hidden agent_text gets
     un-hidden (``ui_hidden`` flipped to a falsy form or removed). The
     post-setattr visibility check now resolves True, so the bump UPDATE's
-    CASE branch enters ``GREATEST(COALESCE(last_message_at, 'epoch'::timestamp), :now)``
+    CASE branch enters ``GREATEST(COALESCE(last_message_at, 'epoch'::timestamptz), :now)``
     and the column advances. This locks the symmetric behavior of the
     hide path: ``last_message_at`` follows post-setattr visibility, not
     pre-setattr.
@@ -1164,7 +1164,7 @@ async def test_update_conversation_part_unhide_post_bump_bumps_last_message_at(
     # visibility predicate clears and the GREATEST clamp branch fires.
     assert bump["params"]["is_visible"] is True
     sql = str(bump["stmt"])
-    assert "GREATEST(COALESCE(last_message_at, 'epoch'::timestamp), :now)" in sql
+    assert "GREATEST(COALESCE(last_message_at, 'epoch'::timestamptz), :now)" in sql
 
 
 async def test_update_conversation_part_rejects_none_extra_metadata():

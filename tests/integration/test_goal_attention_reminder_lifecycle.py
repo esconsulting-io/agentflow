@@ -81,17 +81,17 @@ async def _goal_database(
 async def test_attention_episode_reminders_dismissal_and_reentry_persist_one_lifecycle(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    clock = {"now": datetime(2026, 7, 1, 12, 0, 0)}
+    clock = {"now": datetime(2026, 7, 1, 12, 0, 0, tzinfo=timezone.utc)}
 
     async def controlled_database_clock(_session=None):
-        return clock["now"]
+        return clock["now"].replace(tzinfo=None)
 
     async def controlled_aware_database_clock(_session=None):
-        return clock["now"].replace(tzinfo=timezone.utc)
+        return clock["now"]
 
     monkeypatch.setattr(database_clock, "now_naive", controlled_database_clock)
     monkeypatch.setattr(database_clock, "utc_now", controlled_aware_database_clock)
-    monkeypatch.setattr("framework.database.postgresql.utc_now_naive", lambda: clock["now"])
+    monkeypatch.setattr("framework.database.postgresql.utc_now_aware", lambda: clock["now"])
 
     async with _goal_database(monkeypatch) as (database, conversation_id):
         creator_id = f"auth0|{uuid4().hex}"

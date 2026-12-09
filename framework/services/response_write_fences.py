@@ -48,7 +48,7 @@ from framework.services.execution_contract import (
     build_execution_response_part_id,
     build_terminal_agent_text_part_id,
 )
-from framework.utils.datetime_utils import as_utc_naive
+from framework.utils.datetime_utils import as_utc_aware
 
 if TYPE_CHECKING:
     from framework.batch.job_store import BatchJobOwnership
@@ -355,7 +355,7 @@ async def park_root_writer_for_approval_in_session(session: Any, job_id: str) ->
             raise _lost("Foreground approval lost its exact continued root predecessor")
     await session.execute(
         sa.text("""
-        UPDATE conversation_runs SET status='waiting_for_user', updated_at=now() AT TIME ZONE 'UTC',
+        UPDATE conversation_runs SET status='waiting_for_user', updated_at=now(),
             extra_metadata=jsonb_set(extra_metadata, ARRAY[:key,'sealed'], 'true'::jsonb)
         WHERE id=:run_id
         """),
@@ -454,7 +454,7 @@ async def resume_root_writer_for_approval_in_session(session: Any, authority: An
     await session.execute(
         sa.text("""
         UPDATE conversation_runs SET status='running', root_turn_generation=:generation,
-            extra_metadata=extra_metadata-:key, updated_at=now() AT TIME ZONE 'UTC'
+            extra_metadata=extra_metadata-:key, updated_at=now()
         WHERE id=:run_id
         """),
         {"run_id": run_id, "generation": authority.generation, "key": RUN_WRITER_KEY},
@@ -524,7 +524,7 @@ async def resume_root_writer_for_continuation_in_session(session: Any, authority
     await session.execute(
         sa.text("""
         UPDATE conversation_runs SET root_turn_generation=:generation,
-            extra_metadata=extra_metadata-:key, updated_at=now() AT TIME ZONE 'UTC'
+            extra_metadata=extra_metadata-:key, updated_at=now()
         WHERE id=:run_id
         """),
         {"run_id": run_id, "generation": authority.generation, "key": RUN_WRITER_KEY},
@@ -1262,7 +1262,7 @@ async def load_recovered_job_settlements_in_session(
             canonical_json_bytes(row.metadata),
             row.abandonment_reason,
             status,
-            as_utc_naive(completed_at),
+            as_utc_aware(completed_at),
             canonical_json_bytes(response),
         )
     return sources
@@ -1384,7 +1384,7 @@ async def load_reclaimed_sub_agent_nested_requests_in_session(
         },
     )
     rows = nested_result.mappings().all()
-    completed_at = as_utc_naive(completed_at)
+    completed_at = as_utc_aware(completed_at)
     response_json = canonical_json_bytes(
         {
             "status": "failed",
@@ -1555,7 +1555,7 @@ async def cancelled_job_settlement_in_session(
         canonical_json_bytes(metadata),
         "cancelled",
         "cancelled",
-        as_utc_naive(row["completed_at"]),
+        as_utc_aware(row["completed_at"]),
         canonical_json_bytes(
             {
                 "status": "cancelled",

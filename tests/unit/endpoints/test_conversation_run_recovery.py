@@ -7,11 +7,11 @@ from framework.services.conversation_service import (
     STALE_CONVERSATION_RUN_AFTER,
     is_stale_conversation_run,
 )
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 
 
 def _run(**overrides) -> ConversationRunData:
-    now = utc_now_naive()
+    now = utc_now_aware()
     data = {
         "id": "run-1",
         "conversation_id": "conv-1",
@@ -27,7 +27,7 @@ def _run(**overrides) -> ConversationRunData:
 
 
 def test_open_conversation_run_is_stale_after_timeout() -> None:
-    run = _run(updated_at=utc_now_naive() - STALE_CONVERSATION_RUN_AFTER - timedelta(seconds=1))
+    run = _run(updated_at=utc_now_aware() - STALE_CONVERSATION_RUN_AFTER - timedelta(seconds=1))
 
     assert is_stale_conversation_run(run) is True
 
@@ -35,7 +35,7 @@ def test_open_conversation_run_is_stale_after_timeout() -> None:
 def test_terminal_conversation_run_is_not_stale() -> None:
     run = _run(
         status="completed",
-        updated_at=utc_now_naive() - STALE_CONVERSATION_RUN_AFTER - timedelta(days=1),
+        updated_at=utc_now_aware() - STALE_CONVERSATION_RUN_AFTER - timedelta(days=1),
     )
 
     assert is_stale_conversation_run(run) is False
@@ -44,7 +44,7 @@ def test_terminal_conversation_run_is_not_stale() -> None:
 def test_waiting_for_user_conversation_run_is_not_stale() -> None:
     run = _run(
         status="waiting_for_user",
-        updated_at=utc_now_naive() - STALE_CONVERSATION_RUN_AFTER - timedelta(days=1),
+        updated_at=utc_now_aware() - STALE_CONVERSATION_RUN_AFTER - timedelta(days=1),
     )
 
     assert is_stale_conversation_run(run) is False
@@ -57,8 +57,8 @@ def test_long_running_run_is_not_stale_while_it_heartbeats() -> None:
     run that a naive ``started_at`` check would wrongly kill mid-flight.
     """
     run = _run(
-        started_at=utc_now_naive() - timedelta(hours=3),
-        updated_at=utc_now_naive() - timedelta(seconds=30),
+        started_at=utc_now_aware() - timedelta(hours=3),
+        updated_at=utc_now_aware() - timedelta(seconds=30),
     )
 
     assert is_stale_conversation_run(run) is False

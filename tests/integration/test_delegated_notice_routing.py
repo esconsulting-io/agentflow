@@ -19,7 +19,7 @@ from framework.services.execution_contract import (
     build_execution_part_id,
     build_execution_response_part_id,
 )
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.integration.conftest import CompletionIntent
 from tests.integration.test_background_completion_coalescing import queue_follow_up
@@ -57,7 +57,7 @@ async def nested_completion(state: CompletionIntent, *, manager: str, child: str
             request_id = build_execution_part_id(state.cid, child_call)
             request = await ConversationService.get_conversation_part(request_id, conversation_id=state.cid)
             assert request is not None and request.started_at is not None
-            completed_at = utc_now_naive()
+            completed_at = utc_now_aware()
             duration_ms = int((completed_at - request.started_at).total_seconds() * 1000)
             async with get_async_session() as session, session.begin():
                 await session.execute(

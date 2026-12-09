@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 import os
 import uuid
 
@@ -11,10 +11,10 @@ from framework.database.base import AttachmentData
 from framework.database.connection import get_database, set_current_tenant
 from framework.services.conversation_service import ConversationService
 from framework.services.timeline_service import TimelineBuilder
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 
 # The reused-attachment retry re-persists the message; it must keep the instant the caller chose.
-_SENT_AT = datetime(2026, 7, 15, 12, 0)
+_SENT_AT = datetime(2026, 7, 15, 12, 0, tzinfo=timezone.utc)
 
 pytestmark = [
     pytest.mark.integration,
@@ -40,7 +40,7 @@ async def _create_attachment(*, file_id: str, conversation_id: str, filename: st
             file_type="txt",
             file_size=1,
             metadata={"uploaded_by_user_id": "auth0|attachment-test"},
-            uploaded_at=utc_now_naive(),
+            uploaded_at=utc_now_aware(),
         )
     )
 

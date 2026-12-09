@@ -41,8 +41,8 @@ class _FakeSession:
         return None
 
     async def execute(self, _statement: sa.TextClause, params: dict[str, object]) -> _FakeRows:
-        assert params == {"since": datetime(2026, 7, 13)}
-        assert cast(datetime, params["since"]).tzinfo is None
+        assert params == {"since": datetime(2026, 7, 13, tzinfo=timezone.utc)}
+        assert cast(datetime, params["since"]).tzinfo is timezone.utc
         return _FakeRows()
 
 
@@ -52,7 +52,7 @@ class _FakeDatabase:
 
 
 @pytest.mark.asyncio
-async def test_latency_stages_binds_naive_utc_and_preserves_utc_response(
+async def test_latency_stages_binds_aware_utc_and_preserves_utc_response(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     frozen_now = datetime(2026, 7, 19, 12, tzinfo=timezone.utc)

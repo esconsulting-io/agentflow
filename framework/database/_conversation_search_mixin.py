@@ -392,8 +392,8 @@ class _ConversationSearchMixin(ConversationSearchHost):
                           CAST(:conversation_id AS TEXT) IS NULL
                           OR c.id = :conversation_id
                       )
-                      AND (CAST(:started_after AS TIMESTAMP) IS NULL OR cp.started_at >= :started_after)
-                      AND (CAST(:started_before AS TIMESTAMP) IS NULL OR cp.started_at < :started_before)
+                      AND (CAST(:started_after AS timestamptz) IS NULL OR cp.started_at >= :started_after)
+                      AND (CAST(:started_before AS timestamptz) IS NULL OR cp.started_at < :started_before)
                       AND (
                           CAST(:excluded_origin_types AS TEXT[]) IS NULL
                           OR NOT (c.origin_type = ANY(CAST(:excluded_origin_types AS TEXT[])))

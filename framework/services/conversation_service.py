@@ -3,7 +3,7 @@ Conversation service for managing conversations, messages, and chat history.
 """
 
 from collections.abc import Collection, Mapping, Sequence
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
 import hashlib
 import json
 from typing import TYPE_CHECKING, Any
@@ -96,7 +96,7 @@ from framework.services.execution_contract import (
     TERMINAL_OUTCOME_INCOMPLETE,
 )
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import as_utc_aware, utc_now_aware
 
 logger = get_logger()
 
@@ -269,9 +269,7 @@ def is_stale_conversation_run(run: ConversationRunData) -> bool:
     last_seen = run.updated_at or run.started_at
     if last_seen is None:
         return False
-    if last_seen.tzinfo is not None and last_seen.utcoffset() is not None:
-        last_seen = last_seen.astimezone(timezone.utc).replace(tzinfo=None)
-    return utc_now_naive() - last_seen > STALE_CONVERSATION_RUN_AFTER
+    return utc_now_aware() - as_utc_aware(last_seen) > STALE_CONVERSATION_RUN_AFTER
 
 
 def _validate_conversation_list_read_filters(
@@ -407,7 +405,7 @@ class ConversationService:
         """
         if origin_type not in CONVERSATION_ORIGIN_TYPES:
             raise ValueError(f"Unsupported conversation origin_type: {origin_type}")
-        now = utc_now_naive()
+        now = utc_now_aware()
         conversation_id = f"conv_{uuid.uuid4().hex[:12]}"
         partition = scope_partition_key or current_runtime_scope_partition()
 
@@ -1214,7 +1212,7 @@ class ConversationService:
         metadata_value = json_object_arg(metadata, "metadata")
         if PRIVATE_WRITER_METADATA_KEYS.intersection(metadata_value):
             raise ValueError("Writer authority metadata is server-owned")
-        now = utc_now_naive()
+        now = utc_now_aware()
         db = await get_database()
         return await db.create_conversation_run(
             ConversationRunData(
@@ -1305,7 +1303,7 @@ class ConversationService:
                 run.id,
                 expected_status=run.status,
                 expected_updated_at=run.updated_at,
-                stale_before=utc_now_naive() - STALE_CONVERSATION_RUN_AFTER,
+                stale_before=utc_now_aware() - STALE_CONVERSATION_RUN_AFTER,
                 error_info=dict(ORPHANED_RUN_ERROR_INFO),
             )
             await _notify_run_terminal(settled)
@@ -1342,7 +1340,7 @@ class ConversationService:
             raise ValueError("limit must be > 0")
         db = await get_database()
         return await db.fail_orphaned_conversation_runs(
-            stale_before=utc_now_naive() - STALE_CONVERSATION_RUN_AFTER,
+            stale_before=utc_now_aware() - STALE_CONVERSATION_RUN_AFTER,
             error_info=dict(ORPHANED_RUN_ERROR_INFO),
             limit=limit,
         )
@@ -1491,7 +1489,7 @@ class ConversationService:
         """Create a filterable conversation marker."""
         ConversationService._validate_marker(kind=kind, state=state, source_type=source_type)
         marker_value = json_object_arg(value, "value")
-        now = utc_now_naive()
+        now = utc_now_aware()
         db = await get_database()
         return await db.create_conversation_marker(
             ConversationMarkerData(
@@ -1595,7 +1593,7 @@ class ConversationService:
             state=marker_state,
             source_type=source_type,
         )
-        now = utc_now_naive()
+        now = utc_now_aware()
         db = await get_database()
         if marker_state == "active":
             marker_value = json_object_arg(value, "value")
@@ -1799,7 +1797,7 @@ class ConversationService:
             root_call_id=root_call_id,
             parent_call_id=parent_call_id,
             extra_metadata=json_object_arg(extra_metadata, "extra_metadata"),
-            started_at=started_at if started_at is not None else utc_now_naive(),
+            started_at=started_at if started_at is not None else utc_now_aware(),
         )
         if attachment_ids:
             return await db.create_conversation_part_with_attachments(part, attachment_ids)
@@ -1843,7 +1841,7 @@ class ConversationService:
             {
                 "content": content,
                 "extra_metadata": metadata,
-                "completed_at": utc_now_naive(),
+                "completed_at": utc_now_aware(),
             },
             bump_conversation_activity=True,
             **session_kwargs,
@@ -1874,7 +1872,7 @@ class ConversationService:
                 {
                     "content": content,
                     "extra_metadata": metadata,
-                    "completed_at": utc_now_naive(),
+                    "completed_at": utc_now_aware(),
                 },
                 bump_conversation_activity=True,
             )
@@ -1919,7 +1917,7 @@ class ConversationService:
             extra_metadata=extra_metadata,
             parent_call_id=parent_call_id,
             root_call_id=root_call_id,
-            started_at=utc_now_naive(),
+            started_at=utc_now_aware(),
         )
 
     @staticmethod

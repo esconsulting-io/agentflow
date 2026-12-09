@@ -13,6 +13,7 @@ from framework.error_codes import ErrorCode
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.listing_cursor import decode_timestamp_cursor, encode_timestamp_cursor
+from framework.utils.datetime_utils import as_utc_aware
 
 _ORDER = "updated_at:desc,id:desc"
 
@@ -51,6 +52,8 @@ def encode_conversation_cursor(position: ConversationPagePosition, *, context: s
 
 def decode_conversation_cursor(cursor: str, *, context: str) -> ConversationPagePosition:
     try:
-        return ConversationPagePosition(*decode_timestamp_cursor(cursor, context=context, field="updated_at"))
+        updated_at, row_id = decode_timestamp_cursor(cursor, context=context, field="updated_at")
     except ValueError as exc:
         raise ApiError(400, ErrorCode.BAD_REQUEST, "Invalid or mismatched conversation cursor.") from exc
+    # conversations.updated_at is timestamptz: compare against the aware UTC instant.
+    return ConversationPagePosition(as_utc_aware(updated_at), row_id)

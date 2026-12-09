@@ -247,9 +247,9 @@ async def test_seed_persisted_on_main_reruns_until_it_has_a_completed_answer(com
             },
         )
         if answered:
-            from framework.utils.datetime_utils import utc_now_naive
+            from framework.utils.datetime_utils import utc_now_aware
 
-            answered_at = utc_now_naive()
+            answered_at = utc_now_aware()
             await insert_historical_conversation_parts(
                 ConversationPartData(
                     id=f"seg_{uuid4().hex[:12]}",

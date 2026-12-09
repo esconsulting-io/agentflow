@@ -37,7 +37,7 @@ from framework.llm.model_registry import get_model_spec
 from framework.llm.providers import litellm_transport
 from framework.services.child_notice_receipts import UNCONSUMED_RECEIPT_SEQS_KEY
 from framework.services.conversation_service import ConversationService
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import set_full_context_fixture
 from tests.integration.conftest import CompletionIntent, create_completed_sub_agent_source, provider_user_text
@@ -81,8 +81,8 @@ async def ordinary_turns(state: CompletionIntent, *, turns: int, filler_tokens: 
                         call_id=call_id if kind == "agent_text" else None,
                         root_call_id=call_id,
                         status="completed" if kind == "agent_text" else None,
-                        started_at=utc_now_naive(),
-                        completed_at=utc_now_naive() if kind == "agent_text" else None,
+                        started_at=utc_now_aware(),
+                        completed_at=utc_now_aware() if kind == "agent_text" else None,
                     )
                 )
 

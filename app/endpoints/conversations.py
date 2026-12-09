@@ -254,7 +254,7 @@ from framework.tools.builtins.cached_result import read_visible_cached_tool_resu
 from framework.tools.datasets import DatasetColumn
 from framework.tools.result_summarizers import cached_result_items
 from framework.utils.async_tasks import bounded_gather, fire_and_forget
-from framework.utils.datetime_utils import as_utc_aware, utc_now_naive
+from framework.utils.datetime_utils import as_utc_aware, utc_now_aware
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.redis_pool import get_shared_redis
 from framework.utils.validation import exact_str_or_none, is_exact_str, is_unpadded_str
@@ -1191,8 +1191,8 @@ def _conversation_grant_response(grant: ConversationGrantData) -> ConversationGr
         access_level=grant.access_level,  # type: ignore[arg-type]
         grant_source=grant.grant_source,
         granted_by_user_id=grant.granted_by_user_id,
-        created_at=(grant.created_at or utc_now_naive()).isoformat(),
-        updated_at=(grant.updated_at or grant.created_at or utc_now_naive()).isoformat(),
+        created_at=(grant.created_at or utc_now_aware()).isoformat(),
+        updated_at=(grant.updated_at or grant.created_at or utc_now_aware()).isoformat(),
     )
 
 
@@ -3620,7 +3620,7 @@ async def update_conversation_part_feedback(
     saved_definition = (
         await get_final_saved_agent_definition(conversation_id, part.call_id) if part.call_id is not None else None
     )
-    feedback_updated_at = utc_now_naive() if payload.feedback is not None else None
+    feedback_updated_at = utc_now_aware() if payload.feedback is not None else None
     # ``bump_conversation_activity=False`` so a thumbs-up on an already-read
     # assistant message does not bump ``last_message_at`` and re-flag the
     # conversation as unread. ``replay_version`` still ticks under the

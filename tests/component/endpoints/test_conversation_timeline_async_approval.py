@@ -10,7 +10,7 @@ from app.endpoints.conversations import _build_timeline_from_parts, _timeline_ap
 from framework.database.base import ConversationPartData, ConversationRunData
 from framework.models.approval_models import ApprovalRequest, ApprovalStatus
 from framework.services.artifact_service import ArtifactService
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from tests.utils.approval_artifacts import install_approval_artifact_store
 
 
@@ -21,7 +21,7 @@ def _part(part_type: str, seq: int, **kwargs) -> ConversationPartData:
         part_type=part_type,
         seq=seq,
         content=kwargs.pop("content", None),
-        started_at=kwargs.pop("started_at", utc_now_naive()),
+        started_at=kwargs.pop("started_at", utc_now_aware()),
         **kwargs,
     )
 
@@ -33,7 +33,7 @@ def _metric(call_id: str):
         conversation_id="conv_test",
         total_cost=0.1,
         duration_ms=1200,
-        timestamp=utc_now_naive(),
+        timestamp=utc_now_aware(),
         custom_metrics={
             "primary_model": "openai/gpt-5.4",
             "primary_total_tokens": 123,
@@ -534,7 +534,7 @@ def test_timeline_projects_nested_tool_approval_into_main_timeline():
             root_call_id="a_root",
             tool_name="CommunicationsAgent",
             status="completed",
-            completed_at=utc_now_naive(),
+            completed_at=utc_now_aware(),
         ),
         _part("agent_text", 6, content="Waiting for your approval.", call_id="a_root"),
     ]
@@ -603,7 +603,7 @@ def test_timeline_projects_parent_sub_agent_messages_inside_sub_agent_container(
             root_call_id="a_root",
             tool_name="ResearchAgent",
             status="completed",
-            completed_at=utc_now_naive(),
+            completed_at=utc_now_aware(),
         ),
         _part("agent_text", 7, content="The research is complete.", call_id="a_root"),
     ]
@@ -651,7 +651,7 @@ def test_timeline_keeps_cancelled_root_assistant_turn_without_content():
 @pytest.mark.parametrize("status", ["queued", "running", "waiting_for_user"])
 def test_timeline_does_not_warn_for_missing_metrics_while_root_run_is_open(monkeypatch, status):
     warnings: list[str] = []
-    started_at = utc_now_naive()
+    started_at = utc_now_aware()
     parts = [
         _part("user", 0, part_id="message_open", content="Do the thing", started_at=started_at),
         _part("agent_text", 1, content="Working on it.", call_id="agent_open", started_at=started_at),
@@ -679,7 +679,7 @@ def test_timeline_does_not_warn_for_missing_metrics_while_root_run_is_open(monke
 
 def test_timeline_warns_for_missing_metrics_after_root_run_is_terminal(monkeypatch):
     warnings: list[str] = []
-    started_at = utc_now_naive()
+    started_at = utc_now_aware()
     parts = [
         _part("user", 0, part_id="message_complete", content="Do the thing", started_at=started_at),
         _part("agent_text", 1, content="Done.", call_id="agent_complete", started_at=started_at),
@@ -977,7 +977,7 @@ def test_timeline_rehydrates_root_and_nested_reasoning_separately():
             root_call_id="a_reason",
             tool_name="Salesforce",
             status="completed",
-            completed_at=utc_now_naive(),
+            completed_at=utc_now_aware(),
         ),
         _part(
             "agent_reasoning",

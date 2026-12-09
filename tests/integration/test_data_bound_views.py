@@ -76,7 +76,7 @@ from framework.tools.sandbox.deno_executor import deno_runtime_available
 from framework.tools.sandbox.pyodide_assets import pyodide_assets_available
 from framework.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
 from framework.utils import pdf_pages
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.data_views import sales as sales_fixture
@@ -4808,7 +4808,7 @@ async def test_stored_canvas_tool_call_replays_and_a_reissued_call_is_told_to_au
     model reissuing the retired tool runs anything or is not told to author the canvas inline."""
     conversation_id = await harness.new_conversation()
     seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, 4)
-    started_at = utc_now_naive()
+    started_at = utc_now_aware()
     call_id = RealTestDataFactory.create_unique_id("call")
     stored_input = {"brief": "Revenue snapshot", "style_hint": "editorial"}
     stored_output = {"type": "html_canvas_result", "artifact_ids": ["art_stored"], "title": "Revenue"}

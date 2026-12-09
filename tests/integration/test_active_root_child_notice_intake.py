@@ -31,7 +31,7 @@ from framework.tools.builtins.cached_result import get_cached_result
 from framework.tools.result_bounding import tool_result_budget_tokens
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import get_full_tool_result
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.principals import canonical_test_user_id
 from tests.integration.conftest import create_completed_sub_agent_source
 from tests.integration.test_child_artifact_drafts import _create_report, _present
@@ -202,7 +202,7 @@ async def test_active_receipts_revalidate_current_authority_without_query_fanout
                         .where(
                             ConversationGrant.conversation_id == state.cid, ConversationGrant.grantee_id == state.owner
                         )
-                        .values(revoked_at=utc_now_naive())
+                        .values(revoked_at=utc_now_aware())
                     )
                 await update(Conversation, state.cid, owner_user_id=foreign_owner)
                 assert await read() == []
@@ -222,7 +222,7 @@ async def test_active_receipts_revalidate_current_authority_without_query_fanout
                 await update(ConversationGrant, grant_id, access_level="viewer")
                 assert await read() == []
                 await denied_cache()
-                await update(ConversationGrant, grant_id, access_level="editor", revoked_at=utc_now_naive())
+                await update(ConversationGrant, grant_id, access_level="editor", revoked_at=utc_now_aware())
                 assert await read() == []
                 await update(ConversationGrant, grant_id, revoked_at=None)
 
@@ -237,7 +237,7 @@ async def test_active_receipts_revalidate_current_authority_without_query_fanout
                 with pytest.raises(PermissionError, match="no current persisted result"):
                     await background_follow_up_jobs._persist_completion_receipt(first_claim, first_request)
                 await update(ConversationPart, response_id, tool_name=metadata["config"]["tool_name"])
-                await update(ConversationPart, response_id, replaced_at=utc_now_naive())
+                await update(ConversationPart, response_id, replaced_at=utc_now_aware())
                 assert [part.id for part in await read()] == expected[1:]
                 await update(ConversationPart, response_id, replaced_at=None)
                 await update(ConversationPart, expected[0], root_call_id="forged-delivery-root")

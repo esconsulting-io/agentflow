@@ -16,7 +16,7 @@ REMINDER_AFTER_SECONDS = 2 * 24 * 60 * 60
 
 
 def _now() -> datetime:
-    return datetime(2026, 7, 4, 12, 0, 0)
+    return datetime(2026, 7, 4, 12, 0, 0, tzinfo=timezone.utc)
 
 
 def _snapshot(
@@ -72,8 +72,8 @@ async def _reconcile() -> reconciliation.GoalContinuationReconciliationResult:
 
 @pytest.fixture
 def isolated_reconciler(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(database_clock, "now_naive", AsyncMock(return_value=_now()))
-    monkeypatch.setattr(database_clock, "utc_now", AsyncMock(return_value=_now().replace(tzinfo=timezone.utc)))
+    monkeypatch.setattr(database_clock, "now_naive", AsyncMock(return_value=_now().replace(tzinfo=None)))
+    monkeypatch.setattr(database_clock, "utc_now", AsyncMock(return_value=_now()))
     monkeypatch.setattr(reconciliation, "_list_stale_active_continuations", AsyncMock(return_value=[]))
     monkeypatch.setattr(reconciliation, "_list_overdue_goal_ids", AsyncMock(return_value=[]))
     monkeypatch.setattr(

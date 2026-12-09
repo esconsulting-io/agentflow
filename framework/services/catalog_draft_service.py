@@ -20,7 +20,7 @@ from framework.services.access_control_service import require_conversation_acces
 from framework.services.agent_tool_requirements import ToolGrantChanges
 from framework.services.artifact_review_markers import review_marker_id
 from framework.services.catalog_audit_service import record_catalog_mutation
-from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 
 
 class CatalogDraftError(ValueError):
@@ -88,12 +88,12 @@ async def mark_catalog_draft_created(
     await session.execute(
         update(Conversation)
         .where(Conversation.id == draft.conversation_id)
-        .values(updated_at=utc_now_naive(), replay_version=Conversation.replay_version + 1)
+        .values(updated_at=utc_now_aware(), replay_version=Conversation.replay_version + 1)
     )
     await session.execute(
         update(ConversationMarker)
         .where(ConversationMarker.id == review_marker_id(cast(str, draft.conversation_id), cast(str, draft.id)))
-        .values(state="resolved", resolved_at=utc_now_naive(), updated_at=utc_now_naive())
+        .values(state="resolved", resolved_at=utc_now_aware(), updated_at=utc_now_aware())
     )
 
 

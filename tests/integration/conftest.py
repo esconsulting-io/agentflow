@@ -332,7 +332,7 @@ async def create_completed_sub_agent_source(
     from framework.database.migration_models import BatchJob, Conversation, ConversationPart
     from framework.execution.runtime_context import RuntimeContext
     from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
-    from framework.utils.datetime_utils import as_utc_naive
+    from framework.utils.datetime_utils import as_utc_aware
 
     call_id = f"completion_child_{uuid.uuid4().hex}"
     source_id = job_store.sub_agent_async_job_id(state.cid, call_id)
@@ -354,7 +354,7 @@ async def create_completed_sub_agent_source(
         runtime_scope_snapshot=None,
     )
     now = datetime.now(timezone.utc)
-    part_time = as_utc_naive(now)
+    part_time = as_utc_aware(now)
     db = await get_database()
     async with db.async_session_factory() as session:
         conversation = await session.get(Conversation, state.cid, with_for_update=True)

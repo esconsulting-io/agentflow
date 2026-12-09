@@ -44,7 +44,7 @@ from framework.services.system_events import (
     build_system_event,
 )
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 
 logger = get_logger()
 
@@ -238,7 +238,7 @@ async def answer_nonblocking_question(
                 "answers": json.dumps(normalized_answers),
                 "responder": responder,
                 "answer_part_id": part_id,
-                "answered_at": utc_now_naive(),
+                "answered_at": utc_now_aware(),
             },
         )
         if transitioned.first() is None:
@@ -257,8 +257,8 @@ async def answer_nonblocking_question(
                 seq=seq,
                 content=event.content,
                 extra_metadata=event.extra_metadata,
-                started_at=utc_now_naive(),
-                completed_at=utc_now_naive(),
+                started_at=utc_now_aware(),
+                completed_at=utc_now_aware(),
             ),
             session=session,
         )

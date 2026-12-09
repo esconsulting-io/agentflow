@@ -35,7 +35,7 @@ from framework.models.executable import EventType, ExecutionContext
 from framework.services.conversation_service import ConversationService
 from framework.services.tenant_llm_service import TenantLLMService, get_tenant_llm_service
 from framework.utils.async_tasks import drain_background_tasks
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.provider_http import block_external_provider_http  # noqa: F401
@@ -344,7 +344,7 @@ async def test_conversation_stored_on_a_retired_bedrock_model_loads_and_continue
         conversation = await ConversationService.create_conversation(
             owner_user_id=canonical_test_user_id(_STUB_USER_ID)
         )
-        started_at = utc_now_naive()
+        started_at = utc_now_aware()
         await insert_historical_conversation_parts(
             ConversationPartData(
                 id=f"{conversation.id}-user",

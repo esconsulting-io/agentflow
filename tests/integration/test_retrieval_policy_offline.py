@@ -24,7 +24,7 @@ from framework.database.migration_models import ConversationPart
 from framework.llm.providers import litellm_transport
 from framework.services.conversation_service import ConversationService
 from framework.services.settings_service import SettingsPatch, SettingsService
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 from tests.integration.tools.test_retrieval import (  # noqa: F401
     _U1,
@@ -216,7 +216,7 @@ async def test_tool_policy_avoids_unrequested_search_and_can_ground_contextual_f
                                         seq=seq,
                                         content=text,
                                         status="completed",
-                                        started_at=utc_now_naive(),
+                                        started_at=utc_now_aware(),
                                     )
                                     for seq, (kind, text) in enumerate(case["history"], 1)
                                 ]

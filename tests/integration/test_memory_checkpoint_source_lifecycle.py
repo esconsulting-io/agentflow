@@ -28,7 +28,7 @@ from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.services.system_events import SystemEventKind, build_system_event
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.principals import set_full_context_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -166,7 +166,7 @@ async def test_compaction_waits_for_verified_source_and_commits_events_atomicall
                         part_type="system_event",
                         seq=covered_seq + 2,
                         content="superseded event",
-                        replaced_at=utc_now_naive(),
+                        replaced_at=utc_now_aware(),
                         parent_call_id="discarded-parent",
                         root_call_id="discarded-root",
                         extra_metadata={},
@@ -243,7 +243,7 @@ async def test_compaction_waits_for_verified_source_and_commits_events_atomicall
                         content="normal response",
                         seq=seq,
                         status="completed",
-                        completed_at=utc_now_naive(),
+                        completed_at=utc_now_aware(),
                     )
                     updated = await database.update_conversation_part(
                         response.id,

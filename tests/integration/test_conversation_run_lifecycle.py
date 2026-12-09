@@ -19,7 +19,7 @@ from framework.models.executable import Event, EventType
 from framework.services import agent_chat_runtime, agent_message_service, retained_run_cancellation
 from framework.services.agent_chat_runtime import record_conversation_run_event_markers
 from framework.services.conversation_service import ConversationService
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.principals import canonical_test_user_id
 from tests.utils.real_data_factory import RealTestDataFactory
 
@@ -37,7 +37,7 @@ async def run_row(processing_tenant: str):
     suffix = RealTestDataFactory.create_unique_id("run-cas")
     conversation_id = f"run-cas-conversation-{suffix}"
     run_id = f"run-cas-{suffix}"
-    old = utc_now_naive() - timedelta(hours=1)
+    old = utc_now_aware() - timedelta(hours=1)
     db = await get_database()
     async with db.async_session_factory() as session:
         await session.execute(

@@ -3127,7 +3127,7 @@ async def test_refresh_terminal_conversation_goal_summary_preserves_newer_open_g
         "status": "completed",
         "version": 7,
         "event_sequence": 12,
-        "updated_at": _now(),
+        "updated_at": _now().replace(tzinfo=timezone.utc),
     }
 
 
@@ -3155,7 +3155,7 @@ async def test_refresh_archived_conversation_goal_summary_clears_goal_fields() -
         "status": "in_progress",
         "version": 4,
         "event_sequence": 8,
-        "updated_at": _now(),
+        "updated_at": _now().replace(tzinfo=timezone.utc),
     }
 
 
@@ -3329,7 +3329,7 @@ async def test_project_goal_attention_marker_resolves_marker_for_non_attention_s
         "source_type": "goal",
         "goal_id": "goal_1",
         "reminder_metadata_key": "attention_reminders",
-        "updated_at": _now(),
+        "updated_at": _now().replace(tzinfo=timezone.utc),
     }
 
 

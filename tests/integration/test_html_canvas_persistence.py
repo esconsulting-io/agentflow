@@ -40,7 +40,7 @@ from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.utils.async_tasks import drain_background_tasks
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.html_canvas_security import _REJECTED, _motion, _probe
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.session_database import clone_migrated_tenant
@@ -199,7 +199,7 @@ async def _canvas_writer(tenant: str, conversation: tuple[str, str]):
                             parent_call_id=root_call_id,
                             root_call_id=root_call_id,
                             content="designing a canvas",
-                            started_at=utc_now_naive(),
+                            started_at=utc_now_aware(),
                         )
                     )
                     yield root_call_id, saved.agent_id

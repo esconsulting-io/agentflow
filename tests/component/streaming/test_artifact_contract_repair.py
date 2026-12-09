@@ -27,7 +27,7 @@ from framework.models.executable import Event, EventType
 from framework.services import ServiceRegistry
 from framework.services.outbox_handler_names import HANDLER_RECORD_AGENT_TEXT_SEGMENT
 from framework.services.timeline_service import TimelineBuilder
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.nonpersistent_agent import (
     no_prompt_block_sources,  # noqa: F401
     nonpersistent_agent_admission,
@@ -79,7 +79,7 @@ class _DurableRowStore:
             call_id=call_id,
             parent_call_id=parent_call_id,
             root_call_id=root_call_id,
-            started_at=utc_now_naive(),
+            started_at=utc_now_aware(),
             status=stream_state,
         )
         self.rows[part_id] = row
@@ -109,7 +109,7 @@ class _DurableRowStore:
         row = self.rows.get(part_id)
         if row is None:
             return None
-        updated = row.model_copy(update={"replaced_at": utc_now_naive()})
+        updated = row.model_copy(update={"replaced_at": utc_now_aware()})
         self.rows[part_id] = updated
         return updated
 

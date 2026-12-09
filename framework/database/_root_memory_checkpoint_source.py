@@ -12,7 +12,7 @@ from framework.database.base import SYSTEM_EVENT_PART_TYPE, is_user_visible_part
 from framework.database.migration_models import ConversationPart
 from framework.json_types import JsonObject
 from framework.services.system_events import SystemEventKind, build_system_event
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 
 
 class _PartWriter(Protocol):
@@ -197,7 +197,7 @@ async def _refresh_compaction_event(
         {
             "content": event["content"],
             "extra_metadata": event["extra_metadata"],
-            "completed_at": utc_now_naive(),
+            "completed_at": utc_now_aware(),
             "replaced_at": None,
             "parent_call_id": event["parent_call_id"],
             "root_call_id": event["root_call_id"],
@@ -207,16 +207,16 @@ async def _refresh_compaction_event(
     await session.execute(
         text("""
         UPDATE conversations
-        SET updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamp), :now),
+        SET updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamptz), :now),
             last_message_at = CASE WHEN :is_visible
-                THEN GREATEST(COALESCE(last_message_at, 'epoch'::timestamp), :now)
+                THEN GREATEST(COALESCE(last_message_at, 'epoch'::timestamptz), :now)
                 ELSE last_message_at END,
             replay_version = replay_version + 1,
             structural_version = structural_version + 1
         WHERE id = :conversation_id
         """),
         {
-            "now": utc_now_naive(),
+            "now": utc_now_aware(),
             "is_visible": is_user_visible_part(
                 part_type=typing_cast(str, existing.part_type),
                 parent_call_id=typing_cast(str | None, existing.parent_call_id),

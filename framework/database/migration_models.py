@@ -799,12 +799,12 @@ class Conversation(Base):
     # Bumped only when a user-visible part (user message, final assistant text)
     # lands. Distinct from ``updated_at`` — which bumps on every part insert —
     # so the SPA's unread-dot comparison ignores tool/system/sub-agent churn.
-    last_message_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_message_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime, default=func.now(), nullable=False, server_default=func.now()
+        DateTime(timezone=True), default=func.now(), nullable=False, server_default=func.now()
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
+        DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
     )
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, server_default=sa.true())
     replay_version: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
@@ -1192,7 +1192,7 @@ class ConversationMaintenanceEpoch(Base):
     __tablename__ = "conversation_maintenance_epoch"
     singleton: Mapped[bool] = mapped_column(Boolean, primary_key=True, server_default=sa.true())
     eligible_since: Mapped[datetime] = mapped_column(
-        DateTime, nullable=False, server_default=sa.text("(clock_timestamp() AT TIME ZONE 'UTC'::text)")
+        DateTime(timezone=True), nullable=False, server_default=sa.text("clock_timestamp()")
     )
     __table_args__ = (CheckConstraint("singleton", name="maintenance_epoch_singleton_check"),)
 
@@ -1263,12 +1263,12 @@ class ConversationGrant(Base):
     grant_source: Mapped[str | None] = mapped_column(String(64), nullable=True)
     granted_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime, default=func.now(), nullable=False, server_default=func.now()
+        DateTime(timezone=True), default=func.now(), nullable=False, server_default=func.now()
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
+        DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
     )
-    revoked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     conversation = orm_relationship("Conversation", back_populates="conversation_grants")
 
@@ -1307,12 +1307,12 @@ class ConversationUserState(Base):
         String(255), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False
     )
     user_id: Mapped[str] = mapped_column(String(255), nullable=False)
-    last_read_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime, default=func.now(), nullable=False, server_default=func.now()
+        DateTime(timezone=True), default=func.now(), nullable=False, server_default=func.now()
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
+        DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
     )
 
     conversation = orm_relationship("Conversation", back_populates="conversation_user_states")
@@ -1347,7 +1347,7 @@ class ConversationSystemPrompt(Base):
     # Names of the runtime prompt blocks rendered into ``content``, reported as the blocks each request sends.
     block_names: Mapped[Any] = mapped_column(JSONB, nullable=False)
     provenance: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     __table_args__ = (
         Index(
@@ -1462,7 +1462,7 @@ class ConversationCitationHandle(Base):
     source_identity: Mapped[str] = mapped_column(Text, nullable=False)
     source_identity_digest: Mapped[str] = mapped_column(String(64), nullable=False)
     citation: Mapped[Any] = mapped_column(JSONB, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     __table_args__ = (
         CheckConstraint("ordinal BETWEEN 1 AND 999999999", name="check_conversation_citation_handles_ordinal_positive"),
@@ -1506,10 +1506,10 @@ class ConversationContextRef(Base):
         JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb")
     )
     created_at: Mapped[datetime] = mapped_column(
-        DateTime, default=func.now(), nullable=False, server_default=func.now()
+        DateTime(timezone=True), default=func.now(), nullable=False, server_default=func.now()
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
+        DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
     )
 
     conversation = orm_relationship("Conversation", back_populates="conversation_context_refs")
@@ -1917,8 +1917,8 @@ class NonblockingQuestion(Base):
     responder: Mapped[str | None] = mapped_column(String(255), nullable=True)
     answer_part_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     delivered_root_call_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
-    answered_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    answered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
         CheckConstraint("status IN ('pending', 'answered')", name="check_nonblocking_question_status"),
@@ -2047,12 +2047,12 @@ class ConversationRun(Base):
         String(50), default="running", nullable=False, server_default=sa.text("'running'::character varying")
     )
     started_at: Mapped[datetime] = mapped_column(
-        DateTime, default=func.now(), nullable=False, server_default=func.now()
+        DateTime(timezone=True), default=func.now(), nullable=False, server_default=func.now()
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
+        DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
     )
-    completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     error_info: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
     extra_metadata: Mapped[Any] = mapped_column(
         JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb")
@@ -2160,12 +2160,12 @@ class ConversationMarker(Base):
     source_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     value: Mapped[Any] = mapped_column(JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb"))
     created_at: Mapped[datetime] = mapped_column(
-        DateTime, default=func.now(), nullable=False, server_default=func.now()
+        DateTime(timezone=True), default=func.now(), nullable=False, server_default=func.now()
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
+        DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
     )
-    resolved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     conversation = orm_relationship("Conversation", back_populates="conversation_markers")
 
@@ -2240,7 +2240,9 @@ class ExecutionMetric(Base):
 
     # Custom metrics
     custom_metrics: Mapped[Any | None] = mapped_column(JSONB(none_as_null=True))
-    timestamp: Mapped[datetime] = mapped_column(DateTime, default=func.now(), nullable=False, server_default=func.now())
+    timestamp: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=func.now(), nullable=False, server_default=func.now()
+    )
 
     # Relationships
     conversation = orm_relationship("Conversation", back_populates="execution_metrics")
@@ -2328,15 +2330,15 @@ class ConversationPart(Base):
     )  # queued, running, completed, failed, cancelled (NULL for user/system/agent text)
 
     started_at: Mapped[datetime] = mapped_column(
-        DateTime, server_default=sa.text("(clock_timestamp() AT TIME ZONE 'UTC'::text)"), nullable=False
+        DateTime(timezone=True), server_default=sa.text("clock_timestamp()"), nullable=False
     )
-    completed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     duration_ms: Mapped[int | None] = mapped_column(Integer)
 
     # Soft-replace marker for parts superseded by a regenerate. Active-view
     # readers filter ``replaced_at IS NULL``; cost / metric / outbox paths
     # remain unfiltered so token spend and tool completions survive.
-    replaced_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    replaced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     display_metadata: Mapped[Any] = mapped_column(
         JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb")
@@ -2345,7 +2347,7 @@ class ConversationPart(Base):
         JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb")
     )
     feedback: Mapped[str | None] = mapped_column(String(32))  # Assistant message feedback: thumbs_up / thumbs_down
-    feedback_updated_at: Mapped[datetime | None] = mapped_column(DateTime)
+    feedback_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     # Relationships
     conversation = orm_relationship("Conversation", back_populates="conversation_parts")
@@ -2531,7 +2533,7 @@ class Attachment(Base):
     content_type: Mapped[str | None] = mapped_column(String(255), info={"open_vocabulary": True})
     extra_metadata: Mapped[Any | None] = mapped_column(JSONB(none_as_null=True))
     uploaded_at: Mapped[datetime] = mapped_column(
-        DateTime, default=func.now(), nullable=False, server_default=func.now()
+        DateTime(timezone=True), default=func.now(), nullable=False, server_default=func.now()
     )
 
     # Relationships

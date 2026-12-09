@@ -245,7 +245,7 @@ from framework.streaming.event_collection import collect_events_to_json
 from framework.streaming.response import DEFAULT_SSE_CONNECTION_TIMEOUT
 from framework.streaming.run_contract import CallbackChatAccepted
 from framework.utils.async_tasks import fire_and_forget
-from framework.utils.datetime_utils import as_utc_naive
+from framework.utils.datetime_utils import as_utc_aware
 
 # Import execution utilities directly
 from framework.utils.kwargs_utils import (
@@ -1795,7 +1795,7 @@ async def _admit_and_prepare_chat_turn(
             raise failed_turn_retry_http_error(exc, conversation_id=conversation.id, message_id=message_id) from exc
         state.input_persisted = True
     else:
-        started_at = as_utc_naive(eval_environment_now(eval_environment))
+        started_at = as_utc_aware(eval_environment_now(eval_environment))
         try:
             await accept_chat_turn(
                 conversation_id=conversation.id,

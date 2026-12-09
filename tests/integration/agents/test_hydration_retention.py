@@ -56,7 +56,7 @@ import framework.tools.builtins.search_past_conversations  # noqa: F401
 from framework.tools.result_bounding import tool_result_budget_tokens
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 import tools.internal.load_skill  # noqa: F401
 import tools.internal.retrieval  # noqa: F401
@@ -416,7 +416,7 @@ async def test_persisted_eviction_replays_as_a_retrievable_stub_and_preserves_au
     """Fails when a result under the scope's watermark replays in full, cannot be re-fetched, or is mutated."""
     from framework.tools.builtins.cached_result import get_cached_result
 
-    base_ts = utc_now_naive()
+    base_ts = utc_now_aware()
     full_output = {
         "conversation_id": "C123",
         "messages": [{"ts": str(index), "user": "U123", "text": "x" * 800} for index in range(8)],
@@ -546,7 +546,7 @@ async def test_persisted_eviction_replays_as_a_retrievable_stub_and_preserves_au
 @pytest.mark.usefixtures("requires_database")
 @pytest.mark.asyncio
 async def test_pre_llm_eviction_keeps_payload_within_same_user_turn(_isolated_history_cache):
-    base_ts = utc_now_naive()
+    base_ts = utc_now_aware()
     payload_body = "y" * (EVICTION_SIZE_THRESHOLD + 4096)
     full_output = {"hits": [{"text": payload_body}]}
     conv = await ConversationService.create_conversation(
@@ -620,7 +620,7 @@ async def test_pre_llm_eviction_keeps_payload_within_same_user_turn(_isolated_hi
 @pytest.mark.usefixtures("requires_database")
 @pytest.mark.asyncio
 async def test_rebuild_cache_snapshot_is_not_polluted_by_eviction(_isolated_history_cache):
-    base_ts = utc_now_naive()
+    base_ts = utc_now_aware()
     payload_body = "z" * (EVICTION_SIZE_THRESHOLD + 4096)
     full_output = {"skill_id": "bar", "body": payload_body}
     conv = await ConversationService.create_conversation(
@@ -735,7 +735,7 @@ def _turn_parts(
     conversation_id: str, turn: int, seq: int, *, user_text: str, result: dict | None
 ) -> list[ConversationPartData]:
     """One persisted turn: the user message, an optional search_web call and result, and the answer."""
-    base_ts = utc_now_naive()
+    base_ts = utc_now_aware()
     root = f"root_{turn}"
     parts = [
         ConversationPartData(

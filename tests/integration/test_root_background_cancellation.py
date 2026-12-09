@@ -42,7 +42,7 @@ from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED, build_execution_part_id
 from framework.services.execution_service import ExecutionService
 from framework.utils.async_tasks import drain_background_tasks
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.redis_pool import get_shared_redis
 from framework.workers.batch_worker import BatchJobWorker
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
@@ -118,7 +118,7 @@ async def background_child(
                 tool_name=state.child_name,
                 input_data={"input": "Keep working"},
                 status="running",
-                started_at=utc_now_naive(),
+                started_at=utc_now_aware(),
             )
         )
     if status == "processing":

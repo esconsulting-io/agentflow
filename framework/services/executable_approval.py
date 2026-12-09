@@ -50,7 +50,7 @@ from framework.services.execution_contract import (
     validate_terminal_outcome_status,
 )
 from framework.services.execution_service import ExecutionService
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import utc_now_aware
 
 logger = get_logger()
 APPROVAL_PENDING_HEARTBEAT_SECONDS = 25
@@ -250,7 +250,7 @@ async def _restamp_execution_start_after_approval(
     try:
         await ExecutionService.begin_approved_execution_part(
             build_execution_part_id(context.conversation_id, call_id),
-            started_at=utc_now_naive(),
+            started_at=utc_now_aware(),
             approval_requested_at=approval_requested_at,
         )
     except Exception as e:  # noqa: BLE001 — a trace-row correction must never break an approval gate
@@ -766,7 +766,7 @@ async def handle_executable_approval_workflow(
     # The wait starts here, before the approver is even told. Everything until
     # the response resolves is human think-time sitting inside the execution
     # row's ``started_at``.
-    approval_requested_at = utc_now_naive()
+    approval_requested_at = utc_now_aware()
     try:
         if durable is None or durable.response is None:
             yield gate.required_event(

@@ -94,7 +94,7 @@ async def write_generated_title(
     async with get_async_session() as session:
         result = await session.execute(
             text("""
-            UPDATE conversations SET title=:title, updated_at=now() AT TIME ZONE 'UTC',
+            UPDATE conversations SET title=:title, updated_at=now(),
                 extra_metadata=extra_metadata || jsonb_build_object('title_generation',
                     jsonb_build_object('mode','auto','last_user_seq',
                         COALESCE(CAST(:seq AS bigint),
@@ -132,7 +132,7 @@ async def _claim_refresh(conversation_id: str, *, after_seq: int | None) -> str 
             UPDATE conversations SET extra_metadata=extra_metadata || jsonb_build_object('title_generation',
                 (extra_metadata->'title_generation') || jsonb_build_object(
                     'pending_token', CAST(:token AS text), 'pending_until', extract(epoch from now())+180)),
-                updated_at=now() AT TIME ZONE 'UTC'
+                updated_at=now()
             WHERE id=:id AND extra_metadata->'title_generation'->>'mode'='auto'
                 AND (
                     (CAST(:after AS bigint) IS NOT NULL
@@ -158,7 +158,7 @@ async def release_refresh(conversation_id: str, token: str) -> None:
             text("""
             UPDATE conversations SET extra_metadata=extra_metadata || jsonb_build_object('title_generation',
                 (extra_metadata->'title_generation') - 'pending_token' - 'pending_until'),
-                updated_at=now() AT TIME ZONE 'UTC'
+                updated_at=now()
             WHERE id=:id AND extra_metadata->'title_generation'->>'pending_token'=:token
             RETURNING id
         """),
@@ -175,7 +175,7 @@ async def reset_auto_title(conversation_id: str) -> bool:
     async with get_async_session() as session:
         result = await session.execute(
             text("""
-            UPDATE conversations SET title=:title, updated_at=now() AT TIME ZONE 'UTC'
+            UPDATE conversations SET title=:title, updated_at=now()
             WHERE id=:id AND extra_metadata->'title_generation'->>'mode'='auto'
                 AND (extra_metadata->'title_generation'->>'last_user_seq')::bigint=-1
             RETURNING id
