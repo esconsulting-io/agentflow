@@ -187,3 +187,36 @@ def test_drift_gate_fails_for_genuine_metadata_coverage_gap(monkeypatch, capsys)
 
     assert check_alembic_autogenerate.main() == 1
     assert "table migration_only_events has no metadata mapping" in capsys.readouterr().out
+
+
+def test_retired_legacy_lifecycle_columns_stay_unmapped_and_hidden_from_autogenerate() -> None:
+    metadata = schema_contract.load_target_metadata()
+    retired = [entry for entry in schema_contract.EXTERNALLY_OWNED_OBJECTS if entry.owner == "retired"]
+
+    assert {(entry.table_name, entry.name) for entry in retired if entry.kind == "column"} == {
+        ("llm_configurations", "is_active"),
+        ("llm_configurations", "deleted_at"),
+        ("custom_api_integrations", "is_active"),
+        ("custom_api_integrations", "deleted_at"),
+        ("slack_installations", "is_enabled"),
+        ("slack_installations", "disabled_at"),
+    }
+    assert schema_contract.validate_contract(metadata) == []
+    assert schema_contract.metadata_coverage_gaps(metadata) == []
+    reflected = Table("llm_configurations", MetaData(), Column("is_active", Text))
+    assert not schema_contract.include_object(
+        reflected.c.is_active, "is_active", "column", reflected=True, compare_to=None
+    )
+
+
+def test_a_retired_column_that_is_mapped_again_fails_the_contract(monkeypatch) -> None:
+    metadata = MetaData()
+    Table("llm_configurations", metadata, Column("is_active", Text))
+    entry = schema_contract.ExternallyOwnedObject(
+        "column", "llm_configurations", "is_active", "retired", "awaiting its drop", "boolean"
+    )
+    monkeypatch.setattr(schema_contract, "EXTERNALLY_OWNED_OBJECTS", (entry,))
+
+    assert schema_contract.validate_contract(metadata) == [
+        "retired column is mapped again; remove its ownership entry: llm_configurations.is_active"
+    ]

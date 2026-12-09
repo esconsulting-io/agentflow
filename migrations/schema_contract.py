@@ -28,7 +28,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.schema import MetaData, SchemaItem
 
 SchemaObjectKind = Literal["table", "column", "index"]
-SchemaObjectOwner = Literal["migration", "postgresql"]
+SchemaObjectOwner = Literal["migration", "postgresql", "retired"]
 
 _IDENTIFIER_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
 
@@ -76,6 +76,21 @@ def _migration_column(
         expected_generated_expression,
     )
 
+
+def _retired_column(table_name: str, name: str, reason: str, *, expected_type: str) -> ExternallyOwnedObject:
+    """A column the schema keeps for the previous release while metadata deliberately no longer maps it."""
+    return ExternallyOwnedObject("column", table_name, name, "retired", reason, expected_type)
+
+
+def _retired_index(table_name: str, name: str, reason: str) -> ExternallyOwnedObject:
+    """An index on a retired column, dropped with it."""
+    return ExternallyOwnedObject("index", table_name, name, "retired", reason)
+
+
+# Expand/contract step 2: the application stopped mapping these legacy lifecycle columns, but the previous stable
+# release still selects them, so 0498 keeps them (derived from archived_at by trigger) until ES-1022 drops them.
+_LEGACY_LIFECYCLE = "unmapped legacy lifecycle pair kept for the previous release (ES-1059); ES-1022 drops it"
+_TIMESTAMPTZ = "timestamp with time zone"
 
 # These tables deliberately began as raw-SQL or migration-local persistence
 # surfaces.  A later ORM mapping takes precedence automatically because the
@@ -173,6 +188,16 @@ EXTERNALLY_OWNED_OBJECTS: tuple[ExternallyOwnedObject, ...] = (
     _migration_index("kb_documents", "idx_kb_documents_context_hnsw", "pgvector HNSW operator-class index"),
     _migration_index("memories", "idx_memories_content_embedding_hnsw", "pgvector HNSW operator-class index"),
     _migration_index("llm_configurations", "uq_llm_configs_live_provider", "partial expression index"),
+    _retired_column("llm_configurations", "is_active", _LEGACY_LIFECYCLE, expected_type="boolean"),
+    _retired_column("llm_configurations", "deleted_at", _LEGACY_LIFECYCLE, expected_type=_TIMESTAMPTZ),
+    _retired_column("custom_api_integrations", "is_active", _LEGACY_LIFECYCLE, expected_type="boolean"),
+    _retired_column("custom_api_integrations", "deleted_at", _LEGACY_LIFECYCLE, expected_type=_TIMESTAMPTZ),
+    _retired_column("slack_installations", "is_enabled", _LEGACY_LIFECYCLE, expected_type="boolean"),
+    _retired_column("slack_installations", "disabled_at", _LEGACY_LIFECYCLE, expected_type=_TIMESTAMPTZ),
+    _retired_index("llm_configurations", "ix_llm_configs_active", _LEGACY_LIFECYCLE),
+    _retired_index("llm_configurations", "ix_llm_configs_deleted", _LEGACY_LIFECYCLE),
+    _retired_index("custom_api_integrations", "ix_custom_api_integrations_active", _LEGACY_LIFECYCLE),
+    _retired_index("slack_installations", "idx_slack_installations_enabled", _LEGACY_LIFECYCLE),
 )
 
 _OWNERSHIP_BY_KEY = {entry.key: entry for entry in EXTERNALLY_OWNED_OBJECTS}
@@ -404,6 +429,15 @@ def comparison_options(connection: Connection | None = None) -> dict[str, object
     return options
 
 
+def _is_mapped(metadata: MetaData, entry: ExternallyOwnedObject) -> bool:
+    table = metadata.tables.get(entry.table_name)
+    if table is None:
+        return False
+    if entry.kind == "column":
+        return entry.name in table.columns
+    return entry.kind == "index" and any(index.name == entry.name for index in table.indexes)
+
+
 def validate_contract(metadata: MetaData) -> list[str]:
     """Validate registry shape independently of a database connection."""
     issues: list[str] = []
@@ -430,6 +464,10 @@ def validate_contract(metadata: MetaData) -> list[str]:
             issues.append(f"ownership entry has no modeled or externally owned table: {entry.table_name}.{entry.name}")
         if entry.expected_type is not None and entry.kind != "column":
             issues.append(f"expected_type is only valid for columns: {entry.table_name}.{entry.name}")
+        if entry.owner == "retired" and _is_mapped(metadata, entry):
+            issues.append(
+                f"retired {entry.kind} is mapped again; remove its ownership entry: {entry.table_name}.{entry.name}"
+            )
         if entry.expected_generated_expression is not None:
             if entry.kind != "column":
                 issues.append(
@@ -456,6 +494,8 @@ def metadata_coverage_gaps(metadata: MetaData) -> list[str]:
     """Report temporary ownership exceptions that lack metadata parity."""
     gaps: list[str] = []
     for entry in EXTERNALLY_OWNED_OBJECTS:
+        if entry.owner == "retired":  # deliberately unmapped until its contract revision drops it
+            continue
         table = metadata.tables.get(entry.table_name)
         if entry.kind == "table" and table is None:
             gaps.append(f"table {entry.table_name} has no metadata mapping")
