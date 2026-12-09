@@ -19,7 +19,7 @@ from framework.connections.workspace_keys import (
     list_integration_statuses,
     resolve_tenant_workspace_api_key,
 )
-from framework.services.slack_app_provisioning_service import SlackAppProvisioningService
+from framework.slack.app_provisioning import SlackAppProvisioningService
 from framework.utils.encryption import get_encryption_service
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
 from tests.fixtures.principals import canonical_test_user_id

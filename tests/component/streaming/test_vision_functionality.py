@@ -2,11 +2,11 @@
 
 import pytest
 
+from framework.document_parsing.image_reader import ImageMetadata, detail_for_image, get_image_mime_type
 from framework.llm.model_registry import (
     get_supported_model_ids,
     supports_vision,
 )
-from framework.vision.image_utils import ImageMetadata, detail_for_image, get_image_mime_type
 
 
 def test_model_registry_reports_vision_support():

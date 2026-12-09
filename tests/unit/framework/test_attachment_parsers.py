@@ -19,10 +19,6 @@ import pytest
 from reportlab.pdfgen import canvas
 
 from framework.attachments.parsers import (
-    MAX_PREVIEW_BYTES,
-    MAX_PREVIEW_CELL_CHARS,
-    MAX_PREVIEW_COLUMNS,
-    MAX_PREVIEW_ROWS,
     MAX_TEXT_LENGTH,
     AttachmentParseError,
     CSVParser,
@@ -32,9 +28,15 @@ from framework.attachments.parsers import (
     JSONParser,
     PDFParser,
     TextParser,
-    _last_csv_record_end,
     get_parser,
 )
+from framework.document_parsing.preview import (
+    MAX_PREVIEW_BYTES,
+    MAX_PREVIEW_CELL_CHARS,
+    MAX_PREVIEW_COLUMNS,
+    MAX_PREVIEW_ROWS,
+)
+from framework.document_parsing.text_readers import _last_csv_record_end
 from framework.models.enums import FileType
 
 _LEGACY_XLS_FIXTURE = Path(__file__).resolve().parents[2] / "fixtures" / "attachments" / "legacy_workbook.xls"
@@ -204,7 +206,7 @@ async def test_html_parser_title_extraction_rcdata_safe(tmp_path, monkeypatch) -
 
     from bs4 import BeautifulSoup
 
-    from framework.attachments.parsers import _extract_html_title
+    from framework.document_parsing.text_readers import _extract_html_title
 
     assert _extract_html_title(BeautifulSoup("<title>Hello <b>World</b></title>", "html.parser")) == "Hello World"
 

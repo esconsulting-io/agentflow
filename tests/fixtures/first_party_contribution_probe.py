@@ -35,11 +35,9 @@ def probe(mode: str) -> dict:
         from agents.tool_defaults import get_system_agent_tool_defaults
         from framework.first_party.brand.rendering import render_brand_skill
         from framework.first_party.model_council.tool import model_council
-        from framework.services.brand_template_renderer import render_brand_skill as legacy_renderer
         from framework.tools.registry import tool_registry
         from tools.internal.model_council import model_council as legacy_tool
 
-        assert legacy_renderer is render_brand_skill
         assert legacy_tool is model_council
         definition = tool_registry.get_tool("model_council")
         assert definition is not None and definition is model_council.get()

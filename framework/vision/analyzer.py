@@ -10,13 +10,13 @@ from typing import Any
 from framework.budget.context import BudgetContext, get_current_budget_context
 from framework.budget.contributed_context import resolve_budget_context
 from framework.context.tool_context import get_auth_principal, get_tenant_id
+from framework.document_parsing.image_reader import get_image_mime_type
 from framework.llm.reasoning import background_reasoning_for_model
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
 from framework.plugins.principal_adapter import to_plugin_auth_principal
 from framework.services import tenant_llm_service
 from framework.services.service_registry import ServiceRegistry
-from framework.vision.image_utils import get_image_mime_type
 from framework.vision.message_formatter import create_vision_message
 
 logger = get_logger()

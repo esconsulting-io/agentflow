@@ -12,30 +12,18 @@ from typing import Any, Protocol, runtime_checkable
 import pypdfium2 as pdfium
 
 from framework.attachments.policy import MAX_ATTACHMENT_FILE_SIZE_BYTES
+from framework.document_parsing.image_reader import ImageMetadata
 from framework.document_parsing.native_parser import read_native_document, run_native_parser
 from framework.document_parsing.preview import (
-    MAX_PREVIEW_BYTES as MAX_PREVIEW_BYTES,
-    MAX_PREVIEW_CELL_CHARS as MAX_PREVIEW_CELL_CHARS,
-    MAX_PREVIEW_COLUMNS as MAX_PREVIEW_COLUMNS,
-    MAX_PREVIEW_ROWS as MAX_PREVIEW_ROWS,
     MAX_TEXT_LENGTH,
     _mark_preview_truncated,
     truncate_context_text,
-)
-from framework.document_parsing.text_readers import (
-    _drop_partial_utf8_tail as _drop_partial_utf8_tail,
-    _extract_html_title as _extract_html_title,
-    _last_csv_record_end as _last_csv_record_end,
-    _parse_html_file as _parse_html_file,
-    _parse_json_file as _parse_json_file,
-    _parse_text_file as _parse_text_file,
-    _read_bounded_preview_chunk as _read_bounded_preview_chunk,
 )
 from framework.knowledge.sources import docx as docx_source, pptx as pptx_source, xlsx as xlsx_source
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
 from framework.vision.analyzer import VisionAnalysisError, VisionAnalyzer
-from framework.vision.image_utils import ImageMetadata, inspect_image_file_async
+from framework.vision.image_utils import inspect_image_file_async
 from framework.vision.types import MAX_IMAGE_SIZE
 
 logger = get_logger()

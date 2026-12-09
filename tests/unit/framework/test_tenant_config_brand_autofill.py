@@ -4,14 +4,14 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock, patch
 
-from framework.services.tenant_config_service import _run_brand_autofill
-from framework.services.website_to_brand import (
+from framework.first_party.brand.website import (
     BrandAssetSuggestion,
     BrandSuggestion,
     ColorRoleSuggestion,
     DesignTokensSuggestion,
     WebsiteSuggestion,
 )
+from framework.services.tenant_config_service import _run_brand_autofill
 
 
 async def _run_autofill_with(

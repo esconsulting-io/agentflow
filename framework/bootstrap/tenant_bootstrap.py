@@ -35,6 +35,7 @@ from framework.database.connection import get_current_tenant
 from framework.extensions.contributions import extension_contribution_registry
 from framework.extensions.loader import load_configured_extensions
 from framework.first_party import BRAND_MODULE, first_party_enabled
+from framework.first_party.brand.rendering import render_brand_skill
 from framework.guardrails.catalog import default_guardrail_model
 from framework.guardrails.definition import GuardrailDefinition
 from framework.guardrails.definitions import load_guardrail_definitions
@@ -61,7 +62,6 @@ from framework.registry import tool_registry
 from framework.services import brand_profile_service
 from framework.services.agent_tool_requirements import sync_agent_tool_requirements
 from framework.services.brand_profile_service import validate_brand_rendering
-from framework.services.brand_template_renderer import render_brand_skill
 from framework.services.execution_locks import acquire_locks, agent_lock_key
 from framework.services.prompt_config_service import invalidate_prompt_block_caches
 from framework.services.tenant_config_store import get_persisted_brand_assets

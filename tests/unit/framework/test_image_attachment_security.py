@@ -12,7 +12,7 @@ import pytest
 
 from framework.attachments import parsers as parsers_module
 from framework.attachments.parsers import AttachmentParseError, ImageParser
-from framework.vision.image_utils import inspect_image_file
+from framework.document_parsing.image_reader import inspect_image_file
 from framework.vision.types import MAX_IMAGE_DIMENSION, MAX_IMAGE_FRAMES
 
 

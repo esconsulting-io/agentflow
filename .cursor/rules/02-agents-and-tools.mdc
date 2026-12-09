@@ -651,8 +651,8 @@ Service modules include:
 - `tenant_llm_service.py` — per-tenant LLM configuration
 - `question_manager.py` — question workflows
 - `artifact_service.py` — artifact management
-- `brand_profile_service.py`, `brand_template_renderer.py`, `website_to_brand.py` — tenant brand profile extraction,
-  templated brand-skill rendering, and SSRF-safe website-to-brand suggestions
+- `brand_profile_service.py` — tenant brand profile extraction; brand-skill rendering and SSRF-safe
+  website-to-brand suggestions live in `framework/first_party/brand/{rendering,website}.py`
 - `root_agent_follow_up_service.py` — shared root-agent follow-up helper used by artifact action
   follow-ups and other hidden-seed wake-ups; persists a deterministic seed user part, rebuilds
   history, and runs the conversation's root agent once (idempotent on duplicate seeds)

@@ -13,9 +13,6 @@ from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import RuntimeSessionSnapshot
 from framework.database.queue_claim import skip_locked_claim
 
-# Re-exported for host installations' snapshot verification scripts.
-from framework.execution.runtime_scope_keys import canonical_scope_partition as canonical_scope_partition
-
 RUNTIME_POLICY_RETENTION = timedelta(days=30)
 
 

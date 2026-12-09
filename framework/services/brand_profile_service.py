@@ -31,10 +31,10 @@ from framework.database.connection import get_current_tenant, get_database
 from framework.execution.scoped_runtime import has_runtime_scope_context, runtime_configuration_document
 from framework.first_party import BRAND_MODULE, first_party_enabled
 from framework.first_party.brand import BrandUnavailableError, require_brand_capability
+from framework.first_party.brand.rendering import render_brand_reference, render_brand_skill
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
-from framework.services.brand_template_renderer import render_brand_reference, render_brand_skill
 from framework.services.tenant_config_store import (
     apply_runtime_brand_assets,
     get_brand_assets,
@@ -349,7 +349,7 @@ async def regenerate_brand_profile_from_website(*, updated_by: str | None) -> Js
     pass. Asset URLs in ``tenant_config`` are not touched.
     """
     require_brand_capability()
-    from framework.services.website_to_brand import (  # noqa: PLC0415  # LAYER-1: cycle via llm -> prompts discovery -> company_context
+    from framework.first_party.brand.website import (  # noqa: PLC0415  # LAYER-1: cycle via llm -> prompts discovery -> company_context
         suggest_brand_profile_from_url,
     )
 

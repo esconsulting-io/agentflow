@@ -27,19 +27,19 @@ import sqlalchemy as sa
 from app.asgi import app
 from app.middleware.auth0_middleware import get_current_principal, get_current_user
 from framework.database.connection import get_database, set_current_tenant
-from framework.integrations import web_search as web_search_selection
-from framework.services.brand_profile_service import _SINGLETON_ID as PROFILE_SINGLETON
-from framework.services.tenant_config_service import (
-    _SINGLETON_ID as CONFIG_SINGLETON,
-    invalidate_tenant_cache,
-)
-from framework.services.website_to_brand import (
+from framework.first_party.brand.website import (
     BrandAssetSuggestion,
     BrandLinkSuggestion,
     BrandSuggestion,
     ColorRoleSuggestion,
     DesignTokensSuggestion,
     WebsiteSuggestion,
+)
+from framework.integrations import web_search as web_search_selection
+from framework.services.brand_profile_service import _SINGLETON_ID as PROFILE_SINGLETON
+from framework.services.tenant_config_service import (
+    _SINGLETON_ID as CONFIG_SINGLETON,
+    invalidate_tenant_cache,
 )
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.workspace_keys import converge_platform_keys
@@ -463,7 +463,7 @@ async def test_regenerate_overwrites_profile(admin_client):
         # binds onto the service module's namespace. Patching there would
         # raise AttributeError before the test even ran.
         with patch(
-            "framework.services.website_to_brand.suggest_brand_profile_from_url",
+            "framework.first_party.brand.website.suggest_brand_profile_from_url",
             new=AsyncMock(return_value=suggestion),
         ):
             resp = await client.post("/api/v1/brand-profile/regenerate")

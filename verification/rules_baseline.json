@@ -842,10 +842,10 @@
       "framework.registry -> framework.tools": 1,
       "framework.services -> framework.agents": 15,
       "framework.services -> framework.extensions": 11,
-      "framework.services -> framework.first_party": 4,
+      "framework.services -> framework.first_party": 2,
       "framework.services -> framework.integrations": 5,
       "framework.services -> framework.mcp": 3,
-      "framework.services -> framework.slack": 4,
+      "framework.services -> framework.slack": 1,
       "framework.services -> framework.tools": 24,
       "framework.services -> framework.workers": 2,
       "framework.skills -> framework.extensions": 1,
@@ -1090,7 +1090,7 @@
       "app/endpoints/conversations.py": 4404,
       "app/endpoints/evals.py": 2907,
       "app/endpoints/llm.py": 2324,
-      "app/endpoints/shared.py": 2344,
+      "app/endpoints/shared.py": 2343,
       "app/endpoints/usage.py": 3329,
       "framework/agents/agent.py": 7119,
       "framework/agents/conversation_memory.py": 2147,
@@ -1112,24 +1112,14 @@
     },
     "ORG-2/re-export-shim": {
       "app/endpoints/conversations.py": 1,
-      "app/endpoints/shared.py": 1,
       "app/router_catalog.py": 1,
       "config/settings.py": 3,
-      "framework/attachments/parsers.py": 11,
-      "framework/knowledge_bases/registry.py": 1,
       "framework/llm/litellm_service.py": 6,
-      "framework/registry.py": 1,
-      "framework/services/brand_template_renderer.py": 1,
-      "framework/services/runtime_scope_policy_snapshot_service.py": 1,
-      "framework/services/slack_app_provisioning_service.py": 1,
-      "framework/services/slack_user_link_service.py": 1,
-      "framework/services/slack_workspace_access_service.py": 1,
-      "framework/services/website_to_brand.py": 1,
-      "framework/vision/image_utils.py": 14
+      "framework/registry.py": 1
     },
     "ORG-2/re-export-shim-waived": {},
     "ORG-2/services-files": {
-      "framework/services/__init__.py": 168
+      "framework/services/__init__.py": 163
     },
     "QRY-1/mixed-session-styles": {
       "app/endpoints/artifact_types.py": 1,

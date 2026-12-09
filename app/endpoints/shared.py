@@ -25,7 +25,6 @@ from pydantic import (
 from pydantic.json_schema import SkipJsonSchema
 from pydantic_core import InitErrorDetails
 
-from app.agent_catalog import require_main_agent as require_main_agent
 from app.api_errors import AGENTFLOW_ERROR_CODE_HEADER
 from app.endpoints.principal_guards import (
     MACHINE_PROMPT_BLOCK_SYSTEM_SCOPE,
