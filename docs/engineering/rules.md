@@ -34,6 +34,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [DATA-2/naive-clock](#data_2_naive_clock) | UTC-naive clock helper | block | visitor |
 | [DATA-3/jsonb-gin-index](#data_3_jsonb_gin_index) | GIN index over a whole JSONB column | block | visitor |
 | [DATA-3/kb-chunk-embedding-model](#data_3_kb_chunk_embedding_model) | kb_documents insert without embedding_model | block | visitor |
+| [DATA-3/kb-probe-embedding-space](#data_3_kb_probe_embedding_space) | kb_documents distance probe without embedding_model | block | visitor |
 | [DATA-3/promoted-jsonb-key](#data_3_promoted_jsonb_key) | SQL reads a JSONB key promoted to a column | block | visitor |
 | [DATA-4/tenant-column](#data_4_tenant_column) | tenant identity column in the tenant schema outside the provenance allowlist | block | script |
 | [DATA-4/tenant-filter](#data_4_tenant_filter) | SQL filter on a tenant identity column inside a tenant database | block | visitor |
@@ -1703,6 +1704,39 @@ Compliant (`framework/rules_fixture.py`):
 INSERT = "INSERT INTO kb_documents (id, kb_id, content, embedding, embedding_model) VALUES ($1, $2, $3, $4, $5)"
 
 SELECT = "SELECT id FROM kb_documents WHERE kb_id = $1"
+```
+
+<a id="data_3_kb_probe_embedding_space"></a>
+
+## DATA-3/kb-probe-embedding-space: kb_documents distance probe without embedding_model
+
+- Mode: block
+- Detector: visitor in `rules/data_3_kb_probe_embedding_space.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Waiver: `# allow[DATA-3/kb-probe-embedding-space:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
+- Why: A distance between vectors of different embedding models is meaningless. A probe that does not filter on the chunk's recorded model can rank another model's rows by that distance.
+- Fix: Add `AND embedding_model = <bound space>` to the probe's WHERE, binding the target's `embedding_space` (see `_semantic_chunk_cte` in framework/knowledge/vectordb/pgvector_db.py).
+- Good example in the tree: `framework/knowledge/vectordb/pgvector_db.py:1055`
+
+Violation (`framework/rules_fixture.py`):
+
+```python
+def probe(column, ph):
+    return f"SELECT id FROM kb_documents WHERE kb_id = $1 ORDER BY {column} <=> {ph} LIMIT 10"
+
+
+PLAIN = "SELECT id FROM kb_documents ORDER BY embedding <=> $1 LIMIT 5"
+```
+
+Compliant (`framework/rules_fixture.py`):
+
+```python
+def probe(column, ph, space):
+    return f"SELECT id FROM kb_documents WHERE embedding_model = {space} ORDER BY {column} <=> {ph} LIMIT 10"
+
+
+MEMORIES = "SELECT id FROM memories ORDER BY content_embedding <=> $1 LIMIT 5"
+KEYWORD = "SELECT id FROM kb_documents WHERE content_tsvector @@ $1"
 ```
 
 <a id="data_3_promoted_jsonb_key"></a>

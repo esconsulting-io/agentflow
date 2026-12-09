@@ -15,7 +15,7 @@ import zlib
 
 import pytest
 
-from config.settings import DEFAULT_EMBEDDING_MODEL, settings
+from config.settings import settings
 from framework.knowledge.base import Document
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.multi_kb_search import search_multiple_kbs
@@ -140,7 +140,7 @@ class _BagOfWordsEmbedder:
 
 
 async def _knowledge_base(tenant: str, name: str, embedder: _BagOfWordsEmbedder) -> KnowledgeBase:
-    database = PGVectorDB(embedding_model=DEFAULT_EMBEDDING_MODEL, kb_id=await new_knowledge_base_id(tenant, name=name))
+    database = PGVectorDB(embedding_model=embedder.model, kb_id=await new_knowledge_base_id(tenant, name=name))
     for document_id, content in _CORPUS[name].items():
         await database.add_document_chunks(
             document_id=document_id,
@@ -287,7 +287,7 @@ _CONTEXT_POLICIES = [
 async def _contextual_knowledge_base(tenant: str) -> KnowledgeBase:
     embedder = _BagOfWordsEmbedder()
     database = PGVectorDB(
-        embedding_model=DEFAULT_EMBEDDING_MODEL,
+        embedding_model=embedder.model,
         kb_id=await new_knowledge_base_id(tenant, name="contextual"),
         additional_vector_fields=["context"],
     )

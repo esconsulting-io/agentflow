@@ -32,6 +32,7 @@ async def test_metadata_sampling_excludes_denied_and_foreign_chunks_before_limit
             "document_id text, source_file text, content text, chunk_metadata jsonb, "
             "chunk_index integer DEFAULT 0, s3_key text, text_search_config regconfig DEFAULT 'english', "
             "embedding vector(1536) DEFAULT (ARRAY[0.9, 0.1] || array_fill(0::real, ARRAY[1534]))::vector, "
+            "embedding_model text DEFAULT 'test-model', "
             "content_tsvector tsvector GENERATED ALWAYS AS (to_tsvector('english', content)) STORED)"
         )
         await connection.execute(

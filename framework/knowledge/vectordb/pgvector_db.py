@@ -1036,6 +1036,10 @@ def _semantic_chunk_cte(
         _storage_query_embedding(space_targets[0].kb_id, space_targets[0].query_embeddings[query_index])
     )
     vector_ph = f"{binds.bind(vector)}::vector"
+    # Every probe compares only vectors of this embedding space; a chunk of another model is never ranked by distance.
+    # A NULL model is a row the previous release wrote before it recorded one (until CQ-098's NOT NULL step ships); it
+    # was written under its KB's model, so it stays in that KB's space.
+    space_ph = binds.bind(space_targets[0].embedding_space)
     space_columns = ["embedding"] + sorted(
         {column for kb_id in kb_ids for column, weight in weights[kb_id].items() if weight > 0.0} - {"embedding"}
     )
@@ -1062,7 +1066,7 @@ def _semantic_chunk_cte(
         if probe_kb_ids:
             probes.append(
                 f"(SELECT id FROM kb_documents WHERE kb_id = ANY({binds.bind(probe_kb_ids)}::uuid[]) "  # noqa: S608  # QRY-5[fixed-identifier]: columns checked against _VECTOR_COLUMNS; values are $N binds
-                f"AND {filters} AND {column} IS NOT NULL "
+                f"AND (embedding_model = {space_ph} OR embedding_model IS NULL) AND {filters} AND {column} IS NOT NULL "
                 f"ORDER BY {column} <=> {vector_ph} LIMIT {binds.bind_once('candidates', candidates)})"
             )
     space_weights = (

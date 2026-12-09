@@ -79,9 +79,9 @@ async def _search(kb: KnowledgeBase, query: str, *, params: SearchParams) -> lis
     return search.documents
 
 
-async def _fresh_database(tenant: str) -> PGVectorDB:
+async def _fresh_database(tenant: str, embedding_model: str = DEFAULT_EMBEDDING_MODEL) -> PGVectorDB:
     return PGVectorDB(
-        embedding_model=DEFAULT_EMBEDDING_MODEL, kb_id=await new_knowledge_base_id(tenant, name="retrieval-pipeline")
+        embedding_model=embedding_model, kb_id=await new_knowledge_base_id(tenant, name="retrieval-pipeline")
     )
 
 
@@ -271,8 +271,8 @@ async def test_live_reranker_preserves_candidates_for_semantic_mmr(processing_te
 @pytest.mark.asyncio
 async def test_live_mixed_model_mmr_keeps_fused_relevance_instead_of_comparing_cosines(processing_tenant) -> None:
     """Default semantic MMR must not replace model-independent fusion relevance with inflated model scores."""
-    database_a = await _fresh_database(processing_tenant)
-    database_b = await _fresh_database(processing_tenant)
+    database_a = await _fresh_database(processing_tenant, "test/model-a")
+    database_b = await _fresh_database(processing_tenant, "test/model-b")
     await _seed_documents(
         database_a,
         ["Answer from model A"],
