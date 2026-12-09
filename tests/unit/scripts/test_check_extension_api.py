@@ -58,5 +58,25 @@ def test_examples_and_doc_blocks_must_import_public_roots(tmp_path: Path) -> Non
     ]
 
 
+def test_public_roots_may_not_import_private_modules_or_names() -> None:
+    source = (
+        "from __future__ import annotations\n"
+        "from app.endpoints.artifact_response import ArtifactResponse\n"
+        "from app.endpoints._artifact_response import artifact_to_response\n"
+        "from app.endpoints import _podcast_voice_catalog, artifacts\n"
+        "from ._internal import helper\n"
+        "from ..core import _hidden\n"
+        "import framework._private.thing\n"
+    )
+
+    assert api.imported_private_modules(source, "framework.extensions.api") == [
+        (3, "app.endpoints._artifact_response"),
+        (4, "app.endpoints._podcast_voice_catalog"),
+        (5, "framework.extensions.api._internal"),
+        (6, "framework.extensions.core._hidden"),
+        (7, "framework._private.thing"),
+    ]
+
+
 def test_repository_surface_matches_snapshot() -> None:
     assert api.main([]) == 0

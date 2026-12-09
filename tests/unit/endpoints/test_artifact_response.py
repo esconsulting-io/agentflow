@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.endpoints import _artifact_response as artifact_response
+from app.endpoints import artifact_response
 from framework.database.base import ArtifactData
 
 

@@ -9,6 +9,9 @@
 2. Public imports: Python in ``examples/`` and the ``python`` code blocks of the Markdown docs may import first-party
    code only from the public roots. Default deny; a few host-operator docs that show advanced host hooks are listed in
    ``ADVANCED_HOST_IMPORTS``, and docs written for Core contributors in ``CORE_CONTRIBUTOR_DOCS``, each with its reason.
+3. No private re-exports: a public root may not import from a private module or import a private name (a dotted
+   path with a ``_``-prefixed segment). Whatever a public root exports is a contract, so the module that defines it
+   must not be named as if it were free to change.
 
     python scripts/check_extension_api.py            # check (lint job)
     python scripts/check_extension_api.py --update   # record additive surface changes in the snapshot
@@ -20,6 +23,7 @@ import argparse
 import ast
 from collections.abc import Iterator
 import importlib
+import importlib.util
 import inspect
 import json
 from pathlib import Path
@@ -223,6 +227,45 @@ def _example_package(rel: str) -> str | None:
     return parts[2] if len(parts) > 3 else None
 
 
+# --- public roots do not re-export private modules ----------------------------------------------------------------
+
+
+def _is_private_module(module: str) -> bool:
+    return any(part.startswith("_") and not part.startswith("__") for part in module.split("."))
+
+
+def imported_private_modules(source: str, package: str) -> list[tuple[int, str]]:
+    """(line, module) for every import in ``source`` (a module of ``package``) of a private module or name."""
+    found = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            modules = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            parts = package.split(".")
+            base = parts[: len(parts) - node.level + 1] if node.level else []
+            origin = ".".join([*base, *([node.module] if node.module else [])])
+            # ``from pkg import _private`` names a private submodule or symbol: just as private.
+            modules = [origin, *(f"{origin}.{alias.name}" for alias in node.names if alias.name.startswith("_"))]
+        else:
+            continue
+        found.extend((node.lineno, module) for module in modules if _is_private_module(module))
+    return found
+
+
+def private_reexports() -> list[tuple[str, int, str]]:
+    """(file, line, imported module) for every public root that imports a ``_``-prefixed module or name."""
+    found = []
+    for name in public_modules():
+        spec = importlib.util.find_spec(name)
+        if spec is None or spec.origin is None:
+            continue
+        path = Path(spec.origin)
+        package = name if path.name == "__init__.py" else name.rpartition(".")[0]
+        rel = path.relative_to(ROOT).as_posix()
+        found.extend((rel, line, module) for line, module in imported_private_modules(path.read_text("utf-8"), package))
+    return found
+
+
 # --- main ---------------------------------------------------------------------------------------------------------
 
 
@@ -276,6 +319,12 @@ def main(argv: list[str] | None = None) -> int:
     for stale in sorted(set(ADVANCED_HOST_IMPORTS) - used_allowances):
         failed = True
         print(f"scripts/check_extension_api.py: stale ADVANCED_HOST_IMPORTS entry {stale}; remove it")
+    for rel, line, module in private_reexports():
+        failed = True
+        print(
+            f"{rel}:{line} LAYER-3/private-reexport {module} is private. A public extension root imports only from "
+            "modules and names that do not start with `_`; rename the defining module or symbol."
+        )
     if not failed and not args.update:
         print(
             f"Extension API: {len(surface)} public symbols match the snapshot; examples and docs import public roots."

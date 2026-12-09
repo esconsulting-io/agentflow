@@ -11,7 +11,7 @@ import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.endpoints import (
-    _artifact_action_helpers,
+    artifact_action_helpers,
     artifacts,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
@@ -273,7 +273,7 @@ def test_update_artifact_state_uses_user_state_service():
             ),
         ) as update_mock,
         patch.object(
-            _artifact_action_helpers, "queue_goal_progress_after_artifact_action", new_callable=AsyncMock
+            artifact_action_helpers, "queue_goal_progress_after_artifact_action", new_callable=AsyncMock
         ) as queue_goal_progress_mock,
     ):
         response = client.patch(
@@ -345,7 +345,7 @@ async def test_artifact_action_resumes_waiting_goal_progress():
             ),
         ),
         patch.object(
-            _artifact_action_helpers,
+            artifact_action_helpers,
             "queue_goal_progress_after_artifact_action",
             new=AsyncMock(side_effect=enqueue_and_run),
         ) as queue_goal_progress,
@@ -384,11 +384,11 @@ def test_update_artifact_state_does_not_fail_when_goal_progress_enqueue_fails():
             new=AsyncMock(return_value=(*_artifact_action_result(updated, "ctx_action_art_state_sent_sent"), None)),
         ) as update_mock,
         patch.object(
-            _artifact_action_helpers,
+            artifact_action_helpers,
             "queue_goal_progress_after_artifact_action",
             new=AsyncMock(side_effect=SQLAlchemyError("outbox unavailable")),
         ) as queue_goal_progress_mock,
-        patch.object(_artifact_action_helpers, "safe_increment") as safe_increment_mock,
+        patch.object(artifact_action_helpers, "safe_increment") as safe_increment_mock,
     ):
         response = client.patch(
             "/artifacts/art_state_sent/state",
@@ -496,7 +496,7 @@ def test_update_artifact_state_no_action_events_does_not_queue_goal_progress():
             new=AsyncMock(return_value=(*_artifact_action_result(updated), None)),
         ),
         patch.object(
-            _artifact_action_helpers, "queue_goal_progress_after_artifact_action", new_callable=AsyncMock
+            artifact_action_helpers, "queue_goal_progress_after_artifact_action", new_callable=AsyncMock
         ) as queue_goal_progress_mock,
     ):
         response = client.patch(
@@ -542,11 +542,11 @@ def test_record_artifact_action_does_not_fail_when_goal_progress_enqueue_fails()
             new=AsyncMock(return_value=("ctx_action_art_choice_choice_selected_evt_1", True)),
         ) as write_action_mock,
         patch.object(
-            _artifact_action_helpers,
+            artifact_action_helpers,
             "queue_goal_progress_after_artifact_action",
             new=AsyncMock(side_effect=SQLAlchemyError("outbox unavailable")),
         ) as queue_goal_progress_mock,
-        patch.object(_artifact_action_helpers, "safe_increment") as safe_increment_mock,
+        patch.object(artifact_action_helpers, "safe_increment") as safe_increment_mock,
     ):
         response = client.post(
             "/artifacts/art_choice/action",
@@ -617,7 +617,7 @@ def test_record_artifact_action_duplicate_event_id_does_not_queue_goal_progress(
             new=AsyncMock(return_value=("ctx_action_art_choice_choice_selected_evt_1", False)),
         ) as write_action_mock,
         patch.object(
-            _artifact_action_helpers, "queue_goal_progress_after_artifact_action", new_callable=AsyncMock
+            artifact_action_helpers, "queue_goal_progress_after_artifact_action", new_callable=AsyncMock
         ) as queue_goal_progress_mock,
     ):
         response = client.post(

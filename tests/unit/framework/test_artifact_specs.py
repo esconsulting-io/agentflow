@@ -183,7 +183,7 @@ def test_model_council_vote_summary_reports_tally_and_votes():
 
 @pytest.mark.asyncio
 async def test_live_snapshot_hash_matches_http_content_and_survives_event_serialization():
-    from app.endpoints._artifact_response import artifact_to_response
+    from app.endpoints.artifact_response import artifact_to_response
 
     artifact = ArtifactData(
         id="art_live_1",

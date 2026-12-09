@@ -13,7 +13,7 @@ from app.endpoints import (
     _artifact_podcast_episode as _podcast,
     _podcast_voice_catalog as _voice_catalog,
 )
-from app.endpoints._artifact_action_helpers import require_artifact
+from app.endpoints.artifact_action_helpers import require_artifact
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.artifacts.defaults import ArtifactBackendActionMethod
 from framework.artifacts.podcast_audio import REGENERATE_AUDIO_ROUTE

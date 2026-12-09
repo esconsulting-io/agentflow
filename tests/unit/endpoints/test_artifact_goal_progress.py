@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 from starlette.requests import Request
 
-from app.endpoints import _artifact_action_helpers as action_helpers, artifacts
+from app.endpoints import artifact_action_helpers as action_helpers, artifacts
 from framework.artifacts import follow_up
 from framework.budget.providers import tenant_budget_context
 from framework.goals.models import GoalRunData, GoalSnapshot

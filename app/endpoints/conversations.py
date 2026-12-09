@@ -29,7 +29,7 @@ from app import agent_lab_sessions
 from app.agent_catalog import get_active_agent_catalog_entry, require_main_agent
 from app.api_errors import ApiError
 from app.conversation_access import require_conversation_access
-from app.endpoints._artifact_response import ArtifactResponse, artifacts_to_responses
+from app.endpoints.artifact_response import ArtifactResponse, artifacts_to_responses
 from app.endpoints.cancellation import cancel_active_runs_for_conversation
 from app.endpoints.chat_preparation import _reserve_seq_and_persist_user_message
 from app.endpoints.conversation_changes import conversation_change_events, conversation_revision

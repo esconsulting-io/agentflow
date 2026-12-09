@@ -13,17 +13,17 @@ from pydantic.alias_generators import to_camel
 
 from app.api_errors import ApiError
 from app.conversation_access import require_conversation_access
-from app.endpoints._artifact_action_helpers import (
+from app.endpoints.artifact_action_helpers import (
     queue_goal_progress_for_artifact_state_actions as _queue_goal_progress_for_artifact_state_actions,
     require_artifact as _require_artifact,
     try_queue_goal_progress_after_artifact_action as _try_queue_goal_progress_after_artifact_action,
 )
-from app.endpoints._artifact_response import (
+from app.endpoints.artifact_action_routes import register_artifact_action_routes
+from app.endpoints.artifact_response import (
     ArtifactResponse,
     artifact_to_response as _artifact_to_response,
     artifacts_to_responses,
 )
-from app.endpoints.artifact_action_routes import register_artifact_action_routes
 from app.endpoints.download_headers import download_responses
 from app.endpoints.execution_principal import bind_selected_scope_partition, get_execution_principal
 from app.endpoints.knowledge_base_scope import bind_knowledge_base_scope_authority

@@ -1,4 +1,8 @@
-"""Shared HTTP contracts and lifecycle helpers for tool-backed artifact actions."""
+"""Shared HTTP contracts and lifecycle helpers for tool-backed artifact actions.
+
+Extensions reach these through ``app.extension_artifacts``; their names and signatures are part of the public extension
+API snapshot (verification/extension_api_v1.json, rulebook LAYER-3).
+"""
 
 from __future__ import annotations
 
@@ -13,8 +17,8 @@ from pydantic.alias_generators import to_camel
 
 from app.api_errors import ApiError
 from app.conversation_access import require_conversation_access
-from app.endpoints._artifact_action_helpers import RequireArtifact, queue_goal_progress_for_artifact_state_actions
-from app.endpoints._artifact_response import ArtifactResponse, artifact_to_response
+from app.endpoints.artifact_action_helpers import RequireArtifact, queue_goal_progress_for_artifact_state_actions
+from app.endpoints.artifact_response import ArtifactResponse, artifact_to_response
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.artifacts.action_specs import ArtifactToolActionConfig
 from framework.artifacts.json_contract import json_values_equal

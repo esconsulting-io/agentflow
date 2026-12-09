@@ -12,7 +12,7 @@ from pydantic.alias_generators import to_camel
 
 from app.api_errors import ApiError
 from app.conversation_access import require_conversation_access
-from app.endpoints._artifact_action_helpers import RequireArtifact
+from app.endpoints.artifact_action_helpers import RequireArtifact
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.artifacts import podcast_audio
 from framework.artifacts.progress import ArtifactProgressContractError, require_artifact_progress_state
