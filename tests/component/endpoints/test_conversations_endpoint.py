@@ -1499,15 +1499,20 @@ def test_conversation_artifacts_list_published_artifacts_and_gate_tenant_scope_o
             conversations.ConversationService, "get_conversation", new=AsyncMock(return_value=object())
         ) as get_chat,
         patch.object(
-            conversations.ArtifactService, "get_artifacts_by_conversation", new=AsyncMock(return_value=[published])
+            conversations.ArtifactService,
+            "list_listed_conversation_artifacts",
+            new=AsyncMock(return_value=[published]),
         ) as read,
     ):
         assert client.get("/conversations/conv_123/artifacts?scope=tenant").status_code == 403
         read.assert_not_awaited()
         principal = principal.model_copy(update={"token_scopes": ["agentflow:admin"]})
-        response = client.get("/conversations/conv_123/artifacts?scope=tenant")
+        response = client.get("/conversations/conv_123/artifacts?scope=tenant&limit=7")
         assert response.status_code == 200
         assert [artifact["id"] for artifact in response.json()] == ["art_review"]
+        read.assert_awaited_once_with("conv_123", limit=7)
+        over_cap = 501  # the route's le=500 cap, plus one
+        assert client.get(f"/conversations/conv_123/artifacts?scope=tenant&limit={over_cap}").status_code == 422
         access.assert_not_awaited()
         assert client.get("/conversations/conv_123/artifacts").status_code == 404
         get_chat.return_value = None

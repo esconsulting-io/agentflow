@@ -975,6 +975,14 @@ class ArtifactService:
         return await db.get_artifacts_by_conversation(conversation_id)
 
     @staticmethod
+    async def list_listed_conversation_artifacts(conversation_id: str, *, limit: int) -> list[ArtifactData]:
+        """The first ``limit`` client-listed artifacts of a conversation in creation order; internal types excluded."""
+        db = await get_database()
+        return await db.get_artifacts_by_conversation(
+            conversation_id, exclude_artifact_types=sorted(INTERNAL_ARTIFACT_TYPES), limit=limit
+        )
+
+    @staticmethod
     async def presented_artifact_descriptors(
         conversation_id: str,
         artifact_ids: Sequence[str],

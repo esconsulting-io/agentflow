@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from framework.database.base import (
+        ArtifactData,
         ConversationData,
         ConversationMarkerData,
         ConversationPartData,
@@ -27,6 +28,7 @@ if TYPE_CHECKING:
     )
     from framework.database.migration_models import (
         Agent,
+        ArtifactInstance,
         Attachment,
         Conversation,
         ConversationMarker,
@@ -250,9 +252,17 @@ if TYPE_CHECKING:
             user_id: str | None,
         ) -> dict[str, str]: ...
 
+    class ArtifactRows(ABC):
+        """Provided by ``PostgreSQLDatabase``."""
+
+        @abstractmethod
+        def _artifact_to_data(self, db_artifact: ArtifactInstance) -> ArtifactData: ...
+
     class AgentCatalogHost(AgentRows, AgentAssignment, AgentLock, SessionHost): ...
 
     class AttachmentsHost(CatalogRowDeletes, AttachmentQueries, ConversationAccess, SessionHost): ...
+
+    class ConversationArtifactsHost(ArtifactRows, SessionHost): ...
 
     class ContentCatalogHost(AgentAssignment, AgentLock, CatalogRowDeletes, SessionHost): ...
 
@@ -274,6 +284,7 @@ else:
     AgentCatalogHost = object
     AttachmentsHost = object
     ContentCatalogHost = object
+    ConversationArtifactsHost = object
     ConversationCallLookupsHost = object
     ConversationPartsHost = object
     ConversationPagesHost = object

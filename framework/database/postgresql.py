@@ -50,6 +50,7 @@ from framework.context.tool_context import EVALUATION_SERVICE_IDENTITY
 from framework.database._agent_catalog_mixin import _AgentCatalogMixin
 from framework.database._attachments_mixin import _AttachmentsMixin
 from framework.database._catalog_mixin import _ContentCatalogMixin
+from framework.database._conversation_artifacts_mixin import _ConversationArtifactsMixin
 from framework.database._conversation_call_lookups_mixin import _ConversationCallLookupsMixin
 from framework.database._conversation_list_predicates import (
     context_ref_filter_clause,
@@ -209,6 +210,7 @@ class PostgreSQLDatabase(
     _ConversationPagesMixin,
     _ConversationSearchMixin,
     _ConversationTimelineMixin,
+    _ConversationArtifactsMixin,
     _ConversationRecoveryMixin,
     _GrantsMixin,
     _MemoryMixin,
@@ -3472,47 +3474,6 @@ class PostgreSQLDatabase(
 
         except SQLAlchemyError as e:
             e.add_note(f"Failed to get artifact {artifact_id}")
-            raise
-
-    async def get_artifacts_by_conversation(self, conversation_id: str) -> list[ArtifactData]:
-        """Get all artifacts for a conversation."""
-        try:
-            async with self.async_session_factory() as session:
-                stmt = (
-                    select(ArtifactInstance)
-                    .where(
-                        ArtifactInstance.conversation_id == conversation_id,
-                        ArtifactInstance.draft_owner_call_id.is_(None),
-                    )
-                    .order_by(ArtifactInstance.created_at, ArtifactInstance.id)
-                )
-                result = await session.execute(stmt)
-                artifacts = result.scalars().all()
-
-                return [self._artifact_to_data(a) for a in artifacts]
-
-        except SQLAlchemyError as e:
-            e.add_note(f"Failed to get artifacts for conversation {conversation_id}")
-            raise
-
-    async def get_artifacts_by_ids(
-        self,
-        conversation_id: str,
-        artifact_ids: Sequence[str],
-    ) -> list[ArtifactData]:
-        """Get referenced artifacts scoped to a conversation."""
-        try:
-            async with self.async_session_factory() as session:
-                stmt = select(ArtifactInstance).where(
-                    ArtifactInstance.conversation_id == conversation_id,
-                    ArtifactInstance.id.in_(artifact_ids),
-                    ArtifactInstance.draft_owner_call_id.is_(None),
-                )
-                result = await session.execute(stmt)
-                return [self._artifact_to_data(artifact) for artifact in result.scalars().all()]
-
-        except SQLAlchemyError as e:
-            e.add_note(f"Failed to get artifacts by ID for conversation {conversation_id}")
             raise
 
     async def get_artifacts_by_type(

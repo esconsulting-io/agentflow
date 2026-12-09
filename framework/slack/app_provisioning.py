@@ -263,12 +263,14 @@ class SlackAppProvisioningService:
             raise ValueError("The agent must have a name before configuring its Slack appearance.")
         return name
 
-    async def list_bot_profiles(self, *, tenant_id: str) -> list[tuple[SlackBot, str]]:
+    async def list_bot_profiles(self, *, tenant_id: str, limit: int | None = None) -> list[tuple[SlackBot, str]]:
+        """Bots with their agent display names, by bot name; at most ``limit`` when given."""
         async with self._session(tenant_id) as session:
             rows = await session.execute(
                 sa.select(SlackBot, Agent)
                 .join(Agent, Agent.id == SlackBot.agent_id)
                 .order_by(SlackBot.name, SlackBot.id)
+                .limit(limit)
             )
             overrides = await get_agent_display_name_overrides(session=session)
             return [(bot, self._display_name(bot, agent, overrides)) for bot, agent in rows]

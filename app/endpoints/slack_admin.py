@@ -130,11 +130,18 @@ class SlackBotResponse(SlackBotRequest):
     bot_scopes: list[str]
 
 
+# Slack bots are per-agent workspace configuration.
+SLACK_BOT_LIST_LIMIT = 100
+
+
 @router.get("/bots", response_model=list[SlackBotResponse])
 async def list_slack_bots(
     current_user: AuthenticatedPrincipal = Depends(_require_slack_admin),
+    limit: Annotated[
+        int, Query(ge=1, le=SLACK_BOT_LIST_LIMIT, description="Most bots to return, by name")
+    ] = SLACK_BOT_LIST_LIMIT,
 ) -> list[SlackBotResponse]:
-    profiles = await SlackAppProvisioningService().list_bot_profiles(tenant_id=current_user.tenant_name)
+    profiles = await SlackAppProvisioningService().list_bot_profiles(tenant_id=current_user.tenant_name, limit=limit)
     return [_bot_response(bot, name) for bot, name in profiles]
 
 

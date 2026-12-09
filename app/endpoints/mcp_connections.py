@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Query, status
 from pydantic import BaseModel, ConfigDict
 
 from app.api_errors import ApiError, api_error_responses
@@ -23,13 +23,21 @@ class McpConnection(BaseModel):
     status: Literal["active", "disabled", "needs_reauth", "not_connected", "connecting"]
 
 
+# One entry per OAuth MCP server the member can connect: bounded by the tenant's MCP servers.
+MCP_CONNECTION_LIST_LIMIT = 200
+
+
 @router.get("/mcp-connections", response_model=list[McpConnection], responses=api_error_responses(403))
 async def list_mcp_connections(
     current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
+    limit: Annotated[
+        int, Query(ge=1, le=MCP_CONNECTION_LIST_LIMIT, description="Most connections to return, by display name")
+    ] = MCP_CONNECTION_LIST_LIMIT,
 ) -> list[McpConnection]:
     if current_user.principal_kind != "human" or current_user.is_runtime_session:
         raise ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.PERMISSION_DENIED, "MCP accounts require a user principal.")
     connections = await list_user_connections(current_user)
+    # The runtime scope filter runs in code after the read, so the cap applies to the enabled connections.
     return [
         McpConnection(
             server_id=connection.server_id,
@@ -44,4 +52,4 @@ async def list_mcp_connections(
             resource_id=connection.server_id,
             resource_name=connection.server_name,
         )
-    ]
+    ][:limit]

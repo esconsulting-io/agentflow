@@ -13,7 +13,8 @@ from framework.teams.models import TeamsBotSettings, TeamsBotView
 from framework.utils.encryption import get_encryption_service
 
 
-async def list_bots(*, agent_id: str, principal_id: str) -> list[TeamsBotView]:
+async def list_bots(*, agent_id: str, principal_id: str, limit: int | None = None) -> list[TeamsBotView]:
+    """The agent's Teams bots by name, with the principal's account link; at most ``limit`` when given."""
     db = await get_database()
     async with db.async_session_factory() as session:
         rows = (
@@ -24,6 +25,8 @@ async def list_bots(*, agent_id: str, principal_id: str) -> list[TeamsBotView]:
                     sa.and_(TeamsUserLink.bot_id == TeamsBot.id, TeamsUserLink.principal_id == principal_id),
                 )
                 .where(TeamsBot.agent_id == agent_id)
+                .order_by(TeamsBot.name, TeamsBot.id)
+                .limit(limit)
             )
         ).all()
         return [

@@ -88,7 +88,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [QRY-3/db-timeout-literal](#qry_3_db_timeout_literal) | hand-set database timeout | block | visitor |
 | [QRY-3/hnsw-without-timeout](#qry_3_hnsw_without_timeout) | hnsw search without a statement bound | block | visitor |
 | [QRY-3/whole-run-embedding-retry](#qry_3_whole_run_embedding_retry) | retry around a whole multi-batch embedding call | block | visitor |
-| [QRY-4/list-route-limit](#qry_4_list_route_limit) | list route without a limit | ratchet | visitor |
+| [QRY-4/list-route-limit](#qry_4_list_route_limit) | list route without a limit | block | visitor |
 | [QRY-4/offset](#qry_4_offset) | OFFSET pagination | ratchet | visitor |
 | [QRY-4/per-item-await](#qry_4_per_item_await) | per-item service read in a loop | block | visitor |
 | [QRY-4/python-pagination](#qry_4_python_pagination) | pagination in Python | ratchet | visitor |
@@ -4295,10 +4295,10 @@ async def enrich(processor, chunk):
 
 ## QRY-4/list-route-limit: list route without a limit
 
-- Mode: ratchet
+- Mode: block
 - Detector: visitor in `rules/qry_4_list_route_limit.py`
 - Scope: app/**; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# allow[QRY-4/list-route-limit:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Waiver: `# allow[QRY-4/list-route-limit:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: An unbounded list grows with the tenant's history until the response, the query and the client all time out.
 - Fix: Take a capped `limit` and a `cursor`, and return a page with the next cursor. Changing an existing route's response is a behaviour change: its own PR, labelled `behaviour-change`.
 - Good example in the tree: `app/endpoints/conversations.py:1`

@@ -312,16 +312,26 @@ async def list_connections(
     return [_summary(record) for record in records]
 
 
+# Code-registered connection providers.
+CONNECTION_PROVIDER_LIST_LIMIT = 100
+
+
 @router.get(
     "/connections/providers",
     response_model=list[ConnectionProviderSummary],
     summary="List the providers members can connect accounts to",
     responses=api_error_responses(403),
 )
-async def list_connection_providers(current_user: CurrentUser) -> list[ConnectionProviderSummary]:
+async def list_connection_providers(
+    current_user: CurrentUser,
+    limit: Annotated[
+        int, Query(ge=1, le=CONNECTION_PROVIDER_LIST_LIMIT, description="Most providers to return, by display name")
+    ] = CONNECTION_PROVIDER_LIST_LIMIT,
+) -> list[ConnectionProviderSummary]:
     _require_member(current_user)
     summaries: list[ConnectionProviderSummary] = []
-    for manifest in sorted(CONNECTION_PROVIDERS.values(), key=lambda item: item.display_name):
+    # Providers are code-registered manifests, so the cap applies to the sorted registry.
+    for manifest in sorted(CONNECTION_PROVIDERS.values(), key=lambda item: item.display_name)[:limit]:
         spec = manifest.connection
         if spec is None:
             raise ValueError(f"Provider {manifest.provider_id!r} has no connection section")

@@ -279,7 +279,12 @@ def _serve_servers(
     by_id = {server.id: server for server in servers}
 
     async def _list_server_summaries(
-        *, server_id: str | None = None, name: str | None = None, include_unavailable: bool, session=None
+        *,
+        server_id: str | None = None,
+        name: str | None = None,
+        include_unavailable: bool,
+        limit: int | None = None,
+        session=None,
     ) -> list[McpServerSummaryRecord]:
         return [
             McpServerSummaryRecord(
@@ -290,7 +295,7 @@ def _serve_servers(
             if (server_id is None or server.id == server_id)
             and (name is None or server.name == name)
             and (include_unavailable or server.available)
-        ]
+        ][:limit]
 
     async def _count_imported_tools(server_ids: list[str], *, session=None) -> dict[str, int]:
         return dict.fromkeys(server_ids, imported_tool_count)

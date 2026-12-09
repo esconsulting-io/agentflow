@@ -1046,11 +1046,12 @@ class McpService:
         server_id: str | None = None,
         name: str | None = None,
         include_unavailable: bool,
+        limit: int | None = None,
         session: AsyncSession | None = None,
     ) -> list[McpServerSummaryRecord]:
-        """Project response metadata without loading cached tool schemas."""
+        """Project response metadata without loading cached tool schemas; newest first, at most ``limit``."""
         predicates: list[str] = []
-        params: dict[str, Any] = {}
+        params: dict[str, Any] = {"limit": limit}
         if server_id is not None:
             predicates.append("id = :server_id")
             params["server_id"] = _require_uuid(server_id, field_name="server_id")
@@ -1072,7 +1073,7 @@ class McpService:
                     "catalog_digest, last_discovered_at, "
                     "CASE WHEN jsonb_typeof(last_catalog->'tools') = 'array' "
                     "THEN jsonb_array_length(last_catalog->'tools') ELSE 0 END AS catalog_tool_count "
-                    f"FROM mcp_servers {where}ORDER BY created_at DESC"
+                    f"FROM mcp_servers {where}ORDER BY created_at DESC, id DESC LIMIT CAST(:limit AS integer)"
                 ),
                 params,
             )
@@ -1507,8 +1508,10 @@ class McpService:
         server_id: str,
         user_id: str | None,
         include_all_user_credentials: bool = False,
+        limit: int | None = None,
         session: AsyncSession | None = None,
     ) -> list[McpCredentialRecord]:
+        """Tenant credentials first, then user credentials, newest first; at most ``limit`` when given."""
         server_uuid = _require_uuid(server_id, field_name="server_id")
         if user_id is not None and (not isinstance(user_id, str) or user_id != user_id.strip() or not user_id):
             raise McpServiceError("user_id must be a non-empty unpadded string")
@@ -1516,29 +1519,25 @@ class McpService:
             raise McpServiceError("include_all_user_credentials must be a boolean")
 
         async def fetch(read_session: AsyncSession) -> list[McpCredentialRecord]:
-            if include_all_user_credentials:
-                result = await read_session.execute(
-                    sa.text("""
-                        SELECT *
-                        FROM mcp_credentials
-                        WHERE server_id = :server_id
-                        ORDER BY credential_scope ASC, created_at DESC
-                    """),
-                    {"server_id": server_uuid},
-                )
-                return [_row_to_credential(row) for row in result.fetchall()]
             result = await read_session.execute(
                 sa.text("""
                     SELECT *
                     FROM mcp_credentials
                     WHERE server_id = :server_id
                       AND (
-                        credential_scope = 'tenant'
+                        CAST(:include_all AS boolean)
+                        OR credential_scope = 'tenant'
                         OR (credential_scope = 'user' AND user_id = CAST(:user_id AS text))
                       )
-                    ORDER BY credential_scope ASC, created_at DESC
+                    ORDER BY credential_scope ASC, created_at DESC, id DESC
+                    LIMIT CAST(:limit AS integer)
                 """),
-                {"server_id": server_uuid, "user_id": user_id},
+                {
+                    "server_id": server_uuid,
+                    "user_id": user_id,
+                    "include_all": include_all_user_credentials,
+                    "limit": limit,
+                },
             )
             return [_row_to_credential(row) for row in result.fetchall()]
 

@@ -3,7 +3,7 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from app.api_errors import ApiError, api_error_responses
@@ -31,15 +31,27 @@ class CatalogApproval(BaseModel):
     expected_digest: str = Field(pattern=r"^[0-9a-f]{64}$", strict=True)
 
 
+# Pending reviews of one server's imported tools: bounded by the server's tool catalog.
+CATALOG_REVIEW_LIST_LIMIT = 500
+
+
 @router.get(
     "/mcp-servers/{server_id}/catalog-reviews",
     response_model=list[CatalogReview],
     responses=api_error_responses(403, 404),
 )
-async def list_reviews(server_id: UUID, current_user: CurrentUser) -> list[CatalogReview]:
+async def list_reviews(
+    server_id: UUID,
+    current_user: CurrentUser,
+    limit: Annotated[
+        int, Query(ge=1, le=CATALOG_REVIEW_LIST_LIMIT, description="Most pending reviews to return")
+    ] = CATALOG_REVIEW_LIST_LIMIT,
+) -> list[CatalogReview]:
     await _require_mcp_admin(current_user)
     try:
-        return [CatalogReview.model_validate(item) for item in await McpService.list_catalog_reviews(str(server_id))]
+        # Reviews are derived from the server's stored catalog (one per changed imported tool), not a table.
+        reviews = await McpService.list_catalog_reviews(str(server_id))
+        return [CatalogReview.model_validate(item) for item in reviews[:limit]]
     except McpServiceError as exc:
         raise ApiError(404, ErrorCode.MCP_SERVER_NOT_FOUND, str(exc)) from exc
 

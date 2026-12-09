@@ -2652,6 +2652,7 @@ async def list_conversation_artifacts(
     conversation_id: Annotated[str, Path(description="The conversation ID")],
     current_user: Annotated[AuthenticatedPrincipal, Depends(get_conversation_principal)],
     scope: Annotated[Literal["visible", "tenant"], Query()] = "visible",
+    limit: Annotated[int, Query(ge=1, le=500, description="Most artifacts to return, oldest first")] = 500,
 ) -> list[ArtifactResponse]:
     """List the conversation's published artifacts in creation order."""
     if scope == "tenant":
@@ -2660,9 +2661,8 @@ async def list_conversation_artifacts(
             raise ApiError(404, ErrorCode.NOT_FOUND, "Conversation not found")
     else:
         await require_conversation_access(conversation_id, current_user.user_id)
-    artifacts = await ArtifactService.get_artifacts_by_conversation(conversation_id)
     return await artifacts_to_responses(
-        [artifact for artifact in artifacts if not ArtifactService.is_internal_artifact_type(artifact.artifact_type)]
+        await ArtifactService.list_listed_conversation_artifacts(conversation_id, limit=limit)
     )
 
 

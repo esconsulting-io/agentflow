@@ -32,13 +32,20 @@ async def teams_admin(
     return current_user
 
 
+# Teams bots of one agent (a handful per agent).
+TEAMS_BOT_LIST_LIMIT = 100
+
+
 @router.get("/bots", response_model=list[TeamsBotView])
 async def get_bots(
     request: Request,
     agent_id: Annotated[str, Query(min_length=1, max_length=255)],
     current_user: Annotated[AuthenticatedPrincipal, Depends(teams_admin)],
+    limit: Annotated[
+        int, Query(ge=1, le=TEAMS_BOT_LIST_LIMIT, description="Most bots to return, by name")
+    ] = TEAMS_BOT_LIST_LIMIT,
 ) -> list[TeamsBotView]:
-    bots = await list_bots(agent_id=agent_id, principal_id=current_user.user_id)
+    bots = await list_bots(agent_id=agent_id, principal_id=current_user.user_id, limit=limit)
     for bot in bots:
         bot.account_email = bot.account_email or current_user.email
         bot.messaging_endpoint = str(

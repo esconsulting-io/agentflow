@@ -199,18 +199,28 @@ def _server_response(
     )
 
 
+# The installable MCP catalog (code-defined manifests) and the tenant's MCP servers (a configuration catalog).
+MCP_CATALOG_LIST_LIMIT = 200
+MCP_SERVER_LIST_LIMIT = 200
+# Every tenant and user credential of one server (one user credential per member, so it grows with the team).
+MCP_CREDENTIAL_LIST_LIMIT = 500
+# The caller's own user credential for one server: zero or one.
+MCP_SELF_CREDENTIAL_LIST_LIMIT = 10
+
+
 async def _list_server_responses(
     current_user: AuthenticatedPrincipal,
     *,
     server_id: str | None = None,
     name: str | None = None,
     include_unavailable: bool,
+    limit: int | None = None,
 ) -> list[McpServer]:
     """Servers with imported tool counts and visible credentials, read in one session with batched lookups."""
     db = await get_database()
     async with db.async_session_factory() as session:
         servers = await McpService.list_server_summaries(
-            server_id=server_id, name=name, include_unavailable=include_unavailable, session=session
+            server_id=server_id, name=name, include_unavailable=include_unavailable, limit=limit, session=session
         )
         server_ids = [server.id for server in servers]
         imported_tool_counts = await McpService.count_imported_tools_by_server(server_ids, session=session)
@@ -280,9 +290,15 @@ async def _discovery_response(discovery: McpDiscoveryResult, *, server: McpServe
     summary="List installable MCP catalog entries",
     responses=api_error_responses(403),
 )
-async def list_mcp_catalog(current_user: CurrentUser) -> list[McpCatalogEntry]:
+async def list_mcp_catalog(
+    current_user: CurrentUser,
+    limit: Annotated[
+        int, Query(ge=1, le=MCP_CATALOG_LIST_LIMIT, description="Most catalog entries to return")
+    ] = MCP_CATALOG_LIST_LIMIT,
+) -> list[McpCatalogEntry]:
     await _require_mcp_admin(current_user)
-    return [_catalog_response(manifest) for manifest in list_mcp_catalog_manifests() if manifest.installable]
+    # The catalog is code-defined manifests, so the cap applies to the installable entries.
+    return [_catalog_response(manifest) for manifest in list_mcp_catalog_manifests() if manifest.installable][:limit]
 
 
 @router.post(
@@ -366,9 +382,12 @@ async def list_mcp_servers(
     current_user: CurrentUser,
     include_unavailable: Annotated[bool, Query(description="Include servers that are not available")] = False,
     name: Annotated[str | None, Query(description="Only the server with this slug")] = None,
+    limit: Annotated[
+        int, Query(ge=1, le=MCP_SERVER_LIST_LIMIT, description="Most servers to return, newest first")
+    ] = MCP_SERVER_LIST_LIMIT,
 ) -> list[McpServer]:
     await _require_mcp_admin(current_user)
-    return await _list_server_responses(current_user, name=name, include_unavailable=include_unavailable)
+    return await _list_server_responses(current_user, name=name, include_unavailable=include_unavailable, limit=limit)
 
 
 @router.post(
@@ -528,11 +547,18 @@ async def upsert_mcp_credential(
     summary="List every credential for the server",
     responses=api_error_responses(403, 404),
 )
-async def list_mcp_credentials(mcp_server_id: McpServerIdPath, current_user: CurrentUser) -> list[McpCredential]:
+async def list_mcp_credentials(
+    mcp_server_id: McpServerIdPath,
+    current_user: CurrentUser,
+    limit: Annotated[
+        int,
+        Query(ge=1, le=MCP_CREDENTIAL_LIST_LIMIT, description="Most credentials to return: tenant first, newest first"),
+    ] = MCP_CREDENTIAL_LIST_LIMIT,
+) -> list[McpCredential]:
     await _require_mcp_admin(current_user)
     await _load_server(mcp_server_id)
     credentials = await McpService.list_credentials(
-        server_id=str(mcp_server_id), user_id=None, include_all_user_credentials=True
+        server_id=str(mcp_server_id), user_id=None, include_all_user_credentials=True, limit=limit
     )
     return [_credential_response(credential) for credential in credentials]
 
@@ -543,7 +569,13 @@ async def list_mcp_credentials(mcp_server_id: McpServerIdPath, current_user: Cur
     summary="List the caller's own credentials for the server",
     responses=api_error_responses(403, 404),
 )
-async def list_self_mcp_credentials(mcp_server_id: McpServerIdPath, current_user: CurrentUser) -> list[McpCredential]:
+async def list_self_mcp_credentials(
+    mcp_server_id: McpServerIdPath,
+    current_user: CurrentUser,
+    limit: Annotated[
+        int, Query(ge=1, le=MCP_SELF_CREDENTIAL_LIST_LIMIT, description="Most credentials to return")
+    ] = MCP_SELF_CREDENTIAL_LIST_LIMIT,
+) -> list[McpCredential]:
     """The caller's own user-scoped credential (zero or one), so the owning user can see and revoke a grant."""
     _require_user_principal(current_user, "User MCP credentials require a user principal.")
     await _load_server(mcp_server_id)
@@ -553,7 +585,7 @@ async def list_self_mcp_credentials(mcp_server_id: McpServerIdPath, current_user
         _credential_response(credential)
         for credential in credentials
         if credential.credential_scope == "user" and credential.user_id == user_id
-    ]
+    ][:limit]
 
 
 @router.delete(
