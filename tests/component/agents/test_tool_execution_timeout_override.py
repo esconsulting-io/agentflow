@@ -20,7 +20,6 @@ from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant
 from tests.utils.mock_services import MockLLMService
 
 TOOL_NAME = "slow_lookup"
-TOOL_SECONDS = 0.5
 
 
 @pytest.fixture(autouse=True)
@@ -40,13 +39,19 @@ def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("framework.agents.agent.resolve_tenant_model", resolve_model)
 
 
-async def _run_slow_tool(assignment_config: dict[str, object] | None) -> tuple[list[dict[str, Any]], list[str]]:
-    """Run one ``slow_lookup`` call through the agent and return the tool results the model saw next."""
+async def _run_slow_tool(
+    assignment_config: dict[str, object] | None, *, finishes: bool
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Run one ``slow_lookup`` call through the agent and return the tool results the model saw next.
+
+    A tool that does not finish waits forever, so only a timeout can end it.
+    """
     progress: list[str] = []
 
     async def slow_lookup() -> dict[str, bool]:
         progress.append("started")
-        await asyncio.sleep(TOOL_SECONDS)
+        if not finishes:
+            await asyncio.Event().wait()
         progress.append("finished")
         return {"finished": True}
 
@@ -86,7 +91,7 @@ async def _run_slow_tool(assignment_config: dict[str, object] | None) -> tuple[l
 
 
 async def test_assignment_execution_timeout_bounds_python_tool_call() -> None:
-    tool_results, progress = await _run_slow_tool({"execution_timeout": 0.05})
+    tool_results, progress = await _run_slow_tool({"execution_timeout": 0.05}, finishes=False)
 
     assert [
         (result["error_type"], result["error_info"]["details"]["timeout_seconds"], result["retryable"])
@@ -96,7 +101,7 @@ async def test_assignment_execution_timeout_bounds_python_tool_call() -> None:
 
 
 async def test_python_tool_without_assignment_timeout_runs_under_its_own_timeout() -> None:
-    tool_results, progress = await _run_slow_tool(None)
+    tool_results, progress = await _run_slow_tool(None, finishes=True)
 
     assert tool_results == [{"finished": True}]
     assert progress == ["started", "finished"]

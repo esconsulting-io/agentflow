@@ -2067,32 +2067,9 @@
       "tests/unit/tools/test_workflow_events.py": 1
     },
     "TEST-3/slow-sleep": {
-      "tests/component/endpoints/test_conversation_timeline_async_approval.py": 2,
-      "tests/component/endpoints/test_conversations_endpoint.py": 3,
-      "tests/component/endpoints/test_usage_latency_stages.py": 1,
-      "tests/component/llm/test_hot_path_observability.py": 13,
-      "tests/component/llm/test_litellm_responses_api.py": 1,
+      "tests/component/llm/test_hot_path_observability.py": 4,
       "tests/component/llm/test_litellm_service_core.py": 2,
-      "tests/unit/app/endpoints/test_goal_runtime_context.py": 1,
-      "tests/unit/app/test_goal_schemas.py": 1,
-      "tests/unit/artifacts/test_podcast_episode_audio.py": 1,
-      "tests/unit/endpoints/test_kb_search_response_contract.py": 2,
-      "tests/unit/endpoints/test_llm_endpoint_agent_attribution.py": 2,
-      "tests/unit/endpoints/test_usage_metrics.py": 1,
-      "tests/unit/framework/test_agent_final_metrics_nonblocking.py": 1,
-      "tests/unit/framework/test_artifact_parsers.py": 1,
-      "tests/unit/framework/test_artifact_specs.py": 1,
-      "tests/unit/framework/test_batch_processor_interactions.py": 2,
-      "tests/unit/framework/test_diagnostic_span_nesting.py": 4,
-      "tests/unit/framework/test_endpoint_coverage.py": 1,
-      "tests/unit/framework/test_evaluation_judge_message.py": 1,
-      "tests/unit/framework/test_execution_service.py": 3,
-      "tests/unit/framework/test_goal_service.py": 2,
-      "tests/unit/framework/test_litellm_rate_limit.py": 1,
-      "tests/unit/framework/test_stream_open_trace_phases.py": 3,
-      "tests/unit/framework/test_trace_duration_excludes_waiting.py": 2,
-      "tests/unit/scripts/test_ci_test_sharding.py": 4,
-      "tests/unit/tools/test_goal_workflow_primitives_tool.py": 9
+      "tests/unit/framework/test_stream_open_trace_phases.py": 1
     },
     "TEST-3/slow-sleep-waived": {}
   }
