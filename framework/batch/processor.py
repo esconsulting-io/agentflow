@@ -13,14 +13,12 @@ import contextlib
 from dataclasses import dataclass, field
 from datetime import datetime
 import hashlib
-import hmac
 import json
 import time
 from time import monotonic
 from typing import TYPE_CHECKING, Any, Literal, assert_never
 import uuid
 
-import aiohttp
 from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
@@ -39,7 +37,7 @@ from framework.artifacts.follow_up import (
     GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
     KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY,
 )
-from framework.batch import async_job_payloads, internal_wake_jobs
+from framework.batch import async_job_payloads, internal_wake_jobs, webhooks
 from framework.batch.async_job_payloads import (
     BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
     _delegated_started_at_from_payload,
@@ -202,11 +200,6 @@ from framework.models.executable import (
 from framework.observability.llm_stream_diagnostics import summarize_llm_stream_diagnostics
 from framework.observability.metrics import safe_increment
 from framework.security.redaction import error_payload_from_exception, redact_text, redact_value
-from framework.security.url_safety import (
-    PublicNetworkResolver,
-    UnsafeUrlError,
-    assert_url_fetch_allowed,
-)
 from framework.services import (
     goal_background_run_guard,
     goal_continuation_runner,
@@ -286,8 +279,6 @@ KB_INGEST_FETCH_LIMIT = 100
 # the worker so it can pick up other queued jobs while the recovery
 # sweep handles the requeue. 1800s aligns with the stale-lease window.
 BATCH_CHUNK_TIMEOUT_SECONDS = 1800.0
-WEBHOOK_TIMEOUT_SECONDS = 10.0
-_WEBHOOK_REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 
 
 async def _provider_batch_dispatch_attempt(
@@ -608,85 +599,6 @@ async def _load_async_job_parent_agent(agent_id: str) -> Any:
     return fallback_agent
 
 
-async def _deliver_batch_webhook(
-    *,
-    job_id: str,
-    request: CompletionRequest,
-    status: str,
-    tenant_id: str | None,
-) -> None:
-    if not request.webhook_url:
-        return
-    try:
-        webhook_url = await assert_url_fetch_allowed(request.webhook_url)
-    except UnsafeUrlError as exc:
-        logger.error(
-            "Batch webhook URL rejected",
-            data={"job_id": job_id, "tenant_id": tenant_id, "error": str(exc)},
-            event="batch_job.webhook_url_rejected",
-        )
-        return
-
-    job = await get_status(job_id)
-    payload = {
-        "id": job_id,
-        "status": status,
-        "progress": {
-            "processed": job.get("processed_items") if job else None,
-            "total": job.get("total_items") if job else None,
-        },
-        "error": job.get("error") if job else None,
-        "metadata": {"operation": request.operation, "tenant_id": tenant_id},
-    }
-    body = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
-    headers = {"Content-Type": "application/json", "User-Agent": "AgentFlow-Batch-Webhook"}
-    if request.webhook_secret:
-        digest = hmac.new(request.webhook_secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
-        headers["X-AgentFlow-Signature"] = f"sha256={digest}"
-
-    # Resolver/connector/session are hoisted outside the retry loop so we
-    # don't allocate a fresh DNS resolver, TCP connector, and HTTP session
-    # per attempt. aiohttp marks user-supplied resolvers as
-    # `_resolver_owner = False` and won't close them when the connector
-    # closes, so we own that lifecycle explicitly via `try/finally`.
-    resolver = PublicNetworkResolver()
-    try:
-        connector = aiohttp.TCPConnector(resolver=resolver)
-        timeout = aiohttp.ClientTimeout(total=WEBHOOK_TIMEOUT_SECONDS)
-        async with aiohttp.ClientSession(connector=connector, timeout=timeout) as session:
-            for attempt in range(3):
-                try:
-                    async with session.post(
-                        webhook_url,
-                        data=body,
-                        headers=headers,
-                        allow_redirects=False,
-                    ) as response:
-                        if response.status in _WEBHOOK_REDIRECT_STATUSES:
-                            # Redirects to follow-on hosts bypass our SSRF
-                            # guard, so we surface them as a non-retryable
-                            # configuration error — retrying just hits the
-                            # same redirect 302 -> 302 -> 302.
-                            logger.error(
-                                "Batch webhook redirect rejected",
-                                data={"job_id": job_id, "status": response.status},
-                                event="batch_job.webhook_redirect_rejected",
-                            )
-                            return
-                        response.raise_for_status()
-                        return
-                except Exception as exc:  # noqa: BLE001 - webhook delivery is best-effort and retried
-                    logger.warning(
-                        "Batch webhook delivery failed",
-                        data={"job_id": job_id, "attempt": attempt + 1, "error": str(exc)},
-                        event="batch_job.webhook_delivery_failed",
-                    )
-                    if attempt < 2:
-                        await asyncio.sleep(2**attempt)
-    finally:
-        await resolver.close()
-
-
 async def _finish_batch_job_without_pending_items(
     *,
     ownership: BatchJobOwnership,
@@ -700,7 +612,7 @@ async def _finish_batch_job_without_pending_items(
         error = "Batch job has no item checkpoints to process"
         failed = await mark_failed(ownership, error)
         if failed:
-            await _deliver_batch_webhook(job_id=job_id, request=request, status="failed", tenant_id=tenant_id)
+            await webhooks.deliver_batch_webhook(job_id=job_id, request=request, status="failed", tenant_id=tenant_id)
         else:
             current = await get_status(job_id)
             logger.warning(
@@ -720,7 +632,7 @@ async def _finish_batch_job_without_pending_items(
         error = f"All {failed_items} items failed"
         failed = await mark_failed(ownership, error)
         if failed:
-            await _deliver_batch_webhook(job_id=job_id, request=request, status="failed", tenant_id=tenant_id)
+            await webhooks.deliver_batch_webhook(job_id=job_id, request=request, status="failed", tenant_id=tenant_id)
         else:
             current = await get_status(job_id)
             logger.warning(
@@ -751,7 +663,7 @@ async def _finish_batch_job_without_pending_items(
                 event="batch_job.mark_completed_not_advanced",
             )
         return False
-    await _deliver_batch_webhook(job_id=job_id, request=request, status="completed", tenant_id=tenant_id)
+    await webhooks.deliver_batch_webhook(job_id=job_id, request=request, status="completed", tenant_id=tenant_id)
     logger.info(
         f"Batch job {job_id} completed from checkpoint with no pending items",
         data={"job_id": job_id, "tenant_id": tenant_id},
@@ -873,7 +785,7 @@ async def _complete_batch_job(
     if not completed:
         await _log_batch_completion_not_advanced(job_id=job_id, tenant_id=tenant_id)
         return
-    await _deliver_batch_webhook(job_id=job_id, request=request, status="completed", tenant_id=tenant_id)
+    await webhooks.deliver_batch_webhook(job_id=job_id, request=request, status="completed", tenant_id=tenant_id)
 
     logger.info(
         f"Batch job {job_id} completed successfully",
@@ -917,7 +829,7 @@ async def _deliver_batch_webhook_quietly(
     """Best-effort terminal webhook; delivery failures never mask the job outcome."""
     with contextlib.suppress(Exception):
         webhook_request = _completion_request_with_fallback_item(request, request_payload)
-        await _deliver_batch_webhook(job_id=job_id, request=webhook_request, status=status, tenant_id=tenant_id)
+        await webhooks.deliver_batch_webhook(job_id=job_id, request=webhook_request, status=status, tenant_id=tenant_id)
 
 
 async def process_batch_job(
@@ -1404,7 +1316,7 @@ async def process_provider_batch_submission(
         )
         if await mark_failed(ownership, str(exc)):
             webhook_request = _completion_request_with_fallback_item(request, request_payload)
-            await _deliver_batch_webhook(
+            await webhooks.deliver_batch_webhook(
                 job_id=job_id,
                 request=webhook_request,
                 status="failed",
@@ -1534,7 +1446,9 @@ async def _poll_owned_provider_batch_job(
                     poll_result.item_results,
                 )
                 if failed:
-                    await _deliver_batch_webhook(job_id=job_id, request=request, status="failed", tenant_id=tenant_id)
+                    await webhooks.deliver_batch_webhook(
+                        job_id=job_id, request=request, status="failed", tenant_id=tenant_id
+                    )
                 return failed
             completed = await complete_provider_batch_poll(
                 ownership,
@@ -1542,7 +1456,9 @@ async def _poll_owned_provider_batch_job(
                 poll_result.item_results,
             )
             if completed:
-                await _deliver_batch_webhook(job_id=job_id, request=request, status="completed", tenant_id=tenant_id)
+                await webhooks.deliver_batch_webhook(
+                    job_id=job_id, request=request, status="completed", tenant_id=tenant_id
+                )
             return completed
         if isinstance(poll_result, ProviderBatchCancelled):
             accounting_retry = await _record_provider_batch_spend_or_release_for_retry(
@@ -1564,7 +1480,9 @@ async def _poll_owned_provider_batch_job(
                 poll_result.provider_metadata,
             )
             if cancelled:
-                await _deliver_batch_webhook(job_id=job_id, request=request, status="cancelled", tenant_id=tenant_id)
+                await webhooks.deliver_batch_webhook(
+                    job_id=job_id, request=request, status="cancelled", tenant_id=tenant_id
+                )
             return cancelled
         if isinstance(poll_result, ProviderBatchFailed):
             accounting_retry = await _record_provider_batch_spend_or_release_for_retry(
@@ -1587,7 +1505,9 @@ async def _poll_owned_provider_batch_job(
                 poll_result.item_results,
             )
             if failed:
-                await _deliver_batch_webhook(job_id=job_id, request=request, status="failed", tenant_id=tenant_id)
+                await webhooks.deliver_batch_webhook(
+                    job_id=job_id, request=request, status="failed", tenant_id=tenant_id
+                )
             return failed
         assert_never(poll_result)
     except BatchJobClaimLost:

@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, patch
 
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
+from framework.agents import shared_registry
 from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.agents.shared_registry import set_agent_registry
 import framework.batch.processor as processor_module
@@ -18,7 +21,7 @@ from framework.batch.processor import (
 )
 from framework.budget.providers import tenant_budget_context
 from framework.context.tool_context import clear_context as clear_tool_context, get_agent_name, get_auth_principal
-from framework.database.connection import set_current_tenant
+from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.identity.principal import PrincipalRef
 from framework.models.approval_models import ApprovalConfig
@@ -156,6 +159,18 @@ def _clear_runtime_context():
     clear_tool_context()
     yield
     clear_tool_context()
+
+
+@contextmanager
+def installed_agent_registry(registry: object, *, tenant: str) -> Iterator[None]:
+    """The worker's view at startup: the shared registry installed and the job's tenant bound."""
+    previous_tenant = get_current_tenant()
+    set_current_tenant(tenant)
+    try:
+        with shared_registry.agent_registry_slot.override(registry):
+            yield
+    finally:
+        set_current_tenant(previous_tenant)
 
 
 async def _event_stream(*events: Event):
@@ -339,7 +354,7 @@ async def test_process_async_job_uses_database_registry_for_parent_agent():
 
     with (
         patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
-        patch("framework.batch.processor._get_async_job_agent_registry", return_value=registry),
+        installed_agent_registry(registry, tenant="tenant_a"),
         patch("framework.agents.agent_factory.AgentFactory.create_from_db", new=AsyncMock()) as create_agent_mock,
         patch("framework.batch.processor.set_full_context"),
         patch("framework.batch.processor.clear_context"),
@@ -521,7 +536,7 @@ async def test_process_async_job_falls_back_to_agent_factory_when_registry_unava
 
     with (
         patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
-        patch("framework.batch.processor._get_async_job_agent_registry", return_value=registry),
+        installed_agent_registry(registry, tenant="tenant_a"),
         patch(
             "framework.agents.agent_factory.AgentFactory.create_from_db",
             new=AsyncMock(return_value=agent),
@@ -551,7 +566,7 @@ async def test_load_async_job_parent_agent_propagates_unexpected_registry_errors
     registry = _BrokenRegistry()
 
     with (
-        patch("framework.batch.processor._get_async_job_agent_registry", return_value=registry),
+        installed_agent_registry(registry, tenant="tenant_a"),
         patch("framework.agents.agent_factory.AgentFactory.create_from_db", new=AsyncMock()) as create_agent_mock,
         patch("framework.batch.processor.safe_increment") as safe_increment_mock,
         pytest.raises(RuntimeError, match="registry exploded"),
@@ -567,7 +582,7 @@ async def test_load_async_job_parent_agent_records_fallback_metric_only_after_su
     registry = _MissingRegistry()
 
     with (
-        patch("framework.batch.processor._get_async_job_agent_registry", return_value=registry),
+        installed_agent_registry(registry, tenant="tenant_a"),
         patch("framework.agents.agent_factory.AgentFactory.create_from_db", new=AsyncMock(return_value=None)),
         patch("framework.batch.processor.safe_increment") as safe_increment_mock,
         pytest.raises(AgentRegistryUnavailable, match="could not be loaded"),
@@ -582,7 +597,7 @@ async def test_load_async_job_parent_agent_wraps_fallback_database_errors():
     registry = _MissingRegistry()
 
     with (
-        patch("framework.batch.processor._get_async_job_agent_registry", return_value=registry),
+        installed_agent_registry(registry, tenant="tenant_a"),
         patch(
             "framework.agents.agent_factory.AgentFactory.create_from_db",
             new=AsyncMock(side_effect=SQLAlchemyError("connection lost")),
@@ -602,7 +617,7 @@ async def test_load_async_job_parent_agent_preserves_registry_failure_when_fallb
     registry = _UnavailableRegistry()
 
     with (
-        patch("framework.batch.processor._get_async_job_agent_registry", return_value=registry),
+        installed_agent_registry(registry, tenant="tenant_a"),
         patch("framework.agents.agent_factory.AgentFactory.create_from_db", new=AsyncMock(return_value=None)),
         patch("framework.batch.processor.safe_increment") as safe_increment_mock,
         pytest.raises(AgentRegistryUnavailable) as exc_info,
@@ -1269,9 +1284,10 @@ async def test_async_dispatch_rejects_invalid_explicit_ids_before_lookup(field_n
         "raw_args": '{"message":"find meetings","blocking":false}',
         field_name: field_value,
     }
+    registry = SimpleNamespace(get_agent_by_id=AsyncMock())
     with (
         patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
-        patch("framework.batch.processor._get_async_job_agent_registry") as registry,
+        installed_agent_registry(registry, tenant="tenant_a"),
         patch("framework.batch.processor.ConversationService.get_conversation", new=AsyncMock()) as conversation,
         patch("framework.agents.agent_factory.AgentFactory.create_from_db", new=AsyncMock()) as create_agent,
         patch("framework.batch.processor.process_sub_agent_job", new=AsyncMock()) as process_sub_agent_job_mock,
@@ -1285,7 +1301,7 @@ async def test_async_dispatch_rejects_invalid_explicit_ids_before_lookup(field_n
         )
 
     create_agent.assert_not_awaited()
-    registry.assert_not_called()
+    registry.get_agent_by_id.assert_not_awaited()
     conversation.assert_not_awaited()
     process_sub_agent_job_mock.assert_not_awaited()
 

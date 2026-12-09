@@ -7,6 +7,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import event, text
 
+from framework.agents import shared_registry
 from framework.agents.agent_factory import AgentFactory
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, AgentSubagents, AgentTools, ToolModel
@@ -602,7 +603,7 @@ async def test_all_build_callers_work_without_catalog_revision_selection(owned_t
             assert result.skipped is False and runs == [agent_id]
             assert await ConversationService.get_conversation_part(seed_part_id) is not None
         elif caller == "batch_fallback":
-            monkeypatch.setattr(processor, "_get_async_job_agent_registry", lambda: registry)
+            monkeypatch.setattr(shared_registry.agent_registry_slot, "value", registry)
             agent = await processor._load_async_job_parent_agent(agent_id)
             assert agent._db_agent_id == agent_id
         else:

@@ -15,7 +15,7 @@ import uuid
 import httpx
 import pytest
 
-from framework.batch import job_store, processor, provider_batch_pricing, provider_batches
+from framework.batch import job_store, processor, provider_batch_pricing, provider_batches, webhooks
 from framework.batch.job_store import PendingJobItem
 from framework.batch.models import CompletionRequest
 from framework.batch.provider_batches import (
@@ -1230,7 +1230,7 @@ def submission_flow(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(processor, "mark_provider_batch_submitted", flow.mark_submitted)
     monkeypatch.setattr(processor, "mark_failed", flow.mark_failed)
     monkeypatch.setattr(processor, "record_provider_attempt_failure", flow.record_failure)
-    monkeypatch.setattr(processor, "_deliver_batch_webhook", flow.deliver_webhook)
+    monkeypatch.setattr(webhooks, "deliver_batch_webhook", flow.deliver_webhook)
     monkeypatch.setattr(processor, "cancel_provider_batch", flow.cancel)
     return flow
 
@@ -1469,7 +1469,7 @@ async def test_submitted_provider_poll_routes_each_closed_result_branch(
     monkeypatch.setattr(processor, "fail_provider_batch_poll", fail_poll)
     monkeypatch.setattr(processor, "cancel_provider_batch_poll", cancel_poll)
     monkeypatch.setattr(processor, "verify_provider_poll_ownership", verify_ownership)
-    monkeypatch.setattr(processor, "_deliver_batch_webhook", deliver_webhook)
+    monkeypatch.setattr(webhooks, "deliver_batch_webhook", deliver_webhook)
 
     await processor.poll_submitted_provider_batch_job(
         ownership=ownership,
@@ -1549,7 +1549,7 @@ async def test_completed_legacy_provider_batch_is_accounted_then_terminally_fail
     monkeypatch.setattr(processor, "complete_provider_batch_poll", complete_poll)
     monkeypatch.setattr(processor, "fail_provider_batch_poll", fail_poll)
     monkeypatch.setattr(processor, "verify_provider_poll_ownership", AsyncMock(return_value=True))
-    monkeypatch.setattr(processor, "_deliver_batch_webhook", deliver_webhook)
+    monkeypatch.setattr(webhooks, "deliver_batch_webhook", deliver_webhook)
 
     await processor.poll_submitted_provider_batch_job(
         ownership=ownership,
@@ -1602,7 +1602,7 @@ async def test_failed_provider_batch_without_spend_evidence_stays_submitted(
     monkeypatch.setattr(processor, "release_provider_poll_lease", release)
     monkeypatch.setattr(processor, "fail_provider_batch_poll", fail)
     monkeypatch.setattr(processor, "verify_provider_poll_ownership", AsyncMock(return_value=True))
-    monkeypatch.setattr(processor, "_deliver_batch_webhook", AsyncMock())
+    monkeypatch.setattr(webhooks, "deliver_batch_webhook", AsyncMock())
 
     await processor.poll_submitted_provider_batch_job(
         ownership=ownership,
@@ -1655,7 +1655,7 @@ async def test_failed_provider_batch_accounts_partial_success_before_terminalizi
     monkeypatch.setattr(processor, "verify_provider_poll_ownership", AsyncMock(return_value=True))
     monkeypatch.setattr(processor, "_record_provider_batch_usage_event", record)
     monkeypatch.setattr(processor, "fail_provider_batch_poll", fail)
-    monkeypatch.setattr(processor, "_deliver_batch_webhook", AsyncMock())
+    monkeypatch.setattr(webhooks, "deliver_batch_webhook", AsyncMock())
 
     await processor.poll_submitted_provider_batch_job(
         ownership=ownership,
@@ -1773,7 +1773,7 @@ async def test_failed_xai_batch_records_exact_receipt_before_terminalizing(
     monkeypatch.setattr(processor, "verify_provider_poll_ownership", AsyncMock(return_value=True))
     monkeypatch.setattr(processor, "_record_provider_batch_usage_event", record)
     monkeypatch.setattr(processor, "fail_provider_batch_poll", fail)
-    monkeypatch.setattr(processor, "_deliver_batch_webhook", AsyncMock())
+    monkeypatch.setattr(webhooks, "deliver_batch_webhook", AsyncMock())
 
     await processor.poll_submitted_provider_batch_job(
         ownership=ownership,
@@ -1877,7 +1877,7 @@ async def test_submitted_provider_poll_keeps_polling_errors_outside_result_model
     monkeypatch.setattr(processor, "poll_provider_batch", AsyncMock(side_effect=poll_error))
     monkeypatch.setattr(processor, "release_provider_poll_lease", release_poll)
     monkeypatch.setattr(processor, "fail_provider_batch_poll", fail_poll)
-    monkeypatch.setattr(processor, "_deliver_batch_webhook", deliver_webhook)
+    monkeypatch.setattr(webhooks, "deliver_batch_webhook", deliver_webhook)
 
     await processor.poll_submitted_provider_batch_job(
         ownership=ownership,
@@ -1920,7 +1920,7 @@ async def test_completed_provider_poll_rejects_incomplete_results(monkeypatch: p
     monkeypatch.setattr(processor, "fail_provider_batch_poll", AsyncMock())
     monkeypatch.setattr(processor, "release_provider_poll_lease", release_poll)
     monkeypatch.setattr(processor, "verify_provider_poll_ownership", AsyncMock(return_value=True))
-    monkeypatch.setattr(processor, "_deliver_batch_webhook", AsyncMock())
+    monkeypatch.setattr(webhooks, "deliver_batch_webhook", AsyncMock())
 
     await processor.poll_submitted_provider_batch_job(
         ownership=ownership,
@@ -1972,7 +1972,7 @@ async def test_completed_openai_provider_poll_records_batch_usage(monkeypatch: p
         saved_results.extend(results)
         return True
 
-    async def _deliver_batch_webhook(**_kwargs: Any) -> None:
+    async def _fake_deliver_batch_webhook(**_kwargs: Any) -> None:
         return None
 
     async def _record_llm_usage_event(**kwargs: Any) -> bool:
@@ -1982,7 +1982,7 @@ async def test_completed_openai_provider_poll_records_batch_usage(monkeypatch: p
     monkeypatch.setattr(processor, "poll_provider_batch", _poll_provider_batch)
     monkeypatch.setattr(processor, "complete_provider_batch_poll", _complete_provider_batch_poll)
     monkeypatch.setattr(processor, "verify_provider_poll_ownership", AsyncMock(return_value=True))
-    monkeypatch.setattr(processor, "_deliver_batch_webhook", _deliver_batch_webhook)
+    monkeypatch.setattr(webhooks, "deliver_batch_webhook", _fake_deliver_batch_webhook)
     monkeypatch.setattr(usage_recording, "record_llm_usage_event", _record_llm_usage_event)
 
     await processor.poll_submitted_provider_batch_job(
@@ -2844,12 +2844,12 @@ async def test_submitted_provider_poll_marks_invalid_payload_failed(monkeypatch:
         failed_errors.append(error)
         return True
 
-    async def _deliver_batch_webhook(**_kwargs: Any) -> None:
+    async def _fake_deliver_batch_webhook(**_kwargs: Any) -> None:
         raise AssertionError("invalid request payloads cannot deliver completion webhooks")
 
     monkeypatch.setattr(processor, "poll_provider_batch", _poll_provider_batch)
     monkeypatch.setattr(processor, "fail_provider_batch_poll", _fail_provider_batch_poll)
-    monkeypatch.setattr(processor, "_deliver_batch_webhook", _deliver_batch_webhook)
+    monkeypatch.setattr(webhooks, "deliver_batch_webhook", _fake_deliver_batch_webhook)
 
     await processor.poll_submitted_provider_batch_job(
         ownership=ownership,
