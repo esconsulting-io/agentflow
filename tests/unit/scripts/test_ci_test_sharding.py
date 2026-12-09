@@ -14,8 +14,10 @@ from scripts.ci_test_sharding import (
     RecordedDurations,
     balanced_shard_assignments,
     fail_selected_skip,
+    front_load_slow_tests,
     plan_serial_modules,
     unit_module_assignments,
+    worksteal_slice_sizes,
 )
 from scripts.merge_ci_junit import merge_junit_reports
 
@@ -181,6 +183,68 @@ def test_unit_shards_keep_modules_whole_and_balance_their_summed_durations() -> 
     assert set(assignments) == {nodeid.split("::")[0] for nodeid in nodeids}
     heavy_shard = assignments["tests/unit/test_module_0.py"]
     assert [module for module, shard in assignments.items() if shard == heavy_shard] == ["tests/unit/test_module_0.py"]
+
+
+class _FakeWorker:
+    """Just enough of an xdist ``WorkerController`` for the worksteal scheduler's first distribution."""
+
+    shutting_down = False
+
+    def __init__(self) -> None:
+        self.sent: list[int] = []
+
+    def send_runtest_some(self, indices: list[int]) -> None:
+        self.sent.extend(indices)
+
+
+def _first_worksteal_slices(collection: list[str], worker_count: int) -> list[list[str]]:
+    """The slices pytest-xdist's own worksteal scheduler sends each idle worker first."""
+
+    from xdist.scheduler.worksteal import WorkStealingScheduling
+
+    scheduler = WorkStealingScheduling.__new__(WorkStealingScheduling)
+    workers = [_FakeWorker() for _ in range(worker_count)]
+    scheduler.node2pending = {worker: [] for worker in workers}
+    scheduler.pending = list(range(len(collection)))
+    scheduler.collection = collection
+    scheduler.steal_requested_from_node = None
+    scheduler.check_schedule()
+    return [[collection[index] for index in worker.sent] for worker in workers]
+
+
+@pytest.mark.parametrize(("item_count", "worker_count"), [(100, 8), (101, 8), (7, 3), (16052, 8)])
+def test_slice_sizes_match_the_worksteal_scheduler(item_count: int, worker_count: int) -> None:
+    collection = [f"t{index}" for index in range(item_count)]
+
+    slices = _first_worksteal_slices(collection, worker_count)
+
+    assert [len(chunk) for chunk in slices] == worksteal_slice_sizes(item_count=item_count, worker_count=worker_count)
+
+
+def test_every_worksteal_worker_starts_with_its_share_of_the_slow_tests() -> None:
+    nodeids = [f"tests/unit/test_module_{module}.py::test_case_{case}" for module in range(10) for case in range(10)]
+    slow = {nodeids[99]: 40.0, nodeids[98]: 20.0, nodeids[97]: 15.0, nodeids[96]: 10.0, nodeids[5]: 5.0}
+    durations = RecordedDurations(default_seconds=0.01, seconds={**slow, nodeids[0]: 0.5})
+
+    ordered = front_load_slow_tests(nodeids=nodeids, durations=durations, worker_count=4)
+    slices = _first_worksteal_slices(ordered, 4)
+
+    assert sorted(ordered) == sorted(nodeids)
+    assert [chunk[0] for chunk in slices] == [nodeids[99], nodeids[98], nodeids[97], nodeids[96]]
+    # The fifth slow test joins the slice with the least slow time, right behind its first test.
+    assert slices[3][:2] == [nodeids[96], nodeids[5]]
+    # Every other test keeps its collection order.
+    assert [nodeid for nodeid in ordered if nodeid not in slow] == [nodeid for nodeid in nodeids if nodeid not in slow]
+
+
+def test_front_loading_changes_nothing_without_several_workers_or_slow_tests() -> None:
+    nodeids = [f"tests/unit/test_a.py::test_{index}" for index in range(20)]
+    slow = RecordedDurations(default_seconds=0.01, seconds={nodeids[-1]: 30.0})
+    fast = RecordedDurations(default_seconds=0.01, seconds={nodeids[-1]: 0.2})
+
+    assert front_load_slow_tests(nodeids=nodeids, durations=slow, worker_count=0) == nodeids
+    assert front_load_slow_tests(nodeids=nodeids, durations=slow, worker_count=1) == nodeids
+    assert front_load_slow_tests(nodeids=nodeids, durations=fast, worker_count=8) == nodeids
 
 
 def test_unit_mode_fails_on_a_serial_marker_under_a_parallel_root(tmp_path: Path) -> None:

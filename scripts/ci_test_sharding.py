@@ -158,6 +158,71 @@ def unit_module_assignments(
     )
 
 
+SLOW_TEST_SECONDS = 1.0
+
+
+def worksteal_slice_sizes(*, item_count: int, worker_count: int) -> list[int]:
+    """How many tests pytest-xdist's worksteal scheduler first sends each worker, in order.
+
+    Mirrors ``WorkStealingScheduling.check_schedule``: every worker starts idle, and each in turn receives
+    ``len(pending) // workers_remaining`` contiguous tests from the front of the collection.
+    """
+
+    sizes: list[int] = []
+    remaining = item_count
+    for index in range(worker_count):
+        size = remaining // (worker_count - index)
+        sizes.append(size)
+        remaining -= size
+    return sizes
+
+
+def front_load_slow_tests(
+    *, nodeids: list[str], durations: RecordedDurations, worker_count: int, slow_seconds: float = SLOW_TEST_SECONDS
+) -> list[str]:
+    """Reorder ``nodeids`` so every worksteal worker starts its slice with its share of the slow tests.
+
+    Worksteal sends each worker one contiguous slice and idle workers steal from the END of a busy worker's
+    queue, so a slow test near the end of a slice starts last and leaves the other workers idle while it
+    runs. Here the tests recorded at ``slow_seconds`` or more go to the slices longest first, each to the
+    slice with the least slow time so far, at the front of that slice. Every other test keeps its
+    collection order. The order depends only on the inputs, so every worker collects the same sequence.
+    """
+
+    if worker_count < 2 or len(nodeids) < worker_count:
+        return list(nodeids)
+    slow = sorted(
+        (nodeid for nodeid in nodeids if durations.seconds.get(nodeid, 0.0) >= slow_seconds),
+        key=lambda nodeid: (-durations.seconds[nodeid], nodeid),
+    )
+    if not slow:
+        return list(nodeids)
+    sizes = worksteal_slice_sizes(item_count=len(nodeids), worker_count=worker_count)
+    loads = [0.0] * worker_count
+    slices: list[list[str]] = [[] for _ in range(worker_count)]
+    for nodeid in slow:
+        open_slices = [index for index in range(worker_count) if len(slices[index]) < sizes[index]]
+        index = min(open_slices, key=lambda candidate: (loads[candidate], candidate))
+        slices[index].append(nodeid)
+        loads[index] += durations.seconds[nodeid]
+    slow_ids = set(slow)
+    rest = iter(nodeid for nodeid in nodeids if nodeid not in slow_ids)
+    ordered: list[str] = []
+    for index, slow_in_slice in enumerate(slices):
+        ordered.extend(slow_in_slice)
+        ordered.extend(next(rest) for _ in range(sizes[index] - len(slow_in_slice)))
+    return ordered
+
+
+def _xdist_worker_count() -> int:
+    """The worker count inside a pytest-xdist worker (which sets ``PYTEST_XDIST_WORKER_COUNT``), else 0."""
+
+    try:
+        return int(os.environ.get("PYTEST_XDIST_WORKER_COUNT", "0"))
+    except ValueError:
+        return 0
+
+
 _TEST_FUNCTION = re.compile(r"^\s*(?:async\s+)?def\s+test", re.MULTILINE)
 
 
@@ -365,14 +430,26 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         ]
     else:
         candidates = [item for item in items if is_parallel_test_path(item_paths[item])]
+        unit_durations = RecordedDurations.load(UNIT_DURATIONS_PATH)
         module_shards = unit_module_assignments(
             nodeids=(item.nodeid for item in candidates),
-            durations=RecordedDurations.load(UNIT_DURATIONS_PATH),
+            durations=unit_durations,
             shard_total=shard_config.unit_shard_total,
         )
         selected = [
             item for item in candidates if module_shards[item.nodeid.split("::", 1)[0]] == shard_config.unit_shard_index
         ]
+        # One unit job across xdist workers: start the slow tests first so none of them runs alone at the end.
+        by_nodeid = {item.nodeid: item for item in selected}
+        if len(by_nodeid) == len(selected):
+            selected = [
+                by_nodeid[nodeid]
+                for nodeid in front_load_slow_tests(
+                    nodeids=[item.nodeid for item in selected],
+                    durations=unit_durations,
+                    worker_count=_xdist_worker_count(),
+                )
+            ]
     selected_ids = {id(item) for item in selected}
     deselected = [item for item in items if id(item) not in selected_ids]
 
