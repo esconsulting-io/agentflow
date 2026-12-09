@@ -1292,7 +1292,7 @@ async def test_provider_submission_without_an_owner_fails_before_admission(
 async def test_provider_submission_budget_denial_fails_the_job_without_any_send(
     submission_flow: SimpleNamespace,
 ) -> None:
-    from framework.llm.litellm_service import BudgetLimitReached
+    from framework.budget.errors import BudgetLimitReached
 
     submission_flow.admit.side_effect = BudgetLimitReached()
 

@@ -9,6 +9,7 @@ import pytest
 
 from framework.billing import dispatch_admission, provider_charge_plan as charge_plans, provider_usage_pricing
 from framework.billing.attempt_price_snapshot import AttemptPriceSnapshot
+from framework.billing.errors import ModelPricingMissingError
 from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
 from framework.extensions import ExtensionModelPricingSource, register_platform_model_policy
 from framework.extensions.contributions import extension_contribution_registry
@@ -145,7 +146,7 @@ async def test_extension_pricing_accepts_legacy_scope_bound_credentials(monkeypa
 
 
 async def test_registered_pricing_digest_rejects_later_schedule_mutation(monkeypatch) -> None:
-    from framework.llm import litellm_service, model_registry
+    from framework.llm import model_registry
 
     _register_priced_model()
     monkeypatch.setattr(
@@ -156,7 +157,7 @@ async def test_registered_pricing_digest_rejects_later_schedule_mutation(monkeyp
     assert spec.cost_per_1k_tokens is not None
     spec.cost_per_1k_tokens["input"] = Decimal("99")
 
-    with pytest.raises(litellm_service.ModelPricingMissingError):
+    with pytest.raises(ModelPricingMissingError):
         await charge_plans.capture_provider_charge_plan(
             tenant_id="tenant-fabrikam",
             model=_MODEL,
@@ -309,7 +310,6 @@ async def test_future_extension_schedule_is_unavailable_in_listing_and_dispatch(
     from dataclasses import replace
 
     from framework.billing import extension_model_pricing_authority as authority
-    from framework.llm import litellm_service
     from framework.services.tenant_llm_service import TenantLLMService
 
     _register_priced_model()
@@ -320,7 +320,7 @@ async def test_future_extension_schedule_is_unavailable_in_listing_and_dispatch(
         "tenant-fabrikam", [_MODEL], credential_mode="platform"
     )
     assert details[_MODEL].priceable is False
-    with pytest.raises(litellm_service.ModelPricingMissingError):
+    with pytest.raises(ModelPricingMissingError):
         await charge_plans.capture_provider_charge_plan(
             tenant_id="tenant-fabrikam",
             model=_MODEL,

@@ -84,10 +84,7 @@ from framework.billing.bedrock_billing_dimensions import (
 )
 from framework.billing.errors import (
     LLMUsageAccountingError,
-    ModelPricingMissingError as ModelPricingMissingError,
-    ProviderBillableUsageMissingError as ProviderBillableUsageMissingError,
     ProviderChargeUnknownError,
-    ProviderCostReceiptMissingError as ProviderCostReceiptMissingError,
     StreamTokenCountingError,
 )
 from framework.billing.execution_charges import (
@@ -124,13 +121,8 @@ from framework.billing.usage_recording import (
     _resolve_usage_conversation_id,
     resolve_usage_event_key,
 )
-
-# Public exceptions raised by LiteLLMService are also importable from its module.
 from framework.budget.errors import (
     BudgetEnforcementUnavailable,
-    BudgetLimitReached as BudgetLimitReached,
-    RunBudgetReached as RunBudgetReached,
-    UserBudgetLimitReached as UserBudgetLimitReached,
 )
 from framework.cancellation import OperationCancelled, await_with_cancellation
 from framework.context.tool_context import (

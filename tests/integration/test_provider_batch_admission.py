@@ -15,6 +15,7 @@ from framework.batch.models import CompletionRequest
 from framework.billing import provider_charge_plan as charge_plans
 from framework.billing.attempt_price_snapshot import AttemptPriceSnapshot
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
+from framework.budget.errors import BudgetLimitReached
 from framework.budget.funder_policy_changes import deliver_funder_policy_change, prepare_funder_policy_change_in_session
 from framework.identity.principal import PrincipalRef
 from framework.llm import litellm_service as llm
@@ -191,7 +192,7 @@ async def test_provider_batch_over_its_funders_cap_is_refused_before_any_hold(mo
         monkeypatch.setattr(funder_runtime.funder_runtime, "authority", authority)
         fence = await _policy_cap(sessions, authority, fence, "0")
 
-        with pytest.raises(llm.BudgetLimitReached):
+        with pytest.raises(BudgetLimitReached):
             await _admit(monkeypatch, context)
 
         async with sessions() as session:

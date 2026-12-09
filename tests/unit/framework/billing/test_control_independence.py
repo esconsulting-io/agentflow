@@ -3,9 +3,10 @@ from types import SimpleNamespace
 import pytest
 
 from config import settings
+from framework.billing.errors import ProviderBillableUsageMissingError
 from framework.billing.provider_usage_pricing import require_rate_card_provider_usage
 from framework.billing.usage_recording import require_provider_execution_accounting
-from framework.llm.litellm_service import LLMUsageAccountingError, ProviderBillableUsageMissingError
+from framework.llm.litellm_service import LLMUsageAccountingError
 
 
 def test_missing_control_url_does_not_disable_provider_meter_validation(monkeypatch):

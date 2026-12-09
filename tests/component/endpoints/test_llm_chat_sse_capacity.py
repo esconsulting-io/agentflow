@@ -11,7 +11,7 @@ import pytest
 
 from app.endpoints import llm
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
-from framework.llm.litellm_service import UserBudgetLimitReached
+from framework.budget.errors import UserBudgetLimitReached
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.sse_capacity import install_sse_capacity
 

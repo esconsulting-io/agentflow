@@ -545,8 +545,8 @@ async def test_uncertain_embedding_settlement_failure_is_fail_closed():
 
 
 async def test_embed_query_blocks_unpriced_model_before_provider_dispatch():
+    from framework.billing.errors import ModelPricingMissingError
     from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
-    from framework.llm.litellm_service import ModelPricingMissingError
 
     current_tenant_id.set("usage-tenant")
     embedder = LiteLLMEmbedder(model="custom/unpriced-embedder")

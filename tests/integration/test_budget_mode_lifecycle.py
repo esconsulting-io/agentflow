@@ -19,6 +19,7 @@ from config import settings as config
 from framework.billing.canonical_json import canonical_json_digest
 from framework.budget import funder_runtime
 from framework.budget.context import BudgetContext, BudgetSubject
+from framework.budget.errors import BudgetLimitReached
 from framework.budget.funder_delivery import deliver_funder_events
 from framework.budget.funder_first_use import ensure_runtime_fence
 from framework.database.migration_models import ScopedConfigOverrideModel
@@ -30,7 +31,6 @@ from framework.extensions.budget_context import (
     restore_budget_contributions,
     snapshot_budget_contributions,
 )
-from framework.llm import litellm_service as llm
 from framework.llm.providers import litellm_transport
 from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
 from framework.services.scoped_config_override_service import ScopedConfigOverrideService
@@ -196,7 +196,7 @@ async def test_mode_save_refresh_and_chat_preserve_each_funders_money(monkeypatc
                 refreshed = await client.post("/admin/budget/prepare")
                 assert refreshed.status_code == 200, refreshed.text
                 assert refreshed.json()["primary_budget"]["over_limit"] is True
-                with pytest.raises(llm.BudgetLimitReached):
+                with pytest.raises(BudgetLimitReached):
                     await dispatch(await context())
                 latest = await funder_runtime.load_runtime_fence(
                     sessions, context=await context(), instant=datetime.now(timezone.utc)

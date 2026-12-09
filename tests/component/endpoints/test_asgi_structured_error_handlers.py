@@ -7,12 +7,8 @@ import pytest
 from starlette.requests import Request
 
 import app.asgi as asgi
-from framework.llm.litellm_service import (
-    BudgetLimitReached,
-    LLMRateLimitExceeded,
-    RunBudgetReached,
-    UserBudgetLimitReached,
-)
+from framework.budget.errors import BudgetLimitReached, RunBudgetReached, UserBudgetLimitReached
+from framework.llm.litellm_service import LLMRateLimitExceeded
 from framework.llm.reasoning import (
     ReasoningBudgetTooLargeError,
     ReasoningNotSupportedError,

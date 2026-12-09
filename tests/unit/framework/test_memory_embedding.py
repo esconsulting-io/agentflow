@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from config.settings import DEFAULT_EMBEDDING_MODEL
+from framework.billing.errors import ModelPricingMissingError
 from framework.memory import embedding
 from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS
 
@@ -90,7 +91,7 @@ async def test_memory_preflight_uses_materialized_embedding_card_without_paid_di
     if embedding_priced:
         await embedding.validate_memory_embedding_pricing("memory-tenant")
     else:
-        with pytest.raises(litellm_service.ModelPricingMissingError, match="text-embedding-3-small"):
+        with pytest.raises(ModelPricingMissingError, match="text-embedding-3-small"):
             await embedding.validate_memory_embedding_pricing("memory-tenant")
 
     resolve.assert_awaited_once_with("memory-tenant", "openai/text-embedding-3-small")

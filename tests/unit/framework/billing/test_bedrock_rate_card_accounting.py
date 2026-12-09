@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from framework.billing import provider_charge_plan as charge_plans
+from framework.billing.errors import ModelPricingMissingError
 from framework.billing.provider_rate_cards import (
     ProviderRateCard,
     ProviderRateCardMissingEntryError,
@@ -122,7 +123,6 @@ def test_bedrock_served_profile_resolves_using_captured_provider(model):
 
 
 async def test_bedrock_predispatch_requires_complete_route_and_eligible_cache_ttl(monkeypatch):
-    from framework.llm import litellm_service
 
     dimensions = _dimensions("us-east-1", "in_region")
     complete_card = _card(
@@ -153,7 +153,7 @@ async def test_bedrock_predispatch_requires_complete_route_and_eligible_cache_tt
         _entry("cached_input_tokens", "0.3"),
         _entry("cache_write_input_tokens", "3.75", cache_ttl="5m"),
     )
-    with pytest.raises(litellm_service.ModelPricingMissingError):
+    with pytest.raises(ModelPricingMissingError):
         await charge_plans.capture_provider_charge_plan(
             model=_MODEL,
             operation="chat_completion",
@@ -168,7 +168,7 @@ async def test_bedrock_predispatch_requires_complete_route_and_eligible_cache_tt
         _entry("cached_input_tokens", "0.3"),
         _entry("cache_write_input_tokens", "7.5", cache_ttl="1h"),
     )
-    with pytest.raises(litellm_service.ModelPricingMissingError):
+    with pytest.raises(ModelPricingMissingError):
         await charge_plans.capture_provider_charge_plan(
             model=_MODEL,
             operation="chat_completion",

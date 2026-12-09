@@ -14,6 +14,7 @@ import sqlalchemy as sa
 
 from config import settings as config
 from framework.billing import dispatch_admission
+from framework.budget.errors import BudgetLimitReached
 from framework.budget.funder_policy_changes import deliver_funder_policy_change, prepare_funder_policy_change_in_session
 from framework.llm import litellm_service as llm
 from framework.llm.providers import litellm_transport
@@ -163,7 +164,7 @@ async def test_chat_service_checks_real_admission_before_provider_sdk(
                 context=LLMUsageContext(budget_context=context),
             )
 
-        with pytest.raises(llm.BudgetLimitReached):
+        with pytest.raises(BudgetLimitReached):
             await chat()
         provider.assert_not_awaited()
         async with sessions() as session:
@@ -341,7 +342,7 @@ async def test_dispatch_gate_denies_then_allows_after_cap_increase_without_reset
 
         first = await dispatch()
         assert first is not None
-        with pytest.raises(llm.BudgetLimitReached):
+        with pytest.raises(BudgetLimitReached):
             await dispatch()
         assert (await authority.read(fence)).reserved_usd == Decimal("0.25025")
         async with sessions() as session:
@@ -438,7 +439,7 @@ async def test_concurrent_pooled_chats_share_one_cap_without_blocking_independen
                     )
                     assert attempt is not None
                     return "allowed"
-                except llm.BudgetLimitReached:
+                except BudgetLimitReached:
                     return "denied"
 
             outcomes = await asyncio.gather(*(dispatch(context) for context in pooled), dispatch(independent))

@@ -27,10 +27,10 @@ from openai import AsyncOpenAI
 import pytest
 
 from framework.billing import provider_usage_pricing
+from framework.billing.errors import ProviderCostReceiptMissingError
 from framework.llm.capacity import ProviderCapacity
 from framework.llm.litellm_service import (
     REASONING_PROVENANCE_KEY,
-    ProviderCostReceiptMissingError,
     _fence_reasoning_artifacts,
     _strip_internal_message_keys,
 )
@@ -848,7 +848,7 @@ async def test_terminal_provider_receipt_is_booked_when_consumer_closes_after_fi
 @pytest.mark.asyncio
 async def test_production_rate_card_stream_rejects_locally_counted_tokens(service, monkeypatch):
     """Direct-provider spend requires provider usage, never locally inferred token counts."""
-    from framework.llm.litellm_service import ProviderBillableUsageMissingError
+    from framework.billing.errors import ProviderBillableUsageMissingError
 
     async def _stream_without_usage():
         yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="answer"))])

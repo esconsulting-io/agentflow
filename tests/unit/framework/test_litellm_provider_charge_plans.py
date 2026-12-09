@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from framework.billing import provider_charge_plan as charge_plans, provider_usage_recording
+from framework.billing.errors import ModelPricingMissingError
 from framework.llm.capacity import ProviderCapacity
 
 
@@ -157,7 +158,6 @@ async def test_gemini_charge_plan_uses_google_billing_provider(monkeypatch):
 
 async def test_direct_provider_charge_plan_rejects_incomplete_card_before_dispatch(monkeypatch):
     from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
-    from framework.llm import litellm_service
 
     card = ProviderRateCard(
         rate_card_id="provider-rate-card:test:openai:incomplete",
@@ -181,7 +181,7 @@ async def test_direct_provider_charge_plan_rejects_incomplete_card_before_dispat
     )
     monkeypatch.setattr("framework.billing.provider_charge_plan._code_catalog_rate_card", lambda **_kwargs: card)
 
-    with pytest.raises(litellm_service.ModelPricingMissingError):
+    with pytest.raises(ModelPricingMissingError):
         await charge_plans.capture_provider_charge_plan(
             model="openai/gpt-5.4-mini",
             operation="chat_completion",
@@ -312,7 +312,6 @@ def test_published_cache_meters_keep_exact_rate_card_provenance() -> None:
 
 async def test_chat_rejects_unresolved_rate_dimension_before_provider_dispatch(monkeypatch):
     from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
-    from framework.llm import litellm_service
     from framework.llm.litellm_service import LiteLLMService
 
     model = "openai/gpt-5.4-mini"
@@ -359,7 +358,7 @@ async def test_chat_rejects_unresolved_rate_dimension_before_provider_dispatch(m
         patch("framework.services.llm_request_snapshot_service.record_llm_request_snapshot", new=AsyncMock()),
         patch("framework.billing.usage_recording.record_provider_attempt_failure", new=AsyncMock()),
         patch("framework.llm.providers.litellm_transport.litellm") as provider,
-        pytest.raises(litellm_service.ModelPricingMissingError),
+        pytest.raises(ModelPricingMissingError),
     ):
         provider.get_supported_openai_params.return_value = ["temperature", "stream"]
         provider.acompletion = AsyncMock(side_effect=AssertionError("provider dispatch must not run"))
@@ -486,9 +485,9 @@ async def test_bedrock_profile_charge_plan_uses_dispatch_model_capabilities(monk
 
 
 def test_preflight_rejects_dynamic_tier_missing_from_any_mandatory_meter():
+    from framework.billing.errors import ModelPricingMissingError
     from framework.billing.provider_charge_plan import _preflight_provider_rate_card
     from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
-    from framework.llm.litellm_service import ModelPricingMissingError
 
     model = "openai/gpt-5.4-mini"
     effective_at = datetime(2026, 8, 23, tzinfo=timezone.utc)

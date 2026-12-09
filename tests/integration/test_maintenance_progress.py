@@ -1239,7 +1239,7 @@ async def test_claimable_check_failure_preserves_one_conservative_wakeup(
 async def test_wiki_missing_pricing_reaches_outer_circuit_and_releases_no_dispatch_claim(
     maintenance_conversation, processing_tenant, monkeypatch
 ):
-    from framework.llm.litellm_service import ModelPricingMissingError
+    from framework.billing.errors import ModelPricingMissingError
 
     db, identity, user = maintenance_conversation
     captured = []

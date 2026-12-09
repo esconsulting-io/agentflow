@@ -12,11 +12,11 @@ from framework.billing import dispatch_admission
 from framework.billing.attempt_funding import AttemptFundingEvidence
 from framework.billing.attempt_price_snapshot import AttemptPriceRate, AttemptPriceSnapshot
 from framework.billing.provider_dispatch_attempt import arm_provider_dispatch_attempt
+from framework.budget.errors import BudgetLimitReached, RunBudgetReached
 from framework.budget.funder_authority import AuthorityUnavailable, ReservationDenied
 from framework.budget.funder_delivery import deliver_funder_events
 from framework.budget.run_budget import RunBudget, RunCounter, RunRedisCounter, RunReservationDenied
 from framework.budget.user_redis import UserCounter, UserRedisCounter
-from framework.llm import litellm_service as llm
 from framework.llm.providers import litellm_transport
 from tests.integration.test_durable_attempt_evidence import mark_historical_dispatch
 from tests.integration.test_funder_recovery import recovery_stack
@@ -417,7 +417,7 @@ async def test_run_and_monthly_caps_each_deny_when_tighter_with_distinct_errors(
 
         tight_run = _run_budget("0.30")
         assert await dispatch(tight_run) is not None
-        with pytest.raises(llm.RunBudgetReached) as run_denial:
+        with pytest.raises(RunBudgetReached) as run_denial:
             await dispatch(tight_run)
         assert str(run_denial.value.__cause__) == "run_capacity"
         assert str(run_denial.value) == (
@@ -428,7 +428,7 @@ async def test_run_and_monthly_caps_each_deny_when_tighter_with_distinct_errors(
 
         roomy_run = _run_budget("5")
         assert await dispatch(roomy_run) is not None
-        with pytest.raises(llm.BudgetLimitReached) as monthly_denial:
+        with pytest.raises(BudgetLimitReached) as monthly_denial:
             await dispatch(roomy_run)
         assert str(monthly_denial.value.__cause__) == "user_capacity"
 

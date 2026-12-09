@@ -1094,7 +1094,7 @@
       "framework/batch/processor.py": 3874,
       "framework/database/_conversation_parts_mixin.py": 2187,
       "framework/database/postgresql.py": 5667,
-      "framework/llm/litellm_service.py": 6158,
+      "framework/llm/litellm_service.py": 6150,
       "framework/mcp/service.py": 2444,
       "framework/services/conversation_service.py": 2486,
       "framework/services/evaluation_run_service.py": 2935,
@@ -1106,7 +1106,6 @@
     },
     "ORG-2/re-export-shim": {
       "config/settings.py": 3,
-      "framework/llm/litellm_service.py": 6,
       "framework/registry.py": 1
     },
     "ORG-2/re-export-shim-waived": {},

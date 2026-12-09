@@ -50,6 +50,7 @@ from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt,
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.budget import funder_runtime
 from framework.budget.context import BudgetSubject
+from framework.budget.errors import BudgetLimitReached, UserBudgetLimitReached
 from framework.budget.funder_delivery import deliver_funder_events
 from framework.budget.funder_policy_changes import deliver_funder_policy_change, prepare_funder_policy_change_in_session
 from framework.budget.providers import tenant_budget_context
@@ -1544,7 +1545,7 @@ async def test_controlled_failures_stay_distinct_through_api_worker_report_and_r
             try:
                 # The expensive route reserves at least $10 against a $3 cap.
                 await admit(conversation_id, max_tokens=10_000, expensive=True)
-            except (llm.BudgetLimitReached, llm.BudgetEnforcementUnavailable) as exc:
+            except (BudgetLimitReached, llm.BudgetEnforcementUnavailable) as exc:
                 return exc
             finally:
                 monkeypatch.setattr(funder_runtime.funder_runtime, "authority", authority)
@@ -4144,7 +4145,7 @@ class _MeteredProviderLLM(MockLLMService):
     async def create_chat_completion(self, *args, messages, model, context=None, **kwargs):
         judge = self._is_judge(messages)
         if not judge and model == _REFUSED_MODEL:
-            raise llm.UserBudgetLimitReached()
+            raise UserBudgetLimitReached()
         attempt = await dispatch_admission.arm_provider_dispatch_accounting(
             tenant_id=get_tenant_id(),
             model=_ANSWERING_MODEL,

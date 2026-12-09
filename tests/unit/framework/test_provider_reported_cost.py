@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from framework.billing import provider_usage_pricing, provider_usage_recording
+from framework.billing.errors import ModelPricingMissingError, ProviderCostReceiptMissingError
 
 
 def _receipt_charge_plan(model: str):
@@ -89,7 +90,6 @@ def test_non_stream_rate_card_accounting_canonicalizes_catalog_only_bare_served_
 def test_runtime_rate_card_accounting_rejects_ambiguous_registered_variant() -> None:
     from framework.billing.provider_charge_plan import ProviderChargePlan
     from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
-    from framework.llm import litellm_service
 
     effective_at = datetime(2026, 8, 23, tzinfo=timezone.utc)
     models = ("openai/gpt-5.4-mini", "openai/gpt-5.4-mini-2026-03-17")
@@ -124,7 +124,7 @@ def test_runtime_rate_card_accounting_rejects_ambiguous_registered_variant() -> 
         rate_card=card,
     )
 
-    with pytest.raises(litellm_service.ModelPricingMissingError, match="gpt-5.4-mini-2026-03-17"):
+    with pytest.raises(ModelPricingMissingError, match="gpt-5.4-mini-2026-03-17"):
         provider_usage_pricing.rate_card_accounting_model_name(
             "gpt-5.4-mini-2026-03-17",
             charge_plan=plan,
@@ -460,7 +460,7 @@ def test_exact_receipt_without_local_rate_table_persists_authoritative_total(mod
     ],
 )
 def test_exact_receipt_provider_fails_before_local_rate_calculation(model, usage):
-    from framework.llm.litellm_service import ProviderCostReceiptMissingError
+    from framework.billing.errors import ProviderCostReceiptMissingError
 
     with pytest.raises(ProviderCostReceiptMissingError):
         provider_usage_pricing.cost_breakdown_for_exact_model(
@@ -477,7 +477,6 @@ def test_exact_receipt_provider_fails_before_local_rate_calculation(model, usage
 
 @pytest.mark.parametrize("model", ["openrouter/openai/gpt-5.4-nano", "xai/grok-4"])
 async def test_raw_exact_receipt_completion_without_receipt_fails_without_recording_usage(model):
-    from framework.llm import litellm_service
 
     response = SimpleNamespace(
         id="generation-raw-missing-receipt",
@@ -486,7 +485,7 @@ async def test_raw_exact_receipt_completion_without_receipt_fails_without_record
     )
     with (
         patch("framework.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as record_usage,
-        pytest.raises(litellm_service.ProviderCostReceiptMissingError),
+        pytest.raises(ProviderCostReceiptMissingError),
     ):
         await provider_usage_recording.record_raw_chat_completion_usage(
             tenant_id="tenant-a",

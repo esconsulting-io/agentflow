@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from framework.billing import provider_usage_pricing
+from framework.billing.errors import ModelPricingMissingError
 from framework.llm.capacity import ProviderCapacity
 
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
@@ -270,7 +271,8 @@ def test_extract_reasoning_tokens_rejects_malformed_present_values(field):
 
 
 async def test_create_chat_completion_blocks_unpriced_models_before_provider_call():
-    from framework.llm.litellm_service import LiteLLMService, ModelPricingMissingError
+    from framework.billing.errors import ModelPricingMissingError
+    from framework.llm.litellm_service import LiteLLMService
 
     svc = LiteLLMService.__new__(LiteLLMService)
     svc.default_model = "openai/unpriced-model"
@@ -306,7 +308,8 @@ async def test_create_chat_completion_blocks_unpriced_models_before_provider_cal
 
 
 async def test_create_chat_completion_blocks_unpriced_service_tier_before_provider_call():
-    from framework.llm.litellm_service import LiteLLMService, ModelPricingMissingError
+    from framework.billing.errors import ModelPricingMissingError
+    from framework.llm.litellm_service import LiteLLMService
 
     svc = LiteLLMService.__new__(LiteLLMService)
     svc.default_model = "gemini/gemini-3.1-pro-preview"
@@ -339,7 +342,8 @@ async def test_create_chat_completion_blocks_unpriced_service_tier_before_provid
 
 
 async def test_create_response_blocks_unpriced_service_tier_before_provider_call():
-    from framework.llm.litellm_service import LiteLLMService, ModelPricingMissingError
+    from framework.billing.errors import ModelPricingMissingError
+    from framework.llm.litellm_service import LiteLLMService
 
     svc = LiteLLMService.__new__(LiteLLMService)
     svc.default_model = "openai/gpt-5.5"
@@ -781,9 +785,8 @@ async def test_managed_stream_logs_unstarted_close_failure():
 
 
 def test_cost_breakdown_rejects_missing_request_time_charge_plan():
-    from framework.llm import litellm_service
 
-    with pytest.raises(litellm_service.ModelPricingMissingError):
+    with pytest.raises(ModelPricingMissingError):
         provider_usage_pricing.cost_breakdown_for_exact_model(
             model_name="openai/gpt-4o-drifted",
             requested_model_name="openai/gpt-4o",
@@ -799,7 +802,8 @@ async def test_create_chat_completion_blocks_byo_remap_to_unpriced_model():
     """BYO tenant policy can rewrite the requested model. The pricing guard
     must check the *resolved* model so a remap to an unpriced target is
     rejected at preflight, not after the provider call already spent money."""
-    from framework.llm.litellm_service import LiteLLMService, ModelPricingMissingError
+    from framework.billing.errors import ModelPricingMissingError
+    from framework.llm.litellm_service import LiteLLMService
 
     svc = LiteLLMService.__new__(LiteLLMService)
     svc.default_model = "openai/gpt-4o-mini"
@@ -833,7 +837,8 @@ async def test_create_chat_completion_blocks_byo_remap_to_unpriced_model():
 
 async def test_create_chat_completion_checks_pricing_for_pre_resolved_model():
     """Pre-resolved model policy skips the DB lookup, not the pricing guard."""
-    from framework.llm.litellm_service import LiteLLMService, ModelPricingMissingError
+    from framework.billing.errors import ModelPricingMissingError
+    from framework.llm.litellm_service import LiteLLMService
     from framework.services.tenant_llm_service import ResolvedTenantModel, TenantModelPolicy
 
     svc = LiteLLMService.__new__(LiteLLMService)
@@ -866,7 +871,8 @@ async def test_create_chat_completion_checks_pricing_for_pre_resolved_model():
 
 async def test_create_response_checks_pricing_for_pre_resolved_model():
     """Agent-level model pre-resolution must not bypass Responses pricing."""
-    from framework.llm.litellm_service import LiteLLMService, ModelPricingMissingError
+    from framework.billing.errors import ModelPricingMissingError
+    from framework.llm.litellm_service import LiteLLMService
     from framework.services.tenant_llm_service import ResolvedTenantModel, TenantModelPolicy
 
     svc = LiteLLMService.__new__(LiteLLMService)
@@ -899,7 +905,8 @@ async def test_create_response_checks_pricing_for_pre_resolved_model():
 
 
 async def test_create_chat_completion_blocks_tenant_allowed_unpriced_bedrock_model():
-    from framework.llm.litellm_service import LiteLLMService, ModelPricingMissingError
+    from framework.billing.errors import ModelPricingMissingError
+    from framework.llm.litellm_service import LiteLLMService
     from framework.services.tenant_llm_service import TenantModelPolicy
 
     model = "bedrock/amazon.nova-pro-v1:0"

@@ -13,12 +13,8 @@ from litellm.exceptions import BadRequestError, ContextWindowExceededError, Rate
 import pytest
 
 from framework.agents.agent import Agent
-from framework.llm.litellm_service import (
-    LiteLLMService,
-    LLMProtocolError,
-    ProviderCostReceiptMissingError,
-    RedactedProviderDiagnosticError,
-)
+from framework.billing.errors import ProviderCostReceiptMissingError
+from framework.llm.litellm_service import LiteLLMService, LLMProtocolError, RedactedProviderDiagnosticError
 from framework.llm.providers import responses
 from framework.llm.reasoning import ReasoningConfig
 from framework.models.enums import CACHED_TOOL_RESULT_KEY, MessageRole

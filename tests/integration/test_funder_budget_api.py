@@ -16,10 +16,10 @@ from app.endpoints import budget
 from config import settings as config
 from framework.billing import dispatch_admission
 from framework.budget import funder_runtime
+from framework.budget.errors import BudgetLimitReached
 from framework.budget.policy import BudgetPolicyDocument
 from framework.budget.policy_store import ensure_budget_policy_in_session
 from framework.database.migration_models import BudgetPolicyActive, BudgetPolicyVersion
-from framework.llm import litellm_service as llm
 from framework.llm.providers import litellm_transport
 from framework.observability.usage_context import LLMUsageContext
 from tests.component.llm.test_litellm_service_core import _local_charge_plan
@@ -91,7 +91,7 @@ async def test_admin_cap_is_stored_and_enforced_exactly_not_rounded_to_cents(mon
         assert saved.json()["tenant_cap_usd_exact"] == "1.222"
         async with sessions() as session:
             assert await session.scalar(sa.text("SELECT cap_usd FROM funder_authorities")) == Decimal("1.222")
-        with pytest.raises(llm.BudgetLimitReached):
+        with pytest.raises(BudgetLimitReached):
             await dispatch(611375)  # $1.223 ceiling
         assert await dispatch(610375) is not None  # $1.221 ceiling
 
@@ -102,7 +102,7 @@ async def test_admin_cap_edit_changes_real_admission_and_never_resets_existing_h
         assert lowered.status_code == 200, lowered.text
         assert lowered.json()["primary_budget"]["effective_cap_usd"] == 0.30
         assert await dispatch(125000) is not None
-        with pytest.raises(llm.BudgetLimitReached):
+        with pytest.raises(BudgetLimitReached):
             await dispatch(125000)
         read = await client.get("/admin/budget")
         assert read.status_code == 200, read.text
