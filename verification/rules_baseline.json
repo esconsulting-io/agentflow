@@ -47,11 +47,10 @@
       "framework/execution/request_lock.py": 1,
       "framework/extensions/budget_context.py": 1,
       "framework/integrations/web_search_client.py": 1,
-      "framework/knowledge/chunking.py": 2,
+      "framework/knowledge/chunking.py": 1,
       "framework/knowledge/kb_registry.py": 2,
       "framework/knowledge/kb_storage_writes.py": 1,
       "framework/knowledge/knowledge_base.py": 1,
-      "framework/knowledge/search_config.py": 1,
       "framework/llm/http_client.py": 5,
       "framework/llm/provider_metadata_http.py": 1,
       "framework/llm/provider_model_access.py": 3,
@@ -64,8 +63,7 @@
       "framework/streaming/conversation_stream_notifications.py": 1,
       "framework/utils/async_tasks.py": 1,
       "framework/workers/supervision.py": 1,
-      "tools/research/url_context.py": 1,
-      "tools/workflows/events.py": 2
+      "tools/research/url_context.py": 1
     },
     "ASYNC-3/module-global-state-waived": {},
     "CFG-1/settings-module-import": {
@@ -1833,7 +1831,6 @@
       "tests/integration/tools/test_removed_tools.py": 1,
       "tests/integration/tools/test_retrieval.py": 2,
       "tests/integration/tools/test_tool_system_value_arguments.py": 1,
-      "tests/integration/tools/test_workflow_events_and_run_record.py": 1,
       "tests/integration/verify_oauth_refresh.py": 1,
       "tests/unit/app/endpoints/test_artifact_content_ops.py": 1,
       "tests/unit/app/endpoints/test_chat_regenerate_validation.py": 17,
@@ -2026,9 +2023,9 @@
       "tests/unit/tools/test_cached_result_tool.py": 4,
       "tests/unit/tools/test_conversation_render_budgets.py": 2,
       "tests/unit/tools/test_edit_settings_contract.py": 8,
-      "tests/unit/tools/test_goal_workflow_primitives_tool.py": 2,
+      "tests/unit/tools/test_goal_workflow_primitives_tool.py": 1,
       "tests/unit/tools/test_model_council.py": 24,
-      "tests/unit/tools/test_workflow_events.py": 2,
+      "tests/unit/tools/test_workflow_events.py": 1,
       "tests/unit/utils/test_file_utils.py": 1,
       "tests/unit/utils/test_sse_utils.py": 48
     },

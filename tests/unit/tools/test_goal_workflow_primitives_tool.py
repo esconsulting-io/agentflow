@@ -107,7 +107,7 @@ def _runtime_kwargs() -> dict[str, ToolRuntimeContext]:
 def _goal_wait_event_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
     provider = Mock()
     monkeypatch.setattr(workflow_events, "require_workflow_event_provider", lambda: provider)
-    monkeypatch.setattr(workflow_events, "_catalog_cache", None)
+    monkeypatch.setattr(workflow_events._catalog, "entry", None)
     monkeypatch.setattr(workflow_events, "_catalog_lock", asyncio.Lock())
     monkeypatch.setattr(
         provider,

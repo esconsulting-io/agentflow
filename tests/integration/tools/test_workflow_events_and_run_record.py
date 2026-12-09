@@ -229,7 +229,7 @@ def catalog_provider(monkeypatch: pytest.MonkeyPatch):
     provider = _CatalogProvider(_CATALOG)
     previous = workflow_event_provider_registry.snapshot()
     workflow_event_provider_registry.restore(provider)
-    monkeypatch.setattr(workflow_events, "_catalog_cache", None)
+    monkeypatch.setattr(workflow_events._catalog, "entry", None)
     try:
         yield provider
     finally:

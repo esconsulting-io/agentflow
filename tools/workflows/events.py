@@ -62,7 +62,16 @@ class _CatalogCacheEntry:
     response: dict[str, Any]
 
 
-_catalog_cache: _CatalogCacheEntry | None = None
+class _CatalogCache:
+    """The last validated provider response, reused only inside the same caller authority until its TTL."""
+
+    __slots__ = ("entry",)
+
+    def __init__(self) -> None:
+        self.entry: _CatalogCacheEntry | None = None
+
+
+_catalog = _CatalogCache()
 _catalog_lock = asyncio.Lock()
 
 
@@ -211,8 +220,7 @@ def _catalog_context_key() -> tuple[Any, ...] | None:
 def _cached_catalog(
     surface: WorkflowEventSurface, *, tool_name: str, context_key: tuple[Any, ...] | None, provider: object
 ) -> dict[str, Any] | None:
-    global _catalog_cache
-    entry = _catalog_cache
+    entry = _catalog.entry
     if (
         entry is None
         or context_key is None
@@ -226,13 +234,12 @@ def _cached_catalog(
     except ToolError:
         # Another surface may expose an invalid part of the raw response. Never
         # pin a provider failure until TTL expiry after it has been repaired.
-        _catalog_cache = None
+        _catalog.entry = None
         raise
 
 
 async def load_workflow_event_catalog(surface: WorkflowEventSurface, *, tool_name: str) -> dict[str, Any]:
     """Cache validated provider responses only inside the same caller authority."""
-    global _catalog_cache
     provider = require_workflow_event_provider()
     if active_eval_environment() is not None:
         return parse_workflow_event_catalog(
@@ -249,7 +256,7 @@ async def load_workflow_event_catalog(surface: WorkflowEventSurface, *, tool_nam
         response = await provider.fetch_event_catalog(tool_name=tool_name)
         parsed = parse_workflow_event_catalog(response, surface=surface, tool_name=tool_name)
         if context_key is not None:
-            _catalog_cache = _CatalogCacheEntry(monotonic(), context_key, provider, response)
+            _catalog.entry = _CatalogCacheEntry(monotonic(), context_key, provider, response)
         return parsed
 
 

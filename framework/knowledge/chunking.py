@@ -4,6 +4,7 @@ from bisect import bisect_right
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
+import functools
 from importlib import metadata as importlib_metadata
 import json
 import os
@@ -890,16 +891,9 @@ class DocumentSplitter:
         return DocumentSplitter.CHUNKERS[config.strategy](config)
 
 
-_cached_configs: dict[str, ChunkingConfig] | None = None
-
-
+@functools.cache
 def _load_chunking_configs() -> dict[str, ChunkingConfig]:
-    """Load chunking configurations from YAML file."""
-    global _cached_configs
-
-    if _cached_configs is not None:
-        return _cached_configs
-
+    """Load chunking configurations from YAML file, once per process; a failed load is retried on the next call."""
     config_dir = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
     config_path = os.path.join(config_dir, "config", "chunking_defaults.yaml")
 
@@ -921,7 +915,6 @@ def _load_chunking_configs() -> dict[str, ChunkingConfig]:
 
             configs[doc_type] = ChunkingConfig(**merged_config)
 
-        _cached_configs = configs
         return configs
 
     except Exception as e:

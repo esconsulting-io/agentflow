@@ -7,6 +7,7 @@ extending your existing configuration system for search constants.
 """
 
 from dataclasses import dataclass
+import functools
 import os
 from typing import Any
 
@@ -39,47 +40,44 @@ class SearchConfig:
     global_defaults: dict[str, Any]
 
 
-# Cached configuration to avoid reloading YAML file (same pattern as chunking)
-_cached_search_config: SearchConfig | None = None
+_SEARCH_CONFIG_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.dirname(__file__))),  # Go up to repository root.
+    "config",
+    "search_defaults.yaml",
+)
+
+
+@functools.cache
+def _read_search_config() -> SearchConfig:
+    """Parse the search YAML once per process; a failure raises and is retried on the next call."""
+    with open(_SEARCH_CONFIG_PATH, encoding="utf-8") as f:
+        yaml_config = yaml.safe_load(f)
+
+    # Parse fusion algorithms
+    fusion_algorithms = {}
+    for algo, algo_config in yaml_config.get("fusion_algorithms", {}).items():
+        fusion_algorithms[algo] = FusionConfig(k_parameter=algo_config.get("k_parameter", 60))
+
+    # Parse other sections
+    scoring = yaml_config.get("scoring", {})
+    performance = yaml_config.get("performance", {})
+    global_defaults = yaml_config.get("global_search_defaults", {})
+
+    return SearchConfig(
+        fusion_algorithms=fusion_algorithms,
+        scoring=scoring,
+        performance=performance,
+        global_defaults=global_defaults,
+    )
 
 
 def _load_search_config() -> SearchConfig:
-    """Load search configuration from YAML file (follows chunking pattern)."""
-    global _cached_search_config
-
-    if _cached_search_config is not None:
-        return _cached_search_config
-
-    # Get the config file path (same pattern as chunking)
-    config_dir = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))  # Go up to repository root.
-    config_path = os.path.join(config_dir, "config", "search_defaults.yaml")
-
+    """Load search configuration from YAML file (follows chunking pattern); defaults when it cannot be read."""
     try:
-        with open(config_path, encoding="utf-8") as f:
-            yaml_config = yaml.safe_load(f)
-
-        # Parse fusion algorithms
-        fusion_algorithms = {}
-        for algo, algo_config in yaml_config.get("fusion_algorithms", {}).items():
-            fusion_algorithms[algo] = FusionConfig(k_parameter=algo_config.get("k_parameter", 60))
-
-        # Parse other sections
-        scoring = yaml_config.get("scoring", {})
-        performance = yaml_config.get("performance", {})
-        global_defaults = yaml_config.get("global_search_defaults", {})
-
-        config = SearchConfig(
-            fusion_algorithms=fusion_algorithms,
-            scoring=scoring,
-            performance=performance,
-            global_defaults=global_defaults,
-        )
-
-        _cached_search_config = config
-        return config
+        return _read_search_config()
 
     except Exception as e:  # noqa: BLE001 — config load fallback to defaults
-        logger.warning(f"Failed to load search config from {config_path}: {e}")
+        logger.warning(f"Failed to load search config from {_SEARCH_CONFIG_PATH}: {e}")
         # Fallback to minimal default config
         return _create_fallback_config()
 
