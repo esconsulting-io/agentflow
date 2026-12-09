@@ -255,7 +255,7 @@ async def test_managed_reindex_preserves_or_atomically_rebuilds_exact_originals(
         kb.embedding_model = "openai/text-embedding-3-large"
         kb._embedder = None
         await write_kb_row(kb)
-        monkeypatch.setattr("framework.knowledge.knowledge_base._shared_embedders", {})
+        monkeypatch.setattr("framework.knowledge.knowledge_base._embedders.by_key", {})
     contents = {
         "one": b"Supplier Alpha requires quarterly incident exercises.",
         "two": b"Supplier Beta requires annual evidence review.",

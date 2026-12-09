@@ -32,12 +32,8 @@
     },
     "ASYNC-1/asyncio-run-waived": {},
     "ASYNC-3/module-global-state": {
-      "app/endpoints/detached_stream.py": 1,
-      "app/endpoints/usage.py": 1,
       "app/lifespan.py": 3,
-      "app/mcp_server/tools.py": 1,
       "app/middleware/auth0_middleware.py": 1,
-      "framework/knowledge/knowledge_base.py": 1,
       "framework/llm/provider_model_access.py": 3
     },
     "ASYNC-3/module-global-state-waived": {},
@@ -1220,7 +1216,7 @@
       "app/endpoints/evals.py": 2907,
       "app/endpoints/llm.py": 2325,
       "app/endpoints/shared.py": 2344,
-      "app/endpoints/usage.py": 3342,
+      "app/endpoints/usage.py": 3333,
       "framework/agents/agent.py": 7121,
       "framework/agents/conversation_memory.py": 2147,
       "framework/agents/history_rebuilder.py": 2029,

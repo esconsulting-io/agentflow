@@ -23,9 +23,9 @@ import pytest
 
 from app.endpoints import detached_stream as exec_mod
 from app.endpoints.detached_stream import (
-    _DETACHED_RUN_IDLE_WATCHDOGS,
     _DetachedSseRelay,
     _finish_detached_run_watchdog,
+    _idle_watchdogs,
     _register_detached_run_watchdog,
     detached_run_note_progress,
     detached_run_subscriber_attached,
@@ -170,7 +170,7 @@ class _FakePipeline:
 @pytest.fixture(autouse=True)
 def fake_redis(monkeypatch):
     active_calls.calls.clear()
-    _DETACHED_RUN_IDLE_WATCHDOGS.clear()
+    _idle_watchdogs.by_root.clear()
     detached_run_state._reset_for_testing()
 
     redis = _FakeRedis()
@@ -184,7 +184,7 @@ def fake_redis(monkeypatch):
     monkeypatch.setattr(exec_mod.settings, "DETACHED_RUN_HARD_CEILING_SECONDS", _HARD_CEILING_SECONDS)
     yield redis
     active_calls.calls.clear()
-    _DETACHED_RUN_IDLE_WATCHDOGS.clear()
+    _idle_watchdogs.by_root.clear()
     detached_run_state._reset_for_testing()
 
 
@@ -417,7 +417,7 @@ async def test_run_completing_while_detached_is_not_cancelled_and_cleaned_up():
         await detached_run_note_progress(call_id)
         await _finish_detached_run_watchdog(call_id)
 
-        assert call_id not in _DETACHED_RUN_IDLE_WATCHDOGS
+        assert call_id not in _idle_watchdogs.by_root
         assert not token.is_set()
         assert watchdog._idle_task is None
         assert watchdog._ceiling_task is None

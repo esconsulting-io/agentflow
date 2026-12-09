@@ -10,10 +10,10 @@ from tests.fixtures.knowledge_bases import make_knowledge_base
 
 @pytest.fixture(autouse=True)
 def clear_shared_embedder_cache():
-    knowledge_base_module._shared_embedders.clear()
+    knowledge_base_module._embedders.by_key.clear()
     clear_context()
     yield
-    knowledge_base_module._shared_embedders.clear()
+    knowledge_base_module._embedders.by_key.clear()
     clear_context()
 
 
@@ -33,4 +33,4 @@ def test_shared_embedder_cache_is_tenant_scoped() -> None:
 
     assert tenant_a_second_embedder is tenant_a_embedder
     assert tenant_b_embedder is not tenant_a_embedder
-    assert {key[0] for key in knowledge_base_module._shared_embedders} == {"tenant-a", "tenant-b"}
+    assert {key[0] for key in knowledge_base_module._embedders.by_key} == {"tenant-a", "tenant-b"}

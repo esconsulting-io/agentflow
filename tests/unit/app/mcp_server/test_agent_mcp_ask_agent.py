@@ -178,7 +178,7 @@ async def test_another_grants_live_local_run_is_unknown(world: _World, monkeypat
     owner = _context()
     first = await tools.TOOL_HANDLERS["ask_agent"](owner, {"message": "Create Acme"})
     run_id = first["run_id"]
-    task = tools._LOCAL_RUNS[run_id]
+    task = tools._local_runs.tasks[run_id]
     other = _context()
     object.__setattr__(other, "grant_id", "grant-2")
     try:

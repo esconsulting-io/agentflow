@@ -362,7 +362,7 @@ async def test_shared_latency_stage_read_caller_cancellation_drains_only_the_las
                 await tasks[0]
             if callers == 1:
                 assert db.engine.pool.checkedout() == 1
-                assert not usage_endpoint._usage_stage_reads.get(db)
+                assert not usage_endpoint._stage_reads.by_db.get(db)
             else:
                 assert not tasks[1].done()
             await blocker.rollback()
@@ -371,7 +371,7 @@ async def test_shared_latency_stage_read_caller_cancellation_drains_only_the_las
                 assert response.status_code == 200 and response.json()["stages"] == []
             assert queries == 1
         assert db.engine.pool.checkedout() == 0
-        assert not usage_endpoint._usage_stage_reads.get(db)
+        assert not usage_endpoint._stage_reads.by_db.get(db)
         fresh = await authed_client.get("/api/v1/admin/usage/latency-stages")
         assert fresh.status_code == 200 and fresh.json()["stages"] == []
         assert queries == 2

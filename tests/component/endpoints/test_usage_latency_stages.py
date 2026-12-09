@@ -128,7 +128,7 @@ async def test_latency_stages_preserves_query_error_contract_when_session_acquis
     assert error.value.status_code == 500
     assert error.value.detail == "Failed to load usage latency stages"
     assert isinstance(error.value.__cause__, sa.exc.SQLAlchemyError)
-    assert not usage_endpoint._usage_stage_reads.get(database)
+    assert not usage_endpoint._stage_reads.by_db.get(database)
 
 
 @pytest.mark.asyncio
@@ -161,7 +161,7 @@ async def test_latency_stages_keeps_retryable_database_busy_response_for_shared_
     monkeypatch.setattr(usage_endpoint, "get_database", get_database)
     with pytest.raises(DatabaseBusyError):
         await get_usage_latency_stages(range_="7d", current_user=admin())
-    assert not usage_endpoint._usage_stage_reads.get(database)
+    assert not usage_endpoint._stage_reads.by_db.get(database)
 
     app = FastAPI()
     app.include_router(usage_endpoint.router, prefix="/api/v1")
@@ -176,4 +176,4 @@ async def test_latency_stages_keeps_retryable_database_busy_response_for_shared_
         assert body["error"] == "database_busy"
         assert body["retryable"] is True
         assert body["scope"] == "tenant"
-    assert not usage_endpoint._usage_stage_reads.get(database)
+    assert not usage_endpoint._stage_reads.by_db.get(database)

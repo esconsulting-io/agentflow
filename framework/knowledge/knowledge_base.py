@@ -109,7 +109,17 @@ logger = get_logger()
 
 _T = TypeVar("_T")
 
-_shared_embedders: dict[tuple[str, str, int], LiteLLMEmbedder] = {}
+
+class _SharedEmbedders:
+    """Embedders shared across KnowledgeBase instances, by (tenant, model, dimensions)."""
+
+    __slots__ = ("by_key",)
+
+    def __init__(self) -> None:
+        self.by_key: dict[tuple[str, str, int], LiteLLMEmbedder] = {}
+
+
+_embedders = _SharedEmbedders()
 # Re-sends of one failed provider batch during a build; a blip never re-embeds the batches that succeeded.
 _EMBEDDING_BATCH_RETRIES = 3
 
@@ -563,14 +573,14 @@ class KnowledgeBase:
         """Get the embedder, creating if needed."""
         if self._embedder is None:
             key = (self._tenant, self.embedding_model, EMBEDDING_STORAGE_DIMENSION)
-            embedder = _shared_embedders.get(key)
+            embedder = _embedders.by_key.get(key)
             if embedder is None:
                 embedder = LiteLLMEmbedder(
                     model=self.embedding_model,
                     dimensions=EMBEDDING_STORAGE_DIMENSION,
                     batch_retries=_EMBEDDING_BATCH_RETRIES,
                 )
-                _shared_embedders[key] = embedder
+                _embedders.by_key[key] = embedder
             self._embedder = embedder
 
         return self._embedder

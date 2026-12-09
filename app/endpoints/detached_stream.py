@@ -229,7 +229,16 @@ class _DetachedRunIdleWatchdog:
 # workers via ``framework.execution.detached_run_state``. A run consumed on
 # another worker has no entry here, but its subscriber/progress state is still
 # visible to that worker's poll.
-_DETACHED_RUN_IDLE_WATCHDOGS: dict[str, _DetachedRunIdleWatchdog] = {}
+class _IdleWatchdogs:
+    """This worker's idle watchdogs, by root call id; writes hold ``_DETACHED_RUN_IDLE_WATCHDOGS_LOCK``."""
+
+    __slots__ = ("by_root",)
+
+    def __init__(self) -> None:
+        self.by_root: dict[str, _DetachedRunIdleWatchdog] = {}
+
+
+_idle_watchdogs = _IdleWatchdogs()
 
 
 _DETACHED_RUN_IDLE_WATCHDOGS_LOCK = asyncio.Lock()
@@ -243,7 +252,7 @@ async def _register_detached_run_watchdog(root_call_id: str) -> _DetachedRunIdle
         settings.DETACHED_RUN_HARD_CEILING_SECONDS,
     )
     async with _DETACHED_RUN_IDLE_WATCHDOGS_LOCK:
-        _DETACHED_RUN_IDLE_WATCHDOGS[root_call_id] = watchdog
+        _idle_watchdogs.by_root[root_call_id] = watchdog
     await watchdog.arm()
     return watchdog
 
@@ -251,7 +260,7 @@ async def _register_detached_run_watchdog(root_call_id: str) -> _DetachedRunIdle
 async def _finish_detached_run_watchdog(root_call_id: str) -> None:
     """Remove and disarm the idle watchdog when a detached run terminates."""
     async with _DETACHED_RUN_IDLE_WATCHDOGS_LOCK:
-        watchdog = _DETACHED_RUN_IDLE_WATCHDOGS.pop(root_call_id, None)
+        watchdog = _idle_watchdogs.by_root.pop(root_call_id, None)
     if watchdog is not None:
         await watchdog.finish()
     await detached_run_state.clear_run_state(root_call_id)

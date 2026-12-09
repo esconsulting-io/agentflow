@@ -4023,7 +4023,7 @@ async def test_chat_stream_shutdown_cancellation_releases_preflight_resources(mo
         )
         in release_lock_mock.await_args_list
     )
-    assert root_call_id not in det_mod._DETACHED_RUN_IDLE_WATCHDOGS
+    assert root_call_id not in det_mod._idle_watchdogs.by_root
     sse_lease.release.assert_called_once()
 
 

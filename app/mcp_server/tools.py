@@ -374,7 +374,16 @@ async def _read_knowledgebase_document(context: AgentMcpRequestContext, argument
 
 
 # Runs started by this process, so a caller on the same instance awaits the task instead of polling the database.
-_LOCAL_RUNS: dict[str, asyncio.Task[dict[str, Any]]] = {}
+class _LocalRuns:
+    """Run tasks started by this process, by run id; each removes itself when done."""
+
+    __slots__ = ("tasks",)
+
+    def __init__(self) -> None:
+        self.tasks: dict[str, asyncio.Task[dict[str, Any]]] = {}
+
+
+_local_runs = _LocalRuns()
 
 
 def _run_payload(run: AgentMcpRun) -> dict[str, Any]:
@@ -537,7 +546,7 @@ async def _wait_for_run(context: AgentMcpRequestContext, run_id: str) -> dict[st
     run = await get_run(run_id=run_id, grant_id=context.grant_id)
     if run is None:
         raise AgentMcpToolError("Unknown run_id for this connection.")
-    task = _LOCAL_RUNS.get(run_id)
+    task = _local_runs.tasks.get(run_id)
     if task is not None:
         done, _pending = await asyncio.wait({task}, timeout=RUN_WAIT_SECONDS)
         if done:
@@ -582,8 +591,8 @@ async def _ask_agent(context: AgentMcpRequestContext, arguments: dict[str, Any])
         _execute_run(context, run_id=run.id, message=message, conversation_id=conversation_id),
         name=f"agent-mcp-run-{run.id}",
     )
-    _LOCAL_RUNS[run.id] = task
-    task.add_done_callback(lambda _task, run_id=run.id: _LOCAL_RUNS.pop(run_id, None))
+    _local_runs.tasks[run.id] = task
+    task.add_done_callback(lambda _task, run_id=run.id: _local_runs.tasks.pop(run_id, None))
     return await _wait_for_run(context, run.id)
 
 

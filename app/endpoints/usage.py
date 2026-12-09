@@ -34,7 +34,6 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 import csv
-from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from functools import wraps
@@ -65,6 +64,7 @@ from app.endpoints.decimal_response import (
 from app.endpoints.download_headers import download_responses
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.scope_selection import resolve_scoped_budget_principal
+from app.endpoints.usage_stage_reads import UsageStageRead, stage_reads as _stage_reads
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import (
     USAGE_METRICS_DEADLINE_SECONDS,
@@ -143,21 +143,12 @@ _ReportingParams = ParamSpec("_ReportingParams")
 _ReportingResult = TypeVar("_ReportingResult")
 
 
-@dataclass
-class _UsageStageRead:
-    task: asyncio.Task[dict[str, Any]]
-    waiters: int = 0
-
-
-_usage_stage_reads: WeakKeyDictionary[PostgreSQLDatabase, dict[datetime, _UsageStageRead]] = WeakKeyDictionary()
-
-
 async def _read_usage_latency_stages(db: PostgreSQLDatabase, sql: sa.TextClause, since: datetime) -> Any:
     """Share only unfinished equal reads; completed results are never cached."""
-    reads = _usage_stage_reads.setdefault(db, {})
+    reads = _stage_reads.by_db.setdefault(db, {})
     read = reads.get(since)
     if read is None or read.task.done() or read.task.cancelling():
-        read = _UsageStageRead(
+        read = UsageStageRead(
             asyncio.create_task(
                 _execute_usage_metric_query_batch(db, [("latency_stages", sql, {"since": since}, "all")])
             )
