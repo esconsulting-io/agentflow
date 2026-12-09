@@ -27,6 +27,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [CFG-1/env-access](#cfg_1_env_access) | process environment read outside config/ | block | visitor |
 | [CFG-1/settings-module-import](#cfg_1_settings_module_import) | `from config import settings` imports the settings module | ratchet | visitor |
 | [CFG-2/env-bool-parse](#cfg_2_env_bool_parse) | environment value parsed as a boolean outside config/env_types.py | block | visitor |
+| [CFG-3/master-key-read](#cfg_3_master_key_read) | ENCRYPTION_KEY read outside config/master_key.py | block | visitor |
 | [CONN-2/redis-client](#conn_2_redis_client) | Redis client or pool built outside the factories | block | visitor |
 | [CONN-2/redis-eval](#conn_2_redis_eval) | inline Redis EVAL | ratchet | visitor |
 | [CONN-2/redis-incr](#conn_2_redis_incr) | Redis INCR outside a pipeline | block | visitor |
@@ -1453,6 +1454,39 @@ STATUS = {"status": "true"}["status"] == "true"
 
 def has_endpoint() -> bool:
     return bool(envvars.AURORA_ENDPOINT.get() and envvars.AURORA_USERNAME.get())
+```
+
+<a id="cfg_3_master_key_read"></a>
+
+## CFG-3/master-key-read: ENCRYPTION_KEY read outside config/master_key.py
+
+- Mode: block
+- Detector: visitor in `rules/cfg_3_master_key_read.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, config/master_key.py, config/settings.py
+- Waiver: none
+- Why: Each reader re-implemented the hex and length checks with its own error, and one signed OAuth state with the unvalidated string. One reader keeps the key's format and its error messages in one place.
+- Fix: Call `config.master_key.master_key_bytes()`: it reads ENCRYPTION_KEY at call time, validates it (64 hex characters) and returns the 32-byte key. Derive purpose keys from those bytes; never read or re-parse the variable yourself.
+- Good example in the tree: `framework/utils/encryption.py:28`
+
+Violation (`framework/rules_fixture.py`):
+
+```python
+import os
+
+from config import environment as envvars
+
+KEY = envvars.ENCRYPTION_KEY.get()
+RAW = os.getenv("ENCRYPTION_KEY")
+DIRECT = os.environ["ENCRYPTION_KEY"]
+```
+
+Compliant (`framework/rules_fixture.py`):
+
+```python
+from config.master_key import master_key_bytes
+
+KEY = master_key_bytes()
+MESSAGE = "ENCRYPTION_KEY environment variable must be set to store Slack installation tokens."
 ```
 
 <a id="conn_2_redis_client"></a>

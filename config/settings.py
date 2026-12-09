@@ -15,6 +15,7 @@ from pydantic_core import PydanticUseDefault
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from config.env_types import StrictEnvBool, env_bool as _env_bool
+from config.master_key import parse_master_key
 from framework.agents.identity import MAIN_AGENT_NAME as MAIN_AGENT_NAME
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.registry import is_builtin_provider
@@ -1097,6 +1098,14 @@ class Settings(BaseSettings):
         default=30 * 24 * 3600,
         description="Lifetime in seconds of agent MCP OAuth refresh tokens (default 30 days); must be positive.",
     )
+    ENCRYPTION_KEY: SecretStr | None = Field(
+        default=None,
+        description=(
+            "Platform master key (64 hex characters, 32 bytes) for tenant secrets saved through the API; validated at "
+            "startup when set and required in production-like environments. Code reads it through "
+            "config.master_key.master_key_bytes()."
+        ),
+    )
     AGENTFLOW_RUNTIME_SESSION_SECRET: SecretStr | None = Field(
         default=None,
         description=(
@@ -1509,6 +1518,15 @@ class Settings(BaseSettings):
                 raise ValueError("Prior-turn cache threshold must be a positive ASCII integer")
         return value
 
+    @field_validator("ENCRYPTION_KEY", mode="before")
+    @classmethod
+    def _validate_encryption_key(cls, value: object) -> object:
+        if isinstance(value, str):
+            if not value:
+                return None
+            parse_master_key(value)
+        return value
+
     @field_validator("LOG_LEVEL", mode="before")
     @classmethod
     def _parse_log_level(cls, value: object) -> object:
@@ -1635,7 +1653,7 @@ def _validate_production_security_config() -> None:
         raise RuntimeError("LOCAL_DEVELOPMENT=true is not allowed in production-like environments")
     if settings.DEV_AUTH_BYPASS:
         raise RuntimeError("DEV_AUTH_BYPASS=true is not allowed in production-like environments")
-    required: dict[str, object] = {"ENCRYPTION_KEY": os.getenv("ENCRYPTION_KEY")}
+    required: dict[str, object] = {"ENCRYPTION_KEY": settings.ENCRYPTION_KEY}
     if is_builtin_provider(AGENTFLOW_ADMIN_AUTH_PROVIDER):
         required["AUTH0_USER_TRUSTED_ISSUER_AUDIENCES"] = settings.AUTH0_USER_TRUSTED_ISSUER_AUDIENCES
     if AGENTFLOW_LEGACY_M2M_AUTH_ENABLED:

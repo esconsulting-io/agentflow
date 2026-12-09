@@ -50,6 +50,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import environment as envvars
+from config.master_key import master_key_bytes
 from framework.database.connection import get_database, validate_tenant_name
 from framework.database.migration_models import McpCredential, McpRegisteredOauthClient
 from framework.logging.enhanced_logger import get_logger
@@ -102,11 +103,12 @@ def _oauth_state_signing_key(*, tenant: str) -> bytes:
     if signing_secret:
         master_key = signing_secret.encode("utf-8")
     else:
-        encryption_key = envvars.ENCRYPTION_KEY.get()
-        if not encryption_key:
-            raise _redacted("MCP OAuth state signing is not configured")
+        try:
+            encryption_key = master_key_bytes()
+        except ValueError:
+            raise _redacted("MCP OAuth state signing is not configured") from None
         master_key = hmac.new(
-            encryption_key.encode("utf-8"),
+            encryption_key.hex().encode("ascii"),
             b"agentflow:mcp:oauth-state-signing:master:v1",
             hashlib.sha256,
         ).digest()

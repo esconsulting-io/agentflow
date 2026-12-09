@@ -84,6 +84,7 @@ Typed `Settings` fields, read once at startup through `config.settings.settings`
 | `DOCUMENT_PARSER_CPU_SECONDS` | int | `60` |  | CPU-time limit in seconds for each native document parser child process. |
 | `DOCUMENT_PARSER_MEMORY_MB` | int | `1024` |  | Address-space limit in MB for each native document parser child process (enforced on Linux only). |
 | `DOCUMENT_PARSER_WALL_SECONDS` | int | `120` |  | Wall-clock limit in seconds for each native document parser run; a smaller per-call limit takes precedence. |
+| `ENCRYPTION_KEY` | SecretStr \| None | `None` |  | Platform master key (64 hex characters, 32 bytes) for tenant secrets saved through the API; validated at startup when set and required in production-like environments. Code reads it through config.master_key.master_key_bytes(). |
 | `ENVIRONMENT` | str | `'dev'` |  | Deployment environment name (e.g. dev, prod); used in S3 bucket, secret and Redis key names and to select environment-specific policy. |
 | `GUNICORN_WORKERS` | int \| None | `None` |  | HTTP worker count hint used when UVICORN_WORKERS and WEB_CONCURRENCY are unset; with none set the count is 1. |
 | `HTML_CANVAS_IMAGE_HOSTS` | tuple[str, ...] | `()` |  | Lowercase hostnames HTML canvases may load https images from (comma-separated); never list hosts serving user-controlled content. |
@@ -177,7 +178,6 @@ Read once when `config.settings` (or `config.tenant_database`) is imported, and 
 | `DB_TENANT_IDLE_TTL_SECONDS` | float | `900.0` |  |  |
 | `DB_TENANT_SWEEP_INTERVAL_SECONDS` | float | `60.0` |  |  |
 | `DEFAULT_EXECUTOR_MAX_WORKERS` | positive int | `"32"` |  | The asyncio default executor (asyncio.to_thread, run_in_executor(None, ...)), set at startup instead of the implicit min(32, cpu + 4). |
-| `ENCRYPTION_KEY` | string | `unset` |  |  |
 | `EVALUATION_CANDIDATE_CONCURRENCY_LIMIT` | positive int | `"8"` |  | Independently bounded candidate and judge stages per evaluation job. Provider calls also obey LLM_CONCURRENCY_LIMIT and user, tenant and run budget admission. The handoff queue is judge-sized. |
 | `EVALUATION_JUDGE_CONCURRENCY_LIMIT` | positive int | `"4"` |  | Maximum concurrent scoring continuations per evaluation job; also bounds its scoring handoff queue. |
 | `GOAL_ATTENTION_NUDGE_AFTER_SECONDS` | string | `str(GOAL_CONTINUATION_STALE_AFTER_SECONDS)` |  |  |

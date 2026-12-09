@@ -105,7 +105,6 @@ EVAL_ACTOR_EMAIL = EnvVar("EVAL_ACTOR_EMAIL", "Email eval runs act as.")
 
 # ------------------------------------------------------------------------------------------- secrets and storage
 
-ENCRYPTION_KEY = EnvVar("ENCRYPTION_KEY", "64-hex master key for tenant secrets saved through the API.")
 MCP_OAUTH_STATE_SIGNING_SECRET = EnvVar("MCP_OAUTH_STATE_SIGNING_SECRET", "Signs MCP OAuth state parameters.")
 OPENAI_ADMIN_KEY = EnvVar("OPENAI_ADMIN_KEY", "OpenAI admin key for provider cost reconciliation.")
 ANTHROPIC_ADMIN_KEY = EnvVar("ANTHROPIC_ADMIN_KEY", "Anthropic admin key for provider cost reconciliation.")

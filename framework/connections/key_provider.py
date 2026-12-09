@@ -21,7 +21,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-from config import environment as envvars
+from config.master_key import master_key_bytes
 
 ENVIRONMENT_KEY_ID = "env-hkdf-v1"
 _ENVIRONMENT_KEY_INFO = b"agentflow:connections:secret-encryption:v1"
@@ -84,15 +84,7 @@ class EnvironmentKeyProvider:
     ``EncryptionService`` protects.
     """
 
-    def __init__(self, master_key_hex: str | None) -> None:
-        if not isinstance(master_key_hex, str) or not master_key_hex:
-            raise ValueError("ENCRYPTION_KEY environment variable not set")
-        try:
-            master_key = bytes.fromhex(master_key_hex)
-        except (ValueError, binascii.Error) as exc:
-            raise ValueError(f"ENCRYPTION_KEY must be a valid hex string: {exc}") from exc
-        if len(master_key) != 32:
-            raise ValueError("ENCRYPTION_KEY must be 32 bytes (64 hex characters)")
+    def __init__(self, master_key: bytes) -> None:
         derived = HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=_ENVIRONMENT_KEY_INFO).derive(master_key)
         self._aesgcm = AESGCM(derived)
 
@@ -123,7 +115,7 @@ class EnvironmentKeyProvider:
 @cache
 def get_key_provider() -> KeyProvider:
     """The process-wide connection key provider. Tests reset it with ``get_key_provider.cache_clear()``."""
-    return EnvironmentKeyProvider(envvars.ENCRYPTION_KEY.get())
+    return EnvironmentKeyProvider(master_key_bytes())
 
 
 __all__ = [

@@ -9,7 +9,7 @@ import os
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from config import environment as envvars
+from config.master_key import master_key_bytes
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -25,17 +25,7 @@ class EncryptionService:
     """
 
     def __init__(self):
-        key_hex = envvars.ENCRYPTION_KEY.get()
-        if not key_hex:
-            raise ValueError("ENCRYPTION_KEY environment variable not set")
-
-        try:
-            self.key = bytes.fromhex(key_hex)
-        except (ValueError, binascii.Error) as e:
-            raise ValueError(f"ENCRYPTION_KEY must be a valid hex string: {e}") from e
-
-        if len(self.key) != 32:
-            raise ValueError("ENCRYPTION_KEY must be 32 bytes (64 hex characters)")
+        self.key = master_key_bytes()
 
         self.aesgcm = AESGCM(self.key)
         logger.debug("EncryptionService initialized successfully")

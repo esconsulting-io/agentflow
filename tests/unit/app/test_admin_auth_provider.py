@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 
 from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
+from pydantic import SecretStr
 import pytest
 from starlette.requests import Request
 
@@ -154,7 +155,7 @@ async def test_mapping_receives_verified_provider_principal(configured, monkeypa
 def test_custom_provider_production_config_does_not_require_auth0(configured, monkeypatch):
     monkeypatch.setattr(auth.config_settings, "production_like_environment", lambda: True)
     monkeypatch.setattr(auth.settings, "LOCAL_DEVELOPMENT", False)
-    monkeypatch.setenv("ENCRYPTION_KEY", "configured")
+    monkeypatch.setattr(auth.settings, "ENCRYPTION_KEY", SecretStr("ab" * 32))
     monkeypatch.setattr(auth.settings, "AUTH0_USER_TRUSTED_ISSUER_AUDIENCES", ())
     monkeypatch.setattr(auth.settings, "AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES", ())
     monkeypatch.setattr(auth.config_settings, "AGENTFLOW_LEGACY_M2M_AUTH_ENABLED", False)

@@ -70,7 +70,7 @@ def test_secret_settings_never_render_their_value(monkeypatch) -> None:
         name for name in Settings.model_fields if _SECRET_NAME.search(name) and name not in _NOT_SECRETS
     )
     assert secret_fields
-    value = "do-not-leak-0123456789abcdef0123456789"
+    value = "deadbeef" * 8  # a valid ENCRYPTION_KEY too, so every secret field accepts it
     for name in secret_fields:
         monkeypatch.setenv(name, value)
     loaded = Settings(_env_file=None)
