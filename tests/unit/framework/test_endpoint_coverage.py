@@ -370,6 +370,30 @@ class TestRemovedFieldsRejected:
         assert result == AutoRecallOutcome(())
         search_mock.assert_not_awaited()
 
+    async def test_auto_recall_without_a_user_issues_no_query(self, monkeypatch):
+        """Fails when a run with no user reaches the memory or conversation store, where ``owner_user_id`` would be
+        matched against NULL instead of refusing the recall."""
+        recall_archival_mock = AsyncMock(return_value=ArchivalRecall(matches=[], search="hybrid"))
+        search_mock = AsyncMock(return_value=[object()])
+        monkeypatch.setattr("framework.memory.auto_recall.recall_archival_matches", recall_archival_mock)
+        monkeypatch.setattr(
+            "framework.services.conversation_service.ConversationService.search_conversations_for_recall",
+            search_mock,
+        )
+        policy = MemoryPolicy(archival_auto_recall=True, conversation_auto_recall=True)
+
+        archival = await auto_recall_archival_memory(
+            memory_policy=policy, user_id=None, message="What about Acme?", agent_id="agent-123"
+        )
+        conversations = await auto_recall_conversations(
+            memory_policy=policy, user_id=None, agent_id="agent-123", query="What about Acme?"
+        )
+
+        assert archival == AutoRecallOutcome(())
+        assert conversations == AutoRecallOutcome(())
+        recall_archival_mock.assert_not_awaited()
+        search_mock.assert_not_awaited()
+
     async def test_auto_recall_conversations_swallows_exceptions(self, monkeypatch):
         """A failed FTS search is logged (redacted) and reported as a failed outcome, never raised."""
         search_mock = AsyncMock(side_effect=RuntimeError("password=supersecret"))

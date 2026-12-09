@@ -123,3 +123,58 @@ async def test_delegated_agent_replaces_parent_recall_with_its_own_policy(
         }
     ]
     assert child_context.memory_policy == sub_agent.config.memory_policy
+
+
+async def test_delegated_agent_without_a_user_recalls_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a delegated run with no acting user queries memory or past chats: the stores would be asked for
+    ``owner_user_id IS NULL`` rows, and the parent's recall must still be cleared."""
+
+    store_queries: list[str] = []
+
+    class _RecordingStore:
+        # Recall swallows store failures, so the store records each query instead of raising.
+        async def has_recallable_archival_memories(self, *_args, **_kwargs):
+            store_queries.append("memories")
+            return False
+
+        async def search_conversations_for_recall(self, *_args, **_kwargs):
+            store_queries.append("conversations")
+            return []
+
+    async def _database():
+        return _RecordingStore()
+
+    monkeypatch.setattr("framework.memory.memory_service.get_database", _database)
+    monkeypatch.setattr("framework.services.conversation_service.get_database", _database)
+    child_context = RuntimeContext(
+        memory_enabled=True,
+        chat_search_enabled=True,
+        archival_recall_items=[
+            {
+                "id": "parent-memory",
+                "content": "Parent context",
+                "source_conversation_id": None,
+                "scope": "user",
+                "agent_id": None,
+            }
+        ],
+    )
+    sub_agent = SimpleNamespace(
+        name="child",
+        _db_agent_id="child-id",
+        config=SimpleNamespace(
+            memory_policy=MemoryPolicy(archival_auto_recall=True, conversation_auto_recall=True, min_score=0.0)
+        ),
+    )
+
+    await _apply_delegated_agent_memory(
+        child_context,
+        sub_agent=sub_agent,
+        query="customer renewal",
+        user_id=None,
+        conversation_id="conversation-id",
+    )
+
+    assert store_queries == []
+    assert child_context.archival_recall_items == []
+    assert child_context.memory_policy == sub_agent.config.memory_policy

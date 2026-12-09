@@ -4,6 +4,9 @@ Callers own the policy decision: they schedule a recall only when the policy's m
 a disabled recall creates no task. These functions apply the policy's limits and thresholds. A recall that fails or
 times out does not fail the run: its outcome names the failure so the caller can tell the model the context is
 missing (chat surfaces it as a context-loading warning).
+
+Recall is always for one owning user. A run without a user (``user_id`` is ``None``) recalls nothing and issues no
+query: memory has no unowned rows, and an ``owner_user_id IS NULL`` filter must never stand in for "this user".
 """
 
 import asyncio
@@ -87,13 +90,13 @@ async def _run_auto_recall(
 async def auto_recall_archival_memory(
     *,
     memory_policy: MemoryPolicy,
-    user_id: str,
+    user_id: str | None,
     message: str | None,
     agent_id: str | None = None,
     timeout_sec: float | None = None,
     label: str = "archival_recall",
 ) -> AutoRecallOutcome[MemoryRecallMatch]:
-    if not message or not message.strip():
+    if user_id is None or not message or not message.strip():
         return AutoRecallOutcome(())
 
     async def _recall() -> list[MemoryRecallMatch]:
@@ -130,14 +133,14 @@ async def auto_recall_archival_memory(
 async def auto_recall_conversations(
     *,
     memory_policy: MemoryPolicy,
-    user_id: str,
+    user_id: str | None,
     agent_id: str,
     query: str,
     exclude_conversation_id: str | None = None,
     timeout_sec: float | None = None,
     label: str = "conversation_recall",
 ) -> AutoRecallOutcome[ConversationRecallMatch]:
-    if not query.strip():
+    if user_id is None or not query.strip():
         return AutoRecallOutcome(())
 
     return await _run_auto_recall(

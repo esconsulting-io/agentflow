@@ -194,7 +194,7 @@ async def _apply_delegated_agent_memory(
     *,
     sub_agent: Any,
     query: str,
-    user_id: str,
+    user_id: str | None,
     conversation_id: str | None,
 ) -> None:
     # Parent recall belongs to the parent execution. A delegated agent starts

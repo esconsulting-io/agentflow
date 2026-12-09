@@ -160,7 +160,7 @@ async def test_prompt_block_preview_renders_user_memory_under_the_users_memory_s
     assert "BLUEHERON" not in await _preview_user_memory(tenant)
 
 
-async def _delegated_recall(tenant: Tenant, principal: Any) -> RuntimeContext:
+async def _delegated_recall(tenant: Tenant, principal: Any, *, user_id: str | None) -> RuntimeContext:
     child_context = RuntimeContext(agent_invocation_mode=AgentInvocationMode.DELEGATED, memory_enabled=True)
     sub_agent = SimpleNamespace(
         name="RecallingChild",
@@ -175,7 +175,7 @@ async def _delegated_recall(tenant: Tenant, principal: Any) -> RuntimeContext:
                 child_context,
                 sub_agent=sub_agent,
                 query="Northwind renewal",
-                user_id=tenant.user_id,
+                user_id=user_id,
                 conversation_id=None,
             )
         finally:
@@ -196,14 +196,37 @@ async def test_delegated_agent_is_bounded_by_the_scoped_memory_policy(tenant: Te
         runtime_effective_config={"memoryPolicy": {"archival_auto_recall": False}},
     )
 
-    recalled = await _delegated_recall(tenant, unscoped)
+    recalled = await _delegated_recall(tenant, unscoped, user_id=tenant.user_id)
     assert [item["content"] for item in recalled.archival_recall_items] == ["Northwind renewal closes in March."]
 
     tenant.provider.requests.clear()
-    bounded = await _delegated_recall(tenant, scoped)
+    bounded = await _delegated_recall(tenant, scoped, user_id=tenant.user_id)
     assert bounded.memory_policy is not None
     assert bounded.memory_policy.archival_auto_recall is False
     assert bounded.archival_recall_items == []
+    assert tenant.provider.requests == []
+
+
+async def test_delegated_recall_returns_only_the_acting_users_memories(tenant: Tenant) -> None:
+    """Fails when a delegated run recalls another user's memory, or when a delegated run with no acting user recalls
+    anything at all. ``memories.owner_user_id`` is NOT NULL, so no row is unowned; a run without a user must refuse
+    the recall rather than look rows up by a NULL owner."""
+    await tenant.seed_memory("Northwind renewal closes in March.", kind="archival")
+    await tenant.seed_memory("Northwind renewal: the other user's private note.", owner=tenant.other_user_id)
+    principal = authenticated_principal_fixture(user_id=tenant.user_id, tenant_name=tenant.name)
+
+    as_user = await _delegated_recall(tenant, principal, user_id=tenant.user_id)
+    assert [item["content"] for item in as_user.archival_recall_items] == ["Northwind renewal closes in March."]
+
+    as_other = await _delegated_recall(tenant, principal, user_id=tenant.other_user_id)
+    assert [item["content"] for item in as_other.archival_recall_items] == [
+        "Northwind renewal: the other user's private note."
+    ]
+
+    tenant.provider.requests.clear()
+    without_user = await _delegated_recall(tenant, principal, user_id=None)
+    assert without_user.archival_recall_items == []
+    # Recall stopped before embedding the query, so it never reached the store.
     assert tenant.provider.requests == []
 
 

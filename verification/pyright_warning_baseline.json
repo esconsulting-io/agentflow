@@ -288,12 +288,6 @@
     "count": 1
   },
   {
-    "message": "Argument of type \"str | None\" cannot be assigned to parameter \"user_id\" of type \"str\" in function \"_apply_delegated_agent_memory\"\n\u00a0\u00a0Type \"str | None\" is not assignable to type \"str\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"str\"",
-    "path": "framework/agents/tool_executor.py",
-    "rule": "reportArgumentType",
-    "count": 1
-  },
-  {
     "message": "Argument of type \"str | None\" cannot be assigned to parameter \"user_id\" of type \"str\" in function \"require_source_unchanged\"\n\u00a0\u00a0Type \"str | None\" is not assignable to type \"str\"\n\u00a0\u00a0\u00a0\u00a0\"None\" is not assignable to \"str\"",
     "path": "app/agent_lab_sessions.py",
     "rule": "reportArgumentType",
