@@ -33,7 +33,6 @@ class AsyncpgPgbouncerConnectArgs(TypedDict, total=False):
 # asyncpg_pgbouncer_connect_args(...) when the caller needs to decide whether
 # the deployment is actually behind pgbouncer.
 ASYNCPG_PGBOUNCER_CONNECT_ARGS: AsyncpgPgbouncerConnectArgs = {"statement_cache_size": 0}
-_DB_PGBOUNCER_MODE: bool | None = None
 
 
 # Per-tenant SQLAlchemy pool defaults, shared by the engine builder
@@ -80,13 +79,26 @@ def parse_env_int(name: str, default: int, *, minimum: int) -> int:
     return value
 
 
+class _PgbouncerMode:
+    """``DB_PGBOUNCER_MODE``, parsed on first use and then fixed for the process."""
+
+    __slots__ = ("value",)
+
+    def __init__(self) -> None:
+        self.value: bool | None = None
+
+    def enabled(self) -> bool:
+        if self.value is None:
+            self.value = parse_env_bool("DB_PGBOUNCER_MODE", False)
+        return self.value
+
+
+_pgbouncer_mode = _PgbouncerMode()
+
+
 def db_pgbouncer_mode_enabled() -> bool:
     """Return whether this deployment uses pgbouncer transaction pooling."""
-    global _DB_PGBOUNCER_MODE
-    if _DB_PGBOUNCER_MODE is not None:
-        return _DB_PGBOUNCER_MODE
-    _DB_PGBOUNCER_MODE = parse_env_bool("DB_PGBOUNCER_MODE", False)
-    return _DB_PGBOUNCER_MODE
+    return _pgbouncer_mode.enabled()
 
 
 def asyncpg_pgbouncer_connect_args(enabled: bool) -> AsyncpgPgbouncerConnectArgs:

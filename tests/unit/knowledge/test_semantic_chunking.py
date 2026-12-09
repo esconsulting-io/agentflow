@@ -133,7 +133,7 @@ def test_semantic_chunking_fails_loudly_when_model_unavailable(monkeypatch: pyte
     def _no_model(*_args, **_kwargs):
         raise OSError("hub unreachable")
 
-    monkeypatch.setattr(chunking, "_semantic_embeddings", None)
+    chunking._load_semantic_embeddings.cache_clear()
     monkeypatch.setattr(huggingface_hub, "snapshot_download", _no_model)
 
     chunker = _semantic_chunker()

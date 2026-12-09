@@ -57,7 +57,7 @@ def _clear_aurora_env(monkeypatch):
         "TENANT",
     ):
         monkeypatch.delenv(var, raising=False)
-    monkeypatch.setattr(database_base, "_DB_PGBOUNCER_MODE", None)
+    monkeypatch.setattr(database_base._pgbouncer_mode, "value", None)
     _reset_connection_state()
     yield
     _reset_connection_state()
@@ -86,7 +86,7 @@ def test_build_tenant_url_aurora_simple(monkeypatch):
 
 
 def test_db_pgbouncer_mode_enabled_caches_parsed_env(monkeypatch):
-    monkeypatch.setattr(database_base, "_DB_PGBOUNCER_MODE", None)
+    monkeypatch.setattr(database_base._pgbouncer_mode, "value", None)
     monkeypatch.setenv("DB_PGBOUNCER_MODE", "true")
 
     assert database_base.db_pgbouncer_mode_enabled() is True

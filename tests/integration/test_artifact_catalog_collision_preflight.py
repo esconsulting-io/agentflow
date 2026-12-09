@@ -50,7 +50,7 @@ async def test_private_archived_collision_is_reported_without_catalog_writes(mon
         # Exercise the supported cache-disabled mode against real PostgreSQL;
         # this does not claim a separately deployed PgBouncer proxy.
         monkeypatch.setenv("DB_PGBOUNCER_MODE", "true" if pgbouncer_mode else "false")
-        monkeypatch.setattr(database_base, "_DB_PGBOUNCER_MODE", None)
+        monkeypatch.setattr(database_base._pgbouncer_mode, "value", None)
         defaults = load_artifact_defaults()
         selected = {default.name: default for default in defaults}
         chart, metric = selected["chart"], selected["metric"]

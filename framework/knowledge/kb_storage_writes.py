@@ -22,9 +22,24 @@ from framework.services.response_write_fences import fence_active_job_claim_in_s
 from framework.services.s3_service import S3PurgeIncomplete
 from framework.utils.async_tasks import await_cancellation_safe
 
-_PROCESS_PID = os.getpid()
-_PROCESS_ID = uuid4()
-_PROCESS_STARTED = datetime.now(timezone.utc)
+
+class _ProcessIdentity:
+    """This writer process's identity; a forked child gets a fresh one on first use."""
+
+    __slots__ = ("pid", "process_id", "started")
+
+    def __init__(self) -> None:
+        self.pid = os.getpid()
+        self.process_id = uuid4()
+        self.started = datetime.now(timezone.utc)
+
+    def current(self) -> tuple[int, UUID, datetime]:
+        if os.getpid() != self.pid:
+            self.pid, self.process_id, self.started = os.getpid(), uuid4(), datetime.now(timezone.utc)
+        return self.pid, self.process_id, self.started
+
+
+_process = _ProcessIdentity()
 
 
 @dataclass(frozen=True)
@@ -45,11 +60,8 @@ async def _storage_session(tenant: str):
             yield session
 
 
-def _process_identity():
-    global _PROCESS_PID, _PROCESS_ID, _PROCESS_STARTED
-    if os.getpid() != _PROCESS_PID:
-        _PROCESS_PID, _PROCESS_ID, _PROCESS_STARTED = os.getpid(), uuid4(), datetime.now(timezone.utc)
-    return _PROCESS_PID, _PROCESS_ID, _PROCESS_STARTED
+def _process_identity() -> tuple[int, UUID, datetime]:
+    return _process.current()
 
 
 def kb_id_from_object_key(key: str) -> UUID | None:

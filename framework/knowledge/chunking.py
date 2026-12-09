@@ -761,7 +761,6 @@ def chonkie_token_chunking_fingerprint() -> dict[str, str]:
 
 
 _semantic_embeddings_lock = threading.Lock()
-_semantic_embeddings: Any | None = None
 
 
 def semantic_boundary_embeddings() -> Any:
@@ -776,45 +775,48 @@ def semantic_boundary_embeddings() -> Any:
     Raises SemanticChunkingUnavailableError when the model cannot be loaded —
     semantic chunking never silently degrades to another strategy.
     """
-    global _semantic_embeddings
     with _semantic_embeddings_lock:
-        if _semantic_embeddings is None:
-            try:
-                from chonkie.embeddings.model2vec import (  # noqa: PLC0415  # LAYER-1: chonkie is a heavy dependency, loaded on first use
-                    Model2VecEmbeddings,
-                )
-                from huggingface_hub import (  # noqa: PLC0415  # LAYER-1: huggingface_hub is a heavy dependency, loaded on first use
-                    snapshot_download,
-                )
-                from model2vec import (  # noqa: PLC0415  # LAYER-1: model2vec is a heavy dependency, loaded on first use
-                    StaticModel,
-                )
+        return _load_semantic_embeddings()
 
-                class _Cl100kBudgetEmbeddings(Model2VecEmbeddings):
-                    """Boundary model whose chunker budgets in cl100k tokens.
 
-                    chonkie takes its size tokenizer from the embedding
-                    handler; returning the tiktoken encoding keeps semantic
-                    ``chunk_size`` in the same units as every other chunker.
-                    """
+@functools.cache
+def _load_semantic_embeddings() -> Any:
+    """Build the handler; a failure raises, is not cached, and is retried on the next call."""
+    try:
+        from chonkie.embeddings.model2vec import (  # noqa: PLC0415  # LAYER-1: chonkie is a heavy dependency, loaded on first use
+            Model2VecEmbeddings,
+        )
+        from huggingface_hub import (  # noqa: PLC0415  # LAYER-1: huggingface_hub is a heavy dependency, loaded on first use
+            snapshot_download,
+        )
+        from model2vec import (  # noqa: PLC0415  # LAYER-1: model2vec is a heavy dependency, loaded on first use
+            StaticModel,
+        )
 
-                    def get_tokenizer(self):  # noqa: D102 — contract documented on the class
-                        return fixed_tokenizer()
+        class _Cl100kBudgetEmbeddings(Model2VecEmbeddings):
+            """Boundary model whose chunker budgets in cl100k tokens.
 
-                path = snapshot_download(
-                    SEMANTIC_BOUNDARY_MODEL,
-                    revision=SEMANTIC_BOUNDARY_MODEL_REVISION,
-                    ignore_patterns=list(SEMANTIC_BOUNDARY_MODEL_IGNORE_PATTERNS),
-                    local_files_only=True,
-                )
-                _semantic_embeddings = _Cl100kBudgetEmbeddings(model=StaticModel.from_pretrained(path))
-            except Exception as e:
-                raise SemanticChunkingUnavailableError(
-                    "Semantic chunking requires the local boundary model "
-                    f"'{SEMANTIC_BOUNDARY_MODEL}' (revision {SEMANTIC_BOUNDARY_MODEL_REVISION}), "
-                    f"which could not be loaded: {e}"
-                ) from e
-        return _semantic_embeddings
+            chonkie takes its size tokenizer from the embedding
+            handler; returning the tiktoken encoding keeps semantic
+            ``chunk_size`` in the same units as every other chunker.
+            """
+
+            def get_tokenizer(self):  # noqa: D102 — contract documented on the class
+                return fixed_tokenizer()
+
+        path = snapshot_download(
+            SEMANTIC_BOUNDARY_MODEL,
+            revision=SEMANTIC_BOUNDARY_MODEL_REVISION,
+            ignore_patterns=list(SEMANTIC_BOUNDARY_MODEL_IGNORE_PATTERNS),
+            local_files_only=True,
+        )
+        return _Cl100kBudgetEmbeddings(model=StaticModel.from_pretrained(path))
+    except Exception as e:
+        raise SemanticChunkingUnavailableError(
+            "Semantic chunking requires the local boundary model "
+            f"'{SEMANTIC_BOUNDARY_MODEL}' (revision {SEMANTIC_BOUNDARY_MODEL_REVISION}), "
+            f"which could not be loaded: {e}"
+        ) from e
 
 
 class SemanticChunker(BaseChunker):
