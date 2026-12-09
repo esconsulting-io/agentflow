@@ -67,7 +67,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [NEUT-1/customer-names](#neut_1_customer_names) | hosted customer named in Core | ratchet | script |
 | [OBS-1/expected-error-level](#obs_1_expected_error_level) | expected condition (not_found / validation_failed) logged at ERROR | block | visitor |
 | [OBS-1/log-and-reraise](#obs_1_log_and_reraise) | except block logs at ERROR and re-raises | ratchet | visitor |
-| [OBS-2/stdlib-logger](#obs_2_stdlib_logger) | stdlib logging.getLogger outside framework/logging | ratchet | visitor |
+| [OBS-2/stdlib-logger](#obs_2_stdlib_logger) | stdlib logging.getLogger outside framework/logging | block | visitor |
 | [OBS-2/warning-event](#obs_2_warning_event) | warning-or-above log call without event= | ratchet | visitor |
 | [ORG-1/C901](#org_1_c901) | function cyclomatic complexity over 25 | ratchet | ruff |
 | [ORG-1/function-length](#org_1_function_length) | function body longer than 150 lines | ratchet | visitor |
@@ -2954,10 +2954,10 @@ def save(row) -> None:
 
 ## OBS-2/stdlib-logger: stdlib logging.getLogger outside framework/logging
 
-- Mode: ratchet
+- Mode: block
 - Detector: visitor in `rules/obs_2_stdlib_logger.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/logging/**, app/asgi.py
-- Waiver: `# allow[OBS-2/stdlib-logger:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Waiver: `# allow[OBS-2/stdlib-logger:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Use `get_logger()` from framework.logging.enhanced_logger: a stdlib logger skips the JSON and redaction formatter. Only framework/logging (and the uvicorn access filter in app/asgi.py) configures stdlib loggers.
 - Good example in the tree: `framework/agents/database_registry.py:50`
 

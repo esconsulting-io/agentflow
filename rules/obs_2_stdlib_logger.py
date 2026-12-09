@@ -17,7 +17,7 @@ def check(file: SourceFile):
 RULE = Rule(
     id="OBS-2/stdlib-logger",
     title="stdlib logging.getLogger outside framework/logging",
-    mode="ratchet",
+    mode="block",
     detector=Visitor(check),
     scope=PRODUCTION.but(exclude=["framework/logging/**", "app/asgi.py"]),
     fix=(

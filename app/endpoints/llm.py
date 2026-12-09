@@ -4,7 +4,6 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 import contextlib
 from datetime import datetime
 import json
-import logging
 import time
 from typing import Annotated, Any, Literal, TypeAlias, cast
 import uuid
@@ -400,10 +399,10 @@ def _emit_llm_chat_completion_observability(
     try:
         logger.info("LLM chat request completed", event="llm.chat.completed", data=data)
     except Exception as exc:  # noqa: BLE001 - observability logging must not affect the request path
-        logging.getLogger(__name__).warning(
-            "Failed to emit llm.chat.completed observability log: %s",
-            exc,
-        )
+        with contextlib.suppress(Exception):
+            logger.warning(
+                "llm.chat.completed log failed", event="llm.chat.log_failed", data={"error_type": type(exc).__name__}
+            )
 
 
 class LLMChatRequest(BaseModel):

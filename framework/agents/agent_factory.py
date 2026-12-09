@@ -6,7 +6,6 @@ The factory maintains a mapping between agent names and Python implementation cl
 """
 
 import asyncio
-import logging
 from typing import Any
 
 from sqlalchemy import text
@@ -16,6 +15,7 @@ from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.context.tool_context import ensure_request_cache
 from framework.database.connection import get_current_tenant, get_database
+from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig
 from framework.models.enums import ExecutionType
 from framework.observability.tracing import start_span
@@ -26,7 +26,7 @@ from framework.tools.catalog import AGENT_MESSAGE_TOOL_NAME
 from framework.tools.tool import Tool
 from framework.utils.async_tasks import bounded_gather, cancel_and_drain
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 class AgentNotFoundError(ValueError):

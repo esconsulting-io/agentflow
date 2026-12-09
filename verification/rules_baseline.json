@@ -952,15 +952,6 @@
       "framework/tools/registry.py": 1
     },
     "OBS-1/log-and-reraise-waived": {},
-    "OBS-2/stdlib-logger": {
-      "app/endpoints/llm.py": 1,
-      "framework/agents/agent_factory.py": 1,
-      "framework/agents/database_registry.py": 1,
-      "framework/base_client.py": 1,
-      "tools/__init__.py": 1,
-      "tools/basic/calculator.py": 1
-    },
-    "OBS-2/stdlib-logger-waived": {},
     "OBS-2/warning-event": {
       "app/agent_start_service.py": 3,
       "app/asgi.py": 1,
@@ -1028,7 +1019,6 @@
       "framework/llm/litellm_service.py": 11,
       "framework/llm/providers/responses.py": 4,
       "framework/llm/service_tier.py": 2,
-      "framework/logging/enhanced_logger.py": 1,
       "framework/models/executable_run_steps.py": 2,
       "framework/prompts/block_registry.py": 6,
       "framework/prompts/db_blocks.py": 2,
@@ -1139,7 +1129,7 @@
       "app/endpoints/chat_preparation.py": 2216,
       "app/endpoints/conversations.py": 4404,
       "app/endpoints/evals.py": 2907,
-      "app/endpoints/llm.py": 2325,
+      "app/endpoints/llm.py": 2324,
       "app/endpoints/shared.py": 2344,
       "app/endpoints/usage.py": 3333,
       "framework/agents/agent.py": 7121,

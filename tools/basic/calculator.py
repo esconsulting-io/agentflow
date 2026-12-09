@@ -1,16 +1,16 @@
 """Simple calculator tool for basic math operations."""
 
-import logging
 import math
 import operator as operator_module
 from typing import Annotated, Literal
 
 from framework.decorators import tool
 from framework.exceptions import ToolError
+from framework.logging.enhanced_logger import get_logger
 from framework.tools.clean_validation import AppliesWhen
 
 # Setup logger for this module
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 _BINARY_OPS = {
     "+": (operator_module.add, "Calculator: Adding {number1} and {number2} to get {result}"),

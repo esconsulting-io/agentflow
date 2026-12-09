@@ -421,14 +421,13 @@ class EnhancedLogger:
 
         if not isinstance(numeric_level, int):
             # Use getLevelName for int -> str conversion
-            logging.warning(  # noqa: LOG015  # OBS-2: bootstrap log; its implicit root basicConfig is relied on
-                f"Invalid log level provided: {level}. Keeping previous level: {logging.getLevelName(self.min_level)}"
+            self.warning(
+                f"Invalid log level provided: {level}. Keeping previous level: {logging.getLevelName(self.min_level)}",
+                event="logging.level.invalid",
             )
             return
         self.min_level = numeric_level
         self.logger.setLevel(self.min_level)
-        # Use getLevelName for int -> str conversion
-        logging.info(f"Logger '{self.name}' level set to {logging.getLevelName(self.min_level)}")  # noqa: LOG015  # OBS-2: bootstrap log; its implicit root basicConfig is relied on
 
     def _log(
         self,
@@ -679,6 +678,23 @@ class _Loggers:
 _loggers = _Loggers()
 
 
+def configure_logging() -> None:
+    """Give the stdlib root logger the framework's JSON formatter (CQ-054).
+
+    Third-party and stdlib loggers propagate to the root logger. Before this, the root got its handler from an implicit
+    ``logging.basicConfig()`` (the first root-level ``logging.info`` call), so their records went to stderr as plain,
+    unredacted text. This keeps basicConfig's contract (stderr; only when the root has no handlers yet, so pytest's
+    capture or an application's own logging config wins; the root level is left as is) and swaps the format for the
+    redacting JSON formatter the framework logger uses.
+    """
+    root = logging.getLogger()
+    if root.handlers:
+        return
+    handler = logging.StreamHandler()
+    handler.setFormatter(EnhancedJSONFormatter())
+    root.addHandler(handler)
+
+
 def get_logger(name: str | None = None) -> EnhancedLogger:
     """Return the framework logger, or with ``name`` (pass ``__name__``) its child ``agent_framework.<name>``.
 
@@ -687,8 +703,8 @@ def get_logger(name: str | None = None) -> EnhancedLogger:
     """
     framework = _loggers.framework
     if framework is None:
+        configure_logging()
         framework = _loggers.framework = EnhancedLogger(FRAMEWORK_LOGGER_NAME, level=logging.INFO)
-        logging.info("EnhancedLogger singleton created.")  # noqa: LOG015  # OBS-2: bootstrap log; its implicit root basicConfig is relied on
     if name is None or name == FRAMEWORK_LOGGER_NAME:
         return framework
     logger = _loggers.named.get(name)

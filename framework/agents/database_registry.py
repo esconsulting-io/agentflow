@@ -12,7 +12,6 @@ import asyncio
 from collections import OrderedDict
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
-import logging
 from time import monotonic
 from typing import Any
 
@@ -33,6 +32,7 @@ from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred, Tenant
 from framework.context.tool_context import ensure_request_cache
 from framework.database.connection import get_database, require_resolved_tenant_name
 from framework.extensions.catalog_exposure import exposed_tool_name_count
+from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
 from framework.observability.tracing import start_span
 from framework.services.agent_relationship_authority_service import (
@@ -49,7 +49,7 @@ from framework.utils.async_tasks import bounded_gather
 from framework.utils.db_session import session_scope
 from framework.utils.validation import is_exact_str
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 _DATABASE_UNAVAILABLE_ERRORS = DATABASE_UNAVAILABLE_ERRORS
 

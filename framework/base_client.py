@@ -10,9 +10,10 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 import functools
-import logging
 import threading
 from typing import Any, Generic, TypeVar, cast
+
+from framework.logging.enhanced_logger import get_logger
 
 T = TypeVar("T")
 CLIENT_DEPENDENCIES_ATTR = "__agentflow_client_dependencies__"
@@ -35,7 +36,7 @@ class BaseClientSingleton(Generic[T]):
         self._instance: T | None = None
         self._is_initialized = False
         self._name = name or client_class.__name__.lower()
-        self.logger = logging.getLogger(f"{self.__class__.__module__}.{self.__class__.__name__}")
+        self.logger = get_logger(f"{self.__class__.__module__}.{self.__class__.__name__}")
 
     async def get_instance(self) -> T | None:
         """Get the client instance, initializing if needed."""
