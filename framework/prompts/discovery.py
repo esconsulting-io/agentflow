@@ -286,11 +286,6 @@ def _frontmatter_order(metadata: dict[str, Any], path: Path, *, default: int | N
     return value
 
 
-def builtin_prompt_root() -> Path:
-    """Required execution and resource-catalog contracts packaged with the engine."""
-    return Path(__file__).parent / "builtins"
-
-
 def default_prompt_root() -> Path:
     """Optional installation prompts shipped at ``<repo_root>/prompts``."""
     return Path(__file__).resolve().parents[2] / "prompts"
@@ -298,7 +293,6 @@ def default_prompt_root() -> Path:
 
 __all__ = [
     "PromptDiscoveryResult",
-    "builtin_prompt_root",
     "default_prompt_root",
     "discover_prompts",
 ]

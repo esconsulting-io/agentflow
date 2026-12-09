@@ -6,9 +6,9 @@ from collections.abc import Sequence
 from html import escape
 
 from framework.artifacts import Artifact, is_llm_authored_artifact_type
+from framework.content_paths import builtin_prompt_root
 from framework.knowledge.catalog import KnowledgeBaseCatalogEntry
 from framework.prompts.block_registry import PromptBlockEmpty
-from framework.prompts.discovery import builtin_prompt_root
 from framework.skills import Skill
 
 

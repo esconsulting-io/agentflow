@@ -49,6 +49,11 @@ _SUPPORTED_CONTENT_SUBDIRS_DESCRIPTION = ", ".join(SUPPORTED_CONTENT_SUBDIRS)
 _BUNDLED_CONTENT_KINDS = frozenset({"prompts", "mentions", "entity_resolvers"})
 
 
+def builtin_prompt_root() -> Path:
+    """Required execution and resource-catalog prompt contracts packaged with the engine."""
+    return Path(__file__).parent / "prompts" / "builtins"
+
+
 def content_sources(kind: ContentKind, *, framework_root: Path | None) -> tuple[ContentSource, ...]:
     """Ordered installation sources, preserving each kind's supported bundled-pack contract.
 
@@ -58,10 +63,6 @@ def content_sources(kind: ContentKind, *, framework_root: Path | None) -> tuple[
     framework_sources = (ContentSource("framework", framework_root),) if AGENTFLOW_DEFAULT_CONTENT_ENABLED else ()
     engine_sources = ()
     if kind == "prompts" and framework_root == Path(__file__).resolve().parents[1] / "prompts":
-        from framework.prompts.discovery import (  # noqa: PLC0415  # LAYER-1: cycle via framework.prompts.discovery
-            builtin_prompt_root,
-        )
-
         engine_sources = (ContentSource("framework", builtin_prompt_root()),)
     return (
         *(ContentSource("base", root) for root in base_content_roots(kind)),
