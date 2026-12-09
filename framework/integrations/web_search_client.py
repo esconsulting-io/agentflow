@@ -35,6 +35,7 @@ from framework.services.tenant_config_service import get_tenant_web_search_provi
 from framework.tools.content_trust import UNTRUSTED_WEB
 from framework.tools.result_summarizers import TTL_REALTIME
 from framework.utils.http_headers import parse_retry_after
+from framework.utils.loop_local import LoopKeyed
 from framework.utils.single_flight_cache import SingleFlightTtlCache
 from framework.utils.validation import require_int_range, trimmed_str_or_none
 
@@ -61,7 +62,10 @@ SEARCH_RESPONSE_CACHE_MAX_ENTRIES = 256
 SearchWebResultCount = Annotated[int, Field(ge=1, le=MAX_SEARCH_WEB_RESULTS)]
 
 _http_clients_by_loop: dict[asyncio.AbstractEventLoop, httpx.AsyncClient] = {}
-_request_gates: dict[tuple[asyncio.AbstractEventLoop, str], asyncio.Semaphore] = {}
+# Per loop and provider; a gate lives while a request holds or waits on it.
+_request_gates: LoopKeyed[str, asyncio.Semaphore] = LoopKeyed(
+    lambda: asyncio.Semaphore(MAX_CONCURRENT_PROVIDER_REQUESTS)
+)
 
 SearchCacheKey = tuple[str, str, str, int, date | None]
 _search_responses: SingleFlightTtlCache[SearchCacheKey, tuple[WebSearchSource, ...]] = SingleFlightTtlCache(
@@ -85,12 +89,7 @@ def _get_http_client() -> httpx.AsyncClient:
 
 
 def _get_request_gate(provider: WebSearchProvider) -> asyncio.Semaphore:
-    key = (asyncio.get_running_loop(), provider.provider_id)
-    gate = _request_gates.get(key)
-    if gate is None:
-        gate = asyncio.Semaphore(MAX_CONCURRENT_PROVIDER_REQUESTS)
-        _request_gates[key] = gate
-    return gate
+    return _request_gates.get(provider.provider_id)
 
 
 def _retry_after_seconds(response: httpx.Response) -> float:
@@ -102,7 +101,6 @@ def _retry_after_seconds(response: httpx.Response) -> float:
 async def close_web_search_http_clients() -> None:
     clients = list(_http_clients_by_loop.values())
     _http_clients_by_loop.clear()
-    _request_gates.clear()
     for client in clients:
         if not client.is_closed:
             await client.aclose()

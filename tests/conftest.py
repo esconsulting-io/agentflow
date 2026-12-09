@@ -92,9 +92,6 @@ def _reset_loaded_runtime_state() -> None:
         module = sys.modules.get(name)
         if module is not None:
             getattr(module, reset)()
-    wake_throttle = sys.modules.get("framework.batch.wake_throttle")
-    if wake_throttle is not None:
-        wake_throttle._interim_wake_semaphore = None
 
 
 def _prepare_clean_test_environment() -> None:

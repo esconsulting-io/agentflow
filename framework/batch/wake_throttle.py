@@ -13,9 +13,9 @@ from typing import Any
 import sqlalchemy as sa
 
 from config.settings import settings
+from framework.utils.loop_local import LoopLocal
 
 _WAKE_COUNT_TTL_SECONDS = 960
-_interim_wake_semaphore: asyncio.Semaphore | None = None
 
 
 def interim_wake_concurrency() -> int:
@@ -26,12 +26,15 @@ def conversation_wake_budget() -> int:
     return settings.CONVERSATION_WAKE_BUDGET
 
 
+# One permit pool per event loop, sized from settings when the loop first asks.
+_interim_wake_semaphores: LoopLocal[asyncio.Semaphore] = LoopLocal(
+    lambda: asyncio.Semaphore(interim_wake_concurrency())
+)
+
+
 def interim_wake_slot() -> asyncio.Semaphore:
     """Take a pod-local execution permit only after admitting the durable wake."""
-    global _interim_wake_semaphore
-    if _interim_wake_semaphore is None:
-        _interim_wake_semaphore = asyncio.Semaphore(interim_wake_concurrency())
-    return _interim_wake_semaphore
+    return _interim_wake_semaphores.get()
 
 
 async def increment_conversation_wake_count_in_session(

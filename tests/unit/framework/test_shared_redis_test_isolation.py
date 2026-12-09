@@ -34,7 +34,6 @@ def test_autouse_fixture_resets_shared_redis_and_dedup_state(tmp_path: Path) -> 
                 _KEEP.append(_dirty_loop)
                 assert len(redis_pool.shared_redis) == 1
                 assert request_lock._local_acquire('fixture-same-key', 30) is not None
-                wake_throttle._interim_wake_semaphore = asyncio.Semaphore(1)
                 shared_registry.set_agent_registry(object())
                 ServiceRegistry._services['fixture-probe'] = object()
                 connection.set_current_tenant('fixture_tenant')
@@ -56,7 +55,6 @@ def test_autouse_fixture_resets_shared_redis_and_dedup_state(tmp_path: Path) -> 
                 from framework.streaming import artifact_parsers
                 assert len(redis_pool.shared_redis) == 0
                 assert request_lock._local_acquire('fixture-same-key', 30) is not None
-                assert wake_throttle._interim_wake_semaphore is None
                 assert shared_registry.agent_registry_slot.value is None
                 assert ServiceRegistry._services == {}
                 assert connection.get_current_tenant() is None
