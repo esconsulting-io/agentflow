@@ -334,7 +334,7 @@ async def test_postgres_enforces_charge_envelope_idempotency_immutability_and_gu
                 ).one()
                 assert exact_after == exact_before
 
-            # DELETE is deliberately unguarded (matching 0208's counter-input
+            # DELETE is deliberately unguarded (matching the ledger input-immutability
             # trigger): fixtures legitimately clear the ledger. Immutability is
             # an UPDATE property -- a recorded charge can never be rewritten.
             with engine.begin() as connection:
@@ -486,13 +486,6 @@ async def test_attempt_snapshot_and_append_only_adjustment_survive_replay(
                     assert persisted.price_snapshot["operation"] == "chat_completion"
                     assert persisted.price_snapshot["source_version"] == "before-price-change"
                     assert persisted.price_snapshot_digest == snapshot.digest
-                    spend = connection.execute(
-                        sa.text(
-                            "SELECT total_cost_usd FROM tenant_month_spend "
-                            "WHERE tenant_name = 'tenant-a' AND user_id = '' AND principal_type = 'system'"
-                        )
-                    ).scalar_one()
-                    assert spend == Decimal("0.002")
                 with pytest.raises(DBAPIError, match="append-only"), engine.begin() as connection:
                     connection.execute(
                         sa.text("UPDATE llm_usage_adjustments SET reason = 'rewritten' WHERE adjustment_key = :key"),
@@ -509,7 +502,7 @@ async def test_attempt_snapshot_and_append_only_adjustment_survive_replay(
             await async_engine.dispose()
 
 
-async def test_historical_adjustment_commits_without_materializing_missing_counter() -> None:
+async def test_historical_adjustment_commits() -> None:
     async with _disposable_database() as database_url:
         returncode, output = await _run_alembic(database_url, "upgrade", "0213_byo_pricing_authorization")
         assert returncode == 0, output
@@ -523,11 +516,6 @@ async def test_historical_adjustment_commits_without_materializing_missing_count
                     key="historical-adjustment",
                     created_at=historical_at,
                     **_receipt_charge_fields(),
-                )
-                connection.execute(
-                    sa.text(
-                        "DELETE FROM tenant_month_spend WHERE tenant_name = 'tenant-a' AND month = DATE '2025-01-01'"
-                    )
                 )
         finally:
             engine.dispose()
@@ -560,17 +548,9 @@ async def test_historical_adjustment_commits_without_materializing_missing_count
                 )
                 await session.commit()
             async with sessions() as session:
-                spend = await session.scalar(
-                    sa.text(
-                        "SELECT total_cost_usd FROM tenant_month_spend "
-                        "WHERE tenant_name = 'tenant-a' AND month = DATE '2025-01-01' "
-                        "AND user_id = '' AND principal_type = 'system'"
-                    )
-                )
                 adjustment_count = await session.scalar(
                     sa.text("SELECT count(*) FROM llm_usage_adjustments WHERE adjustment_key = 'historical-credit'")
                 )
-            assert spend is None
             assert adjustment_count == 1
         finally:
             await async_engine.dispose()
@@ -629,7 +609,7 @@ async def test_adjustment_rejects_legacy_usage_event() -> None:
             await async_engine.dispose()
 
 
-async def test_historical_adjustment_rejects_negative_effective_cost_without_counter() -> None:
+async def test_historical_adjustment_rejects_negative_effective_cost() -> None:
     async with _disposable_database() as database_url:
         returncode, output = await _run_alembic(database_url, "upgrade", "0213_byo_pricing_authorization")
         assert returncode == 0, output
@@ -642,11 +622,6 @@ async def test_historical_adjustment_rejects_negative_effective_cost_without_cou
                     key="historical-excessive-credit",
                     created_at=datetime(2025, 1, 15, tzinfo=timezone.utc),
                     **_receipt_charge_fields(),
-                )
-                connection.execute(
-                    sa.text(
-                        "DELETE FROM tenant_month_spend WHERE tenant_name = 'tenant-a' AND month = DATE '2025-01-01'"
-                    )
                 )
         finally:
             engine.dispose()
@@ -704,83 +679,6 @@ async def test_historical_adjustment_rejects_negative_effective_cost_without_cou
                     ),
                     {"event_id": event_id},
                 )
-                spend = await session.scalar(
-                    sa.text(
-                        "SELECT total_cost_usd FROM tenant_month_spend "
-                        "WHERE tenant_name = 'tenant-a' AND month = DATE '2025-01-01'"
-                    )
-                )
             assert adjustment_count == 1
-            assert spend is None
-        finally:
-            await async_engine.dispose()
-
-
-async def test_current_month_adjustment_fails_if_promised_counter_is_missing() -> None:
-    async with _disposable_database() as database_url:
-        returncode, output = await _run_alembic(database_url, "upgrade", "head")
-        assert returncode == 0, output
-
-        event = replace(
-            _usage_event(),
-            usage_event_key="current-adjustment-missing-counter",
-            created_at=datetime.now(timezone.utc),
-        )
-        async_url = (
-            sa.engine.make_url(database_url).set(drivername="postgresql+asyncpg").render_as_string(hide_password=False)
-        )
-        async_engine = create_async_engine(async_url)
-        sessions = async_sessionmaker(async_engine, expire_on_commit=False)
-        try:
-            async with sessions() as session:
-                await seed_settled_reporting_attempt(
-                    session,
-                    key=event.usage_event_key,
-                    digest=event.usage_event_digest,
-                    tenant=event.tenant_name,
-                    subject=canonical_budget_subject_key(tenant_budget_context(event.tenant_name)),
-                    period=datetime.now(timezone.utc).date().replace(day=1),
-                    provider=event.provider,
-                    model=event.model_name,
-                    total=event.total_cost_usd,
-                )
-                assert await insert_llm_usage_event_in_session(session, event) is True
-                event_id = str(
-                    await session.scalar(
-                        sa.text("SELECT id FROM llm_usage_events WHERE usage_event_key = :key"),
-                        {"key": event.usage_event_key},
-                    )
-                )
-                await session.execute(
-                    sa.text(
-                        "DELETE FROM tenant_month_spend "
-                        "WHERE tenant_name = 'tenant-a' AND user_id = '' AND principal_type = 'system'"
-                    )
-                )
-                await session.commit()
-
-            async with sessions() as session:
-                with pytest.raises(DBAPIError, match="has no month-spend counter row"):
-                    await insert_llm_usage_adjustment_in_session(
-                        session,
-                        LlmUsageAdjustment(
-                            adjustment_key="current-credit-missing-counter",
-                            usage_event_id=event_id,
-                            amount_usd=Decimal("-0.001"),
-                            actor_id="auth0|operator-1",
-                            reason="Current provider refund",
-                            created_at=datetime.now(timezone.utc),
-                        ),
-                    )
-                await session.rollback()
-
-            async with sessions() as session:
-                adjustment_count = await session.scalar(
-                    sa.text(
-                        "SELECT count(*) FROM llm_usage_adjustments "
-                        "WHERE adjustment_key = 'current-credit-missing-counter'"
-                    )
-                )
-            assert adjustment_count == 0
         finally:
             await async_engine.dispose()

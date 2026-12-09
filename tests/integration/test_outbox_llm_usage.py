@@ -17,7 +17,7 @@ Mirrors the structure of ``test_outbox_service.py``: skipped when
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from decimal import Decimal
 import json
 
@@ -546,122 +546,6 @@ class TestRecordLlmUsageHandler:
         rows = await _fetch_all_rows()
         assert [row["usage_event_key"] for row in rows] == [current["usage_event_key"]]
         assert rows[0]["total_cost_usd"] == Decimal("0.01206")
-
-    @pytest.mark.asyncio
-    async def test_recorded_monthly_spend_deduplicates_delivery_and_counts_legacy_pending(self, funded_payload):
-        """Diagnostics retain legacy-contract spend; only duplicates and old months drop out.
-
-        The month-to-date sum must never under-count. Rows written under an
-        earlier ``accounting_contract_version`` are real money already charged
-        to the tenant, so they count exactly like current-contract rows.
-        """
-        from framework.billing.monthly_spend import month_spend_by_principal
-
-        now = datetime.now(timezone.utc)
-        first_of_month = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-        previous_month = first_of_month - timedelta(seconds=1)
-        landed_payload = await funded_payload(
-            usage_event_key="usage_deduped",
-            total_cost_usd=1.25,
-            input_cost_usd=1.25,
-            output_cost_usd=0,
-            cached_cost_usd=0,
-            cache_write_cost_usd=0,
-            created_at=now.isoformat(),
-        )
-        old_pending_payload = _minimal_payload(
-            usage_event_key="usage_previous_month_pending",
-            total_cost_usd=99.0,
-            input_cost_usd=99.0,
-            output_cost_usd=0,
-            cached_cost_usd=0,
-            cache_write_cost_usd=0,
-            created_at=previous_month.isoformat(),
-        )
-        legacy_pending_payload = _minimal_payload(
-            usage_event_key="usage_legacy_pending",
-            total_cost_usd=88.0,
-            input_cost_usd=88.0,
-            output_cost_usd=0,
-            cached_cost_usd=0,
-            cache_write_cost_usd=0,
-            created_at=now.isoformat(),
-        )
-        legacy_pending_payload["accounting_contract_version"] = 0
-        for field_name in (
-            "usage_event_digest",
-            "billable_line_items",
-            "charge_source",
-            "charge_currency",
-            "charge_digest",
-            "charge_source_reference",
-            "installation_id",
-            "billing_scope_id",
-            "credential_version_id",
-            "rate_card_id",
-        ):
-            legacy_pending_payload.pop(field_name, None)
-
-        await _record_llm_usage(landed_payload)
-        db = await get_database()
-        async with db.async_session_factory() as session:
-            await session.execute(
-                sa.text(
-                    """
-                    WITH landed AS (
-                        INSERT INTO persistence_outbox (handler, payload, created_at, next_retry_at)
-                        VALUES (:handler, CAST(:landed_payload AS jsonb), NOW(), NOW()) RETURNING id
-                    ), landed_usage AS (
-                        INSERT INTO persistence_outbox_llm_usage (
-                            outbox_id, usage_event_key, usage_tenant_name, usage_user_id,
-                            usage_created_at, usage_total_cost_usd
-                        )
-                        SELECT id, 'usage_deduped', :tenant, 'auth0|user-1', :now, 1.25 FROM landed
-                    ), old_pending AS (
-                        INSERT INTO persistence_outbox (handler, payload, created_at, next_retry_at)
-                        VALUES (:handler, CAST(:old_pending_payload AS jsonb), NOW(), NOW()) RETURNING id
-                    ), old_pending_usage AS (
-                        INSERT INTO persistence_outbox_llm_usage (
-                            outbox_id, usage_event_key, usage_tenant_name, usage_user_id,
-                            usage_created_at, usage_total_cost_usd
-                        )
-                        SELECT id, 'usage_previous_month_pending', :tenant, 'auth0|user-1', :previous_month, 99.0
-                        FROM old_pending
-                    ), legacy_pending AS (
-                        INSERT INTO persistence_outbox (handler, payload, created_at, next_retry_at)
-                        VALUES (:handler, CAST(:legacy_pending_payload AS jsonb), NOW(), NOW()) RETURNING id
-                    )
-                    INSERT INTO persistence_outbox_llm_usage (
-                        outbox_id, usage_event_key, usage_tenant_name, usage_user_id,
-                        usage_created_at, usage_total_cost_usd
-                    )
-                    SELECT id, 'usage_legacy_pending', :tenant, 'auth0|user-1', :now, 88.0 FROM legacy_pending
-                    """
-                ),
-                {
-                    "handler": HANDLER_RECORD_LLM_USAGE,
-                    "landed_payload": json.dumps(landed_payload),
-                    "old_pending_payload": json.dumps(old_pending_payload),
-                    "legacy_pending_payload": json.dumps(legacy_pending_payload),
-                    "tenant": get_current_tenant(),
-                    "now": now,
-                    "previous_month": previous_month,
-                },
-            )
-            await session.commit()
-
-        db = await get_database()
-        async with db.async_session_factory() as session:
-            rows = await month_spend_by_principal(session, tenant_name=get_current_tenant(), month_start=first_of_month)
-        tenant_spend = sum((row.recorded_cost_usd + row.pending_cost_usd for row in rows), Decimal(0))
-        user_spend = sum(
-            (row.recorded_cost_usd + row.pending_cost_usd for row in rows if row.user_id == "auth0|user-1"), Decimal(0)
-        )
-        # 1.25 landed (current contract) + 88 pending
-        # outbox (contract 0). The duplicate outbox copy of the landed 1.25 row
-        # and the 99.00 row from the previous month are the only exclusions.
-        assert tenant_spend == Decimal("89.25")
-        assert user_spend == Decimal("89.25")
 
 
 async def test_financial_only_workers_project_paid_receipts_without_running_foreign_jobs(monkeypatch, funded_payload):

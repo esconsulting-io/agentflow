@@ -45,7 +45,6 @@ from framework.database.migration_models import (
     BudgetPolicyActive,
     BudgetPolicyVersion,
     TenantConfigModel,
-    TenantMonthSpend,
     UserBudgetConfig,
 )
 from framework.services.tenant_config_service import _SINGLETON_ID
@@ -86,7 +85,6 @@ async def _isolated_budget_database(monkeypatch, clean_test_environment, _tenant
                 BudgetPolicyVersion.__table__,
                 BudgetPolicyActive.__table__,
                 TenantConfigModel.__table__,
-                TenantMonthSpend.__table__,
                 UserBudgetConfig.__table__,
             ):
                 await conn.run_sync(lambda sync, table=table: table.create(sync))

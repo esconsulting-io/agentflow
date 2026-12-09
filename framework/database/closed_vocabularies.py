@@ -87,7 +87,6 @@ CLOSED_VOCABULARY_COLUMNS: dict[tuple[str, str], tuple[str, ...]] = {
     ("scheduled_job_executions", "status"): SCHEDULED_JOB_EXECUTION_STATUS_VALUES,
     ("llm_usage_events", "principal_type"): USAGE_PRINCIPAL_TYPE_VALUES,
     ("persistence_outbox_llm_usage", "usage_principal_type"): USAGE_PRINCIPAL_TYPE_VALUES,
-    ("tenant_month_spend", "principal_type"): USAGE_PRINCIPAL_TYPE_VALUES,
     ("usage_summary_daily", "principal_type"): USAGE_PRINCIPAL_TYPE_VALUES,
     ("usage_summary_hourly", "principal_type"): USAGE_PRINCIPAL_TYPE_VALUES,
     ("scoped_resource_bindings", "resource_type"): SCOPED_RESOURCE_TYPE_VALUES,

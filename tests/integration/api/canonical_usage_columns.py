@@ -58,15 +58,9 @@ CANONICAL_USAGE_COLUMNS_SQL = ", ".join(CANONICAL_USAGE_COLUMNS)
 
 
 async def truncate_exact_usage_events(session: Any) -> None:
-    """Clear immutable spend fixtures from a disposable serial-test database.
+    """Clear immutable spend fixtures from a disposable serial-test database."""
 
-    The ledger and the ``tenant_month_spend`` counter are two records of the same
-    spend, maintained together by an AFTER INSERT trigger. Clearing only the
-    ledger would leave the counter holding the previous test's spend, and the
-    budget preflight reads the counter.
-    """
-
-    await session.execute(sa.text("TRUNCATE TABLE llm_usage_events, tenant_month_spend CASCADE"))
+    await session.execute(sa.text("TRUNCATE TABLE llm_usage_events CASCADE"))
 
 
 def _budget_params(*, tenant_name: str, created_at: datetime | None) -> dict[str, object]:

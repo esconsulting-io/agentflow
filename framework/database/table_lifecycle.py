@@ -394,8 +394,6 @@ TABLE_LIFECYCLE: dict[str, Lifecycle] = {
     "teams_user_links": Cascade(parent="teams_bots"),
     "tenant_config": Bounded(by="singleton tenant configuration"),
     "tenant_mappings": Bounded(by="one row per external scope mapping"),
-    # migrations/versions/0208_tenant_month_spend_counter.py:128
-    "tenant_month_spend": Keep(reason="Trigger-maintained spend counter: one row per user/principal per month."),
     "tool_definition_versions": Cascade(parent="tools"),
     # docs/tool-replay-safety.md:45
     "tool_operation_receipts": Keep(

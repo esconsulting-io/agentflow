@@ -11,7 +11,7 @@ How each table in a tenant database stops growing, for sizing storage on a self-
 - **kept**: rows grow with use and are kept on purpose; the note says why.
 - **unbounded**: rows grow with traffic and nothing deletes them yet. Plan storage for these.
 
-Totals: bounded 63, cascade 63, kept 34, retention 15, unbounded 6.
+Totals: bounded 63, cascade 63, kept 33, retention 15, unbounded 6.
 
 | Table | Lifecycle | Notes |
 | --- | --- | --- |
@@ -181,7 +181,6 @@ Totals: bounded 63, cascade 63, kept 34, retention 15, unbounded 6.
 | `teams_user_links` | cascade | Deleted with its `teams_bots` row. |
 | `tenant_config` | bounded | singleton tenant configuration |
 | `tenant_mappings` | bounded | one row per external scope mapping |
-| `tenant_month_spend` | kept | Trigger-maintained spend counter: one row per user/principal per month. |
 | `tool_definition_versions` | cascade | Deleted with its `tools` row. |
 | `tool_operation_receipts` | kept | Replay-safety tombstone per side-effecting tool operation; must not be TTL'd. |
 | `tools` | bounded | tool catalog entries; archived or deleted explicitly |

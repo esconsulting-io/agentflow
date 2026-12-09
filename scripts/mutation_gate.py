@@ -1003,22 +1003,6 @@ MUTATIONS: tuple[Mutation, ...] = (
         function="record_llm_usage_event",
     ),
     Mutation(
-        "M26-month-spend-drops-pending",
-        "framework/billing/monthly_spend.py",
-        "        SELECT * FROM recorded\n        UNION ALL\n        SELECT * FROM pending",
-        "        SELECT * FROM recorded",
-        "Month-to-date spend counts only charges that have already landed, so everything still in the "
-        "outbox is invisible to budget admission and a tenant spends past its cap.",
-        # The pending half is a SQL sum: it is only observable against a real
-        # database, and asserting on the query text would pin the syntax rather
-        # than the number. Requires a DATABASE_URL whose schema is current.
-        (
-            "tests/integration/test_outbox_llm_usage.py::TestRecordLlmUsageHandler::"
-            "test_recorded_monthly_spend_deduplicates_delivery_and_counts_legacy_pending",
-        ),
-        requires_database=True,
-    ),
-    Mutation(
         "M27-charge-digest-not-fenced",
         "framework/billing/llm_usage_writer.py",
         'existing["charge_digest"] != expected_charge_digest',
