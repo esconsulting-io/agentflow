@@ -71,7 +71,7 @@ def discover_prompts(
         logger.debug(f"Prompt directory does not exist: {root}")
         return result
     if not root.is_dir():
-        logger.warning(f"Prompt path is not a directory: {root}")
+        logger.warning(f"Prompt path is not a directory: {root}", event="prompt.discovery.not_a_directory")
         return result
 
     existing_names: frozenset[str] = frozenset()
@@ -105,7 +105,7 @@ def discover_prompts(
                 )
             except Exception as exc:  # noqa: BLE001 — want every folder's failure captured
                 result.errors[str(folder)] = str(exc)
-                logger.warning(f"Failed to load prompt at {folder}: {exc}")
+                logger.warning(f"Failed to load prompt at {folder}: {exc}", event="prompt.discovery.load_failed")
                 if raise_on_failure:
                     raise
                 continue
@@ -133,7 +133,10 @@ def _register_folder(
         existing = prompt_block_registry.get_block(name)
         if existing is not None:
             validate_extension_collision("prompt", name, existing._content_source, source)
-        logger.warning(f"Skipping prompt block {name!r} from {folder}; first registration wins")
+        logger.warning(
+            f"Skipping prompt block {name!r} from {folder}; first registration wins",
+            event="prompt.discovery.duplicate_skipped",
+        )
         return "skipped"
 
     if expected_file == _PROMPT_MD:

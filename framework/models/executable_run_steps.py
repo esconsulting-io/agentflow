@@ -239,11 +239,19 @@ class RunTrace:
             span.set_tag("success", succeeded)
             span.set_metric("duration_ms", (time.perf_counter() - self.start_time) * 1000)
         except Exception as exc:  # noqa: BLE001 — tag failures must not prevent span closure
-            logger.warning("Execution trace annotation failed", data={"error_type": type(exc).__name__})
+            logger.warning(
+                "Execution trace annotation failed",
+                event="run.trace.annotation_failed",
+                data={"error_type": type(exc).__name__},
+            )
         try:
             self.trace_context.__exit__(None, None, None)  # type: ignore[union-attr]
         except Exception as exc:  # noqa: BLE001 — backend teardown must not block terminal events
-            logger.warning("Execution trace closure failed", data={"error_type": type(exc).__name__})
+            logger.warning(
+                "Execution trace closure failed",
+                event="run.trace.close_failed",
+                data={"error_type": type(exc).__name__},
+            )
 
     def abort_setup(self, exc: BaseException) -> None:
         """Close both spans when setup fails before the body runs."""

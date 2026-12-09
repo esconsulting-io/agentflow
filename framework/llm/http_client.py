@@ -231,12 +231,18 @@ def get_shared_http_client() -> Any:
 
     http2_enabled = _http2_available()
     if not http2_enabled:
-        logger.warning("Shared provider HTTP client falling back to HTTP/1.1 because 'h2' is not installed")
+        logger.warning(
+            "Shared provider HTTP client falling back to HTTP/1.1 because 'h2' is not installed",
+            event="llm.http_client.h2_missing",
+        )
 
     try:
         pool.client = _build_async_client(http2=http2_enabled)
     except ImportError:
-        logger.warning("Shared provider HTTP client falling back to HTTP/1.1 after HTTP/2 client initialization failed")
+        logger.warning(
+            "Shared provider HTTP client falling back to HTTP/1.1 after HTTP/2 client initialization failed",
+            event="llm.http_client.h2_init_failed",
+        )
         pool.client = _build_async_client(http2=False)
         http2_enabled = False
 

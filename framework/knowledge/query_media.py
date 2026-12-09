@@ -45,7 +45,9 @@ async def _resolve_caption_model(model: str | None) -> str | None:
     try:
         return (await resolve_task_model("image captioning for retrieval", require_vision=True)).model
     except TenantModelPolicyError as exc:
-        logger.warning(f"No vision-capable model for retrieval captioning: {exc}")
+        logger.warning(
+            f"No vision-capable model for retrieval captioning: {exc}", event="kb.query_media.no_vision_model"
+        )
         return None
 
 

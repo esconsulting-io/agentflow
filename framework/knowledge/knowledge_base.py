@@ -665,7 +665,7 @@ class KnowledgeBase:
                 if inspect.isawaitable(result):
                     await result
             except Exception as e:  # noqa: BLE001 — teardown must not mask registry replacement
-                logger.warning(f"Failed to close KB resource for '{self.name}': {e}")
+                logger.warning(f"Failed to close KB resource for '{self.name}': {e}", event="kb.close_failed")
 
     async def build_or_load(
         self,
@@ -828,6 +828,7 @@ class KnowledgeBase:
             logger.warning(
                 f"Website-source rebuild for KB '{self.name}' aborted after crawl errors; "
                 "preserving the existing index",
+                event="kb.website_rebuild.aborted",
                 data={"kb_id": self.id, "crawl_errors": crawl_error_count},
             )
             return False
@@ -1089,7 +1090,10 @@ class KnowledgeBase:
                 try:
                     await mark_enrichment_completed(self._id, self.enrichment_completed_at)
                 except (SQLAlchemyError, RuntimeError) as e:
-                    logger.warning(f"Failed to persist enrichment completion timestamp for KB '{self._id}': {e}")
+                    logger.warning(
+                        f"Failed to persist enrichment completion timestamp for KB '{self._id}': {e}",
+                        event="kb.enrichment.timestamp_persist_failed",
+                    )
         self._force_rebuild_after_failure = False
         self._index_stale = False
         crawl_error_count = len(crawl_errors)

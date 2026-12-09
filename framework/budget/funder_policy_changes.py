@@ -417,6 +417,7 @@ async def deliver_due_policy_changes(sessions: SessionFactory, authority: Funder
         except Exception:
             logger.error(
                 "Funder policy delivery unavailable",
+                event="budget.funder_policy.delivery_unavailable",
                 data={"tenant": tenant, "change_id": str(row["change_id"])},
                 exc_info=True,
             )

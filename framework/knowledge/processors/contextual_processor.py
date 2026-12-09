@@ -171,6 +171,7 @@ class ContextualChunkProcessor:
             await asyncio.gather(*tasks, return_exceptions=True)
             logger.warning(
                 "Context generation failed; document not indexed",
+                event="kb.contextual.generation_failed",
                 data={"document_id": document_id, "chunks": len(chunks)},
             )
             raise

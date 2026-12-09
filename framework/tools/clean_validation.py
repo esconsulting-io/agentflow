@@ -289,7 +289,10 @@ def _json_schema_to_python_type(
             # Build Literal[value1, value2, ...] dynamically; unhashable values cannot be Literal arguments.
             return cast(Any, Literal)[tuple(enum_values)]
         except TypeError:
-            logger.warning(f"Failed to apply enum constraint for '{prop_name}', falling back to basic type mapping.")
+            logger.warning(
+                f"Failed to apply enum constraint for '{prop_name}', falling back to basic type mapping.",
+                event="tool.schema.enum_constraint_failed",
+            )
 
     json_type = prop_schema.get("type")
     if json_type == "array":

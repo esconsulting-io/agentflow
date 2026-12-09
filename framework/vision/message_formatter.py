@@ -98,12 +98,12 @@ def create_image_content(vision_image: dict[str, Any] | None, detail_level: str 
         Image content dict, or None when there is no usable payload
     """
     if not isinstance(vision_image, dict):
-        logger.warning("Image attachment has no vision image payload")
+        logger.warning("Image attachment has no vision image payload", event="vision.image.payload_missing")
         return None
 
     url = vision_image.get("url")
     if not isinstance(url, str) or not url:
-        logger.warning("Image attachment vision payload has no data URL")
+        logger.warning("Image attachment vision payload has no data URL", event="vision.image.data_url_missing")
         return None
 
     detail = detail_level if detail_level in ["low", "high"] else vision_image.get("detail")

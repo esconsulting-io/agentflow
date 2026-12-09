@@ -185,6 +185,7 @@ async def reconcile_due_funders(sessions: SessionFactory, authority: FunderRedis
             # funder does not starve the rest of this tenant's due authorities.
             logger.error(
                 "Hourly funder reconciliation unavailable",
+                event="budget.funder_reconciliation.unavailable",
                 data={"tenant": tenant, "subject": fence.subject_key, "period": str(fence.period_start)},
                 exc_info=True,
             )

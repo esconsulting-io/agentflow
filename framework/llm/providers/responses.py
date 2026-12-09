@@ -194,12 +194,18 @@ def _replayable_reasoning_by_anchor(msg: dict, model: str | None) -> dict[str | 
     grouped: dict[str | None, list[dict[str, Any]]] = {}
     for entry in payload.get("items") or []:
         if not isinstance(entry, dict):
-            logger.warning("Skipping malformed persisted reasoning item (not a dict)")
+            logger.warning(
+                "Skipping malformed persisted reasoning item (not a dict)",
+                event="llm.responses.reasoning_item_malformed",
+            )
             continue
         item_id = entry.get("id")
         encrypted_content = entry.get("encrypted_content")
         if not isinstance(item_id, str) or not item_id or not isinstance(encrypted_content, str):
-            logger.warning("Skipping malformed persisted reasoning item (missing id/encrypted_content)")
+            logger.warning(
+                "Skipping malformed persisted reasoning item (missing id/encrypted_content)",
+                event="llm.responses.reasoning_item_incomplete",
+            )
             continue
         summary = entry.get("summary")
         anchor = entry.get("next_call_id")
@@ -320,7 +326,8 @@ def messages_to_responses_input(
                     if call_id not in tool_output_call_ids:
                         logger.warning(
                             f"Repairing unpaired function_call in Responses input: synthesizing cancelled "
-                            f"output (call_id={call_id!r}, tool={name!r})"
+                            f"output (call_id={call_id!r}, tool={name!r})",
+                            event="llm.responses.function_call_repaired",
                         )
                         items.append(
                             {
@@ -337,7 +344,10 @@ def messages_to_responses_input(
                         )
             if reasoning_by_anchor:
                 dropped = [r["id"] for anchored in reasoning_by_anchor.values() for r in anchored]
-                logger.warning(f"Dropping persisted reasoning items with no matching function_call anchor: {dropped}")
+                logger.warning(
+                    f"Dropping persisted reasoning items with no matching function_call anchor: {dropped}",
+                    event="llm.responses.reasoning_items_dropped",
+                )
         elif role == "tool":
             tool_call_id = msg.get("tool_call_id")
             if not isinstance(tool_call_id, str) or not tool_call_id.strip():

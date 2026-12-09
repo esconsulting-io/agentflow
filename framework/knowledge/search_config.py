@@ -77,7 +77,9 @@ def _load_search_config() -> SearchConfig:
         return _read_search_config()
 
     except Exception as e:  # noqa: BLE001 — config load fallback to defaults
-        logger.warning(f"Failed to load search config from {_SEARCH_CONFIG_PATH}: {e}")
+        logger.warning(
+            f"Failed to load search config from {_SEARCH_CONFIG_PATH}: {e}", event="kb.search_config.load_failed"
+        )
         # Fallback to minimal default config
         return _create_fallback_config()
 

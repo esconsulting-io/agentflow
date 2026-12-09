@@ -130,6 +130,7 @@ async def persist_live_stream_delta(
     except Exception as exc:  # noqa: BLE001 - live streams should never fail tool execution
         logger.warning(
             f"Failed to persist live {label} for tool '{tool_name or '<unknown>'}'",
+            event="tool.progress.persist_failed",
             data={
                 "tool_name": tool_name,
                 "call_id": call_id,

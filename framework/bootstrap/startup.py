@@ -107,7 +107,7 @@ class Application:
             RuntimeError: If startup or configured tenant pre-warming fails
         """
         if self._initialized:
-            logger.warning("Application already initialized, skipping startup")
+            logger.warning("Application already initialized, skipping startup", event="startup.already_initialized")
             return
 
         self._enforce_database_startup_policy()
@@ -213,7 +213,8 @@ class Application:
         if AGENTFLOW_ALLOW_NO_DATABASE:
             logger.warning(
                 "Starting without database configuration because AGENTFLOW_ALLOW_NO_DATABASE is enabled. "
-                "Readiness will remain unhealthy until a database is configured."
+                "Readiness will remain unhealthy until a database is configured.",
+                event="startup.database.disabled",
             )
             return
         raise RuntimeError(
@@ -286,7 +287,11 @@ class Application:
 
                 if not await tenant_db.health_check():
                     self._record_tenant_failed(tenant_name, "database health check failed")
-                    logger.error("Database health check failed during pre-warming", exc_info=False)
+                    logger.error(
+                        "Database health check failed during pre-warming",
+                        event="startup.prewarm.database_unhealthy",
+                        exc_info=False,
+                    )
                     return
 
                 async with tenant_db.async_session_factory() as session:
@@ -324,7 +329,10 @@ class Application:
                     )
                 else:
                     self._record_tenant_failed(tenant_name, "MainAgent not found during pre-warming")
-                    logger.error(f"Main agent '{MAIN_AGENT_NAME}' not found during pre-warming")
+                    logger.error(
+                        f"Main agent '{MAIN_AGENT_NAME}' not found during pre-warming",
+                        event="startup.prewarm.main_agent_missing",
+                    )
 
         # The KB catalog sync logged the lock contention and bootstrap_tenant
         # logged the failing step; these two branches only record readiness.
@@ -334,7 +342,7 @@ class Application:
             self._record_tenant_failed(tenant_name, f"tenant bootstrap failed at step '{e.step}'")
         except (AgentRegistryUnavailable, ImportError, RuntimeError, ValueError, OSError, SQLAlchemyError) as e:
             self._record_tenant_failed(tenant_name, str(e))
-            logger.error(f"Pre-warming failed for tenant '{tenant_name}': {e}")
+            logger.error(f"Pre-warming failed for tenant '{tenant_name}': {e}", event="startup.prewarm.tenant_failed")
 
     def _create_litellm_service(self) -> None:
         """Create and register LiteLLM service and BatchLLMService."""

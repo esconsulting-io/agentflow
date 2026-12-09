@@ -513,6 +513,7 @@ def tool_result_to_json_string(
         safe_error = redact_text(str(e))
         logger.error(
             f"Tool result serialization failed for tool '{tool_name or 'unknown'}': {e}",
+            event="tool.result.serialization_failed",
             exc_info=True,
         )
         return json.dumps(

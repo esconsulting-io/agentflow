@@ -98,18 +98,18 @@ class EncryptionService:
         try:
             data = json.loads(encrypted_json)
         except json.JSONDecodeError as e:
-            logger.error(f"Invalid JSON format in encrypted data: {e}")
+            logger.error(f"Invalid JSON format in encrypted data: {e}", event="encryption.decrypt.invalid_json")
             raise ValueError("Invalid encrypted data format: not valid JSON") from e
 
         if "nonce" not in data or "ciphertext" not in data:
-            logger.error("Missing required fields in encrypted data")
+            logger.error("Missing required fields in encrypted data", event="encryption.decrypt.missing_fields")
             raise ValueError("Invalid encrypted data format: missing nonce or ciphertext")
 
         try:
             nonce = b64decode(data["nonce"])
             ciphertext = b64decode(data["ciphertext"])
         except (binascii.Error, ValueError) as e:
-            logger.error(f"Invalid base64 encoding in encrypted data: {e}")
+            logger.error(f"Invalid base64 encoding in encrypted data: {e}", event="encryption.decrypt.invalid_base64")
             raise ValueError("Invalid encrypted data format: invalid base64 encoding") from e
 
         try:
@@ -117,7 +117,10 @@ class EncryptionService:
             return plaintext.decode("utf-8")
         except InvalidTag:
             # The tag check fails when the data was tampered with or a different key encrypted it.
-            logger.error("Decryption failed: authentication tag invalid (data may be tampered)")
+            logger.error(
+                "Decryption failed: authentication tag invalid (data may be tampered)",
+                event="encryption.decrypt.auth_failed",
+            )
             raise ValueError("Decryption failed: invalid or tampered data") from None
 
 

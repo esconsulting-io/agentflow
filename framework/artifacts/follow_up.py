@@ -423,6 +423,7 @@ async def _record_goal_follow_up_failure(
         logger.warning(
             f"Failed to record blocked goal state after artifact action follow-up failure "
             f"goal_id={snapshot.goal.id}: {redact_text(str(exc))}",
+            event="artifact.follow_up.blocked_goal_record_failed",
             exc_info=True,
         )
         return None

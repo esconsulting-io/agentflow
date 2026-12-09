@@ -197,9 +197,12 @@ def fire_and_forget(
             try:
                 on_error(exc)
             except (RuntimeError, ValueError, TypeError, OSError):
-                logger.warning(f"Background task error handler failed ({description}): {exc}")
+                logger.warning(
+                    f"Background task error handler failed ({description}): {exc}",
+                    event="background_task.error_handler_failed",
+                )
         else:
-            logger.warning(f"Background task failed ({description}): {exc}")
+            logger.warning(f"Background task failed ({description}): {exc}", event="background_task.failed")
 
     task.add_done_callback(_done)
     return task
@@ -242,7 +245,10 @@ async def drain_background_tasks(*, timeout: float = 10.0) -> None:  # noqa: ASY
             break
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            logger.warning(f"Background task drain timed out after {timeout}s — cancelling {len(pending)} stragglers")
+            logger.warning(
+                f"Background task drain timed out after {timeout}s — cancelling {len(pending)} stragglers",
+                event="background_task.drain_timeout",
+            )
             for t in pending:
                 t.cancel()
             await asyncio.gather(*pending, return_exceptions=True)

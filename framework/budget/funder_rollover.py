@@ -163,6 +163,7 @@ async def roll_over_due_funders(
         except Exception:
             logger.error(
                 "Funder month rollover remains closed",
+                event="budget.funder_rollover.closed",
                 data={"tenant": tenant, "subject": row["subject_key"], "period": str(period)},
                 exc_info=True,
             )

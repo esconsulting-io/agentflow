@@ -104,7 +104,10 @@ async def load_db_prompt_blocks(
             include_all_dynamic_overrides=include_all_dynamic_overrides,
         )
     except Exception as exc:  # noqa: BLE001 - caller decides whether row-load failure aborts the turn
-        logger.warning(f"Failed to load DB-backed prompt blocks for agent {agent_name!r}: {exc}")
+        logger.warning(
+            f"Failed to load DB-backed prompt blocks for agent {agent_name!r}: {exc}",
+            event="prompt.db_blocks.load_failed",
+        )
         raise PromptBlockRowsLoadError("Failed to load DB-backed prompt blocks") from exc
 
 
@@ -129,7 +132,8 @@ def registered_prompt_block_overrides(blocks: list[PromptBlockDefinition]) -> di
         if block.type != reg.block_type:
             logger.warning(
                 f"Ignoring DB prompt block override {block.name!r}: row type {block.type!r} does not match "
-                f"registered type {reg.block_type!r}"
+                f"registered type {reg.block_type!r}",
+                event="prompt.db_blocks.type_mismatch",
             )
             continue
         overrides[block.name] = block

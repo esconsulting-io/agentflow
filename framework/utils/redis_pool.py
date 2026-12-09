@@ -131,7 +131,7 @@ def _build_client() -> Any | None:
     try:
         client = aioredis.from_url(redis_url, decode_responses=True)
     except ValueError as e:
-        logger.warning(f"REDIS_URL is invalid, shared Redis client disabled: {e}")
+        logger.warning(f"REDIS_URL is invalid, shared Redis client disabled: {e}", event="redis.url_invalid")
         return None
     logger.info(f"Redis client configured ({redis_url.split('@')[-1]})")
     return client

@@ -123,7 +123,11 @@ class BatchLLMService:
                 message_usage_event_keys.append(usage_event_keys[index] if usage_event_keys is not None else None)
             except Exception as e:  # noqa: BLE001 — caller-supplied callback; per-item failure must not abort the batch
                 detail = redact_text(str(e), max_chars=500)
-                logger.error(f"Failed to build messages for item {index}: {detail}", exc_info=False)
+                logger.error(
+                    f"Failed to build messages for item {index}: {detail}",
+                    event="llm.batch.build_messages_failed",
+                    exc_info=False,
+                )
                 build_errors[index] = f"build_messages failed: {detail}"
 
         # Process valid items only; failed builders already have result slots.
@@ -177,7 +181,7 @@ class BatchLLMService:
                     if isinstance(content, str):
                         content = parse_batch_json_response(content)
                 except json.JSONDecodeError as e:
-                    logger.warning(f"Failed to parse JSON response: {e}")
+                    logger.warning(f"Failed to parse JSON response: {e}", event="llm.batch.json_parse_failed")
                     results.append({"success": False, "result": None, "error": f"Invalid JSON response: {e}"})
                     continue
 

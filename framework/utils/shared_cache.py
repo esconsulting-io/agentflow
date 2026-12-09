@@ -93,9 +93,15 @@ class SharedCache:
                         _emit_metric(self._cache_name, hit=True, backend="redis")
                         return value
                     except (TypeError, ValueError) as e:
-                        logger.warning(f"SharedCache[{self._cache_name}]: Redis value for {key} is not valid JSON: {e}")
+                        logger.warning(
+                            f"SharedCache[{self._cache_name}]: Redis value for {key} is not valid JSON: {e}",
+                            event="shared_cache.read_invalid_json",
+                        )
             except Exception as e:  # noqa: BLE001 — tolerate Redis hiccups
-                logger.warning(f"SharedCache[{self._cache_name}]: Redis read failed for {key}: {e}")
+                logger.warning(
+                    f"SharedCache[{self._cache_name}]: Redis read failed for {key}: {e}",
+                    event="shared_cache.read_failed",
+                )
 
         _emit_metric(self._cache_name, hit=False, backend="none")
         return None
@@ -116,14 +122,17 @@ class SharedCache:
             payload = await asyncio.to_thread(json.dumps, value)
         except (TypeError, ValueError) as e:
             logger.warning(
-                f"SharedCache[{self._cache_name}]: value for {key} is not JSON-serializable, Redis write skipped: {e}"
+                f"SharedCache[{self._cache_name}]: value for {key} is not JSON-serializable, Redis write skipped: {e}",
+                event="shared_cache.write_not_serializable",
             )
             return
         try:
             async with asyncio.timeout(_REDIS_OPERATION_TIMEOUT_SECONDS):
                 await redis_client.set(self._redis_key(key), payload, ex=int(self._ttl_sec))
         except Exception as e:  # noqa: BLE001 — tolerate Redis hiccups
-            logger.warning(f"SharedCache[{self._cache_name}]: Redis write failed for {key}: {e}")
+            logger.warning(
+                f"SharedCache[{self._cache_name}]: Redis write failed for {key}: {e}", event="shared_cache.write_failed"
+            )
 
     def set_local(self, key: str, value: Any) -> None:
         """Store ``value`` in only the in-process fallback.
@@ -148,7 +157,10 @@ class SharedCache:
             async with asyncio.timeout(_REDIS_OPERATION_TIMEOUT_SECONDS):
                 await redis_client.delete(self._redis_key(key))
         except Exception as e:  # noqa: BLE001 — tolerate Redis hiccups
-            logger.warning(f"SharedCache[{self._cache_name}]: Redis delete failed for {key}: {e}")
+            logger.warning(
+                f"SharedCache[{self._cache_name}]: Redis delete failed for {key}: {e}",
+                event="shared_cache.delete_failed",
+            )
 
     async def delete_prefix(self, prefix: str) -> None:
         """Evict every key beginning with ``prefix`` from both backends."""
@@ -172,7 +184,10 @@ class SharedCache:
                 if cursor == 0:
                     break
         except Exception as e:  # noqa: BLE001 — tolerate Redis hiccups
-            logger.warning(f"SharedCache[{self._cache_name}]: Redis prefix delete failed for {prefix}: {e}")
+            logger.warning(
+                f"SharedCache[{self._cache_name}]: Redis prefix delete failed for {prefix}: {e}",
+                event="shared_cache.prefix_delete_failed",
+            )
 
 
 def _emit_metric(cache_name: str, *, hit: bool, backend: str) -> None:

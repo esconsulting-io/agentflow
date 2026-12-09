@@ -866,7 +866,10 @@ class PromptBlockRegistry:
             try:
                 extra = reg.scope_key()
             except Exception as e:  # noqa: BLE001 — scope_key must not break cache reads
-                logger.warning(f"Prompt block '{reg.name}' scope_key raised {e!r}; treating as no-cache for this call")
+                logger.warning(
+                    f"Prompt block '{reg.name}' scope_key raised {e!r}; treating as no-cache for this call",
+                    event="prompt.block.scope_key_failed",
+                )
                 return None
         return PromptBlockCacheKey(
             tenant_id=tenant_id,
@@ -926,7 +929,10 @@ class PromptBlockRegistry:
                 wrapped = _wrap_prompt_block_output(reg, content, raise_on_error=False) if content else ""
                 self._cache[cache_key] = (wrapped or "", write_now, write_now)
             except Exception as exc:  # noqa: BLE001 - background SWR must never break the request that served stale.
-                logger.warning(f"Prompt block '{reg.name}' stale cache refresh failed: {exc}")
+                logger.warning(
+                    f"Prompt block '{reg.name}' stale cache refresh failed: {exc}",
+                    event="prompt.block.cache_refresh_failed",
+                )
             finally:
                 if self._refresh_tasks.get(cache_key) is current_task:
                     self._refresh_tasks.pop(cache_key, None)
@@ -1210,16 +1216,20 @@ class PromptBlockRegistry:
                 raise result
             if isinstance(result, TimeoutError):
                 logger.warning(
-                    f"Prompt block '{reg.name}' timed out after {_PROMPT_BLOCK_BUILDER_TIMEOUT_SECONDS:.1f}s"
+                    f"Prompt block '{reg.name}' timed out after {_PROMPT_BLOCK_BUILDER_TIMEOUT_SECONDS:.1f}s",
+                    event="prompt.block.timeout",
                 )
             else:
-                logger.warning(f"Prompt block '{reg.name}' failed: {result}")
+                logger.warning(f"Prompt block '{reg.name}' failed: {result}", event="prompt.block.failed")
             return
         content, _ = result
         if content is not None and not isinstance(content, str):
             if raise_on_error:
                 raise TypeError(f"Prompt block '{reg.name}' returned {type(content).__name__}; expected str | None")
-            logger.warning(f"Prompt block '{reg.name}' returned non-string content; omitting block")
+            logger.warning(
+                f"Prompt block '{reg.name}' returned non-string content; omitting block",
+                event="prompt.block.non_string",
+            )
             return
         effective_mode = registration_placement(reg, override).mode
         if reg.snapshot or reg.no_cache or effective_mode == "real_time":
@@ -1287,7 +1297,11 @@ def _wrap_prompt_block_output(
     except ValueError:
         if raise_on_error:
             raise
-        logger.warning(f"Prompt block '{reg.name}' output failed validation; omitting block", exc_info=True)
+        logger.warning(
+            f"Prompt block '{reg.name}' output failed validation; omitting block",
+            event="prompt.block.validation_failed",
+            exc_info=True,
+        )
         return ""
 
 

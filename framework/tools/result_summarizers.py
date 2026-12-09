@@ -365,6 +365,7 @@ async def cache_large_result(
     if config is None:
         logger.warning(
             f"Tool {tool_name!r} declares cache={mode!r} but has no registered result summarizer; skipping cache",
+            event="tool.result_cache.summarizer_missing",
             data={"tool_name": tool_name, "cache_mode": mode},
         )
         return None
@@ -405,6 +406,7 @@ async def cache_large_result(
     except Exception as exc:  # noqa: BLE001 — result caching is an optimization only
         logger.warning(
             f"Cache summary failed for {tool_name}, skipping cache",
+            event="tool.result_cache.summary_failed",
             data={"tool_name": tool_name, "error": str(exc)},
         )
         return None
@@ -422,12 +424,14 @@ async def cache_large_result(
     except Exception as exc:  # noqa: BLE001 — result caching is an optimization only
         logger.warning(
             f"Cache store failed for {tool_name}, leaving full result in tool history",
+            event="tool.result_cache.store_failed",
             data={"tool_name": tool_name, "error": str(exc)},
         )
         return None
     if cache_ref is None:
         logger.warning(
             f"Cache store skipped for {tool_name}, leaving full result in tool history",
+            event="tool.result_cache.store_skipped",
             data={"tool_name": tool_name},
         )
         return None

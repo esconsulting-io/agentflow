@@ -70,7 +70,8 @@ def service_tier_for_model(service_tier: str | None, model: str) -> ServiceTier 
         if _LOGGED_UNSUPPORTED_SERVICE_TIER_PROVIDERS.add(provider_key, True):
             logger.warning(
                 f"service_tier={service_tier!r} is configured but provider {provider!r} "
-                "does not support that AgentFlow tier; leaving provider default"
+                "does not support that AgentFlow tier; leaving provider default",
+                event="llm.service_tier.tier_unsupported",
             )
         return None
 
@@ -81,6 +82,7 @@ def service_tier_for_model(service_tier: str | None, model: str) -> ServiceTier 
     if _LOGGED_UNSUPPORTED_SERVICE_TIER_PROVIDERS.add(provider_key, True):
         logger.warning(
             f"service_tier={service_tier!r} is configured but provider {provider_key!r} "
-            "does not support AgentFlow service tiers; leaving provider default"
+            "does not support AgentFlow service tiers; leaving provider default",
+            event="llm.service_tier.provider_unsupported",
         )
     return None

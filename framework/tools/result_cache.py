@@ -90,6 +90,7 @@ def _scoped_predicate(conversation_id: str, cache_id: str | Sequence[str]) -> sa
     if get_tenant_id() is None:
         logger.error(
             "ResultCache read without tenant context; treating as cache miss",
+            event="tool.result_cache.read_without_tenant",
             data={"cache_id": cache_id, "conversation_id": conversation_id},
         )
         return None
@@ -140,6 +141,7 @@ class ResultCache:
         if get_tenant_id() is None:
             logger.error(
                 "ResultCache store without tenant context; skipping cache",
+                event="tool.result_cache.store_without_tenant",
                 data={"conversation_id": conversation_id},
             )
             return None
@@ -264,6 +266,7 @@ class ResultCache:
         if (get_tenant_id() if tenant_id is None else tenant_id) is None:
             logger.error(
                 "ResultCache clear_conversation without tenant context; skipping",
+                event="tool.result_cache.clear_without_tenant",
                 data={"conversation_id": conversation_id},
             )
             return

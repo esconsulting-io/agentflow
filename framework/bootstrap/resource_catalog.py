@@ -64,7 +64,10 @@ async def _upsert_defaults(
     accepted = {row["id"] for row in rows if actual.get(row["id"]) == row["name"]}
     for row in rows:
         if row["id"] not in accepted:
-            logger.warning(f"Skipping system {table} default '{row['name']}' because a tenant row uses that name")
+            logger.warning(
+                f"Skipping system {table} default '{row['name']}' because a tenant row uses that name",
+                event="bootstrap.resource_default.name_conflict",
+            )
     return accepted
 
 
@@ -88,7 +91,10 @@ async def sync_resource_defaults(
         # A tenant create of the same name committed after the insert's
         # snapshot. Rerun once: the name check now sees that row and skips only
         # the colliding default instead of failing every default with it.
-        logger.warning("Retrying system resource convergence after a concurrent same-name tenant create")
+        logger.warning(
+            "Retrying system resource convergence after a concurrent same-name tenant create",
+            event="bootstrap.resource_default.convergence_retry",
+        )
     return await _sync_resource_defaults(db, skills, artifacts, rendered_overrides)
 
 

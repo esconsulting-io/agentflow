@@ -123,7 +123,9 @@ async def shutdown_tool_pools(timeout: float = 5.0) -> None:  # noqa: ASYNC109  
         deadline = asyncio.get_running_loop().time() + max(0.0, timeout)
         while any(thread.is_alive() for thread in threads):
             if asyncio.get_running_loop().time() >= deadline:
-                logger.warning(f"Timed out draining {name} tool threadpool after {timeout:.1f}s")
+                logger.warning(
+                    f"Timed out draining {name} tool threadpool after {timeout:.1f}s", event="tool.pool.drain_timeout"
+                )
                 break
             await asyncio.sleep(0.01)
 

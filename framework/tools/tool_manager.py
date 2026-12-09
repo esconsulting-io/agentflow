@@ -119,7 +119,8 @@ class ToolManager:
             except Exception as e:  # noqa: BLE001 — invalid policy data must fail closed per tool.
                 self.remove_tool(tool_name)
                 self.logger.error(
-                    f"Disabled tool '{tool_name}' for agent {agent_id} because its catalog config is invalid: {e}"
+                    f"Disabled tool '{tool_name}' for agent {agent_id} because its catalog config is invalid: {e}",
+                    event="tool.manager.catalog_config_invalid",
                 )
 
     def apply_assignment_policies(self, agent_id: str, tool_configs: dict[str, Any]) -> None:
@@ -137,7 +138,8 @@ class ToolManager:
             except Exception as e:  # noqa: BLE001 — invalid policy data must fail closed per tool
                 self.remove_tool(tool_name)
                 self.logger.error(
-                    f"Disabled tool '{tool_name}' for agent {agent_id} because its assignment config is invalid: {e}"
+                    f"Disabled tool '{tool_name}' for agent {agent_id} because its assignment config is invalid: {e}",
+                    event="tool.manager.assignment_config_invalid",
                 )
 
     def set_approval_override(self, tool_name: str, config: ApprovalConfig | None) -> None:

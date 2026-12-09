@@ -170,7 +170,7 @@ async def evict(kb_id: str, kb_name: str) -> None:
     try:
         await knowledge_base.close()
     except Exception as e:  # noqa: BLE001 — cache eviction must survive cleanup failures
-        logger.warning(f"Failed to close evicted KB {kb_id} ({kb_name}): {e}")
+        logger.warning(f"Failed to close evicted KB {kb_id} ({kb_name}): {e}", event="kb.registry.evicted_close_failed")
 
 
 def _lookup_by_id(tenant: str, id: str) -> KnowledgeBase | None:

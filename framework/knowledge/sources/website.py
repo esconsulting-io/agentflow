@@ -174,10 +174,16 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
             )
         except (UrlHostResolutionError, aiohttp.ClientError, TimeoutError) as e:
             reason = str(e) or type(e).__name__
-            logger.warning(f"Could not reach {robots_url} ({reason}); treating the host as disallowed")
+            logger.warning(
+                f"Could not reach {robots_url} ({reason}); treating the host as disallowed",
+                event="kb.website.robots_unreachable",
+            )
             return _RobotsUnreachable(robots_url, reason)
         except UnsafeUrlError as e:
-            logger.warning(f"Refused to fetch {robots_url} ({e}); crawling without robots.txt rules")
+            logger.warning(
+                f"Refused to fetch {robots_url} ({e}); crawling without robots.txt rules",
+                event="kb.website.robots_refused",
+            )
             return None
 
         if 200 <= response.status < 300:
@@ -187,7 +193,10 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
         if 400 <= response.status < 500:
             logger.info(f"No robots.txt at {robots_url} (HTTP {response.status}); crawling without robots.txt rules")
             return None
-        logger.warning(f"Fetching {robots_url} failed (HTTP {response.status}); treating the host as disallowed")
+        logger.warning(
+            f"Fetching {robots_url} failed (HTTP {response.status}); treating the host as disallowed",
+            event="kb.website.robots_http_error",
+        )
         return _RobotsUnreachable(robots_url, f"HTTP {response.status}")
 
     def _robots_rules_for(self, parsed) -> RobotFileParser | _RobotsUnreachable | None:  # noqa: ANN001
@@ -260,7 +269,9 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
             )
             response_url = str(response.url)
             if response.status != 200:
-                logger.warning(f"Failed to fetch {response_url}: HTTP {response.status}")
+                logger.warning(
+                    f"Failed to fetch {response_url}: HTTP {response.status}", event="kb.website.fetch_http_error"
+                )
                 return "", {
                     "url": response_url,
                     "status_code": response.status,
@@ -287,7 +298,7 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
         except UnsafeUrlError as e:
             if raise_unsafe:
                 raise
-            logger.warning(f"Skipping unsafe URL {url}: {e}")
+            logger.warning(f"Skipping unsafe URL {url}: {e}", event="kb.website.unsafe_url")
             return "", {
                 "url": url,
                 "status_code": 0,

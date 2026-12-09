@@ -305,7 +305,9 @@ class SandboxWorkerPool:
                 with self._lock:
                     self._evict_idle_workers()
             except Exception as exc:  # noqa: BLE001 - log one eviction failure and keep the maintenance loop alive
-                logger.warning(f"Sandbox worker idle eviction sweep failed: {exc}")
+                logger.warning(
+                    f"Sandbox worker idle eviction sweep failed: {exc}", event="tool.sandbox.idle_sweep_failed"
+                )
 
     def _materialize_bundle(self, *, source: str, source_hash: str) -> str:
         cached = self._bundle_dirs.get(source_hash)

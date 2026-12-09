@@ -260,7 +260,10 @@ class TenantProvisioner:
         stdout = stdout_bytes.decode("utf-8", errors="replace")
         stderr = stderr_bytes.decode("utf-8", errors="replace")
         if proc.returncode != 0:
-            logger.error(f"Migration plan failed for tenant '{tenant}': {redact_text(stderr)}")
+            logger.error(
+                f"Migration plan failed for tenant '{tenant}': {redact_text(stderr)}",
+                event="tenant.provision.migration_failed",
+            )
             raise RuntimeError(f"Migration failed: {redact_text(stderr)}")
         logger.debug(f"Ran migrations for tenant '{tenant}': {stdout.strip()}")
 
@@ -296,7 +299,10 @@ class TenantProvisioner:
                 )
 
         except ImportError as e:
-            logger.warning(f"Bootstrap module not available for tenant '{tenant}': {e}")
+            logger.warning(
+                f"Bootstrap module not available for tenant '{tenant}': {e}",
+                event="tenant.provision.bootstrap_unavailable",
+            )
             raise
 
     async def initialize_model_defaults(self, tenant: str, *, provisioning_receipt: dict | None = None) -> None:
@@ -522,7 +528,9 @@ class TenantProvisioner:
                 s3_bucket, s3_bucket_deleted = await self.deprovision_s3_bucket(tenant)
 
             if not database_exists:
-                logger.warning(f"Database for tenant '{tenant}' does not exist")
+                logger.warning(
+                    f"Database for tenant '{tenant}' does not exist", event="tenant.deprovision.database_missing"
+                )
                 return TenantDeprovisionResult(
                     tenant=tenant,
                     database_dropped=False,

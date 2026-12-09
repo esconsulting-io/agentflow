@@ -134,6 +134,7 @@ async def _resolve_artifact_ref(ref: dict[str, Any]) -> list[dict[str, Any]]:
     if artifact.conversation_id != expected_conversation_id:
         logger.warning(
             "agentflow_artifact ref conversation mismatch; skipping",
+            event="context.agentflow_output.conversation_mismatch",
             data={
                 "artifact_id": artifact_id,
                 "ref_conversation_id": expected_conversation_id,
@@ -162,7 +163,10 @@ async def _resolve_single(ref: dict[str, Any]) -> list[dict[str, Any]]:
         return await _resolve_artifact_ref(ref)
     if ref_type == CONVERSATION_REF_TYPE:
         return await _resolve_conversation_ref(ref)
-    logger.warning(f"Unknown agentflow entity type for context resolution: {ref_type}")
+    logger.warning(
+        f"Unknown agentflow entity type for context resolution: {ref_type}",
+        event="context.agentflow_output.unknown_entity_type",
+    )
     return []
 
 

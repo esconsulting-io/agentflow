@@ -238,7 +238,11 @@ async def _save_metadata_or_rollback_s3(
             try:
                 await s3_service.delete_file(s3_key)
             except Exception:  # noqa: BLE001 - cleanup must not mask cancellation
-                logger.warning(f"Failed to clean up S3 object {s3_key} after cancelled DB write", exc_info=True)
+                logger.warning(
+                    f"Failed to clean up S3 object {s3_key} after cancelled DB write",
+                    event="attachment.ingest.s3_cleanup_after_cancel_failed",
+                    exc_info=True,
+                )
         raise
     except BaseException as exc:  # noqa: BLE001 - cleanup must run before cancellation propagates
         file_id = metadata.get("file_id")
@@ -246,7 +250,11 @@ async def _save_metadata_or_rollback_s3(
         try:
             await s3_service.delete_file(s3_key)
         except Exception:  # noqa: BLE001 - cleanup must not mask the primary DB failure
-            logger.warning(f"Failed to clean up S3 object {s3_key} after DB failure", exc_info=True)
+            logger.warning(
+                f"Failed to clean up S3 object {s3_key} after DB failure",
+                event="attachment.ingest.s3_cleanup_failed",
+                exc_info=True,
+            )
         raise
 
 

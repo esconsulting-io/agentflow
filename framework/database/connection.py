@@ -242,7 +242,9 @@ class ReadinessDatabase:
         try:
             await instance.close()
         except DATABASE_CONNECTIVITY_ERRORS as e:
-            logger.warning(f"Failed closing readiness database connection: {e}")
+            logger.warning(
+                f"Failed closing readiness database connection: {e}", event="database.readiness_connection.close_failed"
+            )
         logger.info("Readiness database connection closed")
 
 
@@ -443,21 +445,24 @@ async def health_check_database() -> bool:
         db = await get_database()
     except RuntimeError as e:
         if not _is_missing_tenant_error(e):
-            logger.error(f"Database hard fault (config/capacity), surfacing instead of reporting unhealthy: {e}")
+            logger.error(
+                f"Database hard fault (config/capacity), surfacing instead of reporting unhealthy: {e}",
+                event="database.health_check.hard_fault",
+            )
             raise
         try:
             return await _health_check_unscoped_database()
         except DATABASE_CONNECTIVITY_ERRORS as fallback_error:
-            logger.warning(f"Database health check failed: {fallback_error}")
+            logger.warning(f"Database health check failed: {fallback_error}", event="database.health_check.failed")
             return False
     except DATABASE_CONNECTIVITY_ERRORS as e:
-        logger.warning(f"Database health check failed: {e}")
+        logger.warning(f"Database health check failed: {e}", event="database.health_check.failed")
         return False
 
     try:
         return await db.health_check()
     except DATABASE_CONNECTIVITY_ERRORS as e:
-        logger.warning(f"Database health check failed: {e}")
+        logger.warning(f"Database health check failed: {e}", event="database.health_check.failed")
         return False
 
 
@@ -467,7 +472,8 @@ async def _readiness_database() -> PostgreSQLDatabase:
     except RuntimeError as exc:
         if not _is_missing_tenant_error(exc):
             logger.error(
-                f"Database hard fault (config/capacity) during readiness check, surfacing instead of masking: {exc}"
+                f"Database hard fault (config/capacity) during readiness check, surfacing instead of masking: {exc}",
+                event="database.readiness_check.hard_fault",
             )
             raise
         return await _healthcheck_database()
@@ -492,10 +498,12 @@ async def check_migrations_current() -> bool:
                 return await fleet_migrations_current(session, plan, dict(envvars.process_environment()))
             return await database_migrations_current(session, plan)
     except ExtensionMigrationError as exc:
-        logger.error(f"Migration readiness configuration is invalid: {exc}")
+        logger.error(
+            f"Migration readiness configuration is invalid: {exc}", event="database.migration_readiness.config_invalid"
+        )
         return False
     except DATABASE_CONNECTIVITY_ERRORS as exc:
-        logger.warning(f"Migration readiness check failed: {exc}")
+        logger.warning(f"Migration readiness check failed: {exc}", event="database.migration_readiness.failed")
         return False
 
 

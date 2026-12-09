@@ -920,7 +920,7 @@ def _load_chunking_configs() -> dict[str, ChunkingConfig]:
         return configs
 
     except Exception as e:
-        logger.error(f"Failed to load chunking config from {config_path}: {e}")
+        logger.error(f"Failed to load chunking config from {config_path}: {e}", event="kb.chunking.config_load_failed")
         raise RuntimeError(f"Failed to load chunking configuration: {e}") from e
 
 

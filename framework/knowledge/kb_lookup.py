@@ -80,7 +80,10 @@ async def resolve_knowledge_base_record(
         kb = await KnowledgeBase.load_from_database(kb_id, include_unavailable=include_unavailable)
         if kb is None:
             if cached is not None:
-                logger.warning(f"KB {kb_id} is no longer available; evicting cached instance")
+                logger.warning(
+                    f"KB {kb_id} is no longer available; evicting cached instance",
+                    event="kb.lookup.evicted_unavailable",
+                )
                 await _evict_cached(cached)
             return None
 
@@ -101,7 +104,7 @@ async def _close_kb(kb: KnowledgeBase) -> None:
     try:
         await await_cancellation_safe(kb.close())
     except Exception as e:  # noqa: BLE001 — cleanup must not mask lookup fallback/replacement
-        logger.warning(f"Failed to close KB {kb.id} ({kb.name}): {e}")
+        logger.warning(f"Failed to close KB {kb.id} ({kb.name}): {e}", event="kb.lookup.close_failed")
 
 
 async def _evict_cached(kb: KnowledgeBase) -> None:

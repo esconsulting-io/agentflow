@@ -265,7 +265,8 @@ async def _acquire_catalog_lock(session: Any) -> bool:
             raise
         logger.warning(
             "System KB catalog sync skipped because another converger held the tenant lock for "
-            f"{_SYSTEM_KB_CATALOG_LOCK_TIMEOUT_SECONDS:.1f}s"
+            f"{_SYSTEM_KB_CATALOG_LOCK_TIMEOUT_SECONDS:.1f}s",
+            event="kb.system.catalog_sync_lock_skipped",
         )
         return False
     return True
@@ -285,7 +286,10 @@ async def _assign_system_kb_agents(session: Any, spec: SystemKBSpec, agent_id_ca
 
         agent_id = agent_id_cache[agent_name]
         if not agent_id:
-            logger.warning(f"Agent '{agent_name}' not found, skipping KB assignment for '{spec.name}'")
+            logger.warning(
+                f"Agent '{agent_name}' not found, skipping KB assignment for '{spec.name}'",
+                event="kb.system.agent_missing",
+            )
             continue
 
         result = await session.execute(
@@ -408,7 +412,8 @@ async def sync_system_kb_catalog(db: Any, specs: list[SystemKBSpec], *, tenant: 
                 name_collisions.append(f"{spec.name} existing_id={collision_row[0]} desired_id={spec.id}")
                 logger.error(
                     f"System KB '{spec.name}' collides with an existing tenant KB id={collision_row[0]}; "
-                    "skipping this managed KB"
+                    "skipping this managed KB",
+                    event="kb.system.tenant_kb_collision",
                 )
                 continue
 
@@ -536,7 +541,10 @@ async def reindex_system_kb_sources(
                 kb = await KnowledgeBase.load_from_database(spec.id, include_unavailable=True, include_empty=True)
                 if not kb:
                     stats["source_kbs_missing"] += 1
-                    logger.warning(f"System KB '{spec.name}' is missing from the catalog; run catalog sync first")
+                    logger.warning(
+                        f"System KB '{spec.name}' is missing from the catalog; run catalog sync first",
+                        event="kb.system.catalog_missing",
+                    )
                     continue
                 await kb.adopt_tenant_embedding_model()
                 if doc_counts.get(spec.id, 0) > 0:
@@ -571,7 +579,8 @@ async def reindex_system_kb_sources(
                         stats["source_kbs_failed"] += 1
                         logger.warning(
                             f"Reindexing website '{spec.source_path}' for '{spec.name}' produced no searchable index; "
-                            "the previously published index was preserved"
+                            "the previously published index was preserved",
+                            event="kb.system.website_reindex_empty",
                         )
                     continue
 
@@ -581,7 +590,7 @@ async def reindex_system_kb_sources(
                         await write_processing_status(session, spec.id, "failed")
                         await session.commit()
                     stats["source_kbs_missing"] += 1
-                    logger.warning(f"System KB source not found: {source_file}")
+                    logger.warning(f"System KB source not found: {source_file}", event="kb.system.source_missing")
                     continue
 
                 if not kb._initialized:
@@ -599,14 +608,19 @@ async def reindex_system_kb_sources(
                         await write_processing_status(session, spec.id, "failed")
                         await session.commit()
                     stats["source_kbs_failed"] += 1
-                    logger.warning(f"Reindexing '{spec.source_path}' for '{spec.name}' produced no chunks")
+                    logger.warning(
+                        f"Reindexing '{spec.source_path}' for '{spec.name}' produced no chunks",
+                        event="kb.system.reindex_empty",
+                    )
             except _best_effort_reindex_exception_types() as e:
                 if processing_started:
                     async with db.async_session_factory() as session:
                         await write_processing_status(session, spec.id, "failed")
                         await session.commit()
                 stats["source_kbs_failed"] += 1
-                logger.warning(f"Failed to reindex '{spec.source_path}' for '{spec.name}': {e}")
+                logger.warning(
+                    f"Failed to reindex '{spec.source_path}' for '{spec.name}': {e}", event="kb.system.reindex_failed"
+                )
 
         if stats["source_kbs_indexed"]:
             logger.info(f"System KB reindexing: {stats['source_kbs_indexed']} source KBs indexed")

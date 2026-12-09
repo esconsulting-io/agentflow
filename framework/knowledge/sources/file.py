@@ -249,6 +249,7 @@ class FileKnowledgeSource(BaseKnowledgeSource):
                 )
                 logger.warning(
                     "Knowledge-base source extraction failed",
+                    event="kb.source.extraction_failed",
                     data={
                         "source_file": source_file.source_file,
                         "error_type": type(e).__name__,
@@ -259,7 +260,9 @@ class FileKnowledgeSource(BaseKnowledgeSource):
                 continue
 
             if not content.strip():
-                logger.warning(f"No text content extracted from {source_file.source_file}. Skipping.")
+                logger.warning(
+                    f"No text content extracted from {source_file.source_file}. Skipping.", event="kb.source.no_text"
+                )
                 continue
 
             files_to_process.append(
@@ -411,6 +414,7 @@ class FileKnowledgeSource(BaseKnowledgeSource):
         self.extraction_errors[source_file] = message
         logger.warning(
             "Knowledge-base source processing failed",
+            event="kb.source.processing_failed",
             data={"source_file": source_file, "error_type": type(cause).__name__},
         )
 

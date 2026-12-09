@@ -78,6 +78,7 @@ async def test_persist_live_stream_delta_pins_update_payload_and_warning_label(
     assert updated is False
     warning.assert_called_once_with(
         f"Failed to persist live {expected_label} for tool 'streaming_tool'",
+        event="tool.progress.persist_failed",
         data={
             "tool_name": "streaming_tool",
             "call_id": "tool_call_1",

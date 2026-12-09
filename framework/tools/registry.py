@@ -166,7 +166,9 @@ class TenantToolState:
 
             db = await get_database()
             if not db or not hasattr(db, "async_session_factory") or db.async_session_factory is None:
-                logger.warning("Database not available for loading tenant tool state")
+                logger.warning(
+                    "Database not available for loading tenant tool state", event="tool.registry.database_unavailable"
+                )
                 return
 
             if not self._system_tool_sync_complete:
@@ -208,7 +210,7 @@ class TenantToolState:
                     await ToolService.record_runtime_load_results(observations)
                     logger.debug(f"Loaded {len(self._user_tools)} user-created tools for tenant")
             except (ValueError, TypeError, RuntimeError, SQLAlchemyError) as e:
-                logger.warning(f"Error loading user tools: {e}")
+                logger.warning(f"Error loading user tools: {e}", event="tool.registry.user_tools_load_failed")
                 raise
 
             self._loaded = True
@@ -250,6 +252,7 @@ class TenantToolState:
         if discovery.failed_modules:
             logger.warning(
                 "Skipping system tool sync because tool discovery was incomplete",
+                event="tool.registry.sync_skipped_incomplete",
                 data={"failed_modules": discovery.failed_modules},
             )
             return 0
@@ -497,7 +500,7 @@ class TenantToolState:
                 logger.debug(f"Auto-synced tools to DB: {', '.join(parts)}")
             return sync_count
         except (ValueError, TypeError, RuntimeError, SQLAlchemyError) as e:
-            logger.warning(f"Failed to sync system tools to DB: {e}")
+            logger.warning(f"Failed to sync system tools to DB: {e}", event="tool.registry.sync_failed")
             if raise_on_error:
                 raise
             return 0

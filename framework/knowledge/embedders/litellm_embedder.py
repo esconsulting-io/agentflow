@@ -355,7 +355,7 @@ class LiteLLMEmbedder:
             # Timeout) and framework budget errors (BudgetLimitReached etc.,
             # which subclass RuntimeError) must reach the caller unchanged.
             # Transient errors were already retried per batch in _embed_batch.
-            logger.error(f"LiteLLM embedding failed: {e}", exc_info=True)
+            logger.error(f"LiteLLM embedding failed: {e}", event="kb.embed.failed", exc_info=True)
             if is_litellm_exception(e):
                 raise
             raise RuntimeError(f"Failed to generate embeddings with {self.model}: {e}") from e
@@ -615,7 +615,7 @@ class LiteLLMEmbedder:
         except RuntimeError:
             raise  # BYOK / budget errors must reach the caller
         except Exception as e:
-            logger.error(f"LiteLLM query embedding failed: {e}", exc_info=True)
+            logger.error(f"LiteLLM query embedding failed: {e}", event="kb.embed.query_failed", exc_info=True)
             if is_litellm_exception(e):
                 raise
             raise RuntimeError(f"Failed to embed query with {self.model}: {e}") from e
@@ -698,9 +698,14 @@ class LiteLLMEmbedder:
             raise  # BYOK / budget errors must reach the caller
         except Exception as e:  # noqa: BLE001 — degrade to per-query on ordinary batched-call failures
             if is_litellm_exception(e):
-                logger.error(f"LiteLLM batched query embedding failed: {e}", exc_info=True)
+                logger.error(
+                    f"LiteLLM batched query embedding failed: {e}", event="kb.embed.batch_failed", exc_info=True
+                )
                 raise
-            logger.warning(f"Batched query embedding failed ({self.model}); falling back to per-query: {e}")
+            logger.warning(
+                f"Batched query embedding failed ({self.model}); falling back to per-query: {e}",
+                event="kb.embed.batch_fallback",
+            )
             fallback_results = await bounded_gather(
                 *(
                     self._embed_query_resolved(
@@ -717,9 +722,15 @@ class LiteLLMEmbedder:
             for idx, result in zip(miss_indices, fallback_results, strict=True):
                 if isinstance(result, BaseException):
                     if is_litellm_exception(result):
-                        logger.error(f"Per-query embedding fallback failed for query index {idx}: {result}")
+                        logger.error(
+                            f"Per-query embedding fallback failed for query index {idx}: {result}",
+                            event="kb.embed.per_query_fallback_error",
+                        )
                         raise result from e
-                    logger.warning(f"Per-query embedding fallback failed for query index {idx}: {result}")
+                    logger.warning(
+                        f"Per-query embedding fallback failed for query index {idx}: {result}",
+                        event="kb.embed.per_query_fallback_failed",
+                    )
                     continue
                 embeddings[idx] = result
             return embeddings

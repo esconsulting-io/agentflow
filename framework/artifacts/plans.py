@@ -414,7 +414,10 @@ async def apply_plan_step_updates(
         except OptimisticLockError:
             if attempt == _MAX_VERSION_RETRIES:
                 raise
-            logger.warning(f"plan update optimistic lock conflict (attempt {attempt + 1}/{_MAX_VERSION_RETRIES})")
+            logger.warning(
+                f"plan update optimistic lock conflict (attempt {attempt + 1}/{_MAX_VERSION_RETRIES})",
+                event="plan.update.version_conflict",
+            )
             continue
 
         if updated_artifact is None:
