@@ -2023,6 +2023,40 @@ class ConversationRun(Base):
     extra_metadata: Mapped[Any] = mapped_column(
         JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb")
     )
+    # Promoted from extra_metadata (CQ-034); writers still set the keys, SQL reads these columns.
+    agent_id: Mapped[str | None] = mapped_column(
+        Text,
+        sa.Computed("extra_metadata ->> 'agent_id'", persisted=True),
+        info={
+            "fk_exempt": (
+                "history of the agent that ran the turn; it outlives a deleted agent (conversations.agent_id is "
+                "ON DELETE SET NULL, which a generated column cannot do)"
+            )
+        },
+    )
+    retained_stop_job_id: Mapped[str | None] = mapped_column(
+        Text, sa.Computed("(extra_metadata -> 'retained_stop') ->> 'job_id'", persisted=True)
+    )
+    retained_stop_tenant_id: Mapped[str | None] = mapped_column(
+        Text, sa.Computed("(extra_metadata -> 'retained_stop') ->> 'tenant_id'", persisted=True)
+    )
+    retained_stop_authority: Mapped[str | None] = mapped_column(
+        Text, sa.Computed("(extra_metadata -> 'retained_stop') ->> 'authority'", persisted=True)
+    )
+    retained_stop_requested_by: Mapped[str | None] = mapped_column(
+        Text, sa.Computed("(extra_metadata -> 'retained_stop') ->> 'requested_by'", persisted=True)
+    )
+    retained_stop_scope_partition_key: Mapped[str | None] = mapped_column(
+        Text, sa.Computed("(extra_metadata -> 'retained_stop') ->> 'scope_partition_key'", persisted=True)
+    )
+    retained_stop_has_scope_partition_key: Mapped[bool | None] = mapped_column(
+        Boolean,
+        sa.Computed("COALESCE((extra_metadata -> 'retained_stop') ? 'scope_partition_key', false)", persisted=True),
+    )
+    # ISO-8601 text as the Stop intent recorded it; parse_stop_intent_started_at validates it.
+    retained_stop_started_at: Mapped[str | None] = mapped_column(
+        Text, sa.Computed("(extra_metadata -> 'retained_stop') ->> 'started_at'", persisted=True)
+    )
 
     conversation = orm_relationship("Conversation", back_populates="conversation_runs")
 
@@ -3782,9 +3816,19 @@ class ToolModel(Base):
     extra_metadata: Mapped[Any] = mapped_column(
         JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb")
     )
+    # Optimistic-lock version, promoted from extra_metadata->>'version' (CQ-034); writers still set the key.
+    revision: Mapped[int] = mapped_column(
+        sa.Integer,
+        sa.Computed(
+            "CASE WHEN (extra_metadata ->> 'version') ~ '^[1-9][0-9]{0,8}$' "
+            "THEN (extra_metadata ->> 'version')::integer ELSE 1 END",
+            persisted=True,
+        ),
+    )
 
     # Indexes
     __table_args__ = (
+        CheckConstraint("revision > 0", name="ck_tools_revision"),
         Index("idx_tools_available_archived", "available", "archived_at"),
         Index("idx_tools_source", "source"),
         Index("idx_tools_created_by_user", "created_by_user_id"),
@@ -4475,6 +4519,17 @@ class BatchJob(Base):
     total_items: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sa.text("0"))
     processed_items: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sa.text("0"))
     job_metadata: Mapped[Any | None] = mapped_column("metadata", JSONB, nullable=True)
+    # Promoted from metadata (CQ-034): read these columns in SQL, never metadata->>'operation'/'idempotency_key'.
+    operation: Mapped[str | None] = mapped_column(
+        Text,
+        sa.Computed(
+            "CASE WHEN jsonb_typeof(metadata -> 'operation') = 'string' THEN metadata ->> 'operation' END",
+            persisted=True,
+        ),
+    )
+    idempotency_key: Mapped[str | None] = mapped_column(
+        Text, sa.Computed("metadata ->> 'idempotency_key'", persisted=True)
+    )
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     run_after: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -4500,7 +4555,7 @@ class BatchJob(Base):
             "idx_batch_jobs_queued_dispatch_priority",
             sa.text("(metadata ->> 'tenant_id'::text)"),
             sa.text(
-                "(\nCASE\n    WHEN (metadata ->> 'operation'::text) = ANY "
+                "(\nCASE\n    WHEN operation = ANY "
                 "(ARRAY['artifact_action_follow_up'::text, 'background_completion_follow_up'::text, "
                 "'child_message_wake'::text, 'goal_check_now'::text, 'question_answer_follow_up'::text, "
                 "'slack_turn'::text, 'teams_turn'::text]) THEN 0\n    ELSE 1\nEND)"
@@ -4527,7 +4582,7 @@ class BatchJob(Base):
             sa.text("((metadata -> 'config'::text) ->> 'thread_id'::text)"),
             "created_at",
             "id",
-            postgresql_where=sa.text("metadata->>'operation' = 'teams_turn' AND status IN ('queued', 'processing')"),
+            postgresql_where=sa.text("operation = 'teams_turn' AND status IN ('queued', 'processing')"),
         ),
         Index(
             "idx_batch_jobs_processing_lease_expiry",
@@ -4538,30 +4593,31 @@ class BatchJob(Base):
             "idx_batch_jobs_delegated_children",
             sa.text("((metadata -> 'config'::text) ->> 'conversation_id'::text)"),
             sa.text("((metadata -> 'config'::text) ->> 'parent_call_id'::text)"),
-            postgresql_where=sa.text("metadata->>'operation' IN ('sub_agent_async', 'tool_async')"),
+            postgresql_where=sa.text("operation IN ('sub_agent_async', 'tool_async')"),
         ),
         Index(
             "idx_batch_jobs_pending_root_wake",
             sa.text("((metadata -> 'config'::text) ->> 'conversation_id'::text)"),
             postgresql_where=sa.text(
                 "status IN ('queued', 'processing') "
-                "AND metadata->>'operation' IN ('background_completion_follow_up', 'child_message_wake')"
+                "AND operation IN ('background_completion_follow_up', 'child_message_wake')"
             ),
         ),
         Index(
             "idx_batch_jobs_agent_message_source",
             sa.text("((metadata -> 'config'::text) ->> 'source_conversation_id'::text)"),
             sa.text("((metadata -> 'config'::text) ->> 'source_call_id'::text)"),
-            postgresql_where=sa.text("metadata->>'operation' = 'agent_message_wake'"),
+            postgresql_where=sa.text("operation = 'agent_message_wake'"),
         ),
         Index(
             "idx_batch_jobs_pending_agent_message",
             sa.text("((metadata -> 'config'::text) ->> 'conversation_id'::text)"),
-            postgresql_where=sa.text(
-                "metadata->>'operation' = 'agent_message_wake' AND status IN ('queued', 'processing')"
-            ),
+            postgresql_where=sa.text("operation = 'agent_message_wake' AND status IN ('queued', 'processing')"),
         ),
         CheckConstraint("failed_attempts >= 0", name="ck_batch_jobs_failed_attempts_non_negative"),
+        CheckConstraint(
+            "operation IS NULL OR (operation <> '' AND length(operation) <= 255)", name="ck_batch_jobs_operation"
+        ),
         CheckConstraint("claim_generation >= 0", name="ck_batch_jobs_claim_generation_non_negative"),
         CheckConstraint(
             "provider_poll_generation >= 0",
@@ -4588,9 +4644,9 @@ class BatchJob(Base):
             "idx_batch_jobs_idempotency_key",
             sa.text("COALESCE(created_by_user_id, '')"),
             sa.text("COALESCE(metadata->>'tenant_id', '')"),
-            sa.text("(metadata->>'idempotency_key')"),
+            "idempotency_key",
             unique=True,
-            postgresql_where=sa.text("metadata->>'idempotency_key' IS NOT NULL"),
+            postgresql_where=sa.text("idempotency_key IS NOT NULL"),
         ),
         Index(
             "idx_batch_jobs_provider_poll_available",
@@ -4616,7 +4672,7 @@ class BatchJob(Base):
             "idx_batch_jobs_owner_tenant_operation_created_at",
             "created_by_user_id",
             sa.text("(metadata->>'tenant_id')"),
-            sa.text("(metadata->>'operation')"),
+            "operation",
             created_at.desc(),
         ),
     )

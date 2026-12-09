@@ -233,7 +233,7 @@ async def enqueue_cancelled_child_notice_in_session(session: AsyncSession, *, jo
             .add_columns(BatchJob.completed_at)
             .where(
                 BatchJob.status == "cancelled",
-                BatchJob.job_metadata["operation"].astext == "sub_agent_async",
+                BatchJob.operation == "sub_agent_async",
                 text(f"""EXISTS (
                     SELECT 1 FROM batch_jobs parent
                     WHERE parent.id = {_PARENT_JOB_ID_SQL}

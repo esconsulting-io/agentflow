@@ -368,7 +368,7 @@ async def send_task_message(
                         sa.exists().where(
                             BatchJob.created_by_user_id == scope.user_id,
                             BatchJob.job_metadata["tenant_id"].astext == scope.tenant_id,
-                            BatchJob.job_metadata["operation"].astext == "sub_agent_async",
+                            BatchJob.operation == "sub_agent_async",
                             BatchJob.job_metadata["config"]["conversation_id"].astext == job.conversation_id,
                             BatchJob.job_metadata["config"]["tool_call_id"].astext == existing.parent_call_id,
                             sa.func.coalesce(BatchJob.job_metadata["config"]["delegation_task_id"].astext, BatchJob.id)

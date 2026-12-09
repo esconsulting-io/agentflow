@@ -238,7 +238,7 @@ def owned_background_jobs(
         .where(
             calling_attempt.c.id == runtime.execution.background_task_id,
             calling_attempt.c.created_by_user_id == scope.user_id,
-            calling_attempt.c.metadata["operation"].astext == _SUB_AGENT_OPERATION,
+            calling_attempt.c.operation == _SUB_AGENT_OPERATION,
             calling_attempt.c.metadata["tenant_id"].astext == scope.tenant_id,
             calling_attempt.c.metadata["config"]["conversation_id"].astext == scope.conversation_id,
             calling_attempt.c.metadata["config"]["tool_call_id"].astext == parent,
@@ -247,7 +247,7 @@ def owned_background_jobs(
     )
     parent_calls = sa.select(delegating_attempt.c.metadata["config"]["tool_call_id"].astext).where(
         delegating_attempt.c.created_by_user_id == scope.user_id,
-        delegating_attempt.c.metadata["operation"].astext == _SUB_AGENT_OPERATION,
+        delegating_attempt.c.operation == _SUB_AGENT_OPERATION,
         delegating_attempt.c.metadata["tenant_id"].astext == scope.tenant_id,
         delegating_attempt.c.metadata["config"]["conversation_id"].astext == scope.conversation_id,
         sa.func.coalesce(delegating_attempt.c.metadata["config"]["delegation_task_id"].astext, delegating_attempt.c.id)
@@ -280,7 +280,7 @@ def owned_background_jobs(
         .join(Conversation, Conversation.id == config["conversation_id"].astext)
         .where(
             BatchJob.created_by_user_id == scope.user_id,
-            BatchJob.job_metadata["operation"].astext.in_(operations),
+            BatchJob.operation.in_(operations),
             BatchJob.job_metadata["tenant_id"].astext == scope.tenant_id,
             config["agent_id"].astext == scope.agent_id,
             Conversation.id == scope.conversation_id,
@@ -760,7 +760,7 @@ async def delegated_conversation_stop_call_id(session: AsyncSession, task_id: st
             anchor.c.metadata["tenant_id"].astext == scope.tenant_id,
             BatchJob.created_by_user_id == scope.user_id,
             BatchJob.job_metadata["tenant_id"].astext == scope.tenant_id,
-            BatchJob.job_metadata["operation"].astext == "subtree_cancellation",
+            BatchJob.operation == "subtree_cancellation",
             BatchJob.job_metadata["config"]["close_conversation"].as_boolean().is_(True),
             BatchJob.job_metadata["config"]["conversation_id"].astext == scope.conversation_id,
             BatchJob.job_metadata["config"]["parent_call_id"].astext

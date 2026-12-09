@@ -237,10 +237,10 @@ async def _active_index_job(
     result = await session.execute(
         sa.text(
             """
-            SELECT id, status, metadata->>'operation' AS operation
+            SELECT id, status, operation
             FROM batch_jobs
             WHERE metadata->>'tenant_id' = :tenant_id
-              AND metadata->>'operation' IN (:refresh_operation, :reindex_operation)
+              AND operation IN (:refresh_operation, :reindex_operation)
               AND metadata->'config'->>'kb_id' = :kb_id
               AND status IN ('queued', 'processing')
             ORDER BY created_at DESC

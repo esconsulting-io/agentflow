@@ -30,6 +30,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [CONN-3/http-client](#conn_3_http_client) | HTTP or AWS client built outside a factory | ratchet | visitor |
 | [CONN-3/per-call-validator](#conn_3_per_call_validator) | validator or TypeAdapter built on every call | block | visitor |
 | [DATA-2/naive-clock](#data_2_naive_clock) | UTC-naive clock helper | ratchet | visitor |
+| [DATA-3/promoted-jsonb-key](#data_3_promoted_jsonb_key) | SQL reads a JSONB key promoted to a column | block | visitor |
 | [DATA-5/raw-liveness-predicate](#data_5_raw_liveness_predicate) | liveness spelled from a paired lifecycle flag instead of the model's live() | block | visitor |
 | [DATA-6/table](#data_6_table) | SQLAlchemy Table declared outside the model files | block | visitor |
 | [DATA-6/unreferenced-table](#data_6_unreferenced_table) | declared table that no code reads or writes | block | script |
@@ -1473,6 +1474,62 @@ from datetime import datetime, timezone
 
 def utc_now_naive() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
+```
+
+<a id="data_3_promoted_jsonb_key"></a>
+
+## DATA-3/promoted-jsonb-key: SQL reads a JSONB key promoted to a column
+
+- Mode: block
+- Detector: visitor in `rules/data_3_promoted_jsonb_key.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/migration_models.py
+- Waiver: `# allow[DATA-3/promoted-jsonb-key:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
+- Why: Filters, uniqueness and optimistic locks on JSONB keys bypass the typed columns' CHECKs and indexes (CQ-034). Migration 0476 made each key a generated column; reading the key again reintroduces the drift.
+- Fix: Read the generated column: batch_jobs.operation / batch_jobs.idempotency_key (BatchJob.operation), tools.revision, conversation_runs.agent_id and conversation_runs.retained_stop_* (job_id, tenant_id, authority, requested_by, scope_partition_key, has_scope_partition_key, started_at).
+- Good example in the tree: `framework/batch/job_store.py`
+
+Violation (`framework/rules_fixture.py`):
+
+```python
+import sqlalchemy as sa
+
+from framework.database.migration_models import BatchJob, ConversationRun
+
+PENDING = sa.text("SELECT id FROM batch_jobs WHERE metadata->>'operation' = 'x'")
+BY_KEY = sa.text("SELECT id FROM batch_jobs j WHERE j.metadata ->> 'idempotency_key' = :k")
+LOCKED = "UPDATE tools SET name=:n WHERE (extra_metadata->>'version')::int = :v"
+STOP = "SELECT 1 FROM conversation_runs WHERE extra_metadata->'retained_stop' IS NULL"
+
+
+def by_agent(agent_id: str, table: str):
+    query = f"SELECT id FROM {table} run WHERE run.extra_metadata->>'agent_id' = :a"
+    return sa.select(BatchJob.id).where(
+        BatchJob.job_metadata["operation"].astext == "teams_turn",
+        ConversationRun.extra_metadata["agent_id"].astext == agent_id,
+    ), query
+```
+
+Compliant (`framework/rules_fixture.py`):
+
+```python
+import sqlalchemy as sa
+
+from framework.database.migration_models import Attachment, BatchJob, ConversationRun
+
+PENDING = sa.text("SELECT id FROM batch_jobs WHERE operation = 'kb_ingest' AND metadata->>'tenant_id' = :t")
+LOCKED = "UPDATE tools SET name=:name WHERE revision = :v"
+STOP = "SELECT 1 FROM conversation_runs run WHERE run.retained_stop_job_id = :id AND run.extra_metadata->>'note' = ''"
+# llm_usage_events.metadata has its own 'operation' key.
+EMBEDDING = "SELECT id FROM llm_usage_events event WHERE COALESCE(event.metadata ->> 'operation', '') = 'embedding'"
+
+
+def by_agent(agent_id: str, config: dict):
+    in_memory = config["operation"]
+    return sa.select(BatchJob.id).where(
+        BatchJob.operation == in_memory,
+        ConversationRun.agent_id == agent_id,
+        Attachment.extra_metadata["agent_id"].as_string() == agent_id,
+    )
 ```
 
 <a id="data_5_raw_liveness_predicate"></a>

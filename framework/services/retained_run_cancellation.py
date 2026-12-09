@@ -66,7 +66,7 @@ async def _lock_retained_stop_source(
             ConversationRun.conversation_id == run.conversation_id,
             ConversationRun.user_id == owner,
             ConversationRun.root_call_id == scope.root_call_id,
-            ConversationRun.extra_metadata["agent_id"].astext == scope.agent_id,
+            ConversationRun.agent_id == scope.agent_id,
             ConversationRun.started_at == run.started_at,
             ConversationRun.status.in_(("completed", "failed", "cancelled")),
         )
@@ -126,7 +126,7 @@ async def _load_prior_retained_stop(
             BatchJob.id == intent["job_id"],
             BatchJob.created_by_user_id == owner,
             BatchJob.job_metadata["tenant_id"].astext == actor.tenant_name,
-            BatchJob.job_metadata["operation"].astext == SUBTREE_CANCELLATION_OPERATION,
+            BatchJob.operation == SUBTREE_CANCELLATION_OPERATION,
             BatchJob.job_metadata["config"] == expected_config,
         )
     )

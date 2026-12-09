@@ -366,7 +366,7 @@ async def save_delegation_turn_budget_checkpoint(
                   AND claim_token = :claim_token AND claim_generation = :claim_generation
                   AND claim_owner_id = :claim_owner_id AND lease_expires_at > clock_timestamp()
                   AND created_by_user_id = :user_id AND metadata->>'tenant_id' = :tenant_id
-                  AND metadata->>'operation' = 'sub_agent_async'
+                  AND operation = 'sub_agent_async'
                   AND jsonb_typeof(metadata->'config'->'event_wait') = 'object'
                   AND metadata->'config'->'event_wait'->>'state' IN ('bound', 'parked', 'delivered', 'expired')
                   AND metadata->'config'->'event_wait'->>'executing_agent_id' = :agent_id
@@ -561,7 +561,7 @@ async def _cancel_delegation_event_target(
                     BatchJob.id == stop_job_id,
                     BatchJob.created_by_user_id == execution_user_id,
                     BatchJob.job_metadata["tenant_id"].astext == tenant_id,
-                    BatchJob.job_metadata["operation"].astext == SUBTREE_CANCELLATION_OPERATION,
+                    BatchJob.operation == SUBTREE_CANCELLATION_OPERATION,
                     BatchJob.job_metadata["config"] == expected_stop_config,
                 )
                 .with_for_update()

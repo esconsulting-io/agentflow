@@ -266,7 +266,7 @@ def _receipt_source_conditions(
             response.root_call_id == job_config["root_call_id"].astext,
             response.part_type
             == sa.case(
-                (BatchJob.job_metadata["operation"].astext == "sub_agent_async", "sub_agent_response"),
+                (BatchJob.operation == "sub_agent_async", "sub_agent_response"),
                 else_="tool_response",
             ),
             response.status == BatchJob.status,
@@ -368,7 +368,7 @@ async def pending_root_child_notices(
                 ConversationPart.extra_metadata["child_call_id"].astext == job_config["tool_call_id"].astext,
                 BatchJob.created_by_user_id == user_id,
                 BatchJob.job_metadata["tenant_id"].astext == resolved_tenant_name(),
-                BatchJob.job_metadata["operation"].astext.in_(("sub_agent_async", "tool_async")),
+                BatchJob.operation.in_(("sub_agent_async", "tool_async")),
                 job_config["conversation_id"].astext == conversation_id,
                 sa.or_(
                     job_config["parent_call_id"].astext != job_config["root_call_id"].astext,

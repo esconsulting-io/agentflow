@@ -246,7 +246,9 @@ async def test_history_migration_preserves_populated_definitions_and_legacy_gran
         transaction = await connection.begin()
         try:
             await connection.execute(text(f'CREATE SCHEMA "{schema}"'))
-            await connection.execute(text(f'CREATE TABLE "{schema}".tools (LIKE public.tools INCLUDING ALL)'))
+            await connection.execute(
+                text(f'CREATE TABLE "{schema}".tools (LIKE public.tools INCLUDING ALL EXCLUDING GENERATED)')
+            )
             await connection.execute(
                 text(f'INSERT INTO "{schema}".tools SELECT * FROM public.tools WHERE id=CAST(:id AS uuid)'),
                 {"id": tool.id},

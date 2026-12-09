@@ -41,9 +41,9 @@ async def fail_source_job_in_session(session: AsyncSession, *, job_id: str, erro
     job = (
         await session.execute(
             sa.text(
-                "SELECT CAST(metadata->'config'->>'kb_id' AS uuid) AS kb_id, metadata->>'operation' AS operation, "
+                "SELECT CAST(metadata->'config'->>'kb_id' AS uuid) AS kb_id, operation, "
                 "metadata->'config' AS config FROM batch_jobs WHERE id=:job_id "
-                "AND metadata->>'operation' IN ('kb_ingest', 'kb_reindex', 'kb_refresh') "
+                "AND operation IN ('kb_ingest', 'kb_reindex', 'kb_refresh') "
                 "AND status IN ('failed', 'cancelled')"
             ),
             {"job_id": job_id},
@@ -65,12 +65,12 @@ async def fail_source_job_in_session(session: AsyncSession, *, job_id: str, erro
                 SELECT version->>'document_id' AS document_id, CAST(version->>'generation' AS uuid) AS generation
                 FROM batch_jobs j CROSS JOIN LATERAL
                      jsonb_array_elements(j.metadata->'config'->'source_versions') AS version
-                WHERE j.id=:job_id AND j.metadata->>'operation'='kb_reindex'
+                WHERE j.id=:job_id AND j.operation='kb_reindex'
                 UNION ALL
                 SELECT i.item_data->'source_version'->>'document_id',
                        CAST(i.item_data->'source_version'->>'generation' AS uuid)
                 FROM batch_job_items i JOIN batch_jobs j ON j.id=i.job_id
-                WHERE j.id=:job_id AND j.metadata->>'operation'='kb_ingest'
+                WHERE j.id=:job_id AND j.operation='kb_ingest'
             )
             UPDATE kb_source_files s SET state='failed', error_message=:error, updated_at=NOW()
             FROM requested r WHERE s.kb_id=:kb_id AND s.document_id=r.document_id

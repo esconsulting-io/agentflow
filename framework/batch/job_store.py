@@ -1129,7 +1129,7 @@ async def find_job_by_idempotency_key(
                 FROM batch_jobs
                 WHERE COALESCE(created_by_user_id, '') = COALESCE(:user_id, '')
                   AND COALESCE(metadata->>'tenant_id', '') = COALESCE(:tenant_id, '')
-                  AND metadata->>'idempotency_key' = :idempotency_key
+                  AND idempotency_key = :idempotency_key
                 ORDER BY created_at ASC
                 LIMIT 1
                 """
@@ -1172,7 +1172,7 @@ async def fail_queued_job_if_generation_in_session(
                 heartbeat_at = NULL
             WHERE id = :job_id
               AND status = 'queued'
-              AND COALESCE(metadata->>'operation', '') NOT IN ('kb_purge', 'kb_object_purge', 'kb_legacy_extraction')
+              AND COALESCE(operation, '') NOT IN ('kb_purge', 'kb_object_purge', 'kb_legacy_extraction')
               AND claim_generation = :claim_generation
             """
         ),
@@ -1288,10 +1288,10 @@ async def claim_job_in_session(session: Any, job_id: str) -> BatchJobOwnership |
                 claim_started_at = statement_timestamp(),
                 claim_owner_id = :claim_owner_id,
                 lease_expires_at = statement_timestamp() + CASE
-                    WHEN metadata->>'operation' IN """  # noqa: S608  # QRY-5[module-constant]: operation lists come from `_sql_string_set` over the fixed `_INTERNAL_WAKE_OPERATIONS`/`_ASYNC_JOB_OPERATIONS` sets
+                    WHEN operation IN """  # noqa: S608  # QRY-5[module-constant]: operation lists come from `_sql_string_set` over the fixed `_INTERNAL_WAKE_OPERATIONS`/`_ASYNC_JOB_OPERATIONS` sets
             + _sql_string_set(_INTERNAL_WAKE_OPERATIONS)
             + """ THEN INTERVAL '90 seconds'
-                    WHEN metadata->>'operation' IN """
+                    WHEN operation IN """
             + _ASYNC_JOB_OPERATIONS_SQL
             + """ THEN INTERVAL '900 seconds'
                     ELSE INTERVAL '1800 seconds'
@@ -1307,7 +1307,7 @@ async def claim_job_in_session(session: Any, job_id: str) -> BatchJobOwnership |
                       COALESCE(metadata->'config' ? 'event_wait', false) AS has_native_event_wait,
                       metadata->'config'->'event_wait'->>'binding_id' AS native_event_binding_id,
                       metadata->'config'->'admitted_runtime_identity' AS admitted_runtime_identity,
-                      metadata->>'operation' AS operation,
+                      operation,
                       metadata->'config'->>'tool_call_id' AS tool_call_id,
                       metadata->'config'->>'tool_replay_policy' AS tool_replay_policy,
                       failed_attempts
@@ -2162,7 +2162,7 @@ async def _mark_cancelled_with_cascade_in_session(
                 abandonment_reason = 'cancelled'
             WHERE id = :job_id
               AND status IN ('queued', 'processing', 'submitted')
-              AND COALESCE(metadata->>'operation', '') NOT IN ('kb_purge', 'kb_object_purge', 'kb_legacy_extraction')
+              AND COALESCE(operation, '') NOT IN ('kb_purge', 'kb_object_purge', 'kb_legacy_extraction')
             RETURNING metadata, created_by_user_id
             """
         ),
@@ -2747,7 +2747,7 @@ async def get_job(job_id: str, *, session: AsyncSession | None = None) -> dict[s
 
 # Kept in sync with the queue expression index introduced by 0400.
 _INTERACTIVE_QUEUE_ORDER = (
-    "CASE WHEN metadata->>'operation' IN ('artifact_action_follow_up', 'background_completion_follow_up', "
+    "CASE WHEN operation IN ('artifact_action_follow_up', 'background_completion_follow_up', "
     "'child_message_wake', 'goal_check_now', 'question_answer_follow_up', 'slack_turn', 'teams_turn') "
     "THEN 0 ELSE 1 END"
 )
@@ -2938,7 +2938,7 @@ async def list_jobs(
         clauses.append("status = :status")
         params["status"] = status
     if operation:
-        clauses.append("metadata->>'operation' = :operation")
+        clauses.append("operation = :operation")
         params["operation"] = operation
     if conversation_id is not None:
         clauses.append("metadata->'config'->>'conversation_id' = :conversation_id")
@@ -3072,8 +3072,8 @@ async def recover_stale_batch_jobs(
                 WHERE status = 'processing'
                   AND lease_expires_at < statement_timestamp()
                   AND (
-                      metadata->>'operation' IS NULL
-                      OR metadata->>'operation' NOT IN {_ASYNC_RECOVERY_OPERATIONS_SQL}
+                      operation IS NULL
+                      OR operation NOT IN {_ASYNC_RECOVERY_OPERATIONS_SQL}
                   )
                   {tenant_clause}
                 ORDER BY lease_expires_at, id
@@ -3244,8 +3244,8 @@ async def _select_stale_async_jobs_in_session(session: Any, *, tenant_id: str | 
     tenant_clause = "AND metadata->>'tenant_id' = :tenant_id" if tenant_id is not None else ""
     invalid_metadata_sql = f"""(
                 jsonb_typeof(metadata) IS DISTINCT FROM 'object'
-                OR jsonb_typeof(metadata->'operation') IS DISTINCT FROM 'string'
-                OR (metadata->>'operation' IN {_ASYNC_RECOVERY_OPERATIONS_SQL} AND (
+                OR operation IS NULL
+                OR (operation IN {_ASYNC_RECOVERY_OPERATIONS_SQL} AND (
                     jsonb_typeof(metadata->'config') IS DISTINCT FROM 'object'
                     OR jsonb_typeof(metadata->'tenant_id') IS DISTINCT FROM 'string'))
             )"""
@@ -3257,7 +3257,7 @@ async def _select_stale_async_jobs_in_session(session: Any, *, tenant_id: str | 
                     FROM batch_jobs
                     WHERE status = 'processing'
                       AND lease_expires_at < statement_timestamp()
-                      AND ((metadata->>'operation' IN {_ASYNC_RECOVERY_OPERATIONS_SQL} {tenant_clause})
+                      AND ((operation IN {_ASYNC_RECOVERY_OPERATIONS_SQL} {tenant_clause})
                            OR {invalid_metadata_sql})
                     ORDER BY started_at ASC, id ASC
                     LIMIT :limit

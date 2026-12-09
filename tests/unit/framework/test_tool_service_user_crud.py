@@ -233,9 +233,9 @@ async def test_update_tool_keeps_stored_configuration_and_checks_expected_versio
     assert result == updated
     assert fake_session.commits == 1
     sql, params = next(
-        (sql, params) for sql, params in fake_session.executions if "COALESCE((extra_metadata->>'version')::int" in sql
+        (sql, params) for sql, params in fake_session.executions if "revision = :expected_version" in sql
     )
-    assert "COALESCE((extra_metadata->>'version')::int, 1) = :expected_version" in sql
+    assert "revision = :expected_version" in sql
     assert params["expected_version"] == 3
     assert params["description"] is None
     assert json.loads(params["configuration"])["client_dependencies"] == ["example_crm"]
@@ -259,9 +259,7 @@ async def test_update_tool_persists_integration_dependencies(monkeypatch: pytest
     )
 
     assert result == updated
-    _, params = next(
-        (sql, params) for sql, params in fake_session.executions if "COALESCE((extra_metadata->>'version')::int" in sql
-    )
+    _, params = next((sql, params) for sql, params in fake_session.executions if "revision = :expected_version" in sql)
     assert json.loads(params["configuration"])["integration_dependencies"] == [
         {
             "provider_id": "youtube",

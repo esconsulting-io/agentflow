@@ -199,7 +199,7 @@ _RECLAIMED_SUB_AGENT_NESTED_REQUESTS_SQL = """
               )
               AND NOT EXISTS (
                   SELECT 1 FROM batch_jobs AS independent
-                  WHERE independent.metadata->>'operation' = 'tool_async'
+                  WHERE independent.operation = 'tool_async'
                     AND independent.metadata->'config'->>'conversation_id' = p.conversation_id
                     AND independent.metadata->'config'->>'tool_call_id' = p.call_id
               )
@@ -1054,7 +1054,7 @@ async def guard_saved_writer_in_session(
                     WHERE checkpoint.run_id=:run_id AND checkpoint.phase='joined'
                       AND checkpoint.issuer=CAST(:issuer AS jsonb)
                       AND job.status IN ('queued','processing')
-                      AND job.metadata->>'operation'='foreground_continuation'
+                      AND job.operation='foreground_continuation'
                       AND NOT EXISTS (
                         SELECT 1 FROM conversation_root_turn_leases newer
                         WHERE newer.conversation_id=:conversation_id AND newer.generation>:generation

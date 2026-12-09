@@ -358,7 +358,7 @@ async def _suppress_admitted_client_runs(
                     JOIN client_request_cancellation_fences fence ON fence.id=admission.fence_id
                     JOIN conversation_runs run ON run.conversation_id=admission.conversation_id
                       AND run.root_call_id=admission.root_call_id AND run.user_id=fence.user_id
-                      AND run.extra_metadata->>'agent_id'=admission.agent_id
+                      AND run.agent_id=admission.agent_id
                     JOIN conversations conversation ON conversation.id=run.conversation_id
                     WHERE admission.id=ANY(CAST(:admission_ids AS uuid[])) AND fence.id=:fence_id
                       AND fence.user_id=:user_id AND fence.tenant_id=:tenant_id
@@ -413,7 +413,7 @@ async def _load_prior_client_stop_jobs(
                         BatchJob.id.in_(prior_ids),
                         BatchJob.created_by_user_id == scope.user_id,
                         BatchJob.job_metadata["tenant_id"].astext == scope.tenant_id,
-                        BatchJob.job_metadata["operation"].astext == SUBTREE_CANCELLATION_OPERATION,
+                        BatchJob.operation == SUBTREE_CANCELLATION_OPERATION,
                     )
                     .order_by(BatchJob.id)
                 )

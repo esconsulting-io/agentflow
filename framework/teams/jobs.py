@@ -150,7 +150,7 @@ async def _claim_thread(thread_id: str, job_id: str) -> bool:
         current_created_at = sa.select(BatchJob.created_at).where(BatchJob.id == job_id).scalar_subquery()
         earlier = sa.exists(
             sa.select(BatchJob.id).where(
-                BatchJob.job_metadata["operation"].astext == "teams_turn",
+                BatchJob.operation == "teams_turn",
                 BatchJob.job_metadata["config"]["thread_id"].astext == thread_id,
                 BatchJob.status.in_(["queued", "processing"]),
                 sa.or_(

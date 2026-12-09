@@ -54,7 +54,7 @@ async def enqueue_memory_reembed_in_session(session: AsyncSession, *, tenant_id:
                 """
                 SELECT id
                 FROM batch_jobs
-                WHERE metadata->>'operation' = :operation
+                WHERE operation = :operation
                   AND status = 'queued'
                 ORDER BY created_at, id
                 LIMIT 1

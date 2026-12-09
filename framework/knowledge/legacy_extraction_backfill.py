@@ -148,7 +148,7 @@ async def _enqueue_extractions(kb_id: str, *, document_id=None, after=None, limi
                     sa.text("""
                 SELECT DISTINCT ON (metadata->'config'->>'document_id')
                        metadata->'config'->>'document_id',id
-                FROM batch_jobs WHERE metadata->>'operation'=:operation
+                FROM batch_jobs WHERE operation=:operation
                   AND metadata->'config'->>'kb_id'=:kb_id
                   AND metadata->'config'->>'document_id'=ANY(:documents)
                   AND status IN ('queued','processing')
@@ -211,7 +211,7 @@ async def legacy_extraction_status(job_id: str) -> dict[str, Any]:
                    j.metadata->'config'->>'document_id' AS document_id,i.result,
                    (SELECT COUNT(*) FROM knowledge_base_storage_writes WHERE writer_job_id=j.id) AS pending_writes
             FROM batch_jobs j JOIN batch_job_items i ON i.job_id=j.id AND i.item_index=0
-            WHERE j.id=:id AND j.metadata->>'operation'=:operation
+            WHERE j.id=:id AND j.operation=:operation
         """),
                 {"id": job_id, "operation": OPERATION},
             )
@@ -239,7 +239,7 @@ async def request_legacy_extraction_cancel(job_id: str, *, kb_id: str) -> None:
                 sa.text("""
             UPDATE batch_jobs SET metadata=jsonb_set(metadata,'{config,cancel_requested}','true'::jsonb),
                 run_after=NOW(), status=CASE WHEN status='failed' THEN 'queued' ELSE status END,
-                completed_at=NULL WHERE id=:id AND metadata->>'operation'=:operation
+                completed_at=NULL WHERE id=:id AND operation=:operation
                 AND metadata->'config'->>'kb_id'=:kb_id
                 AND status IN ('queued','processing','failed') RETURNING id
         """),

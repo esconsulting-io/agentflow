@@ -477,7 +477,7 @@ _REPLACE_ARCHIVED_TOOL_SQL = """
                     WHERE id = :tool_id
                       AND source = 'custom'
                       AND archived_at IS NOT NULL
-                      AND COALESCE((extra_metadata->>'version')::int,1) = :expected_version
+                      AND revision = :expected_version
                       AND updated_at = :expected_updated_at
                     """
 
@@ -1155,7 +1155,7 @@ class ToolService:
                 FROM jsonb_to_recordset(CAST(:changes AS jsonb))
                      AS r(id uuid, revision integer, failed boolean, updated_at timestamp)
                 WHERE t.id=r.id AND t.updated_at=r.updated_at
-                    AND coalesce((t.extra_metadata->>'version')::int,1)=r.revision
+                    AND t.revision=r.revision
             """),
                 {"changes": json.dumps(changes)},
             )
@@ -1173,9 +1173,8 @@ class ToolService:
         result = await session.execute(
             sa.text("""
             SELECT id::text AS id, name, description, source, created_by_user_id, available, created_at, updated_at,
-                   COALESCE((extra_metadata->>'version')::int, 1) AS revision,
-                   CASE WHEN extra_metadata->'runtime_load_failed_revision' =
-                             COALESCE(extra_metadata->'version', '1'::jsonb)
+                   revision,
+                   CASE WHEN extra_metadata->'runtime_load_failed_revision' = to_jsonb(revision)
                         THEN 'tool_unloadable' END AS runtime_issue,
                    (source = 'mcp_server'
                     OR (source = 'custom' AND COALESCE(configuration::jsonb ? 'custom_api', false)))
@@ -1504,7 +1503,7 @@ class ToolService:
         params["expected_version"] = current_version
         where_parts = [
             "id = :tool_id",
-            "COALESCE((extra_metadata->>'version')::int, 1) = :expected_version",
+            "revision = :expected_version",
         ]
         if tool.updated_at is not None:
             where_parts.append("updated_at = :expected_updated_at")

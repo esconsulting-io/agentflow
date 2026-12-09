@@ -126,7 +126,7 @@ async def load_original_stop_timestamps(session: Any, job_ids: list[str]) -> dic
             SELECT job.id AS origin_id, job.id, job.created_at, job.created_by_user_id, job.metadata,
                    ARRAY[job.id]::text[] AS visited
             FROM batch_jobs job
-            WHERE job.id=ANY(CAST(:ids AS text[])) AND job.metadata->>'operation'='subtree_cancellation'
+            WHERE job.id=ANY(CAST(:ids AS text[])) AND job.operation='subtree_cancellation'
             UNION ALL
             SELECT attempts.origin_id, prior.id, prior.created_at, prior.created_by_user_id, prior.metadata,
                    attempts.visited || prior.id
@@ -134,7 +134,7 @@ async def load_original_stop_timestamps(session: Any, job_ids: list[str]) -> dic
               ON prior.id=attempts.metadata->>'retry_of_job_id'
              AND prior.created_by_user_id=attempts.created_by_user_id
              AND prior.metadata->>'tenant_id'=attempts.metadata->>'tenant_id'
-             AND prior.metadata->>'operation'='subtree_cancellation'
+             AND prior.operation='subtree_cancellation'
              AND prior.metadata->'config'=attempts.metadata->'config'
              AND prior.created_at <= attempts.created_at
              AND NOT prior.id=ANY(attempts.visited)
@@ -409,7 +409,7 @@ async def _response_stop_backlink(
                     SELECT id, status, metadata FROM batch_jobs
                     WHERE id=:job_id AND created_by_user_id=:actor_id
                       AND metadata->>'tenant_id'=:tenant_id
-                      AND metadata->>'operation'=:operation
+                      AND operation=:operation
                 """),
                 {
                     "job_id": intent["job_id"],
@@ -458,7 +458,7 @@ async def enqueue_response_stops_in_session(
             JOIN conversations conversation ON conversation.id = run.conversation_id
             WHERE run.id=:run_id AND run.conversation_id=:conversation_id
               AND run.user_id=:actor_id AND run.root_call_id=:root_call_id
-              AND run.started_at=:started_at AND run.extra_metadata->>'agent_id'=:agent_id
+              AND run.started_at=:started_at AND run.agent_id=:agent_id
               AND conversation.scope_partition_key IS NOT DISTINCT FROM CAST(:partition AS text)
         """),
         {
@@ -651,7 +651,7 @@ _SUBTREE_SQL = """
         FROM batch_jobs
         WHERE metadata->'config'->>'conversation_id' = :conversation_id
           AND created_by_user_id = :user_id AND metadata->>'tenant_id' = :tenant_id
-          AND metadata->>'operation' IN ('sub_agent_async', 'tool_async', 'decision')
+          AND operation IN ('sub_agent_async', 'tool_async', 'decision')
         UNION
         SELECT successor.metadata->'config'->>'tool_call_id', predecessor.metadata->'config'->>'tool_call_id'
         FROM batch_jobs successor JOIN batch_jobs predecessor
@@ -660,30 +660,30 @@ _SUBTREE_SQL = """
           AND successor.metadata->>'tenant_id' = :tenant_id AND predecessor.metadata->>'tenant_id' = :tenant_id
           AND successor.metadata->'config'->>'conversation_id' = :conversation_id
           AND predecessor.metadata->'config'->>'conversation_id' = :conversation_id
-          AND successor.metadata->>'operation' = 'sub_agent_async'
-          AND predecessor.metadata->>'operation' = 'sub_agent_async'
+          AND successor.operation = 'sub_agent_async'
+          AND predecessor.operation = 'sub_agent_async'
     ), execution_descendants AS (
         SELECT call_id FROM edges WHERE parent_call_id = ANY(CAST(:scope_root_call_ids AS text[]))
         UNION
         SELECT edge.call_id FROM edges edge JOIN execution_descendants parent ON edge.parent_call_id = parent.call_id
     ), descendants AS (
-        SELECT id, CASE WHEN metadata->>'operation' = 'decision' THEN 'batch_' || id ELSE id END AS call_id,
+        SELECT id, CASE WHEN operation = 'decision' THEN 'batch_' || id ELSE id END AS call_id,
                status, completed_at FROM batch_jobs
         WHERE metadata->'config'->>'conversation_id' = :conversation_id
           AND metadata->'config'->>'tool_call_id' IN (SELECT call_id FROM execution_descendants)
           AND created_by_user_id = :user_id AND metadata->>'tenant_id' = :tenant_id
-          AND metadata->>'operation' IN ('sub_agent_async', 'tool_async', 'decision')
+          AND operation IN ('sub_agent_async', 'tool_async', 'decision')
     ), deliveries AS (
         SELECT id, 'batch_' || id AS call_id, status, completed_at FROM batch_jobs
         WHERE metadata->>'tenant_id' = :tenant_id
           AND metadata->'config'->>'conversation_id' = :conversation_id
           AND metadata->'config'->>'child_job_id' IN (SELECT id FROM descendants)
-          AND ((metadata->>'operation' = 'child_message_wake' AND created_by_user_id = :user_id)
-            OR (metadata->>'operation' = 'background_completion_follow_up' AND created_by_user_id IS NULL
+          AND ((operation = 'child_message_wake' AND created_by_user_id = :user_id)
+            OR (operation = 'background_completion_follow_up' AND created_by_user_id IS NULL
                 AND metadata->'config'->>'user_id' = :user_id))
         UNION
         SELECT id, 'batch_' || id AS call_id, status, completed_at FROM batch_jobs
-        WHERE metadata->>'operation' = 'agent_message_wake'
+        WHERE operation = 'agent_message_wake'
           AND metadata->>'tenant_id' = :tenant_id AND created_by_user_id = :user_id
           AND metadata->'config'->>'source_conversation_id' = :conversation_id
           AND metadata->'config'->>'source_call_id' IN (SELECT call_id FROM execution_descendants)
@@ -812,7 +812,7 @@ async def _fence_subtree(
                 FROM conversation_runs run, conversations conversation
                 WHERE conversation.id = run.conversation_id
                   AND run.conversation_id = :conversation_id AND run.root_call_id = :root_call_id
-                  AND run.user_id = :user_id AND run.extra_metadata->>'agent_id' = :agent_id
+                  AND run.user_id = :user_id AND run.agent_id = :agent_id
                   AND (
                       conversation.agent_id = :agent_id
                       OR EXISTS (
@@ -830,14 +830,14 @@ async def _fence_subtree(
                       )
                       OR (
                           run.id = :retained_run_id
-                          AND run.extra_metadata->'retained_stop'->>'job_id' = :retained_stop_job_id
-                          AND run.extra_metadata->'retained_stop'->>'tenant_id' = :tenant_id
-                          AND run.extra_metadata->'retained_stop'->>'authority' IN ('owner', 'tenant_admin')
-                          AND run.extra_metadata->'retained_stop'->>'requested_by' <> ''
-                          AND (run.extra_metadata->'retained_stop'->>'authority' = 'tenant_admin'
-                               OR run.extra_metadata->'retained_stop'->>'requested_by' = run.user_id)
-                          AND run.extra_metadata->'retained_stop' ? 'scope_partition_key'
-                          AND run.extra_metadata->'retained_stop'->>'scope_partition_key'
+                          AND run.retained_stop_job_id = :retained_stop_job_id
+                          AND run.retained_stop_tenant_id = :tenant_id
+                          AND run.retained_stop_authority IN ('owner', 'tenant_admin')
+                          AND run.retained_stop_requested_by <> ''
+                          AND (run.retained_stop_authority = 'tenant_admin'
+                               OR run.retained_stop_requested_by = run.user_id)
+                          AND run.retained_stop_has_scope_partition_key
+                          AND run.retained_stop_scope_partition_key
                               IS NOT DISTINCT FROM conversation.scope_partition_key
                       )
                   )
@@ -1016,7 +1016,7 @@ async def read_subtree_cancellation_results(
                 BatchJob.id.in_(job_ids),
                 BatchJob.created_by_user_id == user_id,
                 BatchJob.job_metadata["tenant_id"].astext == tenant_id,
-                BatchJob.job_metadata["operation"].astext == SUBTREE_CANCELLATION_OPERATION,
+                BatchJob.operation == SUBTREE_CANCELLATION_OPERATION,
             )
         )
     ).mappings()
@@ -1053,7 +1053,7 @@ async def subtree_stopped_since(
                            run.user_id, run.status, run.extra_metadata
                     FROM conversation_runs run JOIN conversations conversation ON conversation.id=run.conversation_id
                     WHERE run.conversation_id=:conversation_id AND run.root_call_id=:parent_call_id
-                      AND run.user_id=:user_id AND run.extra_metadata->>'agent_id'=:agent_id
+                      AND run.user_id=:user_id AND run.agent_id=:agent_id
                       AND conversation.scope_partition_key IS NOT DISTINCT FROM CAST(:scope_partition_key AS text)
                     ORDER BY run.id LIMIT 2 FOR SHARE OF run
                 """),
@@ -1151,7 +1151,7 @@ async def _background_stop_started_at(
                     FROM batch_jobs
                     WHERE id = :task_id AND created_by_user_id = :user_id
                       AND metadata->>'tenant_id' = :tenant_id
-                      AND metadata->>'operation' = 'sub_agent_async'
+                      AND operation = 'sub_agent_async'
                       AND status IN ('cancelled', 'completed', 'failed')
                       AND metadata->'config'->>'conversation_id' = :conversation_id
                       AND metadata->'config'->>'tool_call_id' = :parent_call_id
@@ -1244,23 +1244,23 @@ async def _run_stop_started_at(
         await session.execute(
             sa.text("""
                     SELECT run.started_at,
-                           (run.extra_metadata->'retained_stop') ? 'started_at' AS has_stop_started_at,
-                           run.extra_metadata->'retained_stop'->>'started_at' AS stop_started_at
+                           (run.retained_stop_started_at IS NOT NULL) AS has_stop_started_at,
+                           run.retained_stop_started_at AS stop_started_at
                     FROM conversation_runs run
                     JOIN conversations conversation ON conversation.id = run.conversation_id
                     WHERE run.id = :run_id AND run.conversation_id = :conversation_id
                       AND run.root_call_id = :parent_call_id AND run.user_id = :user_id
-                      AND run.extra_metadata->>'agent_id' = :agent_id
+                      AND run.agent_id = :agent_id
                       AND run.status IN ('completed', 'failed', 'cancelled')
                       AND conversation.scope_partition_key IS NOT DISTINCT FROM CAST(:scope_partition_key AS text)
-                      AND run.extra_metadata->'retained_stop'->>'job_id' = :stop_job_id
-                      AND run.extra_metadata->'retained_stop'->>'tenant_id' = :tenant_id
-                      AND run.extra_metadata->'retained_stop'->>'authority' IN ('owner', 'tenant_admin')
-                      AND run.extra_metadata->'retained_stop'->>'requested_by' <> ''
-                      AND (run.extra_metadata->'retained_stop'->>'authority' = 'tenant_admin'
-                           OR run.extra_metadata->'retained_stop'->>'requested_by' = run.user_id)
-                      AND run.extra_metadata->'retained_stop' ? 'scope_partition_key'
-                      AND run.extra_metadata->'retained_stop'->>'scope_partition_key'
+                      AND run.retained_stop_job_id = :stop_job_id
+                      AND run.retained_stop_tenant_id = :tenant_id
+                      AND run.retained_stop_authority IN ('owner', 'tenant_admin')
+                      AND run.retained_stop_requested_by <> ''
+                      AND (run.retained_stop_authority = 'tenant_admin'
+                           OR run.retained_stop_requested_by = run.user_id)
+                      AND run.retained_stop_has_scope_partition_key
+                      AND run.retained_stop_scope_partition_key
                           IS NOT DISTINCT FROM CAST(:scope_partition_key AS text)
                 """),
             {
@@ -1304,7 +1304,7 @@ async def _retained_run_writer_revocation(
                 sa.text("""
                     SELECT id, conversation_id, root_call_id, root_turn_generation, user_id, status, extra_metadata
                     FROM conversation_runs WHERE conversation_id=:conversation_id AND root_call_id=:root_call_id
-                      AND user_id=:user_id AND extra_metadata->>'agent_id'=:agent_id
+                      AND user_id=:user_id AND agent_id=:agent_id
                       AND (CAST(:run_id AS text) IS NULL OR id=:run_id)
                     ORDER BY id LIMIT 2 FOR SHARE
                 """),

@@ -65,7 +65,7 @@ async def _active_reindex_job(session: Any, *, tenant_id: str) -> tuple[str, str
             SELECT id, status
             FROM batch_jobs
             WHERE metadata->>'tenant_id' = :tenant_id
-              AND metadata->>'operation' = :operation
+              AND operation = :operation
               AND status IN ('queued', 'processing')
             ORDER BY created_at, id
             LIMIT 1

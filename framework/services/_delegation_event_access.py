@@ -98,7 +98,7 @@ async def _authorized_target_scope(
                         else ()
                     ),
                     BatchJob.job_metadata["tenant_id"].astext == tenant_id,
-                    BatchJob.job_metadata["operation"].astext == "sub_agent_async",
+                    BatchJob.operation == "sub_agent_async",
                     config["event_wait"]["binding_id"].astext == target.binding_id,
                 )
             )
@@ -315,7 +315,7 @@ async def _lock_owned_target(
         BatchJob.id == target.task_id,
         *((BatchJob.created_by_user_id == user_id,) if cancellation_authority != "tenant_admin" else ()),
         BatchJob.job_metadata["tenant_id"].astext == tenant_id,
-        BatchJob.job_metadata["operation"].astext == "sub_agent_async",
+        BatchJob.operation == "sub_agent_async",
         config["event_wait"]["binding_id"].astext == target.binding_id,
         BatchJob.created_by_user_id == access.identity.principal_id,
         config["admitted_runtime_identity"] == access.identity.model_dump(mode="json"),

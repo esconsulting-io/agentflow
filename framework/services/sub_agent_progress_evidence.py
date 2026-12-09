@@ -84,7 +84,7 @@ def _require_parent_task_coordinates(
 def _eligible_tasks_cte(*, conversation_id: str, root_call_id: str, tenant_id: str, user_id: str) -> sa.CTE:
     """Async tasks of this root the user may inspect, with each one's executing agent."""
     job_config = BatchJob.job_metadata["config"]
-    operation = BatchJob.job_metadata["operation"].astext
+    operation = BatchJob.operation
     dispatcher = aliased(Agent)
     target = aliased(Agent)
     assignment = aliased(AgentSubagents)
@@ -130,7 +130,7 @@ def _eligible_tasks_cte(*, conversation_id: str, root_call_id: str, tenant_id: s
             BatchJob.created_by_user_id == user_id,
             BatchJob.job_metadata["tenant_id"].astext == tenant_id,
             BatchJob.job_metadata["config"]["root_call_id"].astext == root_call_id,
-            BatchJob.job_metadata["operation"].astext.in_(("sub_agent_async", "tool_async")),
+            BatchJob.operation.in_(("sub_agent_async", "tool_async")),
             *(
                 sa.and_(
                     sa.func.jsonb_typeof(job_config[key]) == "string",

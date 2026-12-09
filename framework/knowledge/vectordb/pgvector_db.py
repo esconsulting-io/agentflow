@@ -394,7 +394,7 @@ class PGVectorDB:
             if job_ownership is not None and (
                 await conn.fetchval(
                     "SELECT id FROM batch_jobs WHERE id = $1 AND status = 'processing' "
-                    "AND claim_token = $2 AND metadata->>'operation' = ANY($4::text[]) "
+                    "AND claim_token = $2 AND operation = ANY($4::text[]) "
                     "AND metadata->'config'->>'kb_id' = $3 FOR UPDATE",
                     job_ownership.job_id,
                     job_ownership.token,
