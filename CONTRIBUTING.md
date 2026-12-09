@@ -72,8 +72,25 @@ make test-quick            # fast unit suite
 ```
 
 Tests go through real entry points (endpoints, services, tools) with only external HTTP stubbed; see
-[`tests/README.md`](tests/README.md). Database-backed suites need the Docker stack: `make test-ci-local` runs the
-CI selection. Add or change tests for any behavior you change.
+[`tests/README.md`](tests/README.md), the canonical test guide (markers, directories and which CI lane runs each).
+Add or change tests for any behavior you change.
+
+### Running tests
+
+- **No services:** `make test` runs `tests/unit` and `tests/component`. They are hermetic: no PostgreSQL, Redis or
+  network beyond loopback. CI runs the same tiers in its unit shards.
+- **Database tier:** every other test directory needs PostgreSQL (with pgvector) and Redis. `DATABASE_URL` only
+  locates the server: each pytest session creates, migrates and drops its own `test-session-*` database. With the
+  Docker services from `docker compose --profile database up -d postgres redis`:
+
+  ```bash
+  export DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/postgres
+  export REDIS_URL=redis://localhost:6379/0
+  CI_TEST_SHARD=serial uv run bash scripts/run_ci_tests.sh
+  ```
+
+  This tier takes about 80 minutes in one process (`scripts/ci_serial_durations.json`); CI splits it across 14
+  database-security shards. Run the modules you touched while iterating.
 
 Never commit secrets. CI runs gitleaks with [`.gitleaks.toml`](.gitleaks.toml); mark a confirmed fake fixture on its
 line with `pragma: allowlist secret`.

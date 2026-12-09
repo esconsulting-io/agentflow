@@ -359,16 +359,16 @@ testpaths = ["tests"]
 python_files = ["test_*.py", "*_test.py"]
 addopts = "-v --tb=short --strict-markers"
 markers = [
-    "protected_behavior(id): stable security behavior required by the protected-test gate",
-    "integration: marks tests as integration tests (multiple components)",
-    "api: marks tests as API endpoint tests (require HTTP server)",
-    "e2e: marks tests as end-to-end workflow tests",
-    "stack: marks per-PR stack E2E tests against scripts/stack_e2e.sh (tests/stack_e2e)",
-    "real_api: marks tests that require real API keys and external services",
-    "database: marks tests that require database integration setup",
-    "live: marks tests that require a running live server",
-    "performance: marks performance and benchmark tests",
-    "regression: marks regression tests for specific bug fixes",
+    "protected_behavior(id): owns a registered security behavior for the protected-test gate (AF-5)",
+    "integration: exercises several AgentFlow components together, usually against PostgreSQL and Redis",
+    "api: exercises HTTP endpoints through an ASGI client or a live server",
+    "e2e: runs a complete user workflow end to end",
+    "stack: runs against the per-PR stack from scripts/stack_e2e.sh (tests/stack_e2e)",
+    "real_api: calls real provider APIs and needs their keys",
+    "database: needs the PostgreSQL test-session database",
+    "live: needs a running live server",
+    "performance: measures performance or a benchmark budget",
+    "regression: pins a specific production bug fix",
 ]
 
 [tool.coverage.run]

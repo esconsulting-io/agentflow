@@ -7,21 +7,25 @@ alwaysApply: false
 # Testing & Operations
 
 ## Test Directory Structure
+`tests/README.md` is the canonical test guide; this tree is generated from the same source.
+
+<!-- generated:test-tree by scripts/gen_test_docs.py; do not edit -->
 ```
 tests/
-  unit/              # Fast, isolated tests (framework/, tools/, utils/, context/)
-  component/         # Component tests with minimal deps (agents/, knowledge/, tools/, streaming/)
-  integration/       # Multi-component integration tests
-  security/          # Auth, tenant isolation, permissions, and vulnerability checks
-  api/               # HTTP/API behavior; ASGI clients and live-server tests
-  e2e/               # End-to-end workflow tests
-  knowledge/         # Knowledge base-specific tests
-  performance/       # Benchmarks
-  runners/           # Test runner scripts
-  fixtures/          # Test data and fixtures
-  utils/             # Test utilities (real_data_factory.py, etc.)
-  results/           # Local/generated outputs only
+  api/           # HTTP/API behaviour through an ASGI client; a few tests need a live server
+  component/     # one subsystem with controlled dependencies; no services
+  e2e/           # user journeys against a live server or real providers
+  fixtures/      # shared fixtures and test data
+  integration/   # several AgentFlow components against PostgreSQL and Redis
+  performance/   # benchmarks and concurrency budgets
+  release/       # release tooling (unittest), also run by alpha-release.yml
+  security/      # authentication, tenant isolation and permission checks
+  stack_e2e/     # black-box HTTP suite against scripts/stack_e2e.sh, run by stack-e2e.yml
+  system/        # live journeys against real providers
+  unit/          # pure Python behaviour; no services
+  utils/         # test helpers and data factories
 ```
+<!-- /generated:test-tree -->
 
 ## Pytest Gates
 Pytest collection is the source of truth. Use direct pytest paths and markers for local gates; `scripts/run_ci_tests.sh` remains the CI gate.
@@ -45,7 +49,8 @@ uv run bash scripts/run_ci_tests.sh
 
 ### Pytest markers and blocking CI
 
-`pyproject.toml` lists the supported pytest markers. `scripts/run_ci_tests.sh` runs strict marker collection
+`pyproject.toml` registers the pytest markers; `tests/README.md` lists them with their CI effect (generated).
+`scripts/run_ci_tests.sh` runs strict marker collection
 and rejects unexpected skips. Its default selection excludes `real_api`, `live` and `performance`.
 Test directories own unit/component/system classification; do not repeat those labels as markers.
 Async tests use `asyncio_mode = "auto"`; keep explicit asyncio markers when they specify loop ownership.
@@ -431,10 +436,9 @@ from framework.agents.agent_factory import AgentFactory
 ### Eval Components
 | Script | Purpose |
 |--------|---------|
-| `scripts/eval/run.py` | Replay eval datasets via agent HTTP API, measure latency/cost |
-| `scripts/eval/judge.py` | LLM-as-judge scoring (correctness, completeness, tool_selection, formatting, safety) |
-| `scripts/eval/report.py` | Compare baseline vs experiment, keep/discard verdict, history logging |
-| `scripts/eval/experiment.py` | Single-command pipeline: run → judge → upload → report |
+| `scripts/eval/product.py` | Product evaluation API client (preflight, start, show, snapshot) and offline score/compare/calibrate of retained receipts; see `docs/product-evaluation-cli.md` |
+| `scripts/eval/report.py` | Summary statistics for historical scored TSVs |
+| `scripts/eval/experiment.py` | Run a durable product eval and compare its retained verdicts |
 | `scripts/eval/trajectory.py` | Failure pattern diagnosis from scored results |
 | `scripts/eval/upload.py` | Upload scored results to hosted evals dashboard |
 | `scripts/eval/tool_map.py` | Dump current tool-agent mapping (AST-based introspection) |
@@ -442,11 +446,11 @@ from framework.agents.agent_factory import AgentFactory
 ### Benchmark Dataset
 Eval datasets and scenarios MUST be loaded from the hosted Cloudflare evals dashboard, using a dataset ID from the selected dashboard.
 
-- Treat the Cloudflare dataset store as the only runtime source of truth for `scripts/eval/run.py`, `scripts/eval/judge.py`, `scripts/eval/experiment.py` and `scripts/eval/trajectory.py`.
+- Treat the Cloudflare dataset store as the only runtime source of truth for `scripts/eval/experiment.py` and `scripts/eval/trajectory.py`. The standalone replay and judge scripts are retired; runs go through the product evaluation API (`scripts/eval/product.py`).
 - Local dataset JSON snapshots are import/export artifacts only. Do not use them as the benchmark source when running evals.
 - Local eval replay against the live AgentFlow API should use machine-to-machine auth when configured. Prefer `EVAL_AUTH_MODE=m2m` plus `EVAL_M2M_*` credentials over relying on `DEV_AUTH_BYPASS=true`.
-- A local single-scenario replay should still use the remote dataset/scenario definitions, for example:
-  `python -m scripts.eval.run --dataset <dataset-id> --scenario-id <scenario-id> ...`
+- A local run should still use the remote question sets; see `docs/product-evaluation-cli.md` for the
+  `python -m scripts.eval.product` lifecycle.
 
 Reference responses describe expected behavior (not specific data). Tool calls are validated against actual `@tool()` registrations.
 

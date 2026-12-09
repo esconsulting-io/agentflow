@@ -100,6 +100,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [SEC-6/unbounded-pipe-read](#sec_6_unbounded_pipe_read) | subprocess output read without a bound | ratchet | visitor |
 | [SEC-6/unsanitised-path-join](#sec_6_unsanitised_path_join) | caller-supplied file name joined into a path | block | visitor |
 | [STRM-1/streaming-response](#strm_1_streaming_response) | StreamingResponse built outside framework/streaming/response.py | ratchet | visitor |
+| [TEST-1/test-docs](#test_1_test_docs) | test docs name a marker, directory, script or make target that does not exist | block | script |
 | [TEST-2/env-skipif](#test_2_env_skipif) | skipif conditioned on the environment or settings | block | visitor |
 | [TEST-2/unconditional-skip](#test_2_unconditional_skip) | unconditional pytest skip | block | visitor |
 | [TEST-3/litellm-internals](#test_3_litellm_internals) | test patch target inside framework.llm.litellm_service | ratchet | visitor |
@@ -4740,6 +4741,18 @@ from framework.streaming.response import create_sse_response
 def stream(events, lease):
     return create_sse_response(events, cancel_on_disconnect=False, sse_lease=lease)
 ```
+
+<a id="test_1_test_docs"></a>
+
+## TEST-1/test-docs: test docs name a marker, directory, script or make target that does not exist
+
+- Mode: block
+- Detector: script in `rules/test_1_test_docs.py`
+- Scope: tests/README.md, .cursor/rules/05-testing-and-ops.mdc, CONTRIBUTING.md, pyproject.toml, Makefile, scripts/**, tests/**
+- Waiver: none
+- Why: Contributors and agents copy commands and markers from these docs. A marker that is not registered fails under --strict-markers, and a directory or gate that does not exist sends tests where CI never runs them.
+- Fix: Run `python scripts/gen_test_docs.py` after changing pytest markers, CI selection or tests/ directories, and describe a new directory in DIRECTORIES. Name only registered markers, existing paths and Makefile targets in tests/README.md, .cursor/rules/05-testing-and-ops.mdc, CONTRIBUTING.md.
+- Good example in the tree: `tests/README.md`
 
 <a id="test_2_env_skipif"></a>
 
