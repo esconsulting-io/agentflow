@@ -172,7 +172,7 @@ RULE = Rule(
     id="ASYNC-3/module-global-state",
     title="mutable module-level state",
     detector=Visitor(check),
-    mode="ratchet",
+    mode="block",
     fix=(
         "Give the state an owner with a lifetime: an instance created in the app lifespan and passed in (or held on "
         "`app.state`), a `ContextVar` for per-request/per-task values, or a bounded cache object "

@@ -17,7 +17,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [ASYNC-2/cancelled-with-others](#async_2_cancelled_with_others) | cancellation caught with ordinary errors and not re-raised | block | visitor |
 | [ASYNC-2/suppressed-cancellation](#async_2_suppressed_cancellation) | streaming cleanup swallows cancellation | block | visitor |
 | [ASYNC-3/create-task](#async_3_create_task) | unowned asyncio task | block | visitor |
-| [ASYNC-3/module-global-state](#async_3_module_global_state) | mutable module-level state | ratchet | visitor |
+| [ASYNC-3/module-global-state](#async_3_module_global_state) | mutable module-level state | block | visitor |
 | [ASYNC-3/process-singleton-contract](#async_3_process_singleton_contract) | process-singleton waivers name a working reset hook and create race-free | block | visitor |
 | [ASYNC-3/tenant-loop](#async_3_tenant_loop) | hand-rolled per-tenant loop | block | visitor |
 | [ASYNC-3/unbounded-gather](#async_3_unbounded_gather) | asyncio.gather over data-sized input without a concurrency bound | block | visitor |
@@ -638,10 +638,10 @@ async def start(work) -> None:
 
 ## ASYNC-3/module-global-state: mutable module-level state
 
-- Mode: ratchet
+- Mode: block
 - Detector: visitor in `rules/async_3_module_global_state.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# allow[ASYNC-3/module-global-state:<case>]: <reason>` on the line or the comment line above; allowed cases: `import-time-registry`: filled only while modules import (decorators or registration calls at import time) and read-only after startup; `locked-bounded-cache`: a process-wide cache whose every mutation holds an explicit lock and whose size is bounded or pruned; `process-singleton`: a `global` holding one process-wide object (a thread pool, a backend) that is not bound to an event loop and carries no per-request state; the waiver names its reset hook (`reset=<function>`) and ASYNC-3/process-singleton-contract checks the hook resets it and that creation cannot race. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Waiver: `# allow[ASYNC-3/module-global-state:<case>]: <reason>` on the line or the comment line above; allowed cases: `import-time-registry`: filled only while modules import (decorators or registration calls at import time) and read-only after startup; `locked-bounded-cache`: a process-wide cache whose every mutation holds an explicit lock and whose size is bounded or pruned; `process-singleton`: a `global` holding one process-wide object (a thread pool, a backend) that is not bound to an event loop and carries no per-request state; the waiver names its reset hook (`reset=<function>`) and ASYNC-3/process-singleton-contract checks the hook resets it and that creation cannot race. A waiver without an allowed case is debt (a violation).
 - Why: Module state outlives requests and tenants: it leaks data across tenants, grows without bound (the OAuth refresh-lock map), races between coroutines and threads, and makes tests order-dependent because nothing resets it.
 - Fix: Give the state an owner with a lifetime: an instance created in the app lifespan and passed in (or held on `app.state`), a `ContextVar` for per-request/per-task values, or a bounded cache object (`cachetools.TTLCache`/`LRUCache`) owned by a class, with a lock when coroutines or threads share it. A registry filled by decorators at import time should freeze after import. Never `global` from a function.
 - Good example in the tree: `framework/llm/capacity.py:21`

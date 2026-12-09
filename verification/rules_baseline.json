@@ -31,10 +31,6 @@
       "framework/utils/redis_pool.py": 1
     },
     "ASYNC-1/asyncio-run-waived": {},
-    "ASYNC-3/module-global-state": {
-      "app/middleware/auth0_middleware.py": 1
-    },
-    "ASYNC-3/module-global-state-waived": {},
     "CFG-1/settings-module-import": {
       "app/agent_start_service.py": 1,
       "app/endpoints/admin_scopes.py": 1,
@@ -1735,7 +1731,7 @@
       "tests/unit/app/test_agent_mcp_server.py": 1,
       "tests/unit/app/test_agents_catalog_scope.py": 2,
       "tests/unit/app/test_api_errors.py": 5,
-      "tests/unit/app/test_auth0_middleware.py": 63,
+      "tests/unit/app/test_auth0_middleware.py": 57,
       "tests/unit/app/test_cold_start_ready_gate.py": 1,
       "tests/unit/app/test_evaluation_configurations.py": 4,
       "tests/unit/app/test_lifespan_config.py": 7,

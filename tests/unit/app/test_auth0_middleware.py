@@ -193,7 +193,7 @@ def _configure_auth_service(
     monkeypatch.setattr(auth0_middleware.settings, "AUTH_SERVICE_AUDIENCE", audience)
     monkeypatch.setattr(auth0_middleware.settings, "AUTH_SERVICE_JWKS_URL", jwks_url)
     monkeypatch.setattr(auth0_middleware.settings, "AUTH_SERVICE_ALGORITHMS", ["RS256"])
-    monkeypatch.setattr(auth0_middleware, "_jwks_clients", {})
+    monkeypatch.setattr(auth0_middleware._jwks, "by_key", {})
 
 
 def _auth_service_token(
@@ -239,7 +239,7 @@ def test_get_jwks_client_for_issuer_reuses_cached_client_for_same_issuer(monkeyp
             self.kwargs = kwargs
 
     monkeypatch.setattr(auth0_middleware.jwt, "PyJWKClient", DummyClient)
-    monkeypatch.setattr(auth0_middleware, "_jwks_clients", {})
+    monkeypatch.setattr(auth0_middleware._jwks, "by_key", {})
 
     first = auth0_middleware._get_jwks_client_for_issuer("https://issuer-a.example.com/")
     second = auth0_middleware._get_jwks_client_for_issuer("https://issuer-a.example.com")
@@ -257,7 +257,7 @@ def test_get_jwks_client_for_issuer_caches_by_issuer(monkeypatch):
             self.kwargs = kwargs
 
     monkeypatch.setattr(auth0_middleware.jwt, "PyJWKClient", DummyClient)
-    monkeypatch.setattr(auth0_middleware, "_jwks_clients", {})
+    monkeypatch.setattr(auth0_middleware._jwks, "by_key", {})
 
     first = auth0_middleware._get_jwks_client_for_issuer("https://issuer-a.example.com/")
     second = auth0_middleware._get_jwks_client_for_issuer("https://issuer-b.example.com/")
@@ -288,7 +288,7 @@ def test_get_jwks_client_materializes_signing_key_once_per_kid(monkeypatch):
         return jwks
 
     monkeypatch.setattr(pyjwt.PyJWKClient, "fetch_data", fake_fetch_data)
-    monkeypatch.setattr(auth0_middleware, "_jwks_clients", {})
+    monkeypatch.setattr(auth0_middleware._jwks, "by_key", {})
 
     client = auth0_middleware._get_jwks_client_for_issuer("https://issuer.example.com/")
 
@@ -368,7 +368,7 @@ async def test_verify_machine_token_uses_audiences_bound_to_matching_issuer(monk
     monkeypatch.setattr(auth0_middleware.jwt, "PyJWKClient", DummyClient)
     monkeypatch.setattr(auth0_middleware.jwt, "decode", fake_decode)
     monkeypatch.setattr(auth0_middleware, "run_with_timeout", fake_run_with_timeout)
-    monkeypatch.setattr(auth0_middleware, "_jwks_clients", {})
+    monkeypatch.setattr(auth0_middleware._jwks, "by_key", {})
 
     claims = await auth0_middleware._verify_machine_token("token-value")
 
@@ -1805,7 +1805,7 @@ async def test_cancellation_route_accepts_only_the_scoped_signed_automation_owne
 
     issuer, audience = "https://tenant.auth0.test/", "https://agentflow-runtime.test"
     monkeypatch.setattr(auth0_middleware.settings, "AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES", f"{issuer}|{audience}")
-    monkeypatch.setattr(auth0_middleware, "_jwks_clients", {})
+    monkeypatch.setattr(auth0_middleware._jwks, "by_key", {})
     prefix = auth0_middleware.AUTH0_KEY_PREFIX
     token, jwks = _auth_service_token(
         {

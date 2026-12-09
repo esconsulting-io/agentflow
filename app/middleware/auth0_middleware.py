@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
-import threading
 from typing import Any, Literal, TypedDict
 import uuid
 
@@ -75,14 +74,13 @@ from framework.plugins.registry import (
     is_builtin_provider,
     plugin_registry,
 )
+from framework.security.jwks_clients import jwks_clients as _jwks
 from framework.services.tenant_config_service import get_tenant_service_tier
 from framework.utils.timeout_utils import run_with_timeout
 from framework.utils.validation import is_exact_str
 
 logger = get_logger()
 
-_jwks_clients: dict[str, jwt.PyJWKClient] = {}
-_jwks_clients_lock = threading.Lock()
 MACHINE_TOKEN_CLASSIFICATION_DETAIL = "Bearer token is not a client-credentials machine token."
 MACHINE_TOKEN_ON_USER_PATH_DETAIL = "Bearer token is a client-credentials machine token."
 AUTH_SERVICE_USER_EXCHANGE_TOKEN_USE = "user_exchange"
@@ -308,12 +306,12 @@ def _get_user_trust_entries() -> list[Auth0TrustEntry]:
 
 def _get_jwks_client_for_issuer(issuer: str) -> jwt.PyJWKClient:
     issuer = _issuer_cache_key(issuer)
-    cached = _jwks_clients.get(issuer)
+    cached = _jwks.by_key.get(issuer)
     if cached is not None:
         return cached
 
-    with _jwks_clients_lock:
-        cached = _jwks_clients.get(issuer)
+    with _jwks.lock:
+        cached = _jwks.by_key.get(issuer)
         if cached is None:
             # cache_keys=True wraps get_signing_key in an LRU cache so the
             # cryptography RSA public-key object is materialized once per kid
@@ -321,21 +319,21 @@ def _get_jwks_client_for_issuer(issuer: str) -> jwt.PyJWKClient:
             # on every authenticated request. PyJWT auto-refreshes the JWK set
             # on an unknown kid, so key rotation stays correct.
             cached = jwt.PyJWKClient(f"{issuer}/.well-known/jwks.json", cache_keys=True)
-            _jwks_clients[issuer] = cached
+            _jwks.by_key[issuer] = cached
     return cached
 
 
 def _get_jwks_client_for_url(jwks_url: str) -> jwt.PyJWKClient:
     cache_key = f"jwks:{jwks_url.strip()}"
-    cached = _jwks_clients.get(cache_key)
+    cached = _jwks.by_key.get(cache_key)
     if cached is not None:
         return cached
 
-    with _jwks_clients_lock:
-        cached = _jwks_clients.get(cache_key)
+    with _jwks.lock:
+        cached = _jwks.by_key.get(cache_key)
         if cached is None:
             cached = jwt.PyJWKClient(jwks_url.strip(), cache_keys=True)
-            _jwks_clients[cache_key] = cached
+            _jwks.by_key[cache_key] = cached
     return cached
 
 
