@@ -4,6 +4,7 @@ import re
 import uuid
 
 from framework.identity.principal import PrincipalRef
+from framework.utils.validation import is_exact_str
 
 SLACK_BOT_PROVIDER = "slack-bot"
 
@@ -19,7 +20,7 @@ def slack_member_identity(team_id: str, user_id: str) -> PrincipalRef:
 
 
 def slack_bot_identity(tenant_id: str, bot_id: uuid.UUID) -> PrincipalRef:
-    if not tenant_id or tenant_id != tenant_id.strip() or "/" in tenant_id:
+    if not is_exact_str(tenant_id) or "/" in tenant_id:
         raise ValueError("Invalid Slack bot tenant")
     return PrincipalRef(
         provider=SLACK_BOT_PROVIDER,

@@ -87,6 +87,7 @@ from framework.models.approval_models import (
 from framework.services.artifact_review_markers import artifact_review_marker_projection, build_review_marker_projection
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import iso_or_none
+from framework.utils.validation import is_exact_str
 
 logger = get_logger()
 
@@ -109,7 +110,7 @@ _APPROVAL_REQUEST_CONTENT_FIELDS = frozenset(
 
 
 def _approval_artifact_exact_string(value: Any, field_name: str) -> str:
-    if type(value) is not str or not value or value != value.strip():
+    if type(value) is not str or not is_exact_str(value):
         raise ValueError(f"{field_name} must be a non-empty unpadded string")
     return value
 

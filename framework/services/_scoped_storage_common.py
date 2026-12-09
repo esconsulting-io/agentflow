@@ -9,6 +9,7 @@ from typing import Any
 from framework.database.connection import get_database
 from framework.json_types import JsonObject
 from framework.plugins.contracts import ScopeRef
+from framework.utils.validation import is_exact_str
 
 DatabaseProvider = Callable[[], Awaitable[Any]]
 
@@ -25,7 +26,7 @@ def validate_key(value: object, field_name: str, *, max_length: int = 64) -> str
 
 
 def validate_required_string(value: object, field_name: str, *, max_length: int = 255) -> str:
-    if not isinstance(value, str) or not value or value != value.strip():
+    if not is_exact_str(value):
         raise ValueError(f"{field_name} must be a non-empty string without surrounding whitespace")
     if len(value) > max_length:
         raise ValueError(f"{field_name} must be {max_length} characters or fewer")

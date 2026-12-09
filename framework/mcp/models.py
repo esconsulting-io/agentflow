@@ -23,6 +23,7 @@ from referencing import Registry
 from framework.icons.contracts import is_icon_asset_id
 from framework.security.url_safety import UnsafeUrlError, is_public_ip, parse_http_url
 from framework.ui_icon_contract import UI_ICON_KEYS
+from framework.utils.validation import is_exact_str
 
 MCP_TOOL_TYPE = "mcp"
 MCP_CONFIG_KEY = "mcp"
@@ -79,7 +80,7 @@ def _require_literal(value: Any, *, field_name: str, allowed: frozenset[str]) ->
 
 
 def validate_mcp_name_segment(value: Any, *, field_name: str) -> str:
-    if not isinstance(value, str) or value != value.strip() or not value:
+    if not is_exact_str(value):
         raise ValueError(f"{field_name} must be a non-empty unpadded string")
     if not _TOOL_NAME_SEGMENT_RE.fullmatch(value):
         raise ValueError(
@@ -90,7 +91,7 @@ def validate_mcp_name_segment(value: Any, *, field_name: str) -> str:
 
 
 def validate_mcp_display_name(value: Any, *, field_name: str) -> str:
-    if not isinstance(value, str) or value != value.strip() or not value:
+    if not is_exact_str(value):
         raise ValueError(f"{field_name} must be a non-empty unpadded string")
     if len(value) > 255:
         raise ValueError(f"{field_name} must be 255 characters or fewer")
@@ -168,7 +169,7 @@ def validate_streamable_http_endpoint(endpoint_url: Any) -> str:
 def validate_header_name(value: Any, *, field_name: str = "header") -> str:
     if value is None:
         raise TypeError(f"{field_name} must be a string")
-    if not isinstance(value, str) or value != value.strip() or not value:
+    if not is_exact_str(value):
         raise ValueError(f"{field_name} must be a non-empty unpadded string")
     if not _HEADER_NAME_RE.fullmatch(value):
         raise ValueError(f"{field_name} is not a valid HTTP header name")

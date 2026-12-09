@@ -84,6 +84,7 @@ from framework.services.system_events import (
 )
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import as_utc_aware
+from framework.utils.validation import is_exact_str
 
 logger = get_logger()
 
@@ -294,7 +295,7 @@ def _continuation_request_transition_event_type(
 def _validate_continuation_actor(actor_type: GoalActorType, actor_id: str | None) -> str:
     if actor_type not in GOAL_ACTOR_TYPE_VALUES:
         raise GoalServiceError(f"Unsupported goal actor type: {actor_type!r}")
-    if not isinstance(actor_id, str) or not actor_id or actor_id != actor_id.strip():
+    if not is_exact_str(actor_id):
         raise GoalServiceError("Goal continuation actor_id must be a non-empty exact string")
     return actor_id
 
@@ -1586,10 +1587,9 @@ class GoalService:
         session: Any | None = None,
     ) -> GoalContinuationData:
         """Persist both external workflow ids returned by a generated primitive."""
-        if not isinstance(workflow_id, str) or not workflow_id or workflow_id != workflow_id.strip():
-            raise GoalServiceError("workflow_id must be a non-empty exact string")
-        if not isinstance(workflow_run_id, str) or not workflow_run_id or workflow_run_id != workflow_run_id.strip():
-            raise GoalServiceError("workflow_run_id must be a non-empty exact string")
+        for field_name, value in (("workflow_id", workflow_id), ("workflow_run_id", workflow_run_id)):
+            if not is_exact_str(value):
+                raise GoalServiceError(f"{field_name} must be a non-empty exact string")
         if session is not None:
             now = await database_clock.utc_now(session)
             result = await session.execute(

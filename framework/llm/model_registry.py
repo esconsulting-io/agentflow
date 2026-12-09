@@ -26,6 +26,7 @@ from framework.llm.embedding_dimensions import CORE_EMBEDDING_CAPABILITIES, Embe
 from framework.llm.operation_catalog import OPERATION_PRICES
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.llm.utils import PROVIDER_REQUIRED, RequiredProvider, extract_provider
+from framework.utils.validation import is_exact_str
 
 if TYPE_CHECKING:
     from framework.extensions.model_pricing import ExtensionModelPricingProvenance
@@ -998,7 +999,7 @@ def is_supported_model(model: object) -> bool:
     """True iff model is a non-empty canonical provider-qualified string."""
     if not isinstance(model, str):
         return False
-    if not model or model != model.strip():
+    if not is_exact_str(model):
         return False
     if "/" not in model:
         return False

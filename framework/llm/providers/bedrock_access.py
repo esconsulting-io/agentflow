@@ -22,6 +22,7 @@ from framework.llm.model_registry import (
 )
 from framework.llm.provider_ids import BEDROCK_PROVIDER_ID
 from framework.security.fingerprints import credential_fingerprint
+from framework.utils.validation import is_unpadded_str
 
 _BEDROCK_MODEL_DISCOVERY_CACHE_TTL = 300
 _BEDROCK_MODEL_DISCOVERY_CACHE_MAX = 500
@@ -101,7 +102,7 @@ def validate_bedrock_auth_mode(
         return BEDROCK_AUTH_MODE_API_KEY
     if not isinstance(auth_mode, str) or not auth_mode:
         raise ValueError("Bedrock auth_mode is required.")
-    if auth_mode != auth_mode.strip():
+    if not is_unpadded_str(auth_mode):
         raise ValueError("Bedrock auth_mode cannot include leading or trailing whitespace.")
     if auth_mode not in BEDROCK_AUTH_MODES:
         raise ValueError(
@@ -113,7 +114,7 @@ def validate_bedrock_auth_mode(
 def validate_bedrock_region(region: str | None) -> str:
     if not isinstance(region, str) or not region:
         raise ValueError("Bedrock configurations require aws_region.")
-    if region != region.strip():
+    if not is_unpadded_str(region):
         raise ValueError("Bedrock aws_region cannot include leading or trailing whitespace.")
     return region
 
@@ -121,7 +122,7 @@ def validate_bedrock_region(region: str | None) -> str:
 def validate_bedrock_secret_value(value: str | None, field_name: str) -> str:
     if not isinstance(value, str) or not value:
         raise ValueError(f"Bedrock {field_name} is required.")
-    if value != value.strip():
+    if not is_unpadded_str(value):
         raise ValueError(f"Bedrock {field_name} cannot include leading or trailing whitespace.")
     return value
 
@@ -157,7 +158,7 @@ def bedrock_litellm_params(payload: BedrockCredentialPayload) -> dict[str, str]:
 def bedrock_model_id_from_provider_id(model_id: str) -> str:
     if not model_id:
         raise ValueError("Bedrock model id cannot be empty.")
-    if model_id != model_id.strip():
+    if not is_unpadded_str(model_id):
         raise ValueError("Bedrock model id cannot include leading or trailing whitespace.")
     return model_id if model_id.startswith(f"{BEDROCK_PROVIDER_ID}/") else f"{BEDROCK_PROVIDER_ID}/{model_id}"
 

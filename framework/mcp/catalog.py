@@ -27,6 +27,7 @@ from framework.mcp.models import (
     validate_oauth_scopes_string,
     validate_streamable_http_endpoint,
 )
+from framework.utils.validation import is_exact_str
 
 McpCatalogStatus: TypeAlias = Literal["supported", "beta", "blocked", "unsupported"]
 McpCatalogTransport: TypeAlias = Literal["streamable_http", "sse", "stdio", "local", "proxy", "unknown"]
@@ -46,7 +47,7 @@ def _validate_catalog_id(value: str) -> str:
 
 
 def _validate_non_empty_text(field_name: str, value: object) -> str:
-    if not isinstance(value, str) or value != value.strip() or not value:
+    if not is_exact_str(value):
         raise ValueError(f"{field_name} must be a non-empty unpadded string")
     return value
 

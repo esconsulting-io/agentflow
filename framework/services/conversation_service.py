@@ -97,6 +97,7 @@ from framework.services.execution_contract import (
 )
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import as_utc_aware, utc_now_aware
+from framework.utils.validation import is_exact_str
 
 logger = get_logger()
 
@@ -315,9 +316,7 @@ def _validate_conversation_feedback_filter(feedback: str | None) -> str | None:
 
 
 def _validate_conversation_metadata_key_filter(metadata_key: str | None) -> None:
-    if metadata_key is None:
-        return
-    if not isinstance(metadata_key, str) or not metadata_key or metadata_key != metadata_key.strip():
+    if metadata_key is not None and not is_exact_str(metadata_key):
         raise ValueError("conversation metadata_key filter must be a non-empty canonical string")
 
 
@@ -371,7 +370,7 @@ class ConversationService:
 
     @staticmethod
     def _validate_scope_key(scope_key: str) -> None:
-        if not isinstance(scope_key, str) or not scope_key or scope_key != scope_key.strip():
+        if not is_exact_str(scope_key):
             raise ValueError("scope_key must be a non-empty canonical string")
 
     @staticmethod

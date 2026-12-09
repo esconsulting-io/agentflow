@@ -34,6 +34,7 @@ from framework.slack.user_link_store import WorkspaceIdentityConflict, bind_work
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.encryption import get_encryption_service
 from framework.utils.timeout_utils import run_with_timeout
+from framework.utils.validation import is_exact_str
 
 SLACK_OPENID_AUTHORIZE_URL = "https://slack.com/openid/connect/authorize"
 SLACK_OPENID_EXCHANGE_URL = "https://slack.com/api/openid.connect.token"
@@ -98,7 +99,7 @@ class _ConsumedSlackUserLinkState:
 
 
 def _require_exact_text(value: object, *, field_name: str, max_length: int) -> str:
-    if not isinstance(value, str) or not value or value != value.strip():
+    if not is_exact_str(value):
         raise ValueError(f"{field_name} must be a non-empty string without padding")
     if len(value) > max_length:
         raise ValueError(f"{field_name} must be at most {max_length} characters")

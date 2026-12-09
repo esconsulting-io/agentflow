@@ -10,6 +10,8 @@ import uuid
 
 from pydantic import BaseModel
 
+from framework.utils.validation import is_unpadded_str
+
 
 def _validate_required_id(value: Any, field_name: str) -> str:
     """Return a required client-provided ID unchanged, or raise ``ValueError`` if it is not an exact string."""
@@ -17,7 +19,7 @@ def _validate_required_id(value: Any, field_name: str) -> str:
         raise ValueError(f"{field_name} must be a string provided by client")
     if not value:
         raise ValueError(f"{field_name} is required but was not provided by client")
-    if value != value.strip():
+    if not is_unpadded_str(value):
         raise ValueError(f"{field_name} cannot include leading or trailing whitespace")
     return value
 

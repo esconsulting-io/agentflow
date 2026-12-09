@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError,
 
 from framework.database.base import ConversationPartData
 from framework.goals.transition_events import GOAL_TRANSITION_BLOCK_NAME
+from framework.utils.validation import is_exact_str
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -84,7 +85,7 @@ class _ExactInternalAction(BaseModel):
     @field_validator("label")
     @classmethod
     def validate_label(cls, value: str) -> str:
-        if not value or value.strip() != value:
+        if not is_exact_str(value):
             raise ValueError("internal action label must be a non-empty exact string")
         return value
 
@@ -97,7 +98,7 @@ class OpenArtifactSystemEventAction(_ExactInternalAction):
     @field_validator("artifact_id", "artifact_type")
     @classmethod
     def validate_artifact_fields(cls, value: str, info: ValidationInfo) -> str:
-        if not value or value.strip() != value:
+        if not is_exact_str(value):
             raise ValueError(f"{info.field_name} must be a non-empty exact string")
         return value
 
@@ -109,7 +110,7 @@ class OpenConversationGoalSystemEventAction(_ExactInternalAction):
     @field_validator("conversation_id")
     @classmethod
     def validate_conversation_id(cls, value: str) -> str:
-        if not value or value.strip() != value:
+        if not is_exact_str(value):
             raise ValueError("conversation_id must be a non-empty exact string")
         return value
 
@@ -121,7 +122,7 @@ class OpenWikiPageSystemEventAction(_ExactInternalAction):
     @field_validator("path")
     @classmethod
     def validate_path(cls, value: str) -> str:
-        if not value or value.strip() != value:
+        if not is_exact_str(value):
             raise ValueError("path must be a non-empty exact string")
         return value
 
@@ -340,7 +341,7 @@ class BuiltSystemEvent:
 
 
 def _exact_non_empty_string(value: str, field_name: str) -> str:
-    if not isinstance(value, str) or not value or value.strip() != value:
+    if not is_exact_str(value):
         raise ValueError(f"{field_name} must be a non-empty exact string")
     return value
 

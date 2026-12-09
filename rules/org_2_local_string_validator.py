@@ -109,7 +109,7 @@ RULE = Rule(
     title="local exact-string validator",
     detector=Visitor(check),
     scope=PRODUCTION.but(exclude=["framework/utils/validation.py"]),
-    mode="ratchet",
+    mode="block",
     fix=(
         "Use the shared family in framework/utils/validation.py: `require_exact_str(value, field)` (ValueError), "
         "`is_exact_str(value, max_length=...)` / `is_unpadded_str(value)` / `exact_str_or_none(value)` when the site "

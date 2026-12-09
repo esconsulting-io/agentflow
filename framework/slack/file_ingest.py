@@ -15,6 +15,7 @@ from framework.attachments.ingestion import attachment_temp_path, ingest_file
 from framework.attachments.policy import MAX_ATTACHMENT_FILE_SIZE_BYTES
 from framework.models.enums import FileType
 from framework.security.redaction import redact_text
+from framework.utils.validation import is_unpadded_str
 
 SLACK_API_BASE_URL = "https://slack.com/api"
 SLACK_FILE_SOURCE = "slack"
@@ -288,7 +289,7 @@ def _provenance_from_metadata(file_info: dict[str, Any]) -> dict[str, Any]:
 def _normalize_slack_file_id(slack_file_id: str) -> str:
     if not isinstance(slack_file_id, str) or not slack_file_id:
         raise SlackFileIngestError("slack_file_id is required")
-    if slack_file_id != slack_file_id.strip():
+    if not is_unpadded_str(slack_file_id):
         raise SlackFileIngestError("slack_file_id cannot include leading or trailing whitespace")
     return slack_file_id
 

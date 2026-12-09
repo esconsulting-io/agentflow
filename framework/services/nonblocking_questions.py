@@ -45,6 +45,7 @@ from framework.services.system_events import (
 )
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import utc_now_aware
+from framework.utils.validation import is_exact_str
 
 logger = get_logger()
 
@@ -90,7 +91,7 @@ def question_answered_part_id(request_id: str) -> str:
 
 
 def _exact_id(value: str | None, field_name: str) -> str:
-    if not isinstance(value, str) or not value or value.strip() != value:
+    if not is_exact_str(value):
         raise ValueError(f"Non-blocking question requires {field_name} as a non-empty exact string")
     return value
 

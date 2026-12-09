@@ -28,7 +28,7 @@ from framework.prompts.block_registry import invalidate_user_prompt_block_cache
 from framework.security.redaction import redact_text
 from framework.utils.datetime_utils import as_utc_aware
 from framework.utils.prompt_read_budget import prompt_database_read
-from framework.utils.validation import require_iso_datetime_tz
+from framework.utils.validation import is_exact_str, require_iso_datetime_tz
 
 logger = get_logger()
 
@@ -198,7 +198,7 @@ def _validate_kind(kind: str) -> MemoryKind:
 def _validate_scope(scope: str, agent_id: str | None) -> Scope:
     if not isinstance(scope, str) or scope not in MEMORY_SCOPES:
         raise ValueError(f"invalid scope {scope!r}; expected one of {sorted(MEMORY_SCOPES)}")
-    if scope == "agent" and (not isinstance(agent_id, str) or not agent_id or agent_id != agent_id.strip()):
+    if scope == "agent" and not is_exact_str(agent_id):
         raise ValueError("scope='agent' requires agent_id")
     if scope == "user" and agent_id is not None:
         raise ValueError("agent_id is only valid with scope='agent'")

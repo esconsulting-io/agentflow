@@ -5,6 +5,7 @@ from typing import Annotated, Literal, get_args
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from framework.icons.contracts import ICON_ASSET_ID_PATTERN
+from framework.utils.validation import is_unpadded_str
 
 PROMPT_CHIP_MAX_ITEMS = 8
 PROMPT_CHIP_LABEL_MAX_LENGTH = 120
@@ -69,7 +70,7 @@ class PromptChip(BaseModel):
             return value
         if not value.strip():
             raise ValueError("prompt chip values cannot be blank")
-        if value != value.strip():
+        if not is_unpadded_str(value):
             raise ValueError("prompt chip values cannot include leading or trailing whitespace")
         return value
 

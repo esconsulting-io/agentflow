@@ -17,6 +17,7 @@ from pydantic import (
 )
 
 from framework.content_sources import ContentSource
+from framework.utils.validation import is_unpadded_str
 
 MENTION_KEY_PATTERN = r"^[a-z0-9_]+$"
 MentionTrigger = Literal["@", "#", "/"]
@@ -67,7 +68,7 @@ class MentionDisplayConfig(BaseModel):
     @field_validator("section_label")
     @classmethod
     def _validate_section_label(cls, value: str | None) -> str | None:
-        if value is not None and value != value.strip():
+        if value is not None and not is_unpadded_str(value):
             raise ValueError("must not include leading or trailing whitespace")
         return value
 
@@ -316,7 +317,7 @@ class MentionDataObjectField(BaseModel):
     @field_validator("id")
     @classmethod
     def _validate_exact_id(cls, value: str) -> str:
-        if value != value.strip():
+        if not is_unpadded_str(value):
             raise ValueError("field id must not include leading or trailing whitespace")
         return value
 

@@ -16,6 +16,7 @@ from typing import Annotated
 from pydantic import AfterValidator, BeforeValidator, Field, JsonValue, StrictStr, TypeAdapter
 
 from framework.artifacts.type_names import validate_required_artifact_types
+from framework.utils.validation import is_unpadded_str
 
 MAX_SKILL_NAME_LENGTH = 64
 MAX_SKILL_DESCRIPTION_LENGTH = 1024
@@ -44,7 +45,7 @@ _FRONTMATTER_ADAPTER = TypeAdapter(dict[StrictStr, JsonValue])
 def validate_skill_name(value: object) -> str:
     if not isinstance(value, str) or not value:
         raise ValueError("Skill name must be a non-empty string")
-    if value != value.strip():
+    if not is_unpadded_str(value):
         raise ValueError("Skill name cannot contain leading or trailing whitespace")
     if len(value) > MAX_SKILL_NAME_LENGTH:
         raise ValueError(f"Skill name exceeds {MAX_SKILL_NAME_LENGTH} chars")
@@ -58,7 +59,7 @@ def validate_skill_name(value: object) -> str:
 def validate_skill_description(value: object) -> str:
     if not isinstance(value, str) or not value:
         raise ValueError("Skill description must be a non-empty string")
-    if value != value.strip():
+    if not is_unpadded_str(value):
         raise ValueError("Skill description cannot contain leading or trailing whitespace")
     if len(value) > MAX_SKILL_DESCRIPTION_LENGTH:
         raise ValueError(f"Skill description exceeds {MAX_SKILL_DESCRIPTION_LENGTH} chars")
@@ -134,7 +135,7 @@ def _validate_unique_names(
 
 
 def _validate_tag(item: str) -> str:
-    if item != item.strip():
+    if not is_unpadded_str(item):
         raise ValueError(f"Tag '{item}' cannot contain surrounding whitespace")
     if len(item) > MAX_SKILL_TAG_LENGTH:
         raise ValueError(f"Tag '{item}' exceeds {MAX_SKILL_TAG_LENGTH} chars")

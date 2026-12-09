@@ -25,6 +25,7 @@ from pydantic import (
 
 from framework.artifacts.json_contract import canonical_json_bytes
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.validation import is_exact_str
 
 logger = get_logger()
 
@@ -94,7 +95,7 @@ class ToolApprovalEvidence(BaseModel):
     @field_validator("tenant", "actor_id", "conversation_id", "call_id", "tool_name")
     @classmethod
     def exact_identity(cls, value: str) -> str:
-        if not value or value != value.strip():
+        if not is_exact_str(value):
             raise ValueError("Approval evidence identities must be exact nonempty strings")
         return value
 
@@ -172,14 +173,14 @@ class ApprovalRequest(BaseModel):
     @field_validator("id", "tool_id", "tool_name")
     @classmethod
     def validate_required_identifiers(cls, value: str, info: ValidationInfo) -> str:
-        if not value or value != value.strip():
+        if not is_exact_str(value):
             raise ValueError(f"{info.field_name} must be a non-empty unpadded string")
         return value
 
     @field_validator("conversation_id", "user_id", "agent_name", "call_id", "dispatch_wait_job_id")
     @classmethod
     def validate_optional_identifiers(cls, value: str | None, info: ValidationInfo) -> str | None:
-        if value is not None and (not value or value != value.strip()):
+        if value is not None and not is_exact_str(value):
             raise ValueError(f"{info.field_name} must be null or a non-empty unpadded string")
         return value
 
@@ -243,7 +244,7 @@ class ApprovalResponse(BaseModel):
     @field_validator("request_id", "approver")
     @classmethod
     def validate_exact_identifiers(cls, value: str, info: ValidationInfo) -> str:
-        if not value or value != value.strip():
+        if not is_exact_str(value):
             raise ValueError(f"{info.field_name} must be a non-empty unpadded string")
         return value
 

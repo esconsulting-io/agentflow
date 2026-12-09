@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from framework.utils.validation import is_exact_str
+
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,7 +21,7 @@ class PluginProviderUnavailableError(RuntimeError):
 
 
 def _exact_text(value: str, *, field_name: str) -> str:
-    if not value or value != value.strip():
+    if not is_exact_str(value):
         raise ValueError(f"{field_name} must be non-empty without leading or trailing whitespace")
     return value
 

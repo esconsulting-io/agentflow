@@ -10,6 +10,7 @@ from framework.database.base import ConversationGrantAccessLevel, validate_conve
 from framework.database.connection import get_database
 from framework.domain_errors import DomainOperationError
 from framework.execution.runtime_partition import current_runtime_scope_partition
+from framework.utils.validation import is_unpadded_str
 
 
 class ConversationAccessDenied(DomainOperationError):
@@ -31,7 +32,7 @@ def _validate_conversation_id(conversation_id: str) -> str:
         raise ValueError("conversation_id must be a string")
     if not conversation_id:
         raise ValueError("conversation_id is required")
-    if conversation_id != conversation_id.strip():
+    if not is_unpadded_str(conversation_id):
         raise ValueError("conversation_id cannot include leading or trailing whitespace")
     return conversation_id
 

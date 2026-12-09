@@ -35,7 +35,7 @@ from framework.services.conversation_service import ConversationService, is_dupl
 from framework.services.response_write_fences import bind_response_root
 from framework.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort
 from framework.utils.kwargs_utils import build_call_id
-from framework.utils.validation import require_trimmed_str
+from framework.utils.validation import is_exact_str, require_trimmed_str
 
 logger = get_logger()
 
@@ -657,7 +657,7 @@ async def _drain_follow_up_events(
 def _optional_exact_user_id(value: str | None) -> str | None:
     if value is None:
         return None
-    if not isinstance(value, str) or not value or value.strip() != value:
+    if not is_exact_str(value):
         raise ValueError("user_id must be a non-empty exact string")
     return value
 

@@ -49,6 +49,7 @@ from framework.services.execution_contract import (
     build_terminal_agent_text_part_id,
 )
 from framework.utils.datetime_utils import as_utc_aware
+from framework.utils.validation import is_exact_str
 
 if TYPE_CHECKING:
     from framework.batch.job_store import BatchJobOwnership
@@ -135,7 +136,7 @@ _replayed_writer: ContextVar[tuple[Any, Any, WriterIssuer] | None] = ContextVar(
 
 
 def _identity(value: Any) -> str:
-    if not isinstance(value, str) or not value or value != value.strip() or len(value) > 255:
+    if not is_exact_str(value) or len(value) > 255:
         raise ValueError("Writer identity must be an exact nonempty bounded string")
     return value
 
@@ -565,7 +566,7 @@ def _parsed_run_fence(row: Any) -> tuple[Any, dict[str, Any]]:
         values = fence[key]
         if not isinstance(values, list) or (key == "response_root_call_ids" and not values):
             raise _lost("Writer response scopes are malformed")
-        if any(not isinstance(value, str) or not value or value != value.strip() for value in values):
+        if any(not is_exact_str(value) for value in values):
             raise _lost("Writer response scope identity is malformed")
         if len(values) != len(set(values)):
             raise _lost("Writer response scopes contain duplicates")
@@ -578,7 +579,7 @@ def _parsed_run_fence(row: Any) -> tuple[Any, dict[str, Any]]:
     if (
         not isinstance(handles, dict)
         or set(handles) != set(fence["response_root_call_ids"])
-        or any(not isinstance(value, str) or not value or value != value.strip() for value in handles.values())
+        or any(not is_exact_str(value) for value in handles.values())
         or len(set(handles.values())) != len(handles)
         or not isinstance(stops, dict)
         or not set(stops).issubset(fence["revoked_response_root_call_ids"])
@@ -1294,15 +1295,7 @@ def _reclaimed_sub_agent_scope(
     parent_call_id = None if config.get("parent_call_id") is None else _identity(config["parent_call_id"])
     root_call_id = None if config.get("root_call_id") is None else _identity(config["root_call_id"])
     scope_partition_key = config.get("scope_partition_key")
-    if (
-        "scope_partition_key" in config
-        and scope_partition_key is not None
-        and (
-            not isinstance(scope_partition_key, str)
-            or not scope_partition_key
-            or scope_partition_key != scope_partition_key.strip()
-        )
-    ):
+    if "scope_partition_key" in config and scope_partition_key is not None and not is_exact_str(scope_partition_key):
         raise _lost("Reclaimed sub-agent scope partition is malformed")
     if row["id"] != async_job_id(job_id_prefix, conversation_id, call_id):
         raise _lost("Reclaimed sub-agent job does not identify its execution request")

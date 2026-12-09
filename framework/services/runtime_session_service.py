@@ -52,6 +52,7 @@ from framework.services.scoped_config_effective_service import (
     EffectiveScopedConfig,
     ScopedConfigEffectiveService,
 )
+from framework.utils.validation import is_exact_str
 
 logger = get_logger()
 DEFAULT_RUNTIME_SESSION_SCOPES = ("agentflow:conversations", "agentflow:agent:chat")
@@ -701,7 +702,7 @@ class MachineRuntimeSessionRequest(BaseModel):
     @field_validator("client_id")
     @classmethod
     def _client(cls, value: str | None) -> str | None:
-        if value is not None and (not value or value != value.strip()):
+        if value is not None and not is_exact_str(value):
             raise ValueError("client_id must be nonempty and unpadded")
         return value
 

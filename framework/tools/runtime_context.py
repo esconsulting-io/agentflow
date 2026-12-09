@@ -31,6 +31,7 @@ from framework.goals.outbound_actions import GoalAutonomy
 from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
 from framework.models.approval_models import ToolApprovalEvidence
 from framework.models.memory_policy import MemoryPolicy
+from framework.utils.validation import is_exact_str
 
 if TYPE_CHECKING:
     from framework.connections.runtime import ToolConnections
@@ -267,7 +268,7 @@ _TOOL_RUNTIME_SNAPSHOT_FIELDS = frozenset(
 def _optional_exact_id(value: str | None, field_name: str) -> str | None:
     if value is None:
         return None
-    if not isinstance(value, str) or not value or value.strip() != value:
+    if not is_exact_str(value):
         raise ValueError(f"tool runtime {field_name} must be a non-empty exact string when provided")
     return value
 

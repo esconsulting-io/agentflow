@@ -26,6 +26,7 @@ from pydantic import BaseModel, ConfigDict, field_validator
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig
+from framework.utils.validation import is_exact_str
 
 logger = get_logger()
 
@@ -43,7 +44,7 @@ class ToolPreAuthorization(BaseModel):
     @field_validator("tool_name", "authorized_by_user_id", "approval_fingerprint")
     @classmethod
     def _exact(cls, value: str) -> str:
-        if not value or value != value.strip():
+        if not is_exact_str(value):
             raise ValueError("must be a non-empty unpadded string")
         return value
 

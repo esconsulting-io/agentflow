@@ -60,7 +60,7 @@ from framework.prompts.metadata_overrides import (
 from framework.utils import redis_pool
 from framework.utils.async_tasks import bounded_gather, fire_and_forget
 from framework.utils.prompt_read_budget import prompt_database_reads
-from framework.utils.validation import validate_unique_string_list
+from framework.utils.validation import is_unpadded_str, validate_unique_string_list
 
 if TYPE_CHECKING:
     from framework.database.base import PromptBlockDefinition
@@ -624,7 +624,7 @@ class PromptBlockRegistry:
             raise ValueError(f"{field_name} must be a string")
         if not value:
             raise ValueError(f"{field_name} cannot be empty")
-        if value != value.strip():
+        if not is_unpadded_str(value):
             raise ValueError(f"{field_name} cannot contain leading or trailing whitespace")
         return value
 

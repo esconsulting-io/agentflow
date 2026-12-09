@@ -21,6 +21,7 @@ import json
 from typing import Any, Literal
 
 from framework.knowledge.document import Document
+from framework.utils.validation import is_exact_str
 
 # NOTE: ``reciprocal_rank_fusion`` is imported inside ``fuse_archival_matches`` on
 # purpose. This module is imported by the database layer
@@ -121,7 +122,7 @@ def build_archival_recall_metadata(
     """Build owner-scoped timeline metadata for recalled archival memories."""
     if not recall_items:
         return None
-    if not isinstance(owner_user_id, str) or not owner_user_id or owner_user_id != owner_user_id.strip():
+    if not is_exact_str(owner_user_id):
         raise ValueError("Archival recall metadata requires a canonical owner user id")
     return {
         "archival_recall": {

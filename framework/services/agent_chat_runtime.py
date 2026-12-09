@@ -54,6 +54,7 @@ from framework.services.foreground_approvals import is_foreground_approval_event
 from framework.services.question_manager import get_question_manager
 from framework.streaming.run_contract import run_cancelled_event
 from framework.utils.async_tasks import await_cancellation_safe, every
+from framework.utils.validation import is_exact_str
 
 logger = get_logger()
 
@@ -458,7 +459,7 @@ def terminal_error_response_flags(error_info: Mapping[str, object] | None) -> Te
 
 
 def _require_conversation_run_user_id(user_id: str) -> None:
-    if not isinstance(user_id, str) or not user_id or user_id != user_id.strip():
+    if not is_exact_str(user_id):
         raise ValueError("user_id must be a non-empty canonical string")
 
 

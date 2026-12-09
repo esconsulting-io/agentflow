@@ -38,6 +38,7 @@ from framework.utils.async_tasks import fire_and_forget
 from framework.utils.db_session import session_scope
 from framework.utils.local_ttl_cache import MISSING, TtlLruCache
 from framework.utils.settings_merge import merge_settings_objects
+from framework.utils.validation import is_unpadded_str
 
 logger = get_logger()
 
@@ -106,7 +107,7 @@ _web_search_provider_cache: TtlLruCache[str, str | None] = TtlLruCache(
 def _validate_agent_display_name_key(value: object) -> str:
     if not isinstance(value, str) or not value:
         raise ValueError("agent_name must be a non-empty string")
-    if value != value.strip():
+    if not is_unpadded_str(value):
         raise ValueError("agent_name cannot include leading or trailing whitespace")
     return value
 
