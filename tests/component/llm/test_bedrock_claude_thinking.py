@@ -29,7 +29,7 @@ BEDROCK_SONNET_5_5 = "bedrock/anthropic.claude-sonnet-5-5"
 
 
 @pytest.fixture()
-def service():
+def bedrock_service():
     """Create a LiteLLMService with litellm global config writes suppressed."""
     with patch("framework.llm.providers.litellm_transport.litellm"):
         from framework.llm.litellm_service import LiteLLMService
@@ -80,10 +80,10 @@ async def _native_service_io(*, stream_frames=None):
             yield captured
 
 
-async def _complete_and_capture_params(service, *, model: str, **kwargs) -> dict:
+async def _complete_and_capture_params(bedrock_service, *, model: str, **kwargs) -> dict:
     """Exercise service capability decisions and capture the actual native Converse wire request."""
     async with _native_service_io() as captured:
-        await service.create_chat_completion(
+        await bedrock_service.create_chat_completion(
             messages=[{"role": "user", "content": "hi"}], model=model, stream=False, **kwargs
         )
     assert len(captured) == 1
@@ -91,9 +91,9 @@ async def _complete_and_capture_params(service, *, model: str, **kwargs) -> dict
 
 
 @pytest.mark.parametrize("effort", ["low", "medium", "high", "xhigh", "max"])
-async def test_thinking_effort_sent_and_sampling_params_dropped(service, effort):
+async def test_thinking_effort_sent_and_sampling_params_dropped(bedrock_service, effort):
     params = await _complete_and_capture_params(
-        service,
+        bedrock_service,
         model=BEDROCK_SONNET_5_5,
         temperature=0.7,
         top_p=0.9,
@@ -107,13 +107,13 @@ async def test_thinking_effort_sent_and_sampling_params_dropped(service, effort)
     assert "topP" not in params["inferenceConfig"]
 
 
-async def test_mandatory_thinking_rejects_disabling(service):
+async def test_mandatory_thinking_rejects_disabling(bedrock_service):
     spec = get_model_spec(BEDROCK_SONNET_5_5)
     assert spec is not None
     assert spec.reasoning.state == "mandatory"
     assert spec.thinking_mechanism == "adaptive"
     with pytest.raises(ValueError):
-        await service.create_chat_completion(
+        await bedrock_service.create_chat_completion(
             messages=[{"role": "user", "content": "hi"}],
             model=BEDROCK_SONNET_5_5,
             stream=False,
@@ -121,9 +121,9 @@ async def test_mandatory_thinking_rejects_disabling(service):
         )
 
 
-async def test_unsupported_effort_raises_value_error(service):
+async def test_unsupported_effort_raises_value_error(bedrock_service):
     with pytest.raises(ValueError, match="reasoning effort must be one of"):
-        await service.create_chat_completion(
+        await bedrock_service.create_chat_completion(
             messages=[{"role": "user", "content": "hi"}],
             model=BEDROCK_SONNET_5_5,
             stream=False,
@@ -131,7 +131,7 @@ async def test_unsupported_effort_raises_value_error(service):
         )
 
 
-async def test_streaming_thinking_deltas_fold_into_signed_blocks(service):
+async def test_streaming_thinking_deltas_fold_into_signed_blocks(bedrock_service):
     """End-to-end: a Bedrock Claude stream carrying thinking deltas.
 
     Asserts (a) reasoning_content and thinking_blocks survive the stream
@@ -151,7 +151,7 @@ async def test_streaming_thinking_deltas_fold_into_signed_blocks(service):
         ("metadata", {"usage": {"inputTokens": 10, "outputTokens": 5, "totalTokens": 15}}),
     ]
     async with _native_service_io(stream_frames=frames) as captured:
-        stream = await service.create_chat_completion(
+        stream = await bedrock_service.create_chat_completion(
             messages=[{"role": "user", "content": "hi"}],
             model=BEDROCK_SONNET_5_5,
             temperature=0.7,

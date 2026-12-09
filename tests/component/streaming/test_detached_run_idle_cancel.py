@@ -168,7 +168,7 @@ class _FakePipeline:
 
 
 @pytest.fixture(autouse=True)
-def fake_redis(monkeypatch):
+def detached_run_redis(monkeypatch):
     active_calls.calls.clear()
     _idle_watchdogs.by_root.clear()
     detached_run_state._reset_for_testing()
@@ -432,7 +432,7 @@ async def test_run_completing_while_detached_is_not_cancelled_and_cleaned_up():
         await deregister_call(call_id)
 
 
-async def test_finish_clears_local_run_state_when_redis_delete_stalls(fake_redis, monkeypatch):
+async def test_finish_clears_local_run_state_when_redis_delete_stalls(detached_run_redis, monkeypatch):
     call_id = "idle-cancel-stalled-clear"
     detached_run_state._local.subscribers[call_id] = {"subscriber": 1.0}
     detached_run_state._local.progress[call_id] = 1.0
@@ -441,7 +441,7 @@ async def test_finish_clears_local_run_state_when_redis_delete_stalls(fake_redis
     async def _stalled_delete(*_keys):
         await asyncio.Event().wait()
 
-    monkeypatch.setattr(fake_redis, "delete", _stalled_delete)
+    monkeypatch.setattr(detached_run_redis, "delete", _stalled_delete)
     monkeypatch.setattr(detached_run_state, "_REDIS_CLEAR_TIMEOUT_SECONDS", 0.001)
 
     await asyncio.wait_for(_finish_detached_run_watchdog(call_id), timeout=0.1)
@@ -490,7 +490,7 @@ async def test_relay_stream_reports_subscriber_presence_to_watchdog():
         await deregister_call(call_id)
 
 
-async def test_progress_write_blip_does_not_idle_cancel_progressing_run(fake_redis, monkeypatch):
+async def test_progress_write_blip_does_not_idle_cancel_progressing_run(detached_run_redis, monkeypatch):
     """(finding 1) A one-off progress write failure must not idle-cancel.
 
     ``note_progress`` mirrors to Redis but always keeps the local stamp; the
@@ -517,7 +517,7 @@ async def test_progress_write_blip_does_not_idle_cancel_progressing_run(fake_red
         await _register_detached_run_watchdog(call_id)
         # The shared mark is expired, but current progress survives locally.
         clock.now += _IDLE_SECONDS * 6
-        fake_redis.fail_set = True
+        detached_run_redis.fail_set = True
         await detached_run_note_progress(call_id)
         await asyncio.wait_for(polled.wait(), timeout=5)
         await asyncio.sleep(0)
@@ -529,7 +529,7 @@ async def test_progress_write_blip_does_not_idle_cancel_progressing_run(fake_red
 
 
 @pytest.mark.parametrize("outage", ["count", "count_stalled", "client_missing", "production_missing_config"])
-async def test_subscriber_count_read_failure_is_fail_safe(fake_redis, monkeypatch, outage):
+async def test_subscriber_count_read_failure_is_fail_safe(detached_run_redis, monkeypatch, outage):
     """(finding 3) A count read failure must not misreport a watcher as gone.
 
     A cross-worker subscriber lives only in Redis. When the count read fails
@@ -545,13 +545,13 @@ async def test_subscriber_count_read_failure_is_fail_safe(fake_redis, monkeypatc
         # Count reads fail for the whole window: the watcher is invisible to
         # the poll, which must treat "unknown" as present.
         if outage == "count":
-            fake_redis.fail_zcard = True
+            detached_run_redis.fail_zcard = True
         elif outage == "count_stalled":
 
             async def stalled(_key):
                 await asyncio.Event().wait()
 
-            monkeypatch.setattr(fake_redis, "zcard", stalled)
+            monkeypatch.setattr(detached_run_redis, "zcard", stalled)
         else:
 
             async def unavailable():
@@ -574,12 +574,12 @@ async def test_subscriber_count_read_failure_is_fail_safe(fake_redis, monkeypatc
         await asyncio.sleep(_IDLE_SECONDS * 4)
         assert not token.is_set(), "count read failure coerced to 0 and idle-cancelled a watched run"
     finally:
-        fake_redis.fail_zcard = False
+        detached_run_redis.fail_zcard = False
         await _finish_detached_run_watchdog(call_id)
         await deregister_call(call_id)
 
 
-async def test_reconnect_churn_grants_only_one_grace_window(fake_redis):
+async def test_reconnect_churn_grants_only_one_grace_window(detached_run_redis):
     """(finding 2) Repeated detach-to-zero cannot reset the idle clock forever.
 
     A stalled run (no consume-loop progress) whose only viewer reconnects in a
@@ -607,7 +607,7 @@ async def test_reconnect_churn_grants_only_one_grace_window(fake_redis):
         await deregister_call(call_id)
 
 
-async def test_reconnect_churn_across_workers_grants_only_one_grace(fake_redis):
+async def test_reconnect_churn_across_workers_grants_only_one_grace(detached_run_redis):
     """(finding 2, cross-worker) Churn load-balanced across workers gets ONE grace.
 
     The recovery stream's attach/detach churn is routed to whichever worker the
@@ -631,7 +631,7 @@ async def test_reconnect_churn_across_workers_grants_only_one_grace(fake_redis):
         # the first stall grace cluster-wide -> it claims the key and refreshes.
         sub_a = await detached_run_subscriber_attached(call_id)
         await detached_run_subscriber_detached(call_id, sub_a)
-        assert grace_key in fake_redis.strings, "first last-detach did not claim the cluster grace"
+        assert grace_key in detached_run_redis.strings, "first last-detach did not claim the cluster grace"
         progress_after_first = await detached_run_state.seconds_since_progress(call_id)
 
         # Workers 2..N handle later reconnects against the SAME shared Redis. The
@@ -651,7 +651,7 @@ async def test_reconnect_churn_across_workers_grants_only_one_grace(fake_redis):
         await deregister_call(call_id)
 
 
-async def test_genuine_progress_rearms_the_detach_grace(fake_redis):
+async def test_genuine_progress_rearms_the_detach_grace(detached_run_redis):
     """(finding 2) A real progress event re-arms a fresh single detach grace.
 
     The grace gate is cleared by genuine consume-loop progress, so a run that
@@ -667,16 +667,16 @@ async def test_genuine_progress_rearms_the_detach_grace(fake_redis):
 
         sub1 = await detached_run_subscriber_attached(call_id)
         await detached_run_subscriber_detached(call_id, sub1)  # grace #1
-        assert grace_key in fake_redis.strings, "first detach did not claim the cluster grace"
+        assert grace_key in detached_run_redis.strings, "first detach did not claim the cluster grace"
         await asyncio.sleep(_IDLE_SECONDS / 2)
         assert not token.is_set()
 
         await detached_run_note_progress(call_id)  # real progress re-arms grace
         # Genuine progress DELetes the cluster-wide grace key, cross-worker.
-        assert grace_key not in fake_redis.strings, "genuine progress did not re-arm the cluster grace"
+        assert grace_key not in detached_run_redis.strings, "genuine progress did not re-arm the cluster grace"
         sub2 = await detached_run_subscriber_attached(call_id)
         await detached_run_subscriber_detached(call_id, sub2)  # grace #2 granted
-        assert grace_key in fake_redis.strings, "re-armed grace was not re-claimed on the next detach"
+        assert grace_key in detached_run_redis.strings, "re-armed grace was not re-claimed on the next detach"
         await asyncio.sleep(_IDLE_SECONDS / 2)
         assert not token.is_set(), "progress did not re-arm a fresh detach grace"
 
@@ -687,7 +687,7 @@ async def test_genuine_progress_rearms_the_detach_grace(fake_redis):
         await deregister_call(call_id)
 
 
-async def test_subscriber_refresh_reanchors_presence_score(fake_redis):
+async def test_subscriber_refresh_reanchors_presence_score(detached_run_redis):
     """(finding 5) Refreshing a live subscriber bumps its eviction score.
 
     A continuously-attached viewer must re-anchor its presence so the
@@ -701,15 +701,15 @@ async def test_subscriber_refresh_reanchors_presence_score(fake_redis):
         await _register_detached_run_watchdog(call_id)
         sub = await detached_run_subscriber_attached(call_id)
         key = detached_run_state._subscribers_key(call_id)
-        original_score = fake_redis.zsets[key][sub]
+        original_score = detached_run_redis.zsets[key][sub]
 
         await asyncio.sleep(0.02)
         await detached_run_state.refresh_subscriber(call_id, sub)
-        assert fake_redis.zsets[key][sub] > original_score, "refresh did not re-anchor the score"
+        assert detached_run_redis.zsets[key][sub] > original_score, "refresh did not re-anchor the score"
 
         # A refresh for a token that is gone must not resurrect it.
         await detached_run_state.refresh_subscriber(call_id, "never-attached")
-        assert "never-attached" not in fake_redis.zsets[key]
+        assert "never-attached" not in detached_run_redis.zsets[key]
         assert await detached_run_state.subscriber_count(call_id) == 1
         assert not token.is_set()
     finally:

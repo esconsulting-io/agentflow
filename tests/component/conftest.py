@@ -40,6 +40,16 @@ def _set_test_tenant():
             set_current_tenant(previous)
 
 
+@pytest.fixture
+def gpt_5_4_model_policy_for_tenant_a(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Enable ``openai/gpt-5.4`` and ``openai/gpt-5.4-mini`` and bind ``tenant-a`` as the ambient tenant."""
+    from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
+
+    use_tenant_model_policy(
+        monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4", "openai/gpt-5.4-mini"}), tenant_id="tenant-a"
+    )
+
+
 def pytest_collection_modifyitems(config, items):  # noqa: ARG001 - pytest hook signature
     """This tier is hermetic: no connection leaves loopback (TEST-4)."""
     restrict_to_loopback(items, Path(__file__).parent)

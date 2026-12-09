@@ -25,16 +25,11 @@ from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
 from framework.tools.runtime_context import ToolRuntimeContext
 from framework.tools.tool import Tool
 from tests.fixtures.nonpersistent_agent import no_prompt_block_sources  # noqa: F401
-from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
-pytestmark = pytest.mark.usefixtures("no_prompt_block_sources")
-
-
-@pytest.fixture(autouse=True)
-def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
-    use_tenant_model_policy(
-        monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4", "openai/gpt-5.4-mini"}), tenant_id="tenant-a"
-    )
+pytestmark = [
+    pytest.mark.usefixtures("gpt_5_4_model_policy_for_tenant_a"),
+    pytest.mark.usefixtures("no_prompt_block_sources"),
+]
 
 
 def _assert_user_stopped_result(result: dict) -> None:

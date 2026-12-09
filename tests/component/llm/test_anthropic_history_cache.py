@@ -42,17 +42,9 @@ from framework.llm.model_registry import get_model_spec
 from framework.models.enums import ACTIVE_TURN_RUNTIME_CONTEXT_KEY, SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY
 from tests.fixtures.process_settings import configure_process_settings, reset_process_settings
 
+pytestmark = pytest.mark.usefixtures("short_anthropic_prompt_cache_ttl")
+
 MODEL = "anthropic/claude-sonnet-4-5-20250929"
-
-
-@pytest.fixture(autouse=True)
-def _short_ttl(monkeypatch):
-    """Pin short TTL so cache-control assertions stay deterministic even if the
-    project-wide default flips. These tests assert the marker shape
-    (``{"type": "ephemeral"}``) — pinning 5m keeps that stable.
-    """
-    configure_process_settings(monkeypatch, ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL="5m")
-    yield
 
 
 @pytest.fixture()

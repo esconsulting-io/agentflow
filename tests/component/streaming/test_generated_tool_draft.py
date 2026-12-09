@@ -50,7 +50,7 @@ def calculator():
 
 
 @pytest.fixture
-def storage(monkeypatch):
+def draft_artifact_storage(monkeypatch):
     rows = {}
 
     async def create(**kwargs):
@@ -85,10 +85,12 @@ async def emit(content):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["wrapper", "required", "syntax", "schema", "unsafe_name", "import"])
-async def test_invalid_generation_never_becomes_a_reviewable_draft(calculator, storage, failure, monkeypatch):
+async def test_invalid_generation_never_becomes_a_reviewable_draft(
+    calculator, draft_artifact_storage, failure, monkeypatch
+):
     warning = Mock()
     monkeypatch.setattr("framework.streaming.artifact_middleware.logger.warning", warning)
-    rows, created, updated = storage
+    rows, created, updated = draft_artifact_storage
     if failure == "wrapper":
         calculator["function_code"] = "export function calculate_discount(args) { return args; }"
     elif failure == "required":
@@ -146,8 +148,8 @@ async def test_invalid_generation_never_becomes_a_reviewable_draft(calculator, s
 
 
 @pytest.mark.asyncio
-async def test_generation_persists_one_draft_and_rejects_a_broken_one(calculator, storage):
-    rows, created, updated = storage
+async def test_generation_persists_one_draft_and_rejects_a_broken_one(calculator, draft_artifact_storage):
+    rows, created, updated = draft_artifact_storage
     output, _ = await emit(calculator)
     assert 'id="art_discount"' in output
     assert 'has_renderable_payload="true"' in output
@@ -164,28 +166,30 @@ async def test_generation_persists_one_draft_and_rejects_a_broken_one(calculator
 
 
 @pytest.mark.asyncio
-async def test_generation_explains_unavailable_validation_without_publishing(calculator, storage, monkeypatch):
+async def test_generation_explains_unavailable_validation_without_publishing(
+    calculator, draft_artifact_storage, monkeypatch
+):
     configure_process_settings(monkeypatch, AGENTFLOW_DENO_PATH="/missing/deno")
     with pytest.raises(ToolDraftValidationUnavailableError):
         await emit(calculator)
-    assert storage[0] == {}
+    assert draft_artifact_storage[0] == {}
 
 
 @pytest.mark.asyncio
-async def test_malformed_generated_json_does_not_escape_as_raw_code(storage):
+async def test_malformed_generated_json_does_not_escape_as_raw_code(draft_artifact_storage):
     middleware = ArtifactMiddleware("conv_discount", "msg_discount", allowed_artifact_types={"draft_tool"})
     output = await middleware.process_chunk('<draft_tool>{"name": "calculate_discount", nope}</draft_tool>')
     assert output == ""
     assert "Invalid tool draft:" in middleware.generation_feedback
     assert "description: Field required" in middleware.generation_feedback
     assert "<draft_tool>" not in output
-    assert storage[0] == {}
+    assert draft_artifact_storage[0] == {}
 
 
 @pytest.mark.asyncio
-async def test_reviewed_calculator_runs_with_registration_parameter_order(calculator, storage, tmp_path):
+async def test_reviewed_calculator_runs_with_registration_parameter_order(calculator, draft_artifact_storage, tmp_path):
     await emit(calculator)
-    draft = storage[0]["art_discount"].content
+    draft = draft_artifact_storage[0]["art_discount"].content
     resolved = resolve_deno_tool_registration(
         name=draft["name"],
         description=draft["description"],
@@ -227,7 +231,9 @@ async def test_reviewed_calculator_runs_with_registration_parameter_order(calcul
 
 
 @pytest.mark.asyncio
-async def test_defaulted_parameters_survive_draft_registration_and_invocation(calculator, storage, tmp_path):
+async def test_defaulted_parameters_survive_draft_registration_and_invocation(
+    calculator, draft_artifact_storage, tmp_path
+):
     calculator["function_code"] = (
         "export function calculate_discount(price, discount_percent = 20) { "
         "return {final_price: price * (1 - discount_percent / 100)}; }"
@@ -235,7 +241,7 @@ async def test_defaulted_parameters_survive_draft_registration_and_invocation(ca
     calculator["args_schema"]["required"] = ["price"]
     output, _ = await emit(calculator)
     assert 'id="art_discount"' in output
-    draft = storage[0]["art_discount"].content
+    draft = draft_artifact_storage[0]["art_discount"].content
     resolved = resolve_deno_tool_registration(
         name=draft["name"],
         description=draft["description"],
@@ -269,4 +275,4 @@ async def test_defaulted_parameters_survive_draft_registration_and_invocation(ca
     output, middleware = await emit(invalid)
     assert 'Input rules require: ["discount_percent", "price"]' in middleware.generation_feedback
     assert 'Function requires: ["price"]' in middleware.generation_feedback
-    assert storage[0]["art_discount"].content == calculator
+    assert draft_artifact_storage[0]["art_discount"].content == calculator

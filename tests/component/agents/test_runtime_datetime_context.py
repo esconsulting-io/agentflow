@@ -22,15 +22,9 @@ from framework.agents.agent import Agent
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.prompts.system_context import wrap_turn_context
 from framework.tools.tool import Tool
-from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 from tests.utils.mock_services import MockLLMService
 
-
-@pytest.fixture(autouse=True)
-def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
-    use_tenant_model_policy(
-        monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4", "openai/gpt-5.4-mini"}), tenant_id="tenant-a"
-    )
+pytestmark = pytest.mark.usefixtures("gpt_5_4_model_policy_for_tenant_a")
 
 
 def _direct_context(agent: Agent) -> RuntimeContext:

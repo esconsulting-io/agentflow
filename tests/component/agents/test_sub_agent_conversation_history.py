@@ -24,7 +24,7 @@ from framework.utils.shared_cache import SharedCache
 
 
 @pytest.fixture(autouse=True)
-def _isolate_history_cache(monkeypatch):
+def _isolate_sub_agent_history_cache(monkeypatch):
     """Give every test a fresh history-snapshot cache so prior tests'
     ``conv_test`` snapshots don't poison later tests that expect empty
     histories. The shared module-level cache would otherwise persist

@@ -23,7 +23,7 @@ TOOL_NAME = "slow_lookup"
 
 
 @pytest.fixture(autouse=True)
-def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+def _timeout_override_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
     use_tenant_model_policy(monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4"}), tenant_id="tenant-a")
 
     async def resolve_model(_tenant_id, model, **_kwargs):

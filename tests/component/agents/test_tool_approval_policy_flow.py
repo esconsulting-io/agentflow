@@ -18,16 +18,10 @@ from framework.services.approval_manager import get_approval_manager
 from framework.services.tenant_llm_service import ResolvedTenantModel, TenantModelPolicy
 from framework.tools.tool import Tool
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
-from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 from tests.utils.approval_artifacts import install_approval_artifact_store
 from tests.utils.mock_services import MockLLMService
 
-
-@pytest.fixture(autouse=True)
-def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
-    use_tenant_model_policy(
-        monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4", "openai/gpt-5.4-mini"}), tenant_id="tenant-a"
-    )
+pytestmark = pytest.mark.usefixtures("gpt_5_4_model_policy_for_tenant_a")
 
 
 async def test_agent_enforces_structured_tool_approval_when_description_denies_it(

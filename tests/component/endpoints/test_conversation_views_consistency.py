@@ -22,7 +22,7 @@ from tests.fixtures.principals import authenticated_principal_fixture, canonical
 
 
 @pytest.fixture(autouse=True)
-def _isolate_history_cache(monkeypatch):
+def _isolate_views_history_cache(monkeypatch):
     from config import settings as config_settings
 
     monkeypatch.setattr(config_settings, "REDIS_URL", None, raising=False)

@@ -192,7 +192,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_PartitionedConversationS
 
 
 @pytest.fixture
-def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
+def partition_client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     admin = _admin()
 
     async def _authenticated() -> AuthenticatedPrincipal:
@@ -233,9 +233,9 @@ async def _chat_continues(conversation_id: str, leaf: ScopeRef) -> ConversationD
 
 
 async def test_scoped_admin_creates_then_chats_in_one_partition(
-    store: _PartitionedConversationStore, client: TestClient
+    store: _PartitionedConversationStore, partition_client: TestClient
 ) -> None:
-    response = client.post(
+    response = partition_client.post(
         "/conversations",
         headers=_headers(_EAST_RIVER),
         json={"agent_id": _AGENT_ID, "origin_type": "embedded_chat", "origin_metadata": {"surface": "admin"}},
@@ -256,31 +256,35 @@ async def test_scoped_admin_creates_then_chats_in_one_partition(
 
 
 async def test_sibling_account_cannot_list_or_read_the_conversation(
-    store: _PartitionedConversationStore, client: TestClient
+    store: _PartitionedConversationStore, partition_client: TestClient
 ) -> None:
     body = {"agent_id": _AGENT_ID, "origin_type": "embedded_chat"}
-    east = client.post("/conversations", headers=_headers(_EAST_RIVER), json=body).json()["conversation"]["id"]
-    north = client.post("/conversations", headers=_headers(_NORTH_LOOP), json=body).json()["conversation"]["id"]
+    east = partition_client.post("/conversations", headers=_headers(_EAST_RIVER), json=body).json()["conversation"][
+        "id"
+    ]
+    north = partition_client.post("/conversations", headers=_headers(_NORTH_LOOP), json=body).json()["conversation"][
+        "id"
+    ]
 
-    east_list = client.get("/conversations", headers=_headers(_EAST_RIVER))
-    north_list = client.get("/conversations", headers=_headers(_NORTH_LOOP))
+    east_list = partition_client.get("/conversations", headers=_headers(_EAST_RIVER))
+    north_list = partition_client.get("/conversations", headers=_headers(_NORTH_LOOP))
 
     assert east_list.status_code == 200, east_list.text
     assert [row["id"] for row in east_list.json()["conversations"]] == [east]
     assert [row["id"] for row in north_list.json()["conversations"]] == [north]
-    assert client.get(f"/conversations/{east}", headers=_headers(_EAST_RIVER)).status_code == 200
-    denied = client.get(f"/conversations/{east}", headers=_headers(_NORTH_LOOP))
+    assert partition_client.get(f"/conversations/{east}", headers=_headers(_EAST_RIVER)).status_code == 200
+    denied = partition_client.get(f"/conversations/{east}", headers=_headers(_NORTH_LOOP))
     assert denied.status_code == 404
     assert denied.json() == {"detail": "Conversation not found"}
 
 
 async def test_conversation_apis_stay_unpartitioned_while_activation_is_off(
-    store: _PartitionedConversationStore, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    store: _PartitionedConversationStore, partition_client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(runtime_partition.settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", False)
     monkeypatch.setattr(execution_principal.config_settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", False)
 
-    response = client.post(
+    response = partition_client.post(
         "/conversations", headers=_headers(_EAST_RIVER), json={"agent_id": _AGENT_ID, "origin_type": "embedded_chat"}
     )
 
@@ -289,7 +293,7 @@ async def test_conversation_apis_stay_unpartitioned_while_activation_is_off(
 
 
 async def test_hq_personal_chat_remains_readable_in_its_own_partition(
-    store: _PartitionedConversationStore, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    store: _PartitionedConversationStore, partition_client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from types import SimpleNamespace
 
@@ -299,16 +303,16 @@ async def test_hq_personal_chat_remains_readable_in_its_own_partition(
         "get_scope_directory_provider",
         lambda _: SimpleNamespace(list_scope_options=AsyncMock(return_value=[_path(_EAST_RIVER).segments[-1]])),
     )
-    created = client.post(
+    created = partition_client.post(
         "/conversations", headers=_headers(_HQ), json={"agent_id": _AGENT_ID, "origin_type": "embedded_chat"}
     )
     assert created.status_code == 200, created.text
     id = created.json()["conversation"]["id"]
     assert store.rows[id].scope_partition_key == _partition(_HQ)
 
-    page = client.get("/conversations", headers=_headers(_HQ))
+    page = partition_client.get("/conversations", headers=_headers(_HQ))
     assert page.status_code == 200, page.text
     assert [row["id"] for row in page.json()["conversations"]] == [id]
-    metadata = client.get(f"/conversations/{id}", headers=_headers(_HQ))
+    metadata = partition_client.get(f"/conversations/{id}", headers=_headers(_HQ))
     assert metadata.status_code == 200, metadata.text
     assert metadata.json()["id"] == id

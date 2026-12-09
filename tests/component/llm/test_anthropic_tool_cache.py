@@ -23,16 +23,8 @@ from framework.llm.litellm_service import (
 from framework.llm.usage_helpers import extract_cache_tokens
 from framework.models.executable import ExecutionContext
 from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
-from tests.fixtures.process_settings import configure_process_settings
 
-
-@pytest.fixture(autouse=True)
-def _short_ttl(monkeypatch):
-    """Pin short-TTL marker so assertions on ``{"type": "ephemeral"}`` stay
-    deterministic regardless of the project-wide default flipping.
-    """
-    configure_process_settings(monkeypatch, ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL="5m")
-    yield
+pytestmark = pytest.mark.usefixtures("short_anthropic_prompt_cache_ttl")
 
 
 # ---------------------------------------------------------------------------

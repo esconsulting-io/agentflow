@@ -27,7 +27,7 @@ pytestmark = pytest.mark.usefixtures("no_prompt_block_sources")
 
 
 @pytest.fixture(autouse=True)
-def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+def _reasoning_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
     use_tenant_model_policy(
         monkeypatch,
         platform_model_policy(enabled={"openai/gpt-5.4", "openai/gpt-5.4-mini", "xai/grok-4"}),

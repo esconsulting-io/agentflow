@@ -38,7 +38,8 @@ from framework.llm.litellm_service import _strip_runtime_context_marker
 from framework.llm.providers import responses
 from framework.models.enums import ACTIVE_TURN_RUNTIME_CONTEXT_KEY, SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY, ExecutionType
 from framework.prompts.runtime_block_names import GOAL_MODE_PROMPT_BLOCK_NAME
-from tests.fixtures.process_settings import configure_process_settings
+
+pytestmark = pytest.mark.usefixtures("short_anthropic_prompt_cache_ttl")
 
 # An agent-static prefix and a per-user session-static remainder. The joined
 # string is what ``_build_system_messages`` emits as ``content``; the sidecar
@@ -75,15 +76,6 @@ def _count_cache_markers(content) -> int:
 
 def _has_sidecar(messages) -> bool:
     return any(SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY in msg for msg in messages)
-
-
-@pytest.fixture(autouse=True)
-def _short_ttl(monkeypatch):
-    """Pin short-TTL marker so assertions on ``{"type": "ephemeral"}`` stay
-    deterministic regardless of the project-wide default flipping.
-    """
-    configure_process_settings(monkeypatch, ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL="5m")
-    yield
 
 
 def test_supports_anthropic_prompt_cache_follows_registered_route():

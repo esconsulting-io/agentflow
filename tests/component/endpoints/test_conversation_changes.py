@@ -13,7 +13,7 @@ from tests.fixtures.principals import authenticated_principal_fixture
 
 
 @pytest.fixture
-def store(monkeypatch):
+def change_token_store(monkeypatch):
     state = {"replay_version": 1, "updated_at": "initial", "runs_updated_at": None, "markers_updated_at": None}
     db = SimpleNamespace(get_conversation_stream_change_token=AsyncMock(side_effect=lambda _: dict(state)))
     monkeypatch.setattr(changes, "get_database", AsyncMock(return_value=db))
@@ -33,8 +33,8 @@ async def _stream():
     )
 
 
-async def test_idle_chat_coalesces_fast_external_completion_and_reconnects(store):
-    state, db = store
+async def test_idle_chat_coalesces_fast_external_completion_and_reconnects(change_token_store):
+    state, db = change_token_store
     stream = await _stream()
     initial = await anext(stream)
     pending = asyncio.create_task(anext(stream))
@@ -62,8 +62,8 @@ async def test_idle_chat_coalesces_fast_external_completion_and_reconnects(store
         await stream.aclose()
 
 
-async def test_missing_hint_recovers_on_bounded_scalar_checks_without_idle_events(store, monkeypatch):
-    state, db = store
+async def test_missing_hint_recovers_on_bounded_scalar_checks_without_idle_events(change_token_store, monkeypatch):
+    state, db = change_token_store
     waits = []
 
     async def heartbeat(_cursor, *, timeout_seconds):
@@ -86,8 +86,8 @@ async def test_missing_hint_recovers_on_bounded_scalar_checks_without_idle_event
         await stream.aclose()
 
 
-async def test_revoked_viewer_receives_no_recovered_change(store, monkeypatch):
-    state, _ = store
+async def test_revoked_viewer_receives_no_recovered_change(change_token_store, monkeypatch):
+    state, _ = change_token_store
 
     async def missed_hint(_cursor, *, timeout_seconds):
         state["replay_version"] += 1

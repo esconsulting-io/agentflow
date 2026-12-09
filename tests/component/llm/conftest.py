@@ -44,3 +44,11 @@ def isolate_canonical_budget_gate(monkeypatch):
         yield
     finally:
         set_current_tenant(previous_tenant)
+
+
+@pytest.fixture
+def short_anthropic_prompt_cache_ttl(monkeypatch):
+    """Pin the short-TTL marker so ``{"type": "ephemeral"}`` assertions hold whatever the project default is."""
+    from tests.fixtures.process_settings import configure_process_settings
+
+    configure_process_settings(monkeypatch, ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL="5m")

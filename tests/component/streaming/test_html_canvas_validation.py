@@ -19,7 +19,7 @@ _SVG = (
 
 
 @pytest.fixture
-def store(monkeypatch):
+def canvas_artifact_store(monkeypatch):
     rows = {}
 
     async def create(*, artifact_type, content, **kwargs):
@@ -62,7 +62,7 @@ async def emit(content, *, chunk_size):
     ],
 )
 async def test_rejected_canvas_records_only_the_violation_and_emits_nothing(
-    store, monkeypatch, chunk_size, content, reason
+    canvas_artifact_store, monkeypatch, chunk_size, content, reason
 ):
     warning = Mock()
     monkeypatch.setattr("framework.streaming.artifact_middleware.logger.warning", warning)
@@ -80,7 +80,7 @@ async def test_rejected_canvas_records_only_the_violation_and_emits_nothing(
     assert "private-chart-key" not in output
     assert "ghp_" not in output
     assert "<script>" not in output
-    assert store == {}
+    assert canvas_artifact_store == {}
     assert await middleware.process_chunk("The chart is ready!") == ""
     assert await middleware.flush() == ""
     diagnostic = warning.call_args.kwargs["data"]
@@ -96,16 +96,16 @@ async def test_rejected_canvas_records_only_the_violation_and_emits_nothing(
         assert diagnostic["reason"] == "html: Inline event handlers are not supported."
 
 
-async def test_valid_svg_persists_and_a_rejected_canvas_leaves_it_unchanged(store):
+async def test_valid_svg_persists_and_a_rejected_canvas_leaves_it_unchanged(canvas_artifact_store):
     output, _ = await emit({"title": "Locations", "html": _SVG}, chunk_size=17)
     assert 'id="art_canvas"' in output
     assert 'has_renderable_payload="true"' in output
     assert output.endswith("Here is your rendered chart.")
-    assert store["art_canvas"].content["html"] == _SVG
+    assert canvas_artifact_store["art_canvas"].content["html"] == _SVG
 
     output, middleware = await emit({"title": "Broken", "html": "<script></script>"}, chunk_size=17)
     assert output == ""
     assert "html: Unsupported HTML tag" in middleware.generation_feedback
     assert "artifact-marker" not in output
-    assert store["art_canvas"].content["title"] == "Locations"
-    assert store["art_canvas"].content["html"] == _SVG
+    assert canvas_artifact_store["art_canvas"].content["title"] == "Locations"
+    assert canvas_artifact_store["art_canvas"].content["html"] == _SVG

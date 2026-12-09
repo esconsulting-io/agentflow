@@ -94,7 +94,7 @@ def _non_stream_dispatch():
 
 
 @pytest.fixture()
-def service() -> LiteLLMService:
+def gemini_cache_service() -> LiteLLMService:
     svc = LiteLLMService.__new__(LiteLLMService)
     svc.default_model = _MODEL
     svc.request_timeout = 60
@@ -103,7 +103,7 @@ def service() -> LiteLLMService:
     return svc
 
 
-async def test_non_stream_gemini_usage_is_billed_at_cached_rate_without_cache_creation(service):
+async def test_non_stream_gemini_usage_is_billed_at_cached_rate_without_cache_creation(gemini_cache_service):
     """The non-stream path preserves the implicit discount without markers."""
     usage = _normalised_gemini_usage()
     response = SimpleNamespace(
@@ -114,7 +114,7 @@ async def test_non_stream_gemini_usage_is_billed_at_cached_rate_without_cache_cr
     )
     with _non_stream_dispatch() as (mock_litellm, usage_event):
         mock_litellm.acompletion = AsyncMock(return_value=response)
-        result = await service.create_chat_completion(
+        result = await gemini_cache_service.create_chat_completion(
             messages=[
                 {"role": "system", "content": "stable synthetic prefix"},
                 {"role": "user", "content": "first synthetic request"},
@@ -144,7 +144,7 @@ async def test_non_stream_gemini_usage_is_billed_at_cached_rate_without_cache_cr
     assert recorded["total_cost_usd"] == Decimal("0.0008168")
 
 
-async def test_streaming_gemini_usage_is_billed_at_cached_rate(service):
+async def test_streaming_gemini_usage_is_billed_at_cached_rate(gemini_cache_service):
     """The streaming terminal usage path uses the same normalized cache hit."""
     usage = _normalised_gemini_usage()
 
@@ -158,7 +158,7 @@ async def test_streaming_gemini_usage_is_billed_at_cached_rate(service):
     with (
         patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()) as usage_event,
     ):
-        async for _ in service._wrap_stream_with_metrics(
+        async for _ in gemini_cache_service._wrap_stream_with_metrics(
             stream_generator=provider_stream(),
             messages=[],
             model=_MODEL,
@@ -180,7 +180,7 @@ async def test_streaming_gemini_usage_is_billed_at_cached_rate(service):
     assert recorded["cached_cost_usd"] == Decimal("0.0000048")
 
 
-async def test_gemini_call_leaves_shared_tool_schemas_as_emitted(service):
+async def test_gemini_call_leaves_shared_tool_schemas_as_emitted(gemini_cache_service):
     """eval_fcc6bafd7e224ed3bb6bce71: LiteLLM's Gemini adapter rewrote the shared cached
     ``load_wiki`` schema in place (``type: [string, null]`` -> ``anyOf: [{string, nullable}]``),
     so every later OpenAI request in the process was told ``query``/``cursor`` could not be
@@ -200,7 +200,7 @@ async def test_gemini_call_leaves_shared_tool_schemas_as_emitted(service):
 
     with _non_stream_dispatch() as (mock_litellm, _usage_event):
         mock_litellm.acompletion = AsyncMock(side_effect=gemini_adapter)
-        await service.create_chat_completion(
+        await gemini_cache_service.create_chat_completion(
             messages=[{"role": "user", "content": "read projects/launch.md"}],
             model=_MODEL,
             temperature=0.7,
