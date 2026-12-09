@@ -130,7 +130,7 @@ async def readable_active_kb_ids(
         text(f"""
             SELECT k.id::text AS kb_id FROM knowledge_bases k
             WHERE k.id::text = ANY(CAST(:kb_ids AS text[]))
-              AND k.is_active = true AND k.available = true {access_sql}
+              AND k.published_at IS NOT NULL AND k.archived_at IS NULL AND k.available = true {access_sql}
         """),  # noqa: S608  # QRY-5[sql-builder]: access/where fragments are fixed SQL from catalog_access; values are bound
         {**access_params, "kb_ids": kb_ids},
     )
@@ -151,7 +151,7 @@ async def readable_kb_records(
         sa.text(f"""
         SELECT k.* FROM knowledge_bases k
         WHERE k.id::text = ANY(CAST(:kb_ids AS text[]))
-          AND k.is_active = true {availability_sql} {access_sql}
+          AND k.published_at IS NOT NULL AND k.archived_at IS NULL {availability_sql} {access_sql}
         ORDER BY k.id
         """)  # noqa: S608  # QRY-5[sql-builder]: access/where fragments are fixed SQL from catalog_access; values are bound
     )
@@ -172,7 +172,7 @@ async def active_kb_scope_rows(session: AsyncSession, kb_ids: list[str]) -> list
             KnowledgeBaseModel.owner_scope_id,
         ).where(
             KnowledgeBaseModel.id.in_([uuid.UUID(kb_id) for kb_id in kb_ids]),
-            KnowledgeBaseModel.is_active.is_(True),
+            KnowledgeBaseModel.live(),
         )
     )
     return list(result.all())
@@ -202,7 +202,7 @@ async def knowledge_base_name_exists(
             sa.select(
                 sa.exists().where(
                     KnowledgeBaseModel.name == name,
-                    KnowledgeBaseModel.is_active.is_(True),
+                    KnowledgeBaseModel.live(),
                     owner_match,
                 )
             )

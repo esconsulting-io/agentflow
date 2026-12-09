@@ -1221,7 +1221,10 @@ async def test_embedding_selection_marks_active_knowledge_bases_for_reindex_only
     await service.set_embedding_model_availability("tenant-a", enabled_embedding_models=[model], updated_by="user-a")
 
     executed_sql = [str(call.args[0]) for call in session.execute.await_args_list]
-    assert any("UPDATE knowledge_bases" in statement and "is_active IS TRUE" in statement for statement in executed_sql)
+    assert any(
+        "UPDATE knowledge_bases" in statement and "published_at IS NOT NULL AND archived_at IS NULL" in statement
+        for statement in executed_sql
+    )
     enqueue_reembed.assert_awaited_once_with(session, tenant_id="tenant-a")
     session.commit.assert_awaited_once()
 

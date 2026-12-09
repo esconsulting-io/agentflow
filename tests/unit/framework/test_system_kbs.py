@@ -216,7 +216,7 @@ async def test_sync_system_kbs_empty_catalog_deactivates_all_managed_rows_and_as
     kb_deactivation = next(
         statement
         for statement in statements
-        if "UPDATE knowledge_bases" in statement and "SET is_active = false" in statement
+        if "UPDATE knowledge_bases" in statement and "SET archived_at = NOW()" in statement
     )
     assert "extra_metadata @>" in kb_deactivation
     assert '"managed_by": "system_kb"' in kb_deactivation

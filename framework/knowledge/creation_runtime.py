@@ -209,7 +209,7 @@ async def _insert_queued_row(session: AsyncSession, kb: KnowledgeBase, creation_
     A KB created under a selected scope is bound to that scope in the same transaction, so it is available where it
     was created whether or not that scope owns it.
     """
-    await kb.save_to_database(is_active=False, processing_status="queued", session=session)
+    await kb.save_to_database(published=False, processing_status="queued", session=session)
     await session.flush()
     if creation_scope is not None:
         await upsert_scoped_resource_binding_in_session(

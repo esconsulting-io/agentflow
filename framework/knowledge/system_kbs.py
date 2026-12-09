@@ -307,7 +307,10 @@ async def _assign_system_kb_agents(session: Any, spec: SystemKBSpec, agent_id_ca
 
 
 async def _deactivate_stale_system_kbs(session: Any, active_spec_ids: list[str]) -> tuple[int, int]:
-    """Deactivate system-agent assignments and system KBs no longer in the spec list; returns both row counts."""
+    """Archive system-agent assignments and retire (archive) system KBs no longer in the spec list; returns both counts.
+
+    Retirement only sets ``archived_at``; publication state is kept, and the catalog sync clears it if the spec returns.
+    """
     if active_spec_ids:
         result = await session.execute(
             text("""
@@ -342,8 +345,8 @@ async def _deactivate_stale_system_kbs(session: Any, active_spec_ids: list[str])
         result = await session.execute(
             text("""
                 UPDATE knowledge_bases
-                SET is_active = false, source_index_empty = false, updated_at = NOW()
-                WHERE (is_active = true OR source_index_empty = true)
+                SET archived_at = NOW(), updated_at = NOW()
+                WHERE archived_at IS NULL
                   AND extra_metadata @> '{"managed_by": "system_kb"}'::jsonb
                   AND NOT (id = ANY(CAST(:active_spec_ids AS uuid[])))
             """),
@@ -353,8 +356,8 @@ async def _deactivate_stale_system_kbs(session: Any, active_spec_ids: list[str])
         result = await session.execute(
             text("""
                 UPDATE knowledge_bases
-                SET is_active = false, source_index_empty = false, updated_at = NOW()
-                WHERE (is_active = true OR source_index_empty = true)
+                SET archived_at = NOW(), updated_at = NOW()
+                WHERE archived_at IS NULL
                   AND extra_metadata @> '{"managed_by": "system_kb"}'::jsonb
             """)
         )
@@ -449,18 +452,20 @@ async def sync_system_kb_catalog(db: Any, specs: list[SystemKBSpec], *, tenant: 
             result = await session.execute(
                 text("""
                     INSERT INTO knowledge_bases
-                        (id, name, description, is_public, config, is_active,
+                        (id, name, description, is_public, config, published_at,
                          extra_metadata, created_at, updated_at)
                     VALUES
                         (CAST(:id AS uuid), :name, :description,
-                         :is_public, CAST(:config AS jsonb), true,
+                         :is_public, CAST(:config AS jsonb), NOW(),
                          CAST(:metadata AS jsonb), NOW(), NOW())
                     ON CONFLICT (id) DO UPDATE SET
                         name = EXCLUDED.name, description = EXCLUDED.description,
                         is_public = EXCLUDED.is_public,
                         config = jsonb_set(EXCLUDED.config, '{source_config,processing_status}',
                             COALESCE(knowledge_bases.config#>'{source_config,processing_status}', 'null'::jsonb)),
-                        is_active = NOT knowledge_bases.source_index_empty,
+                        published_at = CASE WHEN NOT knowledge_bases.source_index_empty
+                            THEN COALESCE(knowledge_bases.published_at, NOW()) END,
+                        archived_at = NULL,
                         extra_metadata = COALESCE(knowledge_bases.extra_metadata, '{}'::jsonb)
                             || EXCLUDED.extra_metadata,
                         updated_at = NOW()

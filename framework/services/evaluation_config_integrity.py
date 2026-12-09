@@ -68,8 +68,11 @@ _PROJECTIONS = {
     "|| jsonb_build_object('is_active',s.archived_at IS NULL) AS value FROM artifacts s "
     "WHERE s.id IN (SELECT a.artifact_id FROM agent_artifacts a JOIN reachable r ON r.id=a.agent_id "
     "WHERE a.archived_at IS NULL)",
+    # The key keeps its pre-CQ-093 name and value (usable = published and not retired), so saved fingerprints stay
+    # comparable across the expand/contract; published_at and archived_at timestamps are lifecycle, not authored state.
     "knowledge_bases": "SELECT jsonb_build_object('id',k.id,'name',k.name,'description',k.description,"
-    "'config',k.config,'is_public',k.is_public,'available',k.available,'is_active',k.is_active,"
+    "'config',k.config,'is_public',k.is_public,'available',k.available,"
+    "'is_active',(k.published_at IS NOT NULL AND k.archived_at IS NULL),"
     "'owner_provider',k.owner_provider,'owner_scope_type',k.owner_scope_type,'owner_scope_id',"
     "k.owner_scope_id) AS value "
     "FROM knowledge_bases k WHERE k.id IN (SELECT a.knowledge_base_id FROM agent_knowledge_bases a "

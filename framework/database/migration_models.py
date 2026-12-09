@@ -3101,7 +3101,10 @@ class KnowledgeBaseModel(Base):
     )
     enrichment_completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     available: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, server_default=sa.text("true"))
-    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, server_default=sa.true())
+    # Derived by the knowledge_bases_sync_published_archived_at trigger until the contract revision drops it.
+    legacy_is_active: Mapped[bool] = mapped_column("is_active", Boolean, nullable=False, server_default=sa.false())
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=func.now(), nullable=True)
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     source_index_empty: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.text("false"))
     extra_metadata: Mapped[Any | None] = mapped_column(postgresql.JSONB)
     owner_provider: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -3113,20 +3116,42 @@ class KnowledgeBaseModel(Base):
     # Relationships
     documents = orm_relationship("KBDocumentModel", back_populates="knowledge_base", cascade="all, delete-orphan")
 
+    @classmethod
+    def live(cls) -> sa.ColumnElement[bool]:
+        """The one liveness predicate: a KB is usable while published and not retired.
+
+        ``published_at`` is publication only (a creation or re-index wrote searchable chunks); ``archived_at`` is
+        set only when a system KB's spec stops shipping. User deletion is a hard delete plus purge.
+        """
+        return sa.and_(cls.published_at.is_not(None), cls.archived_at.is_(None))
+
+    @classmethod
+    def manageable(cls) -> sa.ColumnElement[bool]:
+        """Management also shows an explicitly published empty index; a retired system KB is never shown."""
+        return sa.and_(
+            sa.or_(cls.published_at.is_not(None), cls.source_index_empty.is_(True)), cls.archived_at.is_(None)
+        )
+
     # Indexes
     __table_args__ = (
         CheckConstraint("NOT (source_index_empty AND is_active)", name="ck_knowledge_bases_empty_index_inactive"),
-        Index("idx_knowledge_bases_is_active", "is_active"),
-        Index("idx_knowledge_bases_available_active", "available", "is_active"),
+        CheckConstraint(
+            "NOT (source_index_empty AND published_at IS NOT NULL)", name="ck_knowledge_bases_empty_index_unpublished"
+        ),
+        Index(
+            "idx_knowledge_bases_usable_available",
+            "available",
+            postgresql_where=sa.text("published_at IS NOT NULL AND archived_at IS NULL"),
+        ),
         Index("idx_knowledge_bases_created_at", "created_at"),
         Index("idx_knowledge_bases_public", "is_public"),
         Index("idx_knowledge_bases_created_by", "created_by_user_id"),
         Index(
-            "idx_knowledge_bases_owner_scope",
+            "idx_knowledge_bases_usable_owner_scope",
             "owner_provider",
             "owner_scope_type",
             "owner_scope_id",
-            "is_active",
+            postgresql_where=sa.text("published_at IS NOT NULL AND archived_at IS NULL"),
         ),
         Index(
             "uq_knowledge_bases_scoped_name",

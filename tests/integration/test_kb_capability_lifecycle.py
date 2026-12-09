@@ -83,8 +83,8 @@ async def _create_lifecycle_kb_and_load_tools(db):
     async with db.async_session_factory() as session:
         await session.execute(
             text("""
-                INSERT INTO knowledge_bases (id, name, description, config)
-                VALUES (CAST(:kb_id AS uuid), :name, 'KB capability lifecycle fixture', '{}'::jsonb)
+                INSERT INTO knowledge_bases (id, name, description, config, published_at)
+                VALUES (CAST(:kb_id AS uuid), :name, 'KB capability lifecycle fixture', '{}'::jsonb, now())
             """),
             {"kb_id": kb_id, "name": f"kb-capability-{uuid.uuid4().hex}"},
         )

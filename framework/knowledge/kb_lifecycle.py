@@ -55,6 +55,7 @@ async def _delete_kb_database_state(
                 .with_for_update()
             )
         ).one_or_none()
+        # User deletion is a hard delete plus purge, not an archive: archived_at only marks retired system KBs.
         deletion_id = await request_purge_in_session(
             session,
             kb_id=kb_id,

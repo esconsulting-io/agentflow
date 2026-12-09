@@ -35,6 +35,7 @@ async def catalog(monkeypatch):
                     id uuid PRIMARY KEY, name text, description text DEFAULT '',
                     config jsonb DEFAULT '{json.dumps(stored_config())}',
                     is_public boolean DEFAULT true, created_by_user_id text, is_active boolean DEFAULT true,
+                    published_at timestamptz DEFAULT now(), archived_at timestamptz,
                     available boolean DEFAULT true, source_index_empty boolean DEFAULT false,
                     owner_provider text, owner_scope_type text, owner_scope_id text,
                     created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now(),

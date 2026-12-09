@@ -177,9 +177,9 @@ async def test_omitted_scope_catalog_and_assignments_exclude_owned_knowledge_bas
                 await connection.execute(
                     sa.text("""
                         INSERT INTO knowledge_bases (id, name, config, is_public, available,
-                            owner_provider, owner_scope_type, owner_scope_id)
+                            owner_provider, owner_scope_type, owner_scope_id, published_at)
                         VALUES (CAST(:id AS uuid), :name, CAST(:config AS jsonb), true, true,
-                            :provider, :scope_type, :scope_id)
+                            :provider, :scope_type, :scope_id, now())
                     """),
                     [
                         {

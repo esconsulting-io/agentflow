@@ -131,7 +131,8 @@ def _load_inventory(
     with connection.cursor() as cursor:
         cursor.execute(
             """
-            SELECT id::text AS kb_id, available, is_active, updated_at,
+            SELECT id::text AS kb_id, available, updated_at,
+                   (published_at IS NOT NULL AND archived_at IS NULL) AS usable,
                    owner_provider, owner_scope_type, owner_scope_id,
                    owner_classification_receipt, owner_quarantine_receipt,
                    COALESCE(extra_metadata, '{}'::jsonb) AS extra_metadata
@@ -169,7 +170,7 @@ def _load_inventory(
                 "kb_id": row["kb_id"],
                 "classification": classification,
                 "available": bool(row["available"]),
-                "active": bool(row["is_active"]),
+                "active": bool(row["usable"]),
                 "updated_at": _serialize_timestamp(row["updated_at"]),
                 "owner": (
                     {

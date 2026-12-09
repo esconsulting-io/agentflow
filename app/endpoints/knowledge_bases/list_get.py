@@ -84,9 +84,9 @@ async def list_knowledge_bases(
     db = await get_database()
     async with db.async_session_factory() as session:
         where_clause = (
-            "WHERE (k.is_active = true OR k.source_index_empty = true)"
+            "WHERE (k.published_at IS NOT NULL OR k.source_index_empty) AND k.archived_at IS NULL"
             if management_view
-            else "WHERE k.is_active = true"
+            else "WHERE k.published_at IS NOT NULL AND k.archived_at IS NULL"
         )
         params: dict[str, object] = {**access.params, "limit": limit + 1}
         if not include_unavailable and not (management_view and access.is_tenant_admin):

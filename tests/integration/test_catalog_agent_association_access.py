@@ -68,7 +68,7 @@ async def test_catalog_associations_filter_private_agents_without_roundtrip_grow
             await session.execute(
                 select(
                     models[kind].id,
-                    models[kind].live() if kind != "knowledge_base" else models[kind].is_active,
+                    models[kind].live(),
                 )
                 .where(models[kind].id.not_in(resource_ids))
                 .order_by(models[kind].id)

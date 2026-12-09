@@ -304,9 +304,9 @@ async def test_agent_export_import_rebinds_behavior_and_rejects_partial_or_inacc
         await session.execute(
             text("""
             INSERT INTO knowledge_bases (id,name,description,config,is_public,created_by_user_id,
-                                         owner_provider,owner_scope_type,owner_scope_id)
+                                         owner_provider,owner_scope_type,owner_scope_id,published_at)
             SELECT CAST(:private_id AS uuid),'Private reference KB','Scoped metadata',config,true,created_by_user_id,
-                   'test','hq','private-owner' FROM knowledge_bases WHERE id::text=:public_id
+                   'test','hq','private-owner',now() FROM knowledge_bases WHERE id::text=:public_id
         """),
             {"private_id": private_kb_id, "public_id": kb.id},
         )

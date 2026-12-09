@@ -101,7 +101,7 @@ def test_create_from_url_persists_crawl_config_and_overlap(
         name = "docs-kb"
         source_config: dict[str, object] = {}
 
-        async def save_to_database(self, *, is_active: bool | None = None, processing_status=None) -> None:
+        async def save_to_database(self, *, published: bool = True, processing_status=None) -> None:
             return None
 
     async def _allow_url(url: str) -> str:
@@ -225,7 +225,7 @@ def test_create_from_url_allows_single_page_no_delay_crawl(
         name = "single-page-kb"
         source_config: dict[str, object] = {}
 
-        async def save_to_database(self, *, is_active: bool | None = None, processing_status=None) -> None:
+        async def save_to_database(self, *, published: bool = True, processing_status=None) -> None:
             return None
 
     async def _allow_url(url: str) -> str:

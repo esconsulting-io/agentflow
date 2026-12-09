@@ -39,7 +39,7 @@ async def owned_count_kb(requires_database):
         tenant=tenant,
         owner_scope=ScopeRef(provider="fake", scope_type="account", scope_id="athens"),
     )
-    await kb.save_to_database(is_active=True)
+    await kb.save_to_database(published=True)
     owner = authenticated_principal_fixture(user_id=f"auth0|count-owner-{uuid4()}", tenant_name=tenant)
     agent_id = f"kb-count-reader-{uuid4()}"
     async with get_async_session() as session:

@@ -19,9 +19,9 @@ from tests.fixtures.knowledge_bases import make_knowledge_base
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
-async def _stored_kb(tenant: str, *, is_active: bool, available: bool) -> str:
-    kb = make_knowledge_base(name=f"lookup-filter-{is_active}-{available}", tenant=tenant)
-    await kb.save_to_database(is_active=is_active)
+async def _stored_kb(tenant: str, *, published: bool, available: bool) -> str:
+    kb = make_knowledge_base(name=f"lookup-filter-{published}-{available}", tenant=tenant)
+    await kb.save_to_database(published=published)
     async with get_async_session() as session:
         await session.execute(
             sa.text("UPDATE knowledge_bases SET available = :available WHERE id = :id"),
@@ -32,9 +32,9 @@ async def _stored_kb(tenant: str, *, is_active: bool, available: bool) -> str:
 
 
 async def test_runtime_and_management_loads_read_only_published_rows(processing_tenant):
-    published = await _stored_kb(processing_tenant, is_active=True, available=True)
-    paused = await _stored_kb(processing_tenant, is_active=True, available=False)
-    inactive = await _stored_kb(processing_tenant, is_active=False, available=True)
+    published = await _stored_kb(processing_tenant, published=True, available=True)
+    paused = await _stored_kb(processing_tenant, published=True, available=False)
+    inactive = await _stored_kb(processing_tenant, published=False, available=True)
 
     loaded = await KnowledgeBase.load_from_database(published)
     assert loaded is not None and loaded.id == published

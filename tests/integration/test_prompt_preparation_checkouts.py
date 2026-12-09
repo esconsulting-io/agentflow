@@ -164,7 +164,6 @@ async def preparation_fixture(monkeypatch, count):
                             description="KB fixture",
                             config=stored_config(),
                             is_public=True,
-                            is_active=True,
                             available=True,
                         ),
                     ]

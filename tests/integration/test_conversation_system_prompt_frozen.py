@@ -796,7 +796,7 @@ async def _assigned_knowledge_base(conversation: _Conversation, name: str) -> st
     kb = make_knowledge_base(
         name=name, description=f"{name} for scope tests", tenant=os.environ["TENANT"], is_public=True
     )
-    await kb.save_to_database(is_active=True, processing_status="ready")
+    await kb.save_to_database(published=True, processing_status="ready")
     db = await get_database()
     assert await db.assign_knowledge_base(conversation.agent_id, kb.id)
     return kb.id

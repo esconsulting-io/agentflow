@@ -88,7 +88,7 @@ async def lock_catalog_resource_assignments(
         result = await session.execute(
             text(
                 "SELECT id::text FROM knowledge_bases WHERE id = ANY(CAST(:ids AS uuid[])) "
-                "AND is_active = true ORDER BY id FOR SHARE"
+                "AND published_at IS NOT NULL AND archived_at IS NULL ORDER BY id FOR SHARE"
             ),
             {"ids": knowledge_base_ids},
         )

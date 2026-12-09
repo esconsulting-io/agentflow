@@ -392,12 +392,16 @@ class PGVectorDB:
         return sorted(sources.keys() & batch_ids), sorted(replacements)
 
     async def _synchronize_published_index_state(self, conn: asyncpg.Connection) -> None:
-        """Preserve management of an empty published KB and reactivate only its new readable index."""
+        """Preserve management of an empty published KB and republish only its new readable index.
+
+        Only publication moves; ``archived_at`` (a retired system KB) is never cleared here.
+        """
         await conn.execute(
             "WITH index_state AS (SELECT EXISTS (SELECT 1 FROM kb_documents WHERE kb_id = $1) AS has_chunks) "
-            "UPDATE knowledge_bases k SET is_active = i.has_chunks, source_index_empty = NOT i.has_chunks, "
-            "updated_at = NOW() FROM index_state i WHERE k.id = $1 "
-            "AND (k.is_active OR k.source_index_empty) AND k.is_active IS DISTINCT FROM i.has_chunks",
+            "UPDATE knowledge_bases k SET published_at = CASE WHEN i.has_chunks THEN NOW() END, "
+            "source_index_empty = NOT i.has_chunks, updated_at = NOW() FROM index_state i WHERE k.id = $1 "
+            "AND (k.published_at IS NOT NULL OR k.source_index_empty) "
+            "AND (k.published_at IS NOT NULL) IS DISTINCT FROM i.has_chunks",
             self.kb_id,
         )
 

@@ -20,7 +20,7 @@ def _unknown_row(**overrides: object) -> dict[str, object]:
     row: dict[str, object] = {
         "kb_id": "10000000-0000-4000-8000-000000000099",
         "available": True,
-        "is_active": True,
+        "usable": True,
         "updated_at": datetime(2026, 9, 10, tzinfo=timezone.utc),
         "owner_provider": None,
         "owner_scope_type": None,

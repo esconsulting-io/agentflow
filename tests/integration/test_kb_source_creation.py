@@ -418,7 +418,7 @@ async def test_mixed_creation_retains_every_original_and_batches_content_and_opt
 @pytest.mark.parametrize("source_count", [1, 128])
 async def test_initial_admission_keeps_round_trips_bounded_and_admits_once(source_kb, tmp_path, source_count):
     kb, _database = source_kb
-    await write_kb_row(kb, is_active=False)
+    await write_kb_row(kb, published=False)
     sources = _stage(kb, tmp_path, [(f"Source {index}.txt", b"Evidence") for index in range(source_count)])
     fingerprint = build_kb_cache_fingerprint(kb)
     db = await get_database()

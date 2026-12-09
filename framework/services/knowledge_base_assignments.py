@@ -95,7 +95,7 @@ async def _load_retained_ids(active_session: Any, agent_id: str | None, *, lock_
         .where(
             AgentKnowledgeBases.agent_id == agent_id,
             AgentKnowledgeBases.live(),
-            KnowledgeBaseModel.is_active.is_(True),
+            KnowledgeBaseModel.live(),
         )
     )
     if lock_for_assignment:
@@ -122,7 +122,7 @@ async def _load_existing_ids(
         )
     query = sa.select(KnowledgeBaseModel.id).where(
         KnowledgeBaseModel.id.in_(uuid_ids),
-        KnowledgeBaseModel.is_active.is_(True),
+        KnowledgeBaseModel.live(),
         availability,
     )
     if lock_for_assignment:

@@ -1480,7 +1480,7 @@ class KnowledgeBase:
     async def save_to_database(
         self,
         *,
-        is_active: bool | None = None,
+        published: bool = True,
         processing_status: str | None = None,
         session: AsyncSession | None = None,
     ) -> str:
@@ -1518,7 +1518,7 @@ class KnowledgeBase:
                     s3_prefix=s3_prefix,
                     extra_metadata=self.kb_metadata,
                     enrichment_completed_at=self.enrichment_completed_at,
-                    is_active=True if is_active is None else is_active,
+                    published_at=sa.func.now() if published else sa.null(),
                     owner_provider=self.owner_scope.provider if self.owner_scope is not None else None,
                     owner_scope_type=self.owner_scope.scope_type if self.owner_scope is not None else None,
                     owner_scope_id=self.owner_scope.scope_id if self.owner_scope is not None else None,
@@ -1579,10 +1579,7 @@ class KnowledgeBase:
         async with db.async_session_factory() as session:
             query = sa.select(KnowledgeBaseModel).where(KnowledgeBaseModel.id == kb_id)
             if not include_inactive:
-                published = KnowledgeBaseModel.is_active.is_(True)
-                if include_empty:
-                    published = sa.or_(published, KnowledgeBaseModel.source_index_empty.is_(True))
-                query = query.where(published)
+                query = query.where(KnowledgeBaseModel.manageable() if include_empty else KnowledgeBaseModel.live())
             if not include_unavailable:
                 query = query.where(KnowledgeBaseModel.available.is_(True))
             result = await session.execute(query)

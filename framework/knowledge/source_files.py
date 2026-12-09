@@ -249,7 +249,8 @@ async def admit_initial_source_files_in_session(
     if await lock_kb_source_custody_in_session(session, kb_id=kb_id) != processing_fingerprint:
         raise SourceGenerationConflict("Initial sources must be admitted with the knowledge base's processing settings")
     if await session.scalar(
-        sa.text("SELECT (is_active OR source_index_empty) FROM knowledge_bases WHERE id = :kb_id"), {"kb_id": kb_id}
+        sa.text("SELECT (published_at IS NOT NULL OR source_index_empty) FROM knowledge_bases WHERE id = :kb_id"),
+        {"kb_id": kb_id},
     ):
         raise SourceGenerationConflict("Initial sources cannot be admitted to a published knowledge base")
     if await session.scalar(sa.select(sa.exists().where(KBSourceFileModel.kb_id == kb_id))):

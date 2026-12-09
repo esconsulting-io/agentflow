@@ -382,7 +382,7 @@ async def test_replacement_preserves_scoped_off_existing_registration_when_omitt
     assert "agent_knowledge_bases.agent_id" in retained_query
     assert "agent_knowledge_bases.archived_at IS NULL" in retained_query
     assert "JOIN knowledge_bases" in retained_query
-    assert "knowledge_bases.is_active IS true" in retained_query
+    assert "knowledge_bases.published_at IS NOT NULL AND knowledge_bases.archived_at IS NULL" in retained_query
 
 
 @pytest.mark.asyncio

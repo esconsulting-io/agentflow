@@ -208,7 +208,7 @@ async def test_kb_name_check_is_scoped_to_the_owner_and_counts_unavailable_kbs(p
             [
                 _kb("Policies", available=False),
                 _kb("Handbook", owner_provider="fake", owner_scope_type="account", owner_scope_id="athens"),
-                _kb("Archived", is_active=False),
+                _kb("Archived", published_at=sa.null()),
             ]
         )
         await session.commit()

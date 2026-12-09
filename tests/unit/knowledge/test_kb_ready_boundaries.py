@@ -27,4 +27,4 @@ def test_all_runtime_kb_loaders_require_active_rows() -> None:
     for source in sources:
         with open(source, encoding="utf-8") as source_file:  # noqa: PTH123
             content = source_file.read()
-        assert "is_active" in content
+        assert "KnowledgeBaseModel.live()" in content or "published_at IS NOT NULL AND archived_at IS NULL" in content

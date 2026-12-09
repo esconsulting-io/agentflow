@@ -261,7 +261,7 @@ class _Store:
                 owner_scope=self.scope,
             )
             try:
-                await kb.save_to_database(is_active=False)
+                await kb.save_to_database(published=False)
             finally:
                 await kb.close()
         elif kind == "prompt-create":
@@ -907,7 +907,7 @@ async def test_archived_owner_cannot_update_a_saved_kb(guard_store: _Store) -> N
     kb._id = str(kb_id)
     try:
         with pytest.raises(ValueError, match="Scope is unavailable"):
-            await kb.save_to_database(is_active=False)
+            await kb.save_to_database(published=False)
     finally:
         await kb.close()
     async with guard_store.sessions() as session:
@@ -931,7 +931,7 @@ async def test_offline_legacy_assignment_and_quarantine_preserve_unscoped_saves(
                 name=f"legacy-{guard_store.scope.scope_id}-{index}", description="Legacy KB", tenant="scope_guard"
             )
             try:
-                ids.append(uuid.UUID(await kb.save_to_database(is_active=False)))
+                ids.append(uuid.UUID(await kb.save_to_database(published=False)))
             finally:
                 await kb.close()
 

@@ -35,7 +35,7 @@ async def _lock_unpublished(session: AsyncSession, kb_id: str) -> Any:
     return (
         await session.execute(
             sa.text(
-                "SELECT config, is_active, source_index_empty, "
+                "SELECT config, published_at IS NOT NULL AS published, source_index_empty, "
                 "EXISTS (SELECT 1 FROM kb_documents d WHERE d.kb_id = knowledge_bases.id) AS has_chunks "
                 "FROM knowledge_bases WHERE id = CAST(:kb_id AS uuid) FOR UPDATE"
             ),
@@ -45,15 +45,17 @@ async def _lock_unpublished(session: AsyncSession, kb_id: str) -> Any:
 
 
 async def _write_terminal_row(
-    session: AsyncSession, kb_id: str, *, is_active: bool, source_config: dict[str, Any]
+    session: AsyncSession, kb_id: str, *, published: bool, source_config: dict[str, Any]
 ) -> None:
+    # Publication never touches archived_at: a retired system KB stays retired whatever its index does.
     await session.execute(
         sa.text(
-            "UPDATE knowledge_bases SET is_active = :is_active, source_index_empty = NOT :is_active, "
+            "UPDATE knowledge_bases SET published_at = CASE WHEN :published THEN CURRENT_TIMESTAMP END, "
+            "source_index_empty = NOT :published, "
             "config = jsonb_set(config, '{source_config}', CAST(:source_config AS jsonb), true), "
             "updated_at = CURRENT_TIMESTAMP WHERE id = CAST(:kb_id AS uuid)"
         ),
-        {"kb_id": kb_id, "is_active": is_active, "source_config": json.dumps(source_config)},
+        {"kb_id": kb_id, "published": published, "source_config": json.dumps(source_config)},
     )
 
 
@@ -67,11 +69,11 @@ async def publish_created_knowledge_base_in_session(
     row = await _lock_unpublished(session, kb_id)
     if row is None:
         raise ValueError(f"Knowledge base '{kb_id}' was removed before its creation could publish")
-    if row.is_active or row.source_index_empty:
+    if row.published or row.source_index_empty:
         raise ValueError(f"Knowledge base '{kb_id}' creation was already terminalized")
     if not row.has_chunks:
         return False
-    await _write_terminal_row(session, kb_id, is_active=True, source_config=source_config)
+    await _write_terminal_row(session, kb_id, published=True, source_config=source_config)
     return True
 
 
@@ -82,7 +84,7 @@ async def fail_created_knowledge_base_in_session(session: AsyncSession, *, kb_id
     retained sources, which its owner can retry. A creation that was deleted or already terminalized is unchanged.
     """
     row = await _lock_unpublished(session, kb_id)
-    if row is None or row.is_active or row.source_index_empty:
+    if row is None or row.published or row.source_index_empty:
         return
     source_config = with_processing_status(copy.deepcopy(row.config.get("source_config") or {}), "failed")
     if row.config.get("source_type") == "website":
@@ -90,4 +92,4 @@ async def fail_created_knowledge_base_in_session(session: AsyncSession, *, kb_id
         website_config["processing_error"] = redact_text(error)[:1000]
         website_config["needs_refresh"] = True
         source_config["website"] = website_config
-    await _write_terminal_row(session, kb_id, is_active=False, source_config=source_config)
+    await _write_terminal_row(session, kb_id, published=False, source_config=source_config)

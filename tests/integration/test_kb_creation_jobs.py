@@ -426,7 +426,7 @@ async def test_migration_finishes_inflight_web_process_creations(source_kb, proc
                 if source_type == "website" and protocol
                 else {},
             )
-            await kb.save_to_database(is_active=False, processing_status=status)
+            await kb.save_to_database(published=False, processing_status=status)
             ids[name] = kb.id
             if chunks:
                 async with tenant_asyncpg_connection() as conn:

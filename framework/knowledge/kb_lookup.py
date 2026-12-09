@@ -147,7 +147,7 @@ async def load_knowledge_base_for_runtime(
 
     query = sa.select(KnowledgeBaseModel).where(
         KnowledgeBaseModel.id == uuid.UUID(kb_id),
-        KnowledgeBaseModel.is_active.is_(True),
+        KnowledgeBaseModel.live(),
     )
     if not include_unavailable:
         query = query.where(KnowledgeBaseModel.available.is_(True))
@@ -201,7 +201,7 @@ async def list_agent_knowledge_base_records(
     if kb_ids is not None and not kb_ids:
         return []
     query = sa.select(KnowledgeBaseModel).where(
-        KnowledgeBaseModel.is_active.is_(True),
+        KnowledgeBaseModel.live(),
         KnowledgeBaseModel.available.is_(True),
     )
     if agent_id is not None:

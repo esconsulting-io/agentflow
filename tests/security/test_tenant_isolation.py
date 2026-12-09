@@ -91,8 +91,8 @@ async def _seed_knowledge_base(tenant: str, *, kb_id: str, name: str) -> None:
         async with db.async_session_factory() as session:
             await session.execute(
                 sa.text(
-                    "INSERT INTO knowledge_bases (id, name, description, config) "
-                    "VALUES (:id, :name, :description, CAST(:config AS jsonb))"
+                    "INSERT INTO knowledge_bases (id, name, description, config, published_at) "
+                    "VALUES (:id, :name, :description, CAST(:config AS jsonb), now())"
                 ),
                 {
                     "id": kb_id,

@@ -184,8 +184,8 @@ async def test_shared_skill_and_kb_requirements_survive_until_the_last_owner(sta
         )
         await session.execute(
             text("""
-            INSERT INTO knowledge_bases (id, name, description, config)
-            VALUES (:id, :name, 'Requirement fixture', '{}'::jsonb)
+            INSERT INTO knowledge_bases (id, name, description, config, published_at)
+            VALUES (:id, :name, 'Requirement fixture', '{}'::jsonb, now())
         """),
             {"id": kb_id, "name": root},
         )

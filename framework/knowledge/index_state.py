@@ -45,14 +45,14 @@ async def publish_rebuilt_index_state(
 
 
 async def mark_active_knowledge_bases_need_reindex(session: AsyncSession) -> None:
-    """Flag every active KB of the tenant for reindex, in the caller's transaction."""
+    """Flag every usable (published, not retired) KB of the tenant for reindex, in the caller's transaction."""
     await session.execute(
         sa.text(
             """
             UPDATE knowledge_bases
             SET config = jsonb_set(config, '{source_config,needs_reindex}', 'true'::jsonb, true),
                 updated_at = NOW()
-            WHERE is_active IS TRUE
+            WHERE published_at IS NOT NULL AND archived_at IS NULL
             """
         )
     )

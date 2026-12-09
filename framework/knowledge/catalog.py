@@ -79,7 +79,7 @@ async def list_knowledge_bases(
             sa_text(
                 "SELECT kb.id::text, kb.name, kb.description, kb.available, "  # noqa: S608  # QRY-5[sql-builder]: literal join/filter clauses chosen here; values are bind params
                 "kb.owner_provider, kb.owner_scope_type, kb.owner_scope_id "
-                f"FROM knowledge_bases kb{assignment_join} WHERE kb.is_active = true"
+                f"FROM knowledge_bases kb{assignment_join} WHERE kb.published_at IS NOT NULL AND kb.archived_at IS NULL"
                 f"{availability_clause}{assignment_clause} {access_clause}{scope_clause} ORDER BY kb.name"
             ),
             params,
@@ -110,7 +110,8 @@ async def get_knowledge_base(db, id_or_name: str) -> KnowledgeBaseCatalogEntry |
             sa_text(
                 "SELECT id::text, name, description, available, "
                 "owner_provider, owner_scope_type, owner_scope_id FROM knowledge_bases "
-                "WHERE (name = :v OR id::text = :v) AND is_active = true AND available = true "
+                "WHERE (name = :v OR id::text = :v) AND published_at IS NOT NULL AND archived_at IS NULL "
+                "AND available = true "
                 "ORDER BY (id::text = :v) DESC, (owner_provider IS NULL) DESC LIMIT 2"
             ),
             {"v": id_or_name},

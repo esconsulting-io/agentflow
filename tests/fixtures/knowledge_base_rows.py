@@ -14,18 +14,21 @@ from framework.knowledge.processing_status import get_processing_status, with_pr
 
 
 async def write_kb_row(
-    kb: KnowledgeBase, *, is_active: bool | None = None, processing_status: str | None = None
+    kb: KnowledgeBase, *, published: bool | None = None, processing_status: str | None = None
 ) -> None:
     """Replace the row's settings, description and metadata with ``kb``'s, as a seeded fixture would hold them.
 
-    The row keeps its processing status unless ``processing_status`` is given, and its ``is_active`` unless
-    ``is_active`` is given. Production writers change only the keys they own; this seeds a scenario.
+    The row keeps its processing status unless ``processing_status`` is given, and its publication unless
+    ``published`` is given. Production writers change only the keys they own; this seeds a scenario.
     """
     config = build_kb_config_dict(kb)
     async with get_async_session() as session:
         current = (
             await session.execute(
-                sa.text("SELECT config, is_active FROM knowledge_bases WHERE id = :id FOR UPDATE"),
+                sa.text(
+                    "SELECT config, published_at IS NOT NULL AS published FROM knowledge_bases "
+                    "WHERE id = :id FOR UPDATE"
+                ),
                 {"id": UUID(kb.id)},
             )
         ).one()
@@ -34,7 +37,8 @@ async def write_kb_row(
         await session.execute(
             sa.text(
                 "UPDATE knowledge_bases SET config = CAST(:config AS jsonb), description = :description, "
-                "extra_metadata = CAST(:metadata AS jsonb), is_active = :is_active, updated_at = now() "
+                "extra_metadata = CAST(:metadata AS jsonb), "
+                "published_at = CASE WHEN :published THEN COALESCE(published_at, now()) END, updated_at = now() "
                 "WHERE id = :id"
             ),
             {
@@ -42,7 +46,7 @@ async def write_kb_row(
                 "config": json.dumps(config),
                 "description": kb.description,
                 "metadata": json.dumps(kb.kb_metadata),
-                "is_active": current.is_active if is_active is None else is_active,
+                "published": current.published if published is None else published,
             },
         )
         await session.commit()

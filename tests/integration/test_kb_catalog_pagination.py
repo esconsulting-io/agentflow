@@ -46,7 +46,7 @@ async def test_authorized_kb_page_preserves_counts_and_bounds_chunk_reads(
                         config=stored_config(),
                         is_public=index != 30,
                         available=index != 31,
-                        is_active=index != 32,
+                        published_at=sa.null() if index == 32 else now,
                         created_at=now - timedelta(minutes=index if index < 30 else -index),
                         owner_provider="fixture" if index == 33 else None,
                         owner_scope_type="team" if index == 33 else None,

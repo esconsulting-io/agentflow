@@ -84,7 +84,7 @@ def knowledge_base_scope_authorizer(
                     KnowledgeBaseModel.owner_scope_id,
                 ).where(
                     KnowledgeBaseModel.id.in_(uuid_ids),
-                    KnowledgeBaseModel.is_active.is_(True),
+                    KnowledgeBaseModel.live(),
                 )
             )
             readable_ids: set[str] = set()
