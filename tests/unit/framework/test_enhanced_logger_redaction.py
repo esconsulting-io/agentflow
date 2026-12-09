@@ -7,6 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from framework.logging import enhanced_logger
 from framework.logging.enhanced_logger import DatadogHandler, EnhancedJSONFormatter, EnhancedLogger, _redact_for_logging
 
 
@@ -119,5 +120,89 @@ def test_enhanced_logger_redacts_message_and_structured_context_before_stdlib_si
     assert kwargs["extra"] == {
         "event": "provider.failure",
         "data": {"password": "[REDACTED]", "attempt": 2},
+        enhanced_logger._SOURCE_REDACTION_ATTR: enhanced_logger._REDACTED_AT_SOURCE,
     }
     assert "plaintext" not in repr(logger.logger.log.call_args)
+
+
+def test_enhanced_logger_records_are_redacted_once_across_both_sinks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """CQ-120: _log redacts message and context once; the JSON formatter and Datadog handler do not redo it."""
+    calls: list[object] = []
+    real_redact_value = enhanced_logger.redact_value
+
+    def counting_redact_value(value, **kwargs):
+        calls.append(value)
+        return real_redact_value(value, **kwargs)
+
+    monkeypatch.setattr(enhanced_logger, "redact_value", counting_redact_value)
+    logger = EnhancedLogger(name="test-enhanced-logger-redact-once", level=logging.INFO)
+    records: list[logging.LogRecord] = []
+    logger.logger.handlers = []
+    capture = logging.Handler()
+    capture.emit = records.append  # type: ignore[method-assign]
+    logger.logger.addHandler(capture)
+
+    logger.info("saving api_key=plaintext-secret", event="kb.save", data={"password": "plaintext-password"})
+    (record,) = records
+    assert len(calls) == 2  # the message and the structured context, both in _log
+
+    rendered = json.loads(EnhancedJSONFormatter().format(record))
+    handler = DatadogHandler(api_key="dd-key")
+    try:
+        entry = handler._format_record(record)
+    finally:
+        handler.close()
+
+    assert len(calls) == 2
+    for output in (rendered, entry):
+        assert output["message"] == "saving api_key=[REDACTED]"
+        assert output["data"] == {"password": "[REDACTED]"}
+        assert "plaintext" not in json.dumps(output)
+
+
+def test_sinks_still_redact_records_that_only_claim_source_redaction() -> None:
+    record = logging.getLogger("test").makeRecord(
+        "test",
+        logging.INFO,
+        __file__,
+        10,
+        "saving secret=raw-secret",
+        args=(),
+        exc_info=None,
+        extra={"data": {"password": "raw-password"}, enhanced_logger._SOURCE_REDACTION_ATTR: True},
+    )
+    rendered = EnhancedJSONFormatter().format(record)
+    handler = DatadogHandler(api_key="dd-key")
+    try:
+        entry = handler._format_record(record)
+    finally:
+        handler.close()
+
+    assert "raw-secret" not in rendered
+    assert "raw-password" not in rendered
+    assert "raw-secret" not in json.dumps(entry)
+    assert "raw-password" not in json.dumps(entry)
+
+
+def test_sinks_redact_exception_text_of_enhanced_logger_records() -> None:
+    logger = EnhancedLogger(name="test-enhanced-logger-redact-exception", level=logging.INFO)
+    records: list[logging.LogRecord] = []
+    logger.logger.handlers = []
+    capture = logging.Handler()
+    capture.emit = records.append  # type: ignore[method-assign]
+    logger.logger.addHandler(capture)
+    try:
+        raise RuntimeError("provider rejected api_key=sk-secret")
+    except RuntimeError:
+        logger.error("provider call failed", exc_info=True)
+    (record,) = records
+
+    rendered = EnhancedJSONFormatter().format(record)
+    handler = DatadogHandler(api_key="dd-key")
+    try:
+        entry = handler._format_record(record)
+    finally:
+        handler.close()
+
+    assert "sk-secret" not in rendered
+    assert "sk-secret" not in json.dumps(entry)

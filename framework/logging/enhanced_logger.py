@@ -95,6 +95,20 @@ def _redact_for_logging(value: Any, *, _depth: int = 0) -> Any:
     return redact_value(value, max_depth=8, max_items=100, max_string=4096, _depth=_depth)
 
 
+# EnhancedLogger._log redacts the message and structured context before the stdlib sink and stamps the record with
+# this private sentinel, so formatters and handlers do not redact the same values again. Only this object counts:
+# a record from any other logger, or one whose ``extra`` merely names the attribute, is redacted in the sink as before.
+_REDACTED_AT_SOURCE = object()
+_SOURCE_REDACTION_ATTR = "_agentflow_redacted_at_source"
+
+
+def _sink_redact(record: logging.LogRecord, value: Any) -> Any:
+    """Redact ``value`` for output unless ``record`` came from EnhancedLogger, which already redacted it."""
+    if getattr(record, _SOURCE_REDACTION_ATTR, None) is _REDACTED_AT_SOURCE:
+        return value
+    return _redact_for_logging(value)
+
+
 def json_serialize_default(obj):
     """Default serializer for JSON encoding that handles special objects."""
     if isinstance(obj, bytes):
@@ -131,7 +145,7 @@ class EnhancedJSONFormatter(logging.Formatter):
             "timestamp": log_timestamp,
             "level": record.levelname,
             "logger": record.name,
-            "message": _redact_for_logging(record.getMessage()),
+            "message": _sink_redact(record, record.getMessage()),
         }
 
         conversation_id = getattr(record, "conversation_id", conversation_id_var.get(None))
@@ -157,7 +171,7 @@ class EnhancedJSONFormatter(logging.Formatter):
 
         data = getattr(record, "data", None)
         if data:
-            log_data["data"] = _redact_for_logging(data)
+            log_data["data"] = _sink_redact(record, data)
             if isinstance(data, dict) and "call_id" in data and not log_data.get("call_id"):
                 log_data["call_id"] = data["call_id"]
 
@@ -181,7 +195,7 @@ class EnhancedJSONFormatter(logging.Formatter):
         except (json.JSONDecodeError, KeyError, TypeError) as e:
             fallback_log = log_data.copy()
             fallback_log["logging_error"] = f"Failed to dump log record to JSON: {e}"
-            fallback_log["message"] = _redact_for_logging(record.getMessage())
+            fallback_log["message"] = _sink_redact(record, record.getMessage())
             if "data" in fallback_log:
                 fallback_log["data"] = f"<data serialization failed: {type(fallback_log.get('data'))}>"
             return json.dumps(fallback_log, default=str, ensure_ascii=False)
@@ -261,7 +275,7 @@ class DatadogHandler(logging.Handler):
     def _format_record(self, record: logging.LogRecord) -> dict:
         """Convert a LogRecord into a Datadog-compatible JSON dict."""
         entry: dict[str, Any] = {
-            "message": _redact_for_logging(record.getMessage()),
+            "message": _sink_redact(record, record.getMessage()),
             "level": record.levelname,
             "logger": record.name,
             "timestamp": datetime.fromtimestamp(record.created, tz=timezone.utc).isoformat(),
@@ -282,7 +296,7 @@ class DatadogHandler(logging.Handler):
 
         data = getattr(record, "data", None)
         if data:
-            entry["data"] = _redact_for_logging(data)
+            entry["data"] = _sink_redact(record, data)
 
         if _reportable_exc_info(record.exc_info):
             entry["error"] = {
@@ -419,6 +433,7 @@ class EnhancedLogger:
             "call_id": call_id or call_id_var.get(None),
         }
         extra_context = _redact_for_logging({k: v for k, v in extra_context.items() if v is not None})
+        extra_context[_SOURCE_REDACTION_ATTR] = _REDACTED_AT_SOURCE
         safe_message = _redact_for_logging(msg)
 
         self.logger.log(
