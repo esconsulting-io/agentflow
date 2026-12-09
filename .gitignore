@@ -3,6 +3,7 @@
 
 # Per-PR stack E2E state and logs (scripts/stack_e2e.sh)
 tests/stack_e2e/.stack/
+tests/stack_e2e/.stack-*/
 
 # Meta-loop runtime artifacts
 meta/state.json

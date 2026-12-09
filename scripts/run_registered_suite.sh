@@ -293,12 +293,14 @@ report_dir="test-reports/$suite"
 mkdir -p "$report_dir"
 if [[ "$suite" == stack-* ]]; then
   junit="$PWD/$report_dir/pytest-junit.xml"
-  if [[ -e "$HARNESS_DIR/tests/stack_e2e/.stack/env" ]]; then
+  # E2E_STATE_DIR names one of several stacks already up (scripts/run_stack_suites.sh).
+  stack_state="${E2E_STATE_DIR:-$HARNESS_DIR/tests/stack_e2e/.stack}"
+  if [[ -e "$stack_state/env" ]]; then
     # A stack is already up (the Bugspray dispatch boots one for every stack-* suite): run against it.
     cd "$HARNESS_DIR"
     set -a
     # shellcheck disable=SC1091
-    source tests/stack_e2e/.stack/env
+    source "$stack_state/env"
     set +a
     exec uv run --no-sync pytest "${files[@]}" -m stack --confcutdir=tests/stack_e2e -p no:cacheprovider \
       --junitxml="$junit" -v --tb=short --timeout=300 "$@"

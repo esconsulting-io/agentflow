@@ -87,7 +87,8 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' && inputs.profile == 'bugspray' && github.ref == 'refs/heads/main'
     name: stack-e2e
-    runs-on: ubicloud-standard-4
+    # Eight cores: scripts/run_stack_suites.sh runs three stacks (API, worker, provider, object storage each) at once.
+    runs-on: ubicloud-standard-8
     timeout-minutes: 90
     services:
       postgres:
@@ -189,18 +190,47 @@ jobs:
             harness="$GITHUB_WORKSPACE/candidate"
           fi
           echo "Harness: $harness"
-          { echo "HARNESS=$harness"; echo "STATE_DIR=$harness/tests/stack_e2e/.stack"; } >>"$GITHUB_ENV"
+          # A harness with scripts/run_stack_suites.sh splits the stack suites across several stacks at once.
+          runner=serial
+          [[ -x "$harness/scripts/run_stack_suites.sh" ]] && runner=parallel
+          echo "Stack runner: $runner"
+          { echo "HARNESS=$harness"; echo "STATE_DIR=$harness/tests/stack_e2e/.stack"; echo "STACK_RUNNER=$runner"; } >>"$GITHUB_ENV"
 
-      # ---------------------------------------------------------------- stack-* suites: one stack from the candidate
+      # ---------------------------------------------------------------- stack-* suites: stacks from the candidate
+      - name: Allow PostgreSQL connections for several stacks
+        # Service containers take no server flags; three stacks' API and worker pools outgrow the default 100.
+        if: steps.request.outputs.stack_suites != '' && env.STACK_RUNNER == 'parallel'
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          docker exec "$POSTGRES_CONTAINER" psql -U agentflow -d agentflow -c "ALTER SYSTEM SET max_connections = 500"
+          docker restart "$POSTGRES_CONTAINER" >/dev/null
+          for _ in $(seq 60); do
+            docker exec "$POSTGRES_CONTAINER" pg_isready -U agentflow >/dev/null 2>&1 && break
+            sleep 1
+          done
+          docker exec "$POSTGRES_CONTAINER" psql -U agentflow -d agentflow -tAc "SHOW max_connections"
+
+      - name: Run the stack suites on parallel stacks
+        if: steps.request.outputs.stack_suites != '' && env.STACK_RUNNER == 'parallel'
+        timeout-minutes: 20
+        env:
+          E2E_APP_DIR: ${{ github.workspace }}/candidate
+          SUITE_APP_DIR: ${{ github.workspace }}/candidate
+          SUITES: ${{ steps.request.outputs.stack_suites }}
+        run: |
+          # shellcheck disable=SC2086 # SUITES is a space-separated list of suite ids.
+          "$HARNESS/scripts/run_stack_suites.sh" $SUITES
+
       - name: Boot the stack from the candidate
-        if: steps.request.outputs.stack_suites != ''
+        if: steps.request.outputs.stack_suites != '' && env.STACK_RUNNER != 'parallel'
         timeout-minutes: 5
         env:
           E2E_APP_DIR: ${{ github.workspace }}/candidate
         run: '"$HARNESS/scripts/stack_e2e.sh" up'
 
       - name: Run the stack suites
-        if: steps.request.outputs.stack_suites != ''
+        if: steps.request.outputs.stack_suites != '' && env.STACK_RUNNER != 'parallel'
         timeout-minutes: 20
         env:
           SUITE_APP_DIR: ${{ github.workspace }}/candidate
@@ -215,7 +245,7 @@ jobs:
           exit "$status"
 
       - name: Summarize and stop the stack
-        if: always() && steps.request.outputs.stack_suites != ''
+        if: always() && steps.request.outputs.stack_suites != '' && env.STACK_RUNNER != 'parallel'
         run: |
           python3 "$HARNESS/scripts/stack_e2e_summary.py" "$STATE_DIR" >>"$GITHUB_STEP_SUMMARY" || true
           grep '^E2E_APP_COMMIT=' "$STATE_DIR/env" >>"$GITHUB_ENV" || true
@@ -310,6 +340,7 @@ jobs:
           path: |
             tests/stack_e2e/.stack
             candidate/tests/stack_e2e/.stack
+            candidate/tests/stack_e2e/.stack-*
             candidate/test-reports
           include-hidden-files: true
           if-no-files-found: warn

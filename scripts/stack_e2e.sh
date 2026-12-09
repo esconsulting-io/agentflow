@@ -46,7 +46,8 @@ set -euo pipefail
 HARNESS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CORE_DIR="$(cd "${E2E_APP_DIR:-$HARNESS_DIR}" && pwd)"
 SUITE_DIR="$HARNESS_DIR/tests/stack_e2e"
-STATE_DIR="$SUITE_DIR/.stack"
+# E2E_STATE_DIR gives one of several stacks on the same host its own state (scripts/run_stack_suites.sh).
+STATE_DIR="${E2E_STATE_DIR:-$SUITE_DIR/.stack}"
 POSTGRES_URL="${E2E_POSTGRES_URL:-postgresql://agentflow:agentflow@127.0.0.1:5432}"
 REDIS_URL="${E2E_REDIS_URL:-redis://127.0.0.1:6379/0}"
 APP_PYTHON="${E2E_APP_PYTHON:-}"
@@ -111,6 +112,30 @@ PY
 
 s3_available() {
   curl -fsS "$S3_ENDPOINT_URL/_localstack/health" | grep -Eq '"s3": *"(available|running)"'
+}
+
+enrollment_due_now() {
+  # Bootstrap seeds funder_hourly_reconciliation at the next minute boundary, so a fresh worker would idle up to a
+  # minute before enrolling the tenant budget funder. Make that occurrence due now: the worker's funder lane claims it
+  # on its first poll. Only the first occurrence moves; the job's schedule is untouched.
+  core_python "$POSTGRES_URL/$E2E_TENANT" <<'PY'
+import asyncio, sys
+import asyncpg
+
+async def main(url: str) -> None:
+    conn = await asyncpg.connect(url)
+    try:
+        moved = await conn.execute(
+            "UPDATE scheduled_jobs SET next_run_at = now() WHERE job_type = 'funder_hourly_reconciliation' AND active"
+        )
+    finally:
+        await conn.close()
+    if moved != "UPDATE 1":
+        # Only a speed-up: the worker still enrolls on the job's own schedule, which the boot waits for.
+        print(f"[stack-e2e] warning: no single active funder_hourly_reconciliation job to make due ({moved})")
+
+asyncio.run(main(sys.argv[1]))
+PY
 }
 
 worker_enrolled() {
@@ -298,6 +323,7 @@ EOF
   app_command -c "import asyncio, os; from framework.services.s3_service import S3Service; asyncio.run(S3Service(os.environ['TENANT']).ensure_bucket_provisioned())"
   env "${core_env[@]}" "${APP_CMD[@]}" >>"$STATE_DIR/migrate.log" 2>&1
   echo "[stack-e2e] migrated $E2E_TENANT after ${SECONDS}s"
+  enrollment_due_now
 
   start provider env PYTHONDONTWRITEBYTECODE=1 \
     uv run --no-sync --directory "$HARNESS_DIR" uvicorn --app-dir "$SUITE_DIR" \
