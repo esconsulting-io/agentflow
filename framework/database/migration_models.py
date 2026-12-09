@@ -2622,7 +2622,6 @@ class SkillModel(Base):
         sa.CheckConstraint("jsonb_typeof(frontmatter) = 'object'", name="ck_skills_frontmatter_object"),
         sa.CheckConstraint(_CATALOG_OWNER_SCOPE_CHECK, name="ck_skills_owner_scope"),
         Index("idx_skills_active_name", "name", unique=True, postgresql_where=sa.text("is_active = true")),
-        Index("idx_skills_tags", "tags", postgresql_using="gin"),
         Index("idx_skills_available_active", "available", "is_active"),
         Index("idx_skills_system_active", "is_system_skill", "is_active"),
         Index("idx_skills_is_active", "is_active"),
@@ -3214,7 +3213,6 @@ class KBDocumentModel(Base):
             postgresql_using="gin",
             postgresql_where=sa.text("text_search_config <> 'pg_catalog.english'::regconfig"),
         ),
-        Index("idx_kb_documents_meta", "chunk_metadata", postgresql_using="gin"),
     )
 
 

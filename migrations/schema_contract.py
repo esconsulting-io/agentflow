@@ -172,7 +172,6 @@ EXTERNALLY_OWNED_OBJECTS: tuple[ExternallyOwnedObject, ...] = (
     _migration_index("kb_documents", "idx_kb_documents_description_hnsw", "pgvector HNSW operator-class index"),
     _migration_index("kb_documents", "idx_kb_documents_context_hnsw", "pgvector HNSW operator-class index"),
     _migration_index("memories", "idx_memories_content_embedding_hnsw", "pgvector HNSW operator-class index"),
-    _migration_index("skills", "idx_skills_tags", "JSONB GIN index"),
     _migration_index("llm_configurations", "uq_llm_configs_live_provider", "partial expression index"),
 )
 

@@ -30,6 +30,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [CONN-3/http-client](#conn_3_http_client) | HTTP or AWS client built outside a factory | ratchet | visitor |
 | [CONN-3/per-call-validator](#conn_3_per_call_validator) | validator or TypeAdapter built on every call | block | visitor |
 | [DATA-2/naive-clock](#data_2_naive_clock) | UTC-naive clock helper | block | visitor |
+| [DATA-3/jsonb-gin-index](#data_3_jsonb_gin_index) | GIN index over a whole JSONB column | block | visitor |
 | [DATA-3/promoted-jsonb-key](#data_3_promoted_jsonb_key) | SQL reads a JSONB key promoted to a column | block | visitor |
 | [DATA-4/tenant-column](#data_4_tenant_column) | tenant identity column in the tenant schema outside the provenance allowlist | block | script |
 | [DATA-4/tenant-filter](#data_4_tenant_filter) | SQL filter on a tenant identity column inside a tenant database | block | visitor |
@@ -1484,6 +1485,51 @@ from datetime import datetime, timezone
 
 def utc_now_naive() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
+```
+
+<a id="data_3_jsonb_gin_index"></a>
+
+## DATA-3/jsonb-gin-index: GIN index over a whole JSONB column
+
+- Mode: block
+- Detector: visitor in `rules/data_3_jsonb_gin_index.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Waiver: `# allow[DATA-3/jsonb-gin-index:<case>]: <reason>` on the line or the comment line above; allowed cases: `containment-query`: a query filters the column with @> and names it in the waiver. A waiver without an allowed case is debt (a violation).
+- Why: A jsonb_ops GIN index stores every key and value of every row, so each insert pays for it, but the planner only uses it for @>, ?, ?| and ?& predicates. kb_documents.chunk_metadata carried one that no query used.
+- Fix: Filter on a typed, indexed column instead. If a containment query (`col @> $1::jsonb`) really needs the index, build it with `postgresql_ops={col: 'jsonb_path_ops'}` and name that query in the waiver: `# allow[DATA-3/jsonb-gin-index:containment-query]: <file:line of the @> query>`.
+- Good example in the tree: `framework/database/migration_models.py:2898`
+
+Violation (`framework/database/migration_models.py`):
+
+```python
+from sqlalchemy import Column, Index, Text
+from sqlalchemy.dialects import postgresql
+
+
+class ChunkModel(Base):
+    id = Column(Text, primary_key=True)
+    chunk_metadata = Column(postgresql.JSONB)
+
+    __table_args__ = (Index("m", "chunk_metadata", postgresql_using="gin"),)
+```
+
+Compliant (`framework/database/migration_models.py`):
+
+```python
+from sqlalchemy import Column, Index, Text
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.dialects.postgresql import TSVECTOR
+
+
+class ChunkModel(Base):
+    id = Column(Text, primary_key=True)
+    chunk_metadata = Column(postgresql.JSONB)
+    content_tsvector = Column(TSVECTOR)
+
+    __table_args__ = (
+        Index("idx_chunk_fts", "content_tsvector", postgresql_using="gin"),
+        Index("idx_chunk_id", "id"),
+    )
 ```
 
 <a id="data_3_promoted_jsonb_key"></a>
