@@ -62,9 +62,9 @@ from framework.knowledge.sources.slide_deck import (
 from framework.llm.message_metadata import TOOL_IMAGE_BLOCKS_KEY
 from framework.llm.model_registry import get_model_provider, supports_vision
 from framework.logging.enhanced_logger import get_logger
-from framework.mcp.result_images import mcp_image_parts
 from framework.services.s3_service import get_s3_service
 from framework.tools.result_bounding import TRUNCATED_TOOL_RESULT_TYPE
+from framework.vision.mcp_images import mcp_image_parts
 from framework.vision.slide_context import MAX_AUTOMATIC_SLIDES, AutomaticSlideContext
 from framework.vision.slide_selection import relevant_slides, retrieved_slide_context
 from framework.vision.types import MAX_IMAGE_SIZE, PROVIDER_IMAGE_BUDGETS, VISION_FILE_TYPES, ProviderImageBudget
