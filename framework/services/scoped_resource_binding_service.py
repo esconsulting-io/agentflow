@@ -10,6 +10,7 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
+from framework.database.closed_vocabularies import SCOPED_RESOURCE_TYPE_VALUES
 from framework.database.migration_models import ArtifactModel, ScopedResourceBindingModel, SkillModel
 from framework.execution.runtime_sessions import revoke_runtime_snapshots_for_scope_in_session
 from framework.json_types import JsonObject
@@ -137,6 +138,8 @@ async def upsert_scoped_resource_binding_in_session(
     scope_type = validate_key(scope_type, "scope_type")
     scope_id = validate_required_string(scope_id, "scope_id")
     resource_type = validate_key(resource_type, "resource_type")
+    if resource_type not in SCOPED_RESOURCE_TYPE_VALUES:
+        raise ValueError(f"resource_type must be one of: {', '.join(SCOPED_RESOURCE_TYPE_VALUES)}")
     resource_id = validate_required_string(resource_id, "resource_id")
     binding_action = validate_key(binding_action, "binding_action", max_length=32)
     binding_action = SCOPED_RESOURCE_BINDING_ACTION_ALIASES.get(binding_action, binding_action)

@@ -129,7 +129,7 @@ async def test_repeated_provider_call_id_keeps_every_conversations_tool_rows(
                 sa.text(
                     "INSERT INTO llm_usage_events (tenant_name, principal_type, provider, model_name, "
                     "pricing_version, conversation_id, call_id, accounting_contract_version, usage_event_digest) "
-                    "VALUES (:tenant, 'user', 'openai', 'gpt-5.4-mini', 'test', :conversation_id, :call_id, 1, "
+                    "VALUES (:tenant, 'human', 'openai', 'gpt-5.4-mini', 'test', :conversation_id, :call_id, 1, "
                     "encode(sha256(convert_to(:call_id, 'UTF8')), 'hex'))"
                 ),
                 {"tenant": os.environ["TENANT"], "conversation_id": conversation_id, "call_id": answer.root_call_id},

@@ -13,6 +13,13 @@ triggers maintain them. Each value is ``"<case>: <reason>"`` with a waiver case 
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
+from framework.database.closed_vocabularies import (
+    BUDGET_COUNTER_KIND_VALUES,
+    CATALOG_ORIGIN_RESOURCE_KIND_VALUES,
+    FUNDER_DELIVERY_TRANSITION_PHASE_VALUES,
+    in_check,
+)
+
 # Retired: the 0195 budget schema (dormant since 0199) and one-time migration evidence (0158, 0212, 0231, 0252) that
 # nothing reads.
 # DROP migration: follows the first stable release that no longer reads budget_monthly_balances (CQ-011).
@@ -77,7 +84,7 @@ def _declare_budget_and_catalog_tables(metadata: sa.MetaData) -> None:
         metadata,
         sa.Column("id", sa.BigInteger, sa.Identity(always=True), primary_key=True),
         sa.Column("tenant_name", sa.Text, nullable=False),
-        sa.Column("resource_type", sa.Text, nullable=False),
+        sa.Column("resource_type", sa.Text, nullable=False, info={"open_vocabulary": True}),
         sa.Column("resource_id", sa.Text, nullable=False),
         sa.Column("actor_id", sa.Text, nullable=False),
         sa.Column("request_id", sa.Text, nullable=False),
@@ -110,7 +117,15 @@ def _declare_budget_and_catalog_tables(metadata: sa.MetaData) -> None:
         "catalog_origin_receipts",
         metadata,
         sa.Column("id", sa.BigInteger, sa.Identity(always=True), primary_key=True),
-        sa.Column("resource_kind", sa.String(32), nullable=False),
+        sa.Column(
+            "resource_kind",
+            sa.String(32),
+            sa.CheckConstraint(
+                in_check("resource_kind", CATALOG_ORIGIN_RESOURCE_KIND_VALUES),
+                name="ck_catalog_origin_receipts_resource_kind",
+            ),
+            nullable=False,
+        ),
         sa.Column("resource_id", sa.String(255), nullable=False),
         sa.Column("surface", sa.String(32), nullable=False),
         sa.Column("conversation_id", sa.String(255)),
@@ -210,7 +225,7 @@ def _declare_funder_authority_tables(metadata: sa.MetaData) -> None:
         sa.Column("include_unscoped", sa.Boolean, server_default=sa.text("false"), nullable=False),
         sa.Column("opening_revision", sa.BigInteger, server_default=sa.text("0"), nullable=False),
         sa.Column("cap_scope_provider", sa.Text),
-        sa.Column("cap_scope_type", sa.Text),
+        sa.Column("cap_scope_type", sa.Text, info={"open_vocabulary": True}),
         sa.Column("cap_scope_id", sa.Text),
         sa.Column("unscoped_provider", sa.Text),
         sa.Column("rollover_checked_at", sa.DateTime(timezone=True)),
@@ -258,7 +273,14 @@ def _declare_funder_event_tables(metadata: sa.MetaData) -> None:
         ),
         sa.Column("attempt_id", postgresql.UUID, nullable=False),
         sa.Column("kind", sa.Text, nullable=False),
-        sa.Column("transition_phase", sa.Text),
+        sa.Column(
+            "transition_phase",
+            sa.Text,
+            sa.CheckConstraint(
+                in_check("transition_phase", FUNDER_DELIVERY_TRANSITION_PHASE_VALUES, nullable=True),
+                name="ck_funder_delivery_events_transition_phase",
+            ),
+        ),
         sa.Column("adjustment_key", sa.Text),
         sa.Column("previous_digest", sa.Text),
         sa.Column("outcome_digest", sa.Text, nullable=False),
@@ -628,7 +650,7 @@ def _declare_retired_budget_identity_tables(metadata: sa.MetaData) -> None:
         metadata,
         sa.Column("subject_key", sa.Text, primary_key=True),
         sa.Column("provider", sa.Text, nullable=False),
-        sa.Column("subject_type", sa.Text, nullable=False),
+        sa.Column("subject_type", sa.Text, nullable=False, info={"open_vocabulary": True}),
         sa.Column("subject_id", sa.Text, nullable=False),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
         sa.CheckConstraint(
@@ -698,7 +720,7 @@ def _declare_retired_budget_identity_tables(metadata: sa.MetaData) -> None:
         ),
         sa.Column("ordinal", sa.SmallInteger, primary_key=True),
         sa.Column("provider", sa.Text, nullable=False),
-        sa.Column("subject_type", sa.Text, nullable=False),
+        sa.Column("subject_type", sa.Text, nullable=False, info={"open_vocabulary": True}),
         sa.Column("subject_id", sa.Text, nullable=False),
         sa.CheckConstraint(
             "ordinal >= 0 AND provider <> '' AND provider = btrim(provider) AND subject_type <> '' AND "
@@ -797,7 +819,14 @@ def _declare_retired_budget_balance_tables(metadata: sa.MetaData) -> None:
         sa.Column("period_start", sa.Date, primary_key=True),
         sa.Column("counter_key", sa.Text, primary_key=True),
         sa.Column("subject_key", sa.Text, sa.ForeignKey("budget_subjects.subject_key"), nullable=False),
-        sa.Column("counter_kind", sa.Text, nullable=False),
+        sa.Column(
+            "counter_kind",
+            sa.Text,
+            sa.CheckConstraint(
+                in_check("counter_kind", BUDGET_COUNTER_KIND_VALUES), name="ck_budget_monthly_balances_counter_kind"
+            ),
+            nullable=False,
+        ),
         sa.Column(
             "dimension_set_key", sa.Text, sa.ForeignKey("budget_dimension_sets.dimension_set_key"), nullable=False
         ),

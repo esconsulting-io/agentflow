@@ -43,6 +43,18 @@ from framework.database.base import (
     ConversationGrantGranteeType,
     WikiPageVersionOp,
 )
+from framework.database.closed_vocabularies import (
+    AUDIT_ACTOR_PRINCIPAL_TYPE_VALUES,
+    BATCH_JOB_ITEM_STATUS_VALUES,
+    BATCH_JOB_STATUS_VALUES,
+    CONNECTION_OWNER_KIND_VALUES,
+    EXECUTION_TYPE_VALUES,
+    ICON_REFERENCE_RESOURCE_TYPE_VALUES,
+    SCHEDULED_JOB_EXECUTION_STATUS_VALUES,
+    SCOPED_RESOURCE_TYPE_VALUES,
+    USAGE_PRINCIPAL_TYPE_VALUES,
+    in_check,
+)
 from framework.database.nul_characters import replace_nul_characters_in_row
 from framework.database.sql_managed_schema import declare_sql_managed_tables
 from framework.goals.models import (
@@ -222,10 +234,14 @@ usage_summary_daily = sa.Table(
     Column("projection_version", sa.SmallInteger, nullable=False, server_default=sa.text("1")),
     Column("attribution_subject_key", Text),
     Column("attribution_provider", Text),
-    Column("attribution_subject_type", Text),
+    Column("attribution_subject_type", Text, info={"open_vocabulary": True}),
     Column("attribution_subject_id", Text),
     Column("budget_reporting_lineage", JSONB, nullable=False, server_default=sa.text("'[]'::jsonb")),
     CheckConstraint("dimension IN ('total', 'model', 'user', 'agent')", name="usage_summary_daily_dimension_check"),
+    CheckConstraint(
+        in_check("principal_type", USAGE_PRINCIPAL_TYPE_VALUES, nullable=True),
+        name="ck_usage_summary_daily_principal_type",
+    ),
     Index("usage_summary_daily_read_idx", "tenant_name", "dimension", "usage_day"),
     Index("usage_summary_daily_scope_idx", "tenant_name", "attribution_subject_key", "usage_day"),
     Index(
@@ -239,11 +255,21 @@ usage_summary_hourly = sa.Table(
     "usage_summary_hourly",
     Base.metadata,
     *(
-        Column(column.name, column.type, nullable=column.nullable, server_default=column.server_default)
+        Column(
+            column.name,
+            column.type,
+            nullable=column.nullable,
+            server_default=column.server_default,
+            info=dict(column.info),
+        )
         for column in usage_summary_daily.columns
     ),
     Column("usage_hour", sa.DateTime(timezone=True), nullable=False),
     CheckConstraint("dimension IN ('total', 'model', 'user', 'agent')", name="usage_summary_daily_dimension_check"),
+    CheckConstraint(
+        in_check("principal_type", USAGE_PRINCIPAL_TYPE_VALUES, nullable=True),
+        name="ck_usage_summary_hourly_principal_type",
+    ),
     Index("usage_summary_hourly_read_idx", "tenant_name", "usage_hour"),
     Index("usage_summary_hourly_scope_idx", "tenant_name", "attribution_subject_key", "usage_hour"),
 )
@@ -294,7 +320,9 @@ class Agent(Base):
     revision: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default="1")
     description: Mapped[str | None] = mapped_column(Text)
     icon: Mapped[str | None] = mapped_column(String(100))
-    icon_type: Mapped[str] = mapped_column(String(50), nullable=False, server_default="heroicon")
+    icon_type: Mapped[str] = mapped_column(
+        String(50), nullable=False, server_default="heroicon", info={"open_vocabulary": True}
+    )
     created_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)  # Auth0 user ID string
     # System agents are code-defined; non-system agents are UI/API-created.
     is_system_agent: Mapped[bool] = mapped_column(Boolean, default=True, server_default=sa.true(), nullable=False)
@@ -1470,7 +1498,7 @@ class ConversationContextRef(Base):
         String(255), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False
     )
     ref_system: Mapped[str] = mapped_column(String(64), nullable=False)
-    ref_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    ref_type: Mapped[str] = mapped_column(String(64), nullable=False, info={"open_vocabulary": True})
     ref_id: Mapped[str] = mapped_column(String(255), nullable=False)
     relationship: Mapped[str] = mapped_column(String(64), nullable=False, server_default="related")
     label: Mapped[str | None] = mapped_column(String(255), nullable=True)
@@ -1731,7 +1759,7 @@ class SlackEventReceipt(Base):
     )
     slack_team_id: Mapped[str] = mapped_column(String(64), nullable=False)
     slack_event_id: Mapped[str] = mapped_column(String(255), nullable=False)
-    slack_event_type: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    slack_event_type: Mapped[str | None] = mapped_column(String(128), nullable=True, info={"open_vocabulary": True})
     payload: Mapped[Any] = mapped_column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
     processing_status: Mapped[str] = mapped_column(String(32), nullable=False, server_default="received")
     error_info: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
@@ -2187,7 +2215,11 @@ class ExecutionMetric(Base):
         ForeignKey("conversations.id", ondelete="SET NULL"),
         nullable=True,
     )
-    execution_type: Mapped[str] = mapped_column(String(50), nullable=False)
+    execution_type: Mapped[str] = mapped_column(
+        String(50),
+        CheckConstraint(in_check("execution_type", EXECUTION_TYPE_VALUES), name="ck_execution_metrics_execution_type"),
+        nullable=False,
+    )
 
     # Token and cost metrics
     total_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False, server_default=sa.text("0"))
@@ -2203,7 +2235,7 @@ class ExecutionMetric(Base):
     # Performance metrics
     duration_ms: Mapped[int | None] = mapped_column(Integer)
     success: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, server_default=sa.true())
-    error_type: Mapped[str | None] = mapped_column(String(255))
+    error_type: Mapped[str | None] = mapped_column(String(255), info={"open_vocabulary": True})
     error_message: Mapped[str | None] = mapped_column(Text)
 
     # Custom metrics
@@ -2494,9 +2526,9 @@ class Attachment(Base):
         nullable=True,  # Links attachment to a conversation_part (user part)
     )
     filename: Mapped[str] = mapped_column(String(500), nullable=False)
-    file_type: Mapped[str] = mapped_column(String(50), nullable=False)
+    file_type: Mapped[str] = mapped_column(String(50), nullable=False, info={"open_vocabulary": True})
     file_size: Mapped[int] = mapped_column(Integer, nullable=False)
-    content_type: Mapped[str | None] = mapped_column(String(255))
+    content_type: Mapped[str | None] = mapped_column(String(255), info={"open_vocabulary": True})
     extra_metadata: Mapped[Any | None] = mapped_column(JSONB(none_as_null=True))
     uploaded_at: Mapped[datetime] = mapped_column(
         DateTime, default=func.now(), nullable=False, server_default=func.now()
@@ -2695,8 +2727,12 @@ class ArtifactModel(Base):
     body: Mapped[str] = mapped_column(Text, nullable=False, server_default="")  # the teaching prompt
     label: Mapped[str] = mapped_column(String(255), nullable=False)
     icon: Mapped[str] = mapped_column(String(100), nullable=False, server_default="sparkles")
-    default_status: Mapped[str] = mapped_column(String(64), nullable=False, server_default="Draft")
-    in_progress_status: Mapped[str] = mapped_column(String(64), nullable=False, server_default="")
+    default_status: Mapped[str] = mapped_column(
+        String(64), nullable=False, server_default="Draft", info={"open_vocabulary": True}
+    )
+    in_progress_status: Mapped[str] = mapped_column(
+        String(64), nullable=False, server_default="", info={"open_vocabulary": True}
+    )
     actions: Mapped[Any] = mapped_column(postgresql.JSONB, nullable=False, server_default="{}")
     requires_review: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.text("false"))
     review_resolves_on: Mapped[Any] = mapped_column(
@@ -2969,7 +3005,7 @@ class KnowledgeBaseStorageWrite(Base):
     writer_pid: Mapped[int] = mapped_column(Integer, nullable=False)
     writer_started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     writer_job_id: Mapped[str | None] = mapped_column(String, nullable=True)
-    last_error_type: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_error_type: Mapped[str | None] = mapped_column(Text, nullable=True, info={"open_vocabulary": True})
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     __table_args__ = (Index("idx_kb_storage_writes_identity", "kb_id"),)
 
@@ -2999,7 +3035,7 @@ class KnowledgeBaseModel(Base):
     source_index_empty: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.text("false"))
     extra_metadata: Mapped[Any | None] = mapped_column(postgresql.JSONB)
     owner_provider: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    owner_scope_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    owner_scope_type: Mapped[str | None] = mapped_column(String(64), nullable=True, info={"open_vocabulary": True})
     owner_scope_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     owner_classification_receipt: Mapped[Any | None] = mapped_column(postgresql.JSONB, nullable=True)
     owner_quarantine_receipt: Mapped[Any | None] = mapped_column(postgresql.JSONB, nullable=True)
@@ -3059,7 +3095,7 @@ class KBSourceFileModel(Base):
     object_key: Mapped[str] = mapped_column(String(1000), nullable=False)
     source_file: Mapped[str] = mapped_column(String(500), nullable=False)
     original_filename: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    media_type: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    media_type: Mapped[str | None] = mapped_column(String(255), nullable=True, info={"open_vocabulary": True})
     size_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     checksum_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     state: Mapped[str] = mapped_column(String(32), nullable=False)
@@ -4110,7 +4146,9 @@ class ArtifactInstance(Base):
         ForeignKey("conversations.id", ondelete="CASCADE"),
         nullable=False,
     )
-    artifact_type: Mapped[str] = mapped_column(String(50), nullable=False)  # references ArtifactModel.name
+    artifact_type: Mapped[str] = mapped_column(
+        String(50), nullable=False, info={"open_vocabulary": True}
+    )  # an ArtifactModel.name
     content: Mapped[Any] = mapped_column(JSONB, nullable=False)
     state: Mapped[Any] = mapped_column(JSONB, nullable=False, server_default="{}")
     created_by_part_id: Mapped[str | None] = mapped_column(
@@ -4306,7 +4344,7 @@ class TenantMappingModel(Base):
         server_default=sa.text("gen_random_uuid()"),
     )
     provider: Mapped[str] = mapped_column(String(64), nullable=False)
-    external_scope_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    external_scope_type: Mapped[str] = mapped_column(String(64), nullable=False, info={"open_vocabulary": True})
     external_scope_id: Mapped[str] = mapped_column(String(255), nullable=False)
     display_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     agentflow_tenant: Mapped[str] = mapped_column(String(63), nullable=False)
@@ -4339,7 +4377,7 @@ class ScopedConfigOverrideModel(Base):
         server_default=sa.text("gen_random_uuid()"),
     )
     provider: Mapped[str] = mapped_column(String(64), nullable=False)
-    scope_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    scope_type: Mapped[str] = mapped_column(String(64), nullable=False, info={"open_vocabulary": True})
     scope_id: Mapped[str] = mapped_column(String(255), nullable=False)
     display_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     override_document: Mapped[Any] = mapped_column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
@@ -4383,7 +4421,7 @@ class ScopedResourceBindingModel(Base):
         server_default=sa.text("gen_random_uuid()"),
     )
     provider: Mapped[str] = mapped_column(String(64), nullable=False)
-    scope_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    scope_type: Mapped[str] = mapped_column(String(64), nullable=False, info={"open_vocabulary": True})
     scope_id: Mapped[str] = mapped_column(String(255), nullable=False)
     resource_type: Mapped[str] = mapped_column(String(64), nullable=False)
     resource_id: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -4405,6 +4443,9 @@ class ScopedResourceBindingModel(Base):
         CheckConstraint(
             "binding_action IN ('add', 'remove', 'override')",
             name="check_scoped_resource_bindings_action",
+        ),
+        CheckConstraint(
+            in_check("resource_type", SCOPED_RESOURCE_TYPE_VALUES), name="ck_scoped_resource_bindings_resource_type"
         ),
         CheckConstraint(
             "jsonb_typeof(binding_document) = 'object'",
@@ -4452,9 +4493,16 @@ class AdminAuditEvent(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     tenant_name: Mapped[str] = mapped_column(String(255), nullable=False)
     actor_user_id: Mapped[str] = mapped_column(String(255), nullable=False)
-    actor_principal_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    actor_principal_type: Mapped[str] = mapped_column(
+        String(64),
+        CheckConstraint(
+            in_check("actor_principal_type", AUDIT_ACTOR_PRINCIPAL_TYPE_VALUES),
+            name="ck_admin_audit_events_actor_principal_type",
+        ),
+        nullable=False,
+    )
     action: Mapped[str] = mapped_column(String(128), nullable=False)
-    resource_type: Mapped[str] = mapped_column(String(128), nullable=False)
+    resource_type: Mapped[str] = mapped_column(String(128), nullable=False, info={"open_vocabulary": True})
     resource_id: Mapped[str] = mapped_column(String(255), nullable=False)
     before: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
     after: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
@@ -4558,6 +4606,7 @@ class BatchJob(Base):
     provider_poll_heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
+        CheckConstraint(in_check("status", BATCH_JOB_STATUS_VALUES), name="ck_batch_jobs_status"),
         Index(
             "idx_batch_jobs_queued_dispatch_order",
             sa.text(
@@ -4696,7 +4745,10 @@ class BatchJobItem(Base):
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
-    __table_args__ = (Index("idx_batch_job_items_job_status_item_index", "job_id", "status", "item_index"),)
+    __table_args__ = (
+        CheckConstraint(in_check("status", BATCH_JOB_ITEM_STATUS_VALUES), name="ck_batch_job_items_status"),
+        Index("idx_batch_job_items_job_status_item_index", "job_id", "status", "item_index"),
+    )
 
 
 class BrandProfile(Base):
@@ -4895,7 +4947,7 @@ class RuntimeSessionScopeMember(Base):
     )
     position: Mapped[int] = mapped_column(Integer, primary_key=True)
     provider: Mapped[str] = mapped_column(Text, nullable=False)
-    scope_type: Mapped[str] = mapped_column(Text, nullable=False)
+    scope_type: Mapped[str] = mapped_column(Text, nullable=False, info={"open_vocabulary": True})
     scope_id: Mapped[str] = mapped_column(Text, nullable=False)
 
     __table_args__ = (
@@ -5054,18 +5106,18 @@ class LLMUsageEvent(Base):
     pricing_version: Mapped[str] = mapped_column(Text, nullable=False)
     duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     success: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.text("false"))
-    error_type: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error_type: Mapped[str | None] = mapped_column(Text, nullable=True, info={"open_vocabulary": True})
     event_metadata: Mapped[Any] = mapped_column(
         "metadata", JSONB, nullable=False, server_default=sa.text("'{}'::jsonb")
     )
     usage_event_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     pricing_basis: Mapped[Any] = mapped_column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
     budget_provider: Mapped[str | None] = mapped_column(Text, nullable=True)
-    budget_subject_type: Mapped[str | None] = mapped_column(Text, nullable=True)
+    budget_subject_type: Mapped[str | None] = mapped_column(Text, nullable=True, info={"open_vocabulary": True})
     budget_subject_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     budget_subject_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     attribution_provider: Mapped[str | None] = mapped_column(Text, nullable=True)
-    attribution_subject_type: Mapped[str | None] = mapped_column(Text, nullable=True)
+    attribution_subject_type: Mapped[str | None] = mapped_column(Text, nullable=True, info={"open_vocabulary": True})
     attribution_subject_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     attribution_subject_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     budget_period_start: Mapped[date | None] = mapped_column(sa.Date, nullable=True)
@@ -5095,6 +5147,9 @@ class LLMUsageEvent(Base):
     price_snapshot_digest: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     __table_args__ = (
+        CheckConstraint(
+            in_check("principal_type", USAGE_PRINCIPAL_TYPE_VALUES), name="ck_llm_usage_events_principal_type"
+        ),
         Index(
             "idx_llm_usage_reporting",
             "tenant_name",
@@ -5435,6 +5490,9 @@ class TenantMonthSpend(Base):
             "total_cost_usd >= 0",
             name="check_tenant_month_spend_total_cost_non_negative",
         ),
+        CheckConstraint(
+            in_check("principal_type", USAGE_PRINCIPAL_TYPE_VALUES), name="ck_tenant_month_spend_principal_type"
+        ),
     )
 
 
@@ -5615,7 +5673,7 @@ class ScheduledJob(Base):
         server_default=sa.text("gen_random_uuid()"),
     )
     tenant_id: Mapped[str] = mapped_column(String(255), nullable=False)
-    job_type: Mapped[str] = mapped_column(String(255), nullable=False)
+    job_type: Mapped[str] = mapped_column(String(255), nullable=False, info={"open_vocabulary": True})
     schedule: Mapped[str] = mapped_column(String(255), nullable=False)
     timezone: Mapped[str] = mapped_column(String(100), nullable=False, server_default=sa.text("'UTC'"))
     config_json: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
@@ -5662,6 +5720,9 @@ class ScheduledJobExecution(Base):
 
     __table_args__ = (
         UniqueConstraint("execution_key", name="scheduled_job_executions_execution_key_key"),
+        CheckConstraint(
+            in_check("status", SCHEDULED_JOB_EXECUTION_STATUS_VALUES), name="ck_scheduled_job_executions_status"
+        ),
         Index(
             "idx_scheduled_job_executions_active_started",
             "status",
@@ -5838,7 +5899,7 @@ class AgentMcpGrant(Base):
     client_id: Mapped[str] = mapped_column(Text, nullable=False)
     client_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     redirect_uri: Mapped[str] = mapped_column(Text, nullable=False)
-    scope: Mapped[str] = mapped_column(String(255), nullable=False)
+    scope: Mapped[str] = mapped_column(String(255), nullable=False, info={"open_vocabulary": True})
     code_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     code_challenge: Mapped[str | None] = mapped_column(String(128), nullable=True)
     code_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -5921,7 +5982,11 @@ class ConnectionModel(Base):
     id: Mapped[uuid.UUID] = mapped_column(postgresql.UUID(as_uuid=True), primary_key=True)
     provider_id: Mapped[str] = mapped_column(String(128), nullable=False)
     auth_method: Mapped[str] = mapped_column(String(32), nullable=False)
-    owner_kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    owner_kind: Mapped[str] = mapped_column(
+        String(16),
+        CheckConstraint(in_check("owner_kind", CONNECTION_OWNER_KIND_VALUES), name="ck_connections_owner_kind"),
+        nullable=False,
+    )
     owner_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     external_account_id: Mapped[str] = mapped_column(String(255), nullable=False)
     label: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -6159,7 +6224,14 @@ class IconAssetReference(Base):
     """Database-maintained references, including icons nested in prompt-chip settings."""
 
     __tablename__ = "icon_asset_references"
-    resource_type: Mapped[str] = mapped_column(String(32), primary_key=True)
+    resource_type: Mapped[str] = mapped_column(
+        String(32),
+        CheckConstraint(
+            in_check("resource_type", ICON_REFERENCE_RESOURCE_TYPE_VALUES),
+            name="ck_icon_asset_references_resource_type",
+        ),
+        primary_key=True,
+    )
     resource_id: Mapped[str] = mapped_column(Text, primary_key=True)
     asset_id: Mapped[uuid.UUID] = mapped_column(
         postgresql.UUID(as_uuid=True),

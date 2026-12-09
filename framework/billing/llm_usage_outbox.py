@@ -14,11 +14,12 @@ import uuid
 from framework.billing.attempt_price_snapshot import AttemptPriceSnapshot
 from framework.billing.canonical_json import canonical_json_digest
 from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
+from framework.database.closed_vocabularies import USAGE_PRINCIPAL_TYPE_VALUES
 
 UsagePrincipalType = Literal["human", "service", "system"]
 
 CURRENT_ACCOUNTING_CONTRACT_VERSION = 1
-_USAGE_PRINCIPAL_TYPES = frozenset({"human", "service", "system"})
+_USAGE_PRINCIPAL_TYPES = frozenset(USAGE_PRINCIPAL_TYPE_VALUES)
 _CHARGE_PAYLOAD_FIELDS = (
     "billable_line_items",
     "charge_source",

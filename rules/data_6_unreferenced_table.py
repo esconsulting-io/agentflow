@@ -25,8 +25,9 @@ from rules.engine.repo import Repo
 _ID = "DATA-6/unreferenced-table"
 MODELS = "framework/database/migration_models.py"
 SQL_MANAGED = "framework/database/sql_managed_schema.py"
-# Files that name every table without reading it: the declarations and the retention catalog.
-_CATALOGS = (MODELS, SQL_MANAGED, "framework/database/table_lifecycle.py")
+# Files that name tables without reading them: the declarations, the retention catalog and the closed-vocabulary
+# catalog (CQ-035).
+_CATALOGS = (MODELS, SQL_MANAGED, "framework/database/table_lifecycle.py", "framework/database/closed_vocabularies.py")
 READERS = Scope(
     include=(*PRODUCTION.include, "scripts/**"),
     exclude=(*PRODUCTION.exclude, *_CATALOGS),

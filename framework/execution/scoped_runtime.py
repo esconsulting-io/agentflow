@@ -421,7 +421,7 @@ def runtime_resource_decisions(
     for raw in raw_decisions:
         if not isinstance(raw, dict):
             raise ValueError("runtime resource decision must be an object")
-        resource_type = _normalize_resource_type(raw.get("resource_type") or raw.get("resourceType"))
+        resource_type = _resource_type(raw.get("resource_type") or raw.get("resourceType"))
         resource_id = exact_str_or_none(raw.get("resource_id") or raw.get("resourceId"))
         strategy = raw.get("strategy")
         registered = raw.get("registered")
@@ -468,7 +468,7 @@ def runtime_configuration_document(
     A remove decision resets that configuration resource to the tenant baseline,
     while add/override decisions contribute their already-resolved binding document.
     """
-    normalized_type = _normalize_resource_type(resource_type)
+    normalized_type = _resource_type(resource_type)
     document: dict[str, Any] | None = None
     matched = False
     for (decision_type, _resource_id), decision in runtime_resource_decisions(principal).items():
@@ -498,7 +498,7 @@ def runtime_resource_is_enabled(
         can_access_admin_agents,
     )
 
-    normalized_type = _normalize_resource_type(resource_type)
+    normalized_type = _resource_type(resource_type)
     policy = contributions.extension_contribution_registry.resource_policy(normalized_type, resource_name)
     if policy is not None and policy.admin_only and not can_access_admin_agents(principal):
         return False
@@ -524,7 +524,7 @@ def runtime_resource_is_enabled(
 def runtime_resource_type_is_governed(principal: AuthenticatedPrincipal | None, *, resource_type: str) -> bool:
     """Return whether the signed snapshot contains an exact catalog for this type."""
     _bindings, governed_resource_types = _effective_resource_binding_projection(principal)
-    return governed_resource_types is not None and _normalize_resource_type(resource_type) in governed_resource_types
+    return governed_resource_types is not None and _resource_type(resource_type) in governed_resource_types
 
 
 def runtime_managed_file_is_enabled(
@@ -595,7 +595,7 @@ def resource_is_enabled_by_runtime_decisions(
     resource_id: str | None = None,
 ) -> bool:
     """Apply pre-parsed decisions to one baseline-authorized resource."""
-    normalized_type = _normalize_resource_type(resource_type)
+    normalized_type = _resource_type(resource_type)
     decision = decisions.get((normalized_type, resource_id)) if resource_id else None
     decision = decision or decisions.get((normalized_type, resource_name))
     return decision is None or decision.enabled is not False
@@ -712,7 +712,7 @@ def _effective_resource_binding_projection(
             return [], set(_RESOURCE_FIELD_BY_TYPE)
         return (
             [binding for binding in bindings if isinstance(binding, dict)],
-            {_normalize_resource_type(resource_type) for resource_type in governed_resource_types},
+            {_resource_type(resource_type) for resource_type in governed_resource_types},
         )
 
     return _legacy_effective_resource_binding_projection(detail)
@@ -737,7 +737,7 @@ def _legacy_effective_resource_binding_projection(
     for binding in bindings:
         if not isinstance(binding, dict):
             raise ValueError("Runtime resource binding must be an object")
-        resource_type = _normalize_resource_type(binding.get("resource_type") or binding.get("resourceType"))
+        resource_type = _resource_type(binding.get("resource_type") or binding.get("resourceType"))
         resource_id = binding.get("resource_id") or binding.get("resourceId")
         if not resource_type or not isinstance(resource_id, str) or not resource_id:
             raise ValueError("Runtime resource binding requires resource type and id")
@@ -763,7 +763,7 @@ def _resources_from_bindings(
 
     grouped: dict[str, list[str]] = {"knowledge_bases": [], "skills": [], "artifacts": []}
     for binding in bindings:
-        resource_type = _normalize_resource_type(binding.get("resource_type") or binding.get("resourceType"))
+        resource_type = _resource_type(binding.get("resource_type") or binding.get("resourceType"))
         field = _RESOURCE_FIELD_BY_TYPE.get(resource_type)
         if field is None:
             continue
@@ -773,7 +773,7 @@ def _resources_from_bindings(
     governed_fields = {
         field
         for resource_type in governed_resource_types
-        if (field := _RESOURCE_FIELD_BY_TYPE.get(_normalize_resource_type(resource_type))) is not None
+        if (field := _RESOURCE_FIELD_BY_TYPE.get(_resource_type(resource_type))) is not None
     }
     return ScopedRuntimeResources(
         knowledge_bases=grouped["knowledge_bases"] if "knowledge_bases" in governed_fields else None,
@@ -843,7 +843,6 @@ def _optional_string_list(value: Any) -> list[str] | None:
     return result
 
 
-def _normalize_resource_type(value: Any) -> str:
-    if not isinstance(value, str):
-        return ""
-    return value.strip().lower().replace("-", "_")
+def _resource_type(value: Any) -> str:
+    """A resource type exactly as stored: bindings hold canonical snake_case (CHECKed against the registry)."""
+    return value if isinstance(value, str) else ""

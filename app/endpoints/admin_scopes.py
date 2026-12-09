@@ -1312,6 +1312,10 @@ async def delete_scoped_config_override(
     return DeleteResponse(deleted=deleted)
 
 
+# Request spellings accepted on input; bindings store only the canonical type.
+_RESOURCE_TYPE_ALIASES = {"knowledge-base": "knowledge_base"}
+
+
 async def _canonical_resource_binding_identity(
     *,
     resource_type: str | None,
@@ -1320,7 +1324,8 @@ async def _canonical_resource_binding_identity(
     allow_unresolved: bool = False,
 ) -> tuple[str | None, str | None]:
     """Resolve every KB binding operation to the KB's UUID; a KB ``resource_id`` that is not a UUID is a 422."""
-    if resource_type is None or resource_type.strip().lower().replace("-", "_") != "knowledge_base":
+    resource_type = _RESOURCE_TYPE_ALIASES.get(resource_type, resource_type) if resource_type is not None else None
+    if resource_type != "knowledge_base":
         return resource_type, resource_id
     if resource_id is None:
         return "knowledge_base", None

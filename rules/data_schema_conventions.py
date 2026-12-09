@@ -154,7 +154,7 @@ def _shared(rule_id: str, title: str, holds: Check, fix: str, rationale: str) ->
 RULES = [
     Rule(
         id="DATA-1/closed-vocabulary",
-        mode="ratchet",
+        mode="block",
         **_shared(
             "DATA-1/closed-vocabulary",
             "string status/type/kind column without a closed vocabulary",

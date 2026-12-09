@@ -286,7 +286,7 @@ async def test_kb_deletion_revokes_implicit_tools_and_only_its_binding_snapshots
                     ),
                     {
                         "scope_id": scope_id,
-                        "resource_type": "knowledge-base" if index == 0 else "knowledge_base",
+                        "resource_type": "knowledge_base",
                         "resource_id": state.kb_id if index == 0 else other_id,
                     },
                 )

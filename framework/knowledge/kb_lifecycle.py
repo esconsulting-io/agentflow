@@ -81,8 +81,7 @@ async def _delete_kb_database_state(
             await session.execute(
                 sa.delete(ScopedResourceBindingModel)
                 .where(
-                    sa.func.replace(sa.func.lower(ScopedResourceBindingModel.resource_type), "-", "_")
-                    == "knowledge_base",
+                    ScopedResourceBindingModel.resource_type == "knowledge_base",
                     ScopedResourceBindingModel.resource_id == kb_id,
                 )
                 .returning(
