@@ -17,6 +17,15 @@ jobs:
     name: Analyze destructive v1 changes
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     steps:
+      - name: quota-start
+        if: always()
+        continue-on-error: true
+        shell: bash
+        env:
+          QT: ${{ github.token }}
+        run: |
+          core=$(curl -s -H "Authorization: Bearer $QT" https://api.github.com/rate_limit | jq -c .resources.core) || true
+          echo "QUOTA-LOG start wf=$GITHUB_WORKFLOW job=$GITHUB_JOB core=$core t=$(date +%s)"
       - name: Check out pull request merge commit
         uses: actions/checkout@v6
         with:
@@ -141,3 +150,12 @@ jobs:
           path: api-contract-impact/
           if-no-files-found: error
           retention-days: 14
+      - name: quota-end
+        if: always()
+        continue-on-error: true
+        shell: bash
+        env:
+          QT: ${{ github.token }}
+        run: |
+          core=$(curl -s -H "Authorization: Bearer $QT" https://api.github.com/rate_limit | jq -c .resources.core) || true
+          echo "QUOTA-LOG end wf=$GITHUB_WORKFLOW job=$GITHUB_JOB core=$core t=$(date +%s)"

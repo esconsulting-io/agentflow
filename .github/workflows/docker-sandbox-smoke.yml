@@ -35,6 +35,15 @@ jobs:
   docker-sandbox-smoke:
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     steps:
+      - name: quota-start
+        if: always()
+        continue-on-error: true
+        shell: bash
+        env:
+          QT: ${{ github.token }}
+        run: |
+          core=$(curl -s -H "Authorization: Bearer $QT" https://api.github.com/rate_limit | jq -c .resources.core) || true
+          echo "QUOTA-LOG start wf=$GITHUB_WORKFLOW job=$GITHUB_JOB core=$core t=$(date +%s)"
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -60,4 +69,13 @@ jobs:
           docker run --rm agentflow-production:ci test -s /opt/agentflow/runner/main.bundle.js
           docker run --rm agentflow-production:ci test -x /opt/agentflow/bin/deno
           docker run --rm agentflow-production:ci python -c "from framework.tools.sandbox.pyodide_assets import require_pyodide_dir; require_pyodide_dir()"
+      - name: quota-end
+        if: always()
+        continue-on-error: true
+        shell: bash
+        env:
+          QT: ${{ github.token }}
+        run: |
+          core=$(curl -s -H "Authorization: Bearer $QT" https://api.github.com/rate_limit | jq -c .resources.core) || true
+          echo "QUOTA-LOG end wf=$GITHUB_WORKFLOW job=$GITHUB_JOB core=$core t=$(date +%s)"
 

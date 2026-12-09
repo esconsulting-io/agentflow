@@ -52,6 +52,15 @@ jobs:
       BATCH_ID: ${{ github.event_name == 'workflow_dispatch' && inputs.batch_id || '' }}
 
     steps:
+      - name: quota-start
+        if: always()
+        continue-on-error: true
+        shell: bash
+        env:
+          QT: ${{ github.token }}
+        run: |
+          core=$(curl -s -H "Authorization: Bearer $QT" https://api.github.com/rate_limit | jq -c .resources.core) || true
+          echo "QUOTA-LOG start wf=$GITHUB_WORKFLOW job=$GITHUB_JOB core=$core t=$(date +%s)"
       - name: Check out repository
         uses: actions/checkout@v6
         with:
@@ -134,3 +143,12 @@ jobs:
 
       - name: Drain eval job queue
         run: uv run python -m scripts.eval.local_runner --until-idle
+      - name: quota-end
+        if: always()
+        continue-on-error: true
+        shell: bash
+        env:
+          QT: ${{ github.token }}
+        run: |
+          core=$(curl -s -H "Authorization: Bearer $QT" https://api.github.com/rate_limit | jq -c .resources.core) || true
+          echo "QUOTA-LOG end wf=$GITHUB_WORKFLOW job=$GITHUB_JOB core=$core t=$(date +%s)"

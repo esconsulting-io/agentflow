@@ -73,6 +73,15 @@ jobs:
       AWS_EC2_METADATA_DISABLED: "true"
       CI_FAIL_ON_SKIP: "1"
     steps:
+      - name: quota-start
+        if: always()
+        continue-on-error: true
+        shell: bash
+        env:
+          QT: ${{ github.token }}
+        run: |
+          core=$(curl -s -H "Authorization: Bearer $QT" https://api.github.com/rate_limit | jq -c .resources.core) || true
+          echo "QUOTA-LOG start wf=$GITHUB_WORKFLOW job=$GITHUB_JOB core=$core t=$(date +%s)"
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -106,4 +115,13 @@ jobs:
 
       - name: Check OAuth refresh ownership and replay expired-lease rotation
         run: OAUTH_REFRESH_TLC_JAR="$RUNNER_TEMP/tla2tools.jar" uv run pytest tests/integration/verify_oauth_refresh.py -q -s --no-cov
+      - name: quota-end
+        if: always()
+        continue-on-error: true
+        shell: bash
+        env:
+          QT: ${{ github.token }}
+        run: |
+          core=$(curl -s -H "Authorization: Bearer $QT" https://api.github.com/rate_limit | jq -c .resources.core) || true
+          echo "QUOTA-LOG end wf=$GITHUB_WORKFLOW job=$GITHUB_JOB core=$core t=$(date +%s)"
 
