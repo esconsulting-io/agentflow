@@ -150,6 +150,24 @@
     "DATA-2/naive-timestamp": {
       "llm_configurations.deleted_at": 1
     },
+    "DATA-4/tenant-column": {
+      "client_request_cancellation_fences.tenant_id": 1,
+      "conversation_runs.retained_stop_tenant_id": 1,
+      "evaluation_request_receipts.tenant_id": 1,
+      "principal_display_profiles.tenant_name": 1,
+      "scheduled_jobs.tenant_id": 1
+    },
+    "DATA-4/tenant-column-waived": {},
+    "DATA-4/tenant-filter": {
+      "framework/batch/subtree_cancellation.py": 2,
+      "framework/identity/display.py": 1,
+      "framework/oauth/flow_states.py": 1,
+      "framework/services/client_request_cancellation.py": 3,
+      "framework/services/evaluation_run_service.py": 1,
+      "framework/services/scheduled_job_service.py": 2,
+      "framework/workers/scheduled_job_worker.py": 3
+    },
+    "DATA-4/tenant-filter-waived": {},
     "DATA-4/tenant-identity": {
       "admin_audit_events.tenant_name": 1,
       "budget_change_audit.tenant_name": 1,

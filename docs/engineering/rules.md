@@ -31,6 +31,8 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [CONN-3/per-call-validator](#conn_3_per_call_validator) | validator or TypeAdapter built on every call | block | visitor |
 | [DATA-2/naive-clock](#data_2_naive_clock) | UTC-naive clock helper | ratchet | visitor |
 | [DATA-3/promoted-jsonb-key](#data_3_promoted_jsonb_key) | SQL reads a JSONB key promoted to a column | block | visitor |
+| [DATA-4/tenant-column](#data_4_tenant_column) | tenant identity column in the tenant schema outside the provenance allowlist | ratchet | script |
+| [DATA-4/tenant-filter](#data_4_tenant_filter) | SQL filter on a tenant identity column inside a tenant database | ratchet | visitor |
 | [DATA-5/raw-liveness-predicate](#data_5_raw_liveness_predicate) | liveness spelled from a paired lifecycle flag instead of the model's live() | block | visitor |
 | [DATA-6/table](#data_6_table) | SQLAlchemy Table declared outside the model files | block | visitor |
 | [DATA-6/unreferenced-table](#data_6_unreferenced_table) | declared table that no code reads or writes | block | script |
@@ -1533,6 +1535,123 @@ def by_agent(agent_id: str, config: dict):
         ConversationRun.agent_id == agent_id,
         Attachment.extra_metadata["agent_id"].as_string() == agent_id,
     )
+```
+
+<a id="data_4_tenant_column"></a>
+
+## DATA-4/tenant-column: tenant identity column in the tenant schema outside the provenance allowlist
+
+- Mode: ratchet
+- Detector: script in `rules/data_4_tenant_identity.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Waiver: `# allow[DATA-4/tenant-column:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Why: The database name is the tenant (docs/architecture.md section 3). A tenant column that selects rows duplicates that routing. After a restore or clone under a new name, every row keeps the old label and stops matching, so scheduled jobs, batch jobs and fences silently disappear.
+- Fix: Drop the column: the tenant database is the tenant. If the row really is provenance (ledger, evidence, audit) that leaves this database, add it to PROVENANCE in rules/data_4_tenant_identity.py with one of its cases, and never filter on it.
+- Good example in the tree: `framework/database/migration_models.py:5492`
+
+<a id="data_4_tenant_filter"></a>
+
+## DATA-4/tenant-filter: SQL filter on a tenant identity column inside a tenant database
+
+- Mode: ratchet
+- Detector: visitor in `rules/data_4_tenant_identity.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/migration_models.py, framework/database/sql_managed_schema.py
+- Waiver: `# allow[DATA-4/tenant-filter:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Why: The database name is the tenant (docs/architecture.md section 3). A tenant column that selects rows duplicates that routing. After a restore or clone under a new name, every row keeps the old label and stops matching, so scheduled jobs, batch jobs and fences silently disappear.
+- Fix: Delete the predicate: the session is already bound to the tenant's database. Keep a tenant check only where a value from outside the database (a token, a job payload) must match, and compare it with current_database() or get_current_tenant(), not with a stored column.
+- Good example in the tree: `framework/tools/sandbox/credential_policy.py:174`
+
+Violation (`framework/rules_fixture.py`):
+
+```python
+import sqlalchemy as sa
+
+from framework.database.migration_models import BatchJob, ScheduledJob
+
+JOBS = "SELECT id FROM scheduled_jobs WHERE tenant_id = :tenant_id AND active"
+
+
+def by_column(tenant: str):
+    return sa.select(ScheduledJob).where(ScheduledJob.tenant_id == tenant)
+
+
+def by_table(table: sa.Table, tenant: str):
+    return sa.delete(table).where(table.c.tenant_name == tenant)
+
+
+def by_metadata(tenant: str):
+    metadata = BatchJob.job_metadata
+    return sa.select(BatchJob.id).where(metadata["tenant_id"].astext == tenant)
+
+
+def by_keyword(query, tenant: str):
+    return query.filter_by(tenant_id=tenant)
+
+
+JSON_FILTER = "SELECT id FROM batch_jobs WHERE id = :id AND metadata->>'tenant_id' = :tenant_id"
+
+
+def by_alias(until: str):
+    # The alias is bound in one literal part of the f-string and filtered in another.
+    return (
+        f"SELECT f.id, f.request_id FROM client_request_cancellation_fences f WHERE f.created_at < {until} "
+        "AND f.tenant_id = :tenant"
+    )
+```
+
+Compliant (`framework/rules_fixture.py`):
+
+```python
+import sqlalchemy as sa
+
+from framework.database.migration_models import SlackOAuthState
+
+INSERT = "INSERT INTO llm_usage_events (id, tenant_name) VALUES (:id, :tenant_name)"
+CURRENT = "SELECT 1 FROM budget_operations WHERE current_database() = :tenant"
+
+
+def by_state(state: str):
+    return sa.select(SlackOAuthState).where(SlackOAuthState.state == state)
+
+
+def principal_matches(principal, tenant: str) -> bool:
+    # Comparing an in-memory principal or payload is not a database filter.
+    return principal.tenant_name == tenant
+
+
+def payload_matches(metadata: dict[str, str], tenant: str) -> bool:
+    return metadata.get("tenant_id") == tenant
+
+
+def job_matches(job, tenant: str) -> bool:
+    return job.job_metadata["tenant_id"] == tenant
+```
+
+Compliant (`framework/rules_fixture.py`):
+
+```python
+import sqlalchemy as sa
+
+from framework.database.migration_models import LLMUsageEvent
+
+# Provenance columns (PROVENANCE in rules/data_4_tenant_identity.py) may be read and filtered.
+LEDGER = "SELECT SUM(cost_usd) FROM llm_usage_events WHERE tenant_name = :tenant AND created_at >= :since"
+EVIDENCE = """
+    SELECT p.phase
+    FROM provider_attempt_evidence p
+    WHERE p.tenant_name = :tenant AND p.usage_event_key = :key FOR UPDATE OF p
+"""
+
+
+def ledger_rows(tenant: str):
+    return sa.select(LLMUsageEvent.id).where(LLMUsageEvent.tenant_name == tenant)
+
+
+def summary(bounded: str):
+    return f"""
+        SELECT covered_before FROM usage_summary_hour_state
+        WHERE tenant_name = :tenant {bounded}
+    """
 ```
 
 <a id="data_5_raw_liveness_predicate"></a>
