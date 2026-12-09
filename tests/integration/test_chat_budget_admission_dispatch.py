@@ -8,6 +8,7 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
+from framework.billing import dispatch_admission
 from framework.budget.funder_delivery import deliver_funder_events
 from framework.llm import litellm_service as llm
 from framework.llm.providers import litellm_transport
@@ -59,7 +60,7 @@ async def test_missing_authority_never_dispatches(monkeypatch, operation):
             "request_params": {"messages": [{"role": "user", "content": "hello"}], "max_tokens": 100},
         }
         with pytest.raises(llm.BudgetEnforcementUnavailable, match="not enrolled"):
-            await llm.arm_provider_dispatch_accounting(**kwargs)
+            await dispatch_admission.arm_provider_dispatch_accounting(**kwargs)
         async with sessions() as session:
             assert await session.scalar(sa.text("SELECT count(*) FROM provider_attempt_evidence")) == 0
         events = {call.kwargs["event"]: call.kwargs["data"] for call in dispatch_logger.method_calls}
@@ -88,7 +89,7 @@ async def test_zero_priced_chat_binds_without_forcing_authority_rebuild(monkeypa
                 await session.execute(sa.text("SELECT generation, status, opening_revision FROM funder_authorities"))
             ).one()
 
-        attempt = await llm.arm_provider_dispatch_accounting(
+        attempt = await dispatch_admission.arm_provider_dispatch_accounting(
             tenant_id="budget-disposable",
             model="openai/gpt-5.4-mini",
             usage_event_key=uuid.uuid4().hex,
@@ -137,7 +138,7 @@ async def test_xai_responses_turn_binds_a_catalog_estimate_without_forcing_autho
 
         # MainAgent dispatches xAI through the Responses API; the receipt-priced
         # plan has no rate card, so the hold comes from the catalog estimate.
-        attempt = await llm.arm_provider_dispatch_accounting(
+        attempt = await dispatch_admission.arm_provider_dispatch_accounting(
             tenant_id="budget-disposable",
             model=model,
             usage_event_key=uuid.uuid4().hex,

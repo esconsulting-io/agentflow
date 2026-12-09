@@ -129,7 +129,7 @@ async def _run(action: str, tenant: str, payload_path: Path | None) -> None:
                     "admit_llm_request",
                     new=AsyncMock(return_value=None),
                 ),
-                patch.object(litellm_service, "record_llm_request_snapshot", new=AsyncMock()),
+                patch("framework.services.llm_request_snapshot_service.record_llm_request_snapshot", new=AsyncMock()),
                 patch.object(litellm_service, "start_llm_span", return_value=MagicMock()),
                 patch.object(litellm_service, "annotate_llmobs_span"),
                 patch.object(litellm_service, "finish_llm_span"),

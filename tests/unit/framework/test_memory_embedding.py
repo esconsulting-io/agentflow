@@ -84,7 +84,7 @@ async def test_memory_preflight_uses_materialized_embedding_card_without_paid_di
         raising=False,
     )
     monkeypatch.setattr("framework.billing.provider_charge_plan._code_catalog_rate_card", lookup)
-    monkeypatch.setattr(litellm_service, "arm_provider_dispatch_accounting", dispatch)
+    monkeypatch.setattr("framework.billing.dispatch_admission.arm_provider_dispatch_accounting", dispatch)
     monkeypatch.setattr(litellm_service, "admit_llm_request", reserve)
 
     if embedding_priced:

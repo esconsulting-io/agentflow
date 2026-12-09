@@ -102,4 +102,6 @@ def test_runtime_rejects_tool_catalog_for_non_tool_model(register_model_specs) -
 
 @pytest.fixture(autouse=True)
 def _isolate_accounting_admission_for_provider_protocol(monkeypatch):
-    monkeypatch.setattr("framework.llm.litellm_service.require_provider_execution_accounting", lambda **_kwargs: None)
+    monkeypatch.setattr(
+        "framework.billing.usage_recording.require_provider_execution_accounting", lambda **_kwargs: None
+    )

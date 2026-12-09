@@ -5,6 +5,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from framework.billing import provider_charge_plan as charge_plans
 from framework.billing.provider_rate_cards import (
     ProviderRateCard,
     ProviderRateCardMissingEntryError,
@@ -138,7 +139,7 @@ async def test_bedrock_predispatch_requires_complete_route_and_eligible_cache_tt
         pricing_authorization="scope_bound",
     )
 
-    plan = await litellm_service.capture_provider_charge_plan(
+    plan = await charge_plans.capture_provider_charge_plan(
         model=_MODEL,
         operation="chat_completion",
         credentials=credentials,
@@ -153,7 +154,7 @@ async def test_bedrock_predispatch_requires_complete_route_and_eligible_cache_tt
         _entry("cache_write_input_tokens", "3.75", cache_ttl="5m"),
     )
     with pytest.raises(litellm_service.ModelPricingMissingError):
-        await litellm_service.capture_provider_charge_plan(
+        await charge_plans.capture_provider_charge_plan(
             model=_MODEL,
             operation="chat_completion",
             credentials=credentials,
@@ -168,7 +169,7 @@ async def test_bedrock_predispatch_requires_complete_route_and_eligible_cache_tt
         _entry("cache_write_input_tokens", "7.5", cache_ttl="1h"),
     )
     with pytest.raises(litellm_service.ModelPricingMissingError):
-        await litellm_service.capture_provider_charge_plan(
+        await charge_plans.capture_provider_charge_plan(
             model=_MODEL,
             operation="chat_completion",
             credentials=credentials,

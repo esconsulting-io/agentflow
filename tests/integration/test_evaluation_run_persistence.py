@@ -43,7 +43,7 @@ from framework.batch.job_store import (
     mark_processing,
     save_results,
 )
-from framework.billing import usage_recording
+from framework.billing import dispatch_admission, provider_dispatch_attempt as dispatch_attempts, usage_recording
 from framework.billing.dispatch_admission import _budget_context_for_provider_attempt
 from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
 from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt, record_provider_dispatch_unknown
@@ -888,7 +888,7 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(processin
 
 async def _admitted_attempt(tenant: str, conversation_id: str, budget_context) -> ProviderDispatchAttempt:
     """Real funder admission; the attempt records the conversation production passes in its context."""
-    attempt = await llm.arm_provider_dispatch_accounting(
+    attempt = await dispatch_admission.arm_provider_dispatch_accounting(
         tenant_id=tenant,
         model="openai/gpt-5.4-mini",
         usage_event_key=uuid4().hex,
@@ -1015,7 +1015,7 @@ async def test_evaluation_report_cost_is_the_settled_usage_ledger(
     answered = await _admitted_attempt(processing_tenant, candidate_conversation, budget_context)
     await _settle(answered, candidate_conversation, "0.1234")
     broken_stream = await _admitted_attempt(processing_tenant, candidate_conversation, budget_context)
-    await llm.record_provider_dispatch_unknown(broken_stream, reason="stream_interrupted")
+    await dispatch_attempts.record_provider_dispatch_unknown(broken_stream, reason="stream_interrupted")
     await EvaluationRunService.record_candidate_attempt(
         run_id=run_id,
         ownership=ownership,
@@ -1527,7 +1527,7 @@ async def test_controlled_failures_stay_distinct_through_api_worker_report_and_r
             snapshot = replace(
                 snapshot, rates=tuple(replace(rate, unit_price=Decimal("1000")) for rate in snapshot.rates)
             )
-        return await llm.arm_provider_dispatch_accounting(
+        return await dispatch_admission.arm_provider_dispatch_accounting(
             tenant_id=processing_tenant,
             model="openai/gpt-5.4-mini",
             usage_event_key=uuid4().hex,
@@ -2490,7 +2490,7 @@ async def test_capped_run_admits_every_candidate_judge_recovery_and_rerun_call_a
         # A denial raises before any conversation exists: the eval must still know nothing was charged.
         token = current_auth_principal.set(current_user)
         try:
-            dispatched[experiment_id] = await llm.arm_provider_dispatch_accounting(
+            dispatched[experiment_id] = await dispatch_admission.arm_provider_dispatch_accounting(
                 tenant_id=current_user.tenant_name,
                 model="openai/gpt-5.4-mini",
                 usage_event_key=uuid4().hex,
@@ -3741,7 +3741,7 @@ class _SlowProviderLLM(MockLLMService):
     async def create_response(self, messages, model, temperature, stream=True, context=None, **kwargs):
         label, slow = self._label(messages)
         self.requests.append(label)
-        attempt = await llm.arm_provider_dispatch_accounting(
+        attempt = await dispatch_admission.arm_provider_dispatch_accounting(
             tenant_id=get_tenant_id(),
             model="openai/gpt-5.4-mini",
             usage_event_key=uuid4().hex,
@@ -4145,7 +4145,7 @@ class _MeteredProviderLLM(MockLLMService):
         judge = self._is_judge(messages)
         if not judge and model == _REFUSED_MODEL:
             raise llm.UserBudgetLimitReached()
-        attempt = await llm.arm_provider_dispatch_accounting(
+        attempt = await dispatch_admission.arm_provider_dispatch_accounting(
             tenant_id=get_tenant_id(),
             model=_ANSWERING_MODEL,
             usage_event_key=uuid4().hex,

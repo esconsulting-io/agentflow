@@ -10,6 +10,7 @@ import pytest
 import sqlalchemy as sa
 
 from config import settings as config
+from framework.billing import dispatch_admission
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.billing.llm_usage_writer import insert_llm_usage_event_in_session
 from framework.budget import funder_runtime
@@ -343,7 +344,7 @@ async def dispatch(context):
 
     from tests.component.llm.test_litellm_service_core import _local_charge_plan
 
-    return await llm.arm_provider_dispatch_accounting(
+    return await dispatch_admission.arm_provider_dispatch_accounting(
         tenant_id="budget-disposable",
         model="openai/gpt-5.4-mini",
         usage_event_key=uuid.uuid4().hex,

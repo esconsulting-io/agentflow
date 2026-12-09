@@ -32,11 +32,14 @@ def isolate_canonical_budget_gate(monkeypatch):
         return await capture_provider_charge_plan(**kwargs)
 
     # Share pytest's patch owner with opt-in admission fixtures for exact teardown.
-    monkeypatch.setattr("framework.llm.litellm_service.require_provider_execution_accounting", MagicMock())
+    monkeypatch.setattr("framework.billing.usage_recording.require_provider_execution_accounting", MagicMock())
     monkeypatch.setattr(
-        "framework.llm.litellm_service.capture_provider_charge_plan", AsyncMock(side_effect=protocol_charge_plan)
+        "framework.billing.provider_charge_plan.capture_provider_charge_plan",
+        AsyncMock(side_effect=protocol_charge_plan),
     )
-    monkeypatch.setattr("framework.llm.litellm_service.arm_provider_dispatch_accounting", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        "framework.billing.dispatch_admission.arm_provider_dispatch_accounting", AsyncMock(return_value=None)
+    )
     try:
         yield
     finally:

@@ -30,7 +30,12 @@ from framework.agents.hydration_retention import (
     stale_tool_results,
 )
 from framework.agents.message_seq import SEQ_KEY, strip_seq_keys
-from framework.billing import dispatch_admission, provider_dispatch_attempt, usage_recording
+from framework.billing import (
+    dispatch_admission,
+    provider_dispatch_attempt,
+    provider_dispatch_attempt as dispatch_attempts,
+    usage_recording,
+)
 from framework.billing.attempt_funding import AttemptFundingEvidence
 from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
 from framework.budget import BudgetContext
@@ -1021,7 +1026,7 @@ async def _arm_dispatch(
                 billing_scope_id="local-development", credential_version_id="local-development"
             ),
         )
-        attempt = await llm.arm_provider_dispatch_accounting(
+        attempt = await dispatch_admission.arm_provider_dispatch_accounting(
             tenant_id=tenant,
             usage_event_key=uuid.uuid4().hex,
             model=model,
@@ -1053,7 +1058,7 @@ async def _reject_dispatch(tenant: str, model: str, context: ExecutionContext, a
         raise_for_provider_status(response, provider=model.split("/", 1)[0])
     no_spend = llm.provider_rejection_proves_no_spend(error.value)
     assert no_spend is True
-    assert await llm.record_provider_attempt_failure(
+    assert await usage_recording.record_provider_attempt_failure(
         tenant_id=tenant,
         model=model,
         context=context,
@@ -1192,7 +1197,7 @@ async def test_only_cache_eligible_dispatch_evidence_keeps_results_warm(
             )
             await _reject_dispatch(processing_tenant, model, context, recent)
         elif recent_kind == "unknown":
-            await llm.record_provider_dispatch_unknown(recent, reason="connection_lost_after_send")
+            await dispatch_attempts.record_provider_dispatch_unknown(recent, reason="connection_lost_after_send")
     assert recent is not None
     db = await get_database()
     async with db.async_session_factory() as session:

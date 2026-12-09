@@ -8,6 +8,7 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
+from framework.billing import dispatch_admission
 from framework.billing.attempt_funding import AttemptFundingEvidence
 from framework.billing.attempt_price_snapshot import AttemptPriceRate, AttemptPriceSnapshot
 from framework.billing.provider_dispatch_attempt import arm_provider_dispatch_attempt
@@ -402,7 +403,7 @@ async def test_run_and_monthly_caps_each_deny_when_tighter_with_distinct_errors(
             token = current_auth_principal.set(principal)
             try:
                 # 1000 input tokens and 125000 output tokens reserve 0.25025 USD per call.
-                return await llm.arm_provider_dispatch_accounting(
+                return await dispatch_admission.arm_provider_dispatch_accounting(
                     tenant_id="budget-disposable",
                     model="openai/gpt-5.4-mini",
                     usage_event_key=uuid.uuid4().hex,

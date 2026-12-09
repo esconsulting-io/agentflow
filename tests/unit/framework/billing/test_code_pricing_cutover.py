@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 import config.settings as config_settings
+from framework.billing import provider_charge_plan as charge_plans
 
 
 @pytest.mark.parametrize("authorization", ["scope_bound", "standard_list", "unconfigured", None])
@@ -17,7 +18,6 @@ import config.settings as config_settings
     ],
 )
 async def test_capture_code_prices_without_pricing_database(monkeypatch, authorization, operation, model):
-    from framework.llm import litellm_service as service
 
     monkeypatch.setattr(config_settings, "local_development_features_enabled", lambda: False)
     store = AsyncMock(side_effect=AssertionError("Pricing attempted database I/O"))
@@ -28,7 +28,7 @@ async def test_capture_code_prices_without_pricing_database(monkeypatch, authori
         billing_scope_kind="byo",
         pricing_authorization=authorization,
     )
-    plan = await service.capture_provider_charge_plan(
+    plan = await charge_plans.capture_provider_charge_plan(
         model=model, operation=operation, credentials=credentials, effective_at=datetime.now(timezone.utc)
     )
     assert plan.rate_card.source == "code_model_catalog"
@@ -156,13 +156,12 @@ def test_configuration_api_cannot_select_custom_prices():
 
 @pytest.mark.parametrize("model", ["openrouter/openai/gpt-5.4", "xai/grok-4"])
 async def test_receipt_authority_is_not_replaced_by_catalog_rates(monkeypatch, model):
-    from framework.llm import litellm_service as service
 
     monkeypatch.setattr(
         "framework.billing.provider_charge_plan._code_catalog_rate_card",
         lambda **_kwargs: pytest.fail("Receipt replaced by rates"),
     )
-    plan = await service.capture_provider_charge_plan(
+    plan = await charge_plans.capture_provider_charge_plan(
         model=model,
         operation="chat_completion",
         credentials=SimpleNamespace(billing_scope_id="scope", credential_version_id="version"),

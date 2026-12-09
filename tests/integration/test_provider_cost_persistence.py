@@ -20,7 +20,7 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 
-from framework.billing import usage_recording
+from framework.billing import dispatch_admission, usage_recording
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.billing.pricing import apply_provider_reported_total_cost
 from framework.billing.provider_charge_plan import ProviderChargePlan
@@ -514,7 +514,7 @@ async def _record_funded_response(tenant, funding, context, user_id, model, resp
         authenticated_principal_fixture(user_id=user_id, tenant_name=tenant, runtime_budget_context=funding)
     )
     try:
-        attempt = await litellm_service_module.arm_provider_dispatch_accounting(
+        attempt = await dispatch_admission.arm_provider_dispatch_accounting(
             tenant_id=tenant,
             model=model,
             usage_event_key=key,

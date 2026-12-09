@@ -456,7 +456,7 @@ async def test_create_chat_completion_tags_last_tool_for_anthropic(monkeypatch):
     tools = [_openai_tool("alpha"), _openai_tool("beta"), _openai_tool("gamma")]
     context = ExecutionContext(call_id="call_int_test", conversation_id="conv_int_test")
     model = "anthropic/claude-sonnet-4-5-20250929"
-    monkeypatch.setattr("framework.llm.litellm_service.record_llm_request_snapshot", AsyncMock())
+    monkeypatch.setattr("framework.services.llm_request_snapshot_service.record_llm_request_snapshot", AsyncMock())
     monkeypatch.setattr(
         "framework.llm.litellm_service.resolve_tenant_model",
         AsyncMock(return_value=SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform"))),

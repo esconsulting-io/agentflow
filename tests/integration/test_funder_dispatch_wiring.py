@@ -13,6 +13,7 @@ import pytest
 import sqlalchemy as sa
 
 from config import settings as config
+from framework.billing import dispatch_admission
 from framework.budget.funder_policy_changes import deliver_funder_policy_change, prepare_funder_policy_change_in_session
 from framework.llm import litellm_service as llm
 from framework.llm.providers import litellm_transport
@@ -120,9 +121,9 @@ async def test_chat_service_checks_real_admission_before_provider_sdk(
                 )
             return replace(_local_charge_plan(model), request_dimensions=kwargs["request_dimensions"])
 
-        monkeypatch.setattr(llm, "capture_provider_charge_plan", capture_plan)
+        monkeypatch.setattr("framework.billing.provider_charge_plan.capture_provider_charge_plan", capture_plan)
         # Optional request-blob observability is not part of financial admission.
-        monkeypatch.setattr(llm, "record_llm_request_snapshot", AsyncMock())
+        monkeypatch.setattr("framework.services.llm_request_snapshot_service.record_llm_request_snapshot", AsyncMock())
         provider = AsyncMock(side_effect=ProviderBoundaryReached("disposable provider boundary"))
         if model.startswith("bedrock/"):
             monkeypatch.setattr(httpx.AsyncClient, "send", provider)
@@ -250,8 +251,8 @@ async def test_budget_enforced_anthropic_prewarm_is_admitted_to_the_provider(mon
         async def capture_plan(**kwargs):
             return replace(_local_charge_plan(model), request_dimensions=kwargs["request_dimensions"])
 
-        monkeypatch.setattr(llm, "capture_provider_charge_plan", capture_plan)
-        monkeypatch.setattr(llm, "record_llm_request_snapshot", AsyncMock())
+        monkeypatch.setattr("framework.billing.provider_charge_plan.capture_provider_charge_plan", capture_plan)
+        monkeypatch.setattr("framework.services.llm_request_snapshot_service.record_llm_request_snapshot", AsyncMock())
         provider = AsyncMock(side_effect=RuntimeError("disposable provider boundary"))
         monkeypatch.setattr(httpx.AsyncClient, "send", provider)
         agent = _FakeAgent(model)
@@ -277,7 +278,7 @@ async def test_budget_enforced_anthropic_prewarm_is_admitted_to_the_provider(mon
 
 async def test_enabled_dispatch_requires_tenant_before_any_accounting_or_provider_call(monkeypatch):
     with pytest.raises(llm.BudgetEnforcementUnavailable, match="requires a tenant"):
-        await llm.arm_provider_dispatch_accounting(
+        await dispatch_admission.arm_provider_dispatch_accounting(
             tenant_id=None,
             model="openai/gpt-5.4-mini",
             usage_event_key=uuid.uuid4().hex,
@@ -299,7 +300,7 @@ async def test_failed_input_estimate_never_creates_attempt_or_hold(monkeypatch, 
 
         monkeypatch.setattr(litellm_transport.litellm, "token_counter", count)
         with pytest.raises(llm.BudgetEnforcementUnavailable, match="could not estimate request input tokens"):
-            await llm.arm_provider_dispatch_accounting(
+            await dispatch_admission.arm_provider_dispatch_accounting(
                 tenant_id="budget-disposable",
                 model="openai/gpt-5.4-mini",
                 usage_event_key=uuid.uuid4().hex,
@@ -328,7 +329,7 @@ async def test_dispatch_gate_denies_then_allows_after_cap_increase_without_reset
         fence = await deliver_funder_policy_change(sessions, authority, change_id=change)
 
         async def dispatch():
-            return await llm.arm_provider_dispatch_accounting(
+            return await dispatch_admission.arm_provider_dispatch_accounting(
                 tenant_id="budget-disposable",
                 model="openai/gpt-5.4-mini",
                 usage_event_key=uuid.uuid4().hex,
@@ -367,7 +368,7 @@ async def test_enabled_dispatch_does_not_fall_back_when_runtime_authority_is_mis
     async with recovery_stack(monkeypatch) as (sessions, _, context, _, _):
         monkeypatch.setattr(funder_runtime.funder_runtime, "authority", None)
         with pytest.raises(llm.BudgetEnforcementUnavailable):
-            await llm.arm_provider_dispatch_accounting(
+            await dispatch_admission.arm_provider_dispatch_accounting(
                 tenant_id="budget-disposable",
                 model="openai/gpt-5.4-mini",
                 usage_event_key=uuid.uuid4().hex,
@@ -426,7 +427,7 @@ async def test_concurrent_pooled_chats_share_one_cap_without_blocking_independen
 
             async def dispatch(context):
                 try:
-                    attempt = await llm.arm_provider_dispatch_accounting(
+                    attempt = await dispatch_admission.arm_provider_dispatch_accounting(
                         tenant_id="budget-disposable",
                         model="openai/gpt-5.4-mini",
                         usage_event_key=uuid.uuid4().hex,

@@ -3,13 +3,12 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 
-from framework.billing import provider_dispatch_attempt as dispatch, usage_recording
+from framework.billing import dispatch_admission, provider_dispatch_attempt as dispatch, usage_recording
 from framework.billing.attempt_price_snapshot import AttemptPriceSnapshot
 from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.budget.context import BudgetContext, BudgetSubject
 from framework.database.connection import get_async_session
-from framework.llm import litellm_service
 from framework.llm.providers import litellm_transport
 from framework.observability.usage_context import LLMUsageContext
 from tests.fixtures.provider_prices import captured_chat_price_snapshot
@@ -84,7 +83,7 @@ async def test_dispatch_arm_admits_attempt_with_redacted_evidence(
 
     from tests.component.llm.test_litellm_service_core import _local_charge_plan
 
-    result = await litellm_service.arm_provider_dispatch_accounting(
+    result = await dispatch_admission.arm_provider_dispatch_accounting(
         charge_plan=_local_charge_plan("openai/gpt-5.4-mini"),
         tenant_id="tenant-a",
         model="openai/gpt-5.4-mini",

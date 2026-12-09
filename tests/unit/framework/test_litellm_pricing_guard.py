@@ -88,7 +88,7 @@ _RAW_PAID_TRANSPORT_OWNERS = {
     ("framework/llm/providers/litellm_transport.py", "litellm.acompletion"): Counter({"_dispatch": 1}),
     ("framework/llm/providers/litellm_transport.py", "send"): Counter({"send_response": 1}),
     ("framework/llm/providers/litellm_transport.py", "litellm.arerank"): Counter({"send_rerank": 1}),
-    ("framework/llm/litellm_service.py", "arm_provider_dispatch_accounting"): Counter(
+    ("framework/llm/litellm_service.py", "dispatch_admission.arm_provider_dispatch_accounting"): Counter(
         {
             "create_response/prepare_response_attempt": 1,
             "create_chat_completion/prepare_chat_attempt": 1,
@@ -213,7 +213,7 @@ def _resolved_credentials():
 def isolate_provider_dispatch_intent():
     with (
         patch(
-            "framework.llm.litellm_service.arm_provider_dispatch_accounting",
+            "framework.billing.dispatch_admission.arm_provider_dispatch_accounting",
             new=AsyncMock(return_value=None),
         ),
         patch(
@@ -318,7 +318,7 @@ async def test_create_chat_completion_blocks_unpriced_service_tier_before_provid
     with (
         patch("framework.llm.litellm_service.resolve_tenant_model", new_callable=AsyncMock, side_effect=_identity),
         patch(
-            "framework.llm.litellm_service.capture_provider_charge_plan",
+            "framework.billing.provider_charge_plan.capture_provider_charge_plan",
             new=AsyncMock(side_effect=ModelPricingMissingError("gemini/gemini-3.1-pro-preview")),
         ) as capture_charge_plan,
         patch("litellm.acompletion", new_callable=AsyncMock) as acompletion,
@@ -352,7 +352,7 @@ async def test_create_response_blocks_unpriced_service_tier_before_provider_call
     with (
         patch("framework.llm.litellm_service.resolve_tenant_model", new_callable=AsyncMock, side_effect=_identity),
         patch(
-            "framework.llm.litellm_service.capture_provider_charge_plan",
+            "framework.billing.provider_charge_plan.capture_provider_charge_plan",
             new=AsyncMock(side_effect=ModelPricingMissingError("openai/gpt-5.5")),
         ) as capture_charge_plan,
         patch("framework.llm.providers.litellm_transport.litellm.aresponses", new_callable=AsyncMock) as aresponses,
@@ -417,7 +417,7 @@ async def test_non_stream_provider_failure_exits_tracing_span_with_redacted_exce
         patch("framework.llm.litellm_service.finish_llm_span"),
         patch("framework.llm.litellm_service.annotate_llmobs_span"),
         patch("framework.llm.litellm_service.start_span", return_value=span_context),
-        patch("framework.llm.litellm_service.record_provider_attempt_failure", new=AsyncMock()) as failed_attempt,
+        patch("framework.billing.usage_recording.record_provider_attempt_failure", new=AsyncMock()) as failed_attempt,
         patch(
             "framework.llm.providers.litellm_transport.litellm.acompletion",
             new=AsyncMock(side_effect=RuntimeError(f"provider failed api_key={secret}")),
@@ -548,7 +548,7 @@ async def test_stream_open_requests_usage_and_unstarted_close_parks_uncertain_sp
             "framework.llm.litellm_service.admit_llm_request",
             new=AsyncMock(return_value=None),
         ),
-        patch("framework.llm.litellm_service.record_provider_attempt_failure", new=AsyncMock()) as failed_attempt,
+        patch("framework.billing.usage_recording.record_provider_attempt_failure", new=AsyncMock()) as failed_attempt,
         patch("framework.llm.providers.litellm_transport.install_shared_http_client"),
         patch("framework.llm.providers.litellm_transport.install_shared_responses_client"),
         patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _model, **params: params),
@@ -635,7 +635,7 @@ async def test_chat_stream_unstarted_close_finishes_spans_when_settlement_fails(
             new=AsyncMock(return_value=None),
         ),
         patch(
-            "framework.llm.litellm_service.record_provider_attempt_failure",
+            "framework.billing.usage_recording.record_provider_attempt_failure",
             new=AsyncMock(side_effect=RuntimeError("settlement failed")),
         ),
         patch("framework.llm.providers.litellm_transport.install_shared_http_client"),
@@ -718,7 +718,7 @@ async def test_responses_stream_unstarted_close_parks_uncertain_spend_and_finish
             "framework.llm.litellm_service.admit_llm_request",
             new=AsyncMock(return_value=None),
         ),
-        patch("framework.llm.litellm_service.record_provider_attempt_failure", new=AsyncMock()) as failed_attempt,
+        patch("framework.billing.usage_recording.record_provider_attempt_failure", new=AsyncMock()) as failed_attempt,
         patch("framework.llm.providers.litellm_transport.install_shared_http_client"),
         patch("framework.llm.providers.litellm_transport.install_shared_responses_client"),
         patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _model, **params: params),
@@ -969,7 +969,7 @@ async def test_create_chat_completion_rejects_missing_bedrock_region_before_netw
                 )
             ),
         ),
-        patch("framework.llm.litellm_service.capture_provider_charge_plan", new=capture_plan),
+        patch("framework.billing.provider_charge_plan.capture_provider_charge_plan", new=capture_plan),
         patch("framework.llm.providers.litellm_transport.litellm.acompletion", new=AsyncMock()) as acompletion,
         pytest.raises(LLMUsageAccountingError, match="source_region"),
     ):
@@ -1231,7 +1231,9 @@ def test_join_completion_text_counts_tool_call_name_once_and_arguments():
 
 @pytest.fixture(autouse=True)
 def _isolate_accounting_admission_for_provider_protocol(monkeypatch):
-    monkeypatch.setattr("framework.llm.litellm_service.require_provider_execution_accounting", lambda **_kwargs: None)
+    monkeypatch.setattr(
+        "framework.billing.usage_recording.require_provider_execution_accounting", lambda **_kwargs: None
+    )
 
 
 pytestmark = pytest.mark.usefixtures("litellm_chat_transport")

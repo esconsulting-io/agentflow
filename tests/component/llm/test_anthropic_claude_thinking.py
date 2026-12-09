@@ -65,7 +65,7 @@ async def wire_call(monkeypatch):
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
             AsyncMock(return_value=ResolvedLiteLLMCredentials(params={"api_key": "native-test-key"})),
         )
-        monkeypatch.setattr("framework.llm.litellm_service.record_llm_request_snapshot", AsyncMock())
+        monkeypatch.setattr("framework.services.llm_request_snapshot_service.record_llm_request_snapshot", AsyncMock())
         legacy = AsyncMock(side_effect=AssertionError("Native Anthropic entrypoint reached LiteLLM transport"))
         monkeypatch.setattr("framework.llm.providers.litellm_transport.litellm.acompletion", legacy)
         monkeypatch.setattr("framework.billing.usage_recording.record_llm_usage_event", AsyncMock(return_value=True))

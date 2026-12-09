@@ -298,7 +298,7 @@ def _patched_chat_completion(
 
     with (
         patch(
-            "framework.llm.litellm_service.chat_adapter_for_model",
+            "framework.llm.providers.chat.chat_adapter_for_model",
             side_effect=lambda model: (
                 LiteLLMChatAdapter() if model.startswith("xai/") else chat_adapter_for_model(model)
             ),
@@ -346,7 +346,7 @@ def _patched_service_dependencies(handler, *, model: str):
             "framework.llm.litellm_service.admit_llm_request",
             new=AsyncMock(return_value=SimpleNamespace(has_reservations=False)),
         ),
-        patch("framework.llm.litellm_service.record_llm_request_snapshot", new=AsyncMock()),
+        patch("framework.services.llm_request_snapshot_service.record_llm_request_snapshot", new=AsyncMock()),
         patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()) as usage_recorder,
     ):
         yield usage_recorder
@@ -478,7 +478,10 @@ def _captured_request_snapshot(captured: dict) -> Iterator[None]:
     async def _record(**kwargs):
         captured.update(kwargs.get("params") or {})
 
-    with patch("framework.llm.litellm_service.record_llm_request_snapshot", new=AsyncMock(side_effect=_record)):
+    with patch(
+        "framework.services.llm_request_snapshot_service.record_llm_request_snapshot",
+        new=AsyncMock(side_effect=_record),
+    ):
         yield
 
 

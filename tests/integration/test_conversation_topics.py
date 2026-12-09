@@ -388,7 +388,7 @@ async def test_haiku_preflight_preserves_unpaid_conversation(conversation, monke
     )
     model = TenantLLMService.helper_model_for_policy(policy, helpers, AgentFlowLLMHelper.CONVERSATION_TOPICS)
     assert model is not None
-    monkeypatch.setattr(llm, "require_provider_execution_accounting", lambda **_: None)
+    monkeypatch.setattr("framework.billing.usage_recording.require_provider_execution_accounting", lambda **_: None)
     admission = AsyncMock(side_effect=runner.BudgetLimitReached())
     monkeypatch.setattr(llm, "_resolve_dispatch_credentials", admission)
     provider = AsyncMock()

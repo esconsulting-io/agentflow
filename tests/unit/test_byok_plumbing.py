@@ -1256,7 +1256,7 @@ class TestAutoResolveTenantId:
                 return_value=_TEST_CREDENTIALS,
             ),
             patch(
-                "framework.llm.litellm_service.capture_provider_charge_plan",
+                "framework.billing.provider_charge_plan.capture_provider_charge_plan",
                 new_callable=AsyncMock,
                 return_value=ProviderChargePlan(
                     installation_id="installation-test",

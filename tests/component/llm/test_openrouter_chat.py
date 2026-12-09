@@ -38,7 +38,7 @@ async def send_chat(monkeypatch):
         "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
         AsyncMock(return_value=ResolvedLiteLLMCredentials(params={"api_key": "native-test-key"})),
     )
-    monkeypatch.setattr("framework.llm.litellm_service.record_llm_request_snapshot", AsyncMock())
+    monkeypatch.setattr("framework.services.llm_request_snapshot_service.record_llm_request_snapshot", AsyncMock())
     monkeypatch.setattr("framework.billing.usage_recording.record_llm_usage_event", AsyncMock())
     monkeypatch.setattr("framework.llm.litellm_service.admit_llm_request", AsyncMock(return_value=None))
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:

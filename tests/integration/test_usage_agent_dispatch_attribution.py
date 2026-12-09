@@ -8,9 +8,9 @@ import httpx
 import pytest
 import sqlalchemy as sa
 
+from framework.billing import dispatch_admission
 from framework.billing.provider_dispatch_attempt import load_provider_dispatch_attempt
 from framework.database.connection import get_current_tenant, get_database
-from framework.llm import litellm_service
 from framework.models.executable import EventMetadata
 from framework.services.outbox_service import drain_outbox
 from tests.integration.test_agent_lab_durable_dispatch import fake_lab_provider  # noqa: F401
@@ -27,7 +27,7 @@ async def test_native_dispatch_captures_agent_before_later_context_changes(chat,
     model = "openrouter/anthropic/claude-sonnet-4.6"
     monkeypatch.setenv("OPENROUTER_API_KEY", "local-attribution-wire-key")
     await database.update_agent(agent_id, {"llm_config": {"model": model}})
-    real_arm = litellm_service.arm_provider_dispatch_accounting
+    real_arm = dispatch_admission.arm_provider_dispatch_accounting
     dispatches = []
 
     async def arm(**kwargs):
@@ -35,7 +35,7 @@ async def test_native_dispatch_captures_agent_before_later_context_changes(chat,
         dispatches.append((attempt, kwargs["context"]))
         return attempt
 
-    monkeypatch.setattr(litellm_service, "arm_provider_dispatch_accounting", arm)
+    monkeypatch.setattr("framework.billing.dispatch_admission.arm_provider_dispatch_accounting", arm)
 
     async def transport(request):
         assert request.url.host == "openrouter.ai"

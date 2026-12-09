@@ -14,6 +14,7 @@ import sqlalchemy as sa
 
 from app.endpoints import budget
 from config import settings as config
+from framework.billing import dispatch_admission
 from framework.budget import funder_runtime
 from framework.budget.policy import BudgetPolicyDocument
 from framework.budget.policy_store import ensure_budget_policy_in_session
@@ -66,7 +67,7 @@ async def admin_budget_api(monkeypatch):
         app.dependency_overrides[budget.resolve_scoped_budget_principal] = lambda: principal
 
         async def dispatch(max_tokens):
-            return await llm.arm_provider_dispatch_accounting(
+            return await dispatch_admission.arm_provider_dispatch_accounting(
                 tenant_id="budget-disposable",
                 model="openai/gpt-5.4-mini",
                 usage_event_key=uuid.uuid4().hex,

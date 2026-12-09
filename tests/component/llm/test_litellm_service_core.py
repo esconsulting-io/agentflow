@@ -258,7 +258,7 @@ def accounted_service(monkeypatch):
             attempt_id="protocol-dispatch", tenant_id=kwargs["tenant_id"], usage_event_key=kwargs["usage_event_key"]
         )
 
-    monkeypatch.setattr("framework.llm.litellm_service.arm_provider_dispatch_accounting", enrolled_attempt)
+    monkeypatch.setattr("framework.billing.dispatch_admission.arm_provider_dispatch_accounting", enrolled_attempt)
     return _protocol_service()
 
 
@@ -1374,7 +1374,9 @@ async def _chat_completion_request(
 )
 async def test_openai_reasoning_completion_preserves_native_limits_and_effort(service, model):
     """Helpers must send native reasoning controls even before LiteLLM recognizes a release."""
-    with patch("framework.llm.litellm_service.record_llm_request_snapshot", new_callable=AsyncMock) as snapshot:
+    with patch(
+        "framework.services.llm_request_snapshot_service.record_llm_request_snapshot", new_callable=AsyncMock
+    ) as snapshot:
         request, _ = await _chat_completion_request(
             service,
             model,
@@ -1988,7 +1990,7 @@ async def test_non_stream_openrouter_records_provider_reported_actual_cost(accou
         patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
         patch("framework.database.connection.tenant_context", fake_tenant_context),
         patch(
-            "framework.llm.litellm_service.record_llm_request_snapshot",
+            "framework.services.llm_request_snapshot_service.record_llm_request_snapshot",
             new=AsyncMock(return_value=None),
         ),
         patch(
@@ -2061,7 +2063,7 @@ async def test_non_stream_paid_call_without_an_exact_price_retains_unknown_dispa
         patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
         patch("framework.database.connection.tenant_context", fake_tenant_context),
         patch(
-            "framework.llm.litellm_service.record_llm_request_snapshot",
+            "framework.services.llm_request_snapshot_service.record_llm_request_snapshot",
             new=AsyncMock(return_value=None),
         ),
         patch(
@@ -2697,7 +2699,7 @@ async def test_streaming_slot_released_when_open_cancelled(service, fake_tenant_
     fake_tenant_llm.model = resolved_model
     with (
         patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-        patch("framework.llm.litellm_service.arm_provider_dispatch_accounting", new=arm_dispatch),
+        patch("framework.billing.dispatch_admission.arm_provider_dispatch_accounting", new=arm_dispatch),
     ):
         mock_litellm.acompletion = AsyncMock(side_effect=_cancelled_open)
         with pytest.raises(asyncio.CancelledError):
@@ -2755,8 +2757,8 @@ async def test_inherited_root_cannot_dispatch_after_waiting_for_provider_admissi
     with (
         patch("framework.llm.providers.litellm_transport.litellm") as chat_provider,
         patch("framework.llm.providers.litellm_transport.litellm") as responses_provider,
-        patch("framework.llm.litellm_service.arm_provider_dispatch_accounting", new=arm_dispatch),
-        patch("framework.llm.litellm_service.record_provider_attempt_failure", new=failed_attempt),
+        patch("framework.billing.dispatch_admission.arm_provider_dispatch_accounting", new=arm_dispatch),
+        patch("framework.billing.usage_recording.record_provider_attempt_failure", new=failed_attempt),
     ):
         chat_provider.acompletion = AsyncMock(side_effect=AssertionError("stale root reached provider"))
         responses_provider.aresponses = AsyncMock(side_effect=AssertionError("stale root reached provider"))
@@ -3299,10 +3301,12 @@ async def test_transient_rate_limit_retried_by_jittered_layer_and_litellm_retrie
         patch("framework.llm.litellm_service.LLM_STREAM_RETRY_BASE_DELAY", 0.001),
         patch("framework.llm.litellm_service.LLM_STREAM_RETRY_MAX_DELAY", 0.01),
         patch("framework.llm.litellm_service.LLM_STREAM_IDLE_TIMEOUT", 0.25),
-        patch("framework.llm.litellm_service.arm_provider_dispatch_accounting", new=arm_dispatch),
+        patch("framework.billing.dispatch_admission.arm_provider_dispatch_accounting", new=arm_dispatch),
         patch("framework.llm.providers.litellm_transport.shared_request_client", side_effect=handlers),
         _optb_boundary(_side_effect) as mock_litellm,
-        patch("framework.llm.litellm_service.record_llm_request_snapshot", new_callable=AsyncMock) as snapshots,
+        patch(
+            "framework.services.llm_request_snapshot_service.record_llm_request_snapshot", new_callable=AsyncMock
+        ) as snapshots,
     ):
         response_metadata: dict[str, object] = {}
         stream = await service.create_chat_completion(
@@ -3604,7 +3608,9 @@ async def test_interrupted_terminal_drain_still_records_accounting(service, drai
 
     with (
         patch("framework.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as usage_event,
-        patch("framework.llm.litellm_service.record_provider_dispatch_unknown", new_callable=AsyncMock) as unknown,
+        patch(
+            "framework.billing.provider_dispatch_attempt.record_provider_dispatch_unknown", new_callable=AsyncMock
+        ) as unknown,
     ):
         await anext(wrapped)
         closing = asyncio.create_task(wrapped.aclose())
@@ -3715,7 +3721,9 @@ async def test_chat_snapshot_provider_request_records_the_wire_payload(service):
     with (
         _optb_boundary(_side_effect) as mock_litellm,
         patch("framework.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
-        patch("framework.llm.litellm_service.record_llm_request_snapshot", new=AsyncMock()) as snapshot,
+        patch(
+            "framework.services.llm_request_snapshot_service.record_llm_request_snapshot", new=AsyncMock()
+        ) as snapshot,
     ):
         stream = await service.create_chat_completion(
             messages=messages,

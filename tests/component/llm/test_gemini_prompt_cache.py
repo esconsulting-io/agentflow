@@ -80,14 +80,14 @@ def _non_stream_dispatch():
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials", new=AsyncMock(return_value=credentials)
         ),
         patch(
-            "framework.llm.litellm_service.capture_provider_charge_plan",
+            "framework.billing.provider_charge_plan.capture_provider_charge_plan",
             new=AsyncMock(return_value=_local_charge_plan()),
         ),
         patch(
             "framework.llm.litellm_service.admit_llm_request",
             new=AsyncMock(return_value=None),
         ),
-        patch("framework.llm.litellm_service.record_llm_request_snapshot", new=AsyncMock()),
+        patch("framework.services.llm_request_snapshot_service.record_llm_request_snapshot", new=AsyncMock()),
         patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()) as usage_event,
     ):
         yield mock_litellm, usage_event

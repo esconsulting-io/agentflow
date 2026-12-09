@@ -293,7 +293,9 @@ def _assert_provider_request_setup(
 def trace_provider_credentials(monkeypatch):
     credentials = ResolvedLiteLLMCredentials(billing_scope_id="trace-provider", credential_version_id="trace-version")
     monkeypatch.setattr(litellm_service, "resolve_tenant_litellm_credentials", AsyncMock(return_value=credentials))
-    monkeypatch.setattr(litellm_service, "arm_provider_dispatch_accounting", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        "framework.billing.dispatch_admission.arm_provider_dispatch_accounting", AsyncMock(return_value=None)
+    )
     monkeypatch.setattr(usage_recording, "record_llm_usage_event", AsyncMock())
 
 
@@ -416,4 +418,6 @@ async def test_chat_completions_path_records_open_provider_stream_in_its_own_sec
 
 @pytest.fixture(autouse=True)
 def _isolate_accounting_admission_for_provider_protocol(monkeypatch):
-    monkeypatch.setattr("framework.llm.litellm_service.require_provider_execution_accounting", lambda **_kwargs: None)
+    monkeypatch.setattr(
+        "framework.billing.usage_recording.require_provider_execution_accounting", lambda **_kwargs: None
+    )

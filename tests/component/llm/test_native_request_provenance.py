@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
-from framework.billing import usage_recording
+from framework.billing import dispatch_admission, usage_recording
 from framework.llm.litellm_service import LiteLLMService, reasoning_provenance
 from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS, ResolvedTenantModel, TenantModelPolicy
 from framework.vision.attachment_images import image_parts_as_references
@@ -32,14 +32,14 @@ async def exercise_native_request_provenance(model, monkeypatch, *, persist=None
 
     receipts, wire, admitted = [], [], []
     requested_model = "openai/gpt-5.4-mini" if not stream else model
-    original_admit = litellm_service.arm_provider_dispatch_accounting
+    original_admit = dispatch_admission.arm_provider_dispatch_accounting
 
     async def admit(**kwargs):
         assert (kwargs["requested_model_name"], kwargs["resolved_model_name"]) == (requested_model, model)
         admitted.append(kwargs["usage_event_key"])
         return await original_admit(**kwargs)
 
-    monkeypatch.setattr(litellm_service, "arm_provider_dispatch_accounting", admit)
+    monkeypatch.setattr("framework.billing.dispatch_admission.arm_provider_dispatch_accounting", admit)
     pixel = "dW5pcXVlLXByaXZhdGUtcGl4ZWxz"
     messages = [
         {
@@ -164,7 +164,7 @@ async def exercise_native_request_provenance(model, monkeypatch, *, persist=None
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
         monkeypatch.setattr("framework.llm.providers.chat.get_shared_http_client", lambda: client)
-        monkeypatch.setattr(litellm_service, "record_llm_request_snapshot", record)
+        monkeypatch.setattr("framework.services.llm_request_snapshot_service.record_llm_request_snapshot", record)
         # This fixture owns wire/provenance behavior, not execution-charge settlement.
         monkeypatch.setattr(usage_recording, "record_llm_usage_event", AsyncMock())
         monkeypatch.setattr(
@@ -221,7 +221,6 @@ async def exercise_native_request_provenance(model, monkeypatch, *, persist=None
 
 async def test_native_capture_rechecks_root_authority_before_http(monkeypatch):
     from framework.execution.root_turn_authority import RootTurnAuthorityLost
-    from framework.llm import litellm_service
 
     captured = False
 
@@ -236,7 +235,7 @@ async def test_native_capture_rechecks_root_authority_before_http(monkeypatch):
     async def must_not_send(*args, **kwargs):
         pytest.fail("The expired root must not reach the HTTP transport")
 
-    monkeypatch.setattr(litellm_service, "check_current_root_turn", check)
+    monkeypatch.setattr("framework.execution.root_turn_authority.check_current_root_turn", check)
     monkeypatch.setattr(httpx.AsyncClient, "send", must_not_send)
     with pytest.raises(RootTurnAuthorityLost, match="writer expired"):
         await exercise_native_request_provenance(

@@ -12,6 +12,7 @@ from config import settings as config
 from framework.batch import processor, provider_batch_pricing
 from framework.batch.job_store import BatchJobOwnership
 from framework.batch.models import CompletionRequest
+from framework.billing import provider_charge_plan as charge_plans
 from framework.billing.attempt_price_snapshot import AttemptPriceSnapshot
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.budget.funder_policy_changes import deliver_funder_policy_change, prepare_funder_policy_change_in_session
@@ -50,7 +51,7 @@ def _request() -> CompletionRequest:
 async def _admit(monkeypatch, context) -> tuple[llm.ProviderChargePlan, llm.ProviderDispatchAttempt]:
     monkeypatch.setattr(processor, "_provider_batch_job_context", AsyncMock(return_value=(context, None)))
     monkeypatch.setattr(processor, "_provider_batch_usage_context", AsyncMock(return_value=(context, None, False)))
-    charge_plan = await llm.capture_provider_charge_plan(
+    charge_plan = await charge_plans.capture_provider_charge_plan(
         model=_MODEL,
         operation="chat_completion",
         credentials=_resolved_credentials({"api_key": "captured-key"}),

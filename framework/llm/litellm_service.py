@@ -71,12 +71,17 @@ from config.settings import (
     LLM_STREAM_TERMINAL_RECEIPT_TIMEOUT,
     REDIS_URL,
 )
-from framework.billing import usage_recording
+from framework.billing import (
+    dispatch_admission,
+    provider_charge_plan as charge_plans,
+    provider_dispatch_attempt as dispatch_attempts,
+    provider_usage_pricing,
+    usage_recording,
+)
 from framework.billing.bedrock_billing_dimensions import (
     BedrockBillingDimensionError,
     bedrock_billing_dimensions,
 )
-from framework.billing.dispatch_admission import arm_provider_dispatch_accounting
 from framework.billing.errors import (
     LLMUsageAccountingError,
     ModelPricingMissingError as ModelPricingMissingError,
@@ -91,11 +96,8 @@ from framework.billing.execution_charges import (
 from framework.billing.pricing import (
     get_pricing_version,
 )
-from framework.billing.provider_charge_plan import ProviderChargePlan, capture_provider_charge_plan
-from framework.billing.provider_dispatch_attempt import (
-    ProviderDispatchAttempt,
-    record_provider_dispatch_unknown,
-)
+from framework.billing.provider_charge_plan import ProviderChargePlan
+from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
 from framework.billing.provider_receipts import (
     ProviderCostReceipt,
     openrouter_generation_id,
@@ -104,7 +106,6 @@ from framework.billing.provider_receipts import (
 )
 from framework.billing.provider_usage_pricing import (
     charge_rate_card_id,
-    priced_execution_breakdown,
     provider_cost_receipt_or_none,
     read_provider_service_tier,
     response_model_name,
@@ -121,8 +122,6 @@ from framework.billing.usage_recording import (
     CostAmount,
     _decimal_cost,
     _resolve_usage_conversation_id,
-    record_provider_attempt_failure,
-    require_provider_execution_accounting,
     resolve_usage_event_key,
 )
 
@@ -140,7 +139,7 @@ from framework.context.tool_context import (
     get_tenant_id,
 )
 from framework.database.connection import require_matching_tenant_identity
-from framework.execution.root_turn_authority import check_current_root_turn
+from framework.execution import root_turn_authority
 from framework.llm._prompt_cache import (
     _apply_anthropic_history_cache,
     _apply_anthropic_prompt_cache,
@@ -179,11 +178,11 @@ from framework.llm.provider_request_ledger import (
     ProviderRequestLedger,
     attempt_usage_event_key,
 )
+from framework.llm.providers import chat as chat_adapters
 from framework.llm.providers.chat import (
     JSON_OBJECT_INSTRUCTION,
     ChatRequest,
     InputTokenCounter,
-    chat_adapter_for_model,
     with_json_object_instruction,
 )
 from framework.llm.providers.errors import (
@@ -258,8 +257,8 @@ from framework.observability.usage_context import (
     llm_metrics_context,
 )
 from framework.security.redaction import redact_text
+from framework.services import llm_request_snapshot_service
 from framework.services.llm_parameter_receipts import dispatched_generation_parameters
-from framework.services.llm_request_snapshot_service import record_llm_request_snapshot
 from framework.services.service_registry import ServiceRegistry
 from framework.services.tenant_llm_service import (
     ResolvedLiteLLMCredentials,
@@ -1669,7 +1668,7 @@ async def _capture_chat_charge_plan(
     native_compaction: bool = False,
 ) -> ProviderChargePlan:
     """Price the selected wire request before either chat transport dispatches it."""
-    return await capture_provider_charge_plan(
+    return await charge_plans.capture_provider_charge_plan(
         model=model,
         operation="chat_completion",
         credentials=credentials,
@@ -1737,7 +1736,8 @@ async def _record_dispatched_charge_unknown(
     if attempt is None or not isinstance(error, ProviderChargeUnknownError):
         return
     try:
-        await await_cancellation_safe(record_provider_dispatch_unknown(attempt, reason=type(error).__name__))
+        unknown = dispatch_attempts.record_provider_dispatch_unknown(attempt, reason=type(error).__name__)
+        await await_cancellation_safe(unknown)
     except Exception as record_error:  # noqa: BLE001 - the accounting failure itself must still surface.
         # Recovery parks a still-dispatchable attempt as unknown after its window.
         logger.error(
@@ -2500,7 +2500,7 @@ def _request_ledger(**fields: Any) -> ProviderRequestLedger:
     """Bind this module's recorders and clock, so a request's accounting goes through the names callers patch."""
     return ProviderRequestLedger(
         **fields,
-        record_failure=record_provider_attempt_failure,
+        record_failure=usage_recording.record_provider_attempt_failure,
         record_usage=record_raw_chat_completion_usage,
         clock=time.perf_counter,
     )
@@ -2535,7 +2535,7 @@ class LiteLLMService:
         No generation, paid-attempt ledger or implicit retry is involved. Ordinary
         history fitting and prompt refresh must keep using the local estimator.
         """
-        adapter = chat_adapter_for_model(model)
+        adapter = chat_adapters.chat_adapter_for_model(model)
         if not isinstance(adapter, InputTokenCounter):
             raise ValueError("The selected model does not support provider token counting")
         prepared, credentials = await _prepare_dispatch_messages(
@@ -2782,7 +2782,7 @@ class LiteLLMService:
             accounting_model = observed_model
             if model and billable_final:
                 captured_receipt = response_metadata.get("_provider_cost_receipt")
-                breakdown, accounting_model, _ = priced_execution_breakdown(
+                breakdown, accounting_model, _ = provider_usage_pricing.priced_execution_breakdown(
                     requested_model=model,
                     charge_plan=charge_plan,
                     tenant_id=tenant_id,
@@ -2817,7 +2817,7 @@ class LiteLLMService:
                 # exposure stays durable as ``unknown`` with its hold. A usage row
                 # here would carry no charge and no terminal outcome, which the
                 # ledger rejects on every outbox retry.
-                await record_provider_dispatch_unknown(
+                await dispatch_attempts.record_provider_dispatch_unknown(
                     provider_dispatch_attempt,
                     reason="stream_ended_without_charge_evidence",
                     incomplete_usage={
@@ -3823,7 +3823,7 @@ class LiteLLMService:
             raise ValueError("Model must be specified")
         if tenant_id is None:
             tenant_id = get_tenant_id()
-        require_provider_execution_accounting(enabled=True, tenant_id=tenant_id)
+        usage_recording.require_provider_execution_accounting(enabled=True, tenant_id=tenant_id)
         if response_metadata is None:
             response_metadata = {}
         return effective_request_timeout, tenant_id, response_metadata
@@ -3962,7 +3962,7 @@ class LiteLLMService:
             reasoning_decision=reasoning_decision.reason,
         )
 
-        chat_adapter = chat_adapter_for_model(target_model)
+        chat_adapter = chat_adapters.chat_adapter_for_model(target_model)
 
         working_messages = (
             with_json_object_instruction(messages)
@@ -4204,7 +4204,7 @@ class LiteLLMService:
                 "record_llm_request_snapshot",
                 "Record LLM request snapshot",
             ):
-                await record_llm_request_snapshot(
+                await llm_request_snapshot_service.record_llm_request_snapshot(
                     tenant_id=tenant_id,
                     context=context,
                     usage_event_key=event_key,
@@ -4238,7 +4238,7 @@ class LiteLLMService:
                     {"method": request.method, "url": request.url, "body": request.body},
                     "native_http_json_request",
                 )
-                check_current_root_turn()  # Capture may await persistence long enough to lose the writer lease.
+                root_turn_authority.check_current_root_turn()  # Capture can await long enough to lose the lease.
 
             request = ChatRequest(
                 model=target_model,
@@ -4246,7 +4246,7 @@ class LiteLLMService:
                 client=client,
                 before_send=capture_native_request if chat_adapter.native_wire else None,
             )
-            attempt = await arm_provider_dispatch_accounting(
+            attempt = await dispatch_admission.arm_provider_dispatch_accounting(
                 context=context,
                 tenant_id=tenant_id,
                 model=target_model,
@@ -4369,7 +4369,7 @@ class LiteLLMService:
                                     chat_request, provider_dispatch_attempt = await prepare_chat_attempt(
                                         provider_event_key
                                     )
-                                    check_current_root_turn()
+                                    root_turn_authority.check_current_root_turn()
                                     provider_started = True
                                     if _on_provider_dispatch is not None:
                                         _on_provider_dispatch()
@@ -4495,7 +4495,7 @@ class LiteLLMService:
                         _cc_llmobs_span_handle = start_request_observation()
                         async with self._provider_capacity.slot(tenant_id):
                             chat_request, provider_dispatch_attempt = await prepare_chat_attempt(usage_event_key)
-                            check_current_root_turn()
+                            root_turn_authority.check_current_root_turn()
                             provider_started = True
                             if _on_provider_dispatch is not None:
                                 _on_provider_dispatch()
@@ -5613,7 +5613,7 @@ class LiteLLMService:
                 "record_llm_request_snapshot",
                 "Record LLM request snapshot",
             ):
-                await record_llm_request_snapshot(
+                await llm_request_snapshot_service.record_llm_request_snapshot(
                     tenant_id=tenant_id,
                     context=context,
                     usage_event_key=event_key,
@@ -5633,7 +5633,7 @@ class LiteLLMService:
                     },
                 )
 
-            attempt = await arm_provider_dispatch_accounting(
+            attempt = await dispatch_admission.arm_provider_dispatch_accounting(
                 context=context,
                 tenant_id=tenant_id,
                 model=target_model,
@@ -5701,7 +5701,7 @@ class LiteLLMService:
                                 path="responses_api",
                             )
                             request_params, provider_dispatch_attempt = await prepare_response_attempt(usage_event_key)
-                            check_current_root_turn()
+                            root_turn_authority.check_current_root_turn()
                             provider_started = True
                             result = await send_response(
                                 request_params, client=responses_http_client, **({"compact": True} if compact else {})
@@ -5873,7 +5873,7 @@ class LiteLLMService:
                                     provider_event_key
                                 )
                                 provider_dispatch_attempt_for_failure = provider_dispatch_attempt
-                                check_current_root_turn()
+                                root_turn_authority.check_current_root_turn()
                                 provider_started = True
                                 raw_stream = await send_response(request_params, client=responses_http_client)
                                 raw_stream = await _prime_async_stream(raw_stream)

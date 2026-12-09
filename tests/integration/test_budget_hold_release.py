@@ -20,6 +20,7 @@ import litellm
 import pytest
 import sqlalchemy as sa
 
+from framework.billing import usage_recording
 from framework.billing.attempt_funding import AttemptFundingEvidence
 from framework.billing.attempt_price_snapshot import AttemptPriceRate, AttemptPriceSnapshot
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
@@ -256,7 +257,7 @@ async def test_only_a_provider_refusal_status_releases_a_dispatched_hold_at_zero
             error = await provider_error(base_url, model, stream=stream)
             attempt = await admitted(sessions, authority, fence, context)
             before = (await authority.read(fence)).reserved_usd
-            await llm.record_provider_attempt_failure(
+            await usage_recording.record_provider_attempt_failure(
                 tenant_id=attempt.tenant_id,
                 context=None,
                 model="openai/gpt-5.4-mini",
@@ -539,7 +540,7 @@ async def test_native_encoding_failure_releases_hold_without_sending_http(monkey
         )
         with pytest.raises(ProviderRequestNotSent, match="Unsupported Anthropic request parameters: seed") as raised:
             await AnthropicChatAdapter().complete(request)
-        await llm.record_provider_attempt_failure(
+        await usage_recording.record_provider_attempt_failure(
             tenant_id=attempt.tenant_id,
             context=None,
             model=model,

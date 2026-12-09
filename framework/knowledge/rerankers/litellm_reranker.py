@@ -23,14 +23,17 @@ from framework.billing.provider_usage_pricing import (
     rate_card_accounting_model_name,
     response_model_name,
 )
-from framework.billing.usage_recording import record_llm_usage_event, record_provider_attempt_failure
+from framework.billing.usage_recording import (
+    record_llm_usage_event,
+    record_provider_attempt_failure,
+    require_provider_execution_accounting,
+)
 from framework.context.tool_context import get_tenant_id
 from framework.knowledge.base import Document
 from framework.knowledge.exceptions import VectorDBError
 from framework.llm.litellm_service import (
     admit_llm_request,
     attach_provider_request_correlation,
-    require_provider_execution_accounting,
 )
 from framework.llm.operation_catalog import DEFAULT_RERANKER_MODEL
 from framework.llm.providers.errors import provider_rejection_proves_no_spend

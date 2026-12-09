@@ -18,7 +18,11 @@ from framework.billing.provider_charge_plan import ProviderChargePlan, capture_p
 from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
 from framework.billing.provider_receipts import requires_exact_provider_cost_receipt
 from framework.billing.provider_usage_recording import record_raw_embedding_usage
-from framework.billing.usage_recording import record_llm_usage_event, record_provider_attempt_failure
+from framework.billing.usage_recording import (
+    record_llm_usage_event,
+    record_provider_attempt_failure,
+    require_provider_execution_accounting,
+)
 from framework.context.tool_context import get_tenant_id
 from framework.llm.embedding_dimensions import (
     embedding_model_accepts_dimensions,
@@ -29,7 +33,6 @@ from framework.llm.litellm_errors import is_litellm_exception
 from framework.llm.litellm_service import (
     admit_llm_request,
     attach_provider_request_correlation,
-    require_provider_execution_accounting,
 )
 from framework.llm.providers.embeddings import aembedding_with_exact_provider_receipt
 from framework.llm.providers.errors import interactive_retryable_errors, provider_rejection_proves_no_spend

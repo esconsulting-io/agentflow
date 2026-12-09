@@ -2252,7 +2252,9 @@ class TestCreateResponse:
 
         with (
             patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-            patch("framework.llm.litellm_service.record_llm_request_snapshot", new=AsyncMock()) as snapshot,
+            patch(
+                "framework.services.llm_request_snapshot_service.record_llm_request_snapshot", new=AsyncMock()
+            ) as snapshot,
         ):
             mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
             mock_litellm.num_retries = 3
@@ -3820,7 +3822,7 @@ class TestCreateResponseLLMObs:
 
         with (
             patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-            patch("framework.llm.litellm_service.arm_provider_dispatch_accounting", new=arm_dispatch),
+            patch("framework.billing.dispatch_admission.arm_provider_dispatch_accounting", new=arm_dispatch),
             patch(
                 "framework.llm.litellm_service.annotation_context",
                 side_effect=fake_annotation_context,

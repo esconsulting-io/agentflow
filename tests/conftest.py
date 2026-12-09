@@ -691,11 +691,10 @@ def admitted_budget_context(monkeypatch):
     async def _admit_without_reservation(**_kwargs):
         return None
 
-    for module in (
-        "framework.llm.litellm_service",
-        "framework.knowledge.embedders.litellm_embedder",
-    ):
+    # The chat service reaches both through their billing modules; the embedder imports them by name.
+    for module in ("framework.billing.dispatch_admission", "framework.knowledge.embedders.litellm_embedder"):
         monkeypatch.setattr(f"{module}.arm_provider_dispatch_accounting", _admit_without_reservation)
+    for module in ("framework.billing.usage_recording", "framework.knowledge.embedders.litellm_embedder"):
         monkeypatch.setattr(f"{module}.require_provider_execution_accounting", lambda **_kwargs: None)
 
     with budget_context_scope(tenant_budget_context("test-tenant")):
@@ -706,8 +705,6 @@ def admitted_budget_context(monkeypatch):
 def stream_pricing_stub(monkeypatch):
     """Isolate money for stream token/trace tests; billing tests must use captured plans/receipts."""
     from unittest.mock import AsyncMock
-
-    from framework.llm import litellm_service
 
     def price(**kwargs):
         return (
@@ -725,7 +722,7 @@ def stream_pricing_stub(monkeypatch):
             None,
         )
 
-    monkeypatch.setattr(litellm_service, "priced_execution_breakdown", price)
+    monkeypatch.setattr("framework.billing.provider_usage_pricing.priced_execution_breakdown", price)
     from framework.billing import usage_recording
 
     monkeypatch.setattr(usage_recording, "record_llm_usage_event", AsyncMock(return_value=True))
@@ -742,4 +739,4 @@ def litellm_chat_transport(monkeypatch):
     def select_transport(_model):
         return LiteLLMChatAdapter()
 
-    monkeypatch.setattr("framework.llm.litellm_service.chat_adapter_for_model", select_transport)
+    monkeypatch.setattr("framework.llm.providers.chat.chat_adapter_for_model", select_transport)
