@@ -23,6 +23,7 @@ from framework.services.agent_tool_assignment_service import (
     agent_tool_catalog_from_rows,
 )
 from framework.services.tool_service import ToolData
+from framework.utils.loop_local import LoopLocal
 from framework.utils.shared_read import SharedRead
 
 _REACHABLE_AGENT_IDS = (
@@ -74,7 +75,8 @@ class AgentBuildSnapshot:
     errors: dict[str, str] = field(default_factory=dict)
 
 
-_inflight: dict[tuple[asyncio.AbstractEventLoop, int, str | None, str], SharedRead[AgentBuildSnapshot]] = {}
+# Per loop: the shared read each (database, tenant, root) currently has in flight.
+_inflight: LoopLocal[dict[tuple[int, str | None, str], SharedRead[AgentBuildSnapshot]]] = LoopLocal(dict)
 
 
 async def load_agent_build_snapshot(db: Any, root_id: str) -> AgentBuildSnapshot:
@@ -84,18 +86,19 @@ async def load_agent_build_snapshot(db: Any, root_id: str) -> AgentBuildSnapshot
     current authority. Cancelling one waiter keeps a needed shared read alive;
     cancelling the final waiter cancels and drains its DB task.
     """
-    key = (asyncio.get_running_loop(), id(db), get_current_tenant(), root_id)
-    pending = _inflight.get(key)
+    inflight = _inflight.get()
+    key = (id(db), get_current_tenant(), root_id)
+    pending = inflight.get(key)
     if pending is None or pending.closing or pending.task.done():
         pending = SharedRead(asyncio.create_task(_read_agent_build_snapshot(db, root_id)))
-        _inflight[key] = pending
+        inflight[key] = pending
     try:
         async with pending.join() as snapshot:
             # Earlier waiters receive copies; the final waiter owns the original.
             return snapshot if pending.waiters == 1 else deepcopy(snapshot)
     finally:
-        if pending.waiters == 0 and _inflight.get(key) is pending:
-            del _inflight[key]
+        if pending.waiters == 0 and inflight.get(key) is pending:
+            del inflight[key]
 
 
 async def _read_agent_build_snapshot(db: Any, root_id: str) -> AgentBuildSnapshot:

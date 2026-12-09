@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
 import hashlib
 from pathlib import Path
 import shutil
@@ -39,7 +38,7 @@ from framework.knowledge.sources.slide_asset_keys import ASSET_SUFFIX as ASSET_S
 from framework.knowledge.sources.slide_errors import SlidePreparationError
 from framework.services.s3_service import get_s3_service, is_s3_object_missing_error
 from framework.utils.async_tasks import await_cancellation_safe
-from framework.utils.loop_local import LoopLocal
+from framework.utils.loop_local import LoopKeyed, LoopLocal
 
 MAX_VIEW_PAGES = 8
 # Conversion/OCR is CPU-heavy. Bound it independently from provider concurrency.
@@ -50,27 +49,14 @@ def _render_capacity() -> asyncio.Semaphore:
     return _render_slots.get()
 
 
-@dataclass
-class _PreparationGate:
-    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    users: int = 0
-
-
-_preparation_gates: dict[tuple[asyncio.AbstractEventLoop, str, str], _PreparationGate] = {}
+# Per loop and (tenant, key); a gate lives while a preparation holds or waits on it.
+_preparation_gates: LoopKeyed[tuple[str, str], asyncio.Lock] = LoopKeyed(asyncio.Lock)
 
 
 @asynccontextmanager
 async def _single_flight(tenant: str, key: str) -> AsyncIterator[None]:
-    identity = (asyncio.get_running_loop(), tenant, key)
-    gate = _preparation_gates.setdefault(identity, _PreparationGate())
-    gate.users += 1
-    try:
-        async with gate.lock:
-            yield
-    finally:
-        gate.users -= 1
-        if gate.users == 0:
-            _preparation_gates.pop(identity)
+    async with _preparation_gates.get((tenant, key)):
+        yield
 
 
 def asset_key(original_key: str, original_sha256: str) -> str:
