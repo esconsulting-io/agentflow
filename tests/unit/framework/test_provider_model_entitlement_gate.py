@@ -35,8 +35,10 @@ from framework.services.tenant_llm_service import (
     TenantModelPolicyError,
     resolve_model_access_availability,
 )
+from tests.fixtures.provider_model_listing import ProviderModelListing
 
 _MODEL = "openai/gpt-5.4-mini"
+_PROVIDER_LISTING = "framework.llm.provider_model_access.get_provider_metadata_client"
 _ANTHROPIC_MODEL = "anthropic/claude-sonnet-4-6"
 _BEDROCK_PROFILE = "bedrock/us.anthropic.claude-sonnet-4-6"
 
@@ -118,8 +120,8 @@ async def test_dispatch_is_refused_before_the_provider_call_when_the_probe_exclu
             new=AsyncMock(return_value=_credentials()),
         ),
         patch(
-            "framework.llm.provider_model_access._fetch_provider_model_ids",
-            new=AsyncMock(return_value={"gpt-5.4"}),
+            "framework.llm.provider_model_access.get_provider_metadata_client",
+            ProviderModelListing({"openai": {"gpt-5.4"}}).client_for,
         ),
     ):
         # Warm the probe cache exactly as the model picker does.
@@ -172,17 +174,17 @@ async def test_exact_bedrock_profile_inventory_feeds_the_cache_only_dispatch_gat
 async def test_the_dispatch_gate_never_probes_a_provider_itself() -> None:
     """A cold cache must cost dispatch nothing -- no request, no refusal."""
     service = TenantLLMService()
-    fetch = AsyncMock(return_value={"gpt-5.4"})
+    listing = ProviderModelListing({"openai": {"gpt-5.4"}})
     with (
         patch(
             "framework.llm.provider_model_access.resolve_tenant_litellm_credentials",
             new=AsyncMock(return_value=_credentials()),
         ),
-        patch("framework.llm.provider_model_access._fetch_provider_model_ids", fetch),
+        patch(_PROVIDER_LISTING, listing.client_for),
     ):
         await service._require_provider_model_entitlement("tenant-a", _MODEL)
 
-    fetch.assert_not_awaited()
+    assert listing.total_calls == 0
 
 
 async def test_a_failed_probe_never_reports_a_model_as_excluded() -> None:
@@ -192,8 +194,8 @@ async def test_a_failed_probe_never_reports_a_model_as_excluded() -> None:
             new=AsyncMock(return_value=_credentials()),
         ),
         patch(
-            "framework.llm.provider_model_access._fetch_provider_model_ids",
-            new=AsyncMock(side_effect=OSError("provider unreachable")),
+            "framework.llm.provider_model_access.get_provider_metadata_client",
+            ProviderModelListing({"openai": OSError("provider unreachable")}).client_for,
         ),
     ):
         access = await resolve_provider_model_access(tenant_id="tenant-a", model_ids=[_MODEL])
@@ -209,7 +211,7 @@ async def test_a_failed_probe_never_reports_a_model_as_excluded() -> None:
 
 
 async def test_a_slow_provider_probe_degrades_to_unknown_rather_than_delaying_the_picker() -> None:
-    async def _never_answers(**_kwargs: object) -> set[str]:
+    async def _never_answers() -> set[str]:
         await asyncio.Event().wait()
         raise AssertionError("probe should have been abandoned")
 
@@ -218,7 +220,10 @@ async def test_a_slow_provider_probe_degrades_to_unknown_rather_than_delaying_th
             "framework.llm.provider_model_access.resolve_tenant_litellm_credentials",
             new=AsyncMock(return_value=_credentials()),
         ),
-        patch("framework.llm.provider_model_access._fetch_provider_model_ids", new=_never_answers),
+        patch(
+            "framework.llm.provider_model_access.get_provider_metadata_client",
+            ProviderModelListing({"openai": _never_answers}).client_for,
+        ),
     ):
         # The probe never answers, so any result at all proves the deadline abandoned it.
         access = await resolve_provider_model_access(
@@ -245,8 +250,8 @@ async def test_the_resolve_gate_itself_enforces_provider_entitlement() -> None:
             new=AsyncMock(return_value=_credentials()),
         ),
         patch(
-            "framework.llm.provider_model_access._fetch_provider_model_ids",
-            new=AsyncMock(return_value={"gpt-5.4"}),
+            "framework.llm.provider_model_access.get_provider_metadata_client",
+            ProviderModelListing({"openai": {"gpt-5.4"}}).client_for,
         ),
         patch.object(TenantLLMService, "_resolve_policy_model", new=AsyncMock(return_value=resolved)),
     ):

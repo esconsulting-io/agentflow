@@ -19,6 +19,7 @@ from framework.llm.provider_model_access import (
     validate_candidate_provider_credentials,
 )
 from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
+from tests.fixtures.provider_model_listing import ProviderModelListing
 
 
 def _credentials(version: str) -> ResolvedLiteLLMCredentials:
@@ -366,23 +367,16 @@ async def test_provider_inventory_distinguishes_rejected_credentials_from_unknow
 
 @pytest.mark.asyncio
 async def test_resolve_provider_model_access_survives_single_provider_probe_failure() -> None:
-    async def fake_fetch(*, tenant_id: str, provider: str, **_kwargs):
-        _ = tenant_id
-        if provider == "openai":
-            raise httpx.ConnectError("provider down")
-        if provider == "google":
-            return {"models/gemini-3.5-flash", "gemini-3.5-flash"}
-        return None
+    listing = ProviderModelListing(
+        {"openai": httpx.ConnectError("provider down"), "google": {"models/gemini-3.5-flash"}}
+    )
 
     with (
         patch(
             "framework.llm.provider_model_access.resolve_tenant_litellm_credentials",
             new=AsyncMock(return_value=_credentials("credential-v1")),
         ),
-        patch(
-            "framework.llm.provider_model_access._fetch_provider_model_ids",
-            side_effect=fake_fetch,
-        ),
+        patch("framework.llm.provider_model_access.get_provider_metadata_client", listing.client_for),
     ):
         access = await resolve_provider_model_access(
             tenant_id="tenant-a",
@@ -398,24 +392,21 @@ async def test_resolve_provider_model_access_preserves_fast_provider_when_anothe
     slow_probe_started = asyncio.Event()
     release_slow_probe = asyncio.Event()
 
-    async def fake_fetch(*, provider: str, **_kwargs):
-        if provider == "openai":
-            return {"gpt-5.5"}
-        if provider == "google":
-            slow_probe_started.set()
-            await release_slow_probe.wait()
-            return {"models/gemini-3.5-flash"}
-        return None
+    async def slow_google_listing():
+        slow_probe_started.set()
+        await release_slow_probe.wait()
+        return {"models/gemini-3.5-flash"}
+
+    listing = ProviderModelListing(
+        {"openai": {"gpt-5.5"}, "google": [slow_google_listing, {"models/gemini-3.5-flash"}]}
+    )
 
     with (
         patch(
             "framework.llm.provider_model_access.resolve_tenant_litellm_credentials",
             new=AsyncMock(return_value=_credentials("credential-v1")),
         ),
-        patch(
-            "framework.llm.provider_model_access._fetch_provider_model_ids",
-            side_effect=fake_fetch,
-        ),
+        patch("framework.llm.provider_model_access.get_provider_metadata_client", listing.client_for),
     ):
         access = await resolve_provider_model_access(
             tenant_id="tenant-partial-timeout",
@@ -444,17 +435,14 @@ async def test_resolve_provider_model_access_preserves_fast_provider_when_anothe
 
 @pytest.mark.asyncio
 async def test_resolve_provider_model_access_fetches_once_per_provider() -> None:
-    fetch = AsyncMock(return_value={"gpt-5.5", "gpt-5.5-mini"})
+    listing = ProviderModelListing({"openai": {"gpt-5.5", "gpt-5.5-mini"}})
 
     with (
         patch(
             "framework.llm.provider_model_access.resolve_tenant_litellm_credentials",
             new=AsyncMock(return_value=_credentials("credential-v1")),
         ),
-        patch(
-            "framework.llm.provider_model_access._fetch_provider_model_ids",
-            fetch,
-        ),
+        patch("framework.llm.provider_model_access.get_provider_metadata_client", listing.client_for),
     ):
         access = await resolve_provider_model_access(
             tenant_id="tenant-a",
@@ -463,20 +451,20 @@ async def test_resolve_provider_model_access_fetches_once_per_provider() -> None
 
     assert access["openai/gpt-5.5"].accessible is True
     assert access["openai/gpt-5.5-mini"].accessible is True
-    fetch.assert_awaited_once()
+    assert listing.calls["openai"] == 1
 
 
 @pytest.mark.asyncio
 async def test_provider_model_access_reuses_fresh_success_for_same_credential_version() -> None:
     resolve_credentials = AsyncMock(return_value=_credentials("credential-v1"))
-    fetch = AsyncMock(return_value={"gpt-5.5"})
+    listing = ProviderModelListing({"openai": {"gpt-5.5"}})
 
     with (
         patch(
             "framework.llm.provider_model_access.resolve_tenant_litellm_credentials",
             resolve_credentials,
         ),
-        patch("framework.llm.provider_model_access._fetch_provider_model_ids", fetch),
+        patch("framework.llm.provider_model_access.get_provider_metadata_client", listing.client_for),
     ):
         first = await resolve_provider_model_access(tenant_id="tenant-cache", model_ids=["openai/gpt-5.5"])
         second = await resolve_provider_model_access(tenant_id="tenant-cache", model_ids=["openai/gpt-5.5"])
@@ -484,7 +472,7 @@ async def test_provider_model_access_reuses_fresh_success_for_same_credential_ve
     assert first == second
     assert first["openai/gpt-5.5"].accessible is True
     assert resolve_credentials.await_count == 2
-    fetch.assert_awaited_once()
+    assert listing.calls["openai"] == 1
 
 
 @pytest.mark.asyncio
@@ -505,7 +493,10 @@ async def test_provider_model_access_single_flights_concurrent_probes() -> None:
             "framework.llm.provider_model_access.resolve_tenant_litellm_credentials",
             new=AsyncMock(return_value=_credentials("credential-shared")),
         ),
-        patch("framework.llm.provider_model_access._fetch_provider_model_ids", side_effect=fetch),
+        patch(
+            "framework.llm.provider_model_access.get_provider_metadata_client",
+            ProviderModelListing({"openai": fetch}).client_for,
+        ),
     ):
         first = asyncio.create_task(
             resolve_provider_model_access(tenant_id="tenant-concurrent", model_ids=["openai/gpt-5.5"])
@@ -525,7 +516,7 @@ async def test_provider_model_access_single_flights_concurrent_probes() -> None:
 @pytest.mark.asyncio
 async def test_provider_model_access_isolates_tenants_and_credential_rotations() -> None:
     versions = {"tenant-a": "credential-a-v1", "tenant-b": "credential-b-v1"}
-    fetch = AsyncMock(return_value={"gpt-5.5"})
+    listing = ProviderModelListing({"openai": {"gpt-5.5"}})
 
     async def resolve_credentials(
         tenant_id: str,
@@ -543,7 +534,7 @@ async def test_provider_model_access_isolates_tenants_and_credential_rotations()
             "framework.llm.provider_model_access.resolve_tenant_litellm_credentials",
             side_effect=resolve_credentials,
         ),
-        patch("framework.llm.provider_model_access._fetch_provider_model_ids", fetch),
+        patch("framework.llm.provider_model_access.get_provider_metadata_client", listing.client_for),
     ):
         await resolve_provider_model_access(tenant_id="tenant-a", model_ids=["openai/gpt-5.5"])
         await resolve_provider_model_access(tenant_id="tenant-a", model_ids=["openai/gpt-5.5"])
@@ -551,7 +542,7 @@ async def test_provider_model_access_isolates_tenants_and_credential_rotations()
         await resolve_provider_model_access(tenant_id="tenant-a", model_ids=["openai/gpt-5.5"])
         await resolve_provider_model_access(tenant_id="tenant-b", model_ids=["openai/gpt-5.5"])
 
-    assert fetch.await_count == 3
+    assert listing.calls["openai"] == 3
     assert set(_access_caches.probes) == {
         ("tenant-a", "openai", "credential-a-v1", "active", False),
         ("tenant-a", "openai", "credential-a-v2", "active", False),
@@ -563,14 +554,14 @@ async def test_provider_model_access_isolates_tenants_and_credential_rotations()
 @pytest.mark.asyncio
 async def test_provider_model_access_isolates_platform_and_byo_credential_sources() -> None:
     resolve_credentials = AsyncMock(return_value=_credentials("shared-version"))
-    fetch = AsyncMock(side_effect=[{"gpt-platform"}, {"gpt-byo"}])
+    listing = ProviderModelListing({"openai": [{"gpt-platform"}, {"gpt-byo"}]})
 
     with (
         patch(
             "framework.llm.provider_model_access.resolve_tenant_litellm_credentials",
             resolve_credentials,
         ),
-        patch("framework.llm.provider_model_access._fetch_provider_model_ids", fetch),
+        patch("framework.llm.provider_model_access.get_provider_metadata_client", listing.client_for),
     ):
         platform = await resolve_provider_model_access(
             tenant_id="tenant-mode",
@@ -591,20 +582,20 @@ async def test_provider_model_access_isolates_platform_and_byo_credential_source
         "platform",
         "byo",
     ]
-    assert fetch.await_count == 2
+    assert listing.calls["openai"] == 2
 
 
 @pytest.mark.asyncio
 async def test_provider_model_access_failure_is_briefly_cached_and_never_hides_model() -> None:
     now = 100.0
-    fetch = AsyncMock(side_effect=[None, {"gpt-5.5"}])
+    listing = ProviderModelListing({"openai": [None, {"gpt-5.5"}]})
 
     with (
         patch(
             "framework.llm.provider_model_access.resolve_tenant_litellm_credentials",
             new=AsyncMock(return_value=_credentials("credential-failure")),
         ),
-        patch("framework.llm.provider_model_access._fetch_provider_model_ids", fetch),
+        patch("framework.llm.provider_model_access.get_provider_metadata_client", listing.client_for),
         patch("framework.llm.provider_model_access.time.monotonic", side_effect=lambda: now),
     ):
         first = await resolve_provider_model_access(tenant_id="tenant-failure", model_ids=["openai/gpt-5.5"])
@@ -618,7 +609,7 @@ async def test_provider_model_access_failure_is_briefly_cached_and_never_hides_m
     assert first["openai/gpt-5.5"].accessible is None
     assert second["openai/gpt-5.5"].accessible is None
     assert recovered["openai/gpt-5.5"].accessible is True
-    assert fetch.await_count == 2
+    assert listing.calls["openai"] == 2
 
 
 @pytest.mark.asyncio
@@ -639,7 +630,10 @@ async def test_provider_model_access_caller_cancellation_does_not_leak_or_poison
             "framework.llm.provider_model_access.resolve_tenant_litellm_credentials",
             new=AsyncMock(return_value=_credentials("credential-cancel")),
         ),
-        patch("framework.llm.provider_model_access._fetch_provider_model_ids", side_effect=fetch),
+        patch(
+            "framework.llm.provider_model_access.get_provider_metadata_client",
+            ProviderModelListing({"openai": fetch}).client_for,
+        ),
     ):
         caller = asyncio.create_task(
             resolve_provider_model_access(tenant_id="tenant-cancel", model_ids=["openai/gpt-5.5"])
@@ -685,7 +679,10 @@ async def test_provider_model_access_probe_cancellation_cleans_inflight_and_allo
             "framework.llm.provider_model_access.resolve_tenant_litellm_credentials",
             new=AsyncMock(return_value=_credentials("credential-task-cancel")),
         ),
-        patch("framework.llm.provider_model_access._fetch_provider_model_ids", side_effect=fetch),
+        patch(
+            "framework.llm.provider_model_access.get_provider_metadata_client",
+            ProviderModelListing({"openai": fetch}).client_for,
+        ),
     ):
         caller = asyncio.create_task(
             resolve_provider_model_access(tenant_id="tenant-task-cancel", model_ids=["openai/gpt-5.5"])
