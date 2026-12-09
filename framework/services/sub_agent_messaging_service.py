@@ -55,10 +55,10 @@ from framework.cancellation import cancel_call, queue_call_cancellation
 from framework.database._grants_mixin import _GrantsMixin
 from framework.database.base import ConversationPartData
 from framework.database.connection import (
-    get_async_session,
     get_current_tenant,
     get_database,
     resolved_tenant_name,
+    tenant_session_scope,
     tenant_write_scope,
 )
 from framework.database.migration_models import BatchJob, Conversation, ConversationPart
@@ -79,7 +79,7 @@ from framework.services.outbox_service import enqueue_outbox_in_session, schedul
 from framework.services.response_write_fences import WriterIntentTarget, capture_current_writer_in_session
 from framework.tools.runtime_context import ToolRuntimeContext
 from framework.utils.datetime_utils import as_utc_aware
-from framework.utils.db_session import session_scope
+from framework.utils.db_session import session_scope, write_scope
 
 logger = get_logger()
 
@@ -316,7 +316,12 @@ def owned_background_jobs(
 
 
 async def raise_task_not_found(
-    tool_name: str, task_id: str, scope: RuntimeScope, runtime: ToolRuntimeContext
+    tool_name: str,
+    task_id: str,
+    scope: RuntimeScope,
+    runtime: ToolRuntimeContext,
+    *,
+    session: AsyncSession | None = None,
 ) -> NoReturn:
     """List only currently authorized runnable tasks; one bounded window-count query."""
     stmt = (
@@ -331,8 +336,8 @@ async def raise_task_not_found(
         .order_by(BatchJob.created_at.desc(), BatchJob.id)
         .limit(AVAILABLE_TASK_LIMIT)
     )
-    async with get_async_session() as session:
-        rows = (await session.execute(stmt)).mappings().all()
+    async with tenant_session_scope(session) as read_session:
+        rows = (await read_session.execute(stmt)).mappings().all()
     total = rows[0]["total_count"] if rows else 0
     available = [{"task_id": row["task_id"], "tool_name": row["tool_name"]} for row in rows]
     available.sort(key=lambda entry: entry["task_id"])
@@ -389,7 +394,7 @@ async def load_owned_sub_agent_job(
     async with session_scope(await get_database(), session) as scoped:
         row = (await scoped.execute(statement)).mappings().first()
     if row is None:
-        await raise_task_not_found(tool_name, task_id, scope, runtime)
+        await raise_task_not_found(tool_name, task_id, scope, runtime, session=session)
     job = dict(row)
     try:
         metadata = validate_async_job_access(
@@ -401,7 +406,7 @@ async def load_owned_sub_agent_job(
             required_config_fields=("agent_id", "conversation_id", "tool_call_id", "tool_name"),
         )
     except (PermissionError, ValueError):
-        await raise_task_not_found(tool_name, task_id, scope, runtime)
+        await raise_task_not_found(tool_name, task_id, scope, runtime, session=session)
     return _sub_agent_job(job["id"], job, metadata["config"], metadata)
 
 
@@ -512,7 +517,7 @@ async def persist_parent_agent_message(
         .one_or_none()
     )
     if recipient is None:
-        await raise_task_not_found("message_agent", task_id, scope, runtime)
+        await raise_task_not_found("message_agent", task_id, scope, runtime, session=session)
     if not is_running_async_job_status(recipient["status"]):
         raise_task_error(
             "message_agent",
@@ -669,6 +674,14 @@ class ParentMessageReceipt(TypedDict):
     note: str
 
 
+class ParentMessageRefused(Exception):
+    """The parent-message budgets refused a message; ``note`` is the refusal the sub-agent reads."""
+
+    def __init__(self, note: str) -> None:
+        super().__init__(note)
+        self.note = note
+
+
 async def deliver_to_parent(
     job: SubAgentJob,
     *,
@@ -677,8 +690,14 @@ async def deliver_to_parent(
     user_id: str,
     observed_seqs: list[int],
     knowledge_base_scope: KnowledgeBaseScopeProjection | None,
+    session: AsyncSession | None = None,
 ) -> ParentMessageReceipt:
-    """Publish ordinary input and its recoverable wake atomically, without waiting for a reply."""
+    """Publish ordinary input and its recoverable wake atomically, without waiting for a reply.
+
+    A caller-provided ``session`` joins the caller's open transaction: the message and its wake intent commit with
+    the caller, the outbox worker applies the wake, and a budget refusal raises ``ParentMessageRefused`` so the
+    caller rolls back the reserved counters. An owned transaction rolls them back and returns ``sent: False``.
+    """
     if tenant_id != get_current_tenant():
         raise ValueError("Parent-message publication must target the active tenant database")
     job_id = job.task_id
@@ -692,53 +711,58 @@ async def deliver_to_parent(
         raise ValueError("Cannot wake a parent from a legacy sub-agent job without its runtime-scope snapshot")
 
     db = await get_database()
-    async with db.async_session_factory() as session:
-        # Both counters, the message and the wake intent commit together.
-        # A refusal or failed publication returns both reservations.
-        rejection = await _reserve_parent_message_wake(
-            session, conversation_id=conversation_id, child_call_id=child_call_id, job_id=job_id
-        )
-        if rejection is not None:
-            await session.rollback()
-            return {"sent": False, "task_id": job_id, "note": rejection}
-        message_seq = await ConversationService.reserve_conversation_part_seq_block(
-            conversation_id, block_size=1, session=session
-        )
-        persisted = await _persist_child_message_in_scope(
-            recipient_task_id=job.conversation_task_id,
-            conversation_id=conversation_id,
-            child_call_id=child_call_id,
-            root_call_id=root_call_id,
-            sub_agent_name=sub_agent_name,
-            message=message,
-            seq=message_seq,
-            session=session,
-        )
-        # The saved message is the wake's only content source; the intent carries its id.
-        wake_payload: dict[str, Any] = {
-            "user_id": user_id,
-            "job_id": job_id,
-            "conversation_id": conversation_id,
-            "message_part_id": persisted.id,
-        }
+    try:
+        async with write_scope(db, session) as write_session:
+            # Both counters, the message and the wake intent commit together.
+            # A refusal or failed publication returns both reservations.
+            rejection = await _reserve_parent_message_wake(
+                write_session, conversation_id=conversation_id, child_call_id=child_call_id, job_id=job_id
+            )
+            if rejection is not None:
+                raise ParentMessageRefused(rejection)
+            message_seq = await ConversationService.reserve_conversation_part_seq_block(
+                conversation_id, block_size=1, session=write_session
+            )
+            persisted = await _persist_child_message_in_scope(
+                recipient_task_id=job.conversation_task_id,
+                conversation_id=conversation_id,
+                child_call_id=child_call_id,
+                root_call_id=root_call_id,
+                sub_agent_name=sub_agent_name,
+                message=message,
+                seq=message_seq,
+                session=write_session,
+            )
+            # The saved message is the wake's only content source; the intent carries its id.
+            wake_payload: dict[str, Any] = {
+                "user_id": user_id,
+                "job_id": job_id,
+                "conversation_id": conversation_id,
+                "message_part_id": persisted.id,
+            }
 
-        wake_payload["budget_context"] = capture_current_runtime_budget_context_payload()
-        if knowledge_base_scope is not None:
-            wake_payload[KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY] = knowledge_base_scope.to_payload()
-        wake_payload["model_policy_overlay"] = (
-            job.model_policy_overlay.to_payload() if job.model_policy_overlay is not None else None
-        )
-        wake_payload["runtime_scope_snapshot"] = (
-            job.runtime_scope_snapshot.to_payload() if job.runtime_scope_snapshot is not None else None
-        )
-        wake_outbox_id = await enqueue_outbox_in_session(
-            session,
-            HANDLER_TRIGGER_CHILD_MESSAGE_WAKE,
-            wake_payload,
-        )
-        await session.commit()
+            wake_payload["budget_context"] = capture_current_runtime_budget_context_payload()
+            if knowledge_base_scope is not None:
+                wake_payload[KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY] = knowledge_base_scope.to_payload()
+            wake_payload["model_policy_overlay"] = (
+                job.model_policy_overlay.to_payload() if job.model_policy_overlay is not None else None
+            )
+            wake_payload["runtime_scope_snapshot"] = (
+                job.runtime_scope_snapshot.to_payload() if job.runtime_scope_snapshot is not None else None
+            )
+            wake_outbox_id = await enqueue_outbox_in_session(
+                write_session,
+                HANDLER_TRIGGER_CHILD_MESSAGE_WAKE,
+                wake_payload,
+            )
+    except ParentMessageRefused as refused:
+        if session is not None:
+            raise
+        return {"sent": False, "task_id": job_id, "note": refused.note}
 
     observed_seqs.append(persisted.seq)
+    if session is not None:
+        return {"sent": True, "task_id": job.conversation_task_id, "note": "Message sent to the parent."}
 
     # Persisting the child transcript row and wake intent in one transaction
     # prevents a process death from leaving a delivered child message with no
@@ -787,6 +811,47 @@ async def delegated_conversation_is_stopped(session: AsyncSession, task_id: str,
     return (await delegated_conversation_stop_call_id(session, task_id, scope)) is not None
 
 
+async def _close_finished_conversation(
+    job: SubAgentJob, scope: RuntimeScope, *, session: AsyncSession | None = None
+) -> StopAgentResult | tuple[str, dict[str, Any]]:
+    """Close a finished task's delegated conversation that still has unfinished descendants.
+
+    Returns the Stop result when nothing is left to enqueue, else the enqueued subtree-cancellation job, which the
+    caller schedules after the transaction commits.
+    """
+    async with tenant_write_scope(session) as write_session:
+        anchor = await write_session.scalar(
+            sa.select(BatchJob.job_metadata).where(BatchJob.id == job.conversation_task_id).with_for_update()
+        )
+        if anchor is None:
+            raise ValueError("Delegated conversation address is missing")
+        parent_call_id = anchor["config"]["tool_call_id"]
+        unfinished = await has_unfinished_background_descendants(
+            write_session,
+            conversation_id=job.conversation_id,
+            parent_call_id=parent_call_id,
+            tenant_id=scope.tenant_id,
+            user_id=scope.user_id,
+        )
+        if not unfinished:
+            return _already_finished_stop_result(job.task_id, job.raw_status)
+        if await delegated_conversation_is_stopped(write_session, job.conversation_task_id, scope):
+            return {
+                "task_id": job.conversation_task_id,
+                "stopped": True,
+                "status": "cancellation_requested",
+                "confirmed": False,
+            }
+        return await enqueue_subtree_cancellation_job_in_session(
+            write_session,
+            tenant_id=scope.tenant_id,
+            user_id=scope.user_id,
+            conversation_id=job.conversation_id,
+            parent_call_id=parent_call_id,
+            close_conversation=True,
+        )
+
+
 async def stop_agent_job(job: SubAgentJob, scope: RuntimeScope) -> StopAgentResult:
     """Stop a background child the way the UI run-stop path does; ``stopped: false`` only for a finished task.
 
@@ -799,37 +864,10 @@ async def stop_agent_job(job: SubAgentJob, scope: RuntimeScope) -> StopAgentResu
     """
     raw_status = job.raw_status
     if is_terminal_async_job_status(raw_status):
-        async with get_async_session() as session, session.begin():
-            anchor = await session.scalar(
-                sa.select(BatchJob.job_metadata).where(BatchJob.id == job.conversation_task_id).with_for_update()
-            )
-            if anchor is None:
-                raise ValueError("Delegated conversation address is missing")
-            parent_call_id = anchor["config"]["tool_call_id"]
-            unfinished = await has_unfinished_background_descendants(
-                session,
-                conversation_id=job.conversation_id,
-                parent_call_id=parent_call_id,
-                tenant_id=scope.tenant_id,
-                user_id=scope.user_id,
-            )
-            if not unfinished:
-                return _already_finished_stop_result(job.task_id, raw_status)
-            if await delegated_conversation_is_stopped(session, job.conversation_task_id, scope):
-                return {
-                    "task_id": job.conversation_task_id,
-                    "stopped": True,
-                    "status": "cancellation_requested",
-                    "confirmed": False,
-                }
-            stop_id, payload = await enqueue_subtree_cancellation_job_in_session(
-                session,
-                tenant_id=scope.tenant_id,
-                user_id=scope.user_id,
-                conversation_id=job.conversation_id,
-                parent_call_id=parent_call_id,
-                close_conversation=True,
-            )
+        closed = await _close_finished_conversation(job, scope)
+        if isinstance(closed, dict):
+            return closed
+        stop_id, payload = closed
         schedule_subtree_cancellation(stop_id, payload, tenant_id=scope.tenant_id, user_id=scope.user_id)
         return {
             "task_id": job.conversation_task_id,

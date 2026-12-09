@@ -644,7 +644,7 @@ async def _trigger_child_message_wake(payload: dict[str, Any], *, session: Any) 
     request = child_message_wake_request(
         conversation_id=payload.get("conversation_id"),
         child_job_id=payload.get("job_id"),
-        message_part_id=await resolve_child_message_part_id(payload),
+        message_part_id=await resolve_child_message_part_id(payload, session=session),
         knowledge_base_scope=payload.get(KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY),
     )
     wake_job_id = await enqueue_child_message_wake_job(

@@ -300,10 +300,11 @@ async def pending_root_child_notices(
     user_id: str,
     excluded_part_ids: set[str],
     input_history: Iterable[JsonObject],
+    session: AsyncSession | None = None,
 ) -> list[ConversationPartData]:
     """Current owned receipt input for a running root; two bounded reads, never per-child I/O."""
     from framework.database.connection import (  # noqa: PLC0415  # LAYER-1: cycle, database.connection reaches this module
-        get_async_session,  # noqa: PLC0415  # LAYER-1: cycle with connection
+        tenant_write_scope,  # noqa: PLC0415  # LAYER-1: cycle with connection
     )
     from framework.services.conversation_root_turn_service import fence_current_root_turn
 
@@ -316,9 +317,9 @@ async def pending_root_child_notices(
         Conversation.owner_user_id == user_id,
         _GrantsMixin._conversation_grant_exists(user_id=user_id, required_access_level="editor"),
     )
-    async with get_async_session() as session, session.begin():
-        await fence_current_root_turn(session, conversation_id)
-        metadata = await session.scalar(
+    async with tenant_write_scope(session) as write_session:
+        await fence_current_root_turn(write_session, conversation_id)
+        metadata = await write_session.scalar(
             sa.select(Conversation.extra_metadata).where(
                 Conversation.id == conversation_id,
                 Conversation.agent_id == agent_id,
@@ -337,7 +338,7 @@ async def pending_root_child_notices(
         if not unseen:
             return []
         completion, message = _receipt_source_conditions(conversation_id, child_message, job_config)
-        rows = await session.execute(
+        rows = await write_session.execute(
             sa.select(
                 ConversationPart.id,
                 ConversationPart.seq,
@@ -453,9 +454,13 @@ def note_turn_receipts_consumed(seqs: frozenset[int]) -> None:
     lease.input_receipt_seqs -= seqs
 
 
-async def consume_turn_receipts() -> None:
-    """Consume the bound turn's input receipts when it has no run row to finalize; call only on success."""
-    from framework.database.connection import get_async_session  # noqa: PLC0415  # LAYER-1: cycle with connection
+async def consume_turn_receipts(*, session: AsyncSession | None = None) -> None:
+    """Consume the bound turn's input receipts when it has no run row to finalize; call only on success.
+
+    A caller-provided ``session`` joins the caller's open transaction; the caller calls
+    ``note_turn_receipts_consumed(turn_input_receipts())`` after it commits.
+    """
+    from framework.database.connection import tenant_write_scope  # noqa: PLC0415  # LAYER-1: cycle with connection
     from framework.services.conversation_root_turn_service import fence_current_root_turn
 
     lease = _bound_root_turn()
@@ -463,10 +468,11 @@ async def consume_turn_receipts() -> None:
     if lease is None or not seqs:
         return
     conversation_id = lease.authority.conversation_id
-    async with get_async_session() as session, session.begin():
-        await fence_current_root_turn(session, conversation_id)
-        await consume_receipts_in_session(session, conversation_id=conversation_id, seqs=seqs)
-    note_turn_receipts_consumed(seqs)
+    async with tenant_write_scope(session) as write_session:
+        await fence_current_root_turn(write_session, conversation_id)
+        await consume_receipts_in_session(write_session, conversation_id=conversation_id, seqs=seqs)
+    if session is None:
+        note_turn_receipts_consumed(seqs)
 
 
 def record_input_receipts(conversation_id: str | None, history: Iterable[JsonObject]) -> None:

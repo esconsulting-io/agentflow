@@ -24,7 +24,7 @@ from framework.batch.job_store import (
 from framework.batch.subtree_cancellation import require_background_source_not_stopped
 from framework.batch.wake_throttle import interim_wake_slot
 from framework.budget.context import BudgetContext
-from framework.database.connection import get_async_session
+from framework.database.connection import tenant_session_scope, tenant_write_scope
 from framework.database.migration_models import ConversationPart
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.execution.request_preparation import load_follow_up_memory_capabilities
@@ -65,7 +65,7 @@ def child_message_wake_seed_part_id(job_id: str, seq: int) -> str:
     return f"msg_childmsg_{job_id}_{seq}"
 
 
-async def resolve_child_message_part_id(payload: JsonObject) -> str:
+async def resolve_child_message_part_id(payload: JsonObject, *, session: AsyncSession | None = None) -> str:
     """Return the saved message id; intents persisted before part ids are resolved by (child call, seq)."""
     if "message_part_id" in payload:
         return _exact(payload["message_part_id"], "message_part_id")
@@ -73,8 +73,8 @@ async def resolve_child_message_part_id(payload: JsonObject) -> str:
     if type(seq) is not int or seq < 0:
         raise ValueError("A child-message wake without message_part_id requires its non-negative seq")
 
-    async with get_async_session() as session:
-        part_id = await session.scalar(
+    async with tenant_session_scope(session) as read_session:
+        part_id = await read_session.scalar(
             select(ConversationPart.id).where(
                 ConversationPart.conversation_id == _exact(payload.get("conversation_id"), "conversation_id"),
                 ConversationPart.parent_call_id == _exact(payload.get("child_call_id"), "child_call_id"),
@@ -204,28 +204,44 @@ async def _wake_source_in_session(
     return source, part
 
 
-async def _load_wake_source(ownership: BatchJobOwnership, request: dict[str, Any], *, user_id: str) -> tuple[Any, Any]:
+async def _load_wake_source(
+    ownership: BatchJobOwnership,
+    request: dict[str, Any],
+    *,
+    user_id: str,
+    session: AsyncSession | None = None,
+) -> tuple[Any, Any]:
     """Match Stop's source-run then delivery-claim order before fencing the new root."""
-    async with get_async_session() as session, session.begin():
-        source = await _wake_source_in_session(session, request, user_id=user_id)
-        await lock_processing_claim_in_session(session, ownership)
-        await fence_current_root_turn(session, request["conversation_id"])
+    async with tenant_write_scope(session) as write_session:
+        source = await _wake_source_in_session(write_session, request, user_id=user_id)
+        await lock_processing_claim_in_session(write_session, ownership)
+        await fence_current_root_turn(write_session, request["conversation_id"])
         return source
 
 
 async def _persist_child_message_receipt(
-    ownership: BatchJobOwnership, request: dict[str, Any], *, tenant_id: str, user_id: str, sender: str
+    ownership: BatchJobOwnership,
+    request: dict[str, Any],
+    *,
+    tenant_id: str,
+    user_id: str,
+    sender: str,
+    session: AsyncSession | None = None,
 ) -> bool:
-    """A waiting active root can read its child's message before the wake owns a turn."""
+    """A waiting active root can read its child's message before the wake owns a turn.
+
+    A caller-provided ``session`` joins the caller's open transaction, which commits the receipt and then notifies
+    the conversation stream.
+    """
     conversation_id = request["conversation_id"]
-    async with get_async_session() as session, session.begin():
-        source, part = await _wake_source_in_session(session, request, user_id=user_id)
+    async with tenant_write_scope(session) as write_session:
+        source, part = await _wake_source_in_session(write_session, request, user_id=user_id)
         if part.replaced_at is not None:
             return False
-        await lock_processing_claim_in_session(session, ownership)
-        await fence_current_root_turn(session, conversation_id)
+        await lock_processing_claim_in_session(write_session, ownership)
+        await fence_current_root_turn(write_session, conversation_id)
         await persist_child_notice_in_session(
-            session,
+            write_session,
             conversation_id=conversation_id,
             part_id=child_message_wake_seed_part_id(request["child_job_id"], part.seq),
             root_call_id=build_call_id("agent_childmsg_follow_up"),
@@ -246,7 +262,8 @@ async def _persist_child_message_receipt(
                 },
             ),
         )
-    await notify_conversation_stream_changed(conversation_id, tenant_id=tenant_id)
+    if session is None:
+        await notify_conversation_stream_changed(conversation_id, tenant_id=tenant_id)
     return True
 
 

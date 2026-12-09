@@ -14,7 +14,7 @@ from enum import Enum
 from inspect import Parameter, signature
 import json
 import time
-from typing import Any, Literal, TypedDict
+from typing import TYPE_CHECKING, Any, Literal, TypedDict
 import uuid
 
 import sqlalchemy as sa
@@ -44,6 +44,10 @@ from framework.services.response_write_fences import (
     release_writer_intent_in_session,
 )
 from framework.utils.async_tasks import fire_and_forget
+from framework.utils.db_session import per_item_transactions, session_scope, write_scope
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = get_logger()
 
@@ -314,6 +318,7 @@ async def enqueue_outbox(
     payload: JsonObject,
     *,
     apply_inline: bool = True,
+    session: AsyncSession | None = None,
 ) -> str:
     """Persist the intent to run ``handler_name(payload)`` and return the row id.
 
@@ -334,19 +339,22 @@ async def enqueue_outbox(
     ``handler_name`` must already be registered; otherwise we fail loudly
     at enqueue time rather than silently accumulate orphaned rows. The
     payload must be JSON-serializable.
+
+    A caller-provided ``session`` joins the caller's open transaction: the row commits with the caller, and no
+    inline apply is scheduled, because the row is not visible until then. The outbox worker applies it; a caller
+    that wants the low-latency path calls ``schedule_outbox_apply`` after its own commit.
     """
     enqueue_started = time.perf_counter()
     db = await get_database()
-    async with db.async_session_factory() as session:
-        outbox_id = await enqueue_outbox_in_session(session, handler_name, payload)
-        await session.commit()
+    async with write_scope(db, session) as write_session:
+        outbox_id = await enqueue_outbox_in_session(write_session, handler_name, payload)
     safe_histogram(
         "outbox.enqueue.duration_ms",
         (time.perf_counter() - enqueue_started) * 1000.0,
         tags=[f"handler:{handler_name}"],
     )
 
-    if apply_inline:
+    if apply_inline and session is None:
         schedule_outbox_apply(outbox_id, handler_name, payload)
 
     return outbox_id
@@ -591,24 +599,29 @@ async def _apply_row_hint(session: Any, hint: Any, *, source: str) -> bool:
                 event=f"outbox.{'inline_apply' if source == 'inline' else source}.release_failed",
                 data={"handler_name": handler_name, "row_id": str(hint["id"]), "error_type": type(exc).__name__},
             )
+            await session.rollback()
             return False
         _schedule_post_commit(post_commit)
         return True
     return False
 
 
+async def _apply_outbox_id(outbox_id: str, session: AsyncSession) -> bool:
+    """Discover one row by id and apply it in ``session``, which this row's apply owns and commits."""
+    result = await session.execute(
+        sa.text("SELECT id, handler, payload, attempts FROM persistence_outbox WHERE id = CAST(:id AS uuid)"),
+        {"id": outbox_id},
+    )
+    hint = result.mappings().first()
+    return hint is not None and await _apply_row_hint(session, hint, source="inline")
+
+
 async def _apply_with_claim(outbox_id: str, handler_name: str, _payload: dict[str, Any]) -> None:
     """Scheduling arguments identify work, never its authority or durable contents."""
     try:
         db = await get_database()
-        async with db.async_session_factory() as session:
-            result = await session.execute(
-                sa.text("SELECT id, handler, payload, attempts FROM persistence_outbox WHERE id = CAST(:id AS uuid)"),
-                {"id": outbox_id},
-            )
-            hint = result.mappings().first()
-            if hint is not None:
-                await _apply_row_hint(session, hint, source="inline")
+        async for _applied in per_item_transactions(db, (outbox_id,), _apply_outbox_id):
+            pass
     except Exception as exc:  # noqa: BLE001 — discovery failure cannot discard the durable row
         logger.warning(
             "Outbox inline discovery failed; worker will retry",
@@ -643,23 +656,28 @@ async def drain_outbox(limit: int = 50, *, queue: OutboxQueue = OutboxQueue.ALL)
     db = await get_database()
     processed = 0
     discovered_ids: list[str] = []
-    for _ in range(limit):
-        async with db.async_session_factory() as session:
-            result = await session.execute(
-                sa.text(
-                    "SELECT id, handler, payload, attempts FROM persistence_outbox "  # noqa: S608  # QRY-5[literal-fragment]: predicate from the closed _OUTBOX_QUEUE_PREDICATES map
-                    f"WHERE next_retry_at <= NOW(){predicate} AND id != ALL(CAST(:discovered_ids AS uuid[])) "
-                    "ORDER BY next_retry_at ASC LIMIT 1"
-                ),
-                {"discovered_ids": discovered_ids},
-            )
-            hint = result.mappings().first()
-            if hint is None:
-                break
-            # A concurrently claimed row must not monopolize this bounded tick.
-            discovered_ids.append(str(hint["id"]))
-            if await _apply_row_hint(session, hint, source="worker"):
-                processed += 1
+
+    async def apply_next(_tick: int, session: AsyncSession) -> bool | None:
+        """Discover and apply the next due row in its own session; ``None`` when no row is due."""
+        result = await session.execute(
+            sa.text(
+                "SELECT id, handler, payload, attempts FROM persistence_outbox "  # noqa: S608  # QRY-5[literal-fragment]: predicate from the closed _OUTBOX_QUEUE_PREDICATES map
+                f"WHERE next_retry_at <= NOW(){predicate} AND id != ALL(CAST(:discovered_ids AS uuid[])) "
+                "ORDER BY next_retry_at ASC LIMIT 1"
+            ),
+            {"discovered_ids": discovered_ids},
+        )
+        hint = result.mappings().first()
+        if hint is None:
+            return None
+        # A concurrently claimed row must not monopolize this bounded tick.
+        discovered_ids.append(str(hint["id"]))
+        return await _apply_row_hint(session, hint, source="worker")
+
+    async for applied in per_item_transactions(db, range(limit), apply_next):
+        if applied is None:
+            break
+        processed += applied
     return processed
 
 
@@ -670,11 +688,11 @@ class OutboxQueueDepth(TypedDict):
     dispatched_provider_attempts: int
 
 
-async def get_outbox_queue_depth() -> OutboxQueueDepth:
+async def get_outbox_queue_depth(*, session: AsyncSession | None = None) -> OutboxQueueDepth:
     """Return claimable and terminal persistence-outbox depth."""
     db = await get_database()
-    async with db.async_session_factory() as session:
-        result = await session.execute(
+    async with session_scope(db, session) as read_session:
+        result = await read_session.execute(
             sa.text(
                 """
                 SELECT COUNT(*) FILTER (WHERE next_retry_at <= NOW()) AS pending,

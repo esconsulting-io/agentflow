@@ -22,7 +22,12 @@ class _FakeSession:
     def __init__(self, db: _FakeDB) -> None:
         self.db = db
         self.committed = False
+        self.rolled_back = False
+        self.open_transaction = False
         self.statements: list[str] = []
+
+    def in_transaction(self) -> bool:
+        return self.open_transaction
 
     async def __aenter__(self) -> _FakeSession:
         self.db.active_sessions += 1
@@ -35,6 +40,7 @@ class _FakeSession:
     async def execute(self, stmt: object, params: dict[str, Any] | None = None) -> _FakeMappingResult:
         sql = str(stmt)
         self.statements.append(sql)
+        self.open_transaction = True
         if sql.startswith("SELECT id, handler, payload, attempts") and "FROM persistence_outbox" in sql:
             return _FakeMappingResult(
                 {
@@ -51,6 +57,11 @@ class _FakeSession:
         if self.db.fail_release_commit and any("DELETE FROM persistence_outbox" in stmt for stmt in self.statements):
             raise RuntimeError("release failed")
         self.committed = True
+        self.open_transaction = False
+
+    async def rollback(self) -> None:
+        self.rolled_back = True
+        self.open_transaction = False
 
 
 class _FakeDB:
@@ -140,6 +151,8 @@ async def test_inline_outbox_logs_release_failure_after_handler_success(
     assert handler_calls == 1
     assert len(warnings) == 1
     assert warnings[0]["event"] == "outbox.inline_apply.release_failed"
+    assert db.sessions[0].rolled_back
+    assert not db.sessions[0].committed
     assert warnings[0]["data"] == {"handler_name": "lease_test", "row_id": "row_1", "error_type": "RuntimeError"}
 
 

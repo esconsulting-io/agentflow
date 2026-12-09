@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 import json
-from typing import Any, TypedDict
+from typing import TYPE_CHECKING, Any, TypedDict
 
 import sqlalchemy as sa
 from sqlalchemy.orm import aliased
@@ -12,7 +12,7 @@ from sqlalchemy.orm import aliased
 from framework.citations.egress import expand_visible_citation_parts
 from framework.database._grants_mixin import _GrantsMixin
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
-from framework.database.connection import get_async_session
+from framework.database.connection import tenant_session_scope
 from framework.database.migration_models import Agent, AgentSubagents, BatchJob, Conversation, ConversationPart
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.prompts.utils import sanitize_assistant_artifacts
@@ -21,6 +21,9 @@ from framework.services.artifact_draft_projection import load_artifact_privacy_c
 from framework.services.execution_contract import EXECUTION_REQUEST_PART_TYPES
 from framework.tools.runtime_context import ToolRuntimeContext
 from framework.utils.validation import require_trimmed_str
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 EVIDENCE_LIMIT = 20
 CLOSED_TASK_EVIDENCE_SUMMARY = (
@@ -265,6 +268,7 @@ async def closed_task_evidence(
     task_id: str,
     job: Mapping[str, Any],
     runtime: ToolRuntimeContext,
+    session: AsyncSession | None = None,
 ) -> ClosedTaskEvidence:
     """Four bounded reads, independent of transcript size and descendant count; never invokes a child."""
     config = job["metadata"]["config"]
@@ -283,17 +287,16 @@ async def closed_task_evidence(
         conversation_id=conversation_id,
         root_call_id=root_call_id,
     )
-    async with get_async_session() as session:
-        authorized = (await session.execute(anchor.limit(1))).first()
-        if authorized is None:
-            raise PermissionError("Closed-task evidence is no longer authorized in this conversation")
-        rows = (await session.execute(stmt)).mappings().all()
     activity_stmt = _recorded_activity_statement(
         eligible, task_id=task_id, agent_id=agent_id, conversation_id=conversation_id, root_call_id=root_call_id
     )
-    async with get_async_session() as session:
-        public_parts = (await session.execute(activity_stmt)).mappings().all()
-        parts = [ConversationPartData.model_validate(part) for part in reversed(public_parts)]
+    async with tenant_session_scope(session) as read_session:
+        authorized = (await read_session.execute(anchor.limit(1))).first()
+        if authorized is None:
+            raise PermissionError("Closed-task evidence is no longer authorized in this conversation")
+        rows = (await read_session.execute(stmt)).mappings().all()
+        public_parts = (await read_session.execute(activity_stmt)).mappings().all()
+    parts = [ConversationPartData.model_validate(part) for part in reversed(public_parts)]
     privacy = await load_artifact_privacy_context(
         conversation_id, call_ids=sorted({part.call_id for part in parts if part.call_id is not None})
     )

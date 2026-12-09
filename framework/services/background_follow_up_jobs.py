@@ -31,7 +31,7 @@ from framework.batch.job_store import (
 )
 from framework.batch.subtree_cancellation import require_background_source_not_stopped
 from framework.context.tool_context import build_internal_proxy_principal, clear_context, set_full_context
-from framework.database.connection import get_async_session, get_database
+from framework.database.connection import get_database, tenant_write_scope
 from framework.execution.model_policy_snapshot import (
     require_runtime_model_policy_overlay,
     runtime_model_policy_overlay_scope,
@@ -217,13 +217,13 @@ async def _completion_source_in_session(session: AsyncSession, request: Backgrou
 
 
 async def _validate_completion_source(
-    ownership: BatchJobOwnership, request: BackgroundFollowUpPayload
+    ownership: BatchJobOwnership, request: BackgroundFollowUpPayload, *, session: AsyncSession | None = None
 ) -> dict[str, Any]:
     """Match Stop's source-run then delivery-claim order before fencing the new root."""
-    async with get_async_session() as session, session.begin():
-        source = await _completion_source_in_session(session, request)
-        await lock_processing_claim_in_session(session, ownership)
-        await fence_current_root_turn(session, request.conversation_id)
+    async with tenant_write_scope(session) as write_session:
+        source = await _completion_source_in_session(write_session, request)
+        await lock_processing_claim_in_session(write_session, ownership)
+        await fence_current_root_turn(write_session, request.conversation_id)
         return source.metadata["config"]
 
 
@@ -293,16 +293,23 @@ async def persist_background_completion_receipt_in_session(
         )
 
 
-async def _persist_completion_receipt(ownership: BatchJobOwnership, request: BackgroundFollowUpPayload) -> None:
-    """Recover a missing receipt; a producer-published receipt is reused unchanged."""
-    async with get_async_session() as session, session.begin():
-        source = await _completion_source_in_session(session, request)
-        await lock_processing_claim_in_session(session, ownership)
-        await fence_current_root_turn(session, request.conversation_id)
+async def _persist_completion_receipt(
+    ownership: BatchJobOwnership, request: BackgroundFollowUpPayload, *, session: AsyncSession | None = None
+) -> None:
+    """Recover a missing receipt; a producer-published receipt is reused unchanged.
+
+    A caller-provided ``session`` joins the caller's open transaction, which commits the receipt and then notifies
+    the conversation stream.
+    """
+    async with tenant_write_scope(session) as write_session:
+        source = await _completion_source_in_session(write_session, request)
+        await lock_processing_claim_in_session(write_session, ownership)
+        await fence_current_root_turn(write_session, request.conversation_id)
         await persist_background_completion_receipt_in_session(
-            session, completion=request.completion, config=source.metadata["config"], status=source.status
+            write_session, completion=request.completion, config=source.metadata["config"], status=source.status
         )
-    await notify_conversation_stream_changed(request.conversation_id)
+    if session is None:
+        await notify_conversation_stream_changed(request.conversation_id)
 
 
 async def deliver_background_completion(

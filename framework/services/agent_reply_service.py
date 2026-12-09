@@ -1,11 +1,15 @@
 """Collect a durable delegated reply using the conversation's existing wake stream."""
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
 import sqlalchemy as sa
 from sqlalchemy.orm import aliased
 
 from framework.batch.background_follow_up import background_follow_up_seed_part_id
 from framework.batch.job_store import sub_agent_async_job_id
-from framework.database.connection import get_async_session
+from framework.database.connection import tenant_session_scope
 from framework.database.migration_models import BatchJob, ConversationPart
 from framework.exceptions import ToolError
 from framework.execution.root_turn_authority import current_root_turn
@@ -16,6 +20,25 @@ from framework.streaming.conversation_stream_notifications import (
     wait_for_conversation_stream_change,
 )
 from framework.tools.runtime_context import ToolRuntimeContext
+
+if TYPE_CHECKING:
+    from sqlalchemy.engine import Row
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+
+async def _read_reply_state(*, job_id: str, response_id: str, session: AsyncSession | None = None) -> Row[Any]:
+    """The accepting attempt's status, its persisted reply and its root receipt's seq, in one read."""
+    receipt = aliased(ConversationPart)
+    async with tenant_session_scope(session) as read_session:
+        return (
+            await read_session.execute(
+                sa.select(BatchJob.status, ConversationPart.output_data, receipt.seq.label("receipt_seq"))
+                .select_from(BatchJob)
+                .outerjoin(ConversationPart, ConversationPart.id == response_id)
+                .outerjoin(receipt, receipt.id == background_follow_up_seed_part_id(job_id))
+                .where(BatchJob.id == job_id)
+            )
+        ).one()
 
 
 async def await_delegated_reply(
@@ -29,19 +52,9 @@ async def await_delegated_reply(
     """
     job_id = sub_agent_async_job_id(conversation_id, call_id)
     response_id = build_execution_response_part_id(build_execution_part_id(conversation_id, call_id))
-    receipt = aliased(ConversationPart)
     while True:
         cursor = await capture_conversation_stream_wake_cursor(conversation_id)
-        async with get_async_session() as session:
-            row = (
-                await session.execute(
-                    sa.select(BatchJob.status, ConversationPart.output_data, receipt.seq.label("receipt_seq"))
-                    .select_from(BatchJob)
-                    .outerjoin(ConversationPart, ConversationPart.id == response_id)
-                    .outerjoin(receipt, receipt.id == background_follow_up_seed_part_id(job_id))
-                    .where(BatchJob.id == job_id)
-                )
-            ).one()
+        row = await _read_reply_state(job_id=job_id, response_id=response_id)
         if row.receipt_seq is not None:
             runtime.observed_seqs.append(row.receipt_seq)
             lease = current_root_turn()
