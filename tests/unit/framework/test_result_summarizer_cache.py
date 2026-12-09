@@ -141,8 +141,8 @@ def _restore_discovery_modules(previous_modules: set[str]) -> None:
 
 def test_cached_tool_catalog_matches_summarizer_registry() -> None:
     from framework.artifacts.defaults import load_artifact_defaults
-    from framework.registry import tool_registry
     from framework.tools.discovery import import_tool_modules
+    from framework.tools.registry import tool_registry
 
     tool_registry_snapshot = _snapshot_tool_registry(tool_registry)
     result_registry_snapshot = dict(result_summarizers._REGISTRY)

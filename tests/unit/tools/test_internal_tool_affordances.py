@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from typing import Any
 
-from framework.registry import tool_registry
+from framework.tools.registry import tool_registry
 
 
 def _single_value_enum_paths(node: Any, path: str = "$") -> Iterator[str]:

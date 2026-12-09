@@ -19,10 +19,10 @@ from framework.integrations.availability import (
     register_integration_availability_resolver,
 )
 from framework.models.agent_models import AgentConfig
-from framework.registry import tool_registry
 from framework.services.agent_build_snapshot import AgentBuildSnapshot
 from framework.services.agent_relationship_authority_service import get_active_sub_agent_relationships
 from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
+from framework.tools.registry import tool_registry
 
 
 @pytest.fixture(autouse=True)
@@ -342,7 +342,7 @@ async def test_system_sub_agent_approval_override_keeps_the_decorator_timeout(mo
 
 
 async def test_user_created_agent_loads_only_active_persisted_tool_assignments(monkeypatch):
-    from framework.registry import tool_registry
+    from framework.tools.registry import tool_registry
     from framework.tools.tool import Tool
 
     db = _FakeDB()

@@ -8,7 +8,7 @@ from tools.internal.update_artifact import update_artifact
 
 
 def test_planning_is_a_normal_assignable_tool_and_reflection_is_not_catalogued():
-    from framework.registry import tool_registry
+    from framework.tools.registry import tool_registry
 
     assert tool_registry.get_tool("planning") is not None
     assert tool_registry.get_tool("reflection") is None

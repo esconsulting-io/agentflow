@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from framework.registry import tool_registry
+from framework.tools.registry import tool_registry
 from framework.tools.tool import Tool
 
 

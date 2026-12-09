@@ -10,7 +10,7 @@ from framework.evals import dispatcher
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.approval_models import ApprovalConfig
 from framework.models.executable import EventType
-from framework.registry import tool_registry
+from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
 from framework.tools.tool import Tool
 from tests.unit.framework.eval_environment_test_support import (

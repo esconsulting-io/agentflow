@@ -1205,7 +1205,7 @@ def _eviction_requests(
     From that request on the scope's persisted watermark covers the result's seq,
     so every later rebuild replays it as the same stub.
     """
-    from framework.registry import tool_registry
+    from framework.tools.registry import tool_registry
 
     monkeypatch.setattr(tool_registry, "is_evictable", lambda name, _tenant_id=None: name == _HEAVY_TOOL, raising=False)
 
@@ -1526,7 +1526,7 @@ def test_scenario_9_cold_restart_is_append_only_across_the_restart() -> None:
 
 def _mixed_stress_requests(monkeypatch: pytest.MonkeyPatch) -> list[list[dict[str, Any]]]:
     """One conversation exercising tools, persisted turn input, a continuation and an eviction batch together."""
-    from framework.registry import tool_registry
+    from framework.tools.registry import tool_registry
 
     monkeypatch.setattr(tool_registry, "is_evictable", lambda name, _tenant_id=None: name == _HEAVY_TOOL, raising=False)
 

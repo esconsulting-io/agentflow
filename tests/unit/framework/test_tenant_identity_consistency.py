@@ -8,7 +8,7 @@ from config.settings import settings
 from framework.context import tool_context
 from framework.database import connection
 from framework.llm import litellm_service as dispatch_llm
-from framework.registry import GlobalToolRegistry
+from framework.tools.registry import GlobalToolRegistry
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.asyncio]

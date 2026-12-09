@@ -10,7 +10,7 @@ import pytest
 
 from framework import tool
 from framework.llm.model_registry import JsonSchemaModelArgument, ReasoningEffortValue
-from framework.registry import tool_registry
+from framework.tools.registry import tool_registry
 
 
 async def _argument_lock_probe(

@@ -22,8 +22,8 @@ from framework.agents.message_seq import SEQ_KEY, message_seq, strip_seq_keys
 from framework.database.base import ConversationPartData
 from framework.models.enums import CACHED_TOOL_RESULT_KEY
 from framework.prompts.system_context import system_event_block
-from framework.registry import tool_registry
 from framework.services.system_events import SystemEventKind, build_system_event
+from framework.tools.registry import tool_registry
 
 CONV = "conv_rebuild"
 SUB_CALL_ID = "subagent_call_42"

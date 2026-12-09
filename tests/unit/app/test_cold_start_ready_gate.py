@@ -578,7 +578,7 @@ async def _empty_mcp_catalog_session():
 @pytest.mark.asyncio
 async def test_managed_catalog_startup_prewarms_without_reconciling(monkeypatch):
     from framework.bootstrap.startup import Application
-    from framework.registry import tool_registry
+    from framework.tools.registry import tool_registry
 
     app = Application()
     app.registry = SimpleNamespace(

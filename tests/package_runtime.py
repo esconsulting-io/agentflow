@@ -59,7 +59,7 @@ async def verify(*, source: bool) -> None:
     await get_application()
     from agents import AgentFactory
     from framework.prompts.block_registry import prompt_block_registry
-    from framework.registry import tool_registry
+    from framework.tools.registry import tool_registry
 
     assert "MainAgent" in AgentFactory.list_implementations()
     assert tool_registry.get_tool("load_skill") is not None

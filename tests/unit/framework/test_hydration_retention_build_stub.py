@@ -22,8 +22,8 @@ from framework.agents.hydration_retention import (
 )
 from framework.agents.message_seq import SEQ_KEY
 from framework.models.enums import CACHED_TOOL_RESULT_KEY, MessageRole
-from framework.registry import tool_registry
 from framework.services.conversation_service import ConversationService
+from framework.tools.registry import tool_registry
 from framework.tools.result_serialization import ToolResultContractError
 
 _RESULT_SEQ = 2

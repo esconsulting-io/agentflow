@@ -29,8 +29,8 @@ from framework.agents.message_seq import SEQ_KEY, message_seq, strip_seq_keys
 from framework.database.base import ConversationPartData, ConversationPartStatus, ConversationPartType
 from framework.models.enums import CACHED_TOOL_RESULT_KEY, MessageRole
 from framework.prompts.system_context import system_event_block
-from framework.registry import tool_registry
 from framework.tools import result_serialization
+from framework.tools.registry import tool_registry
 from framework.utils import shared_cache
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.shared_cache import SharedCache

@@ -7,7 +7,7 @@ import pytest
 from agents.tool_defaults import SYSTEM_AGENT_TOOL_DEFAULTS
 from config.settings import MAIN_AGENT_NAME
 from framework.exceptions import ToolValidationError
-from framework.registry import tool_registry
+from framework.tools.registry import tool_registry
 from tools.data.python_analysis import python_analysis, python_stats
 
 

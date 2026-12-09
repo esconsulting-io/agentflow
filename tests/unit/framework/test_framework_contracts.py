@@ -136,14 +136,14 @@ class TestRegisteredToolContracts:
 
     def test_all_tools_have_positive_timeout(self):
         self._import_all_tools()
-        from framework.registry import tool_registry
+        from framework.tools.registry import tool_registry
 
         for t in tool_registry.list_all_tools():
             assert t.timeout > 0, f"Tool '{t.name}' has non-positive timeout"
 
     def test_all_tools_have_name_and_description(self):
         self._import_all_tools()
-        from framework.registry import tool_registry
+        from framework.tools.registry import tool_registry
 
         for t in tool_registry.list_all_tools():
             assert t.name, f"Tool ID={t.id} has empty name"
@@ -151,7 +151,7 @@ class TestRegisteredToolContracts:
 
     def test_registered_tool_names_and_parameters_use_standard_spelling(self):
         self._import_all_tools()
-        from framework.registry import tool_registry
+        from framework.tools.registry import tool_registry
 
         violations: list[str] = []
         registered_tools = tool_registry.list_all_tools()

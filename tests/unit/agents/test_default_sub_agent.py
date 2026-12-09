@@ -10,7 +10,7 @@ from framework.agents.sub_agent import SubAgent
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.models.approval_models import ApprovalConfig
 from framework.models.executable import Event
-from framework.registry import tool_registry
+from framework.tools.registry import tool_registry
 from framework.tools.tool import Tool
 import tools.internal.ask_question  # noqa: F401
 

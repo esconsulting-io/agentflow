@@ -76,7 +76,7 @@ def test_agent_config_rejects_coerced_opt_in_and_duplicate_prompt_exclusions():
 
 
 def test_subagent_decorator_persists_model_opt_in_and_default_exclusions(monkeypatch):
-    from framework.registry import tool_registry
+    from framework.tools.registry import tool_registry
 
     monkeypatch.setattr(tool_registry, "register_sub_agent_evictability", lambda *_args: None)
 

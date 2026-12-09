@@ -1,5 +1,5 @@
 from framework.goals import GOAL_STATE_TOOL_NAMES
-from framework.registry import tool_registry
+from framework.tools.registry import tool_registry
 import tools.goals.artifact_response  # noqa: F401
 import tools.goals.lifecycle  # noqa: F401
 import tools.goals.primitives  # noqa: F401

@@ -15,7 +15,6 @@ from framework.context.tool_context import clear_context, ensure_request_cache
 from framework.decorators.tool import parse_tool_docstring
 from framework.exceptions import MalformedSchemaError, ToolExecutionError, ToolValidationError
 from framework.models.executable import Event, EventType, ExecutionContext
-from framework.registry import tool_registry
 from framework.services.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
 )
@@ -28,6 +27,7 @@ from framework.tools.clean_validation import (
     parse_tool_input_to_args,
 )
 from framework.tools.discovery import import_tool_modules
+from framework.tools.registry import tool_registry
 from framework.tools.result_cache import CachedResultRef
 from framework.tools.result_summarizers import cache_large_result, register_cached_tool
 from framework.tools.runtime_context import build_tool_runtime_context

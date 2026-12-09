@@ -19,13 +19,13 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.models.approval_models import ApprovalConfig
 from framework.models.enums import ExecutionType
 from framework.models.executable import EventType, Executable, ExecutionContext
-from framework.registry import GlobalToolRegistry, tool_registry
 from framework.services.approval_manager import ApprovalManager
 from framework.services.execution_contract import TERMINAL_OUTCOME_APPROVAL_TIMEOUT
 from framework.tools.integration_dependencies import (
     TOOL_INTEGRATION_DEPENDENCY_VISIBILITY_RUNTIME,
     ToolIntegrationDependency,
 )
+from framework.tools.registry import GlobalToolRegistry, tool_registry
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool
 from framework.tools.tool_manager import ToolManager

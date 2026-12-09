@@ -6,8 +6,8 @@ import pytest
 from framework.models.enums import ExecutionType
 from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, EventType, Executable
 from framework.prompts.agent_blocks import get_agent_blocks
-from framework.registry import TenantToolState
 from framework.services import question_manager as question_manager_module
+from framework.tools.registry import TenantToolState
 from framework.tools.tool import Tool
 from tests.fixtures.principals import canonical_test_user_id
 from tests.fixtures.process_settings import configure_process_settings, reset_process_settings
@@ -148,7 +148,7 @@ def test_global_registry_is_evictable_resolves_global_and_tenant_user_tools():
     tools and the supplied tenant's loaded user tools so the hydration sweep
     can stub API-created tools registered with ``evictable=True``.
     """
-    from framework.registry import GlobalToolRegistry
+    from framework.tools.registry import GlobalToolRegistry
 
     registry = GlobalToolRegistry()
 
@@ -188,7 +188,7 @@ def test_global_registry_is_evictable_resolves_global_and_tenant_user_tools():
 
 def test_global_registry_is_evictable_respects_evictable_flag():
     """Tools without ``evictable=True`` must return False even when resolved."""
-    from framework.registry import GlobalToolRegistry
+    from framework.tools.registry import GlobalToolRegistry
 
     registry = GlobalToolRegistry()
 

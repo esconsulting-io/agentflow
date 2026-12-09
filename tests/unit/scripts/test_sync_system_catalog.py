@@ -12,7 +12,7 @@ from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.extensions.contributions import extension_contribution_registry
 from framework.extensions.registry import extension_registry
 from framework.plugins.registry import plugin_registry
-from framework.registry import tool_registry
+from framework.tools.registry import tool_registry
 from scripts import sync_system_catalog
 
 
@@ -20,7 +20,7 @@ def test_maintenance_discovers_extension_tools(tmp_path: Path, monkeypatch: pyte
     """A maintenance process must converge extension contributions as well as core."""
     (tmp_path / "catalog_probe.py").write_text(
         "from framework.extensions.contracts import AgentFlowExtension\n"
-        "from framework.registry import tool_registry\n"
+        "from framework.tools.registry import tool_registry\n"
         "from framework.tools.tool import Tool\n"
         "def register():\n"
         "    tool_registry.register_tool(Tool(name='catalog_probe', description='Probe', func=lambda: None))\n"

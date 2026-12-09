@@ -17,7 +17,7 @@ import framework.agents.sub_agent as sub_agent_module
 from framework.agents.sub_agent import SubAgent
 from framework.decorators.sub_agent import sub_agent
 from framework.models.executable import ExecutionContext
-from framework.registry import tool_registry
+from framework.tools.registry import tool_registry
 
 # Mark all tests in this module
 

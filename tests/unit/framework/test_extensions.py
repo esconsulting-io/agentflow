@@ -72,7 +72,6 @@ from framework.llm.model_registry import (
 )
 from framework.plugins import AuthPrincipal, ScopeOption, ScopePath, ScopeRef
 from framework.plugins.registry import PluginProviderSelection, PluginRegistry, plugin_registry
-from framework.registry import tool_registry
 from framework.security.public_fetch_policy import (
     restore_public_fetch_policies,
     snapshot_public_fetch_policies,
@@ -84,6 +83,7 @@ from framework.services.tenant_llm_service import (
     get_supported_byo_model_ids,
     get_supported_embedding_model_ids,
 )
+from framework.tools.registry import tool_registry
 
 
 def test_auth_principal_accepts_provider_neutral_asserted_scope_without_metadata_conventions() -> None:

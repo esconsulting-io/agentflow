@@ -21,9 +21,9 @@ from typing import Any, Literal
 
 from framework.decorators import tool
 from framework.exceptions import ToolError
-from framework.registry import tool_registry
 from framework.tools.datasets import DatasetPeriods
 from framework.tools.progress import ToolProgress
+from framework.tools.registry import tool_registry
 from framework.tools.result_summarizers import dataset_profile_summarizer, register_cached_tool
 
 REGIONS: tuple[str, ...] = (

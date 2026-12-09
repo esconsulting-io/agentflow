@@ -18,8 +18,8 @@ from framework.agents.message_seq import SEQ_KEY
 from framework.database.connection import tenant_context
 from framework.models.enums import MessageRole
 from framework.models.executable import EventType, ExecutionContext
-from framework.registry import tool_registry
 from framework.services.conversation_service import ConversationService
+from framework.tools.registry import tool_registry
 from framework.utils.kwargs_utils import build_call_id
 from tests.fixtures.agent_chat import model_turn_inputs
 from tests.fixtures.nonpersistent_agent import no_prompt_block_sources  # noqa: F401
