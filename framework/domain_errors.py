@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Literal
+from typing import Literal
 
-from framework.exceptions import FrameworkError
-
-if TYPE_CHECKING:
-    from framework.models.core_models import ErrorInfo
+from framework.exceptions import ErrorInfo, FrameworkError
 
 DomainFailureReason = Literal[
     "invalid_request", "access_denied", "not_found", "conflict", "validation", "capacity", "unavailable"

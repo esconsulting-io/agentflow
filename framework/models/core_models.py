@@ -11,6 +11,7 @@ import uuid
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from framework.exceptions import ErrorInfo
 from framework.models.enums import ExecutionType
 
 
@@ -45,17 +46,6 @@ class ToolRequest(BaseModel):
     call_depth: int | None = 0
     timestamp: datetime | None = Field(default_factory=datetime.now)
     conversation_id: str | None = None
-
-
-class ErrorInfo(BaseModel):
-    """Standardized error information for all error types."""
-
-    error_message: str = Field(description="Detailed error message")
-    error_type: str = Field(description="Type of error (e.g., 'ToolValidationError', 'ToolExecutionError')")
-    details: Any | None = Field(None, description="Additional context/details about the error")
-    retryable: bool = Field(False, description="Whether the error can be retried")
-    tool_name: str | None = Field(None, description="Name of the tool that failed (if applicable)")
-    inputs: dict[str, Any] | None = Field(None, description="Inputs that caused the error (if applicable)")
 
 
 class ToolResponse(BaseModel):

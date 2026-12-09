@@ -9,7 +9,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from framework.models.core_models import ErrorInfo
+from pydantic import BaseModel, Field
+
 from framework.security.redaction import redact_text, redact_value
 
 # --- Helpers ---
@@ -21,6 +22,17 @@ _TRUNCATE_LIMIT = 500
 def _truncate_for_error_context(data: dict[str, Any] | None, limit: int = _TRUNCATE_LIMIT) -> dict[str, Any] | None:
     """Bound individual diagnostics without flattening structured recovery details."""
     return redact_value(data, max_string=limit)
+
+
+class ErrorInfo(BaseModel):
+    """Standardized error information for all error types."""
+
+    error_message: str = Field(description="Detailed error message")
+    error_type: str = Field(description="Type of error (e.g., 'ToolValidationError', 'ToolExecutionError')")
+    details: Any | None = Field(None, description="Additional context/details about the error")
+    retryable: bool = Field(False, description="Whether the error can be retried")
+    tool_name: str | None = Field(None, description="Name of the tool that failed (if applicable)")
+    inputs: dict[str, Any] | None = Field(None, description="Inputs that caused the error (if applicable)")
 
 
 # --- Standard Exception Classes ---

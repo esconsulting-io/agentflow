@@ -2,7 +2,8 @@ import json
 
 import pytest
 
-from framework.models.core_models import ErrorInfo, ToolResponse
+from framework.exceptions import ErrorInfo
+from framework.models.core_models import ToolResponse
 from framework.tools import result_serialization
 from framework.tools.result_bounding import STORED_RESULT_MAX_CHARS
 from framework.tools.result_serialization import (
