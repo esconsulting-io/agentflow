@@ -47,18 +47,12 @@ from framework.document_parsing.native_parser import (
     read_native_document,
     run_native_parser_bytes,
 )
+from framework.document_parsing.pdf_render import SlideCrop
+from framework.document_parsing.slide_archive import MAX_DECK_BYTES, SlideDeck
 from framework.exceptions import ToolError, ToolValidationError
 from framework.knowledge.citation_locator import parse_kb_document_locator
 from framework.knowledge.run_access import require_readable_kb_document
-from framework.knowledge.sources.slide_deck import (
-    MAX_DECK_BYTES,
-    MAX_VIEW_PAGES,
-    SlideCrop,
-    SlideDeck,
-    asset_key,
-    load_slide_deck,
-    prepare_slide_deck,
-)
+from framework.knowledge.sources.slide_deck import MAX_VIEW_PAGES, asset_key, load_slide_deck, prepare_slide_deck
 from framework.llm.message_metadata import TOOL_IMAGE_BLOCKS_KEY
 from framework.llm.model_registry import get_model_provider, supports_vision
 from framework.logging.enhanced_logger import get_logger

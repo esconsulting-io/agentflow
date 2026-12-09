@@ -61,7 +61,7 @@ from framework.evals.judge_contract import JUDGE_SERIALIZATION_VERSION, Evaluati
 from framework.evals.outcomes import EvaluationCandidateAttemptUpdate, EvaluationJudgeAttemptUpdate
 from framework.evals.persistence_ids import evaluation_fingerprint, new_evaluation_id
 from framework.evals.question_set_persistence import (
-    EvaluationQuestionSetInput as EvaluationQuestionSetInput,
+    EvaluationQuestionSetInput,
     create_question_set,
     create_question_sets,
     replay_question_set_create,

@@ -12,8 +12,8 @@ import pytest
 from reportlab.pdfgen import canvas
 
 from framework.agents.agent import Agent
+from framework.document_parsing.slide_archive import DeckManifest, SlideDeck, SlideEvidence
 from framework.exceptions import ToolError
-from framework.knowledge.sources.slide_deck import DeckManifest, SlideDeck, SlideEvidence
 from framework.models.enums import INJECTED_CONTINUATION_KEY
 from framework.models.executable import ExecutionContext
 from framework.tools.result_serialization import tool_result_to_json_string

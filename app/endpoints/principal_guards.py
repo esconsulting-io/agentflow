@@ -8,7 +8,6 @@ from framework.identity.authorization import (
     is_dev_bypass_principal,
     principal_has_scope,
     principal_is_tenant_admin,
-    scope_values_include_scope as scope_values_include_scope,
 )
 
 MACHINE_CONVERSATIONS_SCOPE = "agentflow:conversations"

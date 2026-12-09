@@ -83,6 +83,7 @@ from framework.evals import run_job
 from framework.evals.context import EvalChatContext
 from framework.evals.datasets import QuestionTurn
 from framework.evals.judge_input import JUDGE_INSTRUCTIONS
+from framework.evals.question_set_persistence import EvaluationQuestionSetInput
 from framework.evals.question_sets import packaged_question_set_page
 from framework.extensions.eval_environment_registry import EvalEnvironmentRegistry
 from framework.llm import litellm_service as llm
@@ -95,7 +96,6 @@ from framework.services.evaluation_run_service import (
     EvaluationJudgeAttemptUpdate,
     EvaluationModelConfig,
     EvaluationQuestionInput,
-    EvaluationQuestionSetInput,
     EvaluationRunService,
 )
 from framework.services.outbox_service import drain_outbox

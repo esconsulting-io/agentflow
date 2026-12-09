@@ -22,7 +22,6 @@ from framework.plugins.contracts import ScopeWriteRequest
 from framework.services.catalog_ownership import (
     CatalogKind,
     CatalogOwnershipActivationUnavailable,
-    CatalogOwnershipError as CatalogOwnershipError,
     CatalogOwnershipInactive,
     catalog_owners,
     lock_catalog_ownership_state,

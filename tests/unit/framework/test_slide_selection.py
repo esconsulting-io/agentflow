@@ -8,14 +8,9 @@ from pydantic import ValidationError
 import pytest
 from reportlab.pdfgen import canvas
 
+from framework.document_parsing.pdf_render import SlideCrop, render_pages
+from framework.document_parsing.slide_archive import DeckManifest, SlideDeck, SlideEvidence
 from framework.knowledge.kb_search_model_view import build_kb_search_model_view
-from framework.knowledge.sources.slide_deck import (
-    DeckManifest,
-    SlideCrop,
-    SlideDeck,
-    SlideEvidence,
-    render_pages,
-)
 from framework.vision.slide_selection import build_automatic_slide_context, relevant_slides, retrieved_slide_context
 
 

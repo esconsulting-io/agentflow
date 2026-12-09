@@ -34,7 +34,8 @@ from framework.knowledge.sources.image_text_cache import ImageTextCache
 from framework.knowledge.sources.image_text_policy import ImageTextConfig, ImageTextExtractionError
 from framework.knowledge.sources.pdf import read_pdf
 from framework.knowledge.sources.pptx import read_powerpoint
-from framework.knowledge.sources.slide_deck import ASSET_VERSION, prepare_slide_deck
+from framework.knowledge.sources.slide_asset_keys import ASSET_VERSION
+from framework.knowledge.sources.slide_deck import prepare_slide_deck
 from framework.knowledge.sources.slide_errors import SlidePreparationError
 from framework.knowledge.sources.xlsx import read_excel
 from framework.knowledge.upload_staging import SUPPORTED_FILE_TYPES, save_temp_file

@@ -18,6 +18,7 @@ from pptx.util import Inches
 import pytest
 
 from framework.attachments import ingestion
+from framework.document_parsing import pdf_render, slide_archive
 from framework.execution.attachments import attached_document
 from framework.knowledge.chunking import ChunkingOverrides
 from framework.knowledge.source_files import SourceFileInput
@@ -139,18 +140,20 @@ async def test_concurrent_cold_preparation_publishes_one_reusable_original_bound
     warm = await slide_deck.prepare_slide_deck("review", cold_deck.key, cold_deck.checksum)
     assert warm.checksum == first.checksum
     assert len(cold_deck.conversions) == 1
-    images = slide_deck.render_pages(warm.pdf, [1, 2])
+    images = pdf_render.render_pages(warm.pdf, [1, 2])
     assert all(image.startswith(b"\x89PNG") for image in images)
     assert images[0] != images[1]
 
 
 async def test_warm_slide_archive_decodes_in_worker_with_exact_evidence_and_identity(cold_deck, monkeypatch):
     pdf = build_pdf([Page([Text((30, 50), "Retained slide evidence")], (640, 360))])
-    manifest = slide_deck.DeckManifest(
+    manifest = slide_archive.DeckManifest(
         original_key=cold_deck.key,
         original_sha256=cold_deck.checksum,
         pdf_sha256=hashlib.sha256(pdf).hexdigest(),
-        slides=[slide_deck.SlideEvidence(number=1, native_text="Retained native evidence", ocr_text="OCR café 7391")],
+        slides=[
+            slide_archive.SlideEvidence(number=1, native_text="Retained native evidence", ocr_text="OCR café 7391")
+        ],
     )
     archive = io.BytesIO()
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as output:
@@ -162,7 +165,7 @@ async def test_warm_slide_archive_decodes_in_worker_with_exact_evidence_and_iden
     def host_decode_forbidden(*_args):
         raise AssertionError("A cached slide archive was decoded in the host")
 
-    monkeypatch.setattr(slide_deck, "_read_archive", host_decode_forbidden)
+    monkeypatch.setattr(slide_archive, "_read_archive", host_decode_forbidden)
     spawn = asyncio.create_subprocess_exec
     children = []
 
@@ -273,7 +276,7 @@ async def test_cached_ocr_preview_marks_prompt_partial_without_mutating_stored_m
     manifest = deck.manifest.model_copy(
         update={
             "slides": [
-                slide_deck.SlideEvidence(
+                slide_archive.SlideEvidence(
                     number=1, native_text="Short native text", ocr_text="a " * 60_000 + "LATE EVIDENCE"
                 ),
                 deck.manifest.slides[1],

@@ -81,6 +81,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [ORG-1/function-length](#org_1_function_length) | function body longer than 150 lines | ratchet | visitor |
 | [ORG-1/module-size](#org_1_module_size) | module longer than 2000 lines | ratchet | visitor |
 | [ORG-2/local-string-validator](#org_2_local_string_validator) | local exact-string validator | ratchet | visitor |
+| [ORG-2/re-export-shim](#org_2_re_export_shim) | re-export shim outside the public API | ratchet | visitor |
 | [ORG-2/retry-after-parser](#org_2_retry_after_parser) | Retry-After header parsed outside the shared parser | block | visitor |
 | [ORG-2/services-files](#org_2_services_files) | new module under framework/services | ratchet | script |
 | [QRY-1/mixed-session-styles](#qry_1_mixed_session_styles) | module mixes session styles | ratchet | visitor |
@@ -3894,6 +3895,69 @@ def summarize(rows: list[str]) -> str:
     suffix = "."
     total = len(names)
     return f"{prefix}{joined}{suffix} ({total})"
+```
+
+<a id="org_2_re_export_shim"></a>
+
+## ORG-2/re-export-shim: re-export shim outside the public API
+
+- Mode: ratchet
+- Detector: visitor in `rules/org_2_re_export_shim.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, **/__init__.py, framework/extensions/**, app/extension_api.py, app/extension_artifacts.py
+- Waiver: `# allow[ORG-2/re-export-shim:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Why: A shim gives one name two import paths. Patches aimed at the shim miss the code that runs, moving the definition silently keeps dead paths alive, and readers cannot tell which module owns the name.
+- Fix: Import each name from the module that defines it, and repoint every importer (tests and their monkeypatch targets included) at that module, then delete the re-export. A name an extension needs belongs in the public API: `framework/extensions/**`, `app/extension_api.py` or `app/extension_artifacts.py`.
+- Good example in the tree: `framework/knowledge/sources/slide_deck.py:21`
+
+Violation (`framework/vision/shim.py`):
+
+```python
+from framework.document_parsing.image_reader import ImageMetadata as ImageMetadata
+import framework.vision.types as types
+
+
+def describe(image: ImageMetadata) -> str:
+    return f"{image} up to {types.MAX_IMAGE_DIMENSION}"
+```
+
+Violation (`framework/rules_fixture.py`):
+
+```python
+"""Legacy import path kept for old callers."""
+
+from framework.slack.workspace_access import SlackWorkspaceAccessError, SlackWorkspaceAccessService
+
+__all__ = ["SlackWorkspaceAccessError", "SlackWorkspaceAccessService"]
+```
+
+Compliant (`framework/vision/analyzer.py`):
+
+```python
+from framework.document_parsing.image_reader import ImageMetadata, get_image_mime_type
+
+
+def mime_type(image: ImageMetadata, path: str) -> str:
+    return get_image_mime_type(path) or image.format
+```
+
+Compliant (`framework/extensions/api/llm.py`):
+
+```python
+"""The public extension API re-exports what extensions may import."""
+
+from framework.services.tenant_llm_service import resolve_task_model as resolve_task_model
+
+__all__ = ["resolve_task_model"]
+```
+
+Compliant (`framework/knowledge_bases/__init__.py`):
+
+```python
+"""The package facade is the package's API."""
+
+from framework.knowledge_bases.catalog import KnowledgeBase as KnowledgeBase, get_knowledge_base
+
+__all__ = ["KnowledgeBase", "get_knowledge_base"]
 ```
 
 <a id="org_2_retry_after_parser"></a>

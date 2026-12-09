@@ -1182,6 +1182,24 @@
       "framework/utils/kwargs_utils.py": 1
     },
     "ORG-2/local-string-validator-waived": {},
+    "ORG-2/re-export-shim": {
+      "app/endpoints/conversations.py": 1,
+      "app/endpoints/shared.py": 1,
+      "app/router_catalog.py": 1,
+      "config/settings.py": 3,
+      "framework/attachments/parsers.py": 11,
+      "framework/knowledge_bases/registry.py": 1,
+      "framework/llm/litellm_service.py": 6,
+      "framework/registry.py": 1,
+      "framework/services/brand_template_renderer.py": 1,
+      "framework/services/runtime_scope_policy_snapshot_service.py": 1,
+      "framework/services/slack_app_provisioning_service.py": 1,
+      "framework/services/slack_user_link_service.py": 1,
+      "framework/services/slack_workspace_access_service.py": 1,
+      "framework/services/website_to_brand.py": 1,
+      "framework/vision/image_utils.py": 14
+    },
+    "ORG-2/re-export-shim-waived": {},
     "ORG-2/services-files": {
       "framework/services/__init__.py": 168
     },

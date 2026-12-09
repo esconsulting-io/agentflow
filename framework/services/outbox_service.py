@@ -29,19 +29,19 @@ from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_histogram, safe_increment
 from framework.security.redaction import redact_text
-from framework.services.conversation_root_turn_service import (
-    WriterIssuer,
-    capture_current_writer_in_session,
-    guard_saved_writer_in_session,
-    register_writer_intent_in_session,
-    release_writer_intent_in_session,
-)
 from framework.services.outbox_handler_names import (
     HANDLER_COMPLETE_EXECUTION_PART,
     HANDLER_RECORD_AGENT_REASONING_SEGMENT,
     HANDLER_RECORD_AGENT_TEXT_SEGMENT,
     HANDLER_RECORD_LLM_REQUEST_SNAPSHOT,
     protected_outbox_target,
+)
+from framework.services.response_write_fences import (
+    WriterIssuer,
+    capture_current_writer_in_session,
+    guard_saved_writer_in_session,
+    register_writer_intent_in_session,
+    release_writer_intent_in_session,
 )
 from framework.utils.async_tasks import fire_and_forget
 

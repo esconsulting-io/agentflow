@@ -133,7 +133,7 @@ async def test_explicit_powerpoint_rebuild_adds_notes_and_image_text_from_retain
     cached_key = slide_deck.asset_key(source.object_key, checksum)
     objects = {
         source.object_key: payload,
-        cached_key: slide_deck._render_archive(rendered, [native], source.object_key, checksum),
+        cached_key: slide_archive._render_archive(rendered, [native], source.object_key, checksum),
     }
 
     class Store:

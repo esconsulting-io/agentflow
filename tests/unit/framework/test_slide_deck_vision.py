@@ -16,6 +16,7 @@ from reportlab.pdfgen import canvas
 
 from framework.agents.agent import Agent
 from framework.context.tool_context import clear_context
+from framework.document_parsing import pdf_render, slide_archive
 from framework.exceptions import ToolError
 from framework.knowledge.sources import slide_deck
 from framework.models.executable import ExecutionContext
@@ -65,18 +66,19 @@ def archive(key, original_sha256="a" * 64, count=2):
         pdf.showPage()
     pdf.save()
     payload = output.getvalue()
-    manifest = slide_deck.DeckManifest(
+    manifest = slide_archive.DeckManifest(
         original_key=key,
         original_sha256=original_sha256,
         pdf_sha256=hashlib.sha256(payload).hexdigest(),
         slides=[
-            slide_deck.SlideEvidence(number=1, native_text="=== SLIDE 1 ===\nNATIVE STAGE 1", ocr_text=""),
-            slide_deck.SlideEvidence(
+            slide_archive.SlideEvidence(number=1, native_text="=== SLIDE 1 ===\nNATIVE STAGE 1", ocr_text=""),
+            slide_archive.SlideEvidence(
                 number=2, native_text="=== SLIDE 2 ===\n[Image]", ocr_text="SCREENSHOT SECRET 7391"
             ),
         ]
         + [
-            slide_deck.SlideEvidence(number=n, native_text=f"Extra slide {n}", ocr_text="") for n in range(3, count + 1)
+            slide_archive.SlideEvidence(number=n, native_text=f"Extra slide {n}", ocr_text="")
+            for n in range(3, count + 1)
         ],
     )
     result = io.BytesIO()
@@ -162,7 +164,7 @@ async def test_malformed_slide_source_is_a_nonretryable_validation_error(authori
 
 
 async def test_zoom_reaches_dispatch_with_overview_and_preserves_automatic_context(authorized_deck):
-    crop = slide_deck.SlideCrop(left=0.5, top=0.0, right=1.0, bottom=1.0)
+    crop = pdf_render.SlideCrop(left=0.5, top=0.0, right=1.0, bottom=1.0)
     tool = Tool(name="view_file", description="Inspect files", func=_view_file.func)
     events = [
         event
@@ -477,7 +479,7 @@ async def test_assets_are_tenant_bound_and_checksum_checked(authorized_deck):
         authorized_deck.tenant, authorized_deck.key, authorized_deck.metadata["content_hash"]
     )
     with pytest.raises(ValueError, match="original or rendered checksum"):
-        slide_deck._read_archive(
+        slide_archive._read_archive(
             authorized_deck.store.objects[
                 slide_deck.asset_key(authorized_deck.key, authorized_deck.metadata["content_hash"])
             ],

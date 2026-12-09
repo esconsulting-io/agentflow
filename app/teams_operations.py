@@ -2,7 +2,6 @@
 
 from app.domain_errors import http_domain_boundary
 from framework.teams import identity, service
-from framework.teams.service import list_bots as list_bots
 
 current_user_email = http_domain_boundary(identity.current_user_email)
 enroll_current_user = http_domain_boundary(service.enroll_current_user)

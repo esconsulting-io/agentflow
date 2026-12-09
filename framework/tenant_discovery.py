@@ -19,7 +19,6 @@ from framework.database.tenant_catalog import (
     with_membership,
 )
 from framework.database_endpoint import (
-    TENANT_NAME_RE as TENANT_NAME_RE,
     DatabaseEndpoint,
     validate_tenant_name as normalize_tenant_name,
 )

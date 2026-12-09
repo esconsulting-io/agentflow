@@ -235,11 +235,11 @@ async def test_mcp_token_issuance_uses_current_authority_and_preserves_retryable
     from fastapi import FastAPI, HTTPException
     import httpx
 
-    from app.endpoints.principal_guards import scope_values_include_scope
     from app.mcp_server.oauth import routes, upstream
     from app.middleware import auth0_middleware
     from config.settings import AUTH0_CLAIM_NAMESPACE, settings
     from framework.agent_mcp.tokens import hash_opaque_token, new_opaque_token, pkce_s256_challenge, verify_access_token
+    from framework.identity.authorization import scope_values_include_scope
     from framework.knowledge.access_policy import can_read_knowledge_base
     from tests.fixtures.principals import authenticated_principal_fixture
 

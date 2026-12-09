@@ -13,12 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.responses import Response
 
 from app.auth_failures import auth_rejection
-from app.endpoints.principal_guards import (
-    AGENT_IDENTITY_WRITE_SCOPE,
-    BRANDING_WRITE_SCOPE,
-    MACHINE_TENANT_ADMIN_SCOPE,
-    scope_values_include_scope,
-)
+from app.endpoints.principal_guards import AGENT_IDENTITY_WRITE_SCOPE, BRANDING_WRITE_SCOPE, MACHINE_TENANT_ADMIN_SCOPE
 from app.middleware.auth0_middleware import (
     AuthenticatedPrincipal,
     get_current_principal,
@@ -26,6 +21,7 @@ from app.middleware.auth0_middleware import (
 import config.settings as config_settings
 from framework.budget import BudgetContext
 from framework.execution.runtime_session_tokens import RuntimeSessionError
+from framework.identity.authorization import scope_values_include_scope
 from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import (

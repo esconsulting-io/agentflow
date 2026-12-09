@@ -21,13 +21,10 @@ from framework.database.migration_models import (
     ExecutionMetric,
 )
 from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn
+from framework.evals.question_set_persistence import EvaluationQuestionSetInput
 from framework.evals.tool_behavior import EvaluationToolMock
 from framework.llm.reasoning import ReasoningConfig
-from framework.services.evaluation_run_service import (
-    EvaluationModelConfig,
-    EvaluationQuestionSetInput,
-    EvaluationRunService,
-)
+from framework.services.evaluation_run_service import EvaluationModelConfig, EvaluationRunService
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

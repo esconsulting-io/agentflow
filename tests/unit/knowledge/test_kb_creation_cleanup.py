@@ -51,7 +51,7 @@ async def test_purge_includes_versions_markers_and_aborted_multipart_and_verifie
 
 
 async def test_exact_object_purge_removes_original_revisions_and_derivatives_but_preserves_live_neighbors():
-    from framework.knowledge.sources.slide_deck import ASSET_SUFFIX
+    from framework.knowledge.sources.slide_asset_keys import ASSET_SUFFIX
 
     client = boto3.client("s3", region_name="us-east-1", aws_access_key_id="fixture", aws_secret_access_key="fixture")
     service = S3Service("fixture")

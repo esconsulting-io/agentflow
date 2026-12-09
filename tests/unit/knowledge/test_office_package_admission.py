@@ -2,9 +2,8 @@
 
 import pytest
 
-from framework.attachments import ooxml
 from framework.attachments.parsers import AttachmentParseError, DocxParser, ExcelParser
-from framework.document_parsing import native_parser
+from framework.document_parsing import native_parser, office_package
 from framework.knowledge.sources.docx import read_docx
 from framework.knowledge.sources.xlsx import read_excel
 
@@ -46,7 +45,7 @@ async def test_office_expansion_budget_is_checked_before_parser(tmp_path, monkey
         document.close()
     # Lower the declared budget for an ordinary valid package; no harmful archive or expansion is constructed.
     monkeypatch.setattr(native_parser, "MAX_EXPANDED_PACKAGE_BYTES", 1)
-    expected_error = ooxml.OfficePackageError if channel in ("knowledge", "metadata") else AttachmentParseError
+    expected_error = office_package.OfficePackageError if channel in ("knowledge", "metadata") else AttachmentParseError
     with pytest.raises(expected_error, match="Office expanded package exceeds the extraction limit"):
         if channel == "knowledge":
             await (read_docx(str(path)) if format_name == "docx" else read_excel(str(path)))

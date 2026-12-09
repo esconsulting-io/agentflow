@@ -20,12 +20,10 @@ from pathlib import Path
 
 from framework.database.connection import close_database, tenant_context
 from framework.evals.datasets import load_answered_questions
+from framework.evals.question_set_persistence import EvaluationQuestionSetInput
 from framework.extensions.eval_environment_registry import eval_environment_registry
 from framework.identity.principal import local_dev_principal_ref
-from framework.services.evaluation_run_service import (
-    EvaluationQuestionSetInput,
-    EvaluationRunService,
-)
+from framework.services.evaluation_run_service import EvaluationRunService
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_DATASET_DIRECTORY = PROJECT_ROOT / "eval_datasets" / "local"

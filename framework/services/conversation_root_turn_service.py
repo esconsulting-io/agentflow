@@ -290,14 +290,3 @@ async def guard_root_turn_transaction(session: AsyncSession, authority: RootTurn
         async with session.begin():
             await fence_root_turn_transaction(session, authority)
             yield
-
-
-# The response guard extends this owner; consumers must not invent another root coordinator.
-from framework.services.response_write_fences import (  # noqa: E402
-    WriterIntentTarget as WriterIntentTarget,
-    WriterIssuer as WriterIssuer,
-    capture_current_writer_in_session as capture_current_writer_in_session,
-    guard_saved_writer_in_session as guard_saved_writer_in_session,
-    register_writer_intent_in_session as register_writer_intent_in_session,
-    release_writer_intent_in_session as release_writer_intent_in_session,
-)

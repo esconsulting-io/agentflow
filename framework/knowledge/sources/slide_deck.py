@@ -17,24 +17,10 @@ import shutil
 import tempfile
 
 from framework.document_parsing.native_parser import run_native_binary_job, run_native_parser
-from framework.document_parsing.pdf_render import (
-    RENDER_WIDTH as RENDER_WIDTH,
-    SlideCrop as SlideCrop,
-    render_pages as render_pages,
-)
-from framework.document_parsing.slide_archive import (
-    MAX_DECK_BYTES as MAX_DECK_BYTES,
-    MAX_DECK_SLIDES as MAX_DECK_SLIDES,
-    DeckManifest as DeckManifest,
-    SlideDeck as SlideDeck,
-    SlideEvidence as SlideEvidence,
-    _ocr_image as _ocr_image,
-    _read_archive as _read_archive,
-    _render_archive as _render_archive,
-    decoded_slide_deck,
-)
+from framework.document_parsing.pdf_render import RENDER_WIDTH
+from framework.document_parsing.slide_archive import MAX_DECK_BYTES, MAX_DECK_SLIDES, SlideDeck, decoded_slide_deck
 from framework.knowledge.sources.pptx import read_powerpoint
-from framework.knowledge.sources.slide_asset_keys import ASSET_SUFFIX as ASSET_SUFFIX, ASSET_VERSION as ASSET_VERSION
+from framework.knowledge.sources.slide_asset_keys import ASSET_SUFFIX
 from framework.knowledge.sources.slide_errors import SlidePreparationError
 from framework.services.s3_service import get_s3_service, is_s3_object_missing_error
 from framework.utils.async_tasks import await_cancellation_safe
