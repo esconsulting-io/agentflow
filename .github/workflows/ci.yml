@@ -402,7 +402,7 @@ jobs:
       matrix:
         # The unit shard count is the length of this list; the run step and
         # the report merge read it back through strategy.job-total.
-        shard_number: [1, 2, 3]
+        shard_number: [1, 2, 3, 4]
     env:
       OPENAI_API_KEY: dummy-openai-key-for-testing
       PYTHONPATH: ${{ github.workspace }}
