@@ -1,5 +1,6 @@
 """Warm catalog reads must not bootstrap or hydrate runtimes as cardinality grows."""
 
+import asyncio
 import json
 from types import SimpleNamespace
 from uuid import uuid4
@@ -454,20 +455,21 @@ async def test_catalog_uses_one_committed_snapshot_and_next_request_sees_updates
     original = agent_catalog_service.get_agent_display_name_overrides
     committed = False
 
+    async def write_after_snapshot() -> None:
+        async with db.async_session_factory() as writer:
+            await writer.execute(
+                text("UPDATE agents SET retrieval_mode = 'tool_calls' WHERE id = :id"), {"id": main_id}
+            )
+            await writer.execute(
+                text("UPDATE tenant_config SET agent_display_names = jsonb_build_object('MainAgent', 'After snapshot')")
+            )
+            await writer.commit()
+
     async def commit_between_reads(*, session):
         nonlocal committed
         if not committed:
-            async with db.async_session_factory() as writer:
-                await writer.execute(
-                    text("UPDATE agents SET retrieval_mode = 'tool_calls' WHERE id = :id"), {"id": main_id}
-                )
-                await writer.execute(
-                    text(
-                        "UPDATE tenant_config SET agent_display_names = "
-                        "jsonb_build_object('MainAgent', 'After snapshot')"
-                    )
-                )
-                await writer.commit()
+            # A concurrent writer is another request, so it commits on its own task.
+            await asyncio.create_task(write_after_snapshot())
             committed = True
         return await original(session=session)
 

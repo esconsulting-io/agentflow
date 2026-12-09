@@ -635,11 +635,15 @@ async def test_sub_agent_attached_between_the_snapshot_reads_does_not_fail_the_b
 
     async def attach_then_load(db_, ids, *, session, include_catalog):
         isolation.append((await session.execute(text("SHOW transaction_isolation"))).scalar())
-        # Another request attaches an existing agent after the agents read
+
+        # Another request (its own task) attaches an existing agent after the agents read
         # and before the relationships read.
-        async with db.async_session_factory() as other:
-            other.add(AgentSubagents(parent_id=root, child_id=child))
-            await other.commit()
+        async def attach() -> None:
+            async with db.async_session_factory() as other:
+                other.add(AgentSubagents(parent_id=root, child_id=child))
+                await other.commit()
+
+        await asyncio.create_task(attach())
         return await load_tool_rows(db_, ids, session=session, include_catalog=include_catalog)
 
     monkeypatch.setattr(snapshot_module, "_load_active_agent_tool_rows", attach_then_load)

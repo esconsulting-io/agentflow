@@ -7,13 +7,9 @@
 * <- held by app/endpoints/catalog_origins.py in get_catalog_origin
 * <- held by framework/agents/agent.py in _has_pending_continuation_parts
 * <- held by framework/agents/configuration_service.py in create_agent
-* <- held by framework/batch/job_store.py in create_claimed_job
-* <- held by framework/batch/job_store.py in mark_cancelled
 * <- held by framework/knowledge/creation_runtime.py in insert_file_creation_row
 * <- held by framework/knowledge/creation_runtime.py in submit_website_creation_job
 * <- held by framework/knowledge/system_kbs.py in sync_system_kb_catalog
-* <- held by framework/services/agent_build_snapshot.py in _read_agent_build_snapshot
-* <- held by framework/services/agent_catalog_service.py in _read_catalog_rows
 * <- held by framework/services/agent_catalog_service.py in agent_metadata_read_session
 * <- held by framework/services/agent_lab_comparisons.py in _save
 * <- held by framework/services/agent_message_service.py in send_task_message

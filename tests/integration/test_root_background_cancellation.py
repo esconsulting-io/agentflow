@@ -252,9 +252,14 @@ async def test_terminal_root_stop_fences_owned_subtree_and_leaves_independent_wo
                 await complete(part_id=build_execution_part_id(state.cid, leaf_call), **kwargs)
             with pytest.raises(RootTurnAuthorityLost):
                 await complete(part_id=part_id, **{**kwargs, "status": "completed"})
-            async with get_async_session() as other_session:
-                with pytest.raises(RootTurnAuthorityLost):
-                    await complete(part_id=part_id, **{**kwargs, "session": other_session})
+
+            async def other_writer() -> None:
+                # Another request's session; it runs on its own task as that request would.
+                async with get_async_session() as other_session:
+                    with pytest.raises(RootTurnAuthorityLost):
+                        await complete(part_id=part_id, **{**kwargs, "session": other_session})
+
+            await asyncio.create_task(other_writer())
             settlement_probed = True
         return await complete(part_id=part_id, **kwargs)
 
