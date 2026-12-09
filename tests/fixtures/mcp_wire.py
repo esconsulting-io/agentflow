@@ -11,6 +11,29 @@ import mcp_types as types
 
 from framework.mcp import client as client_module
 
+
+class RecordingTransport(httpx2.AsyncBaseTransport):
+    """Hands every request to ``inner``, appending it to ``requests`` first when a list is given."""
+
+    def __init__(self, inner: httpx2.AsyncBaseTransport, requests: list[httpx2.Request] | None = None) -> None:
+        self.inner = inner
+        self.requests = requests
+
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        if self.requests is not None:
+            self.requests.append(request)
+        return await self.inner.handle_async_request(request)
+
+
+def route_mcp_client_to(monkeypatch, transport: httpx2.AsyncBaseTransport) -> None:
+    """Serve every MCP client connection through ``transport`` instead of the public network.
+
+    The client still builds its own HTTP client (headers, timeouts, no redirects); only the
+    socket-level transport it asks for is replaced.
+    """
+    monkeypatch.setattr(client_module, "public_http2_transport", lambda: transport)
+
+
 SCHEMA = {
     "type": "object",
     "properties": {"account": {"type": "string", "x-mcp-header": "Account"}},
@@ -68,13 +91,7 @@ async def wire(monkeypatch, *, version="2026-07-28", schema=SCHEMA, intercept=No
         return await httpx2.ASGITransport(app=app).handle_async_request(request)
 
     monkeypatch.setattr(client_module, "assert_url_fetch_allowed", lambda url: _identity(url))
-    monkeypatch.setattr(
-        client_module,
-        "_create_mcp_http_client",
-        lambda *, headers, timeout: httpx2.AsyncClient(
-            transport=httpx2.MockTransport(remote), headers=headers, timeout=timeout
-        ),
-    )
+    route_mcp_client_to(monkeypatch, httpx2.MockTransport(remote))
     async with manager.run():
         yield client_module.StreamableHttpMcpClient(read_timeout_seconds=2), calls, requests
 

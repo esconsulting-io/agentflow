@@ -22,7 +22,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 @pytest.mark.parametrize("source_kind", ["lab", "conversation"])
 async def test_reviewed_lab_row_saves_exact_mocks_and_reference_once_without_dispatch(
-    processing_tenant, monkeypatch, source_kind
+    processing_tenant, isolate_tool_registry, source_kind
 ):
     db = await get_database()
     owner = authenticated_principal_fixture(
@@ -36,8 +36,7 @@ async def test_reviewed_lab_row_saves_exact_mocks_and_reference_once_without_dis
         raise AssertionError("Copying a dataset question must not execute tools")
 
     tool = Tool(name="dataset_fixture_" + uuid4().hex, description="Dataset fixture", func=fixture_tool)
-    monkeypatch.setattr(tool_registry, "_tools_by_name", dict(tool_registry._tools_by_name))
-    monkeypatch.setattr(tool_registry, "_tools_by_id", dict(tool_registry._tools_by_id))
+    isolate_tool_registry()
     tool_registry.register_tool(tool)
     async with db.async_session_factory() as session, session.begin():
         session.add(ToolModel(id=UUID(str(tool.id)), name=tool.name, source="system"))

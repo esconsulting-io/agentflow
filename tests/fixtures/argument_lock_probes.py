@@ -10,7 +10,6 @@ import pytest
 
 from framework import tool
 from framework.llm.model_registry import JsonSchemaModelArgument, ReasoningEffortValue
-from framework.tools.registry import tool_registry
 
 
 async def _argument_lock_probe(
@@ -42,10 +41,9 @@ async def _argument_lock_second_probe(
 
 
 @pytest.fixture
-def argument_lock_probes(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
+def argument_lock_probes(isolate_tool_registry) -> Iterator[SimpleNamespace]:
     """Register both probe tools for one test; the global registry returns to its previous contents afterwards."""
-    monkeypatch.setattr(tool_registry, "_tools_by_name", dict(tool_registry._tools_by_name))
-    monkeypatch.setattr(tool_registry, "_tools_by_id", dict(tool_registry._tools_by_id))
+    isolate_tool_registry()
     probe = tool(name="argument_lock_probe", description="Argument lock probe", auth="internal")(_argument_lock_probe)
     second = tool(name="argument_lock_second_probe", description="Second argument lock probe", auth="internal")(
         _argument_lock_second_probe

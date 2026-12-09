@@ -14,6 +14,7 @@ from app.api_errors import ApiError, api_error_handler
 from app.endpoints.mcp_onboarding import router
 from app.middleware.auth0_middleware import get_current_user
 from framework.mcp import client as mcp_client
+from tests.fixtures.mcp_wire import route_mcp_client_to
 from tests.fixtures.principals import authenticated_principal_fixture
 
 
@@ -76,13 +77,8 @@ async def test_probe_detects_auth_through_sdk_and_requires_admin(monkeypatch, au
     async def public_host(url):
         return url
 
-    def http_client(*, headers, timeout: httpx2.Timeout):
-        return httpx2.AsyncClient(
-            transport=httpx2.ASGITransport(app=provider), headers=headers, timeout=timeout, follow_redirects=False
-        )
-
     monkeypatch.setattr(mcp_client, "assert_url_fetch_allowed", public_host)
-    monkeypatch.setattr(mcp_client, "_create_mcp_http_client", http_client)
+    route_mcp_client_to(monkeypatch, httpx2.ASGITransport(app=provider))
     principal = authenticated_principal_fixture(
         user_id="mcp-probe-admin", tenant_name="test", token_scopes=["agentflow:admin"]
     )

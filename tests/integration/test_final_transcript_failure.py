@@ -75,6 +75,7 @@ async def test_pre_tool_transcript_failure_prevents_effects_after_one_accepted_m
     fake_lab_provider,  # noqa: F811
     lease_released,  # noqa: F811
     monkeypatch,
+    isolate_tool_registry,
 ):
     from types import SimpleNamespace
     from uuid import UUID
@@ -101,8 +102,7 @@ async def test_pre_tool_transcript_failure_prevents_effects_after_one_accepted_m
         supports_async=False,
         side_effects="once",
     )
-    monkeypatch.setattr(tool_registry, "_tools_by_name", dict(tool_registry._tools_by_name))
-    monkeypatch.setattr(tool_registry, "_tools_by_id", dict(tool_registry._tools_by_id))
+    isolate_tool_registry()
     tool_registry.register_tool(tool)
     async with get_async_session() as session, session.begin():
         session.add(

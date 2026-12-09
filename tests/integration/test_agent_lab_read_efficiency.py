@@ -377,7 +377,7 @@ async def test_lab_session_list_pages_owned_parents_and_preserves_titles_and_del
 
 
 async def test_mock_catalog_seek_survives_availability_change_without_borrowing_admin_authority(
-    processing_tenant, monkeypatch
+    processing_tenant, monkeypatch, isolate_tool_registry
 ):
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
@@ -391,8 +391,7 @@ async def test_mock_catalog_seek_survives_availability_change_without_borrowing_
         raise AssertionError("A catalog read executed a tool")
 
     import_tool_modules()
-    monkeypatch.setattr(tool_registry, "_tools_by_name", dict(tool_registry._tools_by_name))
-    monkeypatch.setattr(tool_registry, "_tools_by_id", dict(tool_registry._tools_by_id))
+    isolate_tool_registry()
     tools = [
         Tool(name=name, description="Owned pagination contract", func=harmless, auth=None, supports_async=False)
         for name in ["cursor_a", "cursor_b", "cursor_c"]

@@ -283,6 +283,21 @@ async def cleanup_created_knowledge_bases(monkeypatch):
 
 
 @pytest.fixture
+def isolate_tool_registry():
+    """Call it to drop, when the test ends, every code tool the global tool registry gains from that point on."""
+    from framework.tools.registry import tool_registry
+
+    snapshots = []
+
+    def isolate() -> None:
+        snapshots.append(tool_registry.snapshot())
+
+    yield isolate
+    if snapshots:
+        tool_registry.restore(snapshots[0])
+
+
+@pytest.fixture
 def register_model_specs():
     """Register extension-owned model specs for one test, restoring the registry afterwards."""
     from framework.extensions import register_platform_model_policy

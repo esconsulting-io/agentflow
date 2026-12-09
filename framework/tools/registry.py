@@ -21,6 +21,7 @@ authority; user-owned rows are never rewritten by later convergence.
 import asyncio
 from collections import defaultdict
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 import threading
 from typing import Any
 
@@ -556,6 +557,14 @@ class TenantToolState:
         self._user_tools.clear()
 
 
+@dataclass(frozen=True)
+class CodeToolSnapshot:
+    """The code tools registered at one moment, as ``GlobalToolRegistry.snapshot`` copied them."""
+
+    by_name: Mapping[str, Tool]
+    by_id: Mapping[str, Tool]
+
+
 class GlobalToolRegistry:
     """
     Global registry for shared tool instances.
@@ -822,6 +831,17 @@ class GlobalToolRegistry:
             if tool.name not in code_names:
                 all_tools.append(tool)
         return all_tools
+
+    def snapshot(self) -> CodeToolSnapshot:
+        """Return a copy of the registered code tools, by name and by ID, for ``restore``."""
+        with self._lock:
+            return CodeToolSnapshot(by_name=dict(self._tools_by_name), by_id=dict(self._tools_by_id))
+
+    def restore(self, snapshot: CodeToolSnapshot) -> None:
+        """Make the registered code tools exactly those in ``snapshot``, dropping any registered since."""
+        with self._lock:
+            self._tools_by_name = dict(snapshot.by_name)
+            self._tools_by_id = dict(snapshot.by_id)
 
     def clear(self) -> None:
         """Clear all registered tools (useful for testing)."""

@@ -39,6 +39,7 @@ from framework.services.conversation_service import ConversationService
 from framework.services.tool_service import ToolService
 from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.agent_assignments import replace_agent_tools
+from tests.fixtures.mcp_wire import RecordingTransport, route_mcp_client_to
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tools.mcp.resource_tools import list_mcp_resources, read_mcp_resource
 
@@ -153,22 +154,10 @@ class _McpNetwork:
             host = headers[b"host"].decode()
             await self.apps[host](scope, receive, send)
 
-        async def _record(request: httpx.Request) -> None:
-            self.requests.append(request)
-
-        def _http_client(*, headers: dict[str, str] | None, timeout: httpx.Timeout) -> httpx.AsyncClient:
-            return httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=_dispatch),
-                headers=headers,
-                timeout=timeout,
-                follow_redirects=False,
-                event_hooks={"request": [_record]},
-            )
-
         async def _fixture_host_is_public(url: str) -> str:
             return url
 
-        monkeypatch.setattr(mcp_client_module, "_create_mcp_http_client", _http_client)
+        route_mcp_client_to(monkeypatch, RecordingTransport(httpx.ASGITransport(app=_dispatch), self.requests))
         monkeypatch.setattr(mcp_client_module, "assert_url_fetch_allowed", _fixture_host_is_public)
 
     def sent_methods(self) -> list[str]:

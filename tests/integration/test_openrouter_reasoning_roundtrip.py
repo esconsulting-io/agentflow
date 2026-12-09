@@ -29,6 +29,7 @@ async def test_signed_and_encrypted_reasoning_survives_tool_continuation_rebuild
     chat,  # noqa: F811
     fake_lab_provider,  # noqa: F811
     monkeypatch,
+    isolate_tool_registry,
     model_name,
 ):
     from framework.tools.discovery import import_tool_modules
@@ -64,8 +65,7 @@ async def test_signed_and_encrypted_reasoning_survives_tool_continuation_rebuild
         side_effects="none",
     )
     import_tool_modules()
-    monkeypatch.setattr(tool_registry, "_tools_by_name", dict(tool_registry._tools_by_name))
-    monkeypatch.setattr(tool_registry, "_tools_by_id", dict(tool_registry._tools_by_id))
+    isolate_tool_registry()
     tool_registry.register_tool(tool)
     await tool_registry.sync_system_tools_to_db(db)
     assert await db.assign_tool_to_agent(agent_id, str(tool.id))

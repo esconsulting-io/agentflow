@@ -50,6 +50,7 @@ from framework.tools.tool import MAX_TOOL_EVENT_CONTENT_CHARS
 from framework.tools.tool_manager import ToolManager
 from framework.utils.async_tasks import drain_background_tasks
 from framework.vision.file_views import append_view_images
+from tests.fixtures.mcp_wire import route_mcp_client_to
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -199,13 +200,7 @@ async def _source_tool(kind, payload, monkeypatch, runtime, requests=None):
             await manager.handle_request(scope, receive, send)
 
         monkeypatch.setattr(mcp_client, "assert_url_fetch_allowed", AsyncMock(side_effect=lambda url: url))
-        monkeypatch.setattr(
-            mcp_client,
-            "_create_mcp_http_client",
-            lambda *, headers, timeout: httpx2.AsyncClient(
-                transport=httpx2.ASGITransport(app=app), headers=headers, timeout=timeout
-            ),
-        )
+        route_mcp_client_to(monkeypatch, httpx2.ASGITransport(app=app))
         record = await McpService.create_server(
             name=name, display_name=name, endpoint_url="https://resource-lifecycle.example/mcp"
         )
@@ -261,13 +256,7 @@ async def _source_tool(kind, payload, monkeypatch, runtime, requests=None):
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
     )
     monkeypatch.setattr(mcp_client, "assert_url_fetch_allowed", AsyncMock(side_effect=lambda url: url))
-    monkeypatch.setattr(
-        mcp_client,
-        "_create_mcp_http_client",
-        lambda *, headers, timeout: httpx2.AsyncClient(
-            transport=httpx2.ASGITransport(app=app), headers=headers, timeout=timeout
-        ),
-    )
+    route_mcp_client_to(monkeypatch, httpx2.ASGITransport(app=app))
     record = await McpService.create_server(
         name=name, display_name=name, endpoint_url="https://large-results.example.com/mcp"
     )

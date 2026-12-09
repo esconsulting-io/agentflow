@@ -26,6 +26,7 @@ from framework.mcp.service import McpService
 from framework.models.executable import Event, EventType
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.encryption import get_encryption_service
+from tests.fixtures.mcp_wire import RecordingTransport, route_mcp_client_to
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [
@@ -66,22 +67,10 @@ def rejecting_network(monkeypatch: pytest.MonkeyPatch) -> list[httpx.Request]:
     """Route every MCP request to ``_reject_every_request`` and record it."""
     requests: list[httpx.Request] = []
 
-    async def _record(request: httpx.Request) -> None:
-        requests.append(request)
-
-    def _http_client(*, headers: dict[str, str] | None, timeout: httpx.Timeout) -> httpx.AsyncClient:
-        return httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=_reject_every_request),
-            headers=headers,
-            timeout=timeout,
-            follow_redirects=False,
-            event_hooks={"request": [_record]},
-        )
-
     async def _fixture_host_is_public(url: str) -> str:
         return url
 
-    monkeypatch.setattr(mcp_client_module, "_create_mcp_http_client", _http_client)
+    route_mcp_client_to(monkeypatch, RecordingTransport(httpx.ASGITransport(app=_reject_every_request), requests))
     monkeypatch.setattr(mcp_client_module, "assert_url_fetch_allowed", _fixture_host_is_public)
     return requests
 

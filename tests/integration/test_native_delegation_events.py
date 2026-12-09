@@ -255,12 +255,12 @@ async def native_scenario(
     except RuntimeError:
         previous_registry = None
     shared.set_agent_registry(DatabaseBackedRegistry())
+    tool_snapshot = None
     try:
         async with background_children(monkeypatch) as start:
             harness = await start(scenario.script)
             principal = authenticated_principal_fixture(user_id=harness.user_id, tenant_name=harness.tenant)
-            monkeypatch.setattr(tool_registry, "_tools_by_name", dict(tool_registry._tools_by_name))
-            monkeypatch.setattr(tool_registry, "_tools_by_id", dict(tool_registry._tools_by_id))
+            tool_snapshot = tool_registry.snapshot()
             directory = None
             try:
                 if scoped or session_mode is not None:
@@ -378,6 +378,8 @@ async def native_scenario(
     finally:
         shared.set_agent_registry(previous_registry)
         plugin_registry.restore(plugin_snapshot)
+        if tool_snapshot is not None:
+            tool_registry.restore(tool_snapshot)
 
 
 async def create_independent_root(harness: BackgroundChildren, principal):

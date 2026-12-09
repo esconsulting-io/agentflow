@@ -49,6 +49,7 @@ async def test_recorded_lab_policy_reaches_cold_root_and_subagent_and_replays_wi
     chat,  # noqa: F811
     fake_lab_provider,  # noqa: F811
     monkeypatch,
+    isolate_tool_registry,
     kind,
     behavior,  # noqa: F811
 ):
@@ -92,8 +93,7 @@ async def test_recorded_lab_policy_reaches_cold_root_and_subagent_and_replays_wi
         supports_async=True,
     )
     await bootstrap_tenant(db)
-    monkeypatch.setattr(tool_registry, "_tools_by_name", dict(tool_registry._tools_by_name))
-    monkeypatch.setattr(tool_registry, "_tools_by_id", dict(tool_registry._tools_by_id))
+    isolate_tool_registry()
     tool_registry.register_tool(tool)
     await tool_registry.sync_system_tools_to_db(db)
     assert await db.assign_tool_to_agent(child.id if kind == "queued_child" else agent_id, str(tool.id))

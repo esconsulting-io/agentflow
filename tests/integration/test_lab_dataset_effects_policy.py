@@ -39,7 +39,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
     ids=["isolated", "isolated-fixture", "explicit-live", "historical-live"],
 )
 async def test_lab_source_policy_survives_legacy_edit_frozen_run_and_candidate_retry(
-    bootstrapped_tenant, monkeypatch, recorded_mode, mocked
+    bootstrapped_tenant, monkeypatch, isolate_tool_registry, recorded_mode, mocked
 ):
     register_runtime_catalog_modules()
     db = await get_database()
@@ -57,8 +57,7 @@ async def test_lab_source_policy_survives_legacy_edit_frozen_run_and_candidate_r
         side_effects="once",
         supports_async=True,
     )
-    monkeypatch.setattr(tool_registry, "_tools_by_name", dict(tool_registry._tools_by_name))
-    monkeypatch.setattr(tool_registry, "_tools_by_id", dict(tool_registry._tools_by_id))
+    isolate_tool_registry()
     tool_registry.register_tool(tool)
     await tool_registry.sync_system_tools_to_db(db)
     agent = await db.create_agent(

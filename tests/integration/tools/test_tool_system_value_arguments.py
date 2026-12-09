@@ -59,6 +59,7 @@ from framework.tools.system_values import get_system_value
 from framework.tools.tool import Tool
 from framework.tools.tool_manager import ToolManager
 from framework.utils.async_tasks import drain_background_tasks
+from tests.fixtures.mcp_wire import route_mcp_client_to
 from tests.fixtures.principals import (
     authenticated_principal_fixture,
     canonical_test_user_id,
@@ -377,13 +378,7 @@ async def _whoami_mcp_tool(monkeypatch):
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
     )
     monkeypatch.setattr(mcp_client, "assert_url_fetch_allowed", AsyncMock(side_effect=lambda url: url))
-    monkeypatch.setattr(
-        mcp_client,
-        "_create_mcp_http_client",
-        lambda *, headers, timeout: httpx2.AsyncClient(
-            transport=httpx2.ASGITransport(app=mcp_app), headers=headers, timeout=timeout
-        ),
-    )
+    route_mcp_client_to(monkeypatch, httpx2.ASGITransport(app=mcp_app))
     record = await McpService.create_server(name=name, display_name=name, endpoint_url="https://whoami.example.com/mcp")
     try:
         imported = await ToolService.create_mcp_tool(
