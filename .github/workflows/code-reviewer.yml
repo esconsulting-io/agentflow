@@ -72,8 +72,17 @@ jobs:
           fi
           echo "review=$review" >> "$GITHUB_OUTPUT"
 
-      - name: Run Code Reviewer
+      - name: Note the review start
         if: steps.gate.outputs.review == 'true'
+        run: echo "REVIEW_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+
+      # Bounded so a slow review frees the runner instead of sitting "in progress" for 40 minutes. The check is not
+      # required; a timeout ends green with a notice rather than red.
+      - name: Run Code Reviewer
+        id: review
+        if: steps.gate.outputs.review == 'true'
+        timeout-minutes: 15
+        continue-on-error: true
         uses: esconsulting-io/code-reviewer@26895c30495a053a0c5fb707cc894759bd4a0a4f # checkout-based review with bounded coverage
         with:
           openrouter_api_key: ${{ secrets.OPENROUTER_API_KEY }}
@@ -82,9 +91,20 @@ jobs:
           head: ${{ github.event.pull_request.head.sha }}
           post_summary_comment: "true"
           post_comments: "false"
-          # Strategy, models, retries, and timeouts intentionally inherit the
-          # action's defaults so measured improvements flow through upgrades.
+          # Strategy, models and per-call timeouts inherit the action's defaults so measured improvements flow
+          # through upgrades. Attempts stay capped at 2 so a failing review gives up inside the step timeout.
+          model_max_attempts: "2"
           max_cost_usd: "2.00"
+
+      - name: Report a timed-out or failed review
+        if: ${{ !cancelled() && (steps.review.outcome == 'failure' || steps.review.outcome == 'cancelled') }}
+        run: |
+          elapsed=$(( $(date +%s) - REVIEW_STARTED ))
+          if [ "$elapsed" -ge 870 ]; then
+            echo "::notice::Review timed out after 15 min; push again or re-run to retry."
+          else
+            echo "::warning::Review failed after ${elapsed}s; see the Run Code Reviewer step. Push again or re-run to retry."
+          fi
 
       - name: Preserve review findings
         if: always() && steps.gate.outputs.review == 'true'
