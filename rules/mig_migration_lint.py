@@ -11,6 +11,8 @@ change, so these rules read only revisions numbered above ``WATERMARK``. Every n
   owns them.
 - MIG-5/imports: never import ``framework``, ``app``, ``config`` or ``tools``, even inside a function.
 - MIG-5/hot-table: never ``UPDATE``/``DELETE`` a hot table in one statement inside the DDL revision.
+- MIG-5/retired-helper: a revision after ``RETIRED_HELPERS``' cut-over revision in the chain (``down_revision`` order,
+  not file number) never imports that frozen helper; it imports its successor. A whole-tree ``Script``.
 
 Waivers. The old ``# migration-lint: allow <RULE> <reason>`` pragma is still read, but it cannot name a case, so on
 these blocking rules it is debt and fails. No revision in ``migrations/versions/`` carries one (the gate landed at
@@ -59,6 +61,13 @@ ONLINE_INDEX = "MIG-4/online-index"
 TIMEOUT = "MIG-4/timeout"
 IMPORTS = "MIG-5/imports"
 HOT_TABLE = "MIG-5/hot-table"
+RETIRED_HELPER = "MIG-5/retired-helper"
+
+# Frozen helpers a schema change made unusable: helper -> (the revision that broke it, its successor). Revisions after
+# that revision in the chain must import the successor.
+RETIRED_HELPERS = {
+    "migrations.model_retirement": ("0480_drop_legacy_lifecycle_columns", "migrations.model_retirement_v2"),
+}
 
 
 def revision_number(path: str) -> int | None:
@@ -239,6 +248,68 @@ def naming_findings(repo: Repo) -> Iterator[Finding]:
             seen[number] = Path(path).name
 
 
+def _parents(tree: ast.Module) -> tuple[str | None, tuple[str, ...]]:
+    assignments = _module_assignments(tree)
+    revision = _literal(assignments.get("revision"))
+    parent = _literal(assignments.get("down_revision"))
+    if isinstance(parent, str):
+        parents: tuple[str, ...] = (parent,)
+    elif isinstance(parent, tuple | list):
+        parents = tuple(p for p in parent if isinstance(p, str))
+    else:
+        parents = ()
+    return (revision if isinstance(revision, str) else None), parents
+
+
+def _descendants(chain: dict[str, tuple[str, ...]], root: str) -> set[str]:
+    children: dict[str, list[str]] = {}
+    for revision, parents in chain.items():
+        for parent in parents:
+            children.setdefault(parent, []).append(revision)
+    found: set[str] = set()
+    pending = list(children.get(root, ()))
+    while pending:
+        revision = pending.pop()
+        if revision not in found:
+            found.add(revision)
+            pending.extend(children.get(revision, ()))
+    return found
+
+
+def _imported_modules(tree: ast.Module) -> Iterator[tuple[int, str]]:
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                yield node.lineno, alias.name
+        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            yield node.lineno, node.module
+            for alias in node.names:
+                yield node.lineno, f"{node.module}.{alias.name}"
+
+
+def retired_helper_findings(repo: Repo) -> Iterator[Finding]:
+    """MIG-5/retired-helper: revisions after a helper's cut-over revision in the chain import its successor."""
+    trees: dict[str, tuple[str, ast.Module]] = {}
+    chain: dict[str, tuple[str, ...]] = {}
+    for path in repo.files(SCOPE):
+        tree = repo.source(path).tree
+        revision, parents = _parents(tree)
+        if revision is not None:
+            trees[revision] = (path, tree)
+            chain[revision] = parents
+    for helper, (cut_over, successor) in RETIRED_HELPERS.items():
+        for revision in sorted(_descendants(chain, cut_over)):
+            path, tree = trees[revision]
+            for line, module in _imported_modules(tree):
+                if module == helper:
+                    yield Finding(
+                        RETIRED_HELPER,
+                        path,
+                        line,
+                        f"imports frozen {helper!r}, which cannot run after {cut_over}; use {successor}",
+                    )
+
+
 _HISTORY = (
     f"Revisions numbered at or below {WATERMARK:04d} are frozen, hash-locked history (migrations/versions.lock): "
     "their bytes never change, so they are out of scope rather than waived."
@@ -351,6 +422,26 @@ RULES = [
         rationale=(
             f"{', '.join(HOT_TABLES)} grow without bound per tenant; one UPDATE/DELETE over them inside the DDL "
             "transaction locks every row it touches until the whole deploy commits. " + _HISTORY
+        ),
+    ),
+    Rule(
+        id=RETIRED_HELPER,
+        title="revision imports a frozen helper retired before it",
+        detector=Script(retired_helper_findings),
+        scope=SCOPE,
+        waivers="none",
+        fix=(
+            "Import the successor the message names (migrations.model_retirement -> use "
+            "migrations.model_retirement_v2). A frozen helper is hash-locked, so it is never edited to fit the newer "
+            "schema."
+        ),
+        example="migrations/model_retirement_v2.py",
+        rationale=(
+            "A frozen helper is replayed byte for byte by the revisions that already import it, so it keeps reading "
+            "the schema of its time. A later revision that changes that schema (0480 replaced "
+            "llm_configurations.deleted_at with archived_at) leaves the helper failing on any revision after it, and "
+            "only a run against a migrated database would notice. The chain, not the file number, decides what comes "
+            "after. No case to waive."
         ),
     ),
 ]

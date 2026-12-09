@@ -68,6 +68,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [MIG-4/timeout](#mig_4_timeout) | lock_timeout/statement_timeout set inside a revision | block | visitor |
 | [MIG-5/imports](#mig_5_imports) | revision imports live application code | block | visitor |
 | [MIG-5/hot-table](#mig_5_hot_table) | single-statement rewrite of a hot table | block | visitor |
+| [MIG-5/retired-helper](#mig_5_retired_helper) | revision imports a frozen helper retired before it | block | script |
 | [NEUT-1/customer-names](#neut_1_customer_names) | hosted customer named in Core | ratchet | script |
 | [OBS-1/expected-error-level](#obs_1_expected_error_level) | expected condition (not_found / validation_failed) logged at ERROR | block | visitor |
 | [OBS-1/log-and-reraise](#obs_1_log_and_reraise) | except block logs at ERROR and re-raises | ratchet | visitor |
@@ -3106,6 +3107,18 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.drop_column("conversation_parts", "status")
 ```
+
+<a id="mig_5_retired_helper"></a>
+
+## MIG-5/retired-helper: revision imports a frozen helper retired before it
+
+- Mode: block
+- Detector: script in `rules/mig_migration_lint.py`
+- Scope: migrations/versions/*.py
+- Waiver: none
+- Why: A frozen helper is replayed byte for byte by the revisions that already import it, so it keeps reading the schema of its time. A later revision that changes that schema (0480 replaced llm_configurations.deleted_at with archived_at) leaves the helper failing on any revision after it, and only a run against a migrated database would notice. The chain, not the file number, decides what comes after. No case to waive.
+- Fix: Import the successor the message names (migrations.model_retirement -> use migrations.model_retirement_v2). A frozen helper is hash-locked, so it is never edited to fit the newer schema.
+- Good example in the tree: `migrations/model_retirement_v2.py`
 
 <a id="neut_1_customer_names"></a>
 

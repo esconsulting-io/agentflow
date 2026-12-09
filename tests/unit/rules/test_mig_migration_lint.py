@@ -147,6 +147,76 @@ def test_a_waiver_must_name_a_declared_case(tmp_path: Path) -> None:
     assert _rules(tmp_path / "legacy", _GOOD.replace(statement, legacy)) == ["MIG-5/hot-table"]
 
 
+def _revision(revision: str, parent: str, imports: str = "") -> str:
+    return f'''
+"""Revision {revision}."""
+
+from alembic import op
+{imports}
+
+revision = "{revision}"
+down_revision = "{parent}"
+
+
+def upgrade() -> None:
+    op.execute("SELECT 1")
+
+
+def downgrade() -> None:
+    op.execute("SELECT 1")
+'''
+
+
+def _retired_helper_findings(tmp_path: Path, revisions: dict[str, str]) -> list[tuple[str, int, str]]:
+    return [finding for finding in _findings(_tree(tmp_path, revisions)) if finding[2] == mig.RETIRED_HELPER]
+
+
+def test_a_revision_after_the_cut_over_must_not_import_the_frozen_retirement_helper(tmp_path: Path) -> None:
+    """Fails when a revision chained after 0480 can import the frozen ``model_retirement`` helper, which reads the
+    ``llm_configurations.deleted_at`` column 0480 dropped, or when the message does not name its successor."""
+    cut_over = "0480_drop_legacy_lifecycle_columns"
+    repo = _tree(
+        tmp_path,
+        {
+            "0479_before.py": _revision("0479_before", "0478_x", "from migrations import model_retirement"),
+            f"{cut_over}.py": _revision(cut_over, "0479_before"),
+            "0481_module.py": _revision("0481_module", cut_over, "from migrations import model_retirement"),
+            "0482_name.py": _revision(
+                "0482_name", "0481_module", "from migrations.model_retirement import retire_models"
+            ),
+            "0483_dotted.py": _revision("0483_dotted", "0482_name", "import migrations.model_retirement"),
+            "0484_successor.py": _revision(
+                "0484_successor", "0483_dotted", "from migrations import model_retirement_v2"
+            ),
+        },
+    )
+
+    found = core.collect(repo, [RULES[mig.RETIRED_HELPER]])
+
+    assert sorted((finding.path, finding.line) for finding in found) == [
+        ("migrations/versions/0481_module.py", 5),
+        ("migrations/versions/0482_name.py", 5),
+        ("migrations/versions/0483_dotted.py", 5),
+    ]
+    assert all("use migrations.model_retirement_v2" in finding.message for finding in found)
+
+
+def test_the_retired_helper_rule_follows_the_chain_not_the_file_number(tmp_path: Path) -> None:
+    """Fails when a revision is judged by its file number: a low-numbered file chained after 0480 must be reported,
+    and a high-numbered file that 0480 descends from must not."""
+    cut_over = "0480_drop_legacy_lifecycle_columns"
+    found = _retired_helper_findings(
+        tmp_path,
+        {
+            "0490_early.py": _revision("0490_early", "0470_x", "from migrations import model_retirement"),
+            f"{cut_over}.py": _revision(cut_over, "0490_early"),
+            "0475_late.py": _revision("0475_late", cut_over, "from migrations import model_retirement"),
+        },
+    )
+
+    assert found == [("migrations/versions/0475_late.py", 5, mig.RETIRED_HELPER)]
+
+
 def test_the_repository_revisions_pass() -> None:
     assert core.collect(Repo(), list(RULES.values())) == []
 

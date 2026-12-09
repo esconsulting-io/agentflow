@@ -43,6 +43,12 @@ lists them). The old `# migration-lint: allow <RULE> <reason>` pragma names no
 case, so it now fails. `irreversible.py` and `online_index_v1.py` are imported by
 revisions, so they are append-only: a change ships as a new `_v2` module.
 
+`model_retirement.py` is frozen for pre-0480 history: it reads
+`llm_configurations.deleted_at`, which `0480_drop_legacy_lifecycle_columns`
+replaced with `archived_at`. New retirement revisions use
+`model_retirement_v2.py` (same API); MIG-5/retired-helper fails any revision
+after 0480 in the chain that imports the frozen module.
+
 ## Multi-head resolution
 
 Two migrations both start with `0018_`:

@@ -17,7 +17,7 @@ from app.endpoints.shared import AgentRuntimeOverrides
 from framework.database.migration_models import Agent, EvaluationCandidateAttempt, EvaluationQuestion, EvaluationRun
 from framework.models.agent_lab_recommendations import AgentLabStoredProposal
 from framework.services import evaluation_config_integrity as integrity
-from migrations import model_retirement
+from migrations import model_retirement_v2
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
 from tests.fixtures.principals import canonical_test_user_id
 
@@ -169,7 +169,7 @@ def _run_migration(monkeypatch: pytest.MonkeyPatch, migration: Any, db: Any, ste
         with engine.begin() as connection:
             operations = Operations(MigrationContext.configure(connection))
             monkeypatch.setattr(migration, "op", operations)
-            monkeypatch.setattr(model_retirement, "op", operations)
+            monkeypatch.setattr(model_retirement_v2, "op", operations)
             step()
     finally:
         engine.dispose()
@@ -281,18 +281,12 @@ async def test_saved_comparisons_still_run_again_and_adopt_and_lab_sources_must_
                 agent_id, _OWNER, session_source["source_config_fingerprint"]
             )
         live = await integrity.capture_configuration(agent_id, _OWNER)
-        # The frozen retirement steps select live provider configurations by ``deleted_at``, which 0480 replaced
-        # with ``archived_at``; restore the column they read (the hash-locked helper cannot change).
-        async with db.async_session_factory() as session, session.begin():
-            await session.execute(
-                sa.text("ALTER TABLE llm_configurations ADD COLUMN IF NOT EXISTS deleted_at timestamp")
-            )
         _run_migration(
             monkeypatch,
             migration,
             db,
-            lambda: model_retirement.retire_models(
-                model_retirement.ModelRetirement(
+            lambda: model_retirement_v2.retire_models(
+                model_retirement_v2.ModelRetirement(
                     replacements={"openai/model-retired-after-0381": "openai/gpt-5.4"},
                     accepted_reasoning_modes={"openai/gpt-5.4": ("omitted",)},
                     supported_efforts={"openai/gpt-5.4": ("low",)},
