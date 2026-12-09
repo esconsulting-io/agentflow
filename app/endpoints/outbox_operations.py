@@ -64,7 +64,7 @@ async def inspect_parked_outbox(
     principal: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> ParkedOutboxList:
     _require_operator(principal)
-    return ParkedOutboxList(**await list_parked_outbox(limit=limit, after=after))
+    return ParkedOutboxList.model_validate(await list_parked_outbox(limit=limit, after=after))
 
 
 @router.post("/{entry_id}/retry", response_model=RetryOutboxResponse)

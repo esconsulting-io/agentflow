@@ -17,6 +17,7 @@ from framework.knowledge.kb_lookup import (
 )
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.multi_kb_search import search_multiple_kbs
+from framework.knowledge.search_models import ConversationHistoryMessage
 from framework.models.kb_retrieval_options import RetrievalOptions
 
 
@@ -33,7 +34,7 @@ async def automatic_knowledge_search(
     kb_ids: Sequence[str],
     query: str,
     options: RetrievalOptions,
-    conversation_history: list[dict[str, Any]] | None,
+    conversation_history: list[ConversationHistoryMessage] | None,
 ) -> AutomaticKnowledgeSearch:
     """Search the already-authorized ``kb_ids`` with ``options`` resolved for the executing agent."""
     records = await list_agent_knowledge_base_records(agent_id=None, kb_ids=kb_ids)
@@ -49,7 +50,7 @@ async def search_loaded_knowledge_bases(
     *,
     query: str,
     options: RetrievalOptions,
-    conversation_history: list[dict[str, Any]] | None,
+    conversation_history: list[ConversationHistoryMessage] | None,
 ) -> dict[str, Any] | None:
     """The fused search, or ``None`` when nothing matched and no search failed."""
     if not knowledge_bases:

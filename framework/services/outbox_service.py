@@ -9,11 +9,12 @@ import asyncio
 from collections.abc import Awaitable, Callable, Coroutine
 import contextlib
 from dataclasses import dataclass
+from datetime import datetime
 from enum import Enum
 from inspect import Parameter, signature
 import json
 import time
-from typing import Any
+from typing import Any, TypedDict
 import uuid
 
 import sqlalchemy as sa
@@ -650,7 +651,14 @@ async def drain_outbox(limit: int = 50, *, queue: OutboxQueue = OutboxQueue.ALL)
     return processed
 
 
-async def get_outbox_queue_depth() -> dict[str, Any]:
+class OutboxQueueDepth(TypedDict):
+    pending: int
+    oldest_pending_at: datetime | None
+    terminal: int
+    dispatched_provider_attempts: int
+
+
+async def get_outbox_queue_depth() -> OutboxQueueDepth:
     """Return claimable and terminal persistence-outbox depth."""
     db = await get_database()
     async with db.async_session_factory() as session:

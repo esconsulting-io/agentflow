@@ -45,6 +45,10 @@ from app.endpoints.conversation_principal import (
     resolve_conversation_principal as resolve_conversation_principal,  # re-exported for dependency overrides
 )
 from app.endpoints.conversation_read_scope import resolve_conversation_read_visibility
+from app.endpoints.conversation_trace_models import (
+    ConversationRequestSnapshotResponse,
+    ConversationTraceResponse,
+)
 from app.endpoints.decimal_response import canonical_decimal
 from app.endpoints.detached_stream import (
     detached_run_subscriber_attached,
@@ -181,6 +185,7 @@ from framework.guardrails.review import (
 from framework.guardrails.settlement import recover_stale_settlements, run_has_pending_settlement
 from framework.identity.display import PrincipalDisplay, load_principal_displays
 from framework.identity.principal import parse_canonical_principal_id
+from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalTimelineState
 from framework.models.child_notice import CHILD_NOTICE_RESULT_KEY
@@ -199,7 +204,10 @@ from framework.services.artifact_draft_projection import (
     withhold_drafts_from_parts,
 )
 from framework.services.artifact_service import ArtifactService
-from framework.services.budget_warning_service import list_for_viewer as list_budget_warnings_for_viewer
+from framework.services.budget_warning_service import (
+    BudgetWarningPayload,
+    list_for_viewer as list_budget_warnings_for_viewer,
+)
 from framework.services.child_notice_receipts import CHILD_NOTICE_RECEIPT_KEY
 from framework.services.conversation_info_service import get_conversation_info
 from framework.services.conversation_service import ConversationService, is_stale_conversation_run
@@ -500,7 +508,7 @@ class ConversationCreateRequest(BaseModel):
 
     @field_validator("metadata", "origin_metadata")
     @classmethod
-    def validate_metadata(cls, v: dict[str, Any] | None, info):
+    def validate_metadata(cls, v: JsonObject | None, info):
         value = (
             _validate_origin_metadata(v)
             if info.field_name == "origin_metadata"
@@ -517,7 +525,7 @@ class ConversationCreateRequest(BaseModel):
 
     @field_validator("context_refs")
     @classmethod
-    def validate_context_refs(cls, v: list[dict[str, Any]] | None):
+    def validate_context_refs(cls, v: list[JsonObject] | None):
         return _validate_context_refs(v)
 
     @field_validator("agent_id")
@@ -803,35 +811,6 @@ class ConversationLlmFormatResponse(BaseModel):
     raw_parts: list[ConversationLlmRawPartResponse]
 
 
-class ConversationRequestSnapshotResponse(BaseModel):
-    """Debug response for the stored provider request input for one LLM call."""
-
-    conversation_id: str
-    call_id: str
-    source: Literal["llm_request_snapshots"]
-    snapshot: dict[str, Any]
-
-
-class ConversationTraceCallResponse(BaseModel):
-    """Joined debug view for one provider call in a conversation."""
-
-    call_id: str | None = None
-    usage_event_key: str | None = None
-    request_snapshot: dict[str, Any] | None = None
-    usage: dict[str, Any] | None = None
-    phase_timings: list[dict[str, Any]] = Field(default_factory=list)
-    child_parts: list[dict[str, Any]] = Field(default_factory=list)
-
-
-class ConversationTraceResponse(BaseModel):
-    """Joined request, usage, phase, and part trace for a conversation."""
-
-    conversation_id: str
-    source: Literal["llm_usage_events+llm_request_snapshots+conversation_parts"]
-    call_count: int
-    calls: list[ConversationTraceCallResponse]
-
-
 class _ConversationContextUsageResponseModel(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -1062,7 +1041,7 @@ def _build_timeline_from_parts(
     conversation_metadata: dict[str, Any] | None = None,
     runs: list[ConversationRunData] | None = None,
     memory_recall_viewer_user_id: str | None = None,
-    budget_warnings_by_part_id: dict[str, dict[str, Any]] | None = None,
+    budget_warnings_by_part_id: dict[str, BudgetWarningPayload] | None = None,
     approval_states: list[ApprovalTimelineState] | None = None,
     conversation_origin_type: str | None = None,
     conversation_origin_metadata: dict[str, Any] | None = None,
@@ -1485,7 +1464,7 @@ async def _build_conversation_stream_snapshot(
     user_id: str,
     *,
     conversation: ConversationData | None = None,
-    budget_warnings: dict[str, dict[str, Any]] | None = None,
+    budget_warnings: dict[str, BudgetWarningPayload] | None = None,
     run_result: tuple[list[ConversationRunData], list[ConversationRunData]] | None = None,
     markers: list[ConversationMarkerData] | None = None,
     pending_collaboration: bool | None = None,

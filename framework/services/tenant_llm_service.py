@@ -106,6 +106,7 @@ from framework.llm.providers.bedrock_identity import (
     resolve_platform_bedrock_identity,
 )
 from framework.llm.reasoning import agent_turn_reasoning
+from framework.llm.tenant_llm_types import OpenRouterLiteLLMParams, ResolvedAgentLlmConfig
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.security.fingerprints import credential_fingerprint
@@ -569,14 +570,14 @@ def is_supported_provider_id(provider: str | None) -> bool:
     return bool(normalized) and normalized in get_supported_provider_ids()
 
 
-def openrouter_litellm_params(api_key: str | None = None) -> dict[str, Any]:
+def openrouter_litellm_params(api_key: str | None = None) -> OpenRouterLiteLLMParams:
     """Return the narrow env-driven LiteLLM params for OpenRouter requests.
 
     Omit ``api_key`` entirely when absent so callers never hand LiteLLM a
     literal ``None`` key. Key resolution decides whether a missing key is
     allowed before runtime routing reaches this helper.
     """
-    params: dict[str, Any] = {}
+    params: OpenRouterLiteLLMParams = {}
     if api_key:
         params["api_key"] = api_key
 
@@ -2548,12 +2549,11 @@ class TenantLLMService:
                     else {"auth_mode": "provider_default_chain"},
                 )
                 pricing_authorization = "standard_list"
+            provider_params: dict[str, Any] = {"api_key": api_key} if api_key else {}
             if provider == OPENROUTER_PROVIDER_ID:
-                params = openrouter_litellm_params(api_key)
-            else:
-                params = {"api_key": api_key} if api_key else {}
+                provider_params = dict(openrouter_litellm_params(api_key))
             return await self._resolved_credentials(
-                params,
+                provider_params,
                 identity,
                 scope_kind="byo" if uses_custom_keys else "platform",
                 pricing_authorization=pricing_authorization,
@@ -3396,7 +3396,7 @@ PROVIDER_DEFAULT_TOP_P = 1.0
 PROVIDER_DEFAULT_PENALTY = 0.0
 
 
-def resolved_agent_llm_config(policy: TenantModelPolicy, llm_config: Mapping[str, Any]) -> dict[str, Any]:
+def resolved_agent_llm_config(policy: TenantModelPolicy, llm_config: Mapping[str, Any]) -> ResolvedAgentLlmConfig:
     """The model and generation values an agent turn with ``llm_config`` runs with under ``policy``.
 
     The model comes from :func:`chat_model_waterfall`, the resolver agent turns use; a stored model is the

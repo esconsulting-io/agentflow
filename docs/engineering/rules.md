@@ -99,7 +99,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [TEST-3/shared-fixture](#test_3_shared_fixture) | fixture name defined in 3+ test modules | ratchet | script |
 | [TEST-3/slow-sleep](#test_3_slow_sleep) | unit/component test sleeps over 50 ms or asserts on elapsed time | ratchet | visitor |
 | [TYPE-1/pyright-baseline](#type_1_pyright_baseline) | pyright error, new pyright warning, or a broken type contract | external | external |
-| [TYPE-2/dict-any](#type_2_dict_any) | dict[str, Any] in a public database/service/endpoint signature | ratchet | visitor |
+| [TYPE-2/dict-any](#type_2_dict_any) | dict[str, Any] in a public database/service/endpoint signature | block | visitor |
 
 <a id="af_2_runtime_ddl"></a>
 
@@ -4679,10 +4679,10 @@ async def test_out_of_scope():
 
 ## TYPE-2/dict-any: dict[str, Any] in a public database/service/endpoint signature
 
-- Mode: ratchet
+- Mode: block
 - Detector: visitor in `rules/type_2_dict_any.py`
 - Scope: framework/database/**, framework/services/**, app/endpoints/**; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# allow[TYPE-2/dict-any:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Waiver: `# allow[TYPE-2/dict-any:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: With `dict[str, Any]` a renamed or misspelt key still type-checks and turns into a `None` (or a dropped field) at runtime, on exactly the data paths where that loses data.
 - Fix: Give the shape a name: a Pydantic model or `TypedDict` for a known shape, a domain dataclass for a row, or a `JsonObject` alias (`Annotated[dict[str, Any], Field(strict=True)]`, as framework/goals/models.py:19 declares) for genuinely open JSON such as a stored payload or provider metadata. Private helpers (`_name`) are not counted, but prefer the same types there.
 - Good example in the tree: `framework/database/tenant_catalog.py:91`

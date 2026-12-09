@@ -13,7 +13,7 @@ from config.settings import (
 )
 from framework.knowledge.metadata_filters import validate_metadata_filters
 from framework.knowledge.search_config import MAX_NEIGHBORING_CHUNKS, get_global_mmr_lambda
-from framework.knowledge.search_models import SearchParams
+from framework.knowledge.search_models import ConversationHistoryMessage, SearchParams
 
 KB_RETRIEVAL_LIMIT_MAX = 20
 
@@ -61,7 +61,7 @@ def query_processing_values(
     query_count: int | None,
     enable_query_expansion: bool,
     enable_hyde: bool,
-    conversation_history: list[dict[str, Any]] | None,
+    conversation_history: list[ConversationHistoryMessage] | None,
 ) -> dict[str, Any]:
     """The ``SearchParams`` query-processing values of retrieval settings.
 
@@ -147,7 +147,9 @@ class RetrievalOptions(BaseModel):
         limit = min(self._resolved("limit"), KB_RETRIEVAL_LIMIT_MAX)
         return limit * (1 + 2 * self._resolved("neighboring_chunks_count"))
 
-    def to_search_params(self, *, query: str, conversation_history: list[dict[str, Any]] | None) -> SearchParams:
+    def to_search_params(
+        self, *, query: str, conversation_history: list[ConversationHistoryMessage] | None
+    ) -> SearchParams:
         """Search parameters for resolved options; the history reaches the rewriter only when rewriting is on."""
         neighboring_chunks_count = self._resolved("neighboring_chunks_count")
         return SearchParams(

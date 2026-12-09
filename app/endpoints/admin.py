@@ -123,7 +123,7 @@ async def get_queue_depths(
         get_batch_queue_depth(tenant_id=current_user.tenant_name),
     )
     return QueueDepthSnapshotResponse(
-        outbox=QueueDepthResponse(**outbox),
+        outbox=QueueDepthResponse.model_validate(outbox),
         batch_jobs=QueueDepthResponse(**batch_jobs),
     )
 

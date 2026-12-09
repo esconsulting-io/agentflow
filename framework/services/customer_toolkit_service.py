@@ -79,6 +79,25 @@ class CustomerToolkitPreview(TypedDict):
     tools: list[CustomerToolkitToolPreview]
 
 
+class CustomerToolkitExportedTool(TypedDict):
+    """An installed toolkit tool as its stored row and import configuration describe it."""
+
+    export_name: str
+    name: str
+    description: str | None
+    args_schema: dict[str, object] | None
+    integration_dependencies: list[dict[str, str]]
+    network_allowlist: list[str]
+    tags: list[str]
+
+
+class CustomerToolkitExport(TypedDict):
+    module_name: str
+    sha256: str | None
+    source: str
+    tools: list[CustomerToolkitExportedTool]
+
+
 class ListedCustomerToolkitTool(TypedDict):
     name: str
     id: str
@@ -296,7 +315,7 @@ async def list_customer_toolkits(*, session: AsyncSession | None = None) -> list
     return sorted(modules.values(), key=lambda item: item["module_name"])
 
 
-async def export_customer_toolkit(module_name: str) -> dict[str, Any]:
+async def export_customer_toolkit(module_name: str) -> CustomerToolkitExport:
     """Return archived module source and discovered tool metadata."""
     validate_module_name(module_name)
     tools = await _load_module_tools(module_name)
@@ -385,7 +404,7 @@ def _preview_tool(tool: ParsedSandboxTool) -> CustomerToolkitToolPreview:
     }
 
 
-def _preview_tool_from_row(tool: ToolData) -> dict[str, Any]:
+def _preview_tool_from_row(tool: ToolData) -> CustomerToolkitExportedTool:
     config = tool.configuration or {}
     return {
         "export_name": config["export_name"],

@@ -60,7 +60,7 @@ RULE = Rule(
     id="TYPE-2/dict-any",
     title="dict[str, Any] in a public database/service/endpoint signature",
     detector=Visitor(check),
-    mode="ratchet",
+    mode="block",
     scope=Scope(include=_SCOPE_ROOTS, exclude=PRODUCTION.exclude),
     fix=(
         "Give the shape a name: a Pydantic model or `TypedDict` for a known shape, a domain dataclass for a row, or "

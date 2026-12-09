@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Literal, cast
+from typing import Any, Literal, TypedDict, cast
 
 from sqlalchemy import select
 from sqlalchemy.dialects import postgresql
@@ -25,6 +25,16 @@ logger = get_logger()
 
 BUDGET_WARNING_THRESHOLD_PERCENT = 5.0
 BudgetWarningScope = Literal["user", "tenant"]
+
+
+class BudgetWarningPayload(TypedDict):
+    """The viewer-safe wire payload of one delivered budget warning."""
+
+    scope: BudgetWarningScope
+    remaining_percent: float
+    period: Literal["month"]
+    period_resets_at: str
+    action_id: Literal["cost_budget"]
 
 
 @dataclass(frozen=True)
@@ -112,7 +122,7 @@ async def _claim_delivery(
     period_start: datetime,
     remaining_percent: float,
     period_resets_at: datetime,
-) -> dict[str, Any] | None:
+) -> BudgetWarningPayload | None:
     db = await get_database()
     statement = (
         postgresql.insert(BudgetWarningDelivery)
@@ -162,7 +172,7 @@ async def project_completed_turn(
     conversation_id: str,
     root_call_id: str,
     preflight: BudgetWarningPreflight | None,
-) -> dict[str, Any] | None:
+) -> BudgetWarningPayload | None:
     """Claim at most one warning and return its viewer-safe wire payload."""
     if preflight is None:
         return None
@@ -214,9 +224,15 @@ async def project_completed_turn(
         return None
 
 
-def _delivery_payload(row: BudgetWarningDelivery) -> dict[str, Any]:
+def _delivery_scope(scope: str) -> BudgetWarningScope:
+    if scope == "user" or scope == "tenant":
+        return scope
+    raise ValueError(f"Unknown budget warning scope {scope!r}")
+
+
+def _delivery_payload(row: BudgetWarningDelivery) -> BudgetWarningPayload:
     return {
-        "scope": row.scope,
+        "scope": _delivery_scope(row.scope),
         "remaining_percent": float(row.remaining_percent),
         "period": "month",
         "period_resets_at": row.period_resets_at.isoformat(),
@@ -224,7 +240,7 @@ def _delivery_payload(row: BudgetWarningDelivery) -> dict[str, Any]:
     }
 
 
-async def list_for_viewer(conversation_id: str, user_id: str) -> dict[str, dict[str, Any]]:
+async def list_for_viewer(conversation_id: str, user_id: str) -> dict[str, BudgetWarningPayload]:
     try:
         db = await get_database()
         statement = select(BudgetWarningDelivery).where(
@@ -242,7 +258,7 @@ async def list_for_viewer(conversation_id: str, user_id: str) -> dict[str, dict[
         return {}
 
 
-async def get_for_turn(conversation_id: str, user_id: str, root_call_id: str) -> dict[str, Any] | None:
+async def get_for_turn(conversation_id: str, user_id: str, root_call_id: str) -> BudgetWarningPayload | None:
     try:
         db = await get_database()
         statement = (

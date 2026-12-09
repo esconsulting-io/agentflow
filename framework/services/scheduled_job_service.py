@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Any
+from datetime import datetime
+from typing import TypedDict
 
 from sqlalchemy import text
 
@@ -18,6 +19,37 @@ class UnknownScheduledJobTypeError(ValueError):
     """Raised when ``job_type`` is not in the code catalog."""
 
 
+class ScheduledJobExecution(TypedDict):
+    id: str
+    execution_key: str
+    status: str
+    started_at: datetime | None
+    completed_at: datetime | None
+    error: str | None
+
+
+class ScheduledJobState(TypedDict):
+    """A ``scheduled_jobs`` row for the current tenant."""
+
+    id: str
+    job_type: str
+    schedule: str
+    timezone: str
+    active: bool
+    next_run_at: datetime | None
+    last_run_at: datetime | None
+    last_error: str | None
+    last_duration_ms: int | None
+    created_at: datetime | None
+    updated_at: datetime | None
+
+
+class ScheduledJob(ScheduledJobState):
+    """A scheduled job row with its most recent executions, newest first."""
+
+    executions: list[ScheduledJobExecution]
+
+
 def catalog_job_types(tenant_id: str) -> tuple[str, ...]:
     return tuple(spec["job_type"] for spec in get_scheduled_job_specs(tenant_id))
 
@@ -26,7 +58,7 @@ def _require_tenant() -> str:
     return require_current_tenant("Cannot inspect scheduled jobs without a current tenant")
 
 
-async def list_scheduled_jobs(*, execution_limit: int = DEFAULT_EXECUTION_LIMIT) -> list[dict[str, Any]]:
+async def list_scheduled_jobs(*, execution_limit: int = DEFAULT_EXECUTION_LIMIT) -> list[ScheduledJob]:
     """Return every scheduled job row for the current tenant plus recent executions."""
     if execution_limit < 1 or execution_limit > MAX_EXECUTION_LIMIT:
         raise ValueError(f"execution_limit must be between 1 and {MAX_EXECUTION_LIMIT}")
@@ -70,12 +102,18 @@ async def list_scheduled_jobs(*, execution_limit: int = DEFAULT_EXECUTION_LIMIT)
             ),
             {"tenant_id": tenant_id, "job_ids": job_ids, "execution_limit": execution_limit},
         )
-        executions_by_job: dict[str, list[dict[str, Any]]] = {job_id: [] for job_id in job_ids}
+        executions_by_job: dict[str, list[ScheduledJobExecution]] = {job_id: [] for job_id in job_ids}
         for row in executions_result.mappings().all():
-            payload = dict(row)
-            job_id = str(payload.pop("job_id"))
-            payload["id"] = str(payload["id"])
-            executions_by_job[job_id].append(payload)
+            executions_by_job[str(row["job_id"])].append(
+                {
+                    "id": str(row["id"]),
+                    "execution_key": row["execution_key"],
+                    "status": row["status"],
+                    "started_at": row["started_at"],
+                    "completed_at": row["completed_at"],
+                    "error": row["error"],
+                }
+            )
 
     return [
         {
@@ -96,7 +134,7 @@ async def list_scheduled_jobs(*, execution_limit: int = DEFAULT_EXECUTION_LIMIT)
     ]
 
 
-async def activate_scheduled_job(job_type: str) -> dict[str, Any]:
+async def activate_scheduled_job(job_type: str) -> ScheduledJobState:
     """Upsert a catalog job to active with the next catalog occurrence.
 
     Idempotent: re-running with the same catalog defaults keeps the row active and

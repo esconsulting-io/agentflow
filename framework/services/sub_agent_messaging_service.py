@@ -655,6 +655,14 @@ async def _reserve_parent_message_wake(
     return None
 
 
+class ParentMessageReceipt(TypedDict):
+    """The child's view of one child-to-parent message: whether it was sent, and why not."""
+
+    sent: bool
+    task_id: str
+    note: str
+
+
 async def deliver_to_parent(
     job: SubAgentJob,
     *,
@@ -663,7 +671,7 @@ async def deliver_to_parent(
     user_id: str,
     observed_seqs: list[int],
     knowledge_base_scope: KnowledgeBaseScopeProjection | None,
-) -> dict[str, Any]:
+) -> ParentMessageReceipt:
     """Publish ordinary input and its recoverable wake atomically, without waiting for a reply."""
     if tenant_id != get_current_tenant():
         raise ValueError("Parent-message publication must target the active tenant database")

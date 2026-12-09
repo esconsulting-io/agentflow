@@ -824,6 +824,29 @@ class UserSettingsData(BaseModel):
     updated_at: datetime
 
 
+class PromptBlockShadowMutation(TypedDict):
+    """One materialized Prompt Builder mutation of an agent-owned prompt block shadow.
+
+    ``upsert`` writes every field of the shadow (creating it on first use); ``reset`` retires it. Unset placement
+    and metadata fields are already resolved from the shared block or code registration.
+    """
+
+    action: Literal["upsert", "reset"]
+    owner_scope: dict[str, str] | None
+    block_id: str
+    expected_revision: int | None
+    body: str | None
+    description: str
+    message: Literal["system", "user"]
+    type: Literal["static", "dynamic"]
+    mode: Literal["cached", "real_time"]
+    scope: Literal["conversation", "turn"]
+    tags: list[str]
+    order: int | None
+    ttl: int | None
+    available: bool
+
+
 class PromptConfigData(BaseModel):
     """Data structure for persisted prompt assembly config."""
 

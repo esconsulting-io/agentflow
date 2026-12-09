@@ -13,6 +13,7 @@ from app.api_errors import ApiError
 from app.endpoints.attachment_access import gather_authorized_attachment_contents
 from app.endpoints.cancellation import cancel_active_runs_for_conversation
 from app.endpoints.chat_configuration_events import load_regenerated_root_agent_event_best_effort
+from app.endpoints.context_loading_warnings import ContextLoadingWarning, ContextLoadingWarningSource
 from app.endpoints.shared import (
     AGENTFLOW_ERROR_CODE_HEADER,
     ERROR_CODE_ALREADY_PROCESSED,
@@ -82,9 +83,11 @@ from framework.goals.turn_context import (
     GOAL_MODE_PROMPT_BLOCK_NAME,
     add_goal_prompt_blocks,
 )
+from framework.json_types import JsonObject
 from framework.knowledge.automatic_search import automatic_knowledge_search
 from framework.knowledge.query_media import build_retrieval_query_text
 from framework.knowledge.retrieval_mode import RetrievalMode, resolve_retrieval_mode, validate_retrieval_tool_access
+from framework.knowledge.search_models import ConversationHistoryMessage
 from framework.memory.auto_recall import (
     AutoRecallOutcome,
     auto_recall_archival_memory,
@@ -732,36 +735,6 @@ def _build_persisted_turn_input(
     return build_turn_input_artifact(replay_content)
 
 
-ContextLoadingWarningSource = Literal["context_refs", "knowledge_bases", "memory", "system_prompt"]
-ContextLoadingWarningCode = Literal[
-    "resolution_failed",
-    "resolution_timeout",
-    "search_failed",
-    "search_timeout",
-    "recall_failed",
-    "recall_timeout",
-    "prompt_blocks_degraded",
-    "image_caption_failed",
-]
-
-
-class ContextLoadingWarning(NamedTuple):
-    source: ContextLoadingWarningSource
-    code: ContextLoadingWarningCode
-    message: str
-    requested_count: int | None = None
-
-    def as_payload(self) -> dict[str, Any]:
-        payload: dict[str, Any] = {
-            "source": self.source,
-            "code": self.code,
-            "message": self.message,
-        }
-        if self.requested_count is not None:
-            payload["requested_count"] = self.requested_count
-        return payload
-
-
 class ContextResolutionOutcome(NamedTuple):
     entities: list[ResolvedMention]
     unavailable: list[UnavailableContextRef]
@@ -815,9 +788,9 @@ async def search_knowledge_bases_best_effort(
     message: str,
     model: str | None,
     retrieval_options: RetrievalOptions,
-    conversation_history_for_rewrite: list[dict[str, Any]] | None,
+    conversation_history_for_rewrite: list[ConversationHistoryMessage] | None,
     failure_label: str,
-    image_contents: list[dict[str, Any]] | None = None,
+    image_contents: list[JsonObject] | None = None,
 ) -> KnowledgeSearchOutcome:
     """Automatic KB search for a turn; a failed search or KB load becomes a context-loading warning."""
     if not allowed_kb_ids:
@@ -981,9 +954,11 @@ async def _use_vision_model_for_images(
         request.model = await resolve_vision_model(current_user.tenant_name, request.model)
 
 
-def _conversation_history_for_query_rewrite(history: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+def _conversation_history_for_query_rewrite(
+    history: list[dict[str, Any]] | None,
+) -> list[ConversationHistoryMessage]:
     """Use already-authorized rebuilt history as query-rewrite context."""
-    rewrite_history: list[dict[str, Any]] = []
+    rewrite_history: list[ConversationHistoryMessage] = []
     for message in history or []:
         if not isinstance(message, dict):
             continue
@@ -1155,7 +1130,7 @@ async def admit_agent_chat_input(
     root_call_id: str,
     eval_environment: str | None = None,
     accepted_started_at: datetime | None = None,
-    authorized_file_contents: list[dict[str, Any]] | None = None,
+    authorized_file_contents: list[JsonObject] | None = None,
 ) -> AdmittedChatInput:
     """Commit human input before its response can wait or be interrupted.
 
@@ -1223,7 +1198,7 @@ async def admit_failed_chat_turn_retry(
     message_id: str,
     root_call_id: str,
     origin_type: str,
-    accepted_request: dict[str, Any],
+    accepted_request: JsonObject,
     run_id: str,
     on_accepted: Callable[[str], Awaitable[None]],
 ) -> tuple[AdmittedChatInput, str]:
@@ -1699,7 +1674,7 @@ async def _prepare_agent_chat_run(
             else [],
         )
 
-    async def _kb_search_with_timeout(conversation_history_for_rewrite: list[dict[str, Any]] | None):
+    async def _kb_search_with_timeout(conversation_history_for_rewrite: list[ConversationHistoryMessage] | None):
         # Caption image attachments into the search text before embedding so a
         # multimodal turn searches over its images, not just request.message.
         image_contents = await _image_contents_for_kb_search()

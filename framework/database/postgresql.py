@@ -109,6 +109,7 @@ from framework.database.base import (
     GoalBackgroundTurnCountsData,
     PromptBlockData,
     PromptBlockReferenced,
+    PromptBlockShadowMutation,
     PromptBlockUsageData,
     PromptConfigData,
     PromptRevisionConflict,
@@ -4985,7 +4986,7 @@ class PostgreSQLDatabase(
         block_ids: list[str],
         actor_user_id: str,
         expected_revision: int,
-        block_mutations: list[dict[str, Any]],
+        block_mutations: list[PromptBlockShadowMutation],
         configuration_source: str = "tenant_custom",
         db_backed_block_ids: list[str],
         audit_principal: AuthenticatedPrincipal | None = None,
@@ -4996,7 +4997,6 @@ class PostgreSQLDatabase(
         registration and therefore must resolve to an active block row; the
         rows are verified inside this transaction so a concurrent delete
         cannot commit a composition referencing a deleted block.
-
         """
         if audit_principal is not None:
             from framework.database.connection import resolved_tenant_name

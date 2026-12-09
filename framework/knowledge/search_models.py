@@ -7,7 +7,7 @@ SearchParams is the primary model for configuring KB searches.
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any
+from typing import Any, Literal, TypedDict
 
 from framework.knowledge.metadata_filters import validate_metadata_filters
 from framework.knowledge.search_config import get_fusion_config, get_global_default, validate_search_config
@@ -19,6 +19,13 @@ class SearchType(Enum):
     SEMANTIC = "semantic"
     KEYWORD = "keyword"
     HYBRID = "hybrid"
+
+
+class ConversationHistoryMessage(TypedDict):
+    """One recent user or agent turn, as the conversation-aware query rewriter reads it."""
+
+    role: Literal["user", "assistant"]
+    content: str
 
 
 @dataclass(frozen=True)
@@ -51,7 +58,7 @@ class SearchParams:
     enable_query_expansion: bool = False
     query_variant_count: int = 5
     enable_hyde: bool = False
-    conversation_history: list[dict[str, Any]] | None = None
+    conversation_history: list[ConversationHistoryMessage] | None = None
 
     # Result processing
     enable_mmr: bool = True  # Applied only to semantic-only search

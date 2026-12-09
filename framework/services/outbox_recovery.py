@@ -1,6 +1,7 @@
 """Content-free parked-entry inspection and one audited retry for declared safe handlers."""
 
-from typing import Any
+from datetime import datetime
+from typing import Literal, TypedDict
 from uuid import UUID
 
 import sqlalchemy as sa
@@ -30,7 +31,24 @@ def _retry_allowed(handler: str, error: str | None) -> bool:
     )
 
 
-async def list_parked_outbox(*, limit: int = 50, after: UUID | None = None) -> dict[str, Any]:
+class ParkedOutboxEntry(TypedDict):
+    id: str
+    handler: str
+    attempts: int
+    created_at: datetime
+    reason: Literal["retry_exhausted", "terminal"]
+    max_attempts: int
+    retry_allowed: bool
+
+
+class ParkedOutboxPage(TypedDict):
+    """One keyset page of parked persistence-outbox rows, oldest id first."""
+
+    entries: list[ParkedOutboxEntry]
+    next_cursor: str | None
+
+
+async def list_parked_outbox(*, limit: int = 50, after: UUID | None = None) -> ParkedOutboxPage:
     require_resolved_tenant_name()
     if type(limit) is not int or not 1 <= limit <= 100:
         raise ValueError("Outbox list limit must be between 1 and 100")

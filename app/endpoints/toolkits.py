@@ -203,7 +203,7 @@ async def export_toolkit(
         payload = await export_customer_toolkit(module_name)
     except CustomerToolkitError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return ToolkitExportResponse(**payload)
+    return ToolkitExportResponse.model_validate(payload)
 
 
 @router.delete("/{module_name}", response_model=ToolkitUninstallResponse, dependencies=[_TOOLKIT_WRITE_GATE])

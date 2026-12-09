@@ -78,6 +78,7 @@ from framework.goals.metadata import validate_goal_metadata_update
 from framework.guardrails.constants import GuardrailEvaluationStatus
 from framework.identity.principal import parse_canonical_principal_id
 from framework.json_types import JsonObject
+from framework.knowledge.search_models import ConversationHistoryMessage
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.context_aggregation import (
     TURN_INPUT_ENRICHMENT_KEY,
@@ -2058,7 +2059,7 @@ class ConversationService:
     REWRITE_HISTORY_TURNS = 6
 
     @staticmethod
-    async def recent_history_for_rewrite(conversation_id: str | None) -> list[dict[str, Any]]:
+    async def recent_history_for_rewrite(conversation_id: str | None) -> list[ConversationHistoryMessage]:
         """Return the most recent user/agent turns as role/content dicts for
         the conversation-aware KB query rewriter.
 
@@ -2087,11 +2088,10 @@ class ConversationService:
             rows = (await session.execute(stmt)).all()
 
         # rows came back in DESC order; reverse for chronological output.
-        messages: list[dict[str, Any]] = []
+        messages: list[ConversationHistoryMessage] = []
         for part_type, content in reversed(rows):
-            if not content:
-                continue
-            messages.append({"role": "user" if part_type == "user" else "assistant", "content": content})
+            if content:
+                messages.append({"role": "user" if part_type == "user" else "assistant", "content": content})
         return messages[-ConversationService.REWRITE_HISTORY_TURNS :]
 
     @staticmethod

@@ -298,7 +298,7 @@ async def send_parent_message(*, message: str, runtime: ToolRuntimeContext, tool
             f"{tool_name} requires an authenticated user, agent and conversation.",
             task_id=job.task_id,
         )
-    return await deliver_to_parent(
+    receipt = await deliver_to_parent(
         job,
         message=message,
         tenant_id=tenant_id,
@@ -306,6 +306,7 @@ async def send_parent_message(*, message: str, runtime: ToolRuntimeContext, tool
         observed_seqs=runtime.observed_seqs,
         knowledge_base_scope=runtime.resources.knowledge_base_scope,
     )
+    return dict(receipt)
 
 
 async def send_task_message(

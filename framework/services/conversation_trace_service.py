@@ -24,6 +24,7 @@ from framework.database.base import (
     ConversationPartData,
 )
 from framework.database.connection import get_database
+from framework.json_types import JsonObject
 from framework.models.saved_agent_definition import SavedAgentDefinition
 from framework.services.artifact_draft_projection import (
     load_artifact_privacy_context,
@@ -276,8 +277,12 @@ async def _load_usage_events(conversation_id: str, *, call_ids: list[str] | None
 
 async def get_conversation_trace(
     conversation_id: str, *, call_ids: list[str] | None = None, min_seq: int | None = None, max_seq: int | None = None
-) -> dict[str, Any]:
-    """Return usage calls joined to request snapshots, phases, and parts."""
+) -> JsonObject:
+    """Return usage calls joined to request snapshots, phases, and parts.
+
+    The trace is a JSON document (``ConversationTraceResponse`` is its wire contract); Agent Lab and eval judging
+    read it loosely and extend it with their own keys.
+    """
     usage_events = await _load_usage_events(conversation_id, call_ids=call_ids)
     # Summarized tool outputs (up to every row of a dataset) stay out of the trace; their cached summary
     # remains in extra_metadata and the rows are served by the conversation dataset endpoint.

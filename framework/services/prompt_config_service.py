@@ -11,7 +11,12 @@ from typing import Any, Literal, TypedDict
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.base import PromptBlockDefinition, PromptConfigData, PromptRevisionConflict
+from framework.database.base import (
+    PromptBlockDefinition,
+    PromptBlockShadowMutation,
+    PromptConfigData,
+    PromptRevisionConflict,
+)
 from framework.database.connection import get_current_tenant, get_database
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.models.enums import ExecutionType
@@ -171,7 +176,7 @@ class PromptConfigService:
 
     @staticmethod
     def _project_prompt_rows(
-        *, agent_id: str, rows: Sequence[PromptBlockDefinition], materialized: list[dict[str, Any]]
+        *, agent_id: str, rows: Sequence[PromptBlockDefinition], materialized: list[PromptBlockShadowMutation]
     ) -> list[PromptBlockDefinition]:
         drafted = {mutation["block_id"] for mutation in materialized}
         projected: list[PromptBlockDefinition] = [
@@ -209,14 +214,14 @@ class PromptConfigService:
         role: ExecutionType | str,
         rows: list[Any],
         block_mutations: Sequence[Mapping[str, Any]],
-    ) -> list[dict[str, Any]]:
+    ) -> list[PromptBlockShadowMutation]:
         rows = [row for row in rows if can_read_catalog_owner(row.owner_scope)]
         shared_by_name = {row.name: row for row in rows if row.owner_agent_id is None}
         owned_by_name = {row.name: row for row in rows if row.owner_agent_id == agent_id}
         registrations_by_name = {
             registration.name: registration for registration in prompt_block_registry.list(agent_name, role=role)
         }
-        materialized: list[dict[str, Any]] = []
+        materialized: list[PromptBlockShadowMutation] = []
         for mutation in block_mutations:
             action = mutation.get("action")
             if action == "reset":
@@ -236,24 +241,29 @@ class PromptConfigService:
                     raise ValueError(f"Prompt block {block_id!r} shared baseline has no body")
                 if block_type == "dynamic" and isinstance(body, str):
                     validate_user_prompt_template(body)
-                materialized.append(
-                    {
-                        "action": "upsert",
-                        "owner_scope": owned.owner_scope,
-                        "block_id": block_id,
-                        "expected_revision": mutation.get("expected_revision"),
-                        "body": body,
-                        "description": baseline.description,
-                        "message": baseline.message,
-                        "type": block_type,
-                        "mode": baseline.mode,
-                        "scope": baseline.scope,
-                        "tags": list(baseline.tags),
-                        "order": baseline.order,
-                        "ttl": baseline.ttl,
-                        "available": shared.available if shared is not None else True,
-                    }
+                baseline_placement = resolve_prompt_block_placement(
+                    block_name=block_id,
+                    default_message=baseline.message,
+                    default_mode=baseline.mode,
+                    default_scope=baseline.scope,
                 )
+                reset_mutation: PromptBlockShadowMutation = {
+                    "action": "upsert",
+                    "owner_scope": owned.owner_scope,
+                    "block_id": block_id,
+                    "expected_revision": mutation.get("expected_revision"),
+                    "body": body,
+                    "description": baseline.description,
+                    "message": baseline_placement.message,
+                    "type": block_type,
+                    "mode": baseline_placement.mode,
+                    "scope": baseline_placement.scope,
+                    "tags": list(baseline.tags),
+                    "order": baseline.order,
+                    "ttl": baseline.ttl,
+                    "available": shared.available if shared is not None else True,
+                }
+                materialized.append(reset_mutation)
                 continue
             if action not in {"create", "update"}:
                 raise ValueError(f"Unsupported prompt block mutation action {action!r}")
@@ -321,7 +331,7 @@ class PromptConfigService:
             default_order = base.order if base is not None else registration.order if registration is not None else None
             default_ttl = base.ttl if base is not None else registration.ttl if registration is not None else None
             default_available = base.available if base is not None else True
-            materialized_mutation = {
+            materialized_mutation: PromptBlockShadowMutation = {
                 "action": "upsert",
                 "owner_scope": base.owner_scope
                 if base is not None and base.owner_agent_id is not None

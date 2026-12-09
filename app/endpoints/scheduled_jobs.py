@@ -19,6 +19,8 @@ from framework.security.redaction import redact_text
 from framework.services.scheduled_job_service import (
     DEFAULT_EXECUTION_LIMIT,
     MAX_EXECUTION_LIMIT,
+    ScheduledJobExecution,
+    ScheduledJobState,
     UnknownScheduledJobTypeError,
     activate_scheduled_job,
     list_scheduled_jobs,
@@ -59,18 +61,18 @@ class ScheduledJobListResponse(BaseModel):
     jobs: list[ScheduledJobResponse]
 
 
-def _execution_response(row: dict[str, Any]) -> ScheduledJobExecutionResponse:
+def _execution_response(row: ScheduledJobExecution) -> ScheduledJobExecutionResponse:
     return ScheduledJobExecutionResponse(
         id=str(row["id"]),
         execution_key=row["execution_key"],
         status=row["status"],
         started_at=row.get("started_at"),
         completed_at=row.get("completed_at"),
-        error=redact_text(row["error"]) if isinstance(row.get("error"), str) else None,
+        error=redact_text(row["error"]) if isinstance(row["error"], str) else None,
     )
 
 
-def _job_fields(row: dict[str, Any]) -> dict[str, Any]:
+def _job_fields(row: ScheduledJobState) -> dict[str, Any]:
     return {
         "id": str(row["id"]),
         "job_type": row["job_type"],
@@ -79,7 +81,7 @@ def _job_fields(row: dict[str, Any]) -> dict[str, Any]:
         "active": bool(row["active"]),
         "next_run_at": row.get("next_run_at"),
         "last_run_at": row.get("last_run_at"),
-        "last_error": redact_text(row["last_error"]) if isinstance(row.get("last_error"), str) else None,
+        "last_error": redact_text(row["last_error"]) if isinstance(row["last_error"], str) else None,
         "last_duration_ms": row.get("last_duration_ms"),
         "created_at": row.get("created_at"),
         "updated_at": row.get("updated_at"),

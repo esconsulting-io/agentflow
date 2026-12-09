@@ -28,7 +28,11 @@ from framework.json_types import JsonObject
 from framework.security.redaction import redact_text, redact_value
 from framework.services import agent_chat_runtime
 from framework.services.agent_chat_error_classifier import classification_from_error_info, enrich_error_info
-from framework.services.budget_warning_service import BudgetWarningPreflight, project_completed_turn
+from framework.services.budget_warning_service import (
+    BudgetWarningPayload,
+    BudgetWarningPreflight,
+    project_completed_turn,
+)
 from framework.services.foreground_approvals import is_foreground_approval_event
 from framework.streaming.agent_events import AgentDelivery, AgentEventStream
 from framework.streaming.capacity import SseSlotLease
@@ -473,7 +477,7 @@ async def _consume_detached_chat_stream(
     watchdog cleanup once consumption is entered.
     """
 
-    async def _project_budget_warning() -> dict[str, Any] | None:
+    async def _project_budget_warning() -> BudgetWarningPayload | None:
         if user_id is None:
             return None
         return await project_completed_turn(

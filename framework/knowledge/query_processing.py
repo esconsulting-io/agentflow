@@ -15,7 +15,7 @@ from typing import Any
 
 from framework.context.tool_context import get_tenant_id
 from framework.knowledge.exceptions import SearchError
-from framework.knowledge.search_models import SearchParams
+from framework.knowledge.search_models import ConversationHistoryMessage, SearchParams
 from framework.llm.reasoning import background_reasoning_for_model
 from framework.llm.response_formats import strict_json_schema
 from framework.prompts.kb_prompts import HYDE_PROMPT, MULTI_QUERY_EXPANSION_PROMPT
@@ -70,7 +70,7 @@ class SearchQueries:
     queries: list[str]
 
 
-def _format_history(history: list[dict[str, Any]]) -> str:
+def _format_history(history: list[ConversationHistoryMessage]) -> str:
     """Flatten the last ``_HISTORY_TURN_BUDGET`` turns with text into ``Role: text`` lines, each capped."""
     lines: list[str] = []
     for message in history[-_HISTORY_TURN_BUDGET:]:

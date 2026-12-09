@@ -78,6 +78,7 @@ from framework.llm.llm_config import (
 from framework.llm.reasoning import (
     ReasoningNotSupportedError,
 )
+from framework.llm.tenant_llm_types import ResolvedAgentLlmConfig
 from framework.mentions.catalog import list_mention_types
 from framework.models.agent_models import DEFAULT_KEEP_MESSAGES
 from framework.models.kb_retrieval_options import KBRetrievalOptions
@@ -519,7 +520,7 @@ async def _catalog(
     return catalog, parents
 
 
-def _resolved_llm_config(model_policy: TenantModelPolicy, llm_config: dict[str, Any]) -> dict[str, Any]:
+def _resolved_llm_config(model_policy: TenantModelPolicy, llm_config: dict[str, Any]) -> ResolvedAgentLlmConfig:
     """What an agent's turns run with, from the runtime resolvers."""
     return resolved_agent_llm_config(model_policy, llm_config)
 
