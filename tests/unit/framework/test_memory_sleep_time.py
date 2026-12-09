@@ -1,5 +1,6 @@
 import asyncio
 from collections import OrderedDict
+import contextlib
 from datetime import datetime, timezone
 import json
 from types import SimpleNamespace
@@ -30,6 +31,7 @@ from framework.memory.sleep_time import (
     _scope_tag,
     schedule_memory_creation,
 )
+from tests.fixtures.settings import user_settings_fixture
 
 pytestmark = pytest.mark.usefixtures("mini_model_policy_for_tenant_a")
 
@@ -40,6 +42,47 @@ _last_creation_seq = {}
 TEST_MEMORY_ID = "00000000-0000-4000-8000-000000000001"
 TEST_AGENT_MEMORY_ID = "00000000-0000-4000-8000-000000000002"
 TEST_NEW_MEMORY_ID = "00000000-0000-4000-8000-000000000003"
+
+
+def _set_memory_learning(monkeypatch, *enabled: bool) -> None:
+    """The user's stored ``memoryLearningEnabled``; several values answer successive reads."""
+    documents = [user_settings_fixture({"capabilities": {"memoryLearningEnabled": value}}) for value in enabled]
+    reads = AsyncMock(side_effect=documents) if len(documents) > 1 else AsyncMock(return_value=documents[0])
+    monkeypatch.setattr(sleep_time.SettingsService, "get_settings", lambda _self, _user_id: reads())
+
+
+@contextlib.contextmanager
+def _no_archival_candidates(on_embed=None):
+    """Archival recall finds nothing: the slice is embedded (``on_embed`` sees that call) and every scope is empty.
+
+    Yields the ``select_archival_candidates`` mock, one call per scope searched.
+    """
+
+    async def _embed(_query, *, model, on_provider_dispatch):
+        _ = (model, on_provider_dispatch)
+        if on_embed is not None:
+            await on_embed()
+        return [0.0]
+
+    select_candidates = AsyncMock(return_value=[])
+    with (
+        patch.object(sleep_time, "resolve_memory_embedding_model", new=AsyncMock(return_value="test-embedding")),
+        patch.object(sleep_time, "embed_memory_query", new=_embed),
+        patch.object(sleep_time, "select_archival_candidates", new=select_candidates),
+    ):
+        yield select_candidates
+
+
+def _install_no_archival_candidates(monkeypatch) -> None:
+    """``_no_archival_candidates`` for the rest of the test."""
+
+    async def _embed(_query, *, model, on_provider_dispatch):
+        _ = (model, on_provider_dispatch)
+        return [0.0]
+
+    monkeypatch.setattr(sleep_time, "resolve_memory_embedding_model", AsyncMock(return_value="test-embedding"))
+    monkeypatch.setattr(sleep_time, "embed_memory_query", _embed)
+    monkeypatch.setattr(sleep_time, "select_archival_candidates", AsyncMock(return_value=[]))
 
 
 def _part(part_type: ConversationPartType, content: str | None = None, *, seq: int = 0) -> ConversationPartData:
@@ -105,7 +148,7 @@ def test_format_parts_returns_empty_for_filtered_parts():
 
 
 def test_format_parts_preserves_decision_after_old_character_cutoff(monkeypatch):
-    monkeypatch.setattr(sleep_time, "_count_transcript_tokens", lambda text: max(1, len(text) // 4))
+    monkeypatch.setattr(sleep_time, "count_local_tokens", lambda *, text, **_kwargs: max(1, len(text) // 4))
     long_message = ("background " * 80) + "DECISION: launch the Zeta pilot on 2026-07-20."
 
     result = _format_parts([_part("user", long_message), _part("agent_text", "Confirmed.")])
@@ -116,7 +159,7 @@ def test_format_parts_preserves_decision_after_old_character_cutoff(monkeypatch)
 
 def test_format_parts_uses_token_budget_and_keeps_oversized_message_tail(monkeypatch):
     monkeypatch.setattr(sleep_time, "SLEEP_TIME_TRANSCRIPT_TOKEN_BUDGET", 80)
-    monkeypatch.setattr(sleep_time, "_count_transcript_tokens", lambda text: len(text))
+    monkeypatch.setattr(sleep_time, "count_local_tokens", lambda *, text, **_kwargs: len(text))
     long_message = "context-" * 40 + "DECISION-END"
 
     result = _format_parts([_part("user", long_message)])
@@ -127,7 +170,7 @@ def test_format_parts_uses_token_budget_and_keeps_oversized_message_tail(monkeyp
 
 
 def test_format_parts_keeps_a_shorter_than_100k_transcript_intact(monkeypatch):
-    monkeypatch.setattr(sleep_time, "_count_transcript_tokens", lambda text: len(text))
+    monkeypatch.setattr(sleep_time, "count_local_tokens", lambda *, text, **_kwargs: len(text))
     content = "x" * 20_000
 
     result = _format_parts([_part("user", content)])
@@ -137,7 +180,7 @@ def test_format_parts_keeps_a_shorter_than_100k_transcript_intact(monkeypatch):
 
 def test_select_review_parts_keeps_the_oldest_bounded_prefix(monkeypatch):
     monkeypatch.setattr(sleep_time, "SLEEP_TIME_TRANSCRIPT_TOKEN_BUDGET", 70)
-    monkeypatch.setattr(sleep_time, "_count_transcript_tokens", lambda text: len(text))
+    monkeypatch.setattr(sleep_time, "count_local_tokens", lambda *, text, **_kwargs: len(text))
     parts = [
         _part("user", "a" * 20, seq=7),
         _part("agent_text", "b" * 20, seq=8),
@@ -155,7 +198,7 @@ def test_select_review_parts_keeps_the_oldest_bounded_prefix(monkeypatch):
 
 def test_select_review_parts_does_not_checkpoint_part_after_exhausted_budget(monkeypatch):
     monkeypatch.setattr(sleep_time, "SLEEP_TIME_TRANSCRIPT_TOKEN_BUDGET", 26)
-    monkeypatch.setattr(sleep_time, "_count_transcript_tokens", lambda text: len(text))
+    monkeypatch.setattr(sleep_time, "count_local_tokens", lambda *, text, **_kwargs: len(text))
     parts = [_part("user", "a" * 20, seq=7), _part("agent_text", "b", seq=8)]
 
     selected, processed_seq = sleep_time._select_review_parts(parts)
@@ -166,7 +209,7 @@ def test_select_review_parts_does_not_checkpoint_part_after_exhausted_budget(mon
 
 def test_select_review_parts_checkpoints_an_oversized_first_part(monkeypatch):
     monkeypatch.setattr(sleep_time, "SLEEP_TIME_TRANSCRIPT_TOKEN_BUDGET", 80)
-    monkeypatch.setattr(sleep_time, "_count_transcript_tokens", lambda text: len(text))
+    monkeypatch.setattr(sleep_time, "count_local_tokens", lambda *, text, **_kwargs: len(text))
     long_message = "context-" * 40 + "DECISION-END"
     parts = [_part("user", long_message, seq=7), _part("agent_text", "after", seq=8)]
 
@@ -182,7 +225,7 @@ def test_select_review_parts_checkpoints_an_oversized_first_part(monkeypatch):
 @pytest.mark.asyncio
 async def test_select_archival_candidates_bounds_embedding_query(monkeypatch):
     monkeypatch.setattr(sleep_time, "ARCHIVAL_QUERY_TOKEN_BUDGET", 100)
-    monkeypatch.setattr(sleep_time, "_count_transcript_tokens", lambda text: len(text))
+    monkeypatch.setattr(sleep_time, "count_local_tokens", lambda *, text, **_kwargs: len(text))
     embed_mock = AsyncMock(return_value=[0.1, 0.2])
     select_mock = AsyncMock(return_value=[])
     monkeypatch.setattr("framework.memory.sleep_time.embed_memory_query", embed_mock)
@@ -448,7 +491,7 @@ async def _review_llm_operations(monkeypatch, operations, memories, *, active_ag
     apply_mock = AsyncMock(return_value=[])
     outcomes = []
     llm_mock = AsyncMock(return_value=_llm_response({"operations": operations}))
-    monkeypatch.setattr(sleep_time, "_memory_learning_enabled", AsyncMock(return_value=True))
+    _set_memory_learning(monkeypatch, True)
     monkeypatch.setattr("framework.memory.sleep_time.apply_memory_operations", apply_mock)
     monkeypatch.setattr(
         "framework.services.service_registry.ServiceRegistry.get",
@@ -701,8 +744,8 @@ def _patch_sleep_time_runtime(
 
     monkeypatch.setattr(sleep_time, "fire_and_forget", _capture)
     monkeypatch.setattr(sleep_time.asyncio, "sleep", _no_sleep)
-    monkeypatch.setattr(sleep_time, "_get_redis", AsyncMock(return_value=None))
-    monkeypatch.setattr(sleep_time, "_memory_learning_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(sleep_time, "get_shared_redis", AsyncMock(return_value=None))
+    _set_memory_learning(monkeypatch, True)
     monkeypatch.setattr(sleep_time, "get_tenant_id", lambda: "tenant-1")
     monkeypatch.setattr(sleep_time, "run_sleep_time_wiki_curation", AsyncMock())
     monkeypatch.setattr(sleep_time, "validate_memory_embedding_pricing", AsyncMock())
@@ -788,7 +831,7 @@ async def test_pause_allows_started_memory_to_settle_but_prevents_next_wiki_call
         return _llm_response({"operations": []})
 
     llm.create_chat_completion.side_effect = completed_provider_call
-    monkeypatch.setattr(sleep_time, "_select_archival_candidates", AsyncMock(return_value=([], [])))
+    _install_no_archival_candidates(monkeypatch)
     with (
         patch("framework.memory.sleep_time.get_database", new=AsyncMock(return_value=fake_db)),
         patch("framework.memory.sleep_time.list_core_memories", new=AsyncMock(return_value=[])),
@@ -951,7 +994,7 @@ async def test_create_user_only_path_applies_row_operations(monkeypatch):
     with (
         patch("framework.memory.sleep_time.get_database", new=_fake_get_db),
         patch("framework.memory.sleep_time.list_core_memories", new=list_mock),
-        patch.object(sleep_time, "_select_archival_candidates", new=AsyncMock(return_value=([], []))),
+        _no_archival_candidates(),
         patch("framework.memory.sleep_time.apply_memory_operations", new=apply_mock),
         patch("framework.services.service_registry.ServiceRegistry.get") as svc_get,
     ):
@@ -1005,7 +1048,7 @@ async def _drive_user_consolidation(
     captured: list = []
     _patch_sleep_time_runtime(monkeypatch, captured_coros=captured)
     if memory_enabled is not None:
-        monkeypatch.setattr(sleep_time, "_memory_learning_enabled", AsyncMock(side_effect=memory_enabled))
+        _set_memory_learning(monkeypatch, *memory_enabled)
     fake_db = SimpleNamespace(get_conversation_parts=AsyncMock(return_value=_conversation_parts(6)))
 
     async def _fake_get_db():
@@ -1014,7 +1057,7 @@ async def _drive_user_consolidation(
     with (
         patch("framework.memory.sleep_time.get_database", new=_fake_get_db),
         patch("framework.memory.sleep_time.list_core_memories", new=AsyncMock(return_value=[])),
-        patch.object(sleep_time, "_select_archival_candidates", new=AsyncMock(return_value=([], []))),
+        _no_archival_candidates(),
         patch("framework.memory.sleep_time.apply_memory_operations", new=apply_mock),
         patch("framework.services.service_registry.ServiceRegistry.get") as svc_get,
     ):
@@ -1080,7 +1123,7 @@ async def test_operation_cap_failure_leaves_checkpoint_unchanged(monkeypatch):
     with (
         patch("framework.memory.sleep_time.get_database", new=_fake_get_db),
         patch("framework.memory.sleep_time.list_core_memories", new=AsyncMock(return_value=[])),
-        patch.object(sleep_time, "_select_archival_candidates", new=AsyncMock(return_value=([], []))),
+        _no_archival_candidates(),
         patch("framework.memory.sleep_time.apply_memory_operations", new=apply_mock),
         patch("framework.services.service_registry.ServiceRegistry.get") as svc_get,
     ):
@@ -1155,7 +1198,7 @@ async def test_create_agent_path_fetches_user_and_agent_memories(monkeypatch):
     with (
         patch("framework.memory.sleep_time.get_database", new=_fake_get_db),
         patch("framework.memory.sleep_time.list_core_memories", new=list_mock),
-        patch.object(sleep_time, "_select_archival_candidates", new=candidates_mock),
+        _no_archival_candidates(on_embed=candidates_mock) as select_candidates,
         patch("framework.memory.sleep_time.apply_memory_operations", new=apply_mock),
         patch("framework.services.service_registry.ServiceRegistry.get") as svc_get,
     ):
@@ -1176,7 +1219,10 @@ async def test_create_agent_path_fetches_user_and_agent_memories(monkeypatch):
         "partition": partition,
     }
     candidates_mock.assert_awaited_once()
-    assert candidates_mock.await_args.kwargs["agent_id"] == "agent-emails"
+    assert [(call.kwargs["scope"], call.kwargs.get("agent_id")) for call in select_candidates.await_args_list] == [
+        ("user", None),
+        ("agent", "agent-emails"),
+    ]
     _, operations = apply_mock.await_args.args
     assert apply_mock.await_args.kwargs["partition"] == partition
     assert [(op.action, op.id, op.scope, op.agent_id, op.kind) for op in operations] == [
@@ -1229,7 +1275,7 @@ async def test_user_scope_memory_creation_attributes_to_main_agent(monkeypatch):
     with (
         patch("framework.memory.sleep_time.get_database", new=_fake_get_db),
         patch("framework.memory.sleep_time.list_core_memories", new=list_mock),
-        patch.object(sleep_time, "_select_archival_candidates", new=_candidates),
+        _no_archival_candidates(on_embed=_candidates),
         patch("framework.services.service_registry.ServiceRegistry.get") as svc_get,
     ):
         svc_get.return_value = SimpleNamespace(create_chat_completion=_llm)
@@ -1265,7 +1311,7 @@ async def test_remote_suppression_is_consumed_once_across_workers(monkeypatch, u
         return shared.pop(key, None)
 
     redis = SimpleNamespace(set=set_remote, getdel=consume_remote)
-    monkeypatch.setattr(sleep_time, "_get_redis", AsyncMock(return_value=redis))
+    monkeypatch.setattr(sleep_time, "get_shared_redis", AsyncMock(return_value=redis))
     writer_state = OrderedDict()
     monkeypatch.setattr(sleep_time._local, "suppressed_conversations", writer_state)
     await sleep_time.suppress_memory_creation("tenant-a", "shared-conversation")
@@ -1281,7 +1327,7 @@ async def test_remote_suppression_is_consumed_once_across_workers(monkeypatch, u
 async def test_local_suppression_cannot_survive_redis_recovery_and_a_later_outage(monkeypatch):
     monkeypatch.setattr(sleep_time._local, "suppressed_conversations", OrderedDict())
     get_redis = AsyncMock(return_value=None)
-    monkeypatch.setattr(sleep_time, "_get_redis", get_redis)
+    monkeypatch.setattr(sleep_time, "get_shared_redis", get_redis)
     await sleep_time.suppress_memory_creation("tenant-a", "shared-conversation")
     assert await sleep_time._consume_memory_suppression("tenant-b", "shared-conversation") is False
 
@@ -1358,7 +1404,7 @@ async def test_disabled_memory_skips_creation_but_still_invokes_wiki_curation(mo
     monkeypatch.setattr(sleep_time, "claim_maintenance", claim_with_scope)
     memory_mock = AsyncMock()
     wiki_mock = AsyncMock(side_effect=RuntimeError("wiki unavailable"))
-    monkeypatch.setattr(sleep_time, "_memory_learning_enabled", AsyncMock(return_value=False))
+    _set_memory_learning(monkeypatch, False)
     monkeypatch.setattr(sleep_time, "_review_memory", memory_mock)
     monkeypatch.setattr(sleep_time, "run_sleep_time_wiki_curation", wiki_mock)
 

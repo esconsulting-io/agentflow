@@ -20,6 +20,7 @@ from framework.workers.scheduled_job_handlers import (
     _positive_int_config,
     handle_sleep_time_maintenance_reconciliation,
 )
+from tests.fixtures.settings import user_settings_fixture
 
 pytestmark = pytest.mark.usefixtures("mini_model_policy_for_tenant_a")
 
@@ -246,8 +247,12 @@ async def test_no_paid_provider_call_is_dispatched_before_the_review_digest_is_f
     monkeypatch.setattr(sleep_time, "_schedule_counter", {})
     monkeypatch.setattr(sleep_time, "fire_and_forget", lambda coro, **_kwargs: scheduled.append(coro))
     monkeypatch.setattr(sleep_time.asyncio, "sleep", AsyncMock(return_value=None))
-    monkeypatch.setattr(sleep_time, "_get_redis", AsyncMock(return_value=None))
-    monkeypatch.setattr(sleep_time, "_memory_learning_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(sleep_time, "get_shared_redis", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        sleep_time.SettingsService,
+        "get_settings",
+        AsyncMock(return_value=user_settings_fixture({"capabilities": {"memoryLearningEnabled": True}})),
+    )
     monkeypatch.setattr(sleep_time, "get_tenant_id", lambda: tenant_id)
     monkeypatch.setattr(sleep_time, "validate_memory_embedding_pricing", AsyncMock(return_value=None))
     monkeypatch.setattr(sleep_time, "claim_maintenance", _claim)
@@ -363,8 +368,12 @@ async def test_only_a_failure_before_the_first_paid_call_hands_its_claim_back(
     monkeypatch.setattr(sleep_time, "_schedule_counter", {})
     monkeypatch.setattr(sleep_time, "fire_and_forget", lambda coro, **_kwargs: scheduled.append(coro))
     monkeypatch.setattr(sleep_time.asyncio, "sleep", AsyncMock(return_value=None))
-    monkeypatch.setattr(sleep_time, "_get_redis", AsyncMock(return_value=None))
-    monkeypatch.setattr(sleep_time, "_memory_learning_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(sleep_time, "get_shared_redis", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        sleep_time.SettingsService,
+        "get_settings",
+        AsyncMock(return_value=user_settings_fixture({"capabilities": {"memoryLearningEnabled": True}})),
+    )
     monkeypatch.setattr(sleep_time, "get_tenant_id", lambda: "tenant-dispatch-flag")
     monkeypatch.setattr(sleep_time, "validate_memory_embedding_pricing", AsyncMock(return_value=None))
     monkeypatch.setattr(sleep_time, "claim_maintenance", _claim)

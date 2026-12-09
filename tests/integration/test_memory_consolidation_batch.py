@@ -25,6 +25,7 @@ from framework.database.postgresql import PostgreSQLDatabase
 from framework.memory import memory_service, sleep_time
 from framework.memory.memory_service import MAX_MEMORY_OPERATIONS, MemoryOperation, MemoryScopePartition
 from framework.utils.datetime_utils import utc_now_aware
+from tests.fixtures.settings import user_settings_fixture
 from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = [
@@ -133,7 +134,11 @@ async def test_memory_review_cannot_replace_or_delete_a_newer_user_correction(
 
     monkeypatch.setattr(memory_service, "get_database", AsyncMock(return_value=database))
     monkeypatch.setattr(memory_service, "invalidate_user_prompt_block_cache", lambda **_: None)
-    monkeypatch.setattr(sleep_time, "_memory_learning_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        sleep_time.SettingsService,
+        "get_settings",
+        AsyncMock(return_value=user_settings_fixture({"capabilities": {"memoryLearningEnabled": True}})),
+    )
     monkeypatch.setattr(
         sleep_time,
         "resolve_task_model",
