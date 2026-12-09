@@ -41,7 +41,6 @@
       "framework/base_client.py": 1,
       "framework/bootstrap/startup.py": 1,
       "framework/budget/funder_runtime.py": 2,
-      "framework/cancellation.py": 2,
       "framework/database/base.py": 1,
       "framework/database/nested_leases.py": 2,
       "framework/execution/detached_run_state.py": 3,

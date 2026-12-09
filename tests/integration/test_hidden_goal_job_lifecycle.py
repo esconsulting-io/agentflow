@@ -6,7 +6,7 @@ import pytest
 
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.budget.providers import tenant_budget_context
-from framework.cancellation import ACTIVE_CALLS, _cancel_key, queue_call_cancellation
+from framework.cancellation import _cancel_key, active_calls, queue_call_cancellation
 from framework.database.connection import get_database
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
@@ -49,7 +49,7 @@ async def test_goal_progress_worker_defers_unknown_cancellation_before_model_and
     assert deferred.failed_attempts == 0
     assert deferred.run_after is not None
     assert state.provider_calls == []
-    assert call_id not in ACTIVE_CALLS
+    assert call_id not in active_calls.calls
 
     redis = await get_shared_redis()
     await redis.delete(_cancel_key(call_id))
@@ -61,4 +61,4 @@ async def test_goal_progress_worker_defers_unknown_cancellation_before_model_and
     current = await GoalService.get_goal(snapshot.goal.id)
     assert len(state.provider_calls) == 1, str(current.goal.extra_metadata.get("error"))
     assert current.goal.version > snapshot.goal.version
-    assert call_id not in ACTIVE_CALLS
+    assert call_id not in active_calls.calls

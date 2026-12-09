@@ -21,7 +21,7 @@ import pytest_asyncio
 from config import settings as config_settings
 from framework.batch import async_job_payloads
 from framework.batch.background_follow_up import background_follow_up_seed_part_id
-from framework.cancellation import _ACTIVE_CALLS_LOCK, ACTIVE_CALLS, _cancel_key, wait_for_call_inactive
+from framework.cancellation import _cancel_key, active_calls, wait_for_call_inactive
 from framework.utils.redis_pool import close_shared_redis, get_shared_redis
 from tests.integration.tools.background_children import (
     SETTLE_TIMEOUT_SECONDS,
@@ -268,13 +268,13 @@ async def test_a_stop_that_reaches_only_the_job_row_is_unconfirmed_and_halts_the
         await _wait_for_held_call(harness)
         call_id = await harness.call_id_of(long_id)
 
-        async with _ACTIVE_CALLS_LOCK:
-            registration = ACTIVE_CALLS.pop(long_id)
+        async with active_calls.lock:
+            registration = active_calls.calls.pop(long_id)
         try:
             stopped = (await harness.run_tool("stop_agent", {"task_id": long_id}, harness.runtime())).ok()
         finally:
-            async with _ACTIVE_CALLS_LOCK:
-                ACTIVE_CALLS[long_id] = registration
+            async with active_calls.lock:
+                active_calls.calls[long_id] = registration
         assert stopped == {
             "task_id": long_id,
             "stopped": True,

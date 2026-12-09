@@ -21,7 +21,7 @@ from framework.agents.agent import Agent
 from framework.agents.tool_executor import ToolExecutor
 from framework.batch.job_store import fail_queued_job_if_generation, get_status, parse_job_metadata
 from framework.batch.processor import process_tool_job
-from framework.cancellation import ACTIVE_CALLS
+from framework.cancellation import active_calls
 from framework.database.connection import get_async_session, get_database
 from framework.database.migration_models import ToolModel
 from framework.execution.runtime_context import RuntimeContext
@@ -229,7 +229,7 @@ async def _run_worker(tool, job_id, tenant):
     finally:
         await worker.shutdown_background_tasks()
     assert capacity.active_count == 0
-    assert job_id not in ACTIVE_CALLS
+    assert job_id not in active_calls.calls
 
 
 @pytest.mark.parametrize("decision", ["approved", "denied"])

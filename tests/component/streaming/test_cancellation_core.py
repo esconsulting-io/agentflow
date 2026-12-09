@@ -16,8 +16,8 @@ import pytest
 
 from framework import cancellation as cancellation_module
 from framework.cancellation import (
-    ACTIVE_CALLS,
     OperationCancelled,
+    active_calls,
     cancel_all_calls,
     cancel_call,
     deregister_call,
@@ -126,23 +126,23 @@ class TestCancellationCore:
     @pytest.fixture(autouse=True)
     async def _isolate_registry(self):
         # ``cancel_all_calls``/``get_active_calls`` also scan the distributed
-        # (Redis) registry, so clearing only the local ``ACTIVE_CALLS`` dict
+        # (Redis) registry, so clearing only the local ``active_calls.calls`` dict
         # leaks cancel keys from one test into the next (e.g. concurrent-call-*
         # surviving into test_cancel_all_calls). Flush both before and after.
         await _flush_distributed_cancel_keys()
-        ACTIVE_CALLS.clear()
+        active_calls.calls.clear()
         try:
             yield
         finally:
-            ACTIVE_CALLS.clear()
-            poller = cancellation_module._distributed_poll_task
+            active_calls.calls.clear()
+            poller = cancellation_module.active_calls.poll_task
             if poller is not None:
                 poller.cancel()
                 try:
                     with contextlib.suppress(asyncio.CancelledError):
                         await poller
                 finally:
-                    cancellation_module._distributed_poll_task = None
+                    cancellation_module.active_calls.poll_task = None
             await _flush_distributed_cancel_keys()
 
     @pytest.mark.asyncio
@@ -153,12 +153,12 @@ class TestCancellationCore:
         token = await register_call(call_id)
         assert isinstance(token, asyncio.Event)
         assert not token.is_set()
-        assert call_id in ACTIVE_CALLS
+        assert call_id in active_calls.calls
         assert call_id in await get_active_calls()
 
         result = await deregister_call(call_id)
         assert result is True
-        assert call_id not in ACTIVE_CALLS
+        assert call_id not in active_calls.calls
         assert await deregister_call("non-existent-call") is False
 
     @pytest.mark.asyncio
@@ -171,7 +171,7 @@ class TestCancellationCore:
         with pytest.raises(ValueError, match="Call already registered"):
             await register_call(call_id)
 
-        assert ACTIVE_CALLS[call_id].token is token
+        assert active_calls.calls[call_id].token is token
 
     @pytest.mark.asyncio
     async def test_register_call_keeps_local_state_when_distributed_write_fails(self, monkeypatch):
@@ -187,7 +187,7 @@ class TestCancellationCore:
 
         try:
             assert token.is_set() is False
-            assert "local-after-redis-blip" in ACTIVE_CALLS
+            assert "local-after-redis-blip" in active_calls.calls
             assert await get_active_calls(tenant="tenant-a", user_id="user-a") == ["local-after-redis-blip"]
         finally:
             await deregister_call("local-after-redis-blip")
@@ -221,7 +221,7 @@ class TestCancellationCore:
         for call_id in call_ids:
             assert tokens[call_id].is_set()
 
-        # Deregister (not a local-only ``ACTIVE_CALLS.clear()``) so the
+        # Deregister (not a local-only ``active_calls.calls.clear()``) so the
         # distributed active-call keys are removed too — otherwise
         # ``cancel_all_calls`` re-discovers them via its Redis scan.
         for call_id in call_ids:
@@ -331,7 +331,7 @@ class TestCancellationCore:
                 }
             )
 
-        poll_task = cancellation_module._distributed_poll_task
+        poll_task = cancellation_module.active_calls.poll_task
         assert poll_task is not None
         await poll_task
 
@@ -387,7 +387,7 @@ class TestCancellationCore:
                     call_id, tenant="tenant-a", user_id="owner", require_distributed=True
                 )
             assert await cancel_call("lease-stopped", tenant="tenant-a", user_id="owner")
-            poller = cancellation_module._distributed_poll_task
+            poller = cancellation_module.active_calls.poll_task
             assert poller is not None
             await poller
 
@@ -396,7 +396,7 @@ class TestCancellationCore:
             assert [when for when, _keys in attempts] == [120, 145, 170, 190]
             assert [len(keys) for _when, keys in attempts] == [3, 3, 2, 2]
             assert all(cancellation_module._active_key("lease-stopped") in keys for _when, keys in attempts)
-            assert all(call_id in ACTIVE_CALLS for call_id in ids)
+            assert all(call_id in active_calls.calls for call_id in ids)
             assert tokens["lease-stopped"].is_set()
             assert cancellation_module.cancelled_outcome(tokens["lease-stopped"]) == TERMINAL_OUTCOME_USER_STOPPED
             for call_id in ["lease-replaced", "lease-outage"]:
@@ -418,7 +418,7 @@ class TestCancellationCore:
         generation = "live-owner"
         token = asyncio.Event()
         now = cancellation_module.time.monotonic()
-        ACTIVE_CALLS[call_id] = cancellation_module._ActiveCall(
+        active_calls.calls[call_id] = cancellation_module._ActiveCall(
             token=token,
             registered_at=now - 25 * 3600,
             tenant="tenant-a",
@@ -456,7 +456,7 @@ class TestCancellationCore:
 
         assert renewals == [cancellation_module._DISTRIBUTED_CANCEL_TTL_SECONDS]
         assert token.is_set() is True
-        assert ACTIVE_CALLS[call_id].token is token
+        assert active_calls.calls[call_id].token is token
         assert await deregister_call(call_id) is True
         assert cancellation_module._active_key(call_id) not in redis.values
 
@@ -485,7 +485,7 @@ class TestCancellationCore:
         )
 
         token = asyncio.Event()
-        ACTIVE_CALLS["remote-blocked"] = cancellation_module._ActiveCall(
+        active_calls.calls["remote-blocked"] = cancellation_module._ActiveCall(
             token=token,
             registered_at=0,
             tenant="tenant-a",

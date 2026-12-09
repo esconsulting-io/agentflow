@@ -33,7 +33,7 @@ from app.endpoints.detached_stream import (
 )
 from framework import cancellation as cancellation_module
 from framework.cancellation import (
-    ACTIVE_CALLS,
+    active_calls,
     deregister_call,
     is_call_active,
     register_call,
@@ -169,7 +169,7 @@ class _FakePipeline:
 
 @pytest.fixture(autouse=True)
 def fake_redis(monkeypatch):
-    ACTIVE_CALLS.clear()
+    active_calls.calls.clear()
     _DETACHED_RUN_IDLE_WATCHDOGS.clear()
     detached_run_state._reset_for_testing()
 
@@ -183,7 +183,7 @@ def fake_redis(monkeypatch):
     monkeypatch.setattr(exec_mod.settings, "DETACHED_RUN_IDLE_CANCEL_SECONDS", _IDLE_SECONDS)
     monkeypatch.setattr(exec_mod.settings, "DETACHED_RUN_HARD_CEILING_SECONDS", _HARD_CEILING_SECONDS)
     yield redis
-    ACTIVE_CALLS.clear()
+    active_calls.calls.clear()
     _DETACHED_RUN_IDLE_WATCHDOGS.clear()
     detached_run_state._reset_for_testing()
 

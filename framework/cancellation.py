@@ -67,9 +67,19 @@ class _OwnedCancellationToken(asyncio.Event):
 
 
 # Global registry of active calls: call_id → _ActiveCall
-ACTIVE_CALLS: dict[str, _ActiveCall] = {}
-_ACTIVE_CALLS_LOCK = asyncio.Lock()
-_distributed_poll_task: asyncio.Task[None] | None = None
+class ActiveCallRegistry:
+    """This worker's active calls, the lock that guards them, and the poller mirroring shared cancellations."""
+
+    __slots__ = ("calls", "lock", "poll_task")
+
+    def __init__(self) -> None:
+        self.calls: dict[str, _ActiveCall] = {}
+        self.lock = asyncio.Lock()
+        # Rebuilt when it finished or belongs to another event loop.
+        self.poll_task: asyncio.Task[None] | None = None
+
+
+active_calls = ActiveCallRegistry()
 _DISTRIBUTED_POLL_BATCH_SIZE = 128
 
 _DISTRIBUTED_CANCEL_TTL_SECONDS = 24 * 3600
@@ -116,7 +126,7 @@ class OperationCancelled(Exception):
         elif cancellation_token is not None:
             self.terminal_outcome = cancelled_outcome(cancellation_token)
         else:
-            active = ACTIVE_CALLS.get(call_id)
+            active = active_calls.calls.get(call_id)
             self.terminal_outcome = active.terminal_outcome if active is not None else TERMINAL_OUTCOME_USER_STOPPED
         super().__init__(f"Operation {call_id} was cancelled")
 
@@ -396,8 +406,8 @@ async def _scan_distributed_active_calls() -> list[tuple[str, _ActiveCall]]:
 
 
 async def _lose_activity_lease(call_id: str, token: asyncio.Event, reason: str) -> None:
-    async with _ACTIVE_CALLS_LOCK:
-        active = ACTIVE_CALLS.get(call_id)
+    async with active_calls.lock:
+        active = active_calls.calls.get(call_id)
         if active is None or active.token is not token or active.lease_deadline is None:
             return
         active.poll_distributed = False
@@ -412,10 +422,10 @@ async def _poll_distributed_cancellations() -> None:
     """Batch remote Stop and generation-fenced activity renewal once per worker."""
     while True:
         await asyncio.sleep(1.0)
-        async with _ACTIVE_CALLS_LOCK:
+        async with active_calls.lock:
             pending = [
                 (call_id, active)
-                for call_id, active in ACTIVE_CALLS.items()
+                for call_id, active in active_calls.calls.items()
                 if active.poll_distributed and (active.lease_deadline is not None or not active.token.is_set())
             ]
         if not pending:
@@ -459,9 +469,9 @@ async def _poll_distributed_cancellations() -> None:
                     if len(renewed) != len(batch):
                         raise ValueError("Redis activity renewal batch returned an unexpected result count")
                     lost = []
-                    async with _ACTIVE_CALLS_LOCK:
+                    async with active_calls.lock:
                         for (call_id, active), result in zip(batch, renewed, strict=True):
-                            if ACTIVE_CALLS.get(call_id) is not active:
+                            if active_calls.calls.get(call_id) is not active:
                                 continue
                             if active.lease_deadline is not None:
                                 if result != 1 or time.monotonic() >= active.lease_deadline:
@@ -489,9 +499,9 @@ async def _poll_distributed_cancellations() -> None:
                 for offset in range(0, len(markers_pending), _DISTRIBUTED_POLL_BATCH_SIZE):
                     batch = markers_pending[offset : offset + _DISTRIBUTED_POLL_BATCH_SIZE]
                     markers = await redis.mget([_cancel_key(call_id) for call_id, _ in batch])
-                    async with _ACTIVE_CALLS_LOCK:
+                    async with active_calls.lock:
                         for (call_id, active), marker in zip(batch, markers, strict=True):
-                            if ACTIVE_CALLS.get(call_id) is not active or active.token.is_set():
+                            if active_calls.calls.get(call_id) is not active or active.token.is_set():
                                 continue
                             outcome = _parse_distributed_cancel_outcome(
                                 marker, active.generation, tenant=active.tenant, user_id=active.user_id
@@ -502,10 +512,10 @@ async def _poll_distributed_cancellations() -> None:
                                 logger.info(f"Distributed cancellation observed for call: {call_id}")
         except Exception as exc:  # noqa: BLE001 — local cancellation survives; shared leases expire below
             logger.debug(f"Distributed cancellation poll failed: {exc}")
-        async with _ACTIVE_CALLS_LOCK:
+        async with active_calls.lock:
             expired = [
                 (call_id, active)
-                for call_id, active in ACTIVE_CALLS.items()
+                for call_id, active in active_calls.calls.items()
                 if active.lease_deadline is not None and time.monotonic() >= active.lease_deadline
             ]
         for call_id, active in expired:
@@ -538,11 +548,10 @@ async def register_call(
         if user_id is None:
             user_id = ctx_user
     generation = uuid.uuid4().hex
-    global _distributed_poll_task
     inserted = False
     try:
-        async with _ACTIVE_CALLS_LOCK:
-            if call_id in ACTIVE_CALLS:
+        async with active_calls.lock:
+            if call_id in active_calls.calls:
                 raise ValueError(f"Call already registered: {call_id}")
             registration = _ActiveCall(
                 token=asyncio.Event(),
@@ -553,7 +562,7 @@ async def register_call(
             )
             cancellation_token = _OwnedCancellationToken(registration)
             registration.token = cancellation_token
-            ACTIVE_CALLS[call_id] = registration
+            active_calls.calls[call_id] = registration
             inserted = True
         lease_deadline = registration.registered_at + _DISTRIBUTED_ACTIVE_LEASE_SECONDS
         try:
@@ -602,8 +611,8 @@ async def register_call(
             if require_distributed and time.monotonic() >= lease_deadline:
                 await _lose_activity_lease(call_id, cancellation_token, "expired during registration")
             else:
-                async with _ACTIVE_CALLS_LOCK:
-                    active = ACTIVE_CALLS.get(call_id)
+                async with active_calls.lock:
+                    active = active_calls.calls.get(call_id)
                     if active is registration:
                         if terminal_outcome is not None and not cancellation_token.is_set():
                             active.terminal_outcome = terminal_outcome
@@ -611,19 +620,19 @@ async def register_call(
                         if require_distributed or not cancellation_token.is_set():
                             active.poll_distributed = True
                             if (
-                                _distributed_poll_task is None
-                                or _distributed_poll_task.done()
-                                or _distributed_poll_task.get_loop() is not asyncio.get_running_loop()
+                                active_calls.poll_task is None
+                                or active_calls.poll_task.done()
+                                or active_calls.poll_task.get_loop() is not asyncio.get_running_loop()
                             ):
-                                _distributed_poll_task = asyncio.create_task(
+                                active_calls.poll_task = asyncio.create_task(
                                     _poll_distributed_cancellations(), context=Context()
                                 )
     except BaseException:
         if inserted:
-            async with _ACTIVE_CALLS_LOCK:
-                active = ACTIVE_CALLS.get(call_id)
+            async with active_calls.lock:
+                active = active_calls.calls.get(call_id)
                 if active is not None and active.token is cancellation_token:
-                    ACTIVE_CALLS.pop(call_id, None)
+                    active_calls.calls.pop(call_id, None)
             with contextlib.suppress(Exception):
                 await _retire_distributed_active_call(call_id, generation)
         raise
@@ -633,8 +642,8 @@ async def register_call(
 
 async def deregister_call(call_id: str) -> bool:
     """Remove a call from the active registry."""
-    async with _ACTIVE_CALLS_LOCK:
-        active = ACTIVE_CALLS.pop(call_id, None)
+    async with active_calls.lock:
+        active = active_calls.calls.pop(call_id, None)
     if active is None:
         return False
     with contextlib.suppress(Exception):
@@ -663,14 +672,14 @@ async def cancel_call(
     if validated_outcome is None:
         raise ValueError("terminal_outcome is required for cancellation")
 
-    async with _ACTIVE_CALLS_LOCK:
-        active = ACTIVE_CALLS.get(call_id)
+    async with active_calls.lock:
+        active = active_calls.calls.get(call_id)
         if active is not None and not _matches_owner(active, tenant, user_id):
             logger.warning(f"Cancellation of {call_id} denied for non-owner", event="cancellation.non_owner_denied")
             return False
         if active is not None:
             # Flip the token under the lock so a concurrent deregister/register
-            # can't swap ACTIVE_CALLS[call_id] between the ownership check and set().
+            # can't swap active_calls.calls[call_id] between the ownership check and set().
             active.terminal_outcome = validated_outcome
             active.token.set()
             generation = active.generation
@@ -779,8 +788,8 @@ async def cancel_all_calls(
 
     Passing both None cancels every active call (admin use only).
     """
-    async with _ACTIVE_CALLS_LOCK:
-        items = [(cid, active) for cid, active in ACTIVE_CALLS.items() if _matches_owner(active, tenant, user_id)]
+    async with active_calls.lock:
+        items = [(cid, active) for cid, active in active_calls.calls.items() if _matches_owner(active, tenant, user_id)]
         for _, active in items:
             active.terminal_outcome = TERMINAL_OUTCOME_USER_STOPPED
             active.token.set()
@@ -834,8 +843,8 @@ async def get_active_calls(
     user_id: str | None = None,
 ) -> list[str]:
     """Return the call IDs the caller is allowed to see."""
-    async with _ACTIVE_CALLS_LOCK:
-        local = [cid for cid, active in ACTIVE_CALLS.items() if _matches_owner(active, tenant, user_id)]
+    async with active_calls.lock:
+        local = [cid for cid, active in active_calls.calls.items() if _matches_owner(active, tenant, user_id)]
     seen = set(local)
     for call_id, active in await _scan_distributed_active_calls():
         if call_id not in seen and _matches_owner(active, tenant, user_id):
@@ -846,8 +855,8 @@ async def get_active_calls(
 
 async def is_call_active(call_id: str) -> bool:
     """Check if a call is registered (under lock)."""
-    async with _ACTIVE_CALLS_LOCK:
-        if call_id in ACTIVE_CALLS:
+    async with active_calls.lock:
+        if call_id in active_calls.calls:
             return True
     try:
         return await _read_distributed_active_call(call_id) is not None
@@ -858,8 +867,8 @@ async def is_call_active(call_id: str) -> bool:
 
 async def _call_activity_state(call_id: str, *, require_visibility: bool) -> bool | None:
     """Return active/inactive, or None when distributed visibility is unknown."""
-    async with _ACTIVE_CALLS_LOCK:
-        if call_id in ACTIVE_CALLS:
+    async with active_calls.lock:
+        if call_id in active_calls.calls:
             return True
     try:
         if require_visibility and config_settings.REDIS_URL and await _get_redis() is None:

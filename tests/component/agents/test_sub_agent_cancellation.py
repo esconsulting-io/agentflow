@@ -28,8 +28,8 @@ import pytest
 from framework.agents._models import ChatTurnPayload
 from framework.agents.sub_agent import SubAgent
 from framework.cancellation import (
-    ACTIVE_CALLS,
     OperationCancelled,
+    active_calls,
     cancel_call,
     deregister_call,
     register_call,
@@ -131,10 +131,10 @@ class _SyncToolCallingSubAgent(SubAgent):
 
 @pytest.fixture(autouse=True)
 def _clean_active_calls():
-    """Ensure the global ACTIVE_CALLS registry is empty around each test."""
-    ACTIVE_CALLS.clear()
+    """Ensure the global active_calls.calls registry is empty around each test."""
+    active_calls.calls.clear()
     yield
-    ACTIVE_CALLS.clear()
+    active_calls.calls.clear()
 
 
 @pytest.mark.asyncio
@@ -205,7 +205,7 @@ async def test_execute_as_tool_without_token_isolates_sub_agent():
     assert sub.sleep_iterations == 5
     # Sub-agent self-registered a token during run(); drain the registry so
     # the autouse fixture's post-test clear isn't racing against live state.
-    for call_id in list(ACTIVE_CALLS):
+    for call_id in list(active_calls.calls):
         await deregister_call(call_id)
 
 
