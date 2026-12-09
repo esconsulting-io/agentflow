@@ -197,7 +197,7 @@ def test_tool_call_rows_cte_uses_duration_fallback() -> None:
 async def test_usage_metrics_overlapping_requests_share_database_capacity(
     monkeypatch: pytest.MonkeyPatch, request_count: int
 ) -> None:
-    monkeypatch.setattr(usage_endpoint, "_USAGE_METRICS_SHARED_GATE", True)
+    monkeypatch.setattr(usage_endpoint, "USAGE_METRICS_SHARED_GATE", True)
     fake_db = _FakeMetricDb()
     fake_db.wait_for_release = True
     specs = []
@@ -230,7 +230,7 @@ async def test_usage_metrics_overlapping_requests_share_database_capacity(
 async def test_usage_metrics_report_is_not_queued_behind_another_report_by_default(
     monkeypatch: pytest.MonkeyPatch, shared_gate: bool
 ) -> None:
-    monkeypatch.setattr(usage_endpoint, "_USAGE_METRICS_SHARED_GATE", shared_gate)
+    monkeypatch.setattr(usage_endpoint, "USAGE_METRICS_SHARED_GATE", shared_gate)
     fake_db = _FakeMetricDb()
     fake_db.wait_for_release = True
     specs = []
@@ -274,7 +274,7 @@ async def test_usage_metrics_slow_overlapping_reports_fail_only_with_a_configure
     monkeypatch: pytest.MonkeyPatch, configured_deadline: float | None
 ) -> None:
     # With the shared gate four of the five reports are queued behind it.
-    monkeypatch.setattr(usage_endpoint, "_USAGE_METRICS_SHARED_GATE", True)
+    monkeypatch.setattr(usage_endpoint, "USAGE_METRICS_SHARED_GATE", True)
     fake_db = _FakeMetricDb()
     fake_db.wait_for_release = True
     specs = []
@@ -290,7 +290,7 @@ async def test_usage_metrics_slow_overlapping_reports_fail_only_with_a_configure
 
     monkeypatch.setattr(usage_endpoint, "asyncio", SimpleNamespace(**(vars(asyncio) | {"timeout": expiring_timeout})))
     if configured_deadline is not None:
-        monkeypatch.setattr(usage_endpoint, "_USAGE_METRICS_DEADLINE_SECONDS", configured_deadline)
+        monkeypatch.setattr(usage_endpoint, "USAGE_METRICS_DEADLINE_SECONDS", configured_deadline)
 
     batches = [
         asyncio.create_task(_execute_usage_metric_query_batch(cast(PostgreSQLDatabase, fake_db), specs))
@@ -431,7 +431,7 @@ async def test_usage_metrics_http_request_releases_sessions_when_stopped(
         return deadline
 
     if stop == "deadline":
-        monkeypatch.setattr(usage_endpoint, "_USAGE_METRICS_DEADLINE_SECONDS", 15)
+        monkeypatch.setattr(usage_endpoint, "USAGE_METRICS_DEADLINE_SECONDS", 15)
     monkeypatch.setattr(usage_endpoint, "asyncio", SimpleNamespace(**(vars(asyncio) | {"timeout": controlled_timeout})))
 
     app = _metric_http_app(monkeypatch, db)
@@ -510,7 +510,7 @@ async def test_usage_metrics_enriches_principals_within_checkout_budget(monkeypa
 async def test_usage_principal_reads_share_the_reporting_connection_limit(monkeypatch: pytest.MonkeyPatch):
     db = _FakeMetricDb()
     db.blocked_queries = {"profiles"}
-    monkeypatch.setattr(usage_endpoint, "_USAGE_METRICS_SHARED_GATE", True)
+    monkeypatch.setattr(usage_endpoint, "USAGE_METRICS_SHARED_GATE", True)
     app = _metric_http_app(monkeypatch, db, reports=8)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         requests = [asyncio.create_task(client.get("/api/v1/admin/usage/metrics?range=all")) for _ in range(8)]
@@ -659,7 +659,7 @@ async def test_skill_usage_does_not_queue_behind_slow_bulk_history(monkeypatch: 
             "other_calls": 0,
         }
     ]
-    monkeypatch.setattr(usage_endpoint, "_USAGE_METRICS_SHARED_GATE", True)
+    monkeypatch.setattr(usage_endpoint, "USAGE_METRICS_SHARED_GATE", True)
     bulk = asyncio.create_task(
         _execute_usage_metric_query_batch(
             cast(PostgreSQLDatabase, db),

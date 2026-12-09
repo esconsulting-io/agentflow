@@ -128,7 +128,7 @@ _USAGE_METRICS_QUERIES_PER_SESSION = 2
 # Opt-in (USAGE_METRICS_SHARED_GATE) for unmanaged pools. Off keeps one gate per
 # report there: a report never waits for another report's queries. Admission-
 # leased databases always share the gate (see _execute_usage_metric_query_batch).
-_USAGE_METRICS_SHARED_GATE: bool = USAGE_METRICS_SHARED_GATE
+# Both settings are read when a report runs, so a test or operator override of this module's value applies.
 # The database object owns one tenant pool in this process. Weak keys release
 # the shared reporting gate when the tenant registry evicts that database instance.
 _usage_metric_query_gates: WeakKeyDictionary[PostgreSQLDatabase, asyncio.Semaphore] = WeakKeyDictionary()
@@ -136,10 +136,9 @@ _interactive_usage_metric_query_gates: WeakKeyDictionary[PostgreSQLDatabase, asy
 _active_usage_metric_deadline: ContextVar[asyncio.Timeout | None] = ContextVar("usage_metric_deadline", default=None)
 _UsageMetricQueryMode = Literal["one", "all"]
 _UsageMetricQuerySpec = tuple[str, sa.TextClause, dict[str, object], _UsageMetricQueryMode]
-_REPORTING_DEADLINE_SECONDS = 15
+REPORTING_DEADLINE_SECONDS = 15
 # Opt-in (USAGE_METRICS_DEADLINE_SECONDS). None keeps the metrics report free of
 # a deadline: it completes however long its queries or a shared gate take.
-_USAGE_METRICS_DEADLINE_SECONDS: float | None = USAGE_METRICS_DEADLINE_SECONDS
 _ReportingParams = ParamSpec("_ReportingParams")
 _ReportingResult = TypeVar("_ReportingResult")
 
@@ -180,7 +179,7 @@ def _bounded_reporting_read(
     @wraps(read)
     async def bounded(*args: _ReportingParams.args, **kwargs: _ReportingParams.kwargs) -> _ReportingResult:
         try:
-            async with asyncio.timeout(_REPORTING_DEADLINE_SECONDS):
+            async with asyncio.timeout(REPORTING_DEADLINE_SECONDS):
                 return await read(*args, **kwargs)
         except TimeoutError as exc:
             logger.warning(
@@ -233,7 +232,7 @@ async def _usage_metric_deadline() -> AsyncIterator[None]:
         yield
         return
     try:
-        async with asyncio.timeout(_USAGE_METRICS_DEADLINE_SECONDS) as deadline:
+        async with asyncio.timeout(USAGE_METRICS_DEADLINE_SECONDS) as deadline:
             token = _active_usage_metric_deadline.set(deadline)
             try:
                 yield
@@ -269,7 +268,7 @@ def _usage_metric_query_gate(db: PostgreSQLDatabase, *, interactive: bool = Fals
     # and sort contention, while leaving capacity for foreground requests.
     # One separate interactive lease keeps drill-ins out of the bulk queue.
     concurrency = 1 if interactive else _USAGE_METRICS_QUERY_CONCURRENCY
-    if _USAGE_METRICS_SHARED_GATE or sessions_are_admission_leases(db):
+    if USAGE_METRICS_SHARED_GATE or sessions_are_admission_leases(db):
         gates = _interactive_usage_metric_query_gates if interactive else _usage_metric_query_gates
         semaphore = gates.get(db)
         if semaphore is None:

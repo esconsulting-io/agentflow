@@ -11,7 +11,7 @@ from tests.fixtures.principals import authenticated_principal_fixture
 
 @pytest.mark.parametrize("requested_users", [False, True], ids=["roster", "requested-users"])
 async def test_reporting_deadline_cancels_work_and_returns_retryable_failure(monkeypatch, requested_users):
-    monkeypatch.setattr(usage, "_REPORTING_DEADLINE_SECONDS", 0.01)
+    monkeypatch.setattr(usage, "REPORTING_DEADLINE_SECONDS", 0.01)
     cancelled = asyncio.Event()
 
     async def stalled_read(*_args, **_kwargs):
@@ -20,7 +20,8 @@ async def test_reporting_deadline_cancels_work_and_returns_retryable_failure(mon
         finally:
             cancelled.set()
 
-    monkeypatch.setattr(usage, "_admission_diagnostics_response", stalled_read)
+    # The diagnostics read starts with the admin check; stall there so the deadline has live work to cancel.
+    monkeypatch.setattr(usage, "require_tenant_admin_principal", stalled_read)
     principal = authenticated_principal_fixture(user_id="reporting-admin", tenant_name="tenant")
     read = (
         usage.query_usage_enforcement_reconciliation(usage.UsageEnforcementQuery(user_ids=[]), current_user=principal)

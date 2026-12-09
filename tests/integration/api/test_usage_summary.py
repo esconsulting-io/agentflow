@@ -551,7 +551,7 @@ async def test_daily_rollup_utc_month_cutover_and_duplicate_worker(authed_client
 @pytest.mark.asyncio
 async def test_reporting_deadline_cancels_postgres_and_leaves_pool_usable(authed_client, monkeypatch):
     db = await get_database()
-    monkeypatch.setattr(usage_endpoints, "_REPORTING_DEADLINE_SECONDS", 0.2)
+    monkeypatch.setattr(usage_endpoints, "REPORTING_DEADLINE_SECONDS", 0.2)
     backend_pid = None
 
     @usage_endpoints._bounded_reporting_read

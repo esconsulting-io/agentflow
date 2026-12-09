@@ -569,14 +569,14 @@ async def test_usage_metrics_reports_complete_unless_a_deadline_is_configured(au
         assert [resp.status_code for resp in overlapping] == [200] * 6, overlapping[0].text
         assert len({json.dumps(resp.json()["totals"], sort_keys=True) for resp in overlapping}) == 1
 
-        monkeypatch.setattr(usage_endpoints, "_USAGE_METRICS_DEADLINE_SECONDS", 15)
+        monkeypatch.setattr(usage_endpoints, "USAGE_METRICS_DEADLINE_SECONDS", 15)
         timed_out = await client.get(url)
         assert timed_out.status_code == 504
         assert timed_out.json()["code"] == "server_error"
         assert timed_out.json()["detail"] == "Usage reporting is taking too long. Please retry."
         assert timed_out.headers["Retry-After"] == "30"
 
-        monkeypatch.setattr(usage_endpoints, "_USAGE_METRICS_DEADLINE_SECONDS", None)
+        monkeypatch.setattr(usage_endpoints, "USAGE_METRICS_DEADLINE_SECONDS", None)
         assert (await client.get(url)).status_code == 200
 
 

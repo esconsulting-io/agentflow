@@ -185,7 +185,7 @@ async def test_latency_stage_polls_share_metrics_gate_and_return_connections_aft
 
     monkeypatch.setattr(usage_endpoint, "get_database", local_database)
     # The gate shared across requests is opt-in (USAGE_METRICS_SHARED_GATE).
-    monkeypatch.setattr(usage_endpoint, "_USAGE_METRICS_SHARED_GATE", True)
+    monkeypatch.setattr(usage_endpoint, "USAGE_METRICS_SHARED_GATE", True)
     held: set[int] = set()
     peak = 0
     occupied = asyncio.Event()
@@ -299,7 +299,7 @@ async def test_latency_stages_deadline_cancels_real_postgres_lock_wait_and_retur
 
     monkeypatch.setattr(usage_endpoint, "get_database", local_database)
     # The deadline is opt-in (USAGE_METRICS_DEADLINE_SECONDS).
-    monkeypatch.setattr(usage_endpoint, "_USAGE_METRICS_DEADLINE_SECONDS", 0.05)
+    monkeypatch.setattr(usage_endpoint, "USAGE_METRICS_DEADLINE_SECONDS", 0.05)
     try:
         async with db.async_session_factory() as blocker:
             await blocker.execute(sa.text("LOCK TABLE execution_metrics IN ACCESS EXCLUSIVE MODE"))
