@@ -342,7 +342,8 @@ class SlackUserLinkService:
                 kind="slack_user_link",
                 state=state,
                 now=now,
-                bound_to={"tenant_id": tenant_id, "user_id": principal_id, "redirect_uri": redirect_uri},
+                # The state row lives in the tenant's own database (`_database_for_tenant`), so the tenant is bound.
+                bound_to={"user_id": principal_id, "redirect_uri": redirect_uri},
             )
             await session.commit()
         if row is None:

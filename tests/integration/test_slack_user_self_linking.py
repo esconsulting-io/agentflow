@@ -97,13 +97,7 @@ async def test_slack_user_link_state_and_identity_conflicts_are_concurrency_safe
             )
             await session.commit()
 
-        with pytest.raises(SlackUserLinkStateError):
-            await service_a._consume_state(
-                tenant_id="tenant-b",
-                principal_id=principal_a,
-                state=state,
-                redirect_uri=redirect_uri,
-            )
+        # Another tenant's state never meets this one: _consume_state opens the named tenant's own database.
 
         state_results = await asyncio.gather(
             service_a._consume_state(

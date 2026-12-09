@@ -30,8 +30,6 @@ def _metadata() -> sa.MetaData:
         # DATA-3
         sa.Column("payload", postgresql.JSONB),
         sa.Column("legacy_payload", sa.JSON),
-        # DATA-4
-        sa.Column("tenant_name", sa.String),
         # DATA-5
         sa.Column("agent_id", sa.String),
         sa.Column("owner_agent_id", sa.String),
@@ -74,7 +72,6 @@ def test_each_rule_names_exactly_the_offending_columns(monkeypatch) -> None:
         "DATA-1/closed-vocabulary": ["memories.scope"],
         "DATA-2/naive-timestamp": ["memories.touched_at"],
         "DATA-3/plain-json": ["memories.legacy_payload"],
-        "DATA-4/tenant-identity": ["memories.tenant_name"],
         "DATA-5/fk-or-exempt": ["memories.agent_id", "summaries.conversation_id"],
         "DATA-5/lifecycle-flag": ["memories.is_active", "summaries.is_deleted"],
         "DATA-6/float-money": ["memories.cost_usd"],

@@ -132,10 +132,10 @@ async def load_principal_displays(
         sa.text(f"""
             SELECT DISTINCT ON (principal_id) principal_id, display_name, source, observed_at
             FROM principal_display_profiles
-            WHERE tenant_name = :tenant AND principal_id = ANY(CAST(:ids AS text[])) {scope_clause}
+            WHERE principal_id = ANY(CAST(:ids AS text[])) {scope_clause}
             ORDER BY principal_id, (source = 'verified_auth') DESC, observed_at DESC, scope_partition_key
         """),  # noqa: S608  # QRY-5[literal-fragment]: `scope_clause` is a literal picked by a None check; partitions bind as :partitions
-        {"tenant": tenant_name, "ids": canonical_ids, "partitions": list(partition_keys or ())},
+        {"ids": canonical_ids, "partitions": list(partition_keys or ())},
     )
     for row in rows.mappings():
         id_ = row["principal_id"]

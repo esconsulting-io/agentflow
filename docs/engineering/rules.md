@@ -43,7 +43,6 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [DATA-1/closed-vocabulary](#data_1_closed_vocabulary) | string status/type/kind column without a closed vocabulary | block | script |
 | [DATA-2/naive-timestamp](#data_2_naive_timestamp) | DateTime without a time zone | ratchet | script |
 | [DATA-3/plain-json](#data_3_plain_json) | plain JSON column | block | script |
-| [DATA-4/tenant-identity](#data_4_tenant_identity) | tenant identity column in a tenant database | ratchet | script |
 | [DATA-5/fk-or-exempt](#data_5_fk_or_exempt) | <entity>_id column without a foreign key | block | script |
 | [DATA-5/lifecycle-flag](#data_5_lifecycle_flag) | is_active/is_deleted/deleted_at lifecycle flag | ratchet | script |
 | [DATA-6/float-money](#data_6_float_money) | money stored as Float | block | script |
@@ -1970,18 +1969,6 @@ ONE_ROW = text("DELETE FROM journal WHERE id = :id")
 - Waiver: none
 - Why: Plain JSON cannot be indexed or compared and is re-parsed on every read.
 - Fix: use postgresql.JSONB
-- Good example in the tree: `framework/database/migration_models.py`
-
-<a id="data_4_tenant_identity"></a>
-
-## DATA-4/tenant-identity: tenant identity column in a tenant database
-
-- Mode: ratchet
-- Detector: script in `rules/data_schema_conventions.py`
-- Scope: framework/**, migrations/schema_contract.py
-- Waiver: none
-- Why: Each tenant has its own database, so a tenant column is redundant and invites cross-tenant lookups.
-- Fix: a tenant database is the tenant: drop the column; tenant identity is provenance only, never a lookup key
 - Good example in the tree: `framework/database/migration_models.py`
 
 <a id="data_5_fk_or_exempt"></a>

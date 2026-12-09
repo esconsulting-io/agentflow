@@ -146,7 +146,6 @@ async def _lock_existing_fence(session: AsyncSession, scope: ClientRequestScope)
         sa.select(ClientRequestCancellationFence)
         .where(
             ClientRequestCancellationFence.id == scope.fence_id,
-            ClientRequestCancellationFence.tenant_id == scope.tenant_id,
             ClientRequestCancellationFence.user_id == scope.user_id,
             ClientRequestCancellationFence.scope_partition_key.is_not_distinct_from(scope.scope_partition_key),
             ClientRequestCancellationFence.client_call_id == scope.client_call_id,
@@ -305,7 +304,6 @@ async def _record_client_request_stop(
             sa.select(ClientRequestCancellationFence)
             .where(
                 ClientRequestCancellationFence.id == scope_id,
-                ClientRequestCancellationFence.tenant_id == current_scope.tenant_id,
                 ClientRequestCancellationFence.scope_partition_key.is_not_distinct_from(
                     current_scope.scope_partition_key
                 ),
@@ -361,7 +359,7 @@ async def _suppress_admitted_client_runs(
                       AND run.agent_id=admission.agent_id
                     JOIN conversations conversation ON conversation.id=run.conversation_id
                     WHERE admission.id=ANY(CAST(:admission_ids AS uuid[])) AND fence.id=:fence_id
-                      AND fence.user_id=:user_id AND fence.tenant_id=:tenant_id
+                      AND fence.user_id=:user_id
                       AND fence.scope_partition_key IS NOT DISTINCT FROM CAST(:partition AS text)
                       AND conversation.scope_partition_key IS NOT DISTINCT FROM fence.scope_partition_key
                       AND fence.authorization_scope_path=CAST(:scope_path AS jsonb)
@@ -370,7 +368,6 @@ async def _suppress_admitted_client_runs(
                     "admission_ids": [str(row.id) for row in rows],
                     "fence_id": scope.fence_id,
                     "user_id": scope.user_id,
-                    "tenant_id": scope.tenant_id,
                     "partition": scope.scope_partition_key,
                     "scope_path": json.dumps([ref.model_dump(mode="json") for ref in scope.authorization_scope_path]),
                 },

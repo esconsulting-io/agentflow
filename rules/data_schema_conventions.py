@@ -9,14 +9,15 @@ fails, so new tables and columns follow the conventions while existing ones are 
   extensions may add values.
 - ``DATA-2/naive-timestamp``: every ``DateTime`` is ``timezone=True`` (timestamptz).
 - ``DATA-3/plain-json``: JSON columns are ``JSONB``, never plain ``JSON``.
-- ``DATA-4/tenant-identity``: a tenant DB holds one tenant, so ``tenant_id``/``tenant_name`` columns are
-  provenance only, never needed to find a row.
 - ``DATA-5/fk-or-exempt``: a column ``<entity>_id`` whose entity names a table here has a ``ForeignKey`` or
   ``info={"fk_exempt": "<case>: <reason>"}`` naming one of the declared ``FK_EXEMPT_CASES``.
 - ``DATA-5/lifecycle-flag``: no new ``is_active``/``is_deleted``/``deleted_at``; soft delete is ``archived_at``. A
   flag that is not lifecycle state declares ``info={"lifecycle_exempt": "<case>: <reason>"}`` naming one of the
   declared ``LIFECYCLE_EXEMPT_CASES``.
 - ``DATA-6/float-money``: columns matching ``cost|usd|price|charge`` are exact ``Numeric``, never ``Float``.
+
+Tenant identity columns are checked by ``DATA-4/tenant-column`` in ``rules/data_4_tenant_identity.py``, which has a
+declared provenance allowlist; it replaced the allowlist-free ``DATA-4/tenant-identity`` that lived here.
 
 Exemptions are declared on the column itself (``info=``), never as comments, so these rules take no waivers.
 """
@@ -38,7 +39,6 @@ from rules.engine.repo import Repo
 _CLOSED_VOCABULARY_NAME = re.compile(r"(?:^|_)(?:status|type|kind|mode|phase|role|scope)$")
 _MONEY_NAME = re.compile(r"cost|usd|price|charge")
 _ENTITY_ID = re.compile(r"(?P<entity>[a-z][a-z0-9_]*)_id")
-_TENANT_IDENTITY = frozenset({"tenant_id", "tenant_name"})
 _LIFECYCLE_FLAGS = frozenset({"is_active", "is_deleted", "deleted_at"})
 
 # The only reasons an internal ``<entity>_id`` may skip its FK. An exemption reads ``"<case>: <reason>"``.
@@ -81,10 +81,6 @@ def _aware_timestamp(_table: sa.Table, column: sa.Column) -> bool:
 
 def _not_plain_json(_table: sa.Table, column: sa.Column) -> bool:
     return not isinstance(column.type, sa.JSON) or isinstance(column.type, postgresql.JSONB)
-
-
-def _no_tenant_identity(_table: sa.Table, column: sa.Column) -> bool:
-    return column.name not in _TENANT_IDENTITY
 
 
 def _referenced_table(entity: str, tables: frozenset[str]) -> str | None:
@@ -202,17 +198,6 @@ RULES = [
             _not_plain_json,
             "use postgresql.JSONB",
             "Plain JSON cannot be indexed or compared and is re-parsed on every read.",
-        ),
-    ),
-    Rule(
-        id="DATA-4/tenant-identity",
-        mode="ratchet",
-        **_shared(
-            "DATA-4/tenant-identity",
-            "tenant identity column in a tenant database",
-            _no_tenant_identity,
-            "a tenant database is the tenant: drop the column; tenant identity is provenance only, never a lookup key",
-            "Each tenant has its own database, so a tenant column is redundant and invites cross-tenant lookups.",
         ),
     ),
     Rule(

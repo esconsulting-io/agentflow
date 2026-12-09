@@ -43,7 +43,7 @@ from framework.batch.job_store import (
 from framework.billing.conversation_spend import conversation_spend_select
 from framework.budget.run_budget import RunBudget
 from framework.database._sqlstate import constraint_name
-from framework.database.connection import get_database
+from framework.database.connection import get_database, resolved_tenant_name
 from framework.database.migration_models import (
     ConversationPart,
     ConversationRun,
@@ -932,10 +932,12 @@ class EvaluationRunService:
     async def get_request_receipt(
         *, caller: AuthenticatedPrincipal, idempotency_key: str
     ) -> EvaluationRequestReceipt | None:
+        # The tenant database is the tenant boundary: a caller from another tenant has no receipts in this one.
+        if caller.tenant_name != resolved_tenant_name():
+            return None
         async with (await get_database()).async_session_factory() as session:
             return await session.scalar(
                 select(EvaluationRequestReceipt).where(
-                    EvaluationRequestReceipt.tenant_id == caller.tenant_name,
                     EvaluationRequestReceipt.owner_user_id == caller.user_id,
                     EvaluationRequestReceipt.idempotency_key == idempotency_key,
                 )
@@ -979,10 +981,7 @@ class EvaluationRunService:
     async def _existing_job_config(
         *, caller: AuthenticatedPrincipal, idempotency_key: str, request_fingerprint: str
     ) -> dict[str, Any] | None:
-        job = await find_job_by_idempotency_key(
-            user_id=caller.user_id,
-            idempotency_key=idempotency_key,
-        )
+        job = await find_job_by_idempotency_key(user_id=caller.user_id, idempotency_key=idempotency_key)
         if job is None:
             return None
         config = job["metadata"]["config"]

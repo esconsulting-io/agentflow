@@ -7,6 +7,7 @@ import uuid
 
 import pytest
 
+from framework.database.connection import get_current_tenant
 from framework.services.slack_integration_service import SlackIntegrationService
 from framework.slack import user_links as service_module
 from framework.slack.user_links import (
@@ -185,6 +186,7 @@ async def test_consume_state_is_atomic_and_bound_to_every_identity_dimension(mon
     )
     assert consumed.code_verifier == "verifier"
 
+    # The tenant dimension is the database itself: _bind_database only serves tenant-a's.
     compiled = str(session.statements[0].compile(compile_kwargs={"literal_binds": False}))
     for required_column in (
         "state_hash",
@@ -205,6 +207,21 @@ async def test_consume_state_is_atomic_and_bound_to_every_identity_dimension(mon
             state="one-time-state",
             redirect_uri=REDIRECT_URI,
         )
+
+
+async def test_link_state_database_is_the_named_tenants_own(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Slack link states carry no tenant filter: isolation is the database _database_for_tenant opens.
+    databases = {"tenant-a": object(), "tenant-b": object()}
+
+    async def get_database():
+        return databases[get_current_tenant()]
+
+    monkeypatch.setattr(service_module, "get_database", get_database)
+    service = SlackUserLinkService()
+    async with service._database_for_tenant("tenant-a") as db_a, service._database_for_tenant("tenant-b") as db_b:
+        assert db_a is databases["tenant-a"]
+        assert db_b is databases["tenant-b"]
+    assert get_current_tenant() is None
 
 
 def test_oidc_identity_requires_matching_signed_and_userinfo_subjects() -> None:

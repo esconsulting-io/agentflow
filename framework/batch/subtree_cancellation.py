@@ -817,7 +817,7 @@ async def _fence_subtree(
                             AND admission.root_call_id = run.root_call_id AND admission.agent_id = :agent_id
                             AND admission.execution_started_at IS NOT NULL
                             AND (admission.drained_at IS NOT NULL OR admission.producer_recovered_at IS NOT NULL)
-                            AND fence.user_id = run.user_id AND fence.tenant_id = :tenant_id
+                            AND fence.user_id = run.user_id
                             AND fence.scope_partition_key IS NOT DISTINCT FROM conversation.scope_partition_key
                             AND fence.stop_requested_at IS NOT NULL
                       )
@@ -1179,7 +1179,6 @@ async def _admission_stop_started_at(
     conversation_id: str,
     parent_call_id: str,
     root_scope: RootCancellationScope,
-    tenant_id: str,
     user_id: str,
 ) -> tuple[Any, bool]:
     """Prove an admission Stop against its owned fence; return the Stop start and whether its producer settled."""
@@ -1195,7 +1194,7 @@ async def _admission_stop_started_at(
                           AND admission.root_call_id = :parent_call_id AND admission.agent_id = :agent_id
                           AND admission.stop_job_id = :stop_job_id
                           AND admission.execution_started_at IS NOT NULL
-                          AND fence.user_id = :user_id AND fence.tenant_id = :tenant_id
+                          AND fence.user_id = :user_id
                           AND fence.scope_partition_key IS NOT DISTINCT FROM CAST(:scope_partition_key AS text)
                           AND fence.stop_requested_at IS NOT NULL
                     """),
@@ -1206,7 +1205,6 @@ async def _admission_stop_started_at(
                 "stop_job_id": stop_job_id,
                 "agent_id": root_scope.agent_id,
                 "user_id": user_id,
-                "tenant_id": tenant_id,
                 "scope_partition_key": root_scope.scope_partition_key,
             },
         )
@@ -1391,7 +1389,6 @@ async def _retained_scope_started_at(
                 conversation_id=conversation_id,
                 parent_call_id=parent_call_id,
                 root_scope=root_scope,
-                tenant_id=tenant_id,
                 user_id=user_id,
             )
         else:

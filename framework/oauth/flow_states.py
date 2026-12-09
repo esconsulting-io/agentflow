@@ -67,7 +67,7 @@ def new_flow_state(
         provider_id=provider_id,
         redirect_uri=redirect_uri,
         # A tenant database is the tenant (DATA-4); the Slack kinds keep the tenant they were started for as
-        # provenance in the payload and bind to it on consume.
+        # provenance in the payload. Consume never filters on it: the row is only reachable in that tenant's database.
         payload={**(payload or {}), **({"tenant_id": tenant_id} if tenant_id is not None else {})},
         expires_at=expires_at,
         created_at=created_at,
@@ -75,8 +75,6 @@ def new_flow_state(
 
 
 def _bound(column: str, value: object) -> sa.ColumnElement[bool]:
-    if column == "tenant_id":
-        return OAuthFlowState.payload["tenant_id"].astext == value
     return getattr(OAuthFlowState, column) == value
 
 
