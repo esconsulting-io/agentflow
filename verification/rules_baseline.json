@@ -32,7 +32,6 @@
     },
     "ASYNC-1/asyncio-run-waived": {},
     "ASYNC-3/module-global-state": {
-      "app/lifespan.py": 3,
       "app/middleware/auth0_middleware.py": 1,
       "framework/llm/provider_model_access.py": 3
     },
@@ -1888,7 +1887,7 @@
       "tests/unit/framework/test_integration_probes.py": 1,
       "tests/unit/framework/test_kb_lookup_registry_reuse.py": 3,
       "tests/unit/framework/test_kb_registry_cache_metrics.py": 3,
-      "tests/unit/framework/test_lifespan_workers.py": 21,
+      "tests/unit/framework/test_lifespan_workers.py": 10,
       "tests/unit/framework/test_litellm_embedder_query_cache_model_key.py": 2,
       "tests/unit/framework/test_litellm_pricing_guard.py": 2,
       "tests/unit/framework/test_litellm_provider_charge_plans.py": 5,

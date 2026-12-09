@@ -73,9 +73,20 @@ logger = get_logger()
 
 _WORKER_TENANT_DISCOVERY_INTERVAL_SECONDS = 60
 _WORKER_TENANT_DISCOVERY_TIMEOUT_SECONDS = 10
-_discovered_worker_tenant_names: frozenset[str] = frozenset()
-_removed_worker_tenant_names: frozenset[str] = frozenset()
-_worker_tenant_discovery_task: asyncio.Task[list[str]] | None = None
+
+
+class _WorkerTenantDiscovery:
+    """Cached worker tenants (refreshed off the hot loops), tenants removed since start, and the in-flight discovery."""
+
+    __slots__ = ("discovered", "removed", "task")
+
+    def __init__(self) -> None:
+        self.discovered: frozenset[str] = frozenset()
+        self.removed: frozenset[str] = frozenset()
+        self.task: asyncio.Task[list[str]] | None = None
+
+
+_worker_tenants = _WorkerTenantDiscovery()
 
 
 def _explicit_worker_tenant_configured() -> bool:
@@ -446,20 +457,19 @@ def _get_all_tenant_names() -> set[str]:
     so hot polling loops never perform PostgreSQL discovery I/O.
     """
 
-    initialized_tenant_names = set(get_initialized_tenants()).difference(_removed_worker_tenant_names)
-    return set(_discovered_worker_tenant_names).union(initialized_tenant_names)
+    initialized_tenant_names = set(get_initialized_tenants()).difference(_worker_tenants.removed)
+    return set(_worker_tenants.discovered).union(initialized_tenant_names)
 
 
 async def _discover_worker_tenant_names() -> frozenset[str]:
     """Resolve worker tenants off the event loop using the shared precedence."""
-    global _worker_tenant_discovery_task
 
     if not _explicit_worker_tenant_configured() and not database_configured():
         return frozenset()
 
-    if _worker_tenant_discovery_task is None:
-        _worker_tenant_discovery_task = asyncio.create_task(asyncio.to_thread(resolve_business_tenants))
-    discovery_task = _worker_tenant_discovery_task
+    if _worker_tenants.task is None:
+        _worker_tenants.task = asyncio.create_task(asyncio.to_thread(resolve_business_tenants))
+    discovery_task = _worker_tenants.task
     try:
         tenant_names = await asyncio.wait_for(
             asyncio.shield(discovery_task),
@@ -467,23 +477,22 @@ async def _discover_worker_tenant_names() -> frozenset[str]:
         )
     finally:
         if discovery_task.done():
-            _worker_tenant_discovery_task = None
+            _worker_tenants.task = None
 
     return frozenset(tenant_names)
 
 
 async def _initialize_worker_tenant_names() -> None:
     """Populate the worker cache before any tenant-scoped loop starts."""
-    global _discovered_worker_tenant_names, _removed_worker_tenant_names
 
-    _removed_worker_tenant_names = frozenset()
+    _worker_tenants.removed = frozenset()
 
     try:
-        _discovered_worker_tenant_names = await _discover_worker_tenant_names()
+        _worker_tenants.discovered = await _discover_worker_tenant_names()
     except ValueError:
         if _explicit_worker_tenant_configured():
             raise
-        _discovered_worker_tenant_names = frozenset()
+        _worker_tenants.discovered = frozenset()
         logger.warning(
             "Initial worker tenant discovery failed; starting with no cached tenants and retrying",
             event="worker_tenant_discovery_initial_failed",
@@ -491,7 +500,7 @@ async def _initialize_worker_tenant_names() -> None:
         )
         return
     except (TimeoutError, OSError, PsycopgError):
-        _discovered_worker_tenant_names = frozenset()
+        _worker_tenants.discovered = frozenset()
         logger.warning(
             "Initial worker tenant discovery failed; starting with no cached tenants and retrying",
             event="worker_tenant_discovery_initial_failed",
@@ -502,13 +511,12 @@ async def _initialize_worker_tenant_names() -> None:
     logger.info(
         "Worker tenant discovery initialized",
         event="worker_tenant_discovery_initialized",
-        data={"tenant_count": len(_discovered_worker_tenant_names)},
+        data={"tenant_count": len(_worker_tenants.discovered)},
     )
 
 
 async def _refresh_worker_tenant_names() -> None:
     """One discovery refresh; a failure retains the last-good tenants."""
-    global _discovered_worker_tenant_names, _removed_worker_tenant_names
 
     try:
         tenant_names = await _discover_worker_tenant_names()
@@ -518,24 +526,24 @@ async def _refresh_worker_tenant_names() -> None:
         logger.warning(
             "Worker tenant discovery refresh failed; retaining previous tenants",
             event="worker_tenant_discovery_refresh_failed",
-            data={"tenant_count": len(_discovered_worker_tenant_names)},
+            data={"tenant_count": len(_worker_tenants.discovered)},
             exc_info=True,
         )
         return
 
-    if tenant_names != _discovered_worker_tenant_names:
-        removed_tenant_names = _discovered_worker_tenant_names.difference(tenant_names)
+    if tenant_names != _worker_tenants.discovered:
+        removed_tenant_names = _worker_tenants.discovered.difference(tenant_names)
         logger.info(
             "Worker tenant discovery changed",
             event="worker_tenant_discovery_changed",
             data={
-                "previous_tenant_count": len(_discovered_worker_tenant_names),
+                "previous_tenant_count": len(_worker_tenants.discovered),
                 "removed_tenant_count": len(removed_tenant_names),
                 "tenant_count": len(tenant_names),
             },
         )
-        _removed_worker_tenant_names = _removed_worker_tenant_names.union(removed_tenant_names).difference(tenant_names)
-        _discovered_worker_tenant_names = tenant_names
+        _worker_tenants.removed = _worker_tenants.removed.union(removed_tenant_names).difference(tenant_names)
+        _worker_tenants.discovered = tenant_names
 
 
 async def _run_heartbeat_monitor() -> NoReturn:
