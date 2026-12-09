@@ -21,6 +21,7 @@ _OPENERS = frozenset({"async_session_factory", "get_async_session"})
 _SCOPE_HELPERS = frozenset({"session_scope", "write_scope", "tenant_session_scope", "tenant_write_scope"})
 
 _TIMEOUT_SETTING = re.compile(r"\b(statement_timeout|lock_timeout|idle_in_transaction_session_timeout)\b")
+_PROFILE_CALLS = frozenset({"apply_profile", "apply_profile_asyncpg"})
 # Both spellings of a transaction-local hnsw setting: `SET LOCAL hnsw.x = ..` and `set_config('hnsw.x', .., true)`.
 _HNSW_SET = re.compile(r"SET\s+LOCAL\s+hnsw\.|set_config\(\s*'hnsw\.", re.IGNORECASE)
 _SQL_OFFSET = re.compile(r"\bOFFSET\s+(?::|\$|\{|%\(|\d)")
@@ -305,7 +306,7 @@ def hnsw_without_timeout(file: SourceFile) -> list[Hit]:
             if isinstance(child, ast.Constant) and isinstance(child.value, str)
         ]
         bounded = any("statement_timeout" in text for text in texts) or any(
-            isinstance(child, ast.Call) and _call_name(child.func) == "apply_profile" for child in _own_nodes(node)
+            isinstance(child, ast.Call) and _call_name(child.func) in _PROFILE_CALLS for child in _own_nodes(node)
         )
         if not bounded and any(_HNSW_SET.search(text) for text in texts):
             found.append((node.lineno, f"{node.name}() sets hnsw.* with no statement bound"))

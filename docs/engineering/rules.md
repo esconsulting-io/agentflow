@@ -85,8 +85,8 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [ORG-2/services-files](#org_2_services_files) | new module under framework/services | ratchet | script |
 | [QRY-1/mixed-session-styles](#qry_1_mixed_session_styles) | module mixes session styles | ratchet | visitor |
 | [QRY-1/session-open](#qry_1_session_open) | function opens its own session | ratchet | visitor |
-| [QRY-3/db-timeout-literal](#qry_3_db_timeout_literal) | hand-set database timeout | ratchet | visitor |
-| [QRY-3/hnsw-without-timeout](#qry_3_hnsw_without_timeout) | hnsw search without a statement bound | ratchet | visitor |
+| [QRY-3/db-timeout-literal](#qry_3_db_timeout_literal) | hand-set database timeout | block | visitor |
+| [QRY-3/hnsw-without-timeout](#qry_3_hnsw_without_timeout) | hnsw search without a statement bound | block | visitor |
 | [QRY-3/whole-run-embedding-retry](#qry_3_whole_run_embedding_retry) | retry around a whole multi-batch embedding call | block | visitor |
 | [QRY-4/list-route-limit](#qry_4_list_route_limit) | list route without a limit | ratchet | visitor |
 | [QRY-4/offset](#qry_4_offset) | OFFSET pagination | ratchet | visitor |
@@ -4108,10 +4108,10 @@ async def get_agent_route(agent_id: str):
 
 ## QRY-3/db-timeout-literal: hand-set database timeout
 
-- Mode: ratchet
+- Mode: block
 - Detector: visitor in `rules/qry_3_db_timeout_literal.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/bounded_transaction.py, config/settings.py, config/tenant_database.py
-- Waiver: `# allow[QRY-3/db-timeout-literal:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Waiver: `# allow[QRY-3/db-timeout-literal:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: Hand-set timeouts drift: each site picks its own numbers, and some forget lock_timeout entirely.
 - Fix: Use `apply_profile(session, TimeoutProfile.X)` (framework/database/bounded_transaction.py); add a profile there if none fits.
 - Good example in the tree: `framework/budget/funder_delivery.py:34`
@@ -4147,13 +4147,13 @@ async def f(session):
 
 ## QRY-3/hnsw-without-timeout: hnsw search without a statement bound
 
-- Mode: ratchet
+- Mode: block
 - Detector: visitor in `rules/qry_3_hnsw_without_timeout.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# allow[QRY-3/hnsw-without-timeout:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Waiver: `# allow[QRY-3/hnsw-without-timeout:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: Raising ef_search makes one vector query arbitrarily slow; without a bound it holds a connection indefinitely.
 - Fix: Call `apply_profile(session, TimeoutProfile.X)` in the search's transaction or set statement_timeout next to the hnsw setting.
-- Good example in the tree: `framework/knowledge/vectordb/pgvector_db.py:135`
+- Good example in the tree: `framework/knowledge/vectordb/pgvector_db.py search_chunks: TimeoutProfile.VECTOR_SEARCH`
 
 Violation (`framework/rules_fixture.py`):
 

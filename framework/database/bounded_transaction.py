@@ -14,9 +14,13 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from enum import Enum
+from typing import TYPE_CHECKING, Any
 
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
+
+if TYPE_CHECKING:
+    import asyncpg
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,6 +51,11 @@ class TimeoutProfile(Enum):
     REPORTING_SCAN = Bounds(statement="120s", lock="2s")
     # Read-only operator audits on a dedicated connection.
     OPERATOR_AUDIT = Bounds(statement="30s", lock="1s", idle_in_transaction="30s")
+    # One KB vector/keyword search statement: ends just inside the retrieval tool's 32s budget, so a slow HNSW walk
+    # is cancelled in Postgres instead of running on after the tool has given up.
+    VECTOR_SEARCH = Bounds(statement="30s")
+    # The root-turn lease fence: one FOR SHARE read that must not queue behind a takeover for long.
+    ROOT_TURN_FENCE = Bounds(lock="5s")
 
     @property
     def bounds(self) -> Bounds:
@@ -63,6 +72,15 @@ _APPLY = sa.text(
 )
 
 
+# The same statement for a raw asyncpg connection, which takes positional binds.
+_APPLY_ASYNCPG = (
+    "SELECT set_config('statement_timeout', coalesce($1::text, current_setting('statement_timeout')), true), "
+    "set_config('lock_timeout', coalesce($2::text, current_setting('lock_timeout')), true), "
+    "set_config('idle_in_transaction_session_timeout', "
+    "coalesce($3::text, current_setting('idle_in_transaction_session_timeout')), true)"
+)
+
+
 def profile_statement(profile: TimeoutProfile) -> sa.TextClause:
     """The ``SELECT set_config(...)`` statement that applies ``profile`` to the current transaction."""
     bounds = profile.bounds
@@ -76,10 +94,56 @@ async def apply_profile(target: AsyncSession | AsyncConnection, profile: Timeout
     await target.execute(profile_statement(profile))
 
 
+async def apply_profile_asyncpg(connection: asyncpg.Connection, profile: TimeoutProfile) -> None:
+    """Bound the open transaction on a raw asyncpg ``connection`` by ``profile``.
+
+    The connection must already be inside ``conn.transaction()``: outside one the settings would last only for this
+    statement.
+    """
+    if not connection.is_in_transaction():
+        raise RuntimeError("apply_profile_asyncpg needs an open transaction on the asyncpg connection")
+    bounds = profile.bounds
+    await connection.execute(_APPLY_ASYNCPG, bounds.statement, bounds.lock, bounds.idle_in_transaction)
+
+
+_LOCK_SETTING = "lock_timeout"
 _LOCK_WAIT = sa.text(
     "SELECT current_setting('lock_timeout') AS previous, set_config('lock_timeout', :lock, true) AS applied"
 )
 _RESTORE_LOCK_WAIT = sa.text("SELECT set_config('lock_timeout', :previous, true)")
+
+
+@dataclass(frozen=True, slots=True)
+class StatementLockWait:
+    """Pieces that bound lock waits for exactly one statement and restore the caller's bound in that statement.
+
+    Select from ``source``, gate the locking read on ``applied`` (a LATERAL join, so it runs after the bound is set),
+    select ``restore`` so the caller's ``lock_timeout`` comes back, and pass ``params`` with the statement's own
+    parameters. One round trip, no window where the bound outlives the statement.
+    """
+
+    source: sa.Subquery
+    applied: sa.ColumnElement[Any]
+    restore: sa.ColumnElement[Any]
+    params: dict[str, str]
+
+
+def statement_lock_wait(profile: TimeoutProfile, *, alias: str = "bounded") -> StatementLockWait:
+    """Pieces that apply ``profile``'s lock bound to one statement (see ``StatementLockWait``)."""
+    lock = profile.bounds.lock
+    if lock is None:
+        raise ValueError(f"{profile.name} sets no lock bound")
+    bind = f"{alias}_lock_wait"
+    source = sa.select(
+        sa.func.current_setting(_LOCK_SETTING).label("previous"),
+        sa.func.set_config(_LOCK_SETTING, sa.bindparam(bind, type_=sa.Text), sa.true()).label("applied"),
+    ).subquery(alias)
+    return StatementLockWait(
+        source=source,
+        applied=source.c.applied,
+        restore=sa.func.set_config(_LOCK_SETTING, source.c.previous, sa.true()),
+        params={bind: lock},
+    )
 
 
 @asynccontextmanager

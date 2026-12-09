@@ -1209,6 +1209,17 @@ class Settings(BaseSettings):
         int,
         Field(ge=1, description="Minimum semantic candidate pool per probe: max(top_k * OVERFETCH, CANDIDATE_FLOOR)."),
     ] = 64
+    # Upper bound on ANN probes in one KB search statement (queries x embedding spaces x probed vector columns).
+    PGVECTOR_MAX_SEARCH_PROBES: Annotated[
+        int,
+        Field(
+            ge=1,
+            description=(
+                "Most ANN probes one KB search statement runs. Every semantic list keeps its body-embedding probe; "
+                "title/field probes are dropped lightest-weight first to stay under the cap."
+            ),
+        ),
+    ] = 32
     # Renormalized title/field blend weight at which that term gets its own ANN probe.
     PGVECTOR_FIELD_PROBE_MIN_WEIGHT: Annotated[
         float,

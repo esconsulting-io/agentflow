@@ -20,9 +20,8 @@ import sqlalchemy as sa
 from sqlalchemy.exc import DBAPIError, IntegrityError, TimeoutError as SQLAlchemyTimeoutError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.database.bounded_transaction import TimeoutProfile, statement_lock_wait
 from framework.database.connection import get_database, resolved_tenant_name
-
-_FENCE_LOCK_TIMEOUT = "5s"
 
 
 class RootTurnAuthorityLost(RuntimeError):
@@ -72,30 +71,33 @@ def root_turn_authority_errors() -> Iterator[None]:
 
 
 # One statement bounds the lock wait, takes a shared row lock, evaluates expiry
-# after any wait, and restores the caller's lock_timeout. FOR SHARE blocks
+# after any wait, and restores the caller's lock wait. FOR SHARE blocks
 # takeover, renewal and release until the caller commits without serializing
 # the owner's own concurrent writers.
-_FENCE_SQL = sa.text(
-    # allow[QRY-3/db-timeout-literal]: bounding, locking and restoring in one statement keeps the fence one round trip
-    """
-    SELECT
-        lease.owner_id = :owner_id
-            AND lease.generation = :generation
-            AND lease.attempt_id = :attempt_id
-            AND lease.expires_at > clock_timestamp() AS valid,
-        set_config('lock_timeout', bounded.previous, true) AS restored
-    FROM (
-        SELECT current_setting('lock_timeout') AS previous,
-               set_config('lock_timeout', :lock_timeout, true) AS applied
-    ) bounded
-    LEFT JOIN LATERAL (
-        SELECT owner_id, generation, attempt_id, expires_at
-        FROM conversation_root_turn_leases
-        WHERE conversation_id = :conversation_id AND bounded.applied IS NOT NULL
-        FOR SHARE
-    ) lease ON true
-    """
+_FENCE_BOUND = statement_lock_wait(TimeoutProfile.ROOT_TURN_FENCE)
+_LEASES = sa.table(
+    "conversation_root_turn_leases",
+    sa.column("conversation_id"),
+    sa.column("owner_id"),
+    sa.column("generation"),
+    sa.column("attempt_id"),
+    sa.column("expires_at"),
 )
+_FENCE_LEASE = (
+    sa.select(_LEASES.c.owner_id, _LEASES.c.generation, _LEASES.c.attempt_id, _LEASES.c.expires_at)
+    .where(_LEASES.c.conversation_id == sa.bindparam("conversation_id"), _FENCE_BOUND.applied.is_not(None))
+    .with_for_update(read=True)
+    .lateral("lease")
+)
+_FENCE_SQL = sa.select(
+    sa.and_(
+        _FENCE_LEASE.c.owner_id == sa.bindparam("owner_id"),
+        _FENCE_LEASE.c.generation == sa.bindparam("generation"),
+        _FENCE_LEASE.c.attempt_id == sa.bindparam("attempt_id"),
+        _FENCE_LEASE.c.expires_at > sa.func.clock_timestamp(),
+    ).label("valid"),
+    _FENCE_BOUND.restore.label("restored"),
+).select_from(_FENCE_BOUND.source.outerjoin(_FENCE_LEASE, sa.true()))
 
 
 @dataclass
@@ -202,7 +204,7 @@ async def fence_root_turn_transaction(session: AsyncSession, authority: RootTurn
                 "owner_id": authority.owner_id,
                 "generation": authority.generation,
                 "attempt_id": authority.attempt_id,
-                "lock_timeout": _FENCE_LOCK_TIMEOUT,
+                **_FENCE_BOUND.params,
             },
         )
     if not valid:

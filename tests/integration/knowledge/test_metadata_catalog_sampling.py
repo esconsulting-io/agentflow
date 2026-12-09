@@ -138,6 +138,9 @@ async def test_metadata_sampling_excludes_denied_and_foreign_chunks_before_limit
             def transaction(self):
                 return connection.transaction()
 
+            def is_in_transaction(self):
+                return connection.is_in_transaction()
+
             async def execute(self, query, *params):
                 return await connection.execute(query, *params)
 

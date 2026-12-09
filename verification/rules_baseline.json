@@ -1400,14 +1400,6 @@
       "tools/settings/read_budget_status.py": 1
     },
     "QRY-1/session-open-waived": {},
-    "QRY-3/db-timeout-literal": {},
-    "QRY-3/db-timeout-literal-waived": {
-      "framework/execution/root_turn_authority.py": 1
-    },
-    "QRY-3/hnsw-without-timeout": {
-      "framework/knowledge/vectordb/pgvector_db.py": 1
-    },
-    "QRY-3/hnsw-without-timeout-waived": {},
     "QRY-4/list-route-limit": {
       "app/endpoints/connections.py": 1,
       "app/endpoints/conversations.py": 1,

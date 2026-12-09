@@ -18,6 +18,7 @@ import asyncpg
 
 from config.settings import settings
 from framework.batch.job_store import BatchJobClaimLost
+from framework.database.bounded_transaction import TimeoutProfile, apply_profile_asyncpg
 from framework.database.connection import resolved_tenant_name, tenant_asyncpg_connection
 from framework.knowledge.base import Document
 from framework.knowledge.exceptions import IndexingError, VectorDBError
@@ -30,6 +31,7 @@ from framework.knowledge.source_files import SourceGenerationConflict, SourceRem
 from framework.knowledge.vectordb.reads import CHUNK_IDENTITY_COLUMNS, chunk_metadata
 from framework.llm.embedding_dimensions import EmbeddingDimensionError, pad_to_storage_dimension
 from framework.logging.enhanced_logger import get_logger
+from framework.observability.metrics import safe_histogram
 from framework.utils.lru_cache import LruCache
 
 if TYPE_CHECKING:
@@ -996,9 +998,16 @@ def _semantic_chunk_cte(
     weights: dict[str, dict[str, float]],
     filters: str,
     candidates: int,
+    limit: int,
+    field_probe_budget: int,
     binds: _SqlBinds,
-) -> str:
-    """One embedding space's CTE: ANN probes per weighted vector column, re-ranked by blended similarity."""
+) -> tuple[str, int]:
+    """One embedding space's CTE and its probe count.
+
+    ANN probes per weighted vector column take ``candidates`` rows each; the blended re-rank keeps the top ``limit``,
+    so a semantic list is exactly as deep as a keyword list when fusion ranks them. The body ``embedding`` column is
+    always probed; at most ``field_probe_budget`` other columns are, heaviest weight first.
+    """
     kb_ids = [target.kb_id for target in space_targets]
     vector = _vec_to_literal(
         _storage_query_embedding(space_targets[0].kb_id, space_targets[0].query_embeddings[query_index])
@@ -1011,13 +1020,22 @@ def _semantic_chunk_cte(
     unknown_columns = sorted(set(space_columns) - _VECTOR_COLUMNS)
     if unknown_columns:
         raise ValueError(f"Unknown vector columns {unknown_columns}")
-    probes = []
-    for column in space_columns:
-        probe_kb_ids = [
+    probe_kb_ids_by_column = {
+        column: [
             kb_id
             for kb_id in kb_ids
             if column == "embedding" or weights[kb_id].get(column, 0.0) >= settings.PGVECTOR_FIELD_PROBE_MIN_WEIGHT
         ]
+        for column in space_columns
+    }
+    field_columns = sorted(
+        (column for column in space_columns if column != "embedding" and probe_kb_ids_by_column[column]),
+        key=lambda column: (-max(weights[kb_id].get(column, 0.0) for kb_id in kb_ids), column),
+    )
+    probed_columns = ["embedding", *field_columns[:field_probe_budget]]
+    probes = []
+    for column in probed_columns:
+        probe_kb_ids = probe_kb_ids_by_column[column]
         if probe_kb_ids:
             probes.append(
                 f"(SELECT id FROM kb_documents WHERE kb_id = ANY({binds.bind(probe_kb_ids)}::uuid[]) "  # noqa: S608  # QRY-5[fixed-identifier]: columns checked against _VECTOR_COLUMNS; values are $N binds
@@ -1033,12 +1051,13 @@ def _semantic_chunk_cte(
         + f") AS w(kb_id, {', '.join(f'w_{column}' for column in space_columns)})"
     )
     similarity = " + ".join(f"w.w_{column} * COALESCE(1 - (t.{column} <=> {vector_ph}), 0)" for column in space_columns)
-    return (
+    cte = (
         f"{name} AS (SELECT t.id, ({similarity}) AS score FROM kb_documents AS t "  # noqa: S608  # QRY-5[fixed-identifier]: columns checked against _VECTOR_COLUMNS; values are $N binds
         f"JOIN ({space_weights}) AS w ON w.kb_id = t.kb_id "
         f"WHERE t.id = ANY(ARRAY(SELECT id FROM ({' UNION '.join(probes)}) AS cand)) "
-        f"ORDER BY score DESC NULLS LAST, t.id ASC LIMIT {binds.bind_once('candidates', candidates)})"
+        f"ORDER BY score DESC NULLS LAST, t.id ASC LIMIT {binds.bind_once('limit', limit)})"
     )
+    return cte, len(probes)
 
 
 def _keyword_chunk_cte(
@@ -1134,23 +1153,29 @@ async def search_chunks(
     targets_by_space: dict[str, list[ChunkSearchTarget]] = {}
     for target in targets:
         targets_by_space.setdefault(target.embedding_space, []).append(target)
+    # Every semantic list costs one body probe plus its field probes; spread what the probe cap leaves over the lists.
+    semantic_lists = len(queries) * len(targets_by_space) if run_semantic else 0
+    field_probe_budget = max(0, settings.PGVECTOR_MAX_SEARCH_PROBES // max(semantic_lists, 1) - 1)
+    probe_count = 0
     for index, query in enumerate(queries):
         if run_semantic:
             # Cosine scores of different embedding models are not comparable, so each model's KBs form their own
             # ranked list; fusion merges the lists by rank.
             for space_index, space_targets in enumerate(targets_by_space.values()):
                 name = f"semantic_{index}_{space_index}"
-                ctes.append(
-                    _semantic_chunk_cte(
-                        name,
-                        space_targets,
-                        index,
-                        weights=weights,
-                        filters=filters,
-                        candidates=candidates,
-                        binds=binds,
-                    )
+                cte, probes = _semantic_chunk_cte(
+                    name,
+                    space_targets,
+                    index,
+                    weights=weights,
+                    filters=filters,
+                    candidates=candidates,
+                    limit=limit,
+                    field_probe_budget=field_probe_budget,
+                    binds=binds,
                 )
+                ctes.append(cte)
+                probe_count += probes
                 lists.append(("semantic", name))
         if run_keyword and query.strip():
             name = f"keyword_{index}"
@@ -1168,8 +1193,12 @@ async def search_chunks(
         "SELECT r.list_index, r.score, d.id, d.kb_id, d.content, d.chunk_metadata, d.document_id, d.chunk_index, "
         "d.source_file, d.s3_key FROM ranked AS r JOIN kb_documents AS d ON d.id = r.id"
     )
-    # SET LOCAL lasts only for the explicit transaction, so the HNSW scan settings apply to this query alone.
+    if run_semantic:
+        safe_histogram("knowledge.search.ann_probes", probe_count)
+    # SET LOCAL lasts only for the explicit transaction, so the HNSW scan settings and the statement bound apply to
+    # this query alone.
     async with tenant_asyncpg_connection() as conn, conn.transaction():
+        await apply_profile_asyncpg(conn, TimeoutProfile.VECTOR_SEARCH)
         if run_semantic:
             await _require_iterative_index_scan(conn)
             # set_config(..., true) is SET LOCAL with bound values.

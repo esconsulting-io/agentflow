@@ -98,6 +98,7 @@ Typed `Settings` fields, read once at startup through `config.settings.settings`
 | `PGVECTOR_HNSW_EF_SEARCH` | int | `200` |  | Minimum pgvector hnsw.ef_search for KB semantic search; raised to the per-probe candidate count, up to PGVECTOR_HNSW_EF_SEARCH_MAX. |
 | `PGVECTOR_HNSW_EF_SEARCH_MAX` | int | `1000` |  | Upper bound on pgvector hnsw.ef_search, and so on per-probe semantic candidates, for KB semantic search. |
 | `PGVECTOR_HNSW_MAX_SCAN_TUPLES` | int | `20000` |  | Maximum index tuples one iterative HNSW scan visits looking for rows that pass KB and metadata filters (hnsw.max_scan_tuples). |
+| `PGVECTOR_MAX_SEARCH_PROBES` | int | `32` |  | Most ANN probes one KB search statement runs. Every semantic list keeps its body-embedding probe; title/field probes are dropped lightest-weight first to stay under the cap. |
 | `PGVECTOR_SEMANTIC_CANDIDATE_FLOOR` | int | `64` |  | Minimum semantic candidate pool per probe: max(top_k * OVERFETCH, CANDIDATE_FLOOR). |
 | `PGVECTOR_SEMANTIC_OVERFETCH` | int | `4` |  | Multiplier on top_k for the semantic candidate pool per probe: max(top_k * OVERFETCH, CANDIDATE_FLOOR). |
 | `PLATFORM_LLM_API_KEY_SOURCE` | Literal['secrets_manager_then_environment', 'secrets_manager', 'environment'] | `'secrets_manager_then_environment'` |  | Where platform LLM provider keys come from: Secrets Manager then environment, Secrets Manager only, or environment only. |

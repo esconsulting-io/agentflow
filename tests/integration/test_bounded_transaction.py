@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import func, select, text, true
 
-from framework.database.bounded_transaction import TimeoutProfile, apply_profile, lock_wait
+from framework.database.bounded_transaction import TimeoutProfile, apply_profile, lock_wait, statement_lock_wait
 from framework.database.connection import get_async_session
 
 pytestmark = pytest.mark.integration
@@ -46,3 +46,23 @@ async def test_lock_wait_bounds_then_restores_the_previous_lock_timeout(requires
         async with lock_wait(session, 1.5):
             assert (await session.execute(text("SHOW lock_timeout"))).scalar_one() == "1500ms"
         assert (await session.execute(text("SHOW lock_timeout"))).scalar_one() == "7s"
+
+
+async def test_statement_lock_wait_bounds_only_its_own_statement(requires_database: str) -> None:  # noqa: ARG001
+    bound = statement_lock_wait(TimeoutProfile.ROOT_TURN_FENCE)
+    inner = (
+        select(func.current_setting("lock_timeout").label("lock_wait"))
+        .where(bound.applied.is_not(None))
+        .lateral("inner_bound")
+    )
+    probe = select(inner.c.lock_wait, bound.restore).select_from(bound.source.outerjoin(inner, true()))
+    async with get_async_session() as session, session.begin():
+        await session.execute(text("SELECT set_config('lock_timeout', '7s', true)"))
+        inside, _ = (await session.execute(probe, bound.params)).one()
+        assert inside == "5s"
+        assert (await session.execute(text("SHOW lock_timeout"))).scalar_one() == "7s"
+
+
+def test_statement_lock_wait_needs_a_lock_bound() -> None:
+    with pytest.raises(ValueError, match="sets no lock bound"):
+        statement_lock_wait(TimeoutProfile.FAST_READ)
