@@ -763,7 +763,9 @@ async def icon_reference_error_handler(request: Request, exc: IntegrityError):
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
-    logger.error(f"Unhandled exception in {request.url.path}: {exc}", exc_info=exc)
+    logger.error(
+        f"Unhandled exception in {request.url.path}: {exc}", event="api.request.unhandled_exception", exc_info=exc
+    )
     response = api_error_response(
         request, status_code=500, code=ErrorCode.SERVER_ERROR, message="Internal server error"
     )

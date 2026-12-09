@@ -259,7 +259,11 @@ async def compress_conversation_history(
             )
 
         except Exception as e:  # noqa: BLE001 — SSE generator must yield error event, not crash
-            logger.error(f"Error compressing conversation {conversation_id}: {e}", exc_info=True)
+            logger.error(
+                f"Error compressing conversation {conversation_id}: {e}",
+                event="conversation.compression.failed",
+                exc_info=True,
+            )
             if compaction_task is None:
                 await fail_manual_compression_job_best_effort(ownership, e)
                 pre_compaction_failure_recorded = True

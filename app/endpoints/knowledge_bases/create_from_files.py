@@ -155,11 +155,11 @@ async def _append_archive_bytes(
         )
     except ZipExtractionError as e:
         if e.detail == INVALID_ZIP_ARCHIVE_DETAIL:
-            logger.warning(f"Failed to process {label}: {e.detail}")
+            logger.warning(f"Failed to process {label}: {e.detail}", event="kb_create.archive.invalid")
             raise HTTPException(status_code=400, detail="Invalid or unsupported archive") from e
         raise HTTPException(status_code=e.status_code, detail=e.detail) from e
     except OSError as e:
-        logger.warning(f"Failed to process {label}: {e}")
+        logger.warning(f"Failed to process {label}: {e}", event="kb_create.archive.read_failed")
         raise HTTPException(status_code=400, detail="Invalid or unsupported archive") from e
 
 
@@ -400,7 +400,10 @@ async def _collect_uploaded_files(
                 try:
                     zip_bytes = await file_obj.read()
                 except OSError as e:
-                    logger.warning(f"Error handling file '{getattr(file_obj, 'filename', 'unknown')}': {e}")
+                    logger.warning(
+                        f"Error handling file '{getattr(file_obj, 'filename', 'unknown')}': {e}",
+                        event="kb_create.upload.zip_read_failed",
+                    )
                     raise HTTPException(
                         status_code=400,
                         detail=f"Failed to read uploaded file '{file_obj.filename or 'unknown'}'",
@@ -425,7 +428,10 @@ async def _collect_uploaded_files(
             try:
                 data_bytes = await archive.read()
             except OSError as e:
-                logger.warning(f"Error reading uploaded archive '{getattr(archive, 'filename', 'unknown')}': {e}")
+                logger.warning(
+                    f"Error reading uploaded archive '{getattr(archive, 'filename', 'unknown')}': {e}",
+                    event="kb_create.upload.archive_read_failed",
+                )
                 raise HTTPException(status_code=400, detail="Failed to read uploaded archive") from e
 
         await _append_archive_bytes(
@@ -492,7 +498,7 @@ async def _clean_up_failed_creation(
         and constraint_name(e) in {"uq_knowledge_bases_legacy_name", "uq_knowledge_bases_scoped_name"}
     )
     if not name_conflict and not isinstance(e, (ApiError, PluginProviderUnavailableError, KnowledgeBaseOwnerError)):
-        logger.error(f"Error creating KB '{name}' from files: {e}", exc_info=True)
+        logger.error(f"Error creating KB '{name}' from files: {e}", event="kb_create.from_files.failed", exc_info=True)
 
     if kb is not None:
         try:

@@ -762,7 +762,8 @@ class PromptMixin:
                 if all_snapshots and self.role != ExecutionType.SUB_AGENT:
                     logger.warning(
                         f"Context block snapshot cache miss for root agent '{self.name}' "
-                        f"(available keys: {list(all_snapshots.keys())}) — rebuilding blocks on critical path"
+                        f"(available keys: {list(all_snapshots.keys())}) — rebuilding blocks on critical path",
+                        event="agent.prompt_snapshot.cache_miss",
                     )
                 build_blocks_coro = _build_prompt_blocks_for_request(
                     self.name,
@@ -798,7 +799,8 @@ class PromptMixin:
                     except asyncio.TimeoutError:
                         logger.warning(
                             f"Prompt block registry timed out for sub-agent '{self.name}' after "
-                            f"{_SUB_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS:.1f}s"
+                            f"{_SUB_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS:.1f}s",
+                            event="agent.prompt_block_registry.sub_agent_timeout",
                         )
                         context.add_custom_metric("sub_agent_prompt_block_build_timeout", True)
                         registry_blocks = {}
@@ -818,7 +820,8 @@ class PromptMixin:
                     except asyncio.TimeoutError:
                         logger.warning(
                             f"Prompt block registry timed out for root agent '{self.name}' after "
-                            f"{_ROOT_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS:.1f}s"
+                            f"{_ROOT_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS:.1f}s",
+                            event="agent.prompt_block_registry.root_agent_timeout",
                         )
                         context.add_custom_metric("root_agent_prompt_block_build_timeout", True)
                         context.add_custom_metric("prompt_block_registry_failed", True)
@@ -870,7 +873,10 @@ class PromptMixin:
         except (TypeError, RuntimeError, KeyError) as exc:
             if renders_system_prompt:
                 raise
-            logger.warning(f"Prompt block registry failed for agent '{self.name}': {exc}")
+            logger.warning(
+                f"Prompt block registry failed for agent '{self.name}': {exc}",
+                event="agent.prompt_block_registry.failed",
+            )
             # Surface degradation in execution metrics so dashboards catch
             # silent context loss instead of masking it behind warm-path latency.
             context.add_custom_metric("prompt_block_registry_failed", True)

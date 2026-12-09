@@ -234,6 +234,7 @@ async def regenerate_podcast_episode_audio(
     except Exception:
         logger.error(
             f"Failed to regenerate podcast episode audio artifact_id={artifact_id} user_id={current_user.user_id}",
+            event="podcast_episode.audio_regenerate.failed",
             exc_info=True,
         )
         await ArtifactService.update_artifact_state(

@@ -758,7 +758,10 @@ async def _preview_system_prompt_for_agent(
             try:
                 return await resolve_entities(request.context_refs, db=await get_database())
             except Exception as exc:  # noqa: BLE001 - optional preview hydration may fail independently of prompt authoring
-                logger.warning(f"Context reference resolution failed for preview: {exc}")
+                logger.warning(
+                    f"Context reference resolution failed for preview: {exc}",
+                    event="prompt_preview.context_refs.resolve_failed",
+                )
                 return ContextRefResolution([], [])
 
         retrieval_options = resolve_agent_retrieval_options(agent.config.kb_retrieval_options, None)
@@ -852,7 +855,10 @@ async def _preview_system_prompt_for_agent(
             except ValueError as exc:
                 if not is_saved_prompt_config:
                     raise
-                logger.warning(f"Prompt preview rejected an invalid saved prompt composition for agent {id}: {exc}")
+                logger.warning(
+                    f"Prompt preview rejected an invalid saved prompt composition for agent {id}: {exc}",
+                    event="prompt_preview.composition.invalid",
+                )
                 raise _saved_prompt_configuration_invalid(exc) from exc
 
         preview_results = await asyncio.gather(
@@ -889,7 +895,10 @@ async def _preview_system_prompt_for_agent(
             )
         except ValueError as exc:
             if is_saved_prompt_config:
-                logger.warning(f"Prompt preview rejected an invalid saved prompt composition for agent {id}: {exc}")
+                logger.warning(
+                    f"Prompt preview rejected an invalid saved prompt composition for agent {id}: {exc}",
+                    event="prompt_preview.composition.invalid",
+                )
                 raise _saved_prompt_configuration_invalid(exc) from exc
             raise _composition_invalid("Invalid prompt composition.", exc) from exc
         user_profile = cast(RequestUserProfile | None, preview_results[4])
@@ -1124,7 +1133,9 @@ async def _preview_system_prompt_for_agent(
     except (ApiError, HTTPException, PromptConfigReadTimeout):
         raise
     except Exception as exc:  # noqa: BLE001 - preview failures should be logged and shaped consistently.
-        logger.error(f"Error previewing system prompt for agent {id}", exc_info=True)
+        logger.error(
+            f"Error previewing system prompt for agent {id}", event="prompt_preview.system_prompt.failed", exc_info=True
+        )
         raise ApiError(
             status.HTTP_500_INTERNAL_SERVER_ERROR, ErrorCode.PROMPT_PREVIEW_FAILED, "Failed to preview the prompt."
         ) from exc

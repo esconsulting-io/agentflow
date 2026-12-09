@@ -120,7 +120,11 @@ async def _record_cancelled_approval_projections(
             block_size=len(approvals_with_calls),
         )
     except Exception:  # noqa: BLE001 - marker retirement must still run
-        logger.warning("Failed to reserve cancelled approval event sequences", exc_info=True)
+        logger.warning(
+            "Failed to reserve cancelled approval event sequences",
+            event="cancellation.approval.seq_reserve_failed",
+            exc_info=True,
+        )
         first_seq = None
     for offset, approval in enumerate(approvals_with_calls):
         call_id = approval.call_id
@@ -146,13 +150,21 @@ async def _record_cancelled_approval_projections(
                     },
                 )
             except Exception:  # noqa: BLE001 - durable approval cancellation already succeeded
-                logger.warning(f"Failed to persist cancelled approval event {approval.id}", exc_info=True)
+                logger.warning(
+                    f"Failed to persist cancelled approval event {approval.id}",
+                    event="cancellation.approval.event_persist_failed",
+                    exc_info=True,
+                )
         try:
             await ConversationService.resolve_marker(
                 conversation_interaction_marker_id(conversation_id, "needs_approval", approval.id)
             )
         except Exception:  # noqa: BLE001 - durable approval cancellation already succeeded
-            logger.warning(f"Failed to resolve cancelled approval marker {approval.id}", exc_info=True)
+            logger.warning(
+                f"Failed to resolve cancelled approval marker {approval.id}",
+                event="cancellation.approval.marker_resolve_failed",
+                exc_info=True,
+            )
 
 
 async def _record_user_cancellation_event(
@@ -598,7 +610,8 @@ async def _mark_active_execution_children_cancelled(
         except Exception as exc:  # noqa: BLE001 — per-child best-effort; raising would strand sibling cancels
             all_children_confirmed = False
             logger.warning(
-                f"Failed to cancel child execution part {part.id} under root {root_call_id}: {redact_value(str(exc))}"
+                f"Failed to cancel child execution part {part.id} under root {root_call_id}: {redact_value(str(exc))}",
+                event="cancellation.child.cancel_failed",
             )
             continue
 
@@ -616,7 +629,11 @@ async def _mark_active_execution_children_cancelled(
                 root_call_id=root_call_id,
             )
         except Exception:  # noqa: BLE001 - root cancellation already succeeded
-            logger.warning(f"Failed to cancel approvals under root {root_call_id}", exc_info=True)
+            logger.warning(
+                f"Failed to cancel approvals under root {root_call_id}",
+                event="cancellation.child.approvals_cancel_failed",
+                exc_info=True,
+            )
 
     if settled_request_ids:
         try:
@@ -690,7 +707,10 @@ async def _safe_mark_children_cancelled(
             conversation_id, root_call_id, tenant=tenant, user_id=user_id
         )
     except Exception as exc:  # noqa: BLE001 — child cleanup is best-effort; root cancel already succeeded
-        logger.warning(f"Failed to mark cancelled child execution parts for {root_call_id}: {redact_value(str(exc))}")
+        logger.warning(
+            f"Failed to mark cancelled child execution parts for {root_call_id}: {redact_value(str(exc))}",
+            event="cancellation.child.mark_cancelled_failed",
+        )
         return False
 
 
@@ -1176,7 +1196,10 @@ async def cancel_execution(
     except Exception as exc:  # noqa: BLE001 — still signal the live registry during a DB outage
         run_lookup_failed = True
         run = None
-        logger.warning(f"Failed to resolve conversation run for call {call_id}: {redact_value(str(exc))}")
+        logger.warning(
+            f"Failed to resolve conversation run for call {call_id}: {redact_value(str(exc))}",
+            event="cancellation.run.lookup_failed",
+        )
     if run is not None:
         authority = await tenant_admin_cancellation_authority(current_user)
         response = await _cancel_conversation_run(run.id, current_user, authority=authority)
@@ -1197,7 +1220,7 @@ async def cancel_execution(
                 ErrorCode.SERVICE_UNAVAILABLE,
                 f"Cancellation delivery for call '{call_id}' is temporarily unavailable",
             )
-        logger.warning(f"Call not found for cancellation: {call_id}")
+        logger.warning(f"Call not found for cancellation: {call_id}", event="cancellation.call.not_found")
         raise ApiError(404, ErrorCode.NOT_FOUND, f"Active call with ID '{call_id}' not found")
 
     if run_lookup_failed:
@@ -1218,7 +1241,10 @@ async def cancel_execution(
     try:
         parts = await _single_conversation_parts_of_call(call_id)
     except Exception as exc:  # noqa: BLE001 — best-effort lookup; cancel succeeded regardless
-        logger.warning(f"Failed to resolve conversation for cancelled call {call_id}: {redact_value(str(exc))}")
+        logger.warning(
+            f"Failed to resolve conversation for cancelled call {call_id}: {redact_value(str(exc))}",
+            event="cancellation.conversation.lookup_failed",
+        )
         parts = []
     if parts:
         conversation_id = parts[0].conversation_id

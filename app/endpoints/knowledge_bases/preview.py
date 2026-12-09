@@ -113,7 +113,10 @@ async def _materialize_uploads(files: list[UploadFile]) -> tuple[list[dict[str, 
                         }
                     )
             except OSError as e:
-                logger.warning(f"Failed to handle preview upload '{getattr(f, 'filename', 'unknown')}': {e}")
+                logger.warning(
+                    f"Failed to handle preview upload '{getattr(f, 'filename', 'unknown')}': {e}",
+                    event="kb_preview.upload.materialize_failed",
+                )
         return paths, temp_files, temp_dirs
     except Exception:
         _cleanup_preview_materialized(temp_files, temp_dirs)
@@ -273,7 +276,7 @@ async def preview_knowledge_base(
                     if count >= MAX_CHUNKS_PER_FILE:
                         break
             except (IndexingError, RuntimeError, OSError) as e:
-                logger.warning(f"Preview loading failed for {file_path}: {e}")
+                logger.warning(f"Preview loading failed for {file_path}: {e}", event="kb_preview.file.load_failed")
                 load_error = redact_text(str(e))
                 warnings.append(f"Failed to extract '{original_name or Path(file_path).name}': {load_error}")
 

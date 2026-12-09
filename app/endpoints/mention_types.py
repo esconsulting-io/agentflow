@@ -996,7 +996,10 @@ async def mention_hover(
         provider = get_provider(definition.provider_key)
         hover = await provider.hover(definition, ref_id=body.id)
     except (MentionProviderError, NotImplementedError) as exc:
-        logger.warning(f"Mention hover failed for {definition.key} {body.id}: {redact_text(str(exc))}")
+        logger.warning(
+            f"Mention hover failed for {definition.key} {body.id}: {redact_text(str(exc))}",
+            event="mention.hover.failed",
+        )
         return MentionHoverResponse()
 
     return MentionHoverResponse(fields=list(hover.fields) if hover else [])

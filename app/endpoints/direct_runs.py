@@ -309,7 +309,10 @@ async def _direct_tool_persisting_stream(
                     extra_metadata={"terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED},
                 )
             except Exception as record_exc:  # noqa: BLE001 - preserve the original execution or cancellation failure during finalization
-                logger.warning(f"record_completion failed during cancellation: {record_exc}")
+                logger.warning(
+                    f"record_completion failed during cancellation: {record_exc}",
+                    event="direct_run.record_completion.failed_on_cancel",
+                )
         raise
     except Exception as exc:  # noqa: BLE001 - preserve the original execution or cancellation failure during finalization
         # Same guard: preserve the original exception's identity even if
@@ -322,7 +325,10 @@ async def _direct_tool_persisting_stream(
                     status="failed",
                 )
             except Exception as record_exc:  # noqa: BLE001 - preserve the original execution or cancellation failure during finalization
-                logger.warning(f"record_completion failed during error handling: {record_exc}")
+                logger.warning(
+                    f"record_completion failed during error handling: {record_exc}",
+                    event="direct_run.record_completion.failed_on_error",
+                )
         raise
     else:
         if not completion_recorded and not completion_attempted:
@@ -714,7 +720,7 @@ async def run_tool_directly(
             status="failed",
             error_info=internal_error_info,
         )
-        logger.exception("Error running tool")
+        logger.exception("Error running tool", event="direct_run.tool.failed")
         raise HTTPException(status_code=500, detail="Internal error") from e
 
 

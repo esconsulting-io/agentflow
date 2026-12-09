@@ -162,6 +162,7 @@ async def try_release_artifact_tool_action_claim(
     except (RuntimeError, OSError, DatabaseError):
         logger.warning(
             f"Failed to release artifact action claim artifact_id={artifact_id}",
+            event="artifact.action.claim_release_failed",
             exc_info=True,
         )
 
@@ -185,6 +186,7 @@ async def try_mark_artifact_tool_action_outcome_unknown(
     except (RuntimeError, OSError, DatabaseError):
         logger.warning(
             f"Failed to mark artifact action outcome unknown artifact_id={artifact_id}",
+            event="artifact.action.mark_outcome_unknown_failed",
             exc_info=True,
         )
 

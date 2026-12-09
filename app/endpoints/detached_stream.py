@@ -213,7 +213,10 @@ class _DetachedRunIdleWatchdog:
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 — last line of a detached task: log loudly, never leak
-            logger.exception(f"Inactivity poll for detached run {self._root_call_id} failed")
+            logger.exception(
+                f"Inactivity poll for detached run {self._root_call_id} failed",
+                event="detached_stream.inactivity_poll.failed",
+            )
 
     async def _hard_ceiling(self) -> None:
         try:
@@ -224,7 +227,10 @@ class _DetachedRunIdleWatchdog:
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 — last line of a detached task: log loudly, never leak
-            logger.exception(f"Hard-ceiling watchdog for detached run {self._root_call_id} failed")
+            logger.exception(
+                f"Hard-ceiling watchdog for detached run {self._root_call_id} failed",
+                event="detached_stream.hard_ceiling.failed",
+            )
 
 
 # Active idle watchdogs keyed by ``root_call_id``. These hold the per-worker
@@ -392,7 +398,10 @@ class _DetachedSseRelay:
                 try:
                     subscriber_token = await detached_run_subscriber_attached(self._root_call_id)
                 except Exception as exc:  # noqa: BLE001 - relay delivery can continue without watchdog presence.
-                    logger.warning(f"Detached SSE relay subscriber attach failed for {self._root_call_id}: {exc}")
+                    logger.warning(
+                        f"Detached SSE relay subscriber attach failed for {self._root_call_id}: {exc}",
+                        event="detached_stream.relay.subscriber_attach_failed",
+                    )
             while True:
                 if self._closed and self._queue.empty():
                     return
@@ -408,7 +417,10 @@ class _DetachedSseRelay:
                 try:
                     await detached_run_subscriber_detached(self._root_call_id, subscriber_token)
                 except Exception as exc:  # noqa: BLE001 - close must still run after watchdog cleanup failure.
-                    logger.warning(f"Detached SSE relay subscriber detach failed for {self._root_call_id}: {exc}")
+                    logger.warning(
+                        f"Detached SSE relay subscriber detach failed for {self._root_call_id}: {exc}",
+                        event="detached_stream.relay.subscriber_detach_failed",
+                    )
             self._close()
 
     def _stream_detached_event(self, reason: str) -> dict[str, Any]:
@@ -612,7 +624,8 @@ async def _finish_preflight_detached_stream(
                 logger.warning(
                     "Failed to release preflight detached request lock "
                     f"tenant={lock_lease.tenant_id} conversation_id={lock_lease.conversation_id} "
-                    f"message_id={lock_lease.message_id}: {exc}"
+                    f"message_id={lock_lease.message_id}: {exc}",
+                    event="detached_stream.preflight.lock_release_failed",
                 )
     finally:
         await relay.finish()
@@ -650,7 +663,8 @@ async def _fail_preflight_detached_stream(
             )
         except Exception as persist_exc:  # noqa: BLE001 - preserve the stream failure path.
             logger.warning(
-                f"Failed to persist preflight stream error for conversation_id={conversation_id}: {persist_exc}"
+                f"Failed to persist preflight stream error for conversation_id={conversation_id}: {persist_exc}",
+                event="detached_stream.preflight.error_persist_failed",
             )
 
     try:
@@ -669,7 +683,10 @@ async def _fail_preflight_detached_stream(
                 ):
                     await _persist_error()
         except TimeoutError:
-            logger.warning(f"Timed out persisting preflight stream error for conversation_id={conversation_id}")
+            logger.warning(
+                f"Timed out persisting preflight stream error for conversation_id={conversation_id}",
+                event="detached_stream.preflight.error_persist_timeout",
+            )
         finally:
             try:
                 async with asyncio.timeout(PREFLIGHT_FAILURE_FINALIZATION_TIMEOUT_SECONDS):
@@ -681,7 +698,8 @@ async def _fail_preflight_detached_stream(
             except TimeoutError:
                 logger.warning(
                     f"Timed out settling preflight stream failure for conversation_id={conversation_id}; "
-                    "orphan recovery will settle an open run"
+                    "orphan recovery will settle an open run",
+                    event="detached_stream.preflight.failure_settle_timeout",
                 )
     finally:
         await _finish_preflight_detached_stream(
@@ -706,7 +724,10 @@ async def _cancel_preflight_detached_stream(
                 error_info=None,
             )
     except TimeoutError:
-        logger.warning(f"Timed out finalizing cancelled stream preflight root_call_id={root_call_id}")
+        logger.warning(
+            f"Timed out finalizing cancelled stream preflight root_call_id={root_call_id}",
+            event="detached_stream.preflight.cancel_finalize_timeout",
+        )
     finally:
         await _finish_preflight_detached_stream(
             relay=relay,

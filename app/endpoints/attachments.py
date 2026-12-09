@@ -413,7 +413,11 @@ async def list_attachments(
         # Convert to response format
         attachments = _attachment_list_items(results, current_user, is_admin=viewer_user_id is None)
     except ValueError:
-        logger.error("Attachment metadata contract violation in list_attachments", exc_info=True)
+        logger.error(
+            "Attachment metadata contract violation in list_attachments",
+            event="attachment.list.metadata_invalid",
+            exc_info=True,
+        )
         raise ApiError(500, ErrorCode.SERVER_ERROR, "Invalid attachment metadata in storage") from None
 
     return AttachmentListResponse(

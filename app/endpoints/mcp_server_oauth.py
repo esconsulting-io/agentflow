@@ -119,7 +119,7 @@ async def _disable_failed_user_oauth_grant(*, server: McpServerRecord, credentia
             oauth_grant_id=credential.oauth_grant_id,
         )
     except Exception:  # noqa: BLE001 - preserve the original callback/exchange failure
-        logger.exception("Failed to disable unusable MCP OAuth grant")
+        logger.exception("Failed to disable unusable MCP OAuth grant", event="mcp.oauth.grant_disable_failed")
 
 
 def _oauth_redirect_uri() -> str:
@@ -406,7 +406,7 @@ async def complete_mcp_oauth_flow(
             "The MCP OAuth connection could not be completed. Start the connection again.",
         ) from exc
     except Exception as exc:
-        logger.exception("MCP OAuth completion exchange failed")
+        logger.exception("MCP OAuth completion exchange failed", event="mcp.oauth.completion_exchange_failed")
         if completed_credential is not None:
             await _disable_failed_user_oauth_grant(server=server, credential=completed_credential)
         try:
@@ -416,10 +416,14 @@ async def complete_mcp_oauth_flow(
                 only_unconsumed=completed_credential is None,
             )
         except Exception:
-            logger.exception("Failed to persist terminal MCP OAuth flow failure")
+            logger.exception(
+                "Failed to persist terminal MCP OAuth flow failure", event="mcp.oauth.failure_persist_failed"
+            )
         raise _completion_failure(exc) from exc
     try:
         _invalidate_tool_registry_after_committed_mcp_mutation("mcp oauth completion")
     except Exception:
-        logger.exception("MCP OAuth completed but tool registry invalidation failed")
+        logger.exception(
+            "MCP OAuth completed but tool registry invalidation failed", event="mcp.oauth.registry_invalidation_failed"
+        )
     return McpOauthFlowStatus(status="completed")

@@ -741,7 +741,11 @@ async def download_artifact(
             )
             media_type = "application/pdf"
     except Exception as e:  # noqa: BLE001 - convert arbitrary converter failures to the correlated HTTP error boundary
-        logger.error(f"Failed to convert artifact {artifact_id} to {output_format.upper()}: {e}", exc_info=True)
+        logger.error(
+            f"Failed to convert artifact {artifact_id} to {output_format.upper()}: {e}",
+            event="artifact.download.convert_failed",
+            exc_info=True,
+        )
         raise ApiError(500, ErrorCode.SERVER_ERROR, f"Failed to convert artifact to {output_format.upper()}") from e
 
     return Response(

@@ -635,7 +635,10 @@ async def _mcp_server_names(rows: Sequence[ToolCatalogRow], *, session: AsyncSes
     try:
         return await McpService.list_server_display_names(session=session)
     except Exception as exc:  # noqa: BLE001 - display enrichment must never break the tool catalog
-        logger.warning(f"Could not resolve MCP server names for tool catalog: {exc}")
+        logger.warning(
+            f"Could not resolve MCP server names for tool catalog: {exc}",
+            event="tool_catalog.mcp_server_names.resolve_failed",
+        )
         return {}
 
 

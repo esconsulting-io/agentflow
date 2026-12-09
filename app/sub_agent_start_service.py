@@ -560,7 +560,7 @@ async def start_sub_agent(
         )
         raise
     except Exception as e:
-        logger.exception("Error running sub-agent")
+        logger.exception("Error running sub-agent", event="sub_agent.run.failed")
         await _fail_unhanded_chat_turn(
             lifecycle,
             status="failed",

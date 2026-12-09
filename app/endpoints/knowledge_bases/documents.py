@@ -158,7 +158,10 @@ async def upload_kb_documents(
                     try:
                         await s3_service.delete_kb_files(kb_id=kb.id, s3_keys=staged_keys)
                     except Exception as exc:  # noqa: BLE001 - preserve the admission failure; report cleanup separately
-                        logger.warning(f"Rejected source cleanup failed for KB {kb.id}: {type(exc).__name__}")
+                        logger.warning(
+                            f"Rejected source cleanup failed for KB {kb.id}: {type(exc).__name__}",
+                            event="kb_documents.upload.rejected_cleanup_failed",
+                        )
 
                 await await_cancellation_safe(clean_rejected_objects())
         finally:

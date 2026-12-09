@@ -251,7 +251,9 @@ async def _active_background_markers_by_job_id(
             limit_per_conversation=200,
         )
     except Exception as exc:  # noqa: BLE001 - marker decoration must not make task listing unavailable.
-        logger.warning(f"Failed to load background sub-agent task markers: {exc}")
+        logger.warning(
+            f"Failed to load background sub-agent task markers: {exc}", event="batch.list.task_markers_load_failed"
+        )
         return {}
     priority = {"needs_approval": 0, "needs_reply": 1}
     markers_by_job_id: dict[str, Any] = {}
@@ -681,6 +683,7 @@ async def cancel_batch(
         except Exception as exc:
             logger.error(
                 "Provider batch cancellation failed",
+                event="batch.cancel.provider_failed",
                 exc_info=True,
                 data={"batch_id": batch_id, "user_id": current_user.user_id, "error": str(exc)},
             )

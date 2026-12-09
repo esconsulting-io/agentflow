@@ -109,7 +109,10 @@ async def resolve_agent_knowledge_base_scope(
         raise HTTPException(status_code=400, detail="knowledge_bases cannot contain duplicate values")
 
     if not agent_db_id:
-        logger.warning(f"Run-scoped KB search denied because agent '{agent_name}' has no database id")
+        logger.warning(
+            f"Run-scoped KB search denied because agent '{agent_name}' has no database id",
+            event="kb_scope.run_search.agent_id_missing",
+        )
         raise KnowledgeBaseAccessDenied("No requested knowledge bases are assigned to this agent.")
 
     assigned_kb_ids = set(await db.get_knowledge_bases(agent_db_id))
@@ -131,7 +134,10 @@ async def resolve_agent_knowledge_base_scope(
         }
         denied_kb_ids = [kb_id for kb_id in requested if kb_id not in reachable]
     if denied_kb_ids:
-        logger.warning(f"Run-scoped KB search denied {len(denied_kb_ids)} KB(s) not assigned to agent '{agent_name}'")
+        logger.warning(
+            f"Run-scoped KB search denied {len(denied_kb_ids)} KB(s) not assigned to agent '{agent_name}'",
+            event="kb_scope.run_search.denied",
+        )
         denied_ids = ", ".join(denied_kb_ids)
         if len(denied_kb_ids) == len(requested):
             detail = "No requested knowledge bases are assigned to this agent."

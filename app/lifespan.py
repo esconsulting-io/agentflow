@@ -320,6 +320,7 @@ async def lifespan(app: FastAPI):
         except Exception as tool_pool_error:  # noqa: BLE001 — shutdown must not raise
             logger.error(
                 f"Error shutting down tool threadpools: {tool_pool_error}",
+                event="lifespan.shutdown.tool_threadpools_failed",
                 exc_info=True,
             )
 
@@ -345,6 +346,7 @@ async def lifespan(app: FastAPI):
         except Exception as cleanup_error:
             logger.error(
                 f"Error during shutdown cleanup: {cleanup_error}",
+                event="lifespan.shutdown.cleanup_failed",
                 exc_info=True,
             )
 
@@ -354,6 +356,7 @@ async def lifespan(app: FastAPI):
         except Exception as redis_close_error:  # noqa: BLE001 — shutdown must not raise
             logger.error(
                 f"Error closing LiteLLM Redis clients: {redis_close_error}",
+                event="lifespan.shutdown.litellm_redis_close_failed",
                 exc_info=True,
             )
 
@@ -368,6 +371,7 @@ async def lifespan(app: FastAPI):
         except Exception as http_close_error:  # noqa: BLE001 — shutdown must not raise
             logger.error(
                 f"Error closing shared HTTP client: {http_close_error}",
+                event="lifespan.shutdown.http_client_close_failed",
                 exc_info=True,
             )
 
@@ -409,7 +413,9 @@ async def _cleanup_knowledge_bases():
         kb_registry.clear(global_clear=True)
         logger.debug("Knowledge base cleanup completed")
     except Exception as e:
-        logger.error(f"Error cleaning up knowledge bases: {e}", exc_info=True)
+        logger.error(
+            f"Error cleaning up knowledge bases: {e}", event="lifespan.shutdown.kb_cleanup_failed", exc_info=True
+        )
 
 
 async def _prewarm_llm_providers() -> None:
@@ -433,7 +439,10 @@ async def _close_shared_http_client() -> None:
     try:
         await close_provider_metadata_client()
     except Exception as e:  # noqa: BLE001 — attempt the other independent cleanup owners
-        logger.warning(f"Error closing shared model inventory HTTP client: {e}")
+        logger.warning(
+            f"Error closing shared model inventory HTTP client: {e}",
+            event="lifespan.shutdown.model_inventory_client_close_failed",
+        )
     try:
         await close_shared_http_client()
     except Exception as e:  # noqa: BLE001 — shutdown path must not raise
@@ -833,10 +842,13 @@ async def _cleanup_services():
             except Exception as service_error:
                 logger.error(
                     f"Error cleaning up service '{service_name}': {service_error}",
+                    event="lifespan.shutdown.service_cleanup_failed",
                     exc_info=True,
                 )
 
         ServiceRegistry.clear()
         logger.debug("Service cleanup completed")
     except Exception as e:
-        logger.error(f"Error cleaning up services: {e}", exc_info=True)
+        logger.error(
+            f"Error cleaning up services: {e}", event="lifespan.shutdown.services_cleanup_failed", exc_info=True
+        )

@@ -192,6 +192,7 @@ async def _merged_compare_variant_stream(
         except Exception as exc:  # noqa: BLE001 - one variant failing must not abort the others
             logger.error(
                 "Compare variant run failed",
+                event="compare_variant.run.failed",
                 data={
                     "compare_group_id": compare_group_id,
                     "variant_index": variant_index,
@@ -476,6 +477,7 @@ async def _cancel_compare_variants_on_turn_cancel(
         except Exception as exc:  # noqa: BLE001 - one sibling failing must not strand the others
             logger.warning(
                 "Failed to cancel compare variant alongside its turn",
+                event="compare_variant.cancel.failed",
                 data={"root_call_id": sibling_root_call_id, "error": redact_text(str(exc))},
             )
 

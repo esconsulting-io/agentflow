@@ -140,7 +140,9 @@ def _capabilities(scopes: tuple[str, ...]) -> dict[str, bool]:
 
 
 def _http_unavailable_from_provider_error(exc: Exception) -> HTTPException:
-    logger.error(f"Runtime auth provider configuration failed: {exc}", exc_info=exc)
+    logger.error(
+        f"Runtime auth provider configuration failed: {exc}", event="runtime_auth.provider.config_failed", exc_info=exc
+    )
     return HTTPException(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         detail="Runtime authentication provider is not available.",
@@ -182,14 +184,16 @@ async def _authenticate_runtime_principal(
     except RuntimeError as exc:
         if _looks_like_provider_configuration_error(exc):
             raise _http_unavailable_from_provider_error(exc) from exc
-        logger.warning(f"Runtime authentication failed: {exc}", exc_info=True)
+        logger.warning(
+            f"Runtime authentication failed: {exc}", event="runtime_auth.authenticate.rejected", exc_info=True
+        )
         raise auth_rejection(
             exc,
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Runtime authentication failed.",
         ) from exc
     except Exception as exc:
-        logger.warning(f"Runtime authentication failed: {exc}", exc_info=True)
+        logger.warning(f"Runtime authentication failed: {exc}", event="runtime_auth.authenticate.failed", exc_info=True)
         raise auth_rejection(
             exc,
             status_code=status.HTTP_401_UNAUTHORIZED,
