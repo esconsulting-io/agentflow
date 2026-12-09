@@ -18,7 +18,6 @@ from framework.billing import provider_charge_plan as charge_plans
     ],
 )
 async def test_capture_code_prices_without_pricing_database(monkeypatch, authorization, operation, model):
-
     monkeypatch.setattr(config_settings, "local_development_features_enabled", lambda: False)
     store = AsyncMock(side_effect=AssertionError("Pricing attempted database I/O"))
     monkeypatch.setattr("sqlalchemy.ext.asyncio.create_async_engine", store)
@@ -156,7 +155,6 @@ def test_configuration_api_cannot_select_custom_prices():
 
 @pytest.mark.parametrize("model", ["openrouter/openai/gpt-5.4", "xai/grok-4"])
 async def test_receipt_authority_is_not_replaced_by_catalog_rates(monkeypatch, model):
-
     monkeypatch.setattr(
         "framework.billing.provider_charge_plan._code_catalog_rate_card",
         lambda **_kwargs: pytest.fail("Receipt replaced by rates"),

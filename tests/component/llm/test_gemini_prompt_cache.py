@@ -22,6 +22,7 @@ from framework.billing.provider_charge_plan import ProviderChargePlan, _code_cat
 from framework.billing.provider_receipts import provider_for_model, requires_exact_provider_cost_receipt
 from framework.llm.capacity import ProviderCapacity
 from framework.llm.litellm_service import LiteLLMService
+from tests.fixtures.fake_llm import in_memory_tenant_llm
 from tools.wiki.wiki_tools import load_wiki
 
 _MODEL = "gemini/gemini-3.5-flash-lite"
@@ -76,16 +77,10 @@ def _non_stream_dispatch():
     )
     with (
         patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-        patch(
-            "framework.llm.litellm_service.resolve_tenant_litellm_credentials", new=AsyncMock(return_value=credentials)
-        ),
+        in_memory_tenant_llm(credentials=credentials),
         patch(
             "framework.billing.provider_charge_plan.capture_provider_charge_plan",
             new=AsyncMock(return_value=_local_charge_plan()),
-        ),
-        patch(
-            "framework.llm.litellm_service.admit_llm_request",
-            new=AsyncMock(return_value=None),
         ),
         patch("framework.services.llm_request_snapshot_service.record_llm_request_snapshot", new=AsyncMock()),
         patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()) as usage_event,

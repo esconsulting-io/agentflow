@@ -15,10 +15,13 @@ import pytest
 from framework.agents.agent import Agent
 from framework.billing.errors import ProviderCostReceiptMissingError
 from framework.llm.litellm_service import LiteLLMService, LLMProtocolError, RedactedProviderDiagnosticError
+from framework.llm.model_registry import ModelSpec
 from framework.llm.providers import responses
 from framework.llm.reasoning import ReasoningConfig
 from framework.models.enums import CACHED_TOOL_RESULT_KEY, MessageRole
+from framework.utils.async_tasks import drain_background_tasks
 from tests.fixtures.agent_chat import model_turn_inputs
+from tests.fixtures.fake_llm import active_fake_tenant_llm, in_memory_tenant_llm
 from tests.fixtures.llm_clock import fake_llm_clock
 
 
@@ -87,25 +90,15 @@ def mocked_non_stream_responses(
         _attach_required_provider_receipt(fake_result, model=model)
     with (
         patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-        patch(
-            "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform"))),
-        ),
-        patch(
-            "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
-            new=AsyncMock(
-                return_value=SimpleNamespace(
-                    params={},
-                    billing_scope_id="billing-scope-test",
-                    credential_version_id="credential-version-test",
-                    billing_scope_kind="platform",
-                    pricing_authorization="standard_list",
-                )
+        in_memory_tenant_llm(
+            model=model,
+            credentials=SimpleNamespace(
+                params={},
+                billing_scope_id="billing-scope-test",
+                credential_version_id="credential-version-test",
+                billing_scope_kind="platform",
+                pricing_authorization="standard_list",
             ),
-        ),
-        patch(
-            "framework.llm.litellm_service.admit_llm_request",
-            new=AsyncMock(return_value=None),
         ),
         patch("framework.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
     ):
@@ -1564,8 +1557,6 @@ class TestCreateResponse:
         correctly, so non-``previous_response_id`` providers dispatch there.
         """
         service = LiteLLMService()
-        resolved_model = SimpleNamespace(model="anthropic/claude-sonnet-4-6", policy=SimpleNamespace(mode="platform"))
-        resolve_tenant_model = AsyncMock(return_value=resolved_model)
 
         async def fake_stream():
             yield SimpleNamespace(
@@ -1577,11 +1568,6 @@ class TestCreateResponse:
         fake_tenant_llm.credentials = _resolved_credentials()
         with (
             patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-            patch("framework.llm.litellm_service.resolve_tenant_model", new=resolve_tenant_model),
-            patch(
-                "framework.llm.litellm_service.admit_llm_request",
-                new=AsyncMock(return_value=SimpleNamespace(has_reservations=False)),
-            ),
             patch("framework.llm.providers.litellm_transport.install_shared_http_client"),
             patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
         ):
@@ -1611,7 +1597,7 @@ class TestCreateResponse:
 
             mock_litellm.acompletion.assert_called_once()
             mock_litellm.aresponses.assert_not_called()
-            resolve_tenant_model.assert_awaited_once()
+            assert len(fake_tenant_llm.model_calls) == 1
             call_kwargs = mock_litellm.acompletion.call_args[1]
             assert call_kwargs["model"] == "anthropic/claude-sonnet-4-6"
             assert call_kwargs["max_tokens"] == 200
@@ -1626,8 +1612,6 @@ class TestCreateResponse:
     async def test_openrouter_routes_to_chat_completions_and_never_aresponses(self, model, fake_tenant_llm):
         """OpenRouter is chat-only: create_response falls back to acompletion()."""
         service = LiteLLMService()
-        resolved_model = SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform"))
-        resolve_tenant_model = AsyncMock(return_value=resolved_model)
 
         async def fake_stream():
             yield SimpleNamespace(
@@ -1643,7 +1627,6 @@ class TestCreateResponse:
         fake_tenant_llm.credentials = _resolved_credentials()
         with (
             patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-            patch("framework.llm.litellm_service.resolve_tenant_model", new=resolve_tenant_model),
             patch("framework.llm.providers.litellm_transport.install_shared_http_client"),
             patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
         ):
@@ -1669,7 +1652,7 @@ class TestCreateResponse:
 
             mock_litellm.acompletion.assert_called_once()
             mock_litellm.aresponses.assert_not_called()
-            resolve_tenant_model.assert_awaited_once()
+            assert len(fake_tenant_llm.model_calls) == 1
             call_kwargs = mock_litellm.acompletion.call_args.kwargs
             assert call_kwargs["model"] == model
             assert call_kwargs["stream"] is True
@@ -2097,9 +2080,9 @@ class TestCreateResponse:
 
         with (
             mocked_non_stream_responses(fake_result) as mock_litellm,
-            patch(
-                "framework.llm.litellm_service._resolve_dispatch_credentials",
-                new=AsyncMock(side_effect=resolve_credentials),
+            # Each context expression is evaluated after the previous one is entered, so the fake is installed.
+            patch.object(
+                active_fake_tenant_llm(), "resolve_litellm_credentials", side_effect=resolve_credentials
             ) as credential_lookup,
             patch(
                 "framework.llm.providers.litellm_transport.shared_request_client",
@@ -2413,7 +2396,7 @@ class TestCreateResponse:
             mock_litellm.aresponses.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_non_stream_cost_uses_effective_service_tier(self, fake_tenant_llm):
+    async def test_non_stream_cost_uses_effective_service_tier(self, fake_tenant_llm, recorded_metrics):
         """Responses API cost attribution uses the provider-reported tier when present."""
         service = LiteLLMService()
         fake_result = SimpleNamespace(
@@ -2432,9 +2415,7 @@ class TestCreateResponse:
         fake_tenant_llm.credentials = _resolved_credentials()
         with (
             patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-            patch("framework.llm.litellm_service.service_tier_for_model", return_value="flex"),
             patch("framework.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as usage_event,
-            patch("framework.llm.litellm_service._emit_llm_histograms_async") as emit_metrics,
         ):
             mock_litellm.aresponses = AsyncMock(return_value=fake_result)
             mock_litellm.num_retries = 3
@@ -2450,14 +2431,14 @@ class TestCreateResponse:
                 service_tier="priority",
                 response_metadata={},
             )
+            await drain_background_tasks(timeout=1.0)
 
-        assert mock_litellm.aresponses.call_args.kwargs["service_tier"] == "flex"
-        emitted_histograms = [call.kwargs["histograms"] for call in emit_metrics.call_args_list]
-        assert any("llm.completion_seconds" in histograms for histograms in emitted_histograms)
-        assert all("llm.ttft_seconds" not in histograms for histograms in emitted_histograms)
+        assert mock_litellm.aresponses.call_args.kwargs["service_tier"] == "priority"
+        assert "llm.completion_seconds" in recorded_metrics.histogram_names()
+        assert "llm.ttft_seconds" not in recorded_metrics.histogram_names()
         usage_event.assert_awaited_once()
         pricing_basis = usage_event.await_args.kwargs["pricing_basis"]
-        assert pricing_basis["requested_service_tier"] == "flex"
+        assert pricing_basis["requested_service_tier"] == "priority"
         assert pricing_basis["actual_service_tier"] == "default"
         assert pricing_basis["provider_reported_service_tier"] == "default"
         assert pricing_basis["service_tier_source"] == "provider"
@@ -2542,10 +2523,6 @@ class TestCreateResponse:
 
         with (
             patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-            patch(
-                "framework.llm.litellm_service.admit_llm_request",
-                new=AsyncMock(return_value=SimpleNamespace(has_reservations=False)),
-            ),
             patch("framework.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as usage_event,
         ):
             mock_litellm.aresponses = AsyncMock(return_value=fake_result)
@@ -2683,17 +2660,8 @@ class TestCreateResponse:
         service = LiteLLMService()
         context = SimpleNamespace(user_id="auth0|alice")
         fake_tenant_llm.model = "openai/gpt-5.4"
-        with (
-            patch(
-                "framework.llm.litellm_service.admit_llm_request",
-                new=AsyncMock(return_value=SimpleNamespace(has_reservations=False)),
-            ),
-            patch(
-                "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
-                new=AsyncMock(side_effect=RuntimeError("key lookup failed")),
-            ),
-            pytest.raises(RuntimeError, match="key lookup failed"),
-        ):
+        fake_tenant_llm.credentials_error = RuntimeError("key lookup failed")
+        with pytest.raises(RuntimeError, match="key lookup failed"):
             await service.create_response(
                 messages=[{"role": "user", "content": "hi"}],
                 model="openai/gpt-5.4",
@@ -3025,17 +2993,25 @@ class TestCreateResponse:
         model,
         supported_sampling_params,
         expected_top_p,
+        register_model_specs,
     ):
         """Only explicit discovered capability metadata may enable Top P."""
         service = LiteLLMService()
-        spec = SimpleNamespace(
-            supported_sampling_params=supported_sampling_params,
-            min_temperature=0.0,
-            max_temperature=2.0,
-            transport="responses",
-            reasoning_artifact="none",
-            reasoning_display="none",
-            native_compaction="responses_compact",
+        register_model_specs(
+            {
+                model: ModelSpec(
+                    name="Discovered sampling test model",
+                    context_window=100_000,
+                    provider="openai",
+                    cost_per_1k_tokens={"input": Decimal("0.001"), "output": Decimal("0.002")},
+                    supported_sampling_params=supported_sampling_params,
+                    min_temperature=0.0,
+                    max_temperature=2.0,
+                    released_at="2026-01-01",
+                    transport="responses",
+                    native_compaction="responses_compact",
+                )
+            }
         )
 
         async def fake_stream():
@@ -3050,9 +3026,6 @@ class TestCreateResponse:
 
         with (
             patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-            patch("framework.llm.litellm_service.get_model_spec", return_value=spec),
-            patch("framework.llm.litellm_service.get_model_context_window", return_value=100_000),
-            patch("framework.llm.litellm_service._capture_chat_charge_plan", new=AsyncMock(return_value=None)),
             patch("framework.observability.metrics.safe_increment") as mock_increment,
         ):
             mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
@@ -3520,12 +3493,6 @@ class TestCreateResponseLLMObs:
 
         fake_span = SimpleNamespace(set_tag=MagicMock(), set_tags=MagicMock(), set_metric=MagicMock())
         fake_llmobs_span = SimpleNamespace(span=fake_span)
-        annotation_prompts = []
-
-        @contextmanager
-        def fake_annotation_context(*, prompt=None, tags=None):  # noqa: ARG001
-            annotation_prompts.append(prompt)
-            yield None
 
         @contextmanager
         def fake_resp_span(*args, **kwargs):  # noqa: ARG001
@@ -3536,10 +3503,8 @@ class TestCreateResponseLLMObs:
 
         with (
             patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-            patch("framework.llm.litellm_service._llmobs_payloads_enabled", return_value=False),
             patch("framework.observability.llmobs.build_prompt_metadata", side_effect=AssertionError("prompt built")),
             patch("framework.observability.llmobs.build_input_data", side_effect=AssertionError("input built")),
-            patch("framework.observability.llmobs.annotation_context", side_effect=fake_annotation_context),
             patch(
                 "framework.observability.llmobs.start_llm_span", return_value=fake_llmobs_span
             ) as mock_start_llm_span,
@@ -3562,7 +3527,6 @@ class TestCreateResponseLLMObs:
             async for _ in stream:
                 pass
 
-        assert annotation_prompts == [{}]
         assert mock_start_llm_span.call_args.kwargs["input_data"] == []
 
     @pytest.mark.asyncio
@@ -3872,7 +3836,8 @@ class TestCreateResponseLLMObs:
                 return False
 
         fake_llmobs_span = SimpleNamespace(
-            span=SimpleNamespace(set_tag=MagicMock(), set_tags=MagicMock(), set_metric=MagicMock())
+            span=SimpleNamespace(set_tag=MagicMock(), set_tags=MagicMock(), set_metric=MagicMock()),
+            close=MagicMock(),
         )
         span_context = FakeSpanContext()
 
@@ -3891,7 +3856,6 @@ class TestCreateResponseLLMObs:
                 side_effect=fake_annotation_context,
             ),
             patch("framework.observability.llmobs.start_llm_span", return_value=fake_llmobs_span),
-            patch("framework.observability.llmobs.finish_llm_span"),
             patch("framework.observability.tracing.start_span", return_value=span_context),
             patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
         ):

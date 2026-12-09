@@ -21,6 +21,7 @@ from framework.services.outbox_handler_names import HANDLER_RECORD_LLM_USAGE
 from framework.services.outbox_handlers import register_default_outbox_handlers
 from framework.services.outbox_service import drain_outbox, enqueue_outbox
 from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
+from tests.fixtures.fake_llm import in_memory_tenant_llm
 
 
 async def _responses_provider_crash(*, tenant: str, usage_event_key: str, **_kwargs: object) -> None:
@@ -106,29 +107,13 @@ async def _run(action: str, tenant: str, payload_path: Path | None) -> None:
             mock_litellm.token_counter.return_value = 20
             with (
                 patch("framework.llm.providers.litellm_transport.litellm", mock_litellm),
-                patch.object(
-                    litellm_service,
-                    "resolve_tenant_model",
-                    new=AsyncMock(
-                        return_value=SimpleNamespace(
-                            model="openai/gpt-5.4-mini", policy=SimpleNamespace(mode="platform")
-                        )
-                    ),
+                in_memory_tenant_llm(
+                    credentials=ResolvedLiteLLMCredentials(
+                        billing_scope_id="crash-test-provider", credential_version_id="crash-test-credential"
+                    )
                 ),
-                patch.object(
-                    litellm_service,
-                    "resolve_tenant_litellm_credentials",
-                    new=AsyncMock(
-                        return_value=ResolvedLiteLLMCredentials(
-                            billing_scope_id="crash-test-provider", credential_version_id="crash-test-credential"
-                        )
-                    ),
-                ),
-                patch.object(
-                    litellm_service,
-                    "admit_llm_request",
-                    new=AsyncMock(return_value=None),
-                ),
+                patch("framework.llm.litellm_service.LLM_RATE_LIMIT_RPM_PER_TENANT", None),
+                patch("framework.llm.litellm_service.LLM_RATE_LIMIT_RPM_PER_USER", None),
                 patch("framework.services.llm_request_snapshot_service.record_llm_request_snapshot", new=AsyncMock()),
                 patch("framework.observability.llmobs.start_llm_span", return_value=MagicMock()),
                 patch("framework.observability.llmobs.annotate_llmobs_span"),

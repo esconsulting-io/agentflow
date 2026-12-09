@@ -292,9 +292,10 @@ def _assert_provider_request_setup(
 
 
 @pytest.fixture
-def trace_provider_credentials(monkeypatch):
-    credentials = ResolvedLiteLLMCredentials(billing_scope_id="trace-provider", credential_version_id="trace-version")
-    monkeypatch.setattr(litellm_service, "resolve_tenant_litellm_credentials", AsyncMock(return_value=credentials))
+def trace_provider_credentials(monkeypatch, fake_tenant_llm):
+    fake_tenant_llm.credentials = ResolvedLiteLLMCredentials(
+        billing_scope_id="trace-provider", credential_version_id="trace-version"
+    )
     monkeypatch.setattr(
         "framework.billing.dispatch_admission.arm_provider_dispatch_accounting", AsyncMock(return_value=None)
     )

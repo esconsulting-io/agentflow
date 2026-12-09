@@ -106,15 +106,13 @@ def test_emit_llm_histograms_async_swallows_scheduling_errors_off_loop():
     finally.
     """
 
-    def raise_scheduling_error(*args, **kwargs):  # noqa: ARG001
-        raise RuntimeError("no running event loop")
-
-    with patch.object(litellm_service, "fire_and_forget", side_effect=raise_scheduling_error):
-        # Must not raise even though fire_and_forget blew up.
-        _emit_llm_histograms_async(
-            model="openai/gpt-5.4",
-            histograms={"llm.input_tokens": 10.0},
-        )
+    with pytest.raises(RuntimeError, match="no running event loop"):
+        asyncio.get_running_loop()
+    # Must not raise even though scheduling the emission fails with no running loop.
+    _emit_llm_histograms_async(
+        model="openai/gpt-5.4",
+        histograms={"llm.input_tokens": 10.0},
+    )
 
 
 def test_emit_llm_histograms_async_closes_coroutine_on_scheduling_failure(recwarn):
@@ -126,19 +124,14 @@ def test_emit_llm_histograms_async_closes_coroutine_on_scheduling_failure(recwar
     import gc
     import warnings
 
-    def raise_scheduling_error(coro, **kwargs):  # noqa: ARG001
-        # Simulate create_task failing (e.g., no running loop). We
-        # receive the coroutine but do NOT await or close it — the
-        # helper must handle cleanup itself.
-        raise RuntimeError("no running event loop")
-
+    # No running loop here, so create_task fails without awaiting or closing
+    # the coroutine: the helper must handle cleanup itself.
     with warnings.catch_warnings():
         warnings.simplefilter("always")
-        with patch.object(litellm_service, "fire_and_forget", side_effect=raise_scheduling_error):
-            _emit_llm_histograms_async(
-                model="openai/gpt-5.4",
-                histograms={"llm.input_tokens": 10.0},
-            )
+        _emit_llm_histograms_async(
+            model="openai/gpt-5.4",
+            histograms={"llm.input_tokens": 10.0},
+        )
         # Force a GC pass so any still-referenced coroutine object
         # gets finalized. If the helper didn't close it, Python emits
         # a ``RuntimeWarning: coroutine '_emit' was never awaited``.
@@ -154,7 +147,7 @@ def test_emit_llm_histograms_async_closes_coroutine_on_scheduling_failure(recwar
 async def test_wrap_stream_with_metrics_fallback_token_counter_uses_to_thread():
     """When the provider omits usage, fallback counting must not block the loop.
 
-    We install a fake ``count_local_tokens`` that records whether it
+    We install a fake ``litellm.token_counter`` that records whether it
     ran on the main thread or a worker thread, and assert it ran off the
     main event loop thread (which is what ``asyncio.to_thread`` guarantees).
     """
@@ -164,7 +157,7 @@ async def test_wrap_stream_with_metrics_fallback_token_counter_uses_to_thread():
     observed_threads: list[threading.Thread] = []
     response_metadata: dict = {}
 
-    def fake_counter(*, model: str, messages: list[dict] | None = None, text: str | None = None) -> int:  # noqa: ARG001
+    def fake_counter(**_kwargs: Any) -> int:
         observed_threads.append(threading.current_thread())
         return 123
 
@@ -183,7 +176,7 @@ async def test_wrap_stream_with_metrics_fallback_token_counter_uses_to_thread():
     ctx.get_llm_metrics = MagicMock(return_value={})
 
     with (
-        patch.object(litellm_service, "count_local_tokens", side_effect=fake_counter),
+        patch("litellm.token_counter", side_effect=fake_counter),
         patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
     ):
         wrapped = service._wrap_stream_with_metrics(

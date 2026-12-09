@@ -162,7 +162,6 @@ async def test_stream_accounting_records_catalog_only_bare_served_model_canonica
     service._extract_stream_usage_tokens = AsyncMock(return_value=TokenUsage(10, 5, 0, 0, 0, 0, False, 0, True))
     with (
         patch("framework.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as record_usage,
-        patch("framework.llm.litellm_service._emit_llm_histograms_async"),
     ):
         await service._record_stream_usage_accounting(
             response_metadata={

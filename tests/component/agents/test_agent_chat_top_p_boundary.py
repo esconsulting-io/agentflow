@@ -26,6 +26,7 @@ from framework.services.tenant_llm_service import (
     TenantModelPolicy,
 )
 from tests.fixtures.agent_chat import model_turn_inputs
+from tests.fixtures.fake_llm import in_memory_tenant_llm
 
 
 async def test_agent_chat_omits_top_p_when_unavailable_choice_falls_back_to_unsupported_model(admitted_budget_context):
@@ -72,15 +73,12 @@ async def test_agent_chat_omits_top_p_when_unavailable_choice_falls_back_to_unsu
             patch.object(service, "create_response", wraps=service.create_response) as agent_request,
             patch("framework.llm.providers.litellm_transport.shared_request_client", return_value=client),
             patch("framework.llm.providers.chat.get_shared_http_client", return_value=client),
-            patch(
-                "framework.llm.litellm_service._resolve_dispatch_credentials",
-                new=AsyncMock(
-                    return_value=ResolvedLiteLLMCredentials(
-                        params={"api_key": "native-test-key"},
-                        billing_scope_id="native-test-scope",
-                        credential_version_id="native-test-version",
-                    )
-                ),
+            in_memory_tenant_llm(
+                credentials=ResolvedLiteLLMCredentials(
+                    params={"api_key": "native-test-key"},
+                    billing_scope_id="native-test-scope",
+                    credential_version_id="native-test-version",
+                )
             ),
             patch(
                 "framework.billing.dispatch_admission.arm_provider_dispatch_accounting",

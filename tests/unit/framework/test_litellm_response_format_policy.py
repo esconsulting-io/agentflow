@@ -1,5 +1,3 @@
-from unittest.mock import AsyncMock, patch
-
 import pytest
 
 from framework.llm.litellm_service import LiteLLMService
@@ -30,14 +28,13 @@ def _service() -> LiteLLMService:
 
 @pytest.mark.parametrize("method_name", ["create_chat_completion", "create_response"])
 @pytest.mark.parametrize("response_format", [{"type": "json_object"}, STRICT_RESPONSE_FORMAT])
-async def test_response_format_constrains_tenant_model_fallback(method_name: str, response_format: dict) -> None:
+async def test_response_format_constrains_tenant_model_fallback(
+    method_name: str, response_format: dict, fake_tenant_llm
+) -> None:
     service = _service()
-    resolve_model = AsyncMock(side_effect=RuntimeError("stop after policy resolution"))
+    fake_tenant_llm.model_error = RuntimeError("stop after policy resolution")
 
-    with (
-        patch("framework.llm.litellm_service.resolve_tenant_model", resolve_model),
-        pytest.raises(RuntimeError, match="stop after policy resolution"),
-    ):
+    with pytest.raises(RuntimeError, match="stop after policy resolution"):
         await getattr(service, method_name)(
             messages=[{"role": "user", "content": "Judge this draft"}],
             model="openai/gpt-5.4-mini",
@@ -47,13 +44,14 @@ async def test_response_format_constrains_tenant_model_fallback(method_name: str
             tenant_id="tenant-a",
         )
 
-    resolve_model.assert_awaited_once_with(
-        "tenant-a",
-        "openai/gpt-5.4-mini",
-        principal=None,
-        allow_fallback=True,
-        require_vision=False,
-        require_tools=False,
-        require_json_object=response_format["type"] == "json_object",
-        require_json_schema=response_format["type"] == "json_schema",
-    )
+    [call] = fake_tenant_llm.model_calls
+    assert (call.tenant_id, call.model) == ("tenant-a", "openai/gpt-5.4-mini")
+    expected = {
+        "principal": None,
+        "allow_fallback": True,
+        "require_vision": False,
+        "require_tools": False,
+        "require_json_object": response_format["type"] == "json_object",
+        "require_json_schema": response_format["type"] == "json_schema",
+    }
+    assert {key: call.kwargs[key] for key in expected} == expected

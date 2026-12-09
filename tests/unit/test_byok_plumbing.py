@@ -11,7 +11,6 @@ No database required -- all external dependencies are mocked.
 
 from collections import OrderedDict
 import contextlib
-from datetime import datetime, timezone
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock, call, patch
@@ -19,7 +18,6 @@ from unittest.mock import AsyncMock, MagicMock, Mock, call, patch
 import pytest
 from sqlalchemy.exc import IntegrityError
 
-from framework.billing.provider_charge_plan import ProviderChargePlan
 from framework.context.tool_context import clear_context, current_tenant_id
 from framework.llm.utils import extract_provider
 from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials, _TenantModelPolicyState
@@ -1234,16 +1232,12 @@ class TestKeyCaching:
 # ============================================================================
 
 
-class _BudgetSentinel(RuntimeError):
-    """Sentinel exception to short-circuit after budget check, capturing the resolved tenant_id."""
-
-    def __init__(self, tenant_id):
-        self.resolved_tenant_id = tenant_id
-        super().__init__("sentinel")
-
-
 async def _pass_through_resolved_model(_tenant_id, model, **_kwargs):
     return SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform"))
+
+
+class _ResolutionStop(RuntimeError):
+    """Stops a request at tenant model resolution, after its tenant_id is settled."""
 
 
 class TestAutoResolveTenantId:
@@ -1251,9 +1245,9 @@ class TestAutoResolveTenantId:
     Verify that create_chat_completion and create_response auto-resolve
     tenant_id from the ContextVar when not explicitly provided.
 
-    Strategy: mock admit_llm_request to raise a sentinel exception that
-    captures the tenant_id argument.  This lets us inspect the resolved
-    value without needing to mock the entire LLM call chain.
+    Strategy: the in-memory tenant model service records the tenant_id the
+    request resolves its model policy for, then stops the request there, so
+    no admission, pricing or provider call runs.
     """
 
     @pytest.fixture(autouse=True)
@@ -1262,41 +1256,10 @@ class TestAutoResolveTenantId:
         yield
         clear_context()
 
-    @pytest.fixture(autouse=True)
-    def _patch_resolve_tenant_model(self):
-        """`create_chat_completion` and `create_response` both run
-        `resolve_tenant_model` before reserving capacity. Patch it to a
-        pass-through so these tests don't hit the tenant DB."""
-        with (
-            patch(
-                "framework.llm.litellm_service.resolve_tenant_model",
-                new_callable=AsyncMock,
-                side_effect=_pass_through_resolved_model,
-            ),
-            patch(
-                "framework.llm.litellm_service._resolve_dispatch_credentials",
-                new_callable=AsyncMock,
-                return_value=_TEST_CREDENTIALS,
-            ),
-            patch(
-                "framework.billing.provider_charge_plan.capture_provider_charge_plan",
-                new_callable=AsyncMock,
-                return_value=ProviderChargePlan(
-                    installation_id="installation-test",
-                    billing_scope_id="billing-scope-test",
-                    credential_version_id="credential-version-test",
-                    provider="openai",
-                    operation="chat_completion",
-                    effective_at=datetime(2026, 9, 7, tzinfo=timezone.utc),
-                    request_dimensions={},
-                ),
-            ),
-        ):
-            yield
-
-    @staticmethod
-    def _budget_spy(tenant_id, context=None, response_metadata=None, reservation_amount=None):  # noqa: ARG004
-        raise _BudgetSentinel(tenant_id)
+    @pytest.fixture
+    def stopping_tenant_llm(self, fake_tenant_llm):
+        fake_tenant_llm.model_error = _ResolutionStop()
+        return fake_tenant_llm
 
     @staticmethod
     def _make_litellm_service():
@@ -1307,19 +1270,12 @@ class TestAutoResolveTenantId:
         svc.request_timeout = 60
         return svc
 
-    async def test_auto_resolve_from_context_var_chat(self):
+    async def test_auto_resolve_from_context_var_chat(self, stopping_tenant_llm):
         """create_chat_completion auto-resolves tenant_id from ContextVar."""
         svc = self._make_litellm_service()
         current_tenant_id.set("ctx-tenant-42")
 
-        with (
-            patch(
-                "framework.llm.litellm_service.admit_llm_request",
-                new_callable=AsyncMock,
-                side_effect=self._budget_spy,
-            ),
-            pytest.raises(_BudgetSentinel) as exc_info,
-        ):
+        with pytest.raises(_ResolutionStop):
             await svc.create_chat_completion(
                 messages=[{"role": "user", "content": "hello"}],
                 model="openai/gpt-5.4-mini",
@@ -1328,26 +1284,14 @@ class TestAutoResolveTenantId:
                 tenant_id=None,
             )
 
-        assert exc_info.value.resolved_tenant_id == "ctx-tenant-42"
+        assert [call.tenant_id for call in stopping_tenant_llm.model_calls] == ["ctx-tenant-42"]
 
-    async def test_auto_resolve_from_context_var_response(self):
+    async def test_auto_resolve_from_context_var_response(self, stopping_tenant_llm):
         """create_response auto-resolves tenant_id from ContextVar."""
         svc = self._make_litellm_service()
         current_tenant_id.set("ctx-tenant-99")
 
-        with (
-            patch(
-                "framework.llm.litellm_service.admit_llm_request",
-                new_callable=AsyncMock,
-                side_effect=self._budget_spy,
-            ),
-            patch(
-                "framework.llm.litellm_service.resolve_tenant_model",
-                new_callable=AsyncMock,
-                side_effect=_pass_through_resolved_model,
-            ),
-            pytest.raises(_BudgetSentinel) as exc_info,
-        ):
+        with pytest.raises(_ResolutionStop):
             await svc.create_response(
                 messages=[{"role": "user", "content": "hello"}],
                 model="openai/gpt-5.4-mini",
@@ -1356,21 +1300,14 @@ class TestAutoResolveTenantId:
                 tenant_id=None,
             )
 
-        assert exc_info.value.resolved_tenant_id == "ctx-tenant-99"
+        assert [call.tenant_id for call in stopping_tenant_llm.model_calls] == ["ctx-tenant-99"]
 
-    async def test_explicit_tenant_id_used_as_is(self):
+    async def test_explicit_tenant_id_used_as_is(self, stopping_tenant_llm):
         """When tenant_id is explicitly provided, ContextVar is NOT consulted."""
         svc = self._make_litellm_service()
         current_tenant_id.set("ctx-should-be-ignored")
 
-        with (
-            patch(
-                "framework.llm.litellm_service.admit_llm_request",
-                new_callable=AsyncMock,
-                side_effect=self._budget_spy,
-            ),
-            pytest.raises(_BudgetSentinel) as exc_info,
-        ):
+        with pytest.raises(_ResolutionStop):
             await svc.create_chat_completion(
                 messages=[{"role": "user", "content": "hello"}],
                 model="openai/gpt-5.4-mini",
@@ -1379,22 +1316,22 @@ class TestAutoResolveTenantId:
                 tenant_id="explicit-tenant",
             )
 
-        assert exc_info.value.resolved_tenant_id == "explicit-tenant"
+        assert [call.tenant_id for call in stopping_tenant_llm.model_calls] == ["explicit-tenant"]
 
-    async def test_missing_tenant_is_rejected_before_budget_or_provider_access(self):
+    async def test_missing_tenant_is_rejected_before_model_policy_or_provider_access(self, fake_tenant_llm):
         from framework.llm.litellm_service import LLMUsageAccountingError
 
         svc = self._make_litellm_service()
-        with patch("framework.llm.litellm_service.admit_llm_request", new_callable=AsyncMock) as budget:
-            with pytest.raises(LLMUsageAccountingError, match="requires a tenant_id"):
-                await svc.create_chat_completion(
-                    messages=[{"role": "user", "content": "hello"}],
-                    model="openai/gpt-5.4-mini",
-                    temperature=0.7,
-                    stream=False,
-                    tenant_id=None,
-                )
-            budget.assert_not_awaited()
+        with pytest.raises(LLMUsageAccountingError, match="requires a tenant_id"):
+            await svc.create_chat_completion(
+                messages=[{"role": "user", "content": "hello"}],
+                model="openai/gpt-5.4-mini",
+                temperature=0.7,
+                stream=False,
+                tenant_id=None,
+            )
+        assert fake_tenant_llm.model_calls == []
+        assert fake_tenant_llm.credential_calls == []
 
 
 # ============================================================================

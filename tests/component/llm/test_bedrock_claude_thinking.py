@@ -24,6 +24,7 @@ from framework.llm.providers.reasoning import fold_thinking_delta
 from framework.llm.reasoning import ReasoningConfig
 from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
 from tests.fixtures.bedrock_events import bedrock_event_frame
+from tests.fixtures.fake_llm import in_memory_tenant_llm
 
 BEDROCK_SONNET_5_5 = "bedrock/anthropic.claude-sonnet-5-5"
 
@@ -65,15 +66,12 @@ async def _native_service_io(*, stream_frames=None):
         with (
             patch("framework.llm.providers.chat.get_shared_http_client", return_value=client),
             patch("framework.llm.providers.litellm_transport.shared_request_client", return_value=None),
-            patch(
-                "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
-                new=AsyncMock(
-                    return_value=ResolvedLiteLLMCredentials(
-                        params={"aws_region_name": "us-east-1", "api_key": "fictional-test-bearer"},
-                        billing_scope_id="protocol-provider",
-                        credential_version_id="protocol-credential",
-                    )
-                ),
+            in_memory_tenant_llm(
+                credentials=ResolvedLiteLLMCredentials(
+                    params={"aws_region_name": "us-east-1", "api_key": "fictional-test-bearer"},
+                    billing_scope_id="protocol-provider",
+                    credential_version_id="protocol-credential",
+                )
             ),
             patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
         ):

@@ -423,7 +423,7 @@ def test_extract_cache_tokens_anthropic_responses_nested_creation():
 # ---------------------------------------------------------------------------
 
 
-async def test_create_chat_completion_tags_last_tool_for_anthropic(monkeypatch):
+async def test_create_chat_completion_tags_last_tool_for_anthropic(monkeypatch, fake_tenant_llm):
     """The normal native HTTP path tags the final tool and retains exact cache metrics."""
     captured = []
 
@@ -449,14 +449,8 @@ async def test_create_chat_completion_tags_last_tool_for_anthropic(monkeypatch):
     context = ExecutionContext(call_id="call_int_test", conversation_id="conv_int_test")
     model = "anthropic/claude-sonnet-4-5-20250929"
     monkeypatch.setattr("framework.services.llm_request_snapshot_service.record_llm_request_snapshot", AsyncMock())
-    monkeypatch.setattr(
-        "framework.llm.litellm_service.resolve_tenant_model",
-        AsyncMock(return_value=SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform"))),
-    )
-    monkeypatch.setattr(
-        "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
-        AsyncMock(return_value=ResolvedLiteLLMCredentials(params={"api_key": "test-key"})),
-    )
+    fake_tenant_llm.model = model
+    fake_tenant_llm.credentials = ResolvedLiteLLMCredentials(params={"api_key": "test-key"})
     usage_recorder = AsyncMock(return_value=True)
     monkeypatch.setattr("framework.billing.usage_recording.record_llm_usage_event", usage_recorder)
     legacy = AsyncMock(side_effect=AssertionError("Anthropic cache request reached LiteLLM"))
@@ -520,12 +514,7 @@ async def test_create_chat_completion_zero_cache_tokens_for_openai_no_hit(fake_t
 
     with (
         patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-        patch(
-            "framework.llm.litellm_service.admit_llm_request",
-            new=AsyncMock(return_value=SimpleNamespace(has_reservations=False)),
-        ),
         patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock(return_value=True)),
-        patch("framework.llm.litellm_service.get_model_context_window", return_value=128000),
     ):
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)
         await svc.create_chat_completion(

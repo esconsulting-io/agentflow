@@ -7,13 +7,15 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.billing import dispatch_admission, provider_charge_plan as charge_plans, provider_usage_pricing
+from framework.billing import provider_usage_pricing
 from framework.billing.attempt_price_snapshot import AttemptPriceSnapshot
+from framework.billing.dispatch_admission import arm_provider_dispatch_accounting
 from framework.billing.errors import ModelPricingMissingError
+from framework.billing.provider_charge_plan import capture_provider_charge_plan
 from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
 from framework.extensions import ExtensionModelPricingSource, register_platform_model_policy
 from framework.extensions.contributions import extension_contribution_registry
-from framework.llm.model_registry import ModelSpec
+from framework.llm.model_registry import ModelSpec, get_model_spec
 from framework.llm.providers import litellm_transport
 
 _MODEL = "bedrock/us.anthropic.claude-sonnet-4-6"
@@ -81,7 +83,7 @@ async def test_extension_pricing_is_primary_and_requires_exact_positive_access(m
     card_lookup = AsyncMock(side_effect=AssertionError("Pricing database read"))
     monkeypatch.setattr("sqlalchemy.ext.asyncio.create_async_engine", card_lookup)
 
-    plan = await charge_plans.capture_provider_charge_plan(
+    plan = await capture_provider_charge_plan(
         tenant_id="tenant-fabrikam",
         model=_MODEL,
         operation="chat_completion",
@@ -114,7 +116,7 @@ async def test_extension_pricing_fails_closed_when_exact_access_is_unknown(monke
     )
 
     with pytest.raises(litellm_service.LLMUsageAccountingError, match="not active or visible"):
-        await charge_plans.capture_provider_charge_plan(
+        await capture_provider_charge_plan(
             tenant_id="tenant-fabrikam",
             model=_MODEL,
             operation="chat_completion",
@@ -133,7 +135,7 @@ async def test_extension_pricing_accepts_legacy_scope_bound_credentials(monkeypa
     )
     credentials = _credentials()
     credentials.pricing_authorization = "scope_bound"
-    plan = await charge_plans.capture_provider_charge_plan(
+    plan = await capture_provider_charge_plan(
         tenant_id="tenant-fabrikam",
         model=_MODEL,
         operation="chat_completion",
@@ -158,7 +160,7 @@ async def test_registered_pricing_digest_rejects_later_schedule_mutation(monkeyp
     spec.cost_per_1k_tokens["input"] = Decimal("99")
 
     with pytest.raises(ModelPricingMissingError):
-        await charge_plans.capture_provider_charge_plan(
+        await capture_provider_charge_plan(
             tenant_id="tenant-fabrikam",
             model=_MODEL,
             operation="chat_completion",
@@ -217,7 +219,7 @@ async def test_extension_priced_dispatch_builds_matching_snapshot_before_dispatc
         "framework.billing.provider_charge_plan.get_tenant_llm_service",
         lambda: SimpleNamespace(get_bedrock_accessible_model_ids=AsyncMock(return_value=frozenset({_MODEL}))),
     )
-    plan = await charge_plans.capture_provider_charge_plan(
+    plan = await capture_provider_charge_plan(
         tenant_id="tenant-fabrikam",
         model=_MODEL,
         operation="chat_completion",
@@ -244,7 +246,7 @@ async def test_extension_priced_dispatch_builds_matching_snapshot_before_dispatc
     monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)
     subject = BudgetSubject(provider="fabrikam", subject_type="tenant", subject_id="tenant-fabrikam")
 
-    attempt = await dispatch_admission.arm_provider_dispatch_accounting(
+    attempt = await arm_provider_dispatch_accounting(
         tenant_id="tenant-fabrikam",
         model=_MODEL,
         usage_event_key="event-1",
@@ -268,14 +270,13 @@ async def test_extension_priced_dispatch_builds_matching_snapshot_before_dispatc
 
 
 async def test_success_pricing_uses_captured_schedule_after_registry_becomes_unavailable(monkeypatch) -> None:
-    from framework.llm import litellm_service
-
+    before_registration = extension_contribution_registry.snapshot()
     _register_priced_model()
     monkeypatch.setattr(
         "framework.billing.provider_charge_plan.get_tenant_llm_service",
         lambda: SimpleNamespace(get_bedrock_accessible_model_ids=AsyncMock(return_value=frozenset({_MODEL}))),
     )
-    plan = await charge_plans.capture_provider_charge_plan(
+    plan = await capture_provider_charge_plan(
         tenant_id="tenant-fabrikam",
         model=_MODEL,
         operation="chat_completion",
@@ -283,11 +284,9 @@ async def test_success_pricing_uses_captured_schedule_after_registry_becomes_una
         effective_at=datetime(2026, 9, 5, tzinfo=UTC),
         request_dimensions={"service_tier": "default"},
     )
-    monkeypatch.setattr(
-        litellm_service,
-        "get_model_spec",
-        lambda _model: (_ for _ in ()).throw(AssertionError("settlement reread the extension registry")),
-    )
+    # The extension unregisters: settlement must price from the captured plan, not reread the registry.
+    extension_contribution_registry.restore(before_registration)
+    assert get_model_spec(_MODEL) is None
 
     breakdown, estimated = provider_usage_pricing.cost_breakdown_for_exact_model(
         model_name=_MODEL,
@@ -321,7 +320,7 @@ async def test_future_extension_schedule_is_unavailable_in_listing_and_dispatch(
     )
     assert details[_MODEL].priceable is False
     with pytest.raises(ModelPricingMissingError):
-        await charge_plans.capture_provider_charge_plan(
+        await capture_provider_charge_plan(
             tenant_id="tenant-fabrikam",
             model=_MODEL,
             operation="chat_completion",

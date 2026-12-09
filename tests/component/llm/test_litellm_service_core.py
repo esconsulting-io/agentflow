@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from enum import Enum
 import json
+import logging
 from pathlib import Path
 import time
 from types import SimpleNamespace
@@ -33,6 +34,7 @@ from framework.llm.litellm_service import (
     REASONING_PROVENANCE_KEY,
     _fence_reasoning_artifacts,
     _strip_internal_message_keys,
+    normalize_llm_parameters,
 )
 from framework.llm.model_registry import (
     ResponsesAPIRequiredError,
@@ -48,6 +50,7 @@ from framework.llm.reasoning import (
 )
 from framework.models.enums import CACHED_TOOL_RESULT_KEY, USER_TURN_STARTED_AT_KEY
 from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS
+from tests.fixtures.fake_llm import in_memory_tenant_llm
 from tests.fixtures.llm_clock import fake_llm_clock
 from tests.fixtures.process_settings import configure_process_settings
 
@@ -243,6 +246,15 @@ def _protocol_service():
 
 
 @pytest.fixture()
+def recorded_admission(recorded_admission, monkeypatch):
+    """A generous per-tenant RPM limit, so every admitted request leaves a reservation to assert on."""
+    # The RPM limits are import-time settings; cq-contracts/config (CQ-114) owns their read path.
+    monkeypatch.setattr("framework.llm.litellm_service.LLM_RATE_LIMIT_RPM_PER_TENANT", 1_000_000)
+    monkeypatch.setattr("framework.llm.litellm_service.LLM_RATE_LIMIT_RPM_PER_USER", None)
+    return recorded_admission
+
+
+@pytest.fixture()
 def service(monkeypatch):
     """Protocol tests retain real pricing and substitute only durable usage delivery."""
     monkeypatch.setattr("framework.billing.usage_recording.record_llm_usage_event", AsyncMock(return_value=True))
@@ -303,22 +315,14 @@ async def test_create_chat_completion_handles_disabled_llmobs_payloads(service, 
             prompt_tokens_details=SimpleNamespace(cached_tokens=4),
         ),
     )
-    annotation_prompts = []
-
-    @contextlib.contextmanager
-    def fake_annotation_context(*, prompt=None, tags=None):  # noqa: ARG001
-        annotation_prompts.append(prompt)
-        yield None
 
     fake_tenant_llm.model = "openai/gpt-5.4"
     fake_tenant_llm.credentials = _resolved_credentials({})
 
     with (
         patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-        patch("framework.llm.litellm_service._llmobs_payloads_enabled", return_value=False),
         patch("framework.observability.llmobs.build_prompt_metadata", side_effect=AssertionError("prompt built")),
         patch("framework.observability.llmobs.build_input_data", side_effect=AssertionError("input built")),
-        patch("framework.observability.llmobs.annotation_context", side_effect=fake_annotation_context),
         patch("framework.observability.llmobs.start_llm_span", return_value=MagicMock()) as mock_start_llm_span,
         patch("framework.observability.llmobs.annotate_llmobs_span") as annotate,
         patch("framework.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
@@ -334,7 +338,6 @@ async def test_create_chat_completion_handles_disabled_llmobs_payloads(service, 
         )
 
     assert all("input_data" not in call.kwargs for call in annotate.call_args_list)
-    assert annotation_prompts == [{}]
     assert mock_start_llm_span.call_args.kwargs["input_data"] == []
 
 
@@ -464,16 +467,14 @@ async def test_strict_operation_cannot_remap_a_model_revoked_after_budget_select
 
 
 @pytest.mark.asyncio
-async def test_responses_only_model_is_rejected_before_budget_or_provider_dispatch(service, fake_tenant_llm):
+async def test_responses_only_model_is_rejected_before_budget_or_provider_dispatch(
+    service, fake_tenant_llm, recorded_admission
+):
     """Chat Completions must fail explicitly before any billable work starts."""
     fake_tenant_llm.model = "xai/grok-4.20-multi-agent-0309"
     fake_tenant_llm.credentials = _resolved_credentials({})
 
     with (
-        patch(
-            "framework.llm.litellm_service.admit_llm_request",
-            new=AsyncMock(return_value=None),
-        ) as reserve,
         patch.object(litellm_transport.litellm, "acompletion", new=AsyncMock()) as acompletion,
         pytest.raises(ResponsesAPIRequiredError, match="must be called through the Responses API"),
     ):
@@ -485,7 +486,7 @@ async def test_responses_only_model_is_rejected_before_budget_or_provider_dispat
             tenant_id="tenant-a",
         )
 
-    reserve.assert_not_awaited()
+    assert recorded_admission.reservations == []
     acompletion.assert_not_awaited()
 
 
@@ -883,7 +884,7 @@ async def test_streaming_fallback_token_counting_failure_surfaces_on_completed_t
     async def _fake_stream():
         yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="answer"))])
 
-    def _boom(*, model, messages=None, text=None):
+    def _boom(**_kwargs):
         raise ValueError("tiktoken exploded")
 
     wrapped = service._wrap_stream_with_metrics(
@@ -896,7 +897,7 @@ async def test_streaming_fallback_token_counting_failure_surfaces_on_completed_t
     )
 
     with (
-        patch("framework.llm.litellm_service.count_local_tokens", side_effect=_boom),
+        patch("litellm.token_counter", side_effect=_boom),
         patch("framework.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
         pytest.raises(StreamTokenCountingError),
     ):
@@ -1165,13 +1166,11 @@ async def test_missing_role_raises(service):
         ([], "no messages with a provider payload"),
     ],
 )
-async def test_invalid_chat_message_does_not_reserve_budget(service, messages, error, fake_tenant_llm):
+async def test_invalid_chat_message_does_not_reserve_budget(
+    service, messages, error, fake_tenant_llm, recorded_admission
+):
     fake_tenant_llm.model = "openai/gpt-5.4"
     with (
-        patch(
-            "framework.llm.litellm_service.admit_llm_request",
-            new=AsyncMock(return_value=None),
-        ) as reserve,
         pytest.raises(ValueError, match=error),
     ):
         await service.create_chat_completion(
@@ -1181,7 +1180,7 @@ async def test_invalid_chat_message_does_not_reserve_budget(service, messages, e
             temperature=0.7,
         )
 
-    reserve.assert_not_awaited()
+    assert recorded_admission.reservations == []
 
 
 @pytest.mark.asyncio
@@ -1194,13 +1193,11 @@ async def test_invalid_chat_message_does_not_reserve_budget(service, messages, e
         ([], "no messages with a provider payload"),
     ],
 )
-async def test_invalid_responses_message_does_not_reserve_budget(service, messages, error, fake_tenant_llm):
+async def test_invalid_responses_message_does_not_reserve_budget(
+    service, messages, error, fake_tenant_llm, recorded_admission
+):
     fake_tenant_llm.model = "openai/gpt-5.4"
     with (
-        patch(
-            "framework.llm.litellm_service.admit_llm_request",
-            new=AsyncMock(return_value=None),
-        ) as reserve,
         pytest.raises(ValueError, match=error),
     ):
         await service.create_response(
@@ -1210,21 +1207,19 @@ async def test_invalid_responses_message_does_not_reserve_budget(service, messag
             temperature=0.7,
         )
 
-    reserve.assert_not_awaited()
+    assert recorded_admission.reservations == []
 
 
 @pytest.mark.asyncio
-async def test_responses_rejects_arbitrary_enum_role_before_reserving_budget(service, fake_tenant_llm):
+async def test_responses_rejects_arbitrary_enum_role_before_reserving_budget(
+    service, fake_tenant_llm, recorded_admission
+):
     class Role(str, Enum):
         USER = "user"
 
     fake_tenant_llm.model = "openai/gpt-5.4"
 
     with (
-        patch(
-            "framework.llm.litellm_service.admit_llm_request",
-            new=AsyncMock(return_value=None),
-        ) as reserve,
         pytest.raises(ValueError, match="role must be one of"),
     ):
         await service.create_response(
@@ -1234,7 +1229,7 @@ async def test_responses_rejects_arbitrary_enum_role_before_reserving_budget(ser
             temperature=0.7,
         )
 
-    reserve.assert_not_awaited()
+    assert recorded_admission.reservations == []
 
 
 # ---------------------------------------------------------------------------
@@ -1310,6 +1305,7 @@ async def _chat_completion_request(
     resolved_model: str,
     *,
     top_p: float | None = 0.8,
+    temperature: float = 0.7,
     reasoning: ReasoningConfig = ReasoningConfig(mode="disabled"),
     **request_params: Any,
 ) -> tuple[dict, list[tuple[str, list[str] | None]]]:
@@ -1327,19 +1323,7 @@ async def _chat_completion_request(
     with (
         patch("framework.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
         patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
-        patch(
-            "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model=resolved_model, policy=SimpleNamespace(mode="platform"))),
-        ),
-        patch(
-            "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
-            new=AsyncMock(return_value=_resolved_credentials({})),
-        ),
-        patch(
-            "framework.llm.litellm_service.admit_llm_request",
-            new=AsyncMock(return_value=None),
-        ),
+        in_memory_tenant_llm(model=resolved_model, credentials=_resolved_credentials({})),
         patch(
             "framework.observability.metrics.safe_increment",
             side_effect=lambda metric, tags=None: safe_increment_calls.append((metric, tags)),
@@ -1349,7 +1333,7 @@ async def _chat_completion_request(
         await service.create_chat_completion(
             messages=[{"role": "user", "content": "hi"}],
             model=resolved_model,
-            temperature=0.7,
+            temperature=temperature,
             stream=False,
             top_p=top_p,
             frequency_penalty=0.5,
@@ -1541,13 +1525,15 @@ async def test_chat_completion_leaves_top_p_unset_when_no_override_is_requested(
 
 @pytest.mark.asyncio
 async def test_chat_capability_set_disables_only_unsupported_sampling_parameter(service):
+    # Normalization drops 0.7 as outside gpt-5.4's allowed range; 1.0 survives to the capability check.
     call_kwargs, safe_increment_calls = await _chat_completion_request(
         service,
         "openai/gpt-5.4",
+        temperature=1.0,
     )
 
     assert "top_p" not in call_kwargs
-    assert call_kwargs["temperature"] == 0.7
+    assert call_kwargs["temperature"] == 1.0
     assert call_kwargs["frequency_penalty"] == 0.5
     assert ("llm.param_dropped", ["param:top_p", "provider:openai"]) in safe_increment_calls
     assert ("llm.param_dropped", ["param:frequency_penalty", "provider:openai"]) not in safe_increment_calls
@@ -1597,18 +1583,7 @@ def _anthropic_dispatch(model="anthropic/claude-sonnet-4-5-20250929"):
     )
     with (
         patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-        patch(
-            "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform"))),
-        ),
-        patch(
-            "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
-            new=AsyncMock(return_value=_resolved_credentials({})),
-        ),
-        patch(
-            "framework.llm.litellm_service.admit_llm_request",
-            new=AsyncMock(return_value=None),
-        ),
+        in_memory_tenant_llm(model=model, credentials=_resolved_credentials({})),
     ):
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)
         yield mock_litellm
@@ -1640,7 +1615,9 @@ async def test_budget_mode_reaches_anthropic_as_a_native_thinking_budget(service
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("provider", ["anthropic", "openrouter"])
-async def test_budget_mode_is_validated_against_max_tokens_like_the_effort_path(service, provider):
+async def test_budget_mode_is_validated_against_max_tokens_like_the_effort_path(
+    service, provider, register_model_specs
+):
     """A budget that does not fit under max_tokens is rejected before dispatch."""
     model = "anthropic/claude-sonnet-4-5-20250929"
     spec = get_model_spec(model)
@@ -1649,10 +1626,9 @@ async def test_budget_mode_is_validated_against_max_tokens_like_the_effort_path(
         from dataclasses import replace
 
         model = "openrouter/test/reasoning-model"
-        spec = replace(spec, provider="openrouter", thinking_mechanism=None)
+        register_model_specs({model: replace(spec, provider="openrouter", thinking_mechanism=None)})
     with (
         _anthropic_dispatch(model) as mock_litellm,
-        patch("framework.llm.litellm_service.get_model_spec", return_value=spec),
         pytest.raises(ReasoningBudgetTooLargeError, match="must exceed reasoning budget 4096"),
     ):
         await service.create_chat_completion(
@@ -1744,12 +1720,12 @@ async def test_sub_agent_no_reasoning_effort_does_not_default_to_low(service, fa
 
 
 @pytest.mark.asyncio
-async def test_unknown_anthropic_model_rejects_explicit_reasoning_effort_before_reservation(service, fake_tenant_llm):
-    mock_reserve = AsyncMock()
+async def test_unknown_anthropic_model_rejects_explicit_reasoning_effort_before_reservation(
+    service, fake_tenant_llm, recorded_admission
+):
     fake_tenant_llm.model = "anthropic/claude-future-4-9"
 
     with (
-        patch("framework.llm.litellm_service.admit_llm_request", new=mock_reserve),
         pytest.raises(ValueError, match="known effective model capability"),
     ):
         await service.create_chat_completion(
@@ -1760,7 +1736,7 @@ async def test_unknown_anthropic_model_rejects_explicit_reasoning_effort_before_
             reasoning=ReasoningConfig.from_effort("medium"),
         )
 
-    mock_reserve.assert_not_awaited()
+    assert recorded_admission.reservations == []
 
 
 @pytest.mark.asyncio
@@ -1797,7 +1773,6 @@ async def test_anthropic_adaptive_thinking_mechanism_is_observable(
 
     with (
         patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
         patch("framework.observability.llmobs.annotate_llmobs_span") as mock_annotate_llmobs_span,
         patch("framework.observability.tracing.start_span") as mock_start_span,
     ):
@@ -1805,7 +1780,7 @@ async def test_anthropic_adaptive_thinking_mechanism_is_observable(
         await service.create_chat_completion(
             messages=[{"role": "user", "content": "hi"}],
             model=model,
-            temperature=0.3,
+            temperature=1.0,  # in range, so only the capability check (not normalization) omits it
             top_p=0.8,
             stream=False,
             reasoning=ReasoningConfig.from_effort(effort),
@@ -1839,7 +1814,7 @@ async def test_anthropic_adaptive_thinking_mechanism_is_observable(
 
 @pytest.mark.asyncio
 async def test_temperature_normalization_applied(service):
-    """normalize_llm_parameters is called and its output used for the request."""
+    """The normalized parameters are what dispatch sends: an out-of-range temperature is dropped."""
     from framework.llm.litellm_service import LiteLLMService
 
     messages = [{"role": "user", "content": "hello"}]
@@ -1855,14 +1830,7 @@ async def test_temperature_normalization_applied(service):
         usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
     )
 
-    def _normalize(_model_name, **params):
-        params["temperature"] = 0.42  # Override temperature
-        return params
-
-    with (
-        patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=_normalize),
-    ):
+    with patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm:
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)
         await svc.create_chat_completion(
             messages=messages,
@@ -1872,11 +1840,12 @@ async def test_temperature_normalization_applied(service):
         )
 
     call_kwargs = mock_litellm.acompletion.call_args
-    assert call_kwargs.kwargs.get("temperature") == 0.42
+    assert normalize_llm_parameters("openai/gpt-5.4", temperature=0.9) == {}
+    assert "temperature" not in call_kwargs.kwargs
 
 
 @pytest.mark.asyncio
-async def test_non_stream_completion_submits_priced_usage_payload(accounted_service, fake_tenant_llm):
+async def test_non_stream_completion_submits_priced_usage_payload(accounted_service, fake_tenant_llm, recorded_metrics):
     """Successful calls submit the exact priced/attributed payload to the durable accounting seam."""
     from framework.context.tool_context import current_auth_principal
     from framework.utils.async_tasks import drain_background_tasks
@@ -1913,7 +1882,6 @@ async def test_non_stream_completion_submits_priced_usage_payload(accounted_serv
                 "framework.billing.usage_recording._enqueue_llm_usage_event_payload",
                 new=AsyncMock(return_value=True),
             ) as submit_usage,
-            patch("framework.llm.litellm_service._emit_llm_histograms_async") as emit_metrics,
         ):
             mock_litellm.acompletion = AsyncMock(return_value=fake_response)
             result = await accounted_service.create_chat_completion(
@@ -1929,9 +1897,8 @@ async def test_non_stream_completion_submits_priced_usage_payload(accounted_serv
         current_auth_principal.reset(principal_token)
 
     assert result.choices[0].message.content == fake_response.choices[0].message.content
-    emitted_histograms = [call.kwargs["histograms"] for call in emit_metrics.call_args_list]
-    assert any("llm.completion_seconds" in histograms for histograms in emitted_histograms)
-    assert all("llm.ttft_seconds" not in histograms for histograms in emitted_histograms)
+    assert "llm.completion_seconds" in recorded_metrics.histogram_names()
+    assert "llm.ttft_seconds" not in recorded_metrics.histogram_names()
     from tests.fixtures.principals import canonical_test_user_id
 
     alice_user_id = canonical_test_user_id("auth0|alice")
@@ -2305,12 +2272,9 @@ async def test_non_stream_exact_receipt_provider_without_receipt_raises_and_reco
 async def test_create_chat_completion_propagates_credential_resolution_failure(service, fake_tenant_llm):
     context = SimpleNamespace(user_id="auth0|alice")
     fake_tenant_llm.model = "openai/gpt-5.4"
+    fake_tenant_llm.credentials_error = RuntimeError("key lookup failed")
     with (
         _authenticated_user("auth0|alice", "tenant-123"),
-        patch(
-            "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
-            new=AsyncMock(side_effect=RuntimeError("key lookup failed")),
-        ),
         pytest.raises(RuntimeError, match="key lookup failed"),
     ):
         await service.create_chat_completion(
@@ -2348,13 +2312,12 @@ def test_usage_agent_name_ignores_generic_event_metadata():
 
 
 @pytest.mark.asyncio
-async def test_admission_consumes_one_rate_limit_slot():
+async def test_admission_consumes_one_rate_limit_slot(recorded_admission):
     from framework.llm.litellm_service import admit_llm_request
 
-    with patch("framework.llm.litellm_service._check_llm_rate_limit_for_user", new=AsyncMock()) as rate_limit:
-        await admit_llm_request("tenant-123")
+    await admit_llm_request("tenant-123")
 
-    rate_limit.assert_awaited_once_with("tenant-123", None)
+    assert recorded_admission.tenants() == ["tenant-123"]
 
 
 @pytest.mark.asyncio
@@ -3636,7 +3599,7 @@ async def test_interrupted_terminal_drain_still_records_accounting(service, drai
 
 
 @pytest.mark.asyncio
-async def test_exhausted_slot_stream_is_not_read_again_by_terminal_billing(service):
+async def test_exhausted_slot_stream_is_not_read_again_by_terminal_billing(service, caplog):
     from framework.llm.litellm_service import _LLMSlotStream
 
     class ProviderStream:
@@ -3675,14 +3638,13 @@ async def test_exhausted_slot_stream_is_not_read_again_by_terminal_billing(servi
         charge_plan=_local_charge_plan("openai/gpt-5.4"),
         provider_dispatch_attempt=SimpleNamespace(attempt_id="dispatch-1", tenant_id="tenant-123"),
     )
-    with (
-        patch("framework.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as usage_event,
-        patch("framework.llm.litellm_service.logger.error") as errors,
-    ):
+    with patch("framework.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as usage_event:
         assert len([chunk async for chunk in wrapped]) == 1
-    assert not any(
-        call.kwargs.get("event") == "llm.stream.terminal_billing_drain_failed" for call in errors.call_args_list
-    )
+    assert not [
+        record
+        for record in caplog.records
+        if getattr(record, "event", None) == "llm.stream.terminal_billing_drain_failed"
+    ]
     assert provider.closed
     await _assert_semaphore_permits(semaphore, 1)
     usage_event.assert_awaited_once()
@@ -3754,7 +3716,7 @@ async def test_chat_snapshot_provider_request_records_the_wire_payload(service):
 
 
 @pytest.mark.asyncio
-async def test_unstarted_cancelled_stream_closes_without_error_and_retains_provider_accounting(service):
+async def test_unstarted_cancelled_stream_closes_without_error_and_retains_provider_accounting(service, caplog):
     """A background guardrail can cancel between provider dispatch and first iteration."""
     from framework.llm.litellm_service import _LLMSlotStream, _ManagedStream
     from framework.utils.async_tasks import drain_background_tasks
@@ -3794,15 +3756,12 @@ async def test_unstarted_cancelled_stream_closes_without_error_and_retains_provi
             pytest.fail("Cancelled stream exposed rejected model content")
 
     wrapped = _ManagedStream(metrics_stream, cleanup=slot, on_unstarted_close=close_unstarted)
-    with (
-        patch("framework.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as usage_event,
-        patch("framework.llm.litellm_service.logger.error") as errors,
-    ):
+    with patch("framework.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as usage_event:
         await wrapped.aclose()
         await drain_background_tasks(timeout=1)
         await wrapped.aclose()
 
-    errors.assert_not_called()
+    assert not [record for record in caplog.records if record.levelno >= logging.ERROR]
     assert closed.is_set()
     await _assert_semaphore_permits(semaphore, 1)
     usage_event.assert_awaited_once()

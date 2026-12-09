@@ -41,26 +41,18 @@ class TestAgentInitialization:
         # Verify agent uses the registered service
         assert agent.llm_service is mock_llm
 
-    def test_startup_reuses_transport_of_a_standalone_agent(self, isolated_service_registry, monkeypatch):
+    def test_startup_reuses_transport_of_a_standalone_agent(self, isolated_service_registry):
         from framework.bootstrap.startup import Application
         from framework.llm import litellm_service
 
         # A standalone agent can run before the ASGI application starts in the same process.
-        create = TestServiceFactory.create_mock_llm_service()
-        constructions = []
-
-        def build(*, request_timeout):
-            constructions.append(request_timeout)
-            return create
-
-        monkeypatch.setattr(litellm_service, "LiteLLMService", build)
         standalone = Agent(name="Standalone")
-        assert standalone.llm_service is create
+        assert isinstance(standalone.llm_service, litellm_service.LiteLLMService)
+        assert standalone.llm_service.request_timeout == litellm_service.LITELLM_TIMEOUT
         app = Application()
         app._create_litellm_service()
         assert app.llm_service is standalone.llm_service
         assert Agent(name="Hosted").llm_service is standalone.llm_service
-        assert constructions == [litellm_service.LITELLM_TIMEOUT]
 
     def test_agent_preserves_name_from_override_config(self, full_test_environment):  # noqa: ARG002
         """Explicit AgentConfig name must not be replaced by class-name fallback."""

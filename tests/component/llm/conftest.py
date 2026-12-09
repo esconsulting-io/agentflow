@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from tests.fixtures.fake_llm import fake_tenant_llm  # noqa: F401  # shared TEST-3 seam
+from tests.fixtures.fake_llm import fake_tenant_llm, recorded_admission, recorded_metrics  # noqa: F401  # TEST-3 seams
 
 
 @pytest.fixture(autouse=True)

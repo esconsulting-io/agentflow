@@ -40,7 +40,7 @@ ADAPTIVE_MODELS = [
 
 
 @pytest.fixture
-async def wire_call(monkeypatch):
+async def wire_call(monkeypatch, fake_tenant_llm):
     captured = []
 
     async def transport(request):
@@ -61,10 +61,7 @@ async def wire_call(monkeypatch):
         monkeypatch.setattr("framework.llm.providers.chat.get_shared_http_client", lambda: client)
         legacy_handler = Mock(side_effect=AssertionError("Native Anthropic initialized a LiteLLM HTTP handler"))
         monkeypatch.setattr("framework.llm.providers.litellm_transport.shared_request_client", legacy_handler)
-        monkeypatch.setattr(
-            "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
-            AsyncMock(return_value=ResolvedLiteLLMCredentials(params={"api_key": "native-test-key"})),
-        )
+        fake_tenant_llm.credentials = ResolvedLiteLLMCredentials(params={"api_key": "native-test-key"})
         monkeypatch.setattr("framework.services.llm_request_snapshot_service.record_llm_request_snapshot", AsyncMock())
         legacy = AsyncMock(side_effect=AssertionError("Native Anthropic entrypoint reached LiteLLM transport"))
         monkeypatch.setattr("framework.llm.providers.litellm_transport.litellm.acompletion", legacy)

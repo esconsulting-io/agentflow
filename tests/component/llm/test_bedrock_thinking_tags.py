@@ -1,4 +1,5 @@
 from decimal import Decimal
+import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -8,6 +9,7 @@ import pytest
 from framework.llm import model_registry
 from framework.llm.litellm_service import LiteLLMService
 from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
+from tests.fixtures.fake_llm import in_memory_tenant_llm
 
 # Recorded text deltas exercise public/reasoning projection and carry no provider usage receipt.
 pytestmark = pytest.mark.usefixtures("stream_pricing_stub")
@@ -102,21 +104,11 @@ async def _run_non_stream_completion_message(message: SimpleNamespace):
             patch.dict(model_registry._CANONICAL_REGISTRY, {model: spec}),
             patch("framework.llm.providers.chat.get_shared_http_client", return_value=client),
             patch("framework.llm.providers.litellm_transport.shared_request_client", return_value=None),
-            patch(
-                "framework.llm.litellm_service.resolve_tenant_model",
-                new=AsyncMock(return_value=SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform"))),
-            ),
-            patch(
-                "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
-                new=AsyncMock(
-                    return_value=ResolvedLiteLLMCredentials(
-                        params={"aws_region_name": "us-east-1", "api_key": "fictional-test-bearer"}
-                    )
+            in_memory_tenant_llm(
+                model=model,
+                credentials=ResolvedLiteLLMCredentials(
+                    params={"aws_region_name": "us-east-1", "api_key": "fictional-test-bearer"}
                 ),
-            ),
-            patch(
-                "framework.llm.litellm_service.admit_llm_request",
-                new=AsyncMock(return_value=SimpleNamespace(has_reservations=False)),
             ),
             patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
         ):
@@ -133,22 +125,26 @@ async def _run_non_stream_completion_message(message: SimpleNamespace):
     return result
 
 
+def _log_events(caplog, name):
+    return [record for record in caplog.records if getattr(record, "event", None) == name]
+
+
 @pytest.mark.asyncio
-async def test_bedrock_thinking_tags_are_split_from_public_text() -> None:
-    with patch("framework.llm.litellm_service.logger.info") as logger_info:
-        visible_text, reasoning_text = await _collect_wrapped_chunks(
-            "bedrock/us.amazon.nova-pro-v1:0",
-            [
-                _chunk("<thinking> I need to call the schedule tool. </thinking>\n\n"),
-                _chunk("Here are the classes you can book today."),
-            ],
-        )
+async def test_bedrock_thinking_tags_are_split_from_public_text(caplog) -> None:
+    caplog.set_level(logging.INFO, logger="agent_framework")
+    visible_text, reasoning_text = await _collect_wrapped_chunks(
+        "bedrock/us.amazon.nova-pro-v1:0",
+        [
+            _chunk("<thinking> I need to call the schedule tool. </thinking>\n\n"),
+            _chunk("Here are the classes you can book today."),
+        ],
+    )
 
     assert visible_text == "Here are the classes you can book today."
     assert reasoning_text == " I need to call the schedule tool. "
     assert "<thinking>" not in visible_text
     assert "</thinking>" not in visible_text
-    assert any(call.kwargs.get("event") == "llm.bedrock.thinking_tags_split" for call in logger_info.call_args_list)
+    assert _log_events(caplog, "llm.bedrock.thinking_tags_split")
 
 
 @pytest.mark.asyncio
@@ -298,23 +294,21 @@ async def test_non_thinking_bedrock_models_split_literal_thinking_tags(model: st
 
 
 @pytest.mark.asyncio
-async def test_bedrock_non_stream_completion_splits_thinking_tags_from_public_text() -> None:
+async def test_bedrock_non_stream_completion_splits_thinking_tags_from_public_text(caplog) -> None:
+    caplog.set_level(logging.INFO, logger="agent_framework")
     message = SimpleNamespace(
         content="<thinking>Plan the tool calls.</thinking>\n\nHere are the classes you can book.",
         tool_calls=None,
     )
 
-    with patch("framework.llm.litellm_service.logger.info") as logger_info:
-        result = await _run_non_stream_completion_message(message)
+    result = await _run_non_stream_completion_message(message)
     result_message = result.choices[0].message
 
     assert result_message.content == "Here are the classes you can book."
     assert result_message.reasoning_content == "Plan the tool calls."
-    split_logs = [
-        call for call in logger_info.call_args_list if call.kwargs.get("event") == "llm.bedrock.thinking_tags_split"
-    ]
+    split_logs = _log_events(caplog, "llm.bedrock.thinking_tags_split")
     assert len(split_logs) == 1
-    assert split_logs[0].kwargs["data"] == {
+    assert split_logs[0].data == {
         "model": "bedrock/amazon.nova-pro-v1:0",
         "operation": "chat_completion",
     }
@@ -335,41 +329,35 @@ async def test_bedrock_non_stream_completion_strips_empty_thinking_tags_from_pub
 
 
 @pytest.mark.asyncio
-async def test_bedrock_unclosed_thinking_tag_streams_remainder_as_reasoning_and_warns() -> None:
-    with patch("framework.llm.litellm_service.logger.warning") as logger_warning:
-        visible_text, reasoning_text = await _collect_wrapped_chunks(
-            "bedrock/us.amazon.nova-pro-v1:0",
-            [
-                _chunk("Answer: <thinking>secret plan"),
-                _chunk(" continues"),
-            ],
-        )
+async def test_bedrock_unclosed_thinking_tag_streams_remainder_as_reasoning_and_warns(caplog) -> None:
+    caplog.set_level(logging.INFO, logger="agent_framework")
+    visible_text, reasoning_text = await _collect_wrapped_chunks(
+        "bedrock/us.amazon.nova-pro-v1:0",
+        [
+            _chunk("Answer: <thinking>secret plan"),
+            _chunk(" continues"),
+        ],
+    )
 
     assert visible_text == "Answer: "
     assert reasoning_text == "secret plan continues"
-    unclosed_warnings = [
-        call
-        for call in logger_warning.call_args_list
-        if call.kwargs.get("event") == "llm.bedrock.thinking_tag_unclosed"
-    ]
+    unclosed_warnings = _log_events(caplog, "llm.bedrock.thinking_tag_unclosed")
     assert len(unclosed_warnings) == 1
-    assert unclosed_warnings[0].kwargs["data"] == {
+    assert unclosed_warnings[0].data == {
         "model": "bedrock/us.amazon.nova-pro-v1:0",
         "operation": "responses_api",
     }
 
 
 @pytest.mark.asyncio
-async def test_bedrock_closed_thinking_tag_does_not_warn() -> None:
-    with patch("framework.llm.litellm_service.logger.warning") as logger_warning:
-        await _collect_wrapped_chunks(
-            "bedrock/us.amazon.nova-pro-v1:0",
-            [_chunk("<thinking>plan</thinking>Final answer.")],
-        )
-
-    assert not any(
-        call.kwargs.get("event") == "llm.bedrock.thinking_tag_unclosed" for call in logger_warning.call_args_list
+async def test_bedrock_closed_thinking_tag_does_not_warn(caplog) -> None:
+    caplog.set_level(logging.INFO, logger="agent_framework")
+    await _collect_wrapped_chunks(
+        "bedrock/us.amazon.nova-pro-v1:0",
+        [_chunk("<thinking>plan</thinking>Final answer.")],
     )
+
+    assert not _log_events(caplog, "llm.bedrock.thinking_tag_unclosed")
 
 
 @pytest.mark.asyncio
@@ -404,18 +392,16 @@ async def test_bedrock_partial_tag_buffering_does_not_emit_empty_chunks() -> Non
 
 
 @pytest.mark.asyncio
-async def test_bedrock_non_stream_completion_unclosed_thinking_tag_routes_remainder_to_reasoning() -> None:
+async def test_bedrock_non_stream_completion_unclosed_thinking_tag_routes_remainder_to_reasoning(caplog) -> None:
+    caplog.set_level(logging.INFO, logger="agent_framework")
     message = SimpleNamespace(
         content="Here are your options.<thinking>never closed reasoning",
         tool_calls=None,
     )
 
-    with patch("framework.llm.litellm_service.logger.warning") as logger_warning:
-        result = await _run_non_stream_completion_message(message)
+    result = await _run_non_stream_completion_message(message)
     result_message = result.choices[0].message
 
     assert result_message.content == "Here are your options."
     assert result_message.reasoning_content == "never closed reasoning"
-    assert any(
-        call.kwargs.get("event") == "llm.bedrock.thinking_tag_unclosed" for call in logger_warning.call_args_list
-    )
+    assert _log_events(caplog, "llm.bedrock.thinking_tag_unclosed")

@@ -10,6 +10,7 @@ import sys
 
 import pytest
 
+from tests.fixtures.fake_llm import fake_tenant_llm, recorded_admission, recorded_metrics  # noqa: F401  # TEST-3 seams
 from tests.fixtures.hermetic import restrict_to_loopback
 
 

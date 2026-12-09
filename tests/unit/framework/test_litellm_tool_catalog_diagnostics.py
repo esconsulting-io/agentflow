@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -46,27 +44,17 @@ def test_tool_catalog_diagnostics_reject_non_json_tool_schemas() -> None:
 
 
 @pytest.mark.parametrize("method_name", ["create_chat_completion", "create_response"])
-async def test_tool_schema_validation_precedes_capacity_reservation(method_name: str) -> None:
+async def test_tool_schema_validation_precedes_capacity_reservation(
+    method_name: str, fake_tenant_llm, recorded_admission
+) -> None:
     from framework.llm.litellm_service import LiteLLMService
 
     service = LiteLLMService.__new__(LiteLLMService)
     service.default_model = "openai/gpt-5.5"
     service.request_timeout = 60
     tools = [{"type": "function", "name": "local_tool", "parameters": {"bad": object()}}]
-    require_tools_values: list[object] = []
 
-    async def _identity_model(_tenant_id: str, model: str, **_kwargs: object) -> SimpleNamespace:
-        require_tools_values.append(_kwargs["require_tools"])
-        return SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform"))
-
-    credentials = AsyncMock(side_effect=AssertionError("credentials must not be resolved"))
-    capacity = AsyncMock(side_effect=AssertionError("capacity must not be reserved"))
-    with (
-        patch("framework.llm.litellm_service.resolve_tenant_model", side_effect=_identity_model),
-        patch("framework.llm.litellm_service._resolve_dispatch_credentials", credentials),
-        patch("framework.llm.litellm_service.admit_llm_request", capacity),
-        pytest.raises(TypeError, match="not JSON serializable"),
-    ):
+    with pytest.raises(TypeError, match="not JSON serializable"):
         await getattr(service, method_name)(
             messages=[{"role": "user", "content": "hello"}],
             model="openai/gpt-5.5",
@@ -76,9 +64,9 @@ async def test_tool_schema_validation_precedes_capacity_reservation(method_name:
             tenant_id="tenant-a",
         )
 
-    credentials.assert_not_awaited()
-    capacity.assert_not_awaited()
-    assert require_tools_values == [True]
+    assert fake_tenant_llm.credential_calls == []
+    assert recorded_admission.reservations == []
+    assert [call.kwargs["require_tools"] for call in fake_tenant_llm.model_calls] == [True]
 
 
 def test_runtime_rejects_tool_catalog_for_non_tool_model(register_model_specs) -> None:

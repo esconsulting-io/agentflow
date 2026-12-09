@@ -9,9 +9,11 @@ import pytest
 
 from framework.billing import dispatch_admission, usage_recording
 from framework.llm.litellm_service import LiteLLMService, reasoning_provenance
-from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS, ResolvedTenantModel, TenantModelPolicy
+from framework.services import tenant_llm_service
+from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS
 from framework.vision.attachment_images import image_parts_as_references
 from tests.fixtures.bedrock_events import bedrock_event_frame
+from tests.fixtures.fake_llm import FakeTenantLLMService
 
 
 @pytest.mark.parametrize(
@@ -28,7 +30,6 @@ async def test_each_native_attempt_captures_the_encoded_body_before_sending(mode
 
 
 async def exercise_native_request_provenance(model, monkeypatch, *, persist=None, stream=True, on_snapshot=None):
-    from framework.llm import litellm_service
 
     receipts, wire, admitted = [], [], []
     requested_model = "openai/gpt-5.4-mini" if not stream else model
@@ -39,7 +40,7 @@ async def exercise_native_request_provenance(model, monkeypatch, *, persist=None
         admitted.append(kwargs["usage_event_key"])
         return await original_admit(**kwargs)
 
-    monkeypatch.setattr("framework.billing.dispatch_admission.arm_provider_dispatch_accounting", admit)
+    monkeypatch.setattr(dispatch_admission, "arm_provider_dispatch_accounting", admit)
     pixel = "dW5pcXVlLXByaXZhdGUtcGl4ZWxz"
     messages = [
         {
@@ -167,26 +168,20 @@ async def exercise_native_request_provenance(model, monkeypatch, *, persist=None
         monkeypatch.setattr("framework.services.llm_request_snapshot_service.record_llm_request_snapshot", record)
         # This fixture owns wire/provenance behavior, not execution-charge settlement.
         monkeypatch.setattr(usage_recording, "record_llm_usage_event", AsyncMock())
-        monkeypatch.setattr(
-            litellm_service,
-            "resolve_tenant_litellm_credentials",
-            AsyncMock(
-                return_value=SimpleNamespace(
-                    params={
-                        "api_key": "private-api-key",
-                        **({"aws_region_name": "us-east-1"} if model.startswith("bedrock/") else {}),
-                    },
-                    billing_scope_id="protocol-provider",
-                    credential_version_id="protocol-credential",
-                )
+        tenant_llm = FakeTenantLLMService(
+            model=model,
+            configured_providers=SUPPORTED_PROVIDER_IDS,
+            credentials=SimpleNamespace(
+                params={
+                    "api_key": "private-api-key",
+                    **({"aws_region_name": "us-east-1"} if model.startswith("bedrock/") else {}),
+                },
+                billing_scope_id="protocol-provider",
+                credential_version_id="protocol-credential",
             ),
         )
+        monkeypatch.setattr(tenant_llm_service, "get_tenant_llm_service", lambda: tenant_llm)
         service = LiteLLMService()
-        resolution = ResolvedTenantModel(
-            model=model, policy=TenantModelPolicy("platform", SUPPORTED_PROVIDER_IDS, frozenset())
-        )
-        resolver = AsyncMock(return_value=resolution)
-        monkeypatch.setattr(litellm_service, "resolve_tenant_model", resolver)
         metadata = {}
         dispatch = service.create_chat_completion if stream else service.create_response
         output = await dispatch(
@@ -196,8 +191,8 @@ async def exercise_native_request_provenance(model, monkeypatch, *, persist=None
             usage_event_key="native-attempt",
             response_metadata=metadata,
         )
-        resolver.assert_awaited_once()
-        litellm_service.resolve_tenant_litellm_credentials.assert_awaited_once()
+        assert len(tenant_llm.model_calls) == 1
+        assert len(tenant_llm.credential_calls) == 1
         if requested_model != model:
             assert metadata["model_fallback"] == {
                 "requested_model": requested_model,

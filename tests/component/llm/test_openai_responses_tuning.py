@@ -41,6 +41,7 @@ from framework.llm.service_tier import (
 )
 from framework.models.executable import ExecutionContext
 from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
+from tests.fixtures.fake_llm import active_fake_tenant_llm
 from tests.fixtures.process_settings import configure_process_settings, reset_process_settings
 
 
@@ -239,6 +240,12 @@ def _make_service() -> LiteLLMService:
     return svc
 
 
+@pytest.fixture(autouse=True)
+def _in_memory_tenant(fake_tenant_llm):
+    """Every request here resolves its tenant model and credentials in memory."""
+    return fake_tenant_llm
+
+
 @contextlib.contextmanager
 def _patched_response_call(captured_params: dict) -> Iterator[None]:
     async def _fake_aresponses(**kwargs):
@@ -250,17 +257,8 @@ def _patched_response_call(captured_params: dict) -> Iterator[None]:
 
         return _empty_stream()
 
-    with (
-        patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm_any,
-        patch(
-            "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
-            new=AsyncMock(return_value=ResolvedLiteLLMCredentials()),
-        ),
-        patch(
-            "framework.llm.litellm_service.admit_llm_request",
-            new=AsyncMock(return_value=SimpleNamespace(has_reservations=False)),
-        ),
-    ):
+    active_fake_tenant_llm().credentials = ResolvedLiteLLMCredentials()
+    with patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm_any:
         mock_litellm_any.aresponses = AsyncMock(side_effect=_fake_aresponses)
         yield
 
@@ -296,6 +294,7 @@ def _patched_chat_completion(
     from framework.llm.providers.chat import chat_adapter_for_model
     from framework.llm.providers.litellm_transport import LiteLLMChatAdapter
 
+    active_fake_tenant_llm().credentials = ResolvedLiteLLMCredentials(params=credential_params or {})
     with (
         patch(
             "framework.llm.providers.chat.chat_adapter_for_model",
@@ -305,14 +304,6 @@ def _patched_chat_completion(
         ),
         patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
         patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-        patch(
-            "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
-            new=AsyncMock(return_value=ResolvedLiteLLMCredentials(params=credential_params or {})),
-        ),
-        patch(
-            "framework.llm.litellm_service.admit_llm_request",
-            new=AsyncMock(return_value=SimpleNamespace(has_reservations=False)),
-        ),
     ):
         mock_litellm.acompletion = AsyncMock(side_effect=_fake_acompletion)
         yield
@@ -320,31 +311,20 @@ def _patched_chat_completion(
 
 @contextlib.contextmanager
 def _patched_service_dependencies(handler, *, model: str):
+    tenant = active_fake_tenant_llm()
+    tenant.model = model
+    tenant.credentials = ResolvedLiteLLMCredentials(
+        params={
+            "api_key": "synthetic-xai-key",
+            "base_url": "https://api.x.ai/v1",
+            "extra_headers": {"x-existing-header": "keep-me"},
+        }
+    )
     with (
         patch("framework.llm.providers.chat.get_shared_http_client", return_value=handler.client),
         patch(
             "framework.llm.providers.litellm_transport.shared_request_client",
             return_value=handler,
-        ),
-        patch(
-            "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform"))),
-        ),
-        patch(
-            "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
-            new=AsyncMock(
-                return_value=ResolvedLiteLLMCredentials(
-                    params={
-                        "api_key": "synthetic-xai-key",
-                        "base_url": "https://api.x.ai/v1",
-                        "extra_headers": {"x-existing-header": "keep-me"},
-                    }
-                )
-            ),
-        ),
-        patch(
-            "framework.llm.litellm_service.admit_llm_request",
-            new=AsyncMock(return_value=SimpleNamespace(has_reservations=False)),
         ),
         patch("framework.services.llm_request_snapshot_service.record_llm_request_snapshot", new=AsyncMock()),
         patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()) as usage_recorder,

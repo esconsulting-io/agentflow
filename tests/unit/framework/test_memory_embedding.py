@@ -62,9 +62,10 @@ async def test_existing_openai_vectors_remain_unchanged(monkeypatch):
 
 
 @pytest.mark.parametrize("embedding_priced", [True, False])
-async def test_memory_preflight_uses_materialized_embedding_card_without_paid_dispatch(monkeypatch, embedding_priced):
+async def test_memory_preflight_uses_materialized_embedding_card_without_paid_dispatch(
+    monkeypatch, embedding_priced, recorded_admission
+):
     from framework.billing.code_pricing import code_catalog_rate_card
-    from framework.llm import litellm_service
 
     card = (
         code_catalog_rate_card(model=DEFAULT_EMBEDDING_MODEL, provider="openai", operation="embedding")
@@ -76,7 +77,6 @@ async def test_memory_preflight_uses_materialized_embedding_card_without_paid_di
     resolve = AsyncMock(return_value=credentials)
     lookup = MagicMock(return_value=card)
     dispatch = AsyncMock()
-    reserve = AsyncMock()
     monkeypatch.setattr(embedding, "resolve_tenant_litellm_credentials", resolve)
     monkeypatch.setattr(
         embedding,
@@ -86,7 +86,8 @@ async def test_memory_preflight_uses_materialized_embedding_card_without_paid_di
     )
     monkeypatch.setattr("framework.billing.provider_charge_plan._code_catalog_rate_card", lookup)
     monkeypatch.setattr("framework.billing.dispatch_admission.arm_provider_dispatch_accounting", dispatch)
-    monkeypatch.setattr(litellm_service, "admit_llm_request", reserve)
+    # A tenant RPM limit is on, so an admission would reserve a slot in the recorded counter Redis.
+    monkeypatch.setattr("framework.llm.litellm_service.LLM_RATE_LIMIT_RPM_PER_TENANT", 1_000_000)
 
     if embedding_priced:
         await embedding.validate_memory_embedding_pricing("memory-tenant")
@@ -98,7 +99,7 @@ async def test_memory_preflight_uses_materialized_embedding_card_without_paid_di
     assert lookup.call_args.kwargs["operation"] == "embedding"
     assert lookup.call_args.kwargs["provider"] == "openai"
     dispatch.assert_not_awaited()
-    reserve.assert_not_awaited()
+    assert recorded_admission.reservations == []
 
 
 async def test_repeated_facts_are_embedded_once_without_changing_vector_order_or_aliasing(monkeypatch):

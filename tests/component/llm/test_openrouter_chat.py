@@ -20,7 +20,7 @@ from framework.services.tenant_llm_service import (
 
 
 @pytest.fixture
-async def send_chat(monkeypatch):
+async def send_chat(monkeypatch, fake_tenant_llm, recorded_admission):  # noqa: ARG001 - in-memory admission
     requests = []
 
     def respond(request):
@@ -34,13 +34,9 @@ async def send_chat(monkeypatch):
             },
         )
 
-    monkeypatch.setattr(
-        "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
-        AsyncMock(return_value=ResolvedLiteLLMCredentials(params={"api_key": "native-test-key"})),
-    )
+    fake_tenant_llm.credentials = ResolvedLiteLLMCredentials(params={"api_key": "native-test-key"})
     monkeypatch.setattr("framework.services.llm_request_snapshot_service.record_llm_request_snapshot", AsyncMock())
     monkeypatch.setattr("framework.billing.usage_recording.record_llm_usage_event", AsyncMock())
-    monkeypatch.setattr("framework.llm.litellm_service.admit_llm_request", AsyncMock(return_value=None))
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         monkeypatch.setattr("framework.llm.providers.chat.get_shared_http_client", lambda: client)
         monkeypatch.setattr("framework.llm.providers.litellm_transport.shared_request_client", lambda **_kwargs: client)
@@ -76,7 +72,7 @@ async def send_chat(monkeypatch):
     ],
 )
 async def test_openrouter_reasoning_is_encoded_once_at_provider_boundary(
-    monkeypatch,
+    register_model_specs,
     send_chat,
     reasoning_config,
     include_reasoning,
@@ -105,7 +101,7 @@ async def test_openrouter_reasoning_is_encoded_once_at_provider_boundary(
         ),
         released_at="2026-08-23",
     )
-    monkeypatch.setattr("framework.llm.litellm_service.get_model_spec", lambda *_args: spec)
+    register_model_specs({model: spec})
     wire = await send_chat(model, max_tokens=10000, reasoning=reasoning_config, include_reasoning=include_reasoning)
     assert "reasoning_effort" not in wire
     if expected_reasoning is None:

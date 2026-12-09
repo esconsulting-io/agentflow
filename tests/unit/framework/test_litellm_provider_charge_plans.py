@@ -5,8 +5,10 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.billing import provider_charge_plan as charge_plans, provider_usage_recording
+from framework.billing import provider_usage_recording
 from framework.billing.errors import ModelPricingMissingError
+from framework.billing.provider_charge_plan import capture_provider_charge_plan
+from framework.context.tool_context import current_tenant_id
 from framework.llm.capacity import ProviderCapacity
 
 
@@ -21,23 +23,14 @@ def _resolved_credentials(*, pricing_authorization="scope_bound"):
 
 
 @pytest.fixture(autouse=True)
-def isolate_provider_dispatch_intent(monkeypatch):
+def isolate_provider_dispatch_intent(fake_tenant_llm):
     # Existing tests below exercise explicitly configured scope-bound pricing.
-    with (
-        patch(
-            "framework.billing.dispatch_admission.arm_provider_dispatch_accounting",
-            new=AsyncMock(return_value=None),
-        ),
-        patch(
-            "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
-            new=AsyncMock(return_value=_resolved_credentials()),
-        ),
-        patch(
-            "framework.llm.litellm_service.admit_llm_request",
-            new=AsyncMock(return_value=None),
-        ),
+    fake_tenant_llm.credentials = _resolved_credentials()
+    with patch(
+        "framework.billing.dispatch_admission.arm_provider_dispatch_accounting",
+        new=AsyncMock(return_value=None),
     ):
-        yield
+        yield fake_tenant_llm
 
 
 @pytest.mark.parametrize(
@@ -56,7 +49,7 @@ async def test_standard_list_chat_captures_code_prices_without_rate_card_store(m
 
     store = AsyncMock(side_effect=AssertionError("Standard-list chat must not read persisted rate cards"))
     monkeypatch.setattr("sqlalchemy.ext.asyncio.create_async_engine", store)
-    plan = await charge_plans.capture_provider_charge_plan(
+    plan = await capture_provider_charge_plan(
         model=model,
         operation="chat_completion",
         credentials=_resolved_credentials(pricing_authorization="standard_list"),
@@ -100,7 +93,7 @@ async def test_charge_plan_captures_pricing_without_deployment_identity(monkeypa
     identity = platform_billing_identity(
         tenant_id="tenant-a", provider="openai", credential_components={"api_key": "test-key"}
     )
-    charge_plan = await charge_plans.capture_provider_charge_plan(
+    charge_plan = await capture_provider_charge_plan(
         model="openai/gpt-5.4",
         operation="chat_completion",
         credentials=SimpleNamespace(
@@ -145,7 +138,7 @@ async def test_gemini_charge_plan_uses_google_billing_provider(monkeypatch):
     )
     monkeypatch.setattr("framework.billing.provider_charge_plan._code_catalog_rate_card", lambda **_kwargs: card)
 
-    plan = await charge_plans.capture_provider_charge_plan(
+    plan = await capture_provider_charge_plan(
         model="gemini/gemini-3.5-flash-lite",
         operation="chat_completion",
         credentials=_resolved_credentials(),
@@ -182,7 +175,7 @@ async def test_direct_provider_charge_plan_rejects_incomplete_card_before_dispat
     monkeypatch.setattr("framework.billing.provider_charge_plan._code_catalog_rate_card", lambda **_kwargs: card)
 
     with pytest.raises(ModelPricingMissingError):
-        await charge_plans.capture_provider_charge_plan(
+        await capture_provider_charge_plan(
             model="openai/gpt-5.4-mini",
             operation="chat_completion",
             credentials=_resolved_credentials(),
@@ -351,10 +344,6 @@ async def test_chat_rejects_unresolved_rate_dimension_before_provider_dispatch(m
     service._provider_capacity = ProviderCapacity(1)
 
     with (
-        patch(
-            "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform"))),
-        ),
         patch("framework.services.llm_request_snapshot_service.record_llm_request_snapshot", new=AsyncMock()),
         patch("framework.billing.usage_recording.record_provider_attempt_failure", new=AsyncMock()),
         patch("framework.llm.providers.litellm_transport.litellm") as provider,
@@ -472,7 +461,7 @@ async def test_bedrock_profile_charge_plan_uses_dispatch_model_capabilities(monk
 
     monkeypatch.setattr("framework.billing.provider_charge_plan.get_model_spec", get_dispatch_model_spec)
 
-    plan = await charge_plans.capture_provider_charge_plan(
+    plan = await capture_provider_charge_plan(
         model=dispatch_model,
         operation="chat_completion",
         credentials=_resolved_credentials(),
@@ -571,7 +560,7 @@ async def test_long_aged_catalog_snapshot_does_not_block_dispatch(monkeypatch):
     )
     monkeypatch.setattr("framework.billing.provider_charge_plan._code_catalog_rate_card", lambda **_kwargs: card)
 
-    plan = await charge_plans.capture_provider_charge_plan(
+    plan = await capture_provider_charge_plan(
         model="gemini/gemini-3.5-flash-lite",
         operation="chat_completion",
         credentials=_resolved_credentials(),
@@ -582,19 +571,23 @@ async def test_long_aged_catalog_snapshot_does_not_block_dispatch(monkeypatch):
     assert plan.rate_card is card
 
 
-async def test_production_chat_rejects_tenantless_dispatch_before_provider(monkeypatch):
+@pytest.fixture
+def no_ambient_tenant():
+    """Run the test with no tenant bound to the request context."""
+    token = current_tenant_id.set(None)
+    yield
+    current_tenant_id.reset(token)
+
+
+async def test_production_chat_rejects_tenantless_dispatch_before_provider(no_ambient_tenant, fake_tenant_llm):
     from framework.llm import litellm_service
     from framework.llm.litellm_service import LiteLLMService
 
-    monkeypatch.setattr(litellm_service, "get_tenant_id", lambda: None)
     service = LiteLLMService.__new__(LiteLLMService)
     service.default_model = "openai/gpt-5.4"
     service.request_timeout = 60
 
-    resolve_model = AsyncMock()
-
     with (
-        patch("framework.llm.litellm_service.resolve_tenant_model", new=resolve_model),
         patch("framework.llm.providers.litellm_transport.litellm.acompletion", new=AsyncMock()) as provider_call,
         pytest.raises(litellm_service.LLMUsageAccountingError, match="requires a tenant_id"),
     ):
@@ -606,22 +599,18 @@ async def test_production_chat_rejects_tenantless_dispatch_before_provider(monke
             tenant_id=None,
         )
 
-    resolve_model.assert_not_awaited()
+    assert fake_tenant_llm.model_calls == []
     provider_call.assert_not_awaited()
 
 
-async def test_production_responses_rejects_tenantless_dispatch_before_provider(monkeypatch):
+async def test_production_responses_rejects_tenantless_dispatch_before_provider(no_ambient_tenant, fake_tenant_llm):
     from framework.llm import litellm_service
     from framework.llm.litellm_service import LiteLLMService
 
-    monkeypatch.setattr(litellm_service, "get_tenant_id", lambda: None)
     service = LiteLLMService.__new__(LiteLLMService)
     service.default_model = "openai/gpt-5.4"
     service.request_timeout = 60
-    resolve_model = AsyncMock()
-
     with (
-        patch("framework.llm.litellm_service.resolve_tenant_model", new=resolve_model),
         patch("framework.llm.providers.litellm_transport.litellm.aresponses", new=AsyncMock()) as provider_call,
         pytest.raises(litellm_service.LLMUsageAccountingError, match="requires a tenant_id"),
     ):
@@ -633,7 +622,7 @@ async def test_production_responses_rejects_tenantless_dispatch_before_provider(
             tenant_id=None,
         )
 
-    resolve_model.assert_not_awaited()
+    assert fake_tenant_llm.model_calls == []
     provider_call.assert_not_awaited()
 
 
@@ -646,7 +635,7 @@ async def test_raw_chat_usage_fails_when_usage_enqueue_does_not_commit():
         usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15),
     )
     record_usage = AsyncMock(return_value=False)
-    charge_plan = await charge_plans.capture_provider_charge_plan(
+    charge_plan = await capture_provider_charge_plan(
         model="openai/gpt-5.4",
         operation="chat_completion",
         credentials=SimpleNamespace(
