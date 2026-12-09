@@ -235,7 +235,10 @@ class QuestionManager:
         try:
             raw_response = await redis.get(response_key)
         except Exception as e:  # noqa: BLE001 - Redis is optional; fall back to timeout
-            logger.warning(f"Failed to peek Redis response for question {request_id} at timeout: {redact_text(str(e))}")
+            logger.warning(
+                f"Failed to peek Redis response for question {request_id} at timeout: {redact_text(str(e))}",
+                event="question.redis.response_peek_failed",
+            )
             return None
         if not raw_response:
             return None
@@ -243,7 +246,8 @@ class QuestionManager:
             return QuestionResponse.model_validate(json.loads(raw_response))
         except Exception as e:  # noqa: BLE001 - malformed payload should not block the timeout path
             logger.warning(
-                f"Failed to decode mirrored response for question {request_id} at timeout: {redact_text(str(e))}"
+                f"Failed to decode mirrored response for question {request_id} at timeout: {redact_text(str(e))}",
+                event="question.redis.response_decode_failed",
             )
             return None
 
@@ -272,7 +276,10 @@ class QuestionManager:
             self._detach_pending_state(state, executing_task=task)
             return
         if error := task.exception():
-            logger.error(f"Question {state.request.id} background task failed: {redact_text(str(error))}")
+            logger.error(
+                f"Question {state.request.id} background task failed: {redact_text(str(error))}",
+                event="question.background_task_failed",
+            )
             self._detach_pending_state(state, executing_task=task)
 
     def _detach_pending_state(
@@ -383,7 +390,10 @@ class QuestionManager:
         try:
             await redis.setex(request_key, request_ttl, request.model_dump_json())
         except Exception as e:  # noqa: BLE001 - Redis is optional; local futures remain authoritative
-            logger.warning(f"Failed to mirror question request {request.id} to Redis: {redact_text(str(e))}")
+            logger.warning(
+                f"Failed to mirror question request {request.id} to Redis: {redact_text(str(e))}",
+                event="question.redis.request_mirror_failed",
+            )
             return
 
         next_refresh = monotonic() + _REDIS_REQUEST_REFRESH_SECONDS
@@ -399,7 +409,8 @@ class QuestionManager:
                         response = QuestionResponse.model_validate(json.loads(raw_response))
                     except Exception as e:  # noqa: BLE001 - bad mirrored payload should not kill local waiters
                         logger.warning(
-                            f"Discarding malformed Redis response for question {request.id}: {redact_text(str(e))}"
+                            f"Discarding malformed Redis response for question {request.id}: {redact_text(str(e))}",
+                            event="question.redis.response_malformed",
                         )
                         with contextlib.suppress(Exception):
                             await redis.delete(response_key)
@@ -409,7 +420,10 @@ class QuestionManager:
                         logger.info(f"Question {request.id} answered via Redis by {response.responder}")
                     return
             except Exception as e:  # noqa: BLE001 - Redis outage should not break same-worker questions
-                logger.warning(f"Failed polling Redis response for question {request.id}: {redact_text(str(e))}")
+                logger.warning(
+                    f"Failed polling Redis response for question {request.id}: {redact_text(str(e))}",
+                    event="question.redis.response_poll_failed",
+                )
             await asyncio.sleep(_REDIS_POLL_INTERVAL_SECONDS)
 
     async def _respond_via_redis(
@@ -426,7 +440,8 @@ class QuestionManager:
             if settings.http_worker_count > 1:
                 logger.warning(
                     f"Question response miss for {request_id}: no local pending request and Redis is unavailable "
-                    "for cross-worker question responses."
+                    "for cross-worker question responses.",
+                    event="question.response.redis_unavailable",
                 )
             return False
 
@@ -435,12 +450,16 @@ class QuestionManager:
         try:
             raw_request = await redis.get(request_key)
         except Exception as e:  # noqa: BLE001 - response endpoint should degrade to normal 404
-            logger.warning(f"Failed to load Redis question request {request_id}: {redact_text(str(e))}")
+            logger.warning(
+                f"Failed to load Redis question request {request_id}: {redact_text(str(e))}",
+                event="question.redis.request_load_failed",
+            )
             return False
         if not raw_request:
             if settings.http_worker_count > 1:
                 logger.warning(
-                    f"Question response miss for {request_id}: no local pending request and no Redis mirror."
+                    f"Question response miss for {request_id}: no local pending request and no Redis mirror.",
+                    event="question.response.not_found",
                 )
             return False
 
@@ -450,6 +469,7 @@ class QuestionManager:
             logger.warning(
                 f"Discarding malformed Redis question request {request_id}; treating as unavailable: "
                 f"{redact_text(str(e))}",
+                event="question.redis.request_malformed",
             )
             return False
         if request.user_id and responder != request.user_id:
@@ -473,7 +493,10 @@ class QuestionManager:
                 return False
             await redis.setex(response_key, max(ttl, 1), response.model_dump_json())
         except Exception as e:  # noqa: BLE001 - caller should see failure rather than false success
-            logger.warning(f"Failed to persist Redis question response {request_id}: {redact_text(str(e))}")
+            logger.warning(
+                f"Failed to persist Redis question response {request_id}: {redact_text(str(e))}",
+                event="question.redis.response_persist_failed",
+            )
             return False
         if skipped:
             logger.info(f"Question {request_id} skipped by {responder} via Redis")
@@ -590,6 +613,7 @@ class QuestionManagers:
             logger.warning(
                 f"QuestionManager waiters are process-local; Redis mirroring is used when configured "
                 f"for cross-worker responses (configured_workers={worker_count}).",
+                event="question.manager.process_local_waiters",
             )
             self.multi_worker_warning_emitted = True
         return manager

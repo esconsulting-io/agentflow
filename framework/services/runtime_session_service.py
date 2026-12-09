@@ -272,28 +272,43 @@ async def resolve_runtime_context(
         mapping = await mapping_provider.resolve_tenant_mapping(principal=principal, scope=authoritative_scope)
     except PluginProviderNotFoundError as exc:
         if authoritative_scope is not None or mapping_failure_is_fatal:
-            logger.error(f"Runtime tenant mapping provider is unavailable: {exc}")
+            logger.error(
+                f"Runtime tenant mapping provider is unavailable: {exc}",
+                event="runtime_session.tenant_mapping.provider_missing",
+            )
             raise RuntimeSessionError(
                 status_code=503,
                 detail="Runtime tenant mapping is temporarily unavailable.",
             ) from exc
         warnings.append("tenant_mapping_provider_not_configured")
-        logger.warning(str(exc))
+        logger.warning(str(exc), event="runtime_session.tenant_mapping.provider_not_configured")
     except PluginProviderUnavailableError as exc:
-        logger.error(f"Runtime tenant mapping provider is unavailable: {exc}", exc_info=True)
+        logger.error(
+            f"Runtime tenant mapping provider is unavailable: {exc}",
+            exc_info=True,
+            event="runtime_session.tenant_mapping.provider_unavailable",
+        )
         raise RuntimeSessionError(
             status_code=503,
             detail="Runtime tenant mapping is temporarily unavailable.",
         ) from exc
     except Exception as exc:  # noqa: BLE001 - auth succeeded; tenant fallback remains useful when available
         if authoritative_scope is not None or mapping_failure_is_fatal:
-            logger.error(f"Runtime tenant mapping failed without a safe fallback: {exc}", exc_info=True)
+            logger.error(
+                f"Runtime tenant mapping failed without a safe fallback: {exc}",
+                exc_info=True,
+                event="runtime_session.tenant_mapping_failed",
+            )
             raise RuntimeSessionError(
                 status_code=503,
                 detail="Runtime tenant mapping is temporarily unavailable.",
             ) from exc
         warnings.append("tenant_mapping_failed")
-        logger.warning(f"Runtime tenant mapping failed, falling back when possible: {exc}", exc_info=True)
+        logger.warning(
+            f"Runtime tenant mapping failed, falling back when possible: {exc}",
+            exc_info=True,
+            event="runtime_session.tenant_mapping.fallback",
+        )
 
     if (require_tenant_mapping or authoritative_scope is not None) and mapping is None:
         raise RuntimeSessionError(
@@ -335,22 +350,28 @@ async def resolve_runtime_context(
                 scope_path = candidate_scope_path
         except PluginProviderNotFoundError as exc:
             warnings.append("scope_resolver_not_configured")
-            logger.warning(str(exc))
+            logger.warning(str(exc), event="runtime_session.scope_resolver.not_configured")
         except PluginProviderUnavailableError as exc:
-            logger.error(f"Runtime scope resolver is unavailable: {exc}", exc_info=True)
+            logger.error(
+                f"Runtime scope resolver is unavailable: {exc}",
+                exc_info=True,
+                event="runtime_session.scope_resolver.unavailable",
+            )
             raise RuntimeSessionError(
                 status_code=503,
                 detail="Runtime scope resolution is temporarily unavailable.",
             ) from exc
         except ValueError as exc:
-            logger.warning(f"Runtime scope validation failed: {exc}")
+            logger.warning(f"Runtime scope validation failed: {exc}", event="runtime_session.scope.validation_failed")
             raise RuntimeSessionError(
                 status_code=400,
                 detail="Runtime scope path is invalid.",
             ) from exc
         except Exception as exc:  # noqa: BLE001 - scoped requests still fail closed below
             warnings.append("scope_resolution_failed")
-            logger.warning(f"Runtime scope resolution failed: {exc}", exc_info=True)
+            logger.warning(
+                f"Runtime scope resolution failed: {exc}", exc_info=True, event="runtime_session.scope.resolve_failed"
+            )
 
     if authoritative_scope is not None and scope_path is None:
         raise RuntimeSessionError(
@@ -389,7 +410,11 @@ async def prepare_runtime_context(
                     # runtime sessions. Visibility requires both an immutable owner
                     # on the selected path and an explicit effective binding.
                 except Exception as exc:  # noqa: BLE001 - scoped authorization cannot fall back to tenant defaults
-                    logger.error(f"Runtime effective config resolution failed: {exc}", exc_info=True)
+                    logger.error(
+                        f"Runtime effective config resolution failed: {exc}",
+                        exc_info=True,
+                        event="runtime_session.effective_config.resolve_failed",
+                    )
                     raise RuntimeSessionError(
                         status_code=503,
                         detail="Runtime scoped policy could not be resolved.",
@@ -404,7 +429,11 @@ async def prepare_runtime_context(
                 if not isinstance(budget_context, BudgetContext):
                     raise ValueError("Missing runtime budget context")
             except Exception as exc:  # noqa: BLE001 - extension failures are an admission-boundary outage
-                logger.error(f"Runtime budget context resolution failed: {exc}", exc_info=True)
+                logger.error(
+                    f"Runtime budget context resolution failed: {exc}",
+                    exc_info=True,
+                    event="runtime_session.budget_context.resolve_failed",
+                )
                 raise RuntimeSessionError(
                     status_code=503,
                     detail="Runtime budget context could not be resolved.",
@@ -576,7 +605,11 @@ async def issue_runtime_session(
             profile_observed_at=profile_observed_at,
         )
     except Exception as exc:  # noqa: BLE001 - no token may outlive a failed generation write
-        logger.error(f"Runtime session snapshot persistence failed: {exc}", exc_info=True)
+        logger.error(
+            f"Runtime session snapshot persistence failed: {exc}",
+            exc_info=True,
+            event="runtime_session.snapshot_persist_failed",
+        )
         raise RuntimeSessionError(
             status_code=503,
             detail="Runtime session issuance is temporarily unavailable.",

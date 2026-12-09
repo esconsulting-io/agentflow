@@ -110,6 +110,7 @@ async def run_goal_wake_follow_up(record: GoalContinuationRequestRecord) -> Goal
                 "continuation_id": record.continuation_id,
                 "error": follow_up.error,
             },
+            event="goal.continuation.follow_up_failed",
         )
         await _record_follow_up_failure(record, follow_up.error)
         raise GoalWakeFollowUpError("Goal continuation follow-up run failed")
@@ -423,6 +424,7 @@ async def _record_follow_up_block(
             f"Failed to record blocked goal state after continuation follow-up failure "
             f"goal_id={record.snapshot.goal.id}: {redact_text(str(exc))}",
             exc_info=True,
+            event="goal.continuation.block_record_failed",
         )
         return None
 

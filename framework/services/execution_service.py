@@ -311,7 +311,8 @@ class ExecutionService:
             if missing_keys:
                 logger.warning(
                     f"Missing primary custom metrics for call_id={call_id}: {missing_keys} "
-                    "— metric row will be persisted without them"
+                    "— metric row will be persisted without them",
+                    event="execution.metrics.primary_missing",
                 )
 
         metric_data = ExecutionMetricData(
@@ -425,7 +426,10 @@ class ExecutionService:
             # Overwriting ``started_at`` on a row that already reached a
             # terminal state would rewrite a finished execution's duration, so
             # the lost race ends here rather than in the row.
-            logger.warning(f"Skipping run stamp for execution part {part_id!r}: status is {part.status!r}, not pending")
+            logger.warning(
+                f"Skipping run stamp for execution part {part_id!r}: status is {part.status!r}, not pending",
+                event="execution.run_stamp.not_pending",
+            )
             return None
         if part.started_at is None:
             raise ValueError(f"Queued execution part {part_id!r} has no started_at to measure the wait from")
@@ -503,7 +507,8 @@ class ExecutionService:
             # reached a terminal state would rewrite a finished execution's
             # duration, so the lost race ends here rather than in the row.
             logger.warning(
-                f"Skipping approval start stamp for execution part {part_id!r}: status is {part.status!r}, not pending"
+                f"Skipping approval start stamp for execution part {part_id!r}: status is {part.status!r}, not pending",
+                event="execution.approval_stamp.not_pending",
             )
             return None
         return await db.update_conversation_part(

@@ -302,6 +302,7 @@ async def _record_blocked_checkpoint(
             f"Failed to record blocked goal state after progress follow-up issue goal_id={snapshot.goal.id}: "
             f"{redact_text(str(exc))}",
             exc_info=True,
+            event="goal.progress.block_record_failed",
         )
         return None
 

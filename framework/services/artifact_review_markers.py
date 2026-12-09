@@ -148,7 +148,11 @@ def _artifact_preview(summarizer_name: str | None, content: Any) -> dict[str, An
     try:
         preview = get_summarizer(summarizer_name)(content)
     except Exception as e:  # noqa: BLE001 - preview is marker decoration only
-        logger.warning(f"Failed to summarize review artifact {summarizer_name!r}: {e}", exc_info=True)
+        logger.warning(
+            f"Failed to summarize review artifact {summarizer_name!r}: {e}",
+            exc_info=True,
+            event="artifact.review.summarize_failed",
+        )
         return None
     return preview if isinstance(preview, dict) else None
 

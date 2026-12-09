@@ -699,7 +699,9 @@ async def recommend_agent_lab_configurations(
             )
             reason = redact_text(detail, max_chars=512)
             logger.warning(
-                "Recommendation failed execution validation", data={"reason": reason, "attempt": attempt + 1}
+                "Recommendation failed execution validation",
+                data={"reason": reason, "attempt": attempt + 1},
+                event="agent_lab.recommendation.validation_failed",
             )
             if attempt == 1:
                 raise ValueError(

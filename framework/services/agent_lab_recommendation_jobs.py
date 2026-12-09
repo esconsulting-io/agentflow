@@ -58,6 +58,7 @@ async def remove_agent_lab_recommendation_evidence(session_id: str, evidence_par
         logger.exception(
             "Failed to remove Agent Lab recommendation evidence",
             data={"job_id": job_id, "session_id": session_id, "evidence_part_id": evidence_part_id},
+            event="agent_lab.recommendation.evidence_remove_failed",
         )
 
 
@@ -265,6 +266,7 @@ async def _finalize_failed_recommendation(
         logger.exception(
             "Failed to publish Agent Lab recommendation failure state",
             data={"job_id": ownership.job_id, "session_id": session_id, "attempt_id": attempt_id},
+            event="agent_lab.recommendation.failure_publish_failed",
         )
     await mark_failed(ownership, job_error)
 

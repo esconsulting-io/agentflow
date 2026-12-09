@@ -32,4 +32,5 @@ async def cancel_goal_external_wait_best_effort(*, workflow_run_id: str | None, 
             f"Failed to cancel workflow instance for goal continuation: {redact_text(str(exc))}",
             exc_info=True,
             data={"workflow_run_id": workflow_run_id},
+            event="goal.workflow.cancel_failed",
         )

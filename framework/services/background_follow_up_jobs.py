@@ -405,6 +405,7 @@ async def deliver_background_completion(
                 "tool_call_id": completion.tool_call_id,
                 "error_type": follow_up.error.get("error_type"),
             },
+            event="background_job.completion_follow_up.run_failed",
         )
         raise RuntimeError(str(error_message) if error_message else "unknown background follow-up failure")
     return "skipped" if follow_up.skipped else "completed"

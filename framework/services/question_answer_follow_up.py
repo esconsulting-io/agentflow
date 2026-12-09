@@ -78,6 +78,7 @@ async def enqueue_question_answer_follow_up_job(
             f"Failed to enqueue question answer follow-up job {job_id}: {redact_text(str(exc))}",
             exc_info=True,
             data={"job_id": job_id, "operation": metadata.operation},
+            event="question.follow_up.enqueue_failed",
         )
         raise
     return job_id

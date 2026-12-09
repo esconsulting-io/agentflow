@@ -250,7 +250,10 @@ class SettingsService:
             )
         except (ValueError, TypeError, RuntimeError) as e:
             if app_settings.DEV_AUTH_BYPASS:
-                logger.warning(f"Dev mode: returning default settings without persistence (error: {e})")
+                logger.warning(
+                    f"Dev mode: returning default settings without persistence (error: {e})",
+                    event="settings.get.dev_default_fallback",
+                )
                 return self._complete_settings({})
             raise
 
@@ -290,10 +293,13 @@ class SettingsService:
         except Exception as e:
             # In dev mode, just return merged settings without persisting
             if app_settings.DEV_AUTH_BYPASS:
-                logger.warning(f"Dev mode: returning merged settings without persisting (error: {e})")
+                logger.warning(
+                    f"Dev mode: returning merged settings without persisting (error: {e})",
+                    event="settings.update.dev_unpersisted",
+                )
                 merged = self._complete_settings(incoming_settings)
             else:
-                logger.error(f"Error updating user settings for {user_id}: {e}")
+                logger.error(f"Error updating user settings for {user_id}: {e}", event="settings.update_failed")
                 raise
         else:
             merged = self._complete_settings(updated.settings)
@@ -304,7 +310,10 @@ class SettingsService:
         try:
             invalidate_user_prompt_block_cache(tenant_id=tenant, user_id=user_id)
         except ValueError as e:
-            logger.warning(f"Failed to invalidate prompt-block cache for {user_id}: {e}")
+            logger.warning(
+                f"Failed to invalidate prompt-block cache for {user_id}: {e}",
+                event="settings.prompt_block_cache.invalidate_failed",
+            )
 
         return merged
 
@@ -333,7 +342,10 @@ class SettingsService:
         try:
             invalidate_user_prompt_block_cache(tenant_id=tenant, user_id=user_id)
         except ValueError as e:
-            logger.warning(f"Failed to invalidate prompt-block cache for {user_id}: {e}")
+            logger.warning(
+                f"Failed to invalidate prompt-block cache for {user_id}: {e}",
+                event="settings.prompt_block_cache.invalidate_failed",
+            )
 
         return merged
 

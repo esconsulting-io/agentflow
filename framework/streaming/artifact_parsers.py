@@ -162,7 +162,10 @@ async def _refresh_tenant_artifact_types_best_effort(tenant_id: str) -> None:
         async with asyncio.timeout(TENANT_ARTIFACT_TYPES_PRIME_TIMEOUT_SECONDS):
             await refresh_tenant_artifact_types(tenant_id)
     except (TimeoutError, RuntimeError, OSError, asyncpg.PostgresError, SQLAlchemyError) as exc:
-        logger.warning(f"Failed to prime artifact-type cache for tenant {tenant_id!r}: {exc}")
+        logger.warning(
+            f"Failed to prime artifact-type cache for tenant {tenant_id!r}: {exc}",
+            event="artifact.type_cache.prime_failed",
+        )
 
 
 async def prime_tenant_artifact_types_best_effort(tenant_id: str) -> None:
@@ -915,6 +918,6 @@ def parse_artifact_xml(artifact_type: str, xml_content: str, *, partial: bool = 
         return {"value": data}
 
     except (ExpatError, OSError, ValueError) as e:
-        logger.error(f"Failed to parse {artifact_type} artifact: {e}")
+        logger.error(f"Failed to parse {artifact_type} artifact: {e}", event="artifact.parse_failed")
         # Return raw content on parse error
         return {"raw_xml": xml_content, "parse_error": str(e)}

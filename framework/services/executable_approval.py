@@ -257,6 +257,7 @@ async def _restamp_execution_start_after_approval(
         logger.warning(
             f"Failed to restamp execution start after approval (call_id={call_id!r}): {e}",
             data={"call_id": call_id, "conversation_id": context.conversation_id},
+            event="execution.approval_restamp_failed",
         )
 
 

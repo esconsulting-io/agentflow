@@ -455,7 +455,10 @@ class SlackIntegrationService:
             try:
                 self._encryption = get_encryption_service()
             except ValueError as exc:
-                logger.warning(f"Encryption service not available for Slack installation storage: {exc}")
+                logger.warning(
+                    f"Encryption service not available for Slack installation storage: {exc}",
+                    event="slack_integration.encryption_unavailable",
+                )
                 raise ValueError(
                     "ENCRYPTION_KEY environment variable must be set to store Slack installation tokens."
                 ) from exc

@@ -180,7 +180,7 @@ async def _release_distributed_sse_slot(lease_token: _SSELeaseToken) -> bool:
     try:
         await redis.zrem(key, lease_id)
     except Exception as exc:  # noqa: BLE001 — caller may need to fail closed
-        logger.warning(f"Distributed SSE slot release failed: {exc}")
+        logger.warning(f"Distributed SSE slot release failed: {exc}", event="sse.distributed_slot_release_failed")
         return False
     try:
         active_count = int(await redis.zcard(key))
@@ -189,7 +189,9 @@ async def _release_distributed_sse_slot(lease_token: _SSELeaseToken) -> bool:
         else:
             await redis.expire(key, _DISTRIBUTED_SSE_SLOT_TTL_SECONDS)
     except Exception as exc:  # noqa: BLE001 — stale-lease cleanup is the backstop
-        logger.warning(f"Distributed SSE slot cleanup failed after release: {exc}")
+        logger.warning(
+            f"Distributed SSE slot cleanup failed after release: {exc}", event="sse.distributed_slot_cleanup_failed"
+        )
     return True
 
 

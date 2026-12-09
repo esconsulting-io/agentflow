@@ -79,7 +79,7 @@ async def test_regular_file_upload_observes_failure_after_timeout(tmp_path, monk
     service = S3Service("acme")
     service.s3_client = _FailingSlowClient()
     logged = asyncio.Event()
-    warning = Mock(side_effect=lambda _message: logged.set())
+    warning = Mock(side_effect=lambda _message, **_kwargs: logged.set())
     monkeypatch.setitem(module.DEFAULT_TIMEOUTS, "general", 0.01)
     monkeypatch.setattr(module.logger, "warning", warning)
 
@@ -95,6 +95,7 @@ async def test_regular_file_upload_observes_failure_after_timeout(tmp_path, monk
     assert "key=temp/operation/source.txt" in log_message
     assert "error_type=RuntimeError" in log_message
     assert "late failure details" not in log_message
+    assert warning.call_args.kwargs == {"event": "s3.upload.failed_after_detach"}
 
 
 async def test_regular_file_upload_observes_failure_after_cancellation(tmp_path, monkeypatch) -> None:
@@ -112,7 +113,7 @@ async def test_regular_file_upload_observes_failure_after_cancellation(tmp_path,
     service = S3Service("acme")
     service.s3_client = _FailingSlowClient()
     logged = asyncio.Event()
-    warning = Mock(side_effect=lambda _message: logged.set())
+    warning = Mock(side_effect=lambda _message, **_kwargs: logged.set())
     monkeypatch.setattr(module.logger, "warning", warning)
 
     upload = asyncio.create_task(service.upload_file(str(source), "temp", "operation", "source.txt"))
@@ -129,6 +130,7 @@ async def test_regular_file_upload_observes_failure_after_cancellation(tmp_path,
     assert "key=temp/operation/source.txt" in log_message
     assert "error_type=RuntimeError" in log_message
     assert "late failure details" not in log_message
+    assert warning.call_args.kwargs == {"event": "s3.upload.failed_after_detach"}
 
 
 async def test_regular_file_upload_still_returns_the_generated_key(tmp_path) -> None:

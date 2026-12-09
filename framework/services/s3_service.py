@@ -286,7 +286,8 @@ class S3Service:
                     if is_local_unsupported(error):
                         logger.warning(
                             f"Local S3 endpoint does not support {operation}; bucket={self.bucket_name}, "
-                            f"error_code={error_code}"
+                            f"error_code={error_code}",
+                            event="s3.local_endpoint.hardening_unsupported",
                         )
                         return
                     raise
@@ -306,7 +307,8 @@ class S3Service:
                     if is_local_unsupported(error):
                         logger.warning(
                             f"Local S3 endpoint does not support inspecting {operation}; "
-                            f"bucket={self.bucket_name}, error_code={error_code}"
+                            f"bucket={self.bucket_name}, error_code={error_code}",
+                            event="s3.local_endpoint.hardening_inspect_unsupported",
                         )
                         return False
                     raise
@@ -597,7 +599,8 @@ class S3Service:
             if error is not None:
                 logger.warning(
                     "S3 file upload failed after caller stopped waiting: "
-                    f"tenant={self.tenant}, key={pending.s3_key}, error_type={type(error).__name__}"
+                    f"tenant={self.tenant}, key={pending.s3_key}, error_type={type(error).__name__}",
+                    event="s3.upload.failed_after_detach",
                 )
 
         pending.completion.add_done_callback(observe)
@@ -738,7 +741,11 @@ class S3Service:
                 try:
                     os.remove(local_file_path)
                 except OSError:
-                    logger.warning("Failed to clean up temporary S3 download", exc_info=True)
+                    logger.warning(
+                        "Failed to clean up temporary S3 download",
+                        exc_info=True,
+                        event="s3.download.temp_cleanup_failed",
+                    )
             raise
         logger.info(f"Downloaded from S3: {s3_key}")
         return local_file_path
@@ -986,7 +993,8 @@ class S3Service:
             for err in errors:
                 logger.warning(
                     f"S3 batch delete error for KB '{kb_id}' "
-                    f"key={err.get('Key')!r}: {err.get('Code')} {err.get('Message')}"
+                    f"key={err.get('Key')!r}: {err.get('Code')} {err.get('Message')}",
+                    event="s3.batch_delete.key_failed",
                 )
             return len(batch) - len(errors)
 

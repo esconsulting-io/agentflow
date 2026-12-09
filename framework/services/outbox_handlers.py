@@ -150,12 +150,14 @@ async def _absorb_integrity_error(exc: IntegrityError, handler: str, payload: di
             logger.warning(
                 f"{handler} FK violation but conversation {conversation_id!r} exists; "
                 f"retrying (part_id={payload.get('part_id')!r})",
+                event="outbox.fk_violation.retrying",
             )
             return False
         logger.warning(
             f"{handler} dropped: referenced conversation "
             f"{conversation_id!r} no longer exists "
             f"(part_id={payload.get('part_id')!r})",
+            event="outbox.conversation_missing.dropped",
         )
         return True
     return False

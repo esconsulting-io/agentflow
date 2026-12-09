@@ -230,6 +230,7 @@ class ConversationTitleService:
             logger.error(
                 f"Error generating conversation title for {conversation_id}: {e}",
                 exc_info=True,
+                event="conversation_title_generation_failed",
             )
             if force:
                 # Failed refreshes retain the title and checkpoint so the next human send can retry.

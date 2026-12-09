@@ -1075,7 +1075,11 @@ class ArtifactService:
                     artifact_id, terminal_artifact_state(artifact.artifact_type, "error")
                 )
             except (OSError, DBAPIError, SQLAlchemyTimeoutError):
-                logger.warning(f"Failed to supersede rejected-draft artifact {artifact_id}", exc_info=True)
+                logger.warning(
+                    f"Failed to supersede rejected-draft artifact {artifact_id}",
+                    exc_info=True,
+                    event="artifact.supersede_failed",
+                )
 
     @staticmethod
     async def delete_artifact(artifact_id: str) -> bool:

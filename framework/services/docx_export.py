@@ -259,12 +259,17 @@ def _embed_chart(
     try:
         index = int(raw_index)
     except (TypeError, ValueError):
-        logger.warning("Chart sentinel missing data-index; rendering placeholder")
+        logger.warning(
+            "Chart sentinel missing data-index; rendering placeholder", event="docx_export.chart.index_missing"
+        )
         _add_placeholder(doc)
         return
 
     if index < 0 or index >= len(chart_specs):
-        logger.warning(f"Chart sentinel index {index} out of range; rendering placeholder")
+        logger.warning(
+            f"Chart sentinel index {index} out of range; rendering placeholder",
+            event="docx_export.chart.index_out_of_range",
+        )
         _add_placeholder(doc)
         return
 
@@ -309,13 +314,16 @@ def _embed_img(
         if src:
             logger.warning(
                 "Skipping <img> with non-attachment src in DOCX export "
-                f"(src={src[:80]!r}); only attachment:// URIs are embedded"
+                f"(src={src[:80]!r}); only attachment:// URIs are embedded",
+                event="docx_export.image.non_attachment_skipped",
             )
         return
 
     png_bytes = image_bytes_by_id.get(file_id) or b""
     if not png_bytes:
-        logger.warning(f"Attachment {file_id} unavailable for <img> embedding")
+        logger.warning(
+            f"Attachment {file_id} unavailable for <img> embedding", event="docx_export.image.attachment_unavailable"
+        )
         _add_image_placeholder(doc)
         return
 

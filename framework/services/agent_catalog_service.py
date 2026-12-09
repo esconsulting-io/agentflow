@@ -453,6 +453,7 @@ def _record_skipped_catalog_row(row: Any, exc: Exception) -> None:
     logger.error(
         redact_text(f"Skipping agent '{row['id']}' in /agents listing: {_skip_reason(exc)}"),
         exc_info=False,
+        event="agent_catalog.row_skipped",
     )
     safe_increment("agent_catalog.listing.row_skipped", tags=[f"reason:{type(exc).__name__}"])
 

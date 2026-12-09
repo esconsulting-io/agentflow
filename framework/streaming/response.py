@@ -312,6 +312,7 @@ class _SseEventStream:
                     logger.warning(
                         f"SSE connection timed out after {self.connection_timeout}s "
                         f"(root_call_id={self.last_root_call_id})",
+                        event="sse.connection_timeout",
                     )
                     yield self._terminal_frame(
                         TimeoutError(f"SSE connection timed out after {self.connection_timeout}s")
@@ -353,7 +354,7 @@ class _SseEventStream:
             await self._handle_stream_disconnect()
             raise
         except Exception as e:
-            logger.error(f"Error in SSE event stream: {e}", exc_info=True)
+            logger.error(f"Error in SSE event stream: {e}", exc_info=True, event="sse.stream_failed")
             self._record_sse_metric("increment", "sse.disconnects", tags=["reason:error"])
 
             # Send standardized error event using the tracked root call_id so the

@@ -413,9 +413,14 @@ class ApprovalManager:
                             logger.warning(
                                 f"Failed to notify the live owner that approval {request.id} was cancelled",
                                 exc_info=True,
+                                event="approval.cancel.owner_notify_failed",
                             )
             except Exception:  # noqa: BLE001 - one approval failure must not strand sibling cancellations
-                logger.warning(f"Failed to cancel approval {request.id} for execution {request.call_id}", exc_info=True)
+                logger.warning(
+                    f"Failed to cancel approval {request.id} for execution {request.call_id}",
+                    exc_info=True,
+                    event="approval.cancel_failed",
+                )
                 continue
             if resolved is not None and resolved.status == ApprovalStatus.CANCELLED:
                 cancelled.append(request)
@@ -480,7 +485,10 @@ class ApprovalManager:
         for request in requests:
             redis_request_exists = request_existence[request.id]
             if redis_request_exists is None:
-                logger.warning(f"Skipping orphan cleanup for approval {request.id}: Redis liveness check unavailable")
+                logger.warning(
+                    f"Skipping orphan cleanup for approval {request.id}: Redis liveness check unavailable",
+                    event="approval.orphan_cleanup.liveness_unavailable",
+                )
                 continue
             if redis_request_exists:
                 continue
@@ -495,14 +503,17 @@ class ApprovalManager:
         for request in orphan_candidates:
             claimed = orphan_claims[request.id]
             if claimed is None:
-                logger.warning(f"Skipping orphan cleanup for approval {request.id}: Redis orphan claim unavailable")
+                logger.warning(
+                    f"Skipping orphan cleanup for approval {request.id}: Redis orphan claim unavailable",
+                    event="approval.orphan_cleanup.claim_unavailable",
+                )
                 continue
             if not claimed:
                 continue
             if await self._mark_request_orphaned(request):
                 orphaned += 1
         if orphaned:
-            logger.warning(f"Marked {orphaned} orphaned approval request(s)")
+            logger.warning(f"Marked {orphaned} orphaned approval request(s)", event="approval.orphan_cleanup.marked")
         return orphaned
 
     async def _handle_request_timeout(
@@ -548,7 +559,7 @@ class ApprovalManager:
                         escalate_on_timeout,
                     )
                 )
-                logger.warning(f"Approval {request_id} escalated after timeout")
+                logger.warning(f"Approval {request_id} escalated after timeout", event="approval.timeout.escalated")
                 return
             await self._resolve_request(
                 request,
@@ -560,11 +571,12 @@ class ApprovalManager:
                     escalated=request.escalated,
                 ),
             )
-            logger.warning(f"Approval {request_id} timed out")
+            logger.warning(f"Approval {request_id} timed out", event="approval.timeout")
         except Exception:
             logger.error(
                 f"Approval timeout handler for {request_id} raised; future will be set in finally",
                 exc_info=True,
+                event="approval.timeout.handler_failed",
             )
         finally:
             # Backstop: even if the body above raised before _resolve_request
@@ -637,7 +649,11 @@ class ApprovalManager:
         try:
             response = await ArtifactService.get_approval_response(request_id)
         except Exception:  # noqa: BLE001 - a transient durable read failure must leave the waiter pending
-            logger.warning(f"Failed reading durable approval response for {request_id}", exc_info=True)
+            logger.warning(
+                f"Failed reading durable approval response for {request_id}",
+                exc_info=True,
+                event="approval.durable_response.read_failed",
+            )
             return None
         if response is None:
             return False
@@ -714,7 +730,8 @@ class ApprovalManager:
         if remote_response == RemoteApprovalOutcome.UNAVAILABLE and _distributed_approval_coordination_required():
             logger.warning(
                 f"Approval {action_label} for {request.id} could not verify remote ownership because Redis "
-                "was unavailable."
+                "was unavailable.",
+                event="approval.ownership.redis_unavailable",
             )
             return ApprovalDecisionOutcome.REJECTED
         if (
@@ -723,7 +740,8 @@ class ApprovalManager:
             and not self.redis_coordination.lease_absence_can_orphan(request)
         ):
             logger.warning(
-                f"Approval {action_label} for {request.id} found no owner lease inside the liveness grace period."
+                f"Approval {action_label} for {request.id} found no owner lease inside the liveness grace period.",
+                event="approval.ownership.lease_missing",
             )
             return ApprovalDecisionOutcome.REJECTED
         orphan_claim = await self.redis_coordination.claim_missing_for_orphan_batch([request])
@@ -755,7 +773,11 @@ class ApprovalManager:
             await self._resolve_request(request, response)
             return
         except Exception:
-            logger.error(f"Failed to persist orphaned approval {request.id}", exc_info=True)
+            logger.error(
+                f"Failed to persist orphaned approval {request.id}",
+                exc_info=True,
+                event="approval.orphan.persist_failed",
+            )
         future = self.response_futures.get(request.id)
         if future is not None and not future.done():
             with contextlib.suppress(asyncio.InvalidStateError):
