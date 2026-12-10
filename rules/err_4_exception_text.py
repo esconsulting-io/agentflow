@@ -37,7 +37,7 @@ RULES = [
     Rule(
         id="ERR-4/exception-text-response",
         title="caught exception text in an error response",
-        mode="ratchet",
+        mode="block",
         detector=Visitor(_once_per_line(response_leaks)),
         fixtures="err_4_exception_text_response",
         fix=(

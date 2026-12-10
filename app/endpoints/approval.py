@@ -20,6 +20,7 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from framework.database.base import PendingApprovalPosition
 from framework.error_codes import ErrorCode
 from framework.listing_cursor import decode_keyset_cursor, encode_keyset_cursor, listing_context
+from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import (
     ApprovalArgumentsLockedError,
     ApprovalDecisionOutcome,
@@ -35,6 +36,8 @@ from framework.services.approval_statistics import ApprovalStatisticsUnavailable
 from framework.services.artifact_service import ArtifactService
 from framework.services.tool_pre_authorization import approval_contract
 from framework.tools.registry import tool_registry
+
+logger = get_logger()
 
 # Router with authentication required for all routes
 router = APIRouter(
@@ -434,7 +437,13 @@ async def get_tool_approval_stats(
     try:
         stats = await approval_manager.get_approval_statistics(tool_id)
     except ApprovalStatisticsUnavailable as exc:
-        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, str(exc), headers={"Retry-After": "30"}) from exc
+        logger.warning("Tool approval statistics unavailable", event="approval.tool_stats_unavailable", exc_info=True)
+        raise ApiError(
+            503,
+            ErrorCode.SERVICE_UNAVAILABLE,
+            "Approval statistics for this tool are temporarily unavailable. Try again shortly.",
+            headers={"Retry-After": "30"},
+        ) from exc
 
     if not stats:
         raise ApiError(404, ErrorCode.NOT_FOUND, "No approval statistics found for this tool")
@@ -476,7 +485,15 @@ async def get_approval_dashboard_summary(current_user: AuthenticatedPrincipal = 
     try:
         summary = await approval_manager.get_dashboard_statistics(current_user.user_id)
     except ApprovalStatisticsUnavailable as exc:
-        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, str(exc), headers={"Retry-After": "30"}) from exc
+        logger.warning(
+            "Approval dashboard statistics unavailable", event="approval.dashboard_stats_unavailable", exc_info=True
+        )
+        raise ApiError(
+            503,
+            ErrorCode.SERVICE_UNAVAILABLE,
+            "The approval dashboard summary is temporarily unavailable. Try again shortly.",
+            headers={"Retry-After": "30"},
+        ) from exc
     return DashboardSummaryResponse(**asdict(summary))
 
 

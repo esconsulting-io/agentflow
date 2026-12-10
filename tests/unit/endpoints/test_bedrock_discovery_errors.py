@@ -7,6 +7,11 @@ from app.endpoints import llm
 from framework.llm.providers.bedrock_access import BedrockModelDiscoveryError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
+_DISCOVERY_FAILED = (
+    "Bedrock model discovery failed. Check the AWS region, credentials and model access, then try again."
+)
+_DISCOVERY_TIMED_OUT = "Bedrock model discovery timed out before the model list was read. Try again."
+
 
 def _admin_principal():
     return authenticated_principal_fixture(
@@ -33,7 +38,7 @@ async def test_model_options_surfaces_bedrock_discovery_as_upstream_failure(monk
         await llm.get_llm_model_options(current_user=_admin_principal())
 
     assert raised.value.status_code == 502
-    assert raised.value.detail == "Bedrock discovery failed."
+    assert raised.value.detail == _DISCOVERY_FAILED
 
 
 async def test_unsaved_bedrock_discovery_preserves_provider_timeout_status(monkeypatch):
@@ -60,7 +65,7 @@ async def test_unsaved_bedrock_discovery_preserves_provider_timeout_status(monke
         )
 
     assert raised.value.status_code == 504
-    assert raised.value.detail == "Bedrock discovery timed out."
+    assert raised.value.detail == _DISCOVERY_TIMED_OUT
 
 
 async def test_bedrock_key_test_does_not_report_upstream_timeout_as_bad_credentials(monkeypatch):
@@ -87,4 +92,4 @@ async def test_bedrock_key_test_does_not_report_upstream_timeout_as_bad_credenti
         )
 
     assert raised.value.status_code == 504
-    assert raised.value.detail == "Bedrock discovery timed out."
+    assert raised.value.detail == _DISCOVERY_TIMED_OUT

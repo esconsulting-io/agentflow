@@ -41,6 +41,8 @@ from framework.knowledge.kb_config import KB_VECTOR_FIELDS
 from framework.knowledge.sources.file import FileKnowledgeSource
 from framework.knowledge.sources.website import WebsiteIngestionError, WebsiteKnowledgeSource
 from framework.knowledge.upload_staging import (
+    ARCHIVE_ENTRY_INVALID_DETAIL,
+    ARCHIVE_TOO_LARGE_DETAIL,
     SUPPORTED_FILE_TYPES,
     ZipExtractionError,
     safe_extract_zip,
@@ -99,7 +101,13 @@ async def _materialize_uploads(files: list[UploadFile]) -> tuple[list[dict[str, 
                         for full in extracted:
                             paths.append({"path": str(full), "original_name": full.name})
                     except ZipExtractionError as e:
-                        raise ApiError(e.status_code, default_error_code(e.status_code), e.detail) from e
+                        logger.warning(
+                            "Rejected preview archive",
+                            event="kb.archive_rejected",
+                            data={"reason": redact_text(e.detail)},
+                        )
+                        detail = ARCHIVE_TOO_LARGE_DETAIL if e.status_code == 413 else ARCHIVE_ENTRY_INVALID_DETAIL
+                        raise ApiError(e.status_code, default_error_code(e.status_code), detail) from e
                 else:
                     data = await f.read()
                     if not data:
@@ -533,7 +541,17 @@ async def preview_website_knowledge_base(
             )
             page["metrics"]["sampled_chunks"] = len(chunks)
     except WebsiteIngestionError as e:
-        raise ApiError(502, ErrorCode.SERVER_ERROR, str(e)) from e
+        logger.warning(
+            "Website preview crawl failed",
+            event="kb.preview.website_crawl_failed",
+            data={"error_type": type(e).__name__, "error": redact_text(str(e), max_chars=500)},
+        )
+        raise ApiError(
+            502,
+            ErrorCode.SERVER_ERROR,
+            "The website could not be crawled. Its robots.txt may disallow crawling or be unreachable, "
+            "or the site returned no readable HTML pages.",
+        ) from e
 
     pages = list(page_map.values())
     warnings: list[str] = []

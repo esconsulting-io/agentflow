@@ -42,6 +42,7 @@ from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
 from framework.knowledge.base import Document as KBDocument
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.multi_kb_search import KnowledgeSearch
+from framework.knowledge.upload_staging import ARCHIVE_ENTRY_INVALID_DETAIL
 from framework.knowledge.vectordb import pgvector_db
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
 from framework.memory.auto_recall import AutoRecallOutcome
@@ -1702,7 +1703,8 @@ async def test_create_from_files_rejects_unsafe_zip_member(
         )
 
     assert response.status_code == 400, response.text
-    assert "Unsafe zip entry path" in response.json()["detail"]
+    assert response.json()["detail"] == ARCHIVE_ENTRY_INVALID_DETAIL
+    assert "evil.txt" not in response.text
 
 
 async def test_update_kb_chunk_size_null_over_the_wire_switches_to_auto(

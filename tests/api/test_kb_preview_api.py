@@ -9,6 +9,7 @@ import pytest
 from app.asgi import app
 from app.middleware.auth0_middleware import get_current_user
 from framework.database.connection import set_current_tenant
+from framework.knowledge.upload_staging import ARCHIVE_ENTRY_INVALID_DETAIL
 from framework.services import ServiceRegistry
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -120,7 +121,8 @@ def test_preview_rejects_unsafe_zip_member():
     resp = client.post("/api/v1/knowledge-bases/preview", files=files)
 
     assert resp.status_code == 400
-    assert "Unsafe zip entry path" in resp.text
+    assert resp.json()["detail"] == ARCHIVE_ENTRY_INVALID_DETAIL
+    assert "evil.txt" not in resp.text
 
 
 def test_create_kb_invalid_multi_vector_fields_type_returns_400():

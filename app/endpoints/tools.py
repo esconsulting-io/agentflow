@@ -1035,7 +1035,14 @@ def resolve_sandbox_runtime(
             single_export=single_export,
         )
     except SandboxValidationUnavailable as exc:
-        raise ApiError(status.HTTP_503_SERVICE_UNAVAILABLE, ErrorCode.TOOL_SANDBOX_UNAVAILABLE, str(exc)) from exc
+        logger.warning(
+            "Sandbox tool validation unavailable", event="tools.sandbox_validation_unavailable", exc_info=True
+        )
+        raise ApiError(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            ErrorCode.TOOL_SANDBOX_UNAVAILABLE,
+            "Tool validation is unavailable because the sandbox runtime is unavailable. Please retry shortly.",
+        ) from exc
     except SandboxToolRegistrationError as exc:
         raise _tool_invalid(str(exc), field=exc.field) from exc
     return {
@@ -1693,7 +1700,12 @@ async def get_tool_approval_stats(tool_id: ToolIdPath, current_user: CurrentUser
     try:
         stats = await get_approval_manager().get_approval_statistics(tool.id)
     except ApprovalStatisticsUnavailable as exc:
-        raise ApiError(503, ErrorCode.APPROVAL_STATISTICS_UNAVAILABLE, str(exc)) from exc
+        logger.warning("Tool approval statistics unavailable", event="tools.approval_stats_unavailable", exc_info=True)
+        raise ApiError(
+            503,
+            ErrorCode.APPROVAL_STATISTICS_UNAVAILABLE,
+            "Approval statistics for this tool are temporarily unavailable. Try again shortly.",
+        ) from exc
     if stats is None:
         # No run of the tool has reached the approval step.
         stats = ApprovalStats(tool_id=tool.id, tool_name=tool.name)

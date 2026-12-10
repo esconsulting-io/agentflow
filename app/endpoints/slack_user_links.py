@@ -12,6 +12,7 @@ from app.api_errors import ApiError
 from app.authorization import HUMAN_USER, authorize
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.error_codes import ErrorCode
+from framework.logging.enhanced_logger import get_logger
 from framework.services.admin_audit_log_service import record_audit_event
 from framework.slack.records import SlackUserLinkRecord
 from framework.slack.user_links import (
@@ -26,6 +27,7 @@ from framework.slack.user_links import (
 )
 from framework.utils.validation import is_unpadded_str
 
+logger = get_logger()
 router = APIRouter(prefix="/slack/user-link", tags=["slack-user-link"])
 
 
@@ -125,7 +127,14 @@ async def start_slack_user_link(
     except SlackUserLinkRedirectUriError as exc:
         raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
     except SlackUserLinkConfigurationError as exc:
-        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, str(exc)) from exc
+        logger.warning(
+            "Slack user link start is not configured", event="slack_user_link.start_unconfigured", exc_info=True
+        )
+        raise ApiError(
+            503,
+            ErrorCode.SERVICE_UNAVAILABLE,
+            "Slack account linking is not set up for this workspace. Ask an administrator to finish the setup.",
+        ) from exc
     except (SlackUserLinkError, ValueError) as exc:
         raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
     return SlackUserLinkStartResponse(authorization_url=result.authorization_url, expires_at=result.expires_at)
@@ -149,9 +158,22 @@ async def complete_slack_user_link(
     except SlackUserLinkConflictError as exc:
         raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
     except SlackUserLinkConfigurationError as exc:
-        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, str(exc)) from exc
+        logger.warning(
+            "Slack user link completion is not configured", event="slack_user_link.complete_unconfigured", exc_info=True
+        )
+        raise ApiError(
+            503,
+            ErrorCode.SERVICE_UNAVAILABLE,
+            "Slack account linking is not set up correctly, so the link could not be completed. "
+            "Ask an administrator to check the setup.",
+        ) from exc
     except SlackUserLinkVerificationError as exc:
-        raise ApiError(502, ErrorCode.SERVER_ERROR, str(exc)) from exc
+        logger.warning("Slack identity verification failed", event="slack_user_link.verification_failed", exc_info=True)
+        raise ApiError(
+            502,
+            ErrorCode.SERVER_ERROR,
+            "Slack could not verify your Slack identity. Start linking your Slack account again.",
+        ) from exc
     except SlackUserLinkError as exc:
         raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
 

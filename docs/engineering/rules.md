@@ -62,7 +62,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [ERR-2/error-frame](#err_2_error_frame) | hand-built {"type": "error"} stream frame | block | visitor |
 | [ERR-3/http-error-below-app](#err_3_http_error_below_app) | HTTP error built below the app layer | block | visitor |
 | [ERR-4/engine-hide-parameters](#err_4_engine_hide_parameters) | database engine that puts bound parameters in exception text | block | visitor |
-| [ERR-4/exception-text-response](#err_4_exception_text_response) | caught exception text in an error response | ratchet | visitor |
+| [ERR-4/exception-text-response](#err_4_exception_text_response) | caught exception text in an error response | block | visitor |
 | [ERR-4/exception-text-log](#err_4_exception_text_log) | caught exception text interpolated into a log message | block | visitor |
 | [ERR-5/broad-catch-4xx](#err_5_broad_catch_4xx) | broad except turns any failure into a 4xx | block | visitor |
 | [ERR-5/broad-catch-no-traceback](#err_5_broad_catch_no_traceback) | broad except that neither re-raises nor logs a traceback | ratchet | visitor |
@@ -2823,10 +2823,10 @@ def build(url: str):
 
 ## ERR-4/exception-text-response: caught exception text in an error response
 
-- Mode: ratchet
+- Mode: block
 - Detector: visitor in `rules/err_4_exception_text.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# allow[ERR-4/exception-text-response:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Waiver: `# allow[ERR-4/exception-text-response:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: Exception text (pydantic dumps, provider and driver errors, SQL) leaks internals, row values and secrets to clients, and is not a stable message they can show.
 - Fix: Send an authored message: `ApiError(status, ErrorCode.X, "The upload could not be parsed.")`. Put diagnostic context in details through `redact_text(...)` / `redact_value(...)`, and log the exception server-side.
 - Good example in the tree: `app/endpoints/tools.py:1005`

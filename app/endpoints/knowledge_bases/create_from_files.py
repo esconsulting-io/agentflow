@@ -54,6 +54,8 @@ from framework.knowledge.kb_lifecycle import delete_kb_resources_by_identity
 from framework.knowledge.scope_policy import KnowledgeBaseOwnerError
 from framework.knowledge.sources.image_text import default_file_image_text_config
 from framework.knowledge.upload_staging import (
+    ARCHIVE_ENTRY_INVALID_DETAIL,
+    ARCHIVE_TOO_LARGE_DETAIL,
     INVALID_ZIP_ARCHIVE_DETAIL,
     MAX_ZIP_COMPRESSION_RATIO,
     SUPPORTED_FILE_TYPES,
@@ -168,7 +170,11 @@ async def _append_archive_bytes(
                 },
             )
             raise ApiError(400, ErrorCode.BAD_REQUEST, "Invalid or unsupported archive") from e
-        raise ApiError(e.status_code, default_error_code(e.status_code), e.detail) from e
+        logger.warning(
+            "Rejected archive", event="kb.archive_rejected", data={"label": label, "reason": redact_text(e.detail)}
+        )
+        detail = ARCHIVE_TOO_LARGE_DETAIL if e.status_code == 413 else ARCHIVE_ENTRY_INVALID_DETAIL
+        raise ApiError(e.status_code, default_error_code(e.status_code), detail) from e
     except OSError as e:
         logger.warning(
             "Failed to process archive",

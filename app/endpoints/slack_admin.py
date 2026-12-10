@@ -16,6 +16,7 @@ from app.endpoints.shared import invalidate_agent_runtime_cache
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from config.settings import MAIN_AGENT_NAME, settings
 from framework.error_codes import ErrorCode
+from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.slack_integration_service import (
     DEFAULT_SLACK_BOT_ID,
@@ -42,6 +43,7 @@ from framework.slack.provisioning_models import SlackBotUsername, SlackProvision
 from framework.slack.records import SlackBotRecord, SlackInstallationRecord, SlackUserLinkRecord
 from framework.slack.workspace_access import SlackWorkspaceAccessService
 
+logger = get_logger()
 router = APIRouter(prefix="/admin/slack", tags=["admin-slack"])
 
 _SLACK_ADMIN_DETAIL = "Tenant admin permission required for Slack integration settings."
@@ -541,7 +543,14 @@ async def get_slack_oauth_install_url(
     except SlackOAuthRedirectUriError as exc:
         raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
     except ValueError as exc:
-        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, str(exc)) from exc
+        logger.warning(
+            "Slack OAuth install URL unavailable", event="slack_admin.install_url_unconfigured", exc_info=True
+        )
+        raise ApiError(
+            503,
+            ErrorCode.SERVICE_UNAVAILABLE,
+            "Slack installation is not configured for this bot. Ask an administrator to finish the Slack setup.",
+        ) from exc
     return SlackOAuthInstallUrlResponse(install_url=install_url, state=resolved_state)
 
 
@@ -570,9 +579,19 @@ async def exchange_slack_oauth_code(
             installed_by_user_id=current_user.user_id,
         )
     except ValueError as exc:
-        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, str(exc)) from exc
+        logger.warning(
+            "Slack OAuth exchange is not configured", event="slack_admin.exchange_unconfigured", exc_info=True
+        )
+        raise ApiError(
+            503,
+            ErrorCode.SERVICE_UNAVAILABLE,
+            "Slack installation is not configured for this bot, so the install could not be completed.",
+        ) from exc
     except RuntimeError as exc:
-        raise ApiError(502, ErrorCode.SERVER_ERROR, str(exc)) from exc
+        logger.warning("Slack OAuth exchange failed", event="slack_admin.exchange_failed", exc_info=True)
+        raise ApiError(
+            502, ErrorCode.SERVER_ERROR, "Slack did not complete the installation. Start the Slack install again."
+        ) from exc
     await invalidate_agent_runtime_cache("Slack OAuth installation", raise_on_failure=False)
     return _installation_response(installation)
 
@@ -691,7 +710,12 @@ async def test_slack_installation(
     except SlackInstallationDisabledError as exc:
         raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
     except SlackIntegrationError as exc:
-        raise ApiError(502, ErrorCode.SERVER_ERROR, str(exc)) from exc
+        logger.warning(
+            "Slack installation connection test failed", event="slack_admin.connection_test_failed", exc_info=True
+        )
+        raise ApiError(
+            502, ErrorCode.SERVER_ERROR, "Slack did not accept the installation's connection test. Try again shortly."
+        ) from exc
     return SlackInstallationTestResponse(
         slack_team_id=result.slack_team_id,
         ok=result.ok,

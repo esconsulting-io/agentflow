@@ -26,7 +26,9 @@ from framework.database.tenant_provisioning import TenantProvisioner
 from framework.database.tenant_provisioning_jobs import enqueue_provisioning, provisioning_operation_status
 from framework.database.tenant_provisioning_state import ProvisioningBusy
 from framework.error_codes import ErrorCode
+from framework.logging.enhanced_logger import get_logger
 
+logger = get_logger()
 router = APIRouter(tags=["tenant"])
 internal_router = APIRouter(prefix="/internal", tags=["tenant"])
 
@@ -178,8 +180,15 @@ async def get_tenant_provisioning_status(
         database_exists, provisioned = await TenantProvisioner().provisioning_status(tenant)
     except ValueError as exc:
         raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from None
-    except RuntimeError as exc:
-        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, str(exc)) from None
+    except RuntimeError:
+        logger.warning(
+            "Tenant provisioning status unavailable", event="tenant.provisioning_status_unavailable", exc_info=True
+        )
+        raise ApiError(
+            503,
+            ErrorCode.SERVICE_UNAVAILABLE,
+            "Tenant provisioning status is temporarily unavailable. Try again shortly.",
+        ) from None
 
     return TenantProvisionStatusResponse(
         tenant=tenant,

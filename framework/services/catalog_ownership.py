@@ -18,16 +18,19 @@ _TABLES = {"skill": "skills", "artifact_type": "artifacts"}
 
 
 class CatalogOwnershipError(RuntimeError):
+    """An ownership refusal; ``message`` is the class's authored client copy, so handlers never send instance text."""
+
     code = ErrorCode.CATALOG_OWNERSHIP_UNAVAILABLE
     status = 503
+    message = "Catalog ownership is unavailable."
+
+    def __init__(self):
+        super().__init__(self.message)
 
 
 class CatalogOwnershipActivationUnavailable(CatalogOwnershipError):
     code = ErrorCode.CATALOG_OWNERSHIP_ACTIVATION_UNAVAILABLE
     message = "Catalog ownership activation is unavailable."
-
-    def __init__(self):
-        super().__init__(self.message)
 
 
 class CatalogOwnershipUnavailable(CatalogOwnershipActivationUnavailable):
@@ -38,9 +41,7 @@ class CatalogOwnershipUnavailable(CatalogOwnershipActivationUnavailable):
 class CatalogOwnershipInactive(CatalogOwnershipError):
     code = ErrorCode.CATALOG_OWNERSHIP_INACTIVE
     status = 409
-
-    def __init__(self):
-        super().__init__("Scoped resource saving is not activated for this tenant.")
+    message = "Scoped resource saving is not activated for this tenant."
 
 
 @dataclass(frozen=True)

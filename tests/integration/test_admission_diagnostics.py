@@ -179,7 +179,10 @@ async def test_diagnostics_equal_admission_across_funders_legacy_users_and_live_
                     )
                     await session.commit()
                 malformed = await client.get("/admin/usage/enforcement-reconciliation")
-                assert malformed.status_code == 503 and "invalid persisted identity" in malformed.json()["detail"]
+                assert malformed.status_code == 503
+                assert malformed.json()["detail"] == (
+                    "Enforcement diagnostics are unavailable until the budget authority is ready. Retry shortly."
+                )
         finally:
             keys = [key async for key in authority.redis.scan_iter(match=other_fence.prefix + ":*")]
             if keys:

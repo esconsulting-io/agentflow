@@ -14,6 +14,7 @@ from app.endpoints.control_plane_permissions import has_resource_scope_for_machi
 from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.error_codes import ErrorCode
+from framework.logging.enhanced_logger import get_logger
 from framework.mcp.catalog import (
     McpCatalogNextAction,
     McpCatalogRiskTier,
@@ -36,6 +37,8 @@ from framework.mcp.models import (
 from framework.mcp.oauth_config import validate_mcp_oauth_configuration
 from framework.mcp.service import McpService
 from framework.security.redaction import redact_text
+
+logger = get_logger()
 
 _MCP_ADMIN_MESSAGE = "Tenant admin permission required for MCP server changes."
 
@@ -358,6 +361,10 @@ def _require_mcp_oauth_configuration(tenant_id: str) -> None:
     try:
         validate_mcp_oauth_configuration(tenant_id=tenant_id)
     except (ValueError, RuntimeError) as exc:
+        logger.warning("MCP OAuth configuration is invalid", event="mcp.oauth_config_invalid", exc_info=True)
         raise ApiError(
-            status.HTTP_503_SERVICE_UNAVAILABLE, ErrorCode.MCP_OAUTH_NOT_CONFIGURED, redact_text(str(exc))
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            ErrorCode.MCP_OAUTH_NOT_CONFIGURED,
+            "MCP OAuth is not configured for this tenant. Ask an administrator to complete the MCP OAuth settings.",
+            {"error": redact_text(str(exc), max_chars=500)},
         ) from exc

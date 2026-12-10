@@ -3,7 +3,12 @@
 from typing import Any
 
 from framework.llm.provider_model_access import ProviderCredentialValidationError
+from framework.llm.providers.bedrock_access import BedrockModelDiscoveryError
+from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import redact_text
 from framework.services.agent_chat_error_classifier import classify_agent_chat_error
+
+logger = get_logger()
 
 
 def _classified_llm_http_detail(
@@ -43,3 +48,15 @@ def sanitize_provider_error(error: Exception) -> str:
     if "timeout" in lowered or "timed out" in lowered:
         return "The provider key test timed out."
     return "API key validation failed."
+
+
+def bedrock_discovery_copy(exc: BedrockModelDiscoveryError) -> str:
+    """Authored detail for a discovery failure (502 upstream, 504 timeout); the provider-facing cause is only logged."""
+    logger.warning(
+        "Bedrock model discovery failed",
+        event="llm.bedrock_discovery_failed",
+        data={"status_code": exc.status_code, "error": redact_text(str(exc), max_chars=500)},
+    )
+    if exc.status_code == 504:
+        return "Bedrock model discovery timed out before the model list was read. Try again."
+    return "Bedrock model discovery failed. Check the AWS region, credentials and model access, then try again."

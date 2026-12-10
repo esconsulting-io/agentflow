@@ -510,9 +510,21 @@ async def test_approval_administration_rejects_non_admin_before_accessing_tenant
     manager.respond_to_approval.assert_not_awaited()
 
 
-@pytest.mark.parametrize("path", ["/api/v1/approvals/dashboard/summary", "/api/v1/approvals/tools/tool-test/stats"])
+@pytest.mark.parametrize(
+    ("path", "message"),
+    [
+        (
+            "/api/v1/approvals/dashboard/summary",
+            "The approval dashboard summary is temporarily unavailable. Try again shortly.",
+        ),
+        (
+            "/api/v1/approvals/tools/tool-test/stats",
+            "Approval statistics for this tool are temporarily unavailable. Try again shortly.",
+        ),
+    ],
+)
 async def test_approval_statistics_failure_is_retryable_and_never_a_zero_summary(
-    approvals_client, approval_admin, approval_manager, monkeypatch, path
+    approvals_client, approval_admin, approval_manager, monkeypatch, path, message
 ):
     from framework.services.approval_statistics import ApprovalStatisticsUnavailable
 
@@ -525,4 +537,4 @@ async def test_approval_statistics_failure_is_retryable_and_never_a_zero_summary
     response = await approvals_client.get(path)
     assert response.status_code == 503
     assert response.headers["retry-after"] == "30"
-    assert response.json()["detail"] == "Approval statistics are temporarily unavailable"
+    assert response.json()["detail"] == message

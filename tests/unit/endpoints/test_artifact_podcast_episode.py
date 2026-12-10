@@ -185,7 +185,7 @@ async def test_regenerate_podcast_episode_audio_rejects_unsupported_voice(monkey
         )
 
     assert exc_info.value.status_code == 400
-    assert "Unsupported xAI voice id" in str(exc_info.value.detail)
+    assert exc_info.value.detail == "The selected podcast voice is not supported. Choose one of the built-in voices."
 
 
 def test_regenerate_podcast_episode_audio_rejects_unknown_request_fields():
@@ -227,7 +227,7 @@ async def test_regenerate_podcast_episode_audio_rejects_whitespace_padded_voice(
         )
 
     assert exc_info.value.status_code == 400
-    assert "Unsupported xAI voice id" in str(exc_info.value.detail)
+    assert exc_info.value.detail == "The selected podcast voice is not supported. Choose one of the built-in voices."
     synthesize_segments.assert_not_awaited()
 
 

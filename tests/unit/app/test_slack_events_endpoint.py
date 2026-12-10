@@ -243,7 +243,7 @@ def test_tenant_bot_event_url_verification_requires_its_saved_signing_secret(mon
     response = _client().post(f"/api/v1/slack/tenants/tenant_a/events?bot_id={bot_id}", content=body, headers=headers)
     assert response.status_code == (200 if signed else 401)
     assert response.json() == (
-        {"challenge": "verify-this-bot"} if signed else {"detail": "Slack request signature is invalid."}
+        {"challenge": "verify-this-bot"} if signed else {"detail": "Slack request verification failed."}
     )
     get_secret.assert_awaited_once_with(tenant_id="tenant_a")
     dispatcher.assert_not_called()

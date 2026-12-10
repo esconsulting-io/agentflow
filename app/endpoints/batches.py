@@ -61,7 +61,7 @@ from framework.listing_cursor import (
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.models.legacy_paging import DeprecatedNextOffset, DeprecatedOffset
-from framework.security.redaction import exception_log_data
+from framework.security.redaction import exception_log_data, redact_text
 from framework.services.conversation_service import ConversationService
 from framework.streaming.response import SSE_RESPONSE, create_sse_response
 
@@ -740,7 +740,17 @@ async def cancel_batch(
                 ),
             )
         except ProviderBatchError as exc:
-            raise ApiError(502, ErrorCode.SERVER_ERROR, str(exc)) from exc
+            logger.warning(
+                "Provider rejected batch cancellation",
+                event="batches.provider_cancel_failed",
+                data={"batch_id": batch_id, "error_type": type(exc).__name__, "error": redact_text(str(exc))},
+            )
+            raise ApiError(
+                502,
+                ErrorCode.SERVER_ERROR,
+                "The provider could not cancel this batch job. Try again, or check the batch with the provider.",
+                {"error": redact_text(str(exc), max_chars=500)},
+            ) from exc
         except Exception as exc:
             logger.error(
                 "Provider batch cancellation failed",

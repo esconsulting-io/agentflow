@@ -1174,9 +1174,15 @@ async def install_integration(
             integration_id, current_user.tenant_name, audit_principal=current_user
         )
     except NativeIntegrationAuditUnavailable as exc:
+        logger.warning(
+            "Native integration install not started: audit record unavailable",
+            event="native_integration.install_audit_unavailable",
+            data={"integration_id": integration_id},
+            exc_info=True,
+        )
         error_detail = {
             "error": "native_install_not_started",
-            "message": redact_text(str(exc)),
+            "message": "The install was not started because its audit record could not be written. Try again.",
         }
         raise ApiError(
             503,

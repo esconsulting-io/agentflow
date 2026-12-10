@@ -59,6 +59,7 @@ from app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.scope_selection import resolve_scoped_budget_principal
 from app.endpoints.usage_balance import admission_balance_amounts
+from app.endpoints.usage_diagnostics_errors import diagnostics_authority_failure
 from app.endpoints.usage_skills import (
     SkillUsageResponse,
     decode_skill_usage_cursor,
@@ -1630,12 +1631,9 @@ async def _admission_diagnostics_response(
             cursor=cursor,
             user_ids=user_ids,
         )
-    except AuthorityNotEnrolled as exc:
-        raise ApiError(
-            503, ErrorCode.SERVICE_UNAVAILABLE, str(exc), headers={"X-Budget-Authority-Status": "not_enrolled"}
-        ) from exc
-    except (AuthorityUnavailable, BudgetPolicyNotProvisionedError) as exc:
-        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, str(exc), headers={"Retry-After": "30"}) from exc
+    except (AuthorityNotEnrolled, AuthorityUnavailable, BudgetPolicyNotProvisionedError) as exc:
+        message, headers = diagnostics_authority_failure(exc)
+        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, message, headers=headers) from exc
     except ValueError as exc:
         raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
     state, fence = page.funder, page.funder.fence

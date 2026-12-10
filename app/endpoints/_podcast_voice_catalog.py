@@ -7,7 +7,7 @@ import httpx
 from pydantic import BaseModel
 
 from app.api_errors import ApiError
-from app.endpoints._artifact_podcast_episode import _tool_api_error, _tool_error_message
+from app.endpoints._artifact_podcast_episode import _audio_failure_copy, _tool_api_error, _tool_error_status
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.artifacts import podcast_audio
 from framework.error_codes import ErrorCode
@@ -80,13 +80,17 @@ async def preview_podcast_voice(*, voice_id: str, current_user: AuthenticatedPri
                 execution_plan=execution_plan,
             )
     except ToolError as exc:
-        message = _tool_error_message(exc)
         logger.warning(
             f"Podcast voice preview failed voice_id={voice.id}",
             event="podcast_voice_preview.failed",
             data={"voice_id": voice.id, "error": redact_text(str(exc))},
         )
-        raise _tool_api_error(exc, message) from exc
+        detail = _audio_failure_copy(
+            _tool_error_status(exc),
+            invalid="This voice cannot be previewed. Choose one of the built-in voices.",
+            failed="The voice preview could not be generated. Try again shortly.",
+        )
+        raise _tool_api_error(exc, detail) from exc
 
     _preview_cache.set(cache_key, audio)
     return Response(content=audio, media_type=podcast_audio.MP3_CONTENT_TYPE)

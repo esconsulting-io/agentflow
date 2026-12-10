@@ -103,5 +103,5 @@ async def test_preview_maps_xai_tool_error_to_status(monkeypatch: pytest.MonkeyP
         await voice_catalog.preview_podcast_voice(voice_id="eve", current_user=_test_user())
 
     assert exc_info.value.status_code == 502
-    assert "xAI TTS request failed" in str(exc_info.value.detail)
+    assert exc_info.value.detail == "The text-to-speech provider could not synthesize the audio. Try again shortly."
     assert ("eve", podcast_audio.DEFAULT_LANGUAGE) not in voice_catalog._preview_cache

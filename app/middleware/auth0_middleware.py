@@ -253,7 +253,12 @@ def _runtime_session_secret() -> str:
     try:
         return runtime_session_secret()
     except RuntimeSessionError as exc:
-        raise ApiError(exc.status_code, default_error_code(exc.status_code), exc.detail) from exc
+        logger.warning("Runtime session secret unavailable", event="auth.runtime_session_secret_missing", exc_info=True)
+        raise ApiError(
+            exc.status_code,
+            default_error_code(exc.status_code),
+            "Runtime session token verification is not configured.",
+        ) from exc
 
 
 def _matches_configured_runtime_session_issuer(claims: dict | None) -> bool:

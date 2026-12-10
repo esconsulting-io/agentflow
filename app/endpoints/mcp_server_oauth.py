@@ -128,8 +128,14 @@ def _oauth_redirect_uri() -> str:
     try:
         return oauth_callback_url()
     except ValueError as exc:
+        logger.warning(
+            "MCP OAuth callback URL is not configured", event="mcp.oauth_callback_unconfigured", exc_info=True
+        )
         raise ApiError(
-            status.HTTP_503_SERVICE_UNAVAILABLE, ErrorCode.MCP_OAUTH_NOT_CONFIGURED, redact_text(str(exc))
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            ErrorCode.MCP_OAUTH_NOT_CONFIGURED,
+            "MCP OAuth is not configured: the OAuth callback URL is missing or invalid.",
+            {"error": redact_text(str(exc), max_chars=500)},
         ) from exc
 
 
@@ -137,8 +143,14 @@ def _oauth_completion_url(completion_url: str, *, tenant_id: str | None = None) 
     try:
         allowed_origins = oauth_completion_origins(tenant_id=tenant_id)
     except (ValueError, RuntimeError) as exc:
+        logger.warning(
+            "MCP OAuth completion origins are not configured", event="mcp.oauth_origins_unconfigured", exc_info=True
+        )
         raise ApiError(
-            status.HTTP_503_SERVICE_UNAVAILABLE, ErrorCode.MCP_OAUTH_NOT_CONFIGURED, redact_text(str(exc))
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            ErrorCode.MCP_OAUTH_NOT_CONFIGURED,
+            "MCP OAuth is not configured: set MCP_OAUTH_COMPLETION_ORIGINS to the allowed completion origins.",
+            {"error": redact_text(str(exc), max_chars=500)},
         ) from exc
     try:
         validated = validate_redirect_uri(

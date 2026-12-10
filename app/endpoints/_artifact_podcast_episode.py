@@ -94,6 +94,15 @@ def _tool_api_error(exc: ToolError, message: str) -> ApiError:
     return ApiError(status_code, default_error_code(status_code), message)
 
 
+def _audio_failure_copy(status_code: int, *, invalid: str, failed: str) -> str:
+    """Authored client copy for a podcast ToolError by its status; the tool's own text stays in the logs."""
+    if status_code == 400:
+        return invalid
+    if status_code == 502:
+        return "The text-to-speech provider could not synthesize the audio. Try again shortly."
+    return failed
+
+
 def _content_with_updated_voices(
     content: dict[str, Any],
     *,
@@ -176,7 +185,13 @@ async def regenerate_podcast_episode_audio(
             podcast_audio.DEFAULT_VOICE_B,
         )
     except ToolError as exc:
-        raise _tool_api_error(exc, _tool_error_message(exc)) from exc
+        logger.warning("Podcast voice resolution failed", event="podcast_regeneration.voice_failed", exc_info=True)
+        detail = _audio_failure_copy(
+            _tool_error_status(exc),
+            invalid="The selected podcast voice is not supported. Choose one of the built-in voices.",
+            failed="The selected podcast voices could not be resolved. Try again shortly.",
+        )
+        raise _tool_api_error(exc, detail) from exc
     # Episodes saved before the content recorded a language were spoken in the default language.
     language = _resolve_language(body.language if body.language is not None else artifact.content.get("language"))
     content = _content_with_updated_voices(
@@ -228,12 +243,18 @@ async def regenerate_podcast_episode_audio(
     except HTTPException:
         raise
     except ToolError as exc:
-        message = _tool_error_message(exc)
+        logger.warning("Podcast audio regeneration failed", event="podcast_regeneration.audio_failed", exc_info=True)
+        status_code = _tool_error_status(exc)
+        detail = _audio_failure_copy(
+            status_code,
+            invalid="The podcast episode's script is invalid, so its audio could not be regenerated.",
+            failed="Podcast audio could not be regenerated. Try again shortly.",
+        )
         await ArtifactService.update_artifact_state(
             artifact_id,
-            {"stream_status": "error", "status_label": message[: podcast_audio.STATUS_LABEL_MAX_CHARS]},
+            {"stream_status": "error", "status_label": detail[: podcast_audio.STATUS_LABEL_MAX_CHARS]},
         )
-        raise _tool_api_error(exc, message) from exc
+        raise _tool_api_error(exc, detail) from exc
     except Exception:
         logger.error(
             f"Failed to regenerate podcast episode audio artifact_id={artifact_id} user_id={current_user.user_id}",

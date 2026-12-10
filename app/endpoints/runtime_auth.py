@@ -32,13 +32,25 @@ from framework.plugins.contracts import (
     ScopeRef,
 )
 from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
-from framework.security.redaction import exception_log_data
+from framework.security.redaction import exception_log_data, redact_text
 from framework.services import runtime_session_service as runtime_sessions
 from framework.services.scoped_config_effective_service import (
     ScopedConfigEffectiveService,
 )
 
 logger = get_logger()
+
+# Client copy per RuntimeSessionError status; the raiser's detail is logged, never sent.
+_RUNTIME_SESSION_FAILURES = {
+    400: "The runtime session does not resolve to a valid AgentFlow tenant or scope path.",
+    401: "The runtime session's tenant authority is unavailable or no longer matches.",
+    403: "The runtime session is not permitted: the requested scope or the principal's grants are not allowed.",
+    500: "Runtime session settings are invalid. Contact an administrator.",
+}
+_RUNTIME_SESSION_UNAVAILABLE = (
+    "Runtime sessions are unavailable: the session's tenant, scope or budget context could not be resolved. "
+    "Try again, and contact an administrator if it persists."
+)
 
 
 class RuntimeAuthRoute(APIRoute):
@@ -49,7 +61,16 @@ class RuntimeAuthRoute(APIRoute):
             try:
                 return await handler(request)
             except RuntimeSessionError as exc:
-                raise ApiError(exc.status_code, default_error_code(exc.status_code), exc.detail) from exc
+                logger.warning(
+                    "Runtime session request refused",
+                    event="runtime_auth.session_refused",
+                    data={"status_code": exc.status_code, "reason": redact_text(exc.detail, max_chars=500)},
+                )
+                raise ApiError(
+                    exc.status_code,
+                    default_error_code(exc.status_code),
+                    _RUNTIME_SESSION_FAILURES.get(exc.status_code, _RUNTIME_SESSION_UNAVAILABLE),
+                ) from exc
 
         return handle
 
@@ -164,7 +185,10 @@ async def _authenticate_runtime_principal(
     try:
         provider = plugin_registry.get_runtime_auth_provider(provider_id)
     except PluginProviderNotFoundError as exc:
-        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, str(exc)) from exc
+        logger.warning("Runtime auth provider is not registered", event="runtime_auth.provider_missing", exc_info=True)
+        raise ApiError(
+            503, ErrorCode.SERVICE_UNAVAILABLE, "The configured runtime authentication provider is not registered."
+        ) from exc
 
     token = (body.token or _bearer_token(request) or "").strip() or None
     try:

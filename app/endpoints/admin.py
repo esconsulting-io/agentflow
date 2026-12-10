@@ -32,12 +32,14 @@ from framework.listing_cursor import (
     encode_timestamp_cursor,
     listing_context,
 )
+from framework.logging.enhanced_logger import get_logger
 from framework.models.legacy_paging import DeprecatedOffset
 from framework.security.redaction import redact_text
 from framework.services.admin_audit_log_service import count_audit_events, list_audit_events
 from framework.services.conversation_service import ConversationService
 from framework.services.outbox_service import get_outbox_queue_depth
 
+logger = get_logger()
 router = APIRouter(prefix="/admin", tags=["admin"])
 
 
@@ -282,7 +284,17 @@ async def attach_admin_provider_batch_recovery(
     except ProviderBatchRecoveryConflictError as exc:
         raise ApiError(409, ErrorCode.CONFLICT, redact_text(str(exc))) from exc
     except ProviderBatchRecoveryVerificationError as exc:
-        raise ApiError(502, ErrorCode.SERVER_ERROR, redact_text(str(exc))) from exc
+        logger.warning(
+            "Provider batch could not be verified for recovery attach",
+            event="admin.provider_batch_recovery.verification_failed",
+            data={"job_id": job_id, "error_type": type(exc).__name__, "error": redact_text(str(exc), max_chars=500)},
+        )
+        raise ApiError(
+            502,
+            ErrorCode.SERVER_ERROR,
+            "The provider batch could not be retrieved with the tenant's credential, so it was not attached.",
+            {"error": redact_text(str(exc), max_chars=500)},
+        ) from exc
     except ValueError as exc:
         raise ApiError(400, ErrorCode.BAD_REQUEST, redact_text(str(exc))) from exc
     return AttachProviderBatchResponse(**result)

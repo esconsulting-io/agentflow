@@ -31,6 +31,14 @@ MAX_TOTAL_SIZE = 500 * 1024 * 1024  # 500MB total per KB
 MAX_ZIP_ENTRIES = 1000
 MAX_ZIP_COMPRESSION_RATIO = 100
 INVALID_ZIP_ARCHIVE_DETAIL = "Invalid zip archive"
+# Client copy for a ZipExtractionError by its status; the per-entry reason is logged.
+ARCHIVE_TOO_LARGE_DETAIL = (
+    "The archive exceeds the upload limits: too many entries, a file or the total size is too large, "
+    "or a file is compressed too heavily."
+)
+ARCHIVE_ENTRY_INVALID_DETAIL = (
+    "The archive contains an entry that cannot be extracted safely: an unsafe path, a symlink or a corrupted file."
+)
 SUPPORTED_FILE_TYPES = {
     # Text formats
     ".txt",

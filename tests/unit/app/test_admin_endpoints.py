@@ -176,18 +176,24 @@ async def test_attach_provider_batch_recovery_passes_provider_evidence_and_actor
     assert response.status == "submitted"
 
 
+_REDACTED_REASON = "provider rejected api_key=[REDACTED]"
+_UNVERIFIED_BATCH = "The provider batch could not be retrieved with the tenant's credential, so it was not attached."
+
+
 @pytest.mark.parametrize(
-    ("error", "expected_status"),
+    ("error", "expected_status", "expected_detail", "expected_details"),
     [
-        (admin.ProviderBatchRecoveryConflictError, 409),
-        (admin.ProviderBatchRecoveryVerificationError, 502),
-        (ValueError, 400),
+        (admin.ProviderBatchRecoveryConflictError, 409, _REDACTED_REASON, None),
+        (admin.ProviderBatchRecoveryVerificationError, 502, _UNVERIFIED_BATCH, {"error": _REDACTED_REASON}),
+        (ValueError, 400, _REDACTED_REASON, None),
     ],
 )
 async def test_attach_provider_batch_recovery_redacts_exception_secrets(
     monkeypatch: pytest.MonkeyPatch,
     error: type[Exception],
     expected_status: int,
+    expected_detail: str,
+    expected_details: dict[str, str] | None,
 ) -> None:
     secret = "sk-batch-secret-1234567890"  # pragma: allowlist secret
     principal = authenticated_principal_fixture(user_id="user-1", tenant_name="tenant_a")
@@ -210,4 +216,5 @@ async def test_attach_provider_batch_recovery_redacts_exception_secrets(
 
     assert exc.value.status_code == expected_status
     assert secret not in exc.value.detail
-    assert exc.value.detail == "provider rejected api_key=[REDACTED]"
+    assert exc.value.detail == expected_detail
+    assert exc.value.details == expected_details

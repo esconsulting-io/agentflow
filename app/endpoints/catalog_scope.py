@@ -59,7 +59,7 @@ async def catalog_write_error_boundary() -> AsyncIterator[None]:
     try:
         yield
     except CatalogOwnershipError as exc:
-        raise ApiError(exc.status, exc.code, str(exc)) from exc
+        raise ApiError(exc.status, exc.code, type(exc).message) from exc
     except RequiredToolError as exc:
         raise ApiError(status.HTTP_409_CONFLICT, ErrorCode.REQUIRED_TOOL_CONFLICT, str(exc)) from exc
     except ScopeWriteValidationError:

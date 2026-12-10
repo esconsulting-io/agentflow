@@ -124,6 +124,17 @@ async def test_signed_customer_session_cannot_discover_or_execute_admin_only_age
     execute.assert_not_called()
 
 
+def _assert_runtime_session_failure(response, status: int, reason: str, caplog) -> None:
+    """The client gets authored copy for the status; the raiser's detail is only logged."""
+    assert response.status_code == status
+    expected = runtime_auth._RUNTIME_SESSION_FAILURES.get(status, runtime_auth._RUNTIME_SESSION_UNAVAILABLE)
+    assert response.json() == {"detail": expected}
+    logged = [
+        record.data for record in caplog.records if getattr(record, "event", None) == "runtime_auth.session_refused"
+    ]
+    assert logged[-1] == {"status_code": status, "reason": reason}
+
+
 class _FakeRuntimeAuthProvider:
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
@@ -948,6 +959,7 @@ async def test_runtime_refresh_rejects_changed_tenant_mapping(configured_runtime
 )
 async def test_scoped_refresh_requires_current_tenant_mapping_authority(
     configured_runtime,
+    caplog,
     replacement_provider: _FakeTenantMappingProvider,
     expected_status: int,
     expected_detail: str,
@@ -963,8 +975,7 @@ async def test_scoped_refresh_requires_current_tenant_mapping_authority(
             headers={"Authorization": f"Bearer {exchanged.json()['accessToken']}"},
         )
 
-    assert refreshed.status_code == expected_status
-    assert refreshed.json() == {"detail": expected_detail}
+    _assert_runtime_session_failure(refreshed, expected_status, expected_detail, caplog)
 
 
 @pytest.mark.protected_behavior("security-0281")
@@ -985,6 +996,7 @@ async def test_scoped_refresh_requires_current_tenant_mapping_authority(
 )
 async def test_tenant_level_refresh_requires_current_mapping_authority(
     configured_runtime,
+    caplog,
     replacement_provider: _FakeTenantMappingProvider,
     expected_status: int,
     expected_detail: str,
@@ -1003,8 +1015,7 @@ async def test_tenant_level_refresh_requires_current_mapping_authority(
             headers={"Authorization": f"Bearer {exchanged.json()['accessToken']}"},
         )
 
-    assert refreshed.status_code == expected_status
-    assert refreshed.json() == {"detail": expected_detail}
+    _assert_runtime_session_failure(refreshed, expected_status, expected_detail, caplog)
 
 
 @pytest.mark.protected_behavior("security-0282")
@@ -1059,6 +1070,7 @@ async def test_runtime_refresh_rejects_an_invalid_persisted_scope_leaf(configure
 )
 async def test_scoped_exchange_fails_closed_without_current_tenant_mapping_authority(
     configured_runtime,
+    caplog,
     monkeypatch,
     provider_name: str,
     expected_status: int,
@@ -1079,8 +1091,7 @@ async def test_scoped_exchange_fails_closed_without_current_tenant_mapping_autho
             json={"token": "external-runtime-token"},
         )
 
-    assert response.status_code == expected_status
-    assert response.json() == {"detail": expected_detail}
+    _assert_runtime_session_failure(response, expected_status, expected_detail, caplog)
 
 
 @pytest.mark.protected_behavior("security-0259")
@@ -1223,6 +1234,7 @@ async def test_runtime_exchange_projects_policy_resolving_to_no_resources_as_emp
 @pytest.mark.protected_behavior("security-0262")
 async def test_runtime_exchange_rejects_requested_scope_that_differs_from_authenticated_assertion(
     configured_runtime,
+    caplog,
 ):
     app = _test_app(_FakeEffectiveConfigService(), configured_runtime.snapshot_service)
 
@@ -1235,12 +1247,13 @@ async def test_runtime_exchange_rejects_requested_scope_that_differs_from_authen
             },
         )
 
-    assert response.status_code == 403
-    assert response.json() == {"detail": "Requested runtime scope does not match authenticated scope."}
+    _assert_runtime_session_failure(
+        response, 403, "Requested runtime scope does not match authenticated scope.", caplog
+    )
 
 
 @pytest.mark.protected_behavior("security-0261")
-async def test_runtime_exchange_rejects_invalid_effective_settings(configured_runtime):
+async def test_runtime_exchange_rejects_invalid_effective_settings(configured_runtime, caplog):
     effective_service = _FakeEffectiveConfigService({"settings": {"general": {"showReasoning": "yes"}}})
     app = _test_app(effective_service, configured_runtime.snapshot_service)
 
@@ -1250,8 +1263,7 @@ async def test_runtime_exchange_rejects_invalid_effective_settings(configured_ru
             json={"token": "external-runtime-token"},
         )
 
-    assert response.status_code == 500
-    assert response.json() == {"detail": "Runtime effective config violates the settings contract."}
+    _assert_runtime_session_failure(response, 500, "Runtime effective config violates the settings contract.", caplog)
 
 
 @pytest.mark.protected_behavior("security-0258")
@@ -1312,9 +1324,7 @@ async def test_runtime_exchange_falls_back_to_tenant_session_when_scope_resoluti
 
 
 @pytest.mark.protected_behavior("security-0264")
-async def test_runtime_exchange_rejects_requested_scope_when_resolution_fails(
-    configured_runtime,
-):
+async def test_runtime_exchange_rejects_requested_scope_when_resolution_fails(configured_runtime, caplog):
     _replace_provider("scope_resolver", "fake", _FakeScopeResolver(fail=True))
     effective_service = _FakeEffectiveConfigService()
     app = _test_app(effective_service)
@@ -1328,14 +1338,14 @@ async def test_runtime_exchange_rejects_requested_scope_when_resolution_fails(
             },
         )
 
-    assert response.status_code == 503
-    assert response.json() == {"detail": "Runtime scoped identity could not be resolved."}
+    _assert_runtime_session_failure(response, 503, "Runtime scoped identity could not be resolved.", caplog)
     assert effective_service.calls == []
 
 
 @pytest.mark.protected_behavior("security-0263")
 async def test_runtime_exchange_rejects_requested_scope_when_canonical_validation_fails(
     configured_runtime,
+    caplog,
 ):
     configured_runtime.assert_scope = False
     _replace_provider("scope_resolver", "fake", _FakeScopeResolver(reject_validation=True))
@@ -1351,16 +1361,13 @@ async def test_runtime_exchange_rejects_requested_scope_when_canonical_validatio
             },
         )
 
-    assert response.status_code == 400
-    assert response.json() == {"detail": "Runtime scope path is invalid."}
+    _assert_runtime_session_failure(response, 400, "Runtime scope path is invalid.", caplog)
     assert configured_runtime.snapshot_service.snapshots == {}
     assert effective_service.calls == []
 
 
 @pytest.mark.protected_behavior("security-0255")
-async def test_runtime_exchange_fails_closed_when_budget_provider_is_unavailable(
-    configured_runtime,
-):
+async def test_runtime_exchange_fails_closed_when_budget_provider_is_unavailable(configured_runtime, caplog):
     snapshot = snapshot_budget_contributions()
 
     async def unavailable_budget_provider(**_kwargs):
@@ -1378,8 +1385,7 @@ async def test_runtime_exchange_fails_closed_when_budget_provider_is_unavailable
     finally:
         restore_budget_contributions(snapshot)
 
-    assert response.status_code == 503
-    assert response.json() == {"detail": "Runtime budget context could not be resolved."}
+    _assert_runtime_session_failure(response, 503, "Runtime budget context could not be resolved.", caplog)
 
 
 @pytest.mark.protected_behavior("security-0253")
@@ -1474,7 +1480,7 @@ class TestRuntimePrincipalMetadataIsProviderOwned:
 
 @pytest.mark.protected_behavior("security-0251")
 @pytest.mark.parametrize("grants", [("agentflow:conversations",), ()])
-async def test_machine_exchange_preserves_grants_and_forbids_refresh(configured_runtime, monkeypatch, grants):
+async def test_machine_exchange_preserves_grants_and_forbids_refresh(configured_runtime, monkeypatch, grants, caplog):
     original = configured_runtime.authenticate
 
     async def authenticate(**kwargs):
@@ -1487,10 +1493,12 @@ async def test_machine_exchange_preserves_grants_and_forbids_refresh(configured_
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         exchanged = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
         if not grants:
-            assert exchanged.status_code == 403
-            assert exchanged.json() == {
-                "detail": "Machine sessions require explicit nonempty capability grants without whitespace."
-            }
+            _assert_runtime_session_failure(
+                exchanged,
+                403,
+                "Machine sessions require explicit nonempty capability grants without whitespace.",
+                caplog,
+            )
             assert len(configured_runtime.snapshot_service.snapshots) == 0
             return
         assert exchanged.status_code == 200, exchanged.text
@@ -1516,7 +1524,7 @@ async def test_machine_exchange_preserves_grants_and_forbids_refresh(configured_
 
 @pytest.mark.protected_behavior("security-0252")
 @pytest.mark.parametrize("principal_type", ["machine", "service"])
-async def test_machine_exchange_requires_active_partitioning(configured_runtime, monkeypatch, principal_type):
+async def test_machine_exchange_requires_active_partitioning(configured_runtime, monkeypatch, principal_type, caplog):
     from unittest.mock import Mock
 
     original = configured_runtime.authenticate
@@ -1533,8 +1541,9 @@ async def test_machine_exchange_requires_active_partitioning(configured_runtime,
         transport=ASGITransport(app=_test_app(_FakeEffectiveConfigService())), base_url="http://test"
     ) as client:
         response = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
-    assert response.status_code == 503
-    assert response.json() == {"detail": "Machine sessions require active scope partition enforcement."}
+    _assert_runtime_session_failure(
+        response, 503, "Machine sessions require active scope partition enforcement.", caplog
+    )
     assert configured_runtime.snapshot_service.snapshots == {}
     encode.assert_not_called()
 

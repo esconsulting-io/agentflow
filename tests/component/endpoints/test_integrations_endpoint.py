@@ -2011,7 +2011,7 @@ def test_native_install_audit_errors_distinguish_unstarted_from_possibly_committ
     if intent_failed:
         assert _error_object(response) == {
             "error": "native_install_not_started",
-            "message": "Install was not started because its audit record is unavailable",
+            "message": "The install was not started because its audit record could not be written. Try again.",
         }
         invalidation.assert_not_awaited()
     else:

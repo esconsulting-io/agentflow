@@ -48,7 +48,7 @@ async def test_tenant_reporting_survives_unenrolled_authority(processing_tenant,
         enforcement = await client.get("/admin/budget")
         assert enforcement.status_code == 503
         assert enforcement.json()["detail"] == (
-            "No budget authority is enrolled for the current month; activation is required before dispatch"
+            "No budget authority is enrolled for the current month. Activate the budget before sending requests."
         )
         response = await client.get("/admin/budget/usage")
     assert response.status_code == 200, response.text
@@ -97,7 +97,10 @@ async def test_tenant_reporting_survives_unenrolled_authority(processing_tenant,
     assert recovering.status_code == 200
     assert recovering.json()["primary_budget"]["authority_status"] == "unavailable"
     assert blocked.status_code == 503
-    assert blocked.json()["detail"] == "Budget first-use initialization is pending"
+    assert blocked.json()["detail"] == (
+        "Budget usage is temporarily unavailable because the budget authority is unavailable or synchronizing. "
+        "Try again shortly."
+    )
     assert blocked.headers["retry-after"] == "30"
 
     async with db.async_session_factory() as session:
@@ -114,7 +117,10 @@ async def test_tenant_reporting_survives_unenrolled_authority(processing_tenant,
     assert recovering.status_code == 200
     assert recovering.json()["primary_budget"]["authority_status"] == "unavailable"
     assert blocked.status_code == 503
-    assert blocked.json()["detail"] == "Budget authority is awaiting enrollment or recovery; retry after it completes"
+    assert blocked.json()["detail"] == (
+        "Budget usage is temporarily unavailable because the budget authority is unavailable or synchronizing. "
+        "Try again shortly."
+    )
     assert blocked.headers["retry-after"] == "30"
 
     # Accounting availability must not weaken entitlement checks.

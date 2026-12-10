@@ -32,7 +32,7 @@ from app.authorization import (
     user_or_machine_scope,
 )
 from app.endpoints.execution_principal import get_execution_principal
-from app.endpoints.llm_errors import _classified_llm_http_detail, sanitize_provider_error
+from app.endpoints.llm_errors import _classified_llm_http_detail, bedrock_discovery_copy, sanitize_provider_error
 from app.endpoints.principal_guards import (
     MACHINE_AGENT_CHAT_SCOPE,
     MACHINE_LLM_KEY_RESOLVE_SCOPE,
@@ -2059,7 +2059,7 @@ async def get_llm_model_options(
             category=category,
         )
     except BedrockModelDiscoveryError as e:
-        raise ApiError(e.status_code, default_error_code(e.status_code), str(e)) from e
+        raise ApiError(e.status_code, default_error_code(e.status_code), bedrock_discovery_copy(e)) from e
     except ValueError as e:
         raise ApiError(400, ErrorCode.BAD_REQUEST, str(e)) from e
     return LLMModelOptionsResponse(
@@ -2083,7 +2083,7 @@ async def discover_llm_model_options(
         payload = _bedrock_payload_from_request(request)
         credential_options = await _byo_model_options_for_bedrock_payload(payload)
     except BedrockModelDiscoveryError as e:
-        raise ApiError(e.status_code, default_error_code(e.status_code), str(e)) from e
+        raise ApiError(e.status_code, default_error_code(e.status_code), bedrock_discovery_copy(e)) from e
     except ValueError as e:
         raise ApiError(400, ErrorCode.BAD_REQUEST, str(e)) from e
     return LLMModelOptionsResponse(
@@ -2124,7 +2124,7 @@ async def test_api_key(request: TestAPIKeyRequest, current_user: AuthenticatedPr
             if not api_key:
                 return {"valid": False, "error": "API key cannot be empty."}
     except BedrockModelDiscoveryError as e:
-        raise ApiError(e.status_code, default_error_code(e.status_code), str(e)) from e
+        raise ApiError(e.status_code, default_error_code(e.status_code), bedrock_discovery_copy(e)) from e
     except ValueError:
         return {"valid": False, "error": "Provider credentials are invalid."}
     test_models, model_error = _model_test_plan(

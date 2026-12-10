@@ -385,7 +385,10 @@ def test_website_preview_maps_terminal_ingestion_failure_to_502(
     )
 
     assert response.status_code == 502
-    assert response.json()["detail"] == "no website HTML content found"
+    assert response.json()["detail"] == (
+        "The website could not be crawled. Its robots.txt may disallow crawling or be unreachable, "
+        "or the site returned no readable HTML pages."
+    )
 
 
 @pytest.mark.protected_behavior("security-0242")

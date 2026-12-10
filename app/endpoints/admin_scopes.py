@@ -21,6 +21,7 @@ from framework.budget.funder_authority import AuthorityUnavailable
 from framework.error_codes import ErrorCode
 from framework.knowledge.kb_lookup import load_knowledge_base_without_initialization
 from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority
+from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import (
     AuthPrincipal,
     PluginProviderUnavailableError,
@@ -53,6 +54,7 @@ from framework.services.scoped_config_override_service import (
 from framework.services.scoped_resource_binding_service import ScopedResourceBinding, ScopedResourceBindingService
 from framework.services.tenant_mapping_service import TenantMapping, TenantMappingService
 
+logger = get_logger()
 router = APIRouter(prefix="/admin/scopes", tags=["admin-scopes"])
 # Read-only scope directory for Bridge runtime sessions. Same provider-neutral
 # lookup as the admin router; the session may only enumerate inside the scope
@@ -1220,7 +1222,17 @@ async def put_scoped_config_override(
             **audit,
         )
     except AuthorityUnavailable as exc:
-        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, str(exc), headers={"Retry-After": "30"}) from exc
+        logger.warning(
+            "Budget authority unavailable for override save",
+            event="admin_scopes.override_save_unavailable",
+            exc_info=True,
+        )
+        raise ApiError(
+            503,
+            ErrorCode.SERVICE_UNAVAILABLE,
+            "The budget authority is temporarily unavailable, so the scoped override was not saved. Try again shortly.",
+            headers={"Retry-After": "30"},
+        ) from exc
     except ScopedConfigConflictError as exc:
         raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
     except PluginProviderUnavailableError as exc:
@@ -1263,7 +1275,17 @@ async def patch_scoped_budget_override(
             **audit,
         )
     except AuthorityUnavailable as exc:
-        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, str(exc), headers={"Retry-After": "30"}) from exc
+        logger.warning(
+            "Budget authority unavailable for budget patch",
+            event="admin_scopes.budget_patch_unavailable",
+            exc_info=True,
+        )
+        raise ApiError(
+            503,
+            ErrorCode.SERVICE_UNAVAILABLE,
+            "The budget authority is temporarily unavailable, so the budget change was not saved. Try again shortly.",
+            headers={"Retry-After": "30"},
+        ) from exc
     except ScopedConfigConflictError as exc:
         raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
     except PluginProviderUnavailableError as exc:
@@ -1306,7 +1328,17 @@ async def delete_scoped_config_override(
             **audit,
         )
     except AuthorityUnavailable as exc:
-        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, str(exc), headers={"Retry-After": "30"}) from exc
+        logger.warning(
+            "Budget authority unavailable for override removal",
+            event="admin_scopes.override_clear_unavailable",
+            exc_info=True,
+        )
+        raise ApiError(
+            503,
+            ErrorCode.SERVICE_UNAVAILABLE,
+            "The budget authority is temporarily unavailable, so the scoped override was not removed. Try again.",
+            headers={"Retry-After": "30"},
+        ) from exc
     except ValueError as exc:
         raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
     return DeleteResponse(deleted=deleted)
@@ -1425,7 +1457,7 @@ async def put_scoped_resource_binding(
             excluded_external_scope_ids=request.excluded_external_scope_ids,
         )
     except CatalogOwnershipError as exc:
-        error_detail = {"code": exc.code, "message": str(exc)}
+        error_detail = {"code": exc.code, "message": type(exc).message}
         raise ApiError(
             exc.status,
             default_error_code(exc.status),
@@ -1477,7 +1509,7 @@ async def delete_scoped_resource_binding(
             resource_id=canonical_resource_id,
         )
     except CatalogOwnershipError as exc:
-        error_detail = {"code": exc.code, "message": str(exc)}
+        error_detail = {"code": exc.code, "message": type(exc).message}
         raise ApiError(
             exc.status,
             default_error_code(exc.status),

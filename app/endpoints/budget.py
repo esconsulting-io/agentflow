@@ -59,6 +59,7 @@ from framework.budget.user_settings import list_user_monthly_budgets, set_user_m
 from framework.database.connection import get_current_tenant, get_database
 from framework.error_codes import ErrorCode
 from framework.extensions.budget_context import BudgetReportingEntitlement
+from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import (
     PluginProviderUnavailableError,
     ScopeOption,
@@ -68,6 +69,7 @@ from framework.plugins.contracts import (
 from framework.plugins.principal_adapter import to_plugin_auth_principal
 from framework.utils.validation import is_unpadded_str
 
+logger = get_logger()
 router = APIRouter(prefix="/admin/budget", tags=["admin-budget"])
 
 _BUDGET_ADMIN_DETAIL = "Tenant admin permission required for budget settings."
@@ -386,11 +388,22 @@ async def _current_budget_payload(current_user: AuthenticatedPrincipal) -> Budge
             raise AuthorityUnavailable("Saved budget policy is awaiting admission synchronization")
         admission = await runtime_authority().read(fence)
     except AuthorityNotEnrolled as exc:
+        logger.warning("Budget authority not enrolled for this month", event="budget.read_not_enrolled", exc_info=True)
         raise ApiError(
-            503, ErrorCode.SERVICE_UNAVAILABLE, str(exc), headers={"X-Budget-Authority-Status": "not_enrolled"}
+            503,
+            ErrorCode.SERVICE_UNAVAILABLE,
+            "No budget authority is enrolled for the current month. Activate the budget before sending requests.",
+            headers={"X-Budget-Authority-Status": "not_enrolled"},
         ) from exc
     except AuthorityUnavailable as exc:
-        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, str(exc), headers={"Retry-After": "30"}) from exc
+        logger.warning("Budget authority unavailable for budget read", event="budget.read_unavailable", exc_info=True)
+        raise ApiError(
+            503,
+            ErrorCode.SERVICE_UNAVAILABLE,
+            "Budget usage is temporarily unavailable because the budget authority is unavailable or synchronizing. "
+            "Try again shortly.",
+            headers={"Retry-After": "30"},
+        ) from exc
     committed = admission.settled_usd
     unsettled_reserved = admission.reserved_usd
     authorized = committed + unsettled_reserved
@@ -500,7 +513,14 @@ async def prepare_budget(
             explicit_enrollment=True,
         )
     except AuthorityUnavailable as exc:
-        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, str(exc), headers={"Retry-After": "30"}) from exc
+        logger.warning("Budget activation failed", event="budget.activation_unavailable", exc_info=True)
+        raise ApiError(
+            503,
+            ErrorCode.SERVICE_UNAVAILABLE,
+            "The budget could not be activated because the budget authority is temporarily unavailable. "
+            "Try again shortly.",
+            headers={"Retry-After": "30"},
+        ) from exc
     return await _current_budget_payload(current_user)
 
 
@@ -700,7 +720,13 @@ async def get_budget_usage(
                 context=budget_context,
             )
     except ReportingCoverageUnavailable as exc:
-        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, str(exc), headers={"Retry-After": "30"}) from exc
+        logger.warning("Cost reporting coverage is refreshing", event="budget.usage_report_refreshing", exc_info=True)
+        raise ApiError(
+            503,
+            ErrorCode.SERVICE_UNAVAILABLE,
+            "Cost reporting is refreshing its coverage. Try again shortly.",
+            headers={"Retry-After": "30"},
+        ) from exc
     except TimeoutError as exc:
         raise ApiError(
             504,

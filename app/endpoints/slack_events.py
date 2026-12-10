@@ -170,14 +170,13 @@ async def _verified_slack_body(request: Request, *, signing_secret: str | None, 
             max_age_seconds=settings.SLACK_EVENT_MAX_AGE_SECONDS,
         )
     except SlackHttpRequestError as exc:
-        detail = str(exc)
-        signing_secret_missing = detail == "SLACK_SIGNING_SECRET must be configured."
-        status_code = 503 if signing_secret_missing else 401
-        response_detail = "Slack integration not available." if signing_secret_missing else detail
         logger.warning(
             "Rejected Slack HTTP callback",
             event="slack_http_rejected",
-            data={"reason": detail, "tenant_id": tenant_id},
+            data={"reason": str(exc), "tenant_id": tenant_id},
         )
+        # A missing signing secret is our outage (503); anything else is a request Slack must re-sign (401).
+        status_code = 401 if signing_secret else 503
+        response_detail = "Slack request verification failed." if signing_secret else "Slack integration not available."
         raise ApiError(status_code, default_error_code(status_code), response_detail) from exc
     return body
