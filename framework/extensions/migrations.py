@@ -227,6 +227,38 @@ def revision_backward_compatible(script: Script) -> bool:
     return declared
 
 
+def revision_compatible_after(script: Script) -> str | None:
+    """Return the revision's module-level ``compatible_after``: the revision a database must already have applied.
+
+    A contract revision (one that drops what earlier code mapped) names a revision merged after the code stopped
+    mapping the objects. A database that had applied it before this upgrade was last served by code that no longer
+    names them, so the drop may run while that code serves; a database still behind it may not.
+    """
+    declared = getattr(script.module, "compatible_after", None)
+    if declared is None:
+        return None
+    if not isinstance(declared, str) or not declared.strip():
+        raise ExtensionMigrationError(
+            f"Migration {script.revision!r} must declare compatible_after as a revision id string; found {declared!r}"
+        )
+    return declared
+
+
+def _backward_compatible_from(script_directory: ScriptDirectory, step: Script, pending: frozenset[str]) -> bool:
+    if not revision_backward_compatible(step):
+        return False
+    after = revision_compatible_after(step)
+    if after is None:
+        return True
+    try:
+        script_directory.get_revision(after)
+    except CommandError as exc:
+        raise ExtensionMigrationError(
+            f"Migration {step.revision!r} declares compatible_after = {after!r}, which is not a known revision"
+        ) from exc
+    return after not in pending
+
+
 @lru_cache(maxsize=16)
 def _target_script_directory(target: MigrationTarget) -> ScriptDirectory:
     if target.is_core:
@@ -239,7 +271,8 @@ def _target_script_directory(target: MigrationTarget) -> ScriptDirectory:
 def pending_revisions(target: MigrationTarget, recorded_revisions: Sequence[str]) -> tuple[PendingRevision, ...]:
     """List the revisions ``alembic upgrade head`` applies from the recorded version rows, in upgrade order.
 
-    Core revisions report their required ``backward_compatible`` declaration. Extension revisions always report
+    Core revisions report their required ``backward_compatible`` declaration, narrowed by ``compatible_after``: a
+    revision that names one this upgrade still has to apply reports ``False``. Extension revisions always report
     ``False``: an extension lineage is never assumed rolling-compatible, so it always runs in strict maintenance.
 
     An empty ``recorded_revisions`` means the lineage has never been applied. A recorded revision this
@@ -253,12 +286,13 @@ def pending_revisions(target: MigrationTarget, recorded_revisions: Sequence[str]
         raise ExtensionMigrationError(
             f"Migration target {target.target_id!r} cannot plan an upgrade from {list(recorded_revisions)}: {exc}"
         ) from exc
+    pending = frozenset(step.revision.revision for step in steps)
     return tuple(
         PendingRevision(
             revision=step.revision.revision,
             # Extension lineages always need strict maintenance (docs/extending.md): their revisions declare nothing
             # and are never treated as safe to run under the previous release's traffic.
-            backward_compatible=target.is_core and revision_backward_compatible(step.revision),
+            backward_compatible=target.is_core and _backward_compatible_from(script, step.revision, pending),
         )
         for step in steps
     )
@@ -295,5 +329,6 @@ __all__ = [
     "extension_migration_schema",
     "pending_revisions",
     "revision_backward_compatible",
+    "revision_compatible_after",
     "run_migration_plan",
 ]

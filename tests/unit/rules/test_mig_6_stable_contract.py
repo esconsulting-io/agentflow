@@ -173,6 +173,68 @@ def test_a_drop_after_the_stable_release_unmapped_the_column_passes(tree: GitTre
     assert tree.findings() == []
 
 
+_UNMAP_LEGACY_FLAG = _MODELS_V1.replace("    legacy_flag = Column(Boolean)\n", "")
+_PARENT = f"{mig6.VERSIONS}/0499_previous.py"
+_PARENT_SOURCE = 'revision = "0499_previous"\ndown_revision = None\nbackward_compatible = True\n'
+_DROP_LEGACY_FLAG = 'op.drop_column("widgets", "legacy_flag")'
+
+
+def test_compatible_after_a_revision_merged_once_unmapped_passes_while_the_stable_tag_still_maps(
+    tree: GitTree,
+) -> None:
+    tree.write(MODELS, _UNMAP_LEGACY_FLAG)
+    tree.commit("stop mapping legacy_flag")
+    tree.write(_PARENT, _PARENT_SOURCE)
+    tree.commit("a later revision")
+    tree.branch()
+    tree.add_revision("0500", _DROP_LEGACY_FLAG, extra='compatible_after = "0499_previous"')
+
+    assert tree.findings() == []
+
+
+def test_compatible_after_a_revision_that_predates_the_unmapping_fails(tree: GitTree) -> None:
+    tree.write(_PARENT, _PARENT_SOURCE)
+    tree.commit("a revision while legacy_flag is still mapped")
+    tree.write(MODELS, _UNMAP_LEGACY_FLAG)
+    tree.commit("stop mapping legacy_flag")
+    tree.branch()
+    path = tree.add_revision("0500", _DROP_LEGACY_FLAG, extra='compatible_after = "0499_previous"')
+
+    found = tree.findings()
+
+    assert [(rule, p) for rule, p, _, _ in found] == [(mig6.DROP, path)]
+    assert "widgets.legacy_flag" in found[0][3]
+    assert "compatible_after revision 0499_previous" in found[0][3]
+
+
+@pytest.mark.parametrize(
+    ("declaration", "on_branch", "message"),
+    [
+        pytest.param('compatible_after = "0400_unknown"', False, "is not a revision", id="unknown"),
+        pytest.param("compatible_after = PARENT", False, "string literal", id="not-a-literal"),
+        pytest.param('compatible_after = "0499_previous"', True, "is added by this branch", id="same-branch"),
+        pytest.param('compatible_after = "0498_elsewhere"', False, "not an ancestor", id="not-an-ancestor"),
+    ],
+)
+def test_a_compatible_after_the_rule_cannot_trust_fails(
+    tree: GitTree, declaration: str, on_branch: bool, message: str
+) -> None:
+    tree.write(MODELS, _UNMAP_LEGACY_FLAG)
+    tree.write(f"{mig6.VERSIONS}/0498_elsewhere.py", 'revision = "0498_elsewhere"\ndown_revision = None\n')
+    if not on_branch:
+        tree.write(_PARENT, _PARENT_SOURCE)
+    tree.commit("stop mapping legacy_flag")
+    tree.branch()
+    if on_branch:
+        tree.write(_PARENT, _PARENT_SOURCE)
+    path = tree.add_revision("0500", _DROP_LEGACY_FLAG, extra=declaration)
+
+    found = tree.findings()
+
+    assert [(rule, p) for rule, p, _, _ in found] == [(mig6.DROP, path)]
+    assert message in found[0][3]
+
+
 def test_a_pre_release_tag_is_not_the_stable_release(tree: GitTree) -> None:
     tree.write(MODELS, _MODELS_V1.replace("    legacy_flag = Column(Boolean)\n", ""))
     tree.commit("stop mapping legacy_flag")

@@ -199,7 +199,9 @@ branch adds (merged history is exempt):
   The rule reads the tag's files with `git show <tag>:<path>`. A clone without
   the tag fetches it, and a drop the rule cannot resolve fails rather than
   passing. Revision 0480 (#3276) would have failed: it dropped six columns that
-  v0.8.0 still mapped.
+  v0.8.0 still mapped. A revision that declares `compatible_after` is checked
+  against the commit that added the named revision instead, and the deploy
+  plan enforces the rest per database (see "How to drop a column").
 - **MIG-6/incompatible-reason.** A revision that declares
   `backward_compatible = False` also declares a module-level
   `incompatible_reason` saying why expand/contract is not possible here (for
@@ -216,15 +218,27 @@ branch adds (merged history is exempt):
    `framework/database/migration_models.py` (and from
    `migrations/schema_contract.py` if it is registered there), and stop every
    read and write of it. Merge that change.
-2. **Ship a stable release.** Wait until a stable `vX.Y.Z` release contains the
-   change from step 1. Release candidates do not count.
-3. **Drop the column.** Add a revision that drops it, with
-   `backward_compatible = True`. The release serving during the deploy no
-   longer names the column, so nothing breaks. MIG-6/drop-before-stable fails
-   this revision until step 2 is done.
+2. **Drop the column, naming where it stopped mattering.** Add a revision that
+   drops it, with `backward_compatible = True` and
+   `compatible_after = "<revision id>"`: any revision merged after step 1.
+   MIG-6/drop-before-stable checks the drop against the code at the commit
+   that added that revision. There is no waiting for a release: the drop can
+   merge as soon as step 1 has merged and some revision has landed after it.
+3. **Each database decides at deploy.** `pending_revisions` reports the drop as
+   backward compatible only on a database that had already applied the named
+   revision. Such a database was last served by code that no longer names the
+   column, so the drop runs rolling. A database still behind it (for example a
+   self-hoster upgrading straight from an older stable release) is served by
+   code that still names the column. There the plan reports `False`, and that
+   deploy runs in strict maintenance. The release rehearsal reads the same plan,
+   so a release candidate that carries such a jump is marked migration-risky.
 
-Dropping a table works the same way: unmap the model, ship a stable release,
-then drop it.
+Without `compatible_after`, MIG-6 checks the drop against the latest stable
+`vX.Y.Z` tag instead (release candidates do not count), so the drop merges only
+once a stable release has shipped step 1.
+
+Dropping a table works the same way: unmap the model and merge that, then drop
+it with `compatible_after`.
 
 ## Reviewing a migration
 

@@ -7,9 +7,11 @@ import pytest
 from framework.extensions.migrations import (
     ExtensionMigrationError,
     PendingRevision,
+    _target_script_directory,
     build_migration_plan,
     pending_revisions,
     revision_backward_compatible,
+    revision_compatible_after,
 )
 
 _ARTIFACT_REVIEW_REVISION = "0146_backfill_artifact_review_markers"
@@ -104,6 +106,52 @@ def test_core_pending_revisions_carry_each_declaration() -> None:
     ]
     assert pending[-1].revision == core.head
     assert pending_revisions(core, [core.head]) == ()
+
+
+_CONTRACT_REVISION = "0498_restore_legacy_lifecycle_columns"
+_COMPATIBLE_AFTER_REVISION = "0497_knowledge_base_published_archived_at"
+
+
+def _with_compatible_after(monkeypatch: pytest.MonkeyPatch, value: object) -> None:
+    """Declare ``compatible_after`` on a real core revision, in the script directory the planner reads."""
+    planner_directory = _target_script_directory(build_migration_plan([]).targets[0])
+    module = planner_directory.get_revision(_CONTRACT_REVISION).module
+    monkeypatch.setattr(module, "compatible_after", value, raising=False)
+
+
+@pytest.mark.parametrize(
+    ("recorded", "compatible"),
+    [
+        pytest.param("0496_artifact_archived_at", False, id="named-revision-still-pending"),
+        pytest.param(_COMPATIBLE_AFTER_REVISION, True, id="named-revision-already-applied"),
+    ],
+)
+def test_compatible_after_makes_a_contract_rolling_only_where_the_named_revision_was_applied(
+    monkeypatch: pytest.MonkeyPatch, recorded: str, compatible: bool
+) -> None:
+    """A database still behind the named revision is served by code that predates the unmapping."""
+    _with_compatible_after(monkeypatch, _COMPATIBLE_AFTER_REVISION)
+    core = build_migration_plan([]).targets[0]
+
+    pending = pending_revisions(core, [recorded])
+
+    assert [item for item in pending if item.revision == _CONTRACT_REVISION] == [
+        PendingRevision(revision=_CONTRACT_REVISION, backward_compatible=compatible)
+    ]
+
+
+@pytest.mark.parametrize("value", [42, "", "0000_not_a_revision"])
+def test_a_malformed_or_unknown_compatible_after_fails_the_plan(monkeypatch: pytest.MonkeyPatch, value: object) -> None:
+    _with_compatible_after(monkeypatch, value)
+    core = build_migration_plan([]).targets[0]
+
+    with pytest.raises(ExtensionMigrationError, match="compatible_after"):
+        pending_revisions(core, ["0496_artifact_archived_at"])
+
+
+def test_no_revision_declares_a_malformed_compatible_after() -> None:
+    for revision in _script_directory().walk_revisions():
+        revision_compatible_after(revision)
 
 
 @pytest.mark.parametrize(

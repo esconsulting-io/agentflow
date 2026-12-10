@@ -3437,8 +3437,8 @@ def render(rows: list["Event"]) -> str:
 - Detector: script in `rules/mig_6_stable_contract.py`
 - Scope: migrations/versions/*.py
 - Waiver: none
-- Why: The previous release serves during a deploy, and self-hosters upgrade from the latest stable release: a drop of anything it maps breaks it mid-deploy. #3276 (0480) dropped six columns v0.8.0 still mapped, seven hours after they fell out of use; one release later the same drop would have been compatible. No case to waive: wait for the release. Only revisions the branch adds are read: merged history is exempt (it is hash-locked in migrations/versions.lock).
-- Fix: Ship the drop as expand/contract: (1) stop mapping, reading and writing the column or table; (2) let a stable release ship that; (3) then drop it in a revision that declares backward_compatible = True. See migrations/README.md, 'How to drop a column'.
+- Why: The previous release serves during a deploy, and self-hosters upgrade from the latest stable release: a drop of anything it maps breaks it mid-deploy. #3276 (0480) dropped six columns v0.8.0 still mapped, seven hours after they fell out of use; one release later the same drop would have been compatible. Without compatible_after the latest stable tag is the reference; with it, the commit that added the named revision is, and the deploy-time plan keeps the safety per database. No case to waive. Only revisions the branch adds are read: merged history is exempt (it is hash-locked in migrations/versions.lock).
+- Fix: Ship the drop as expand/contract: (1) stop mapping, reading and writing the column or table, and merge that; (2) drop it in a revision that declares backward_compatible = True and compatible_after = "<a revision merged after step 1>". Each database then runs the drop rolling once it has applied that revision, and in strict maintenance before. See migrations/README.md, 'How to drop a column'.
 - Good example in the tree: `migrations/README.md`
 
 <a id="mig_6_incompatible_reason"></a>

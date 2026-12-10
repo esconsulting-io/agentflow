@@ -17,6 +17,12 @@ merged history is exempt.
   classes, their mixins, ``Table(...)`` declarations) or its ``migrations/schema_contract.py`` list it. The tag's files
   are read with ``git show <tag>:<path>``; a clone without the tag fetches it, and a drop the rule cannot resolve or a
   tag it cannot read fails rather than passing.
+  A revision may instead declare ``compatible_after = "<revision>"``: an already merged core revision that is an
+  ancestor of it. The drops are then checked against the commit that added that revision's file rather than the
+  stable tag, and at deploy ``pending_revisions`` reports the revision as backward compatible only on a database that
+  had already applied the named revision (``framework/extensions/migrations.py``). A database still behind it is
+  being served by a release that predates the unmapping, so that deploy runs in strict maintenance. Merging the drop
+  never waits for a release; each database decides at deploy.
 - MIG-6/incompatible-reason: a revision that declares ``backward_compatible = False`` also declares a module-level
   ``incompatible_reason = "..."`` string that says why expand/contract is not possible and names who approved it
   (``approved by <name>``).
@@ -43,6 +49,7 @@ SCOPE = Scope(include=(f"{VERSIONS}/*.py",))
 CONTRACT = "migrations/schema_contract.py"
 STABLE_TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 WHEN = "after a stable release that no longer maps it"
+COMPATIBLE_AFTER = "compatible_after"
 
 # A rendered string part the rule could not resolve (a variable it cannot evaluate statically).
 _UNKNOWN = "__mig6_unresolved__"
@@ -563,7 +570,10 @@ def stable_schema(root: Path, tag: str) -> StableSchema:
 # -------------------------------------------------------------------------------------------- the findings
 
 
-def drop_findings_for(path: str, tree: ast.Module, schema: StableSchema) -> Iterator[Finding]:
+def drop_findings_for(
+    path: str, tree: ast.Module, schema: StableSchema, *, release: str | None = None, when: str = WHEN
+) -> Iterator[Finding]:
+    release = release if release is not None else f"the latest stable release {schema.tag}"
     for drop in dropped_objects(tree):
         if drop.unresolved:
             yield Finding(
@@ -580,8 +590,7 @@ def drop_findings_for(path: str, tree: ast.Module, schema: StableSchema) -> Iter
                 DROP,
                 path,
                 drop.line,
-                f"drops {drop.label}, which the latest stable release {schema.tag} still maps ({where}); drop it "
-                f"{WHEN}",
+                f"drops {drop.label}, which {release} still maps ({where}); drop it {when}",
             )
 
 
@@ -619,20 +628,109 @@ def new_revisions(repo: Repo) -> list[str]:
     return sorted(path for path in repo.branch_files().new if SCOPE.matches(path) and (repo.root / path).is_file())
 
 
+class CompatibleAfterError(ValueError):
+    """``compatible_after`` does not name a merged ancestor revision the rule can read."""
+
+
+@dataclass(frozen=True)
+class _RevisionFile:
+    path: str
+    down: tuple[str, ...]
+
+
+def _revision_files(root: Path) -> dict[str, _RevisionFile]:
+    """Every revision under ``migrations/versions`` in the working tree, by id, with its parents."""
+    found: dict[str, _RevisionFile] = {}
+    for file in sorted((root / VERSIONS).glob("*.py")):
+        assignments = module_assignments(ast.parse(file.read_text(encoding="utf-8"), filename=str(file)))
+        revision = _literal(assignments.get("revision"))
+        down = _literal(assignments.get("down_revision"))
+        if not isinstance(revision, str):
+            continue
+        if isinstance(down, str):
+            parents: tuple[str, ...] = (down,)
+        elif isinstance(down, tuple | list):
+            parents = tuple(parent for parent in down if isinstance(parent, str))
+        else:
+            parents = ()
+        found[revision] = _RevisionFile(file.relative_to(root).as_posix(), parents)
+    return found
+
+
+def _is_ancestor(revisions: dict[str, _RevisionFile], start: str, wanted: str) -> bool:
+    pending, seen = [start], set()
+    while pending:
+        current = pending.pop()
+        if current in seen or current not in revisions:
+            continue
+        seen.add(current)
+        for parent in revisions[current].down:
+            if parent == wanted:
+                return True
+            pending.append(parent)
+    return False
+
+
+def compatible_after_commit(repo: Repo, tree: ast.Module, declared: ast.expr, new: set[str]) -> tuple[str, str]:
+    """``(revision, commit)``: the merged ancestor ``compatible_after`` names and the commit that added its file."""
+    after = _literal(declared)
+    if not isinstance(after, str) or not after.strip():
+        raise CompatibleAfterError(f"{COMPATIBLE_AFTER} must be a revision id written as a string literal")
+    own = _literal(module_assignments(tree).get("revision"))
+    revisions = _revision_files(repo.root)
+    if after not in revisions:
+        raise CompatibleAfterError(f"{COMPATIBLE_AFTER} = {after!r} is not a revision under {VERSIONS}")
+    if revisions[after].path in new:
+        raise CompatibleAfterError(
+            f"{COMPATIBLE_AFTER} = {after!r} is added by this branch; name a revision already merged after the "
+            "change that stopped mapping the dropped objects"
+        )
+    if not isinstance(own, str) or not _is_ancestor(revisions, own, after):
+        raise CompatibleAfterError(f"{COMPATIBLE_AFTER} = {after!r} is not an ancestor of this revision")
+    try:
+        commit = _git(repo.root, "log", "-n", "1", "--diff-filter=A", "--format=%H", "--", revisions[after].path)
+    except (subprocess.CalledProcessError, FileNotFoundError) as error:
+        raise CompatibleAfterError(f"cannot find the commit that added {revisions[after].path}: {error}") from error
+    if not commit.strip():
+        raise CompatibleAfterError(f"cannot find the commit that added {revisions[after].path}")
+    return after, commit.strip()
+
+
 def drop_findings(repo: Repo) -> Iterator[Finding]:
     revisions = [(path, repo.source(path).tree) for path in new_revisions(repo)]
     revisions = [(path, tree) for path, tree in revisions if dropped_objects(tree)]
     if not revisions:
         return
-    try:
-        schema = stable_schema(repo.root, latest_stable_tag(repo.root))
-    except StableTagError as error:
-        for path, tree in revisions:
-            line = dropped_objects(tree)[0].line
-            yield Finding(DROP, path, line, f"cannot check against the stable release: {error}")
-        return
+    new = set(new_revisions(repo))
+    stable: StableSchema | StableTagError | None = None
     for path, tree in revisions:
-        yield from drop_findings_for(path, tree, schema)
+        declared = module_assignments(tree).get(COMPATIBLE_AFTER)
+        if declared is not None:
+            try:
+                after, commit = compatible_after_commit(repo, tree, declared, new)
+                schema = stable_schema(repo.root, commit)
+            except (CompatibleAfterError, StableTagError) as error:
+                yield Finding(DROP, path, declared.lineno, str(error))
+                continue
+            yield from drop_findings_for(
+                path,
+                tree,
+                schema,
+                release=f"{COMPATIBLE_AFTER} revision {after} (commit {commit[:12]})",
+                when=f"after a revision merged once nothing maps it, and name that one in {COMPATIBLE_AFTER}",
+            )
+            continue
+        if stable is None:
+            try:
+                stable = stable_schema(repo.root, latest_stable_tag(repo.root))
+            except StableTagError as error:
+                stable = error
+        if isinstance(stable, StableTagError):
+            yield Finding(
+                DROP, path, dropped_objects(tree)[0].line, f"cannot check against the stable release: {stable}"
+            )
+            continue
+        yield from drop_findings_for(path, tree, stable)
 
 
 def reason_findings(repo: Repo) -> Iterator[Finding]:
@@ -652,16 +750,19 @@ RULES = [
         scope=SCOPE,
         waivers="none",
         fix=(
-            "Ship the drop as expand/contract: (1) stop mapping, reading and writing the column or table; (2) let a "
-            "stable release ship that; (3) then drop it in a revision that declares backward_compatible = True. "
-            "See migrations/README.md, 'How to drop a column'."
+            "Ship the drop as expand/contract: (1) stop mapping, reading and writing the column or table, and merge "
+            "that; (2) drop it in a revision that declares backward_compatible = True and "
+            'compatible_after = "<a revision merged after step 1>". Each database then runs the drop rolling once '
+            "it has applied that revision, and in strict maintenance before. See migrations/README.md, 'How to drop "
+            "a column'."
         ),
         example="migrations/README.md",
         rationale=(
             "The previous release serves during a deploy, and self-hosters upgrade from the latest stable release: "
             "a drop of anything it maps breaks it mid-deploy. #3276 (0480) dropped six columns v0.8.0 still mapped, "
             "seven hours after they fell out of use; one release later the same drop would have been compatible. "
-            "No case to waive: wait for the release. " + _NEW_ONLY
+            "Without compatible_after the latest stable tag is the reference; with it, the commit that added the named "
+            "revision is, and the deploy-time plan keeps the safety per database. No case to waive. " + _NEW_ONLY
         ),
     ),
     Rule(
