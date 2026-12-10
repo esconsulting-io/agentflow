@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 import hashlib
 import json
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from xml.sax.saxutils import escape
 
 import sqlalchemy as sa
@@ -45,7 +45,11 @@ from framework.services.system_events import (
 )
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import utc_now_aware
+from framework.utils.db_session import session_scope, write_scope
 from framework.utils.validation import is_exact_str
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = get_logger()
 
@@ -111,7 +115,9 @@ def _record_from_row(row: Any) -> NonblockingQuestionRecord:
     )
 
 
-async def create_nonblocking_question(request: QuestionRequest, *, root_call_id: str) -> None:
+async def create_nonblocking_question(
+    request: QuestionRequest, *, root_call_id: str, session: AsyncSession | None = None
+) -> None:
     """Persist a pending non-blocking question before the client can see it."""
     params = {
         "id": _exact_id(request.id, "id"),
@@ -122,8 +128,8 @@ async def create_nonblocking_question(request: QuestionRequest, *, root_call_id:
         "questions": json.dumps([question.model_dump(mode="json") for question in request.questions]),
     }
     db = await get_database()
-    async with db.async_session_factory() as session, session.begin():
-        await session.execute(
+    async with write_scope(db, session) as write_session:
+        await write_session.execute(
             sa.text(
                 """
                 INSERT INTO nonblocking_questions (id, conversation_id, user_id, call_id, root_call_id, questions)
@@ -134,10 +140,12 @@ async def create_nonblocking_question(request: QuestionRequest, *, root_call_id:
         )
 
 
-async def get_nonblocking_question(request_id: str) -> NonblockingQuestionRecord | None:
+async def get_nonblocking_question(
+    request_id: str, *, session: AsyncSession | None = None
+) -> NonblockingQuestionRecord | None:
     db = await get_database()
-    async with db.async_session_factory() as session:
-        result = await session.execute(
+    async with session_scope(db, session) as read_session:
+        result = await read_session.execute(
             sa.text("SELECT * FROM nonblocking_questions WHERE id = :id"),
             {"id": request_id},
         )
@@ -171,6 +179,7 @@ async def answer_nonblocking_question(
     responder: str,
     answers: dict[str, str | list[str]],
     principal: AuthenticatedPrincipal,
+    session: AsyncSession | None = None,
 ) -> bool:
     """Record the single answer to a pending non-blocking question.
 
@@ -180,8 +189,13 @@ async def answer_nonblocking_question(
     raises ``QuestionPermissionError``, and only an answerable request raises
     ``ValueError`` for answers that do not fit its questions. The conditional
     pending -> answered flip still decides a race between two valid answers.
+
+    A caller that passes ``session`` joins its open transaction and owns the commit.
+    The inline follow-up apply and the stream notification need committed rows, so a
+    joined call skips them: the outbox drain applies the follow-up and the caller
+    notifies the conversation stream after it commits.
     """
-    record = await get_nonblocking_question(request_id)
+    record = await get_nonblocking_question(request_id, session=session)
     if record is None:
         return False
     if responder != record.user_id:
@@ -220,8 +234,8 @@ async def answer_nonblocking_question(
         runtime_scope_snapshot.to_payload() if runtime_scope_snapshot is not None else None
     )
     db = await get_database()
-    async with db.async_session_factory() as session, session.begin():
-        transitioned = await session.execute(
+    async with write_scope(db, session) as write_session:
+        transitioned = await write_session.execute(
             sa.text(
                 """
                 UPDATE nonblocking_questions
@@ -245,7 +259,7 @@ async def answer_nonblocking_question(
         if transitioned.first() is None:
             return False
         follow_up_run_id = await _open_follow_up_run_unless_root_active(
-            session,
+            write_session,
             conversation_id=record.conversation_id,
             user_id=record.user_id,
             request_id=request_id,
@@ -261,11 +275,12 @@ async def answer_nonblocking_question(
                 started_at=utc_now_aware(),
                 completed_at=utc_now_aware(),
             ),
-            session=session,
+            session=write_session,
         )
-        outbox_id = await enqueue_outbox_in_session(session, HANDLER_QUESTION_ANSWER_FOLLOW_UP, follow_up_payload)
-    schedule_outbox_apply(outbox_id, HANDLER_QUESTION_ANSWER_FOLLOW_UP, follow_up_payload)
-    await notify_conversation_stream_changed(record.conversation_id)
+        outbox_id = await enqueue_outbox_in_session(write_session, HANDLER_QUESTION_ANSWER_FOLLOW_UP, follow_up_payload)
+    if session is None:
+        schedule_outbox_apply(outbox_id, HANDLER_QUESTION_ANSWER_FOLLOW_UP, follow_up_payload)
+        await notify_conversation_stream_changed(record.conversation_id)
     logger.info(
         "Non-blocking question answered",
         event="nonblocking_question.answered",
@@ -329,13 +344,15 @@ async def _open_follow_up_run_unless_root_active(
     )
 
 
-async def mark_nonblocking_question_answers_delivered(*, answer_part_ids: Sequence[str], root_call_id: str) -> None:
+async def mark_nonblocking_question_answers_delivered(
+    *, answer_part_ids: Sequence[str], root_call_id: str, session: AsyncSession | None = None
+) -> None:
     """Record that a running root turn received these answers through the mid-turn rail."""
     if not answer_part_ids:
         raise ValueError("answer_part_ids must name at least one delivered answer part")
     db = await get_database()
-    async with db.async_session_factory() as session, session.begin():
-        await session.execute(
+    async with write_scope(db, session) as write_session:
+        await write_session.execute(
             sa.text(
                 """
                 UPDATE nonblocking_questions
@@ -347,7 +364,9 @@ async def mark_nonblocking_question_answers_delivered(*, answer_part_ids: Sequen
         )
 
 
-async def nonblocking_question_answer_reached_a_turn(*, request_id: str, follow_up_seed_part_id: str) -> bool:
+async def nonblocking_question_answer_reached_a_turn(
+    *, request_id: str, follow_up_seed_part_id: str, session: AsyncSession | None = None
+) -> bool:
     """Whether a root turn already saw this answer, so no follow-up turn is needed.
 
     True when the mid-turn rail delivered it, or when any later root turn (a new
@@ -356,8 +375,8 @@ async def nonblocking_question_answer_reached_a_turn(*, request_id: str, follow_
     excluded so a retried follow-up still runs.
     """
     db = await get_database()
-    async with db.async_session_factory() as session:
-        result = await session.execute(
+    async with session_scope(db, session) as read_session:
+        result = await read_session.execute(
             sa.text(
                 """
                 SELECT

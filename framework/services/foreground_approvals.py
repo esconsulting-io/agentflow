@@ -22,7 +22,7 @@ from framework.batch.job_store import (
     lock_processing_claim_in_session,
 )
 from framework.context.tool_context import bind_tool_runtime_scopes, get_auth_principal
-from framework.database.connection import get_async_session
+from framework.database.connection import tenant_session_scope, tenant_write_scope
 from framework.database.migration_models import (
     ApprovalDispatchWait,
     BatchJob,
@@ -422,9 +422,13 @@ async def _retained_foreground_tool_request(
 
 
 async def prepare_foreground_approval(
-    request: ApprovalRequest, *, context: ExecutionContext
+    request: ApprovalRequest, *, context: ExecutionContext, session: AsyncSession | None = None
 ) -> DurableDispatchApproval | None:
-    """Persist a future dispatch before exposing its card; never infer an old card is resumable."""
+    """Persist a future dispatch before exposing its card; never infer an old card is resumable.
+
+    A caller that passes ``session`` joins its open transaction and must commit it before
+    anyone acts on the returned card.
+    """
     scope = _scope.get()
     if scope is None:
         return None
@@ -453,11 +457,11 @@ async def prepare_foreground_approval(
     request.dispatch_wait_job_id = job_id
     claim = current_job_claim()
     checkpoint = _foreground_checkpoint(scope, continuation, claim, context)
-    async with get_async_session() as session, session.begin():
+    async with tenant_write_scope(session) as write_session:
         if claim is not None:
-            await lock_processing_claim_in_session(session, claim)
+            await lock_processing_claim_in_session(write_session, claim)
         issuer = await capture_current_writer_in_session(
-            session,
+            write_session,
             WriterIntentTarget(
                 kind="scope",
                 conversation_id=request.conversation_id,
@@ -468,10 +472,10 @@ async def prepare_foreground_approval(
         if issuer.run_id != lease.run_id or issuer.actor_id != request.user_id:
             raise PermissionError("Foreground approval does not belong to this run")
         predecessor, predecessor_step = await _lock_foreground_predecessor(
-            session, claim, run_id=lease.run_id, issuer=issuer, continuation=continuation
+            write_session, claim, run_id=lease.run_id, issuer=issuer, continuation=continuation
         )
         retained = await _retained_foreground_tool_request(
-            session, run_id=lease.run_id, scope=scope, call_id=request.call_id, parent_call_id=expected_parent
+            write_session, run_id=lease.run_id, scope=scope, call_id=request.call_id, parent_call_id=expected_parent
         )
         if retained is None:
             raise PermissionError("Foreground approval requires its persisted tool request")
@@ -480,7 +484,7 @@ async def prepare_foreground_approval(
         ):
             raise PermissionError("Foreground approval predecessor does not own this root issuer")
         existing = await create_job_in_session(
-            session,
+            write_session,
             job_id=job_id,
             user_id=request.user_id,
             items=[],
@@ -506,7 +510,7 @@ async def prepare_foreground_approval(
         )
         if existing is not None:
             raise PermissionError("This foreground approval dispatch was already admitted")
-        session.add(
+        write_session.add(
             ApprovalDispatchWait(
                 job_id=job_id,
                 approval_id=request.id,
@@ -516,8 +520,8 @@ async def prepare_foreground_approval(
                 root_call_id=lease.root_call_id,
             )
         )
-        await session.flush()
-        session.add(
+        await write_session.flush()
+        write_session.add(
             ForegroundApprovalCheckpoint(
                 job_id=job_id,
                 run_id=lease.run_id,
@@ -557,10 +561,14 @@ async def foreground_tool_approval_events(
         await park_foreground_approval(parked.job_id)
 
 
-async def park_foreground_approval(job_id: str) -> None:
-    async with get_async_session() as session, session.begin():
-        approval_id = await park_root_writer_for_approval_in_session(session, job_id)
-        await session.execute(
+async def park_foreground_approval(job_id: str, *, session: AsyncSession | None = None) -> None:
+    """Park the root writer, then wake an already resolved approval in its own transaction.
+
+    A caller that passes ``session`` joins its open transaction for both writes.
+    """
+    async with tenant_write_scope(session) as write_session:
+        approval_id = await park_root_writer_for_approval_in_session(write_session, job_id)
+        await write_session.execute(
             sa.text("""
             UPDATE batch_jobs job SET run_after=COALESCE((wait.request->>'expires_at')::timestamptz,
                 'infinity'::timestamptz)
@@ -568,7 +576,7 @@ async def park_foreground_approval(job_id: str) -> None:
             """),
             {"id": job_id},
         )
-    await queue_resolved_dispatch_waits(approval_id=approval_id)
+    await queue_resolved_dispatch_waits(approval_id=approval_id, session=session)
 
 
 def is_foreground_approval_event(event: Any) -> bool:
@@ -581,10 +589,10 @@ def is_foreground_approval_event(event: Any) -> bool:
     )
 
 
-async def require_parked_foreground_approval(run_id: str) -> None:
+async def require_parked_foreground_approval(run_id: str, *, session: AsyncSession | None = None) -> None:
     """An event cannot turn an arbitrary unfinished stream into a durable wait."""
-    async with get_async_session() as session:
-        valid = await session.scalar(
+    async with tenant_session_scope(session) as read_session:
+        valid = await read_session.scalar(
             sa.text("""
             SELECT EXISTS (
                 SELECT 1 FROM foreground_approval_checkpoints checkpoint
@@ -635,11 +643,15 @@ def foreground_successor_query(job_id: Any, run_id: Any) -> sa.Select:
     )
 
 
-async def reconcile_foreground_approval_lifecycle() -> int:
-    """Close abandoned handoffs without re-executing an uncertain tool body."""
-    async with get_async_session() as session:
+async def reconcile_foreground_approval_lifecycle(*, session: AsyncSession | None = None) -> int:
+    """Close abandoned handoffs without re-executing an uncertain tool body.
+
+    A caller that passes ``session`` joins its open transaction and owns the commit, so
+    it also notifies the affected conversation streams after committing.
+    """
+    async with tenant_write_scope(session) as write_session:
         rows = (
-            await session.execute(
+            await write_session.execute(
                 skip_locked_select(
                     sa.select(
                         BatchJob.id,
@@ -674,13 +686,13 @@ async def reconcile_foreground_approval_lifecycle() -> int:
         cancelled_jobs = [job_id for job_id, job_status, *_ in rows if job_status == "queued"]
         interrupted_runs = [run_id for _, job_status, run_id, *_ in rows if job_status != "queued"]
         if cancelled_jobs:
-            await session.execute(
+            await write_session.execute(
                 sa.update(BatchJob)
                 .where(BatchJob.id.in_(cancelled_jobs))
                 .values(status="cancelled", completed_at=sa.func.now())
             )
         if interrupted_runs:
-            await session.execute(
+            await write_session.execute(
                 sa.update(ConversationRun)
                 .where(ConversationRun.id.in_(interrupted_runs))
                 .values(
@@ -696,8 +708,8 @@ async def reconcile_foreground_approval_lifecycle() -> int:
                     },
                 )
             )
-        await session.commit()
-    await notify_conversation_streams_changed({row[4] for row in rows})
+    if session is None:
+        await notify_conversation_streams_changed({row[4] for row in rows})
     return len(rows)
 
 

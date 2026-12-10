@@ -27,7 +27,7 @@ from framework.context.tool_context import (
     get_user_id,
 )
 from framework.database._grants_mixin import _GrantsMixin
-from framework.database.connection import get_async_session, resolved_tenant_name
+from framework.database.connection import resolved_tenant_name, tenant_session_scope, tenant_write_scope
 from framework.database.migration_models import Agent, AgentSubagents, BatchJob, Conversation, ConversationPart
 from framework.execution.admitted_runtime_identity import AdmittedRuntimeIdentity
 from framework.execution.delegation_events import DelegationResumeUnavailable
@@ -74,16 +74,22 @@ async def _authorized_target_scope(
     *,
     claim: BatchJobOwnership | None = None,
     cancellation_authority: Literal["owner", "tenant_admin"] | None = None,
+    session: AsyncSession | None = None,
 ) -> AsyncIterator[_DelegationTargetAccess]:
-    """Authorize one stored scope, release the read session, then bind only this operation."""
+    """Authorize one stored scope, release the read session, then bind only this operation.
+
+    The scope resolver below is remote I/O, so callers in this package pass no session and
+    the owned read session is released before it runs. A passed ``session`` serves the read
+    and stays the caller's, held across that I/O.
+    """
     principal = get_auth_principal()
     tenant_id = get_tenant_id()
     if principal is None or tenant_id is None or (claim is not None and claim.job_id != target.task_id):
         raise PermissionError("Delegation event binding was not found")
     config = BatchJob.job_metadata["config"]
-    async with get_async_session() as session:
+    async with tenant_session_scope(session) as read_session:
         row = (
-            await session.execute(
+            await read_session.execute(
                 sa.select(
                     BatchJob.created_by_user_id,
                     config["conversation_id"].astext.label("conversation_id"),
@@ -176,9 +182,13 @@ def _active_child_target(job_config: Any, executing_agent_id: Any) -> sa.Exists:
 
 @asynccontextmanager
 async def _locked_current_delegation(
-    runtime: ToolRuntimeContext,
+    runtime: ToolRuntimeContext, *, session: AsyncSession | None = None
 ) -> AsyncIterator[tuple[AsyncSession, BatchJob, dict[str, Any], ConversationPart]]:
-    """Lock the authenticated processing invocation and its actual current tool request."""
+    """Lock the authenticated processing invocation and its actual current tool request.
+
+    The block's writes commit when it exits cleanly and roll back when it raises. A caller
+    that passes ``session`` joins its open transaction and owns that commit.
+    """
     user_id = runtime.identity.user_id
     tenant_id = runtime.identity.tenant_id
     agent_id = runtime.identity.agent_id
@@ -205,10 +215,10 @@ async def _locked_current_delegation(
     if runtime.cancellation_token is not None and runtime.cancellation_token.is_set():
         raise DelegationEventConflict("Delegation cancellation was requested")
 
-    async with get_async_session() as session:
+    async with tenant_write_scope(session) as write_session:
         # Match execution persistence and subtree Stop's conversation-before-job
         # order. The grant and partition are checked under that same lock.
-        conversation = await session.scalar(
+        conversation = await write_session.scalar(
             sa.select(Conversation.id)
             .where(
                 Conversation.id == conversation_id,
@@ -240,7 +250,7 @@ async def _locked_current_delegation(
             )
             .exists()
         )
-        job = await session.scalar(
+        job = await write_session.scalar(
             sa.select(BatchJob)
             .where(
                 BatchJob.id == claim.job_id,
@@ -271,10 +281,10 @@ async def _locked_current_delegation(
         if config["tool_call_id"] != child_call_id or config["root_call_id"] != runtime.execution.root_call_id:
             raise PermissionError("Tool runtime does not match delegation ancestry")
         await require_background_source_not_stopped(
-            session, conversation_id=conversation_id, root_call_id=config["root_call_id"], user_id=user_id
+            write_session, conversation_id=conversation_id, root_call_id=config["root_call_id"], user_id=user_id
         )
         creator_part_id = build_execution_part_id(conversation_id, runtime.execution.call_id)
-        creator = await session.scalar(
+        creator = await write_session.scalar(
             sa.select(ConversationPart).where(
                 ConversationPart.id == creator_part_id,
                 ConversationPart.conversation_id == conversation_id,
@@ -288,7 +298,7 @@ async def _locked_current_delegation(
         )
         if creator is None:
             raise PermissionError("Event binding requires its persisted creating tool call")
-        yield session, job, metadata, creator
+        yield write_session, job, metadata, creator
 
 
 async def _lock_owned_target(

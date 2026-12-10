@@ -4,15 +4,18 @@ Transcript bodies remain in conversation parts. Absence of this record never
 proves an old producer did not dispatch an effect.
 """
 
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from framework.batch.job_store import current_job_claim, lock_processing_claim_in_session
-from framework.database.connection import get_async_session
+from framework.database.connection import tenant_write_scope
 from framework.database.migration_models import ForegroundApprovalCheckpoint
 from framework.execution.root_turn_authority import current_root_turn
 from framework.services.response_write_fences import WriterIntentTarget, capture_current_writer_in_session
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 StepPhase = Literal["prepared", "tool_dispatching", "tool_complete", "model_dispatching"]
 
@@ -38,11 +41,12 @@ class ForegroundStepRecovery(BaseModel):
         return self
 
 
-async def advance_foreground_step(job_id: str, *, phase: StepPhase) -> None:
+async def advance_foreground_step(job_id: str, *, phase: StepPhase, session: "AsyncSession | None" = None) -> None:
     """Commit before dispatch, or after the tool's canonical result has applied.
 
     Both the actual root and the exact live worker claim fence the transition;
-    a delayed predecessor cannot certify a successor's step.
+    a delayed predecessor cannot certify a successor's step. A caller that passes
+    ``session`` joins its open transaction and owns the commit that certifies the step.
     """
     claim = current_job_claim()
     if claim is None or claim.job_id != job_id:
@@ -51,15 +55,15 @@ async def advance_foreground_step(job_id: str, *, phase: StepPhase) -> None:
     lease = current_root_turn()
     if lease is None or lease.run_id is None:
         raise PermissionError("Foreground step requires its actual root owner")
-    async with get_async_session() as session, session.begin():
-        await lock_processing_claim_in_session(session, claim)
+    async with tenant_write_scope(session) as write_session:
+        await lock_processing_claim_in_session(write_session, claim)
         issuer = await capture_current_writer_in_session(
-            session,
+            write_session,
             WriterIntentTarget(
                 kind="scope", conversation_id=lease.authority.conversation_id, call_id=lease.root_call_id
             ),
         )
-        saved = await session.get(ForegroundApprovalCheckpoint, job_id, with_for_update=True)
+        saved = await write_session.get(ForegroundApprovalCheckpoint, job_id, with_for_update=True)
         if saved is None or saved.run_id != lease.run_id:
             raise PermissionError("Foreground step checkpoint is unavailable")
         if saved.step_recovery is None:

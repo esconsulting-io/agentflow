@@ -2,14 +2,14 @@
 
 from datetime import datetime, timezone
 import json
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import sqlalchemy as sa
 
 from config import settings
 from framework.artifacts.json_contract import json_values_equal
 from framework.batch.job_store import BatchJobOwnership, current_job_claim, lock_processing_claim_in_session
-from framework.database.connection import get_async_session
+from framework.database.connection import tenant_session_scope, tenant_write_scope
 from framework.database.migration_models import (
     ApprovalDispatchWait,
     BatchJob,
@@ -28,11 +28,16 @@ from framework.services.approval_manager import (
 from framework.services.foreground_approvals import foreground_successor_query, prepare_foreground_approval
 from framework.services.response_write_fences import seal_job_writer_in_session
 
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
-async def approval_policy_for_dispatch(job_id: str, approval_id: str, call_id: str) -> ApprovalConfig:
+
+async def approval_policy_for_dispatch(
+    job_id: str, approval_id: str, call_id: str, *, session: "AsyncSession | None" = None
+) -> ApprovalConfig:
     """A saved gate cannot be waived by changing its live definition while it waits."""
-    async with get_async_session() as session:
-        wait = await session.scalar(
+    async with tenant_session_scope(session) as read_session:
+        wait = await read_session.scalar(
             sa.select(ApprovalDispatchWait).where(
                 ApprovalDispatchWait.job_id == job_id, ApprovalDispatchWait.approval_id == approval_id
             )
@@ -46,21 +51,30 @@ async def approval_policy_for_dispatch(job_id: str, approval_id: str, call_id: s
 
 
 async def prepare_dispatch_approval(
-    request: ApprovalRequest, *, context: ExecutionContext, escalate_on_timeout: bool
+    request: ApprovalRequest,
+    *,
+    context: ExecutionContext,
+    escalate_on_timeout: bool,
+    session: "AsyncSession | None" = None,
 ) -> DurableDispatchApproval | None:
     """Bind only a top-level pre-execution gate to the current real processing claim.
 
     A nested agent tool gate cannot restart its paid parent without a native
     transcript continuation. It therefore retains the existing live workflow.
+
+    The wait record commits before its approval card is exposed, and the card's
+    resolution un-parks it in a second transaction. A caller that passes ``session``
+    joins its open transaction for both writes and must commit before anyone acts on
+    the returned card.
     """
     claim = current_job_claim()
     if claim is None:
         if escalate_on_timeout or not settings.AGENTFLOW_DURABLE_FOREGROUND_APPROVALS_ENABLED:
             return None
 
-        return await prepare_foreground_approval(request, context=context)
+        return await prepare_foreground_approval(request, context=context, session=session)
     if claim.operation in {"foreground_approval", "foreground_continuation"} and not escalate_on_timeout:
-        successor = await prepare_foreground_approval(request, context=context)
+        successor = await prepare_foreground_approval(request, context=context, session=session)
         if successor is not None:
             return successor
     if not settings.AGENTFLOW_DURABLE_BACKGROUND_APPROVALS_ENABLED and not claim.approval_wait_id:
@@ -69,9 +83,9 @@ async def prepare_dispatch_approval(
         if claim.approval_wait_id:
             raise PermissionError("Durable approval policy changed before resume")
         return None
-    async with get_async_session() as session:
-        await lock_processing_claim_in_session(session, claim)
-        job = await session.get(BatchJob, claim.job_id)
+    async with tenant_write_scope(session) as write_session:
+        await lock_processing_claim_in_session(write_session, claim)
+        job = await write_session.get(BatchJob, claim.job_id)
         if job is None:
             raise PermissionError("Durable approval dispatch no longer exists")
         metadata = cast(dict[str, Any], job.job_metadata)
@@ -92,9 +106,9 @@ async def prepare_dispatch_approval(
             or config["root_call_id"] != context.root_call_id
         ):
             raise PermissionError("Durable approval requires the exact admitted dispatch identity")
-        wait = await session.get(ApprovalDispatchWait, claim.job_id)
+        wait = await write_session.get(ApprovalDispatchWait, claim.job_id)
         if metadata["operation"] == "foreground_approval":
-            checkpoint = await session.get(ForegroundApprovalCheckpoint, claim.job_id)
+            checkpoint = await write_session.get(ForegroundApprovalCheckpoint, claim.job_id)
             lease = current_root_turn()
             if (
                 wait is None
@@ -116,8 +130,8 @@ async def prepare_dispatch_approval(
                 parent_call_id=context.parent_call_id,
                 root_call_id=context.root_call_id,
             )
-            session.add(wait)
-            await session.execute(
+            write_session.add(wait)
+            await write_session.execute(
                 sa.update(BatchJob)
                 .where(BatchJob.id == claim.job_id)
                 .values(job_metadata={**metadata, "config": {**config, "approval_wait_id": request.id}})
@@ -146,17 +160,15 @@ async def prepare_dispatch_approval(
             ):
                 raise PermissionError("Durable approval preview or dispatch identity changed before resume")
             request = original
-        await session.commit()
     persisted, response = await ensure_dispatch_approval_card(request)
     if response is not None:
-        async with get_async_session() as session:
-            await lock_processing_claim_in_session(session, claim)
-            await session.execute(
+        async with tenant_write_scope(session) as write_session:
+            await lock_processing_claim_in_session(write_session, claim)
+            await write_session.execute(
                 sa.update(ApprovalDispatchWait)
                 .where(ApprovalDispatchWait.job_id == claim.job_id, ApprovalDispatchWait.approval_id == persisted.id)
                 .values(parked_at=None)
             )
-            await session.commit()
     return DurableDispatchApproval(
         persisted,
         response,
@@ -190,7 +202,9 @@ def _live_dispatch_protocol():
     )
 
 
-async def dispatch_wait_is_active(request: ApprovalRequest, *, claim: BatchJobOwnership | None = None) -> bool:
+async def dispatch_wait_is_active(
+    request: ApprovalRequest, *, claim: BatchJobOwnership | None = None, session: "AsyncSession | None" = None
+) -> bool:
     """A protocol marker is not authority without its actual admitted job and record."""
     predicate = sa.exists().where(
         ApprovalDispatchWait.approval_id == request.id,
@@ -212,17 +226,19 @@ async def dispatch_wait_is_active(request: ApprovalRequest, *, claim: BatchJobOw
             BatchJob.claim_owner_id == claim.owner_id,
             BatchJob.lease_expires_at > sa.func.clock_timestamp(),
         )
-    async with get_async_session() as session:
-        return bool(await session.scalar(sa.select(predicate)))
+    async with tenant_session_scope(session) as read_session:
+        return bool(await read_session.scalar(sa.select(predicate)))
 
 
-async def active_dispatch_wait_ids(requests: list[ApprovalRequest]) -> set[str]:
+async def active_dispatch_wait_ids(
+    requests: list[ApprovalRequest], *, session: "AsyncSession | None" = None
+) -> set[str]:
     """Check a bounded cleanup batch without probing one job per approval."""
     pairs = [(request.id, request.dispatch_wait_job_id) for request in requests]
     if not pairs:
         return set()
-    async with get_async_session() as session:
-        result = await session.scalars(
+    async with tenant_session_scope(session) as read_session:
+        result = await read_session.scalars(
             sa.select(ApprovalDispatchWait.approval_id)
             .join(BatchJob, BatchJob.id == ApprovalDispatchWait.job_id)
             .where(
@@ -235,21 +251,25 @@ async def active_dispatch_wait_ids(requests: list[ApprovalRequest]) -> set[str]:
         return set(result.all())
 
 
-async def queue_drained_approval_wait(claim: BatchJobOwnership) -> None:
-    """Release a parked approval's exact claim only after producer and heartbeat stop."""
-    async with get_async_session() as session:
-        await lock_processing_claim_in_session(session, claim)
-        job = await session.get(BatchJob, claim.job_id)
-        wait = await session.get(ApprovalDispatchWait, claim.job_id)
+async def queue_drained_approval_wait(claim: BatchJobOwnership, *, session: "AsyncSession | None" = None) -> None:
+    """Release a parked approval's exact claim only after producer and heartbeat stop.
+
+    The release commits before an already resolved approval re-wakes the job in its own
+    transaction. A caller that passes ``session`` joins its open transaction for both.
+    """
+    async with tenant_write_scope(session) as write_session:
+        await lock_processing_claim_in_session(write_session, claim)
+        job = await write_session.get(BatchJob, claim.job_id)
+        wait = await write_session.get(ApprovalDispatchWait, claim.job_id)
         if job is None or wait is None:
             raise PermissionError("Only a recorded approval gate can park this dispatch")
         metadata = cast(dict[str, Any], job.job_metadata)
         if metadata["config"].get("approval_wait_id") != cast(str, wait.approval_id):
             raise PermissionError("Only a recorded approval gate can park this dispatch")
         request = ApprovalRequest.model_validate_json(json.dumps(wait.request))
-        await seal_job_writer_in_session(session, claim, outcome="parked")
+        await seal_job_writer_in_session(write_session, claim, outcome="parked")
         wait.parked_at = datetime.now(timezone.utc)
-        await session.execute(
+        await write_session.execute(
             sa.update(BatchJob)
             .where(BatchJob.id == claim.job_id)
             .values(
@@ -265,5 +285,4 @@ async def queue_drained_approval_wait(claim: BatchJobOwnership) -> None:
                 heartbeat_at=None,
             )
         )
-        await session.commit()
-    await queue_resolved_dispatch_waits(approval_id=request.id)
+    await queue_resolved_dispatch_waits(approval_id=request.id, session=session)

@@ -7,7 +7,7 @@ import contextlib
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from functools import cache
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import sqlalchemy as sa
 
@@ -15,7 +15,7 @@ from config import settings as config_settings
 from config.settings import settings
 from framework.artifacts.json_contract import json_values_equal
 from framework.database.base import PendingApprovalPosition
-from framework.database.connection import get_async_session, require_resolved_tenant_name
+from framework.database.connection import require_resolved_tenant_name, tenant_write_scope
 from framework.database.migration_models import ApprovalDispatchWait, ArtifactInstance, BatchJob
 from framework.database.queue_claim import skip_locked_select
 from framework.json_types import JsonObject
@@ -41,6 +41,9 @@ from framework.services.approval_redis_coordination import ApprovalRedisCoordina
 from framework.services.approval_statistics import ApprovalDashboardStatistics, load_approval_statistics
 from framework.services.artifact_service import ArtifactService
 from framework.utils.redis_pool import get_shared_redis
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = get_logger()
 
@@ -1046,9 +1049,14 @@ async def ensure_dispatch_approval_card(
     return persisted, response
 
 
-async def queue_resolved_dispatch_waits(*, approval_id: str | None = None) -> int:
-    """Recover a decision/queue crash gap in one bounded, locked database operation."""
-    async with get_async_session() as session:
+async def queue_resolved_dispatch_waits(
+    *, approval_id: str | None = None, session: "AsyncSession | None" = None
+) -> int:
+    """Recover a decision/queue crash gap in one bounded, locked database operation.
+
+    A caller that passes ``session`` joins its open transaction and commits the wake itself.
+    """
+    async with tenant_write_scope(session) as write_session:
         ready = skip_locked_select(
             sa.select(BatchJob.id)
             .join(ApprovalDispatchWait, ApprovalDispatchWait.job_id == BatchJob.id)
@@ -1070,11 +1078,10 @@ async def queue_resolved_dispatch_waits(*, approval_id: str | None = None) -> in
         if approval_id is not None:
             ready = ready.where(ApprovalDispatchWait.approval_id == approval_id)
         ids = ready.cte("ready_approval_dispatches")
-        result = await session.execute(
+        result = await write_session.execute(
             sa.update(BatchJob)
             .where(BatchJob.id.in_(sa.select(ids.c.id)))
             .values(run_after=sa.func.now())
             .returning(BatchJob.id)
         )
-        await session.commit()
         return len(result.scalars().all())

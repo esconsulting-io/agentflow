@@ -1,5 +1,6 @@
 """Certify completed ordinary tool joins; never infer safety from an absent result."""
 
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict
@@ -10,7 +11,7 @@ from config import settings
 from framework.batch.job_store import JobMetadata, create_job_in_session, current_job_claim
 from framework.cancellation import owned_call_cancellation_outcome
 from framework.context.tool_context import get_auth_principal
-from framework.database.connection import get_async_session
+from framework.database.connection import tenant_write_scope
 from framework.database.migration_models import ConversationPart, ForegroundContinuation
 from framework.execution.root_turn_authority import current_root_turn
 from framework.execution.runtime_context import RuntimeContext
@@ -22,6 +23,9 @@ from framework.services.foreground_approvals import AgentApprovalContinuation, F
 from framework.services.response_write_fences import WriterIntentTarget, capture_current_writer_in_session
 from framework.tools.tool import Tool
 from framework.utils.startup_slot import StartupSlot
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 OPERATION = "foreground_continuation"
 
@@ -80,7 +84,12 @@ def foreground_join_is_eligible(context: ExecutionContext, request: RuntimeConte
 
 
 async def save_foreground_join(
-    context: ExecutionContext, cursor: AgentApprovalContinuation, tool_call_ids: set[str], *, resumable_catalog: bool
+    context: ExecutionContext,
+    cursor: AgentApprovalContinuation,
+    tool_call_ids: set[str],
+    *,
+    resumable_catalog: bool,
+    session: "AsyncSession | None" = None,
 ) -> None:
     """A single bounded query proves every branch has a canonical terminal response."""
     lease, principal = current_root_turn(), get_auth_principal()
@@ -95,12 +104,13 @@ async def save_foreground_join(
         raise PermissionError("Foreground join requires its exact live root")
     part_ids = {build_execution_part_id(context.conversation_id, call_id) for call_id in tool_call_ids}
     response_ids = {build_execution_response_part_id(part_id) for part_id in part_ids}
-    async with get_async_session() as session, session.begin():
+    async with tenant_write_scope(session) as write_session:
         writer = await capture_current_writer_in_session(
-            session, WriterIntentTarget(kind="scope", conversation_id=context.conversation_id, call_id=context.call_id)
+            write_session,
+            WriterIntentTarget(kind="scope", conversation_id=context.conversation_id, call_id=context.call_id),
         )
         if not resumable_catalog:
-            await session.execute(
+            await write_session.execute(
                 sa.text("""
                 UPDATE conversation_runs SET extra_metadata=jsonb_set(
                     extra_metadata, '{foreground_recovery}',
@@ -121,7 +131,7 @@ async def save_foreground_join(
             )
         )
         rows = (
-            await session.execute(
+            await write_session.execute(
                 sa.select(ConversationPart.id, ConversationPart.status, has_unjoined_branch.label("unjoined")).where(
                     ConversationPart.conversation_id == context.conversation_id,
                     ConversationPart.id.in_(part_ids | response_ids),
@@ -138,13 +148,13 @@ async def save_foreground_join(
             or any(present.get(part_id) not in {"completed", "failed", "cancelled"} for part_id in part_ids)
         ):
             return  # A background/unapplied branch is not a recoverable completed join.
-        saved = await session.get(ForegroundContinuation, lease.run_id, with_for_update=True)
+        saved = await write_session.get(ForegroundContinuation, lease.run_id, with_for_update=True)
         generations = saved.generations if saved is not None else [lease.authority.generation]
         if len(generations) >= 4:
             return  # Retain the finite recovery budget instead of inventing indefinite retries.
         job_id = OPERATION + "_" + uuid4().hex
         await create_job_in_session(
-            session,
+            write_session,
             job_id=job_id,
             user_id=principal.user_id,
             items=[],
@@ -176,30 +186,40 @@ async def save_foreground_join(
             "generations": generations,
         }
         if saved is None:
-            session.add(ForegroundContinuation(run_id=lease.run_id, **values))
+            write_session.add(ForegroundContinuation(run_id=lease.run_id, **values))
         else:
             for key, value in values.items():
                 setattr(saved, key, value)
 
 
-async def begin_foreground_model_dispatch(context: ExecutionContext) -> None:
-    """Invalidate an earlier safe join before any next-turn preparation can dispatch."""
+async def begin_foreground_model_dispatch(context: ExecutionContext, *, session: "AsyncSession | None" = None) -> None:
+    """Invalidate an earlier safe join before any next-turn preparation can dispatch.
+
+    A caller that passes ``session`` joins its open transaction and must commit before it dispatches.
+    """
     lease = current_root_turn()
     if context.parent_call_id is not None or lease is None or lease.run_id is None:
         return
-    async with get_async_session() as session, session.begin():
+    async with tenant_write_scope(session) as write_session:
         writer = await capture_current_writer_in_session(
-            session, WriterIntentTarget(kind="scope", conversation_id=context.conversation_id, call_id=context.call_id)
+            write_session,
+            WriterIntentTarget(kind="scope", conversation_id=context.conversation_id, call_id=context.call_id),
         )
-        saved = await session.get(ForegroundContinuation, lease.run_id, with_for_update=True)
+        saved = await write_session.get(ForegroundContinuation, lease.run_id, with_for_update=True)
         if saved is not None:
             if saved.issuer != writer.root_payload():
                 raise PermissionError("Foreground continuation writer was replaced")
             saved.phase = "model_dispatching"
 
 
-async def preserve_interrupted_foreground_join(context: ExecutionContext) -> bool:
-    """Cooperative system interruption may retain a join; an explicit Stop never does."""
+async def preserve_interrupted_foreground_join(
+    context: ExecutionContext, *, session: "AsyncSession | None" = None
+) -> bool:
+    """Cooperative system interruption may retain a join; an explicit Stop never does.
+
+    A caller that passes ``session`` joins its open transaction; the lease expiry takes
+    effect only when that caller commits.
+    """
     lease, principal = current_root_turn(), get_auth_principal()
     if (
         not settings.AGENTFLOW_FOREGROUND_STEP_RECOVERY_ENABLED
@@ -216,15 +236,16 @@ async def preserve_interrupted_foreground_join(context: ExecutionContext) -> boo
         is not None
     ):
         return False
-    async with get_async_session() as session, session.begin():
+    async with tenant_write_scope(session) as write_session:
         writer = await capture_current_writer_in_session(
-            session, WriterIntentTarget(kind="scope", conversation_id=context.conversation_id, call_id=context.call_id)
+            write_session,
+            WriterIntentTarget(kind="scope", conversation_id=context.conversation_id, call_id=context.call_id),
         )
-        saved = await session.get(ForegroundContinuation, lease.run_id, with_for_update=True)
+        saved = await write_session.get(ForegroundContinuation, lease.run_id, with_for_update=True)
         if saved is None or saved.phase != "joined" or saved.issuer != writer.root_payload():
             return False
         # capture_current_writer locked and verified the exact live lease in this transaction.
-        await session.execute(
+        await write_session.execute(
             sa.text("UPDATE conversation_root_turn_leases SET expires_at=clock_timestamp() WHERE conversation_id=:id"),
             {"id": context.conversation_id},
         )

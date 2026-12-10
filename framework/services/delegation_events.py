@@ -36,7 +36,7 @@ from framework.context.tool_context import (
     get_tenant_id,
     get_user_id,
 )
-from framework.database.connection import get_async_session
+from framework.database.connection import tenant_session_scope, tenant_write_scope
 from framework.database.migration_models import BatchJob, ConversationPart
 from framework.execution.delegation_events import DelegationParked, DelegationResumeState
 from framework.execution.runtime_partition import current_runtime_scope_partition
@@ -107,7 +107,6 @@ async def bind_current_delegation_event_target(*, runtime: ToolRuntimeContext) -
             },
         }
         claim.native_wait_registered.set()
-        await session.commit()
         return target
 
 
@@ -146,19 +145,19 @@ async def park_current_delegation_for_event(
             "turn_budget_checkpoint": _validated_turn_budget_checkpoint(checkpoint),
         }
         job.job_metadata = {**metadata, "config": {**metadata["config"], "event_wait": slot}}
-        await session.commit()
         task_id = job.id
     raise DelegationParked(task_id)
 
 
-async def queue_drained_delegation_wait(claim: BatchJobOwnership) -> None:
+async def queue_drained_delegation_wait(claim: BatchJobOwnership, *, session: AsyncSession | None = None) -> None:
     """Queue the parked invocation only after its actual runner deregistered.
 
     A crash before this transition stays on existing expired-claim recovery.
     A concurrent Stop wins by changing the claim/status; it is never undone.
+    A caller that passes ``session`` joins its open transaction and owns the commit.
     """
-    async with get_async_session() as session:
-        job = await session.scalar(
+    async with tenant_write_scope(session) as write_session:
+        job = await write_session.scalar(
             sa.select(BatchJob)
             .where(
                 BatchJob.id == claim.job_id,
@@ -179,7 +178,7 @@ async def queue_drained_delegation_wait(claim: BatchJobOwnership) -> None:
         if deadline.tzinfo is None:
             raise ValueError("Native event wait deadline must include its timezone")
 
-        await seal_job_writer_in_session(session, claim, outcome="parked")
+        await seal_job_writer_in_session(write_session, claim, outcome="parked")
         job.status = "queued"
         job.run_after = None if "delivery" in slot else deadline
         job.started_at = None
@@ -190,23 +189,27 @@ async def queue_drained_delegation_wait(claim: BatchJobOwnership) -> None:
         job.claim_owner_id = None
         job.lease_expires_at = None
         job.heartbeat_at = None
-        await session.commit()
 
 
-async def prepare_delegation_event_resume(claim: BatchJobOwnership) -> DelegationResumeState:
+async def prepare_delegation_event_resume(
+    claim: BatchJobOwnership, *, session: AsyncSession | None = None
+) -> DelegationResumeState:
     """Complete the exact saved wait pair before existing scoped history rebuild.
 
     Called only when the claim UPDATE saw a native slot. No ToolRuntime is
     synthesized, no external work is repeated, and no arbitrary history is
     used if the canonical creator or wait parts cannot be proven.
+
+    A caller that passes ``session`` joins its open transaction and owns the commit of
+    the completed wait; the wait is marked registered before that commit.
     """
     if claim.native_event_binding_id is None:
         raise ValueError("Claimed native event wait has no binding identity")
     target = DelegatedExecutionTarget(
         type="delegated_execution", task_id=claim.job_id, binding_id=claim.native_event_binding_id
     )
-    async with _authorized_target_scope(target, claim=claim) as access, get_async_session() as session:
-        job, metadata, slot = await _lock_owned_target(session, target, access=access, claim=claim)
+    async with _authorized_target_scope(target, claim=claim) as access, tenant_write_scope(session) as write_session:
+        job, metadata, slot = await _lock_owned_target(write_session, target, access=access, claim=claim)
         resume_state = DelegationResumeState(
             claim.job_id,
             claim.token,
@@ -216,12 +219,12 @@ async def prepare_delegation_event_resume(claim: BatchJobOwnership) -> Delegatio
         config = metadata["config"]
         if slot["state"] == "cancelled":
             raise DelegationEventConflict("Native event wait was cancelled")
-        await _require_completed_creator(session, config, slot)
+        await _require_completed_creator(write_session, config, slot)
         if slot["state"] == "bound":
             claim.native_wait_registered.set()
             return resume_state
         request_id = slot["wait_part_id"]
-        request = await session.scalar(
+        request = await write_session.scalar(
             sa.select(ConversationPart).where(
                 ConversationPart.id == request_id,
                 ConversationPart.conversation_id == config["conversation_id"],
@@ -242,7 +245,7 @@ async def prepare_delegation_event_resume(claim: BatchJobOwnership) -> Delegatio
         if slot["state"] in {"delivered", "expired"}:
             if cast(str, request.status) != "completed":
                 raise DelegationEventConflict("Native event result does not match its completed wait")
-            response = await session.scalar(
+            response = await write_session.scalar(
                 sa.select(ConversationPart).where(
                     ConversationPart.id == response_id,
                     ConversationPart.part_type == "tool_response",
@@ -289,7 +292,7 @@ async def prepare_delegation_event_resume(claim: BatchJobOwnership) -> Delegatio
             else {"status": "expired", "event": None}
         )
         response = await ExecutionService.complete_execution_part(
-            request.id, output_data=result, status="completed", session=session
+            request.id, output_data=result, status="completed", session=write_session
         )
         if response is None or response.id != response_id:
             raise DelegationEventConflict("Native event recovery could not persist its canonical wait result")
@@ -299,9 +302,8 @@ async def prepare_delegation_event_resume(claim: BatchJobOwnership) -> Delegatio
             # retain the stable delivery identity/digest for duplicate receipts.
             slot["delivery"] = {"id": delivery["id"], "digest": delivery["digest"]}
         job.job_metadata = {**metadata, "config": {**config, "event_wait": slot}}
-        await session.commit()
-        claim.native_wait_registered.set()
-        return resume_state
+    claim.native_wait_registered.set()
+    return resume_state
 
 
 async def _require_completed_creator(session: AsyncSession, config: dict[str, Any], slot: dict[str, Any]) -> None:
@@ -345,7 +347,7 @@ def _validated_turn_budget_checkpoint(checkpoint: Mapping[str, int | bool]) -> d
 
 
 async def save_delegation_turn_budget_checkpoint(
-    claim: BatchJobOwnership, checkpoint: Mapping[str, int | bool]
+    claim: BatchJobOwnership, checkpoint: Mapping[str, int | bool], *, session: AsyncSession | None = None
 ) -> None:
     """Checkpoint only the actual native invocation under its current owned claim.
 
@@ -358,8 +360,8 @@ async def save_delegation_turn_budget_checkpoint(
     user_id, tenant_id, agent_id = get_user_id(), get_tenant_id(), get_agent_id()
     if not user_id or not tenant_id or not agent_id:
         raise PermissionError("Native turn-budget persistence requires its authenticated execution scope")
-    async with get_async_session() as session:
-        updated = await session.execute(
+    async with tenant_write_scope(session) as write_session:
+        updated = await write_session.execute(
             sa.text("""
                 WITH owned AS MATERIALIZED (
                     SELECT id,metadata FROM batch_jobs WHERE id = :job_id AND status = 'processing'
@@ -395,7 +397,6 @@ async def save_delegation_turn_budget_checkpoint(
         )
         if updated.scalar_one_or_none() is None:
             raise BatchJobClaimLost("Native turn-budget persistence lost its owned invocation")
-        await session.commit()
 
 
 def _event_digest(event: dict[str, Any]) -> str:
@@ -415,10 +416,12 @@ def _delegated_job_status(status: str) -> Literal["queued", "processing", "compl
     raise ValueError(f"Delegated invocation job has status {status!r}, which no invocation reaches")
 
 
-async def inspect_delegation_event_target(target: DelegatedExecutionTarget) -> DelegationEventState:
+async def inspect_delegation_event_target(
+    target: DelegatedExecutionTarget, *, session: AsyncSession | None = None
+) -> DelegationEventState:
     """Validate a target for authoring without dispatching or changing wait state."""
-    async with _authorized_target_scope(target) as access, get_async_session() as session:
-        job, _metadata, slot = await _lock_owned_target(session, target, access=access)
+    async with _authorized_target_scope(target) as access, tenant_session_scope(session) as read_session:
+        job, _metadata, slot = await _lock_owned_target(read_session, target, access=access)
         deadline = datetime.fromisoformat(slot["deadline"]) if "deadline" in slot else None
         if deadline is not None and deadline.tzinfo is None:
             raise ValueError("Native event wait deadline must include its timezone")
@@ -439,14 +442,21 @@ async def inspect_delegation_event_target(target: DelegatedExecutionTarget) -> D
 
 
 async def deliver_delegation_event(
-    *, target: DelegatedExecutionTarget, delivery_id: str, event: JsonObject
+    *,
+    target: DelegatedExecutionTarget,
+    delivery_id: str,
+    event: JsonObject,
+    session: AsyncSession | None = None,
 ) -> DelegationEventReceipt:
-    """Commit one event and a due wake on the existing job, never a new invocation."""
+    """Commit one event and a due wake on the existing job, never a new invocation.
+
+    A caller that passes ``session`` joins its open transaction and owns that commit.
+    """
     if not delivery_id or delivery_id != delivery_id.strip() or len(delivery_id) > 255:
         raise ValueError("delivery_id must be an exact identifier of at most 255 characters")
     digest = _event_digest(event)
-    async with _authorized_target_scope(target) as access, get_async_session() as session:
-        job, metadata, slot = await _lock_owned_target(session, target, access=access)
+    async with _authorized_target_scope(target) as access, tenant_write_scope(session) as write_session:
+        job, metadata, slot = await _lock_owned_target(write_session, target, access=access)
         if "delivery" in slot:
             prior = slot["delivery"]
             if not isinstance(prior, dict):
@@ -473,7 +483,6 @@ async def deliver_delegation_event(
         job.job_metadata = {**metadata, "config": {**metadata["config"], "event_wait": slot}}
         if slot["state"] == "parked" and cast(str, job.status) == "queued":
             job.run_after = None
-        await session.commit()
         return DelegationEventReceipt(
             **target.model_dump(), delivery_id=delivery_id, duplicate=False, status="accepted"
         )
@@ -495,6 +504,7 @@ async def _proven_delegation_stop_status(
     execution_user_id: str,
     stop_job_id: str,
     expected_stop_config: dict[str, Any],
+    session: AsyncSession | None = None,
 ) -> Literal["STOPPING", "STOPPED", "UNKNOWN"]:
     """Deliver the Stop signal, then report STOPPED only for a proven drain of the exact Stop job."""
     delivered = await deliver_call_cancellation(target.task_id, tenant=tenant_id, user_id=execution_user_id)
@@ -506,8 +516,8 @@ async def _proven_delegation_stop_status(
     except OperationCancelled:
         inactive = False
         status = "UNKNOWN"
-    async with get_async_session() as session:
-        outcomes = await read_subtree_cancellation_results(session, [stop_job_id], user_id=execution_user_id)
+    async with tenant_session_scope(session) as read_session:
+        outcomes = await read_subtree_cancellation_results(read_session, [stop_job_id], user_id=execution_user_id)
     outcome = outcomes.get(stop_job_id)
     if outcome is None:
         return "UNKNOWN"
@@ -525,13 +535,21 @@ async def _proven_delegation_stop_status(
 
 
 async def _cancel_delegation_event_target(
-    target: DelegatedExecutionTarget, *, authority: Literal["owner", "tenant_admin"], access: _DelegationTargetAccess
+    target: DelegatedExecutionTarget,
+    *,
+    authority: Literal["owner", "tenant_admin"],
+    access: _DelegationTargetAccess,
+    session: AsyncSession | None = None,
 ) -> DelegationCancellationReceipt:
     """Commit Stop before signalling, then report only an actually proven drain.
 
     The HTTP boundary captures ``authority`` using the existing signed admin
     guard. Workers revalidate the owned source and its exact Stop-job backlink;
     possession of a binding never authorizes cancellation of another user.
+
+    A caller that passes ``session`` joins its open transaction, so the Stop is not
+    committed here: the low-latency start and the signal are skipped (the batch worker
+    recovers the queued Stop job) and the receipt reports ``UNKNOWN``.
     """
     if authority not in {"owner", "tenant_admin"}:
         raise ValueError("Invalid cancellation authority")
@@ -541,8 +559,10 @@ async def _cancel_delegation_event_target(
         raise PermissionError("Native cancellation requires an authenticated actor and tenant")
     source = BackgroundCancellationSource(kind="background_job", task_id=target.task_id)
     scheduled: tuple[str, dict[str, Any]] | None = None
-    async with get_async_session() as session:
-        job, metadata, slot = await _lock_owned_target(session, target, access=access, cancellation_authority=authority)
+    async with tenant_write_scope(session) as write_session:
+        job, metadata, slot = await _lock_owned_target(
+            write_session, target, access=access, cancellation_authority=authority
+        )
         execution_user_id = job.created_by_user_id
         if execution_user_id is None:
             raise ValueError("user_id must be a non-empty string without padding")
@@ -562,7 +582,7 @@ async def _cancel_delegation_event_target(
                 raise ValueError("Invalid persisted native cancellation intent")
             # The source job lock serializes replacement of this backlink.
             # Never reset a terminal Stop or manufacture one for lost evidence.
-            prior_stop = await session.scalar(
+            prior_stop = await write_session.scalar(
                 sa.select(BatchJob)
                 .where(
                     BatchJob.id == stop_job_id,
@@ -574,7 +594,7 @@ async def _cancel_delegation_event_target(
             )
             if prior_stop is not None and prior_stop.status in {"failed", "cancelled"}:
                 stop_job_id, payload = await enqueue_subtree_cancellation_job_in_session(
-                    session,
+                    write_session,
                     tenant_id=tenant_id,
                     user_id=execution_user_id,
                     conversation_id=conversation_id,
@@ -585,7 +605,6 @@ async def _cancel_delegation_event_target(
                 slot = {**slot, "cancellation_job_id": stop_job_id}
                 job.job_metadata = {**metadata, "config": {**config, "event_wait": slot}}
                 scheduled = stop_job_id, payload
-                await session.commit()
         else:
             slot = {
                 **slot,
@@ -596,13 +615,13 @@ async def _cancel_delegation_event_target(
                 "cancellation_scope_partition_key": current_runtime_scope_partition(),
             }
             job.job_metadata = {**metadata, "config": {**config, "event_wait": slot}}
-            await session.flush()
+            await write_session.flush()
             _cancelled, cascade = await _mark_cancelled_with_cascade_in_session(
-                session, job.id, "Stopped by native event owner"
+                write_session, job.id, "Stopped by native event owner"
             )
             if cascade is None:
                 stop_job_id, payload = await enqueue_subtree_cancellation_job_in_session(
-                    session,
+                    write_session,
                     tenant_id=tenant_id,
                     user_id=execution_user_id,
                     conversation_id=conversation_id,
@@ -614,7 +633,7 @@ async def _cancel_delegation_event_target(
                 # Reuse the canonical job cancellation's own cascade, rather
                 # than creating another Stop for the same request. It is not
                 # visible until this transaction commits the source backlink.
-                updated = await session.execute(
+                updated = await write_session.execute(
                     sa.text("""
                         UPDATE batch_jobs SET metadata = jsonb_set(
                             metadata, '{config,scope_source}', CAST(:scope_source AS jsonb)
@@ -628,7 +647,6 @@ async def _cancel_delegation_event_target(
             slot = {**slot, "cancellation_job_id": stop_job_id}
             job.job_metadata = {**metadata, "config": {**config, "event_wait": slot}}
             scheduled = stop_job_id, payload
-            await session.commit()
 
     logger.info(
         "Native delegation cancellation requested",
@@ -642,16 +660,18 @@ async def _cancel_delegation_event_target(
             "scope_partition_key": current_runtime_scope_partition(),
         },
     )
-    # Suppression and its retained Stop were committed before any network I/O.
-    if scheduled is not None:
-        schedule_subtree_cancellation(*scheduled, tenant_id=tenant_id, user_id=execution_user_id)
-    status = await _proven_delegation_stop_status(
-        target,
-        tenant_id=tenant_id,
-        execution_user_id=cast(str, execution_user_id),
-        stop_job_id=stop_job_id,
-        expected_stop_config=expected_stop_config,
-    )
+    status: Literal["STOPPING", "STOPPED", "UNKNOWN"] = "UNKNOWN"
+    if session is None:
+        # Suppression and its retained Stop were committed before any network I/O.
+        if scheduled is not None:
+            schedule_subtree_cancellation(*scheduled, tenant_id=tenant_id, user_id=execution_user_id)
+        status = await _proven_delegation_stop_status(
+            target,
+            tenant_id=tenant_id,
+            execution_user_id=cast(str, execution_user_id),
+            stop_job_id=stop_job_id,
+            expected_stop_config=expected_stop_config,
+        )
     return DelegationCancellationReceipt(
         **target.model_dump(),
         tenant_id=tenant_id,

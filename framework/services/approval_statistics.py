@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
 from sqlalchemy.exc import SQLAlchemyError
@@ -10,6 +11,10 @@ from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalStats
 from framework.services.artifact_service import APPROVAL_ARTIFACT_TYPE
+from framework.utils.db_session import session_scope
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = get_logger()
 
@@ -82,15 +87,16 @@ async def load_approval_statistics(
     approver_id: str | None = None,
     now: datetime | None = None,
     include_tools: bool = True,
+    session: "AsyncSession | None" = None,
 ) -> ApprovalStatisticsSnapshot:
     instant = datetime.now(timezone.utc) if now is None else now.astimezone(timezone.utc)
     day_start = instant.replace(hour=0, minute=0, second=0, microsecond=0)
     try:
         db = await get_database()
-        async with db.async_session_factory() as session:
+        async with session_scope(db, session) as read_session:
             rows = (
                 (
-                    await session.execute(
+                    await read_session.execute(
                         _STATISTICS,
                         {
                             "artifact_type": APPROVAL_ARTIFACT_TYPE,
