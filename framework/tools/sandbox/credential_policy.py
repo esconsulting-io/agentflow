@@ -12,7 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.context.tool_context import get_auth_principal
-from framework.database.connection import get_async_session, tenant_context
+from framework.database.connection import tenant_context, tenant_write_scope
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.services.admin_audit_log_service import record_audit_event_in_session
@@ -82,7 +82,8 @@ async def _check_raw_credential_source(
             is_retryable=False,
             error_type="INTEGRATION_RAW_CREDENTIALS_RETIRED",
         )
-    async with get_async_session() as session, session.begin():
+    # Boundary: each admission check owns a short transaction; no connection is held across the credential lookup.
+    async with tenant_write_scope(None) as session:
         policy = (
             (
                 await session.execute(
@@ -167,7 +168,8 @@ async def record_successful_workflow(
     if principal is None or principal.tenant_name != tenant_id:
         return
     try:
-        async with tenant_context(tenant_id), get_async_session() as session, session.begin():
+        # Boundary: a proof failure is swallowed below, so it must never poison a caller's transaction.
+        async with tenant_context(tenant_id), tenant_write_scope(None) as session:
             eligible = await session.scalar(
                 text("""SELECT p.singleton FROM sandbox_credential_policy p
                 JOIN sandbox_legacy_credential_grants g ON g.tool_id=CAST(:tool_id AS uuid)
@@ -228,7 +230,8 @@ async def retire_tenant_raw_credentials(
     expected_revision = inventory.get("credential_catalog_revision")
     if inventory.get("tenant") != tenant or type(expected_revision) is not int:
         raise CredentialRetirementBlocked("Credential retirement requires a migrated, revision-bound tenant inventory")
-    async with tenant_context(tenant), get_async_session() as session, session.begin():
+    # Boundary: the operator action enters the tenant and commits one reviewed snapshot on its own.
+    async with tenant_context(tenant), tenant_write_scope(None) as session:
         if await session.scalar(text("SELECT current_database()")) != tenant:
             raise CredentialRetirementBlocked("Credential retirement connection does not match its requested tenant")
         policy = (

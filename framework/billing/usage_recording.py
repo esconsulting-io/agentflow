@@ -31,6 +31,7 @@ from framework.models.executable import ExecutionContext
 from framework.observability.usage_context import get_usage_principal_id, get_usage_principal_type
 from framework.services.outbox_handler_names import HANDLER_RECORD_LLM_USAGE
 from framework.services.outbox_service import enqueue_outbox, enqueue_outbox_in_session, schedule_outbox_apply
+from framework.utils.db_session import write_scope
 from framework.utils.loop_local import LoopKeyed
 
 logger = get_logger()
@@ -392,7 +393,8 @@ async def _enqueue_llm_usage_event_payload(
                 await enqueue_outbox(HANDLER_RECORD_LLM_USAGE, payload)
             else:
                 database = await connection.get_database()
-                async with database.async_session_factory() as session:
+                # Boundary: the outcome commits before the outbox apply and hold delivery below.
+                async with write_scope(database, None) as session:
                     changed = await prepare_provider_dispatch_finalization_in_session(
                         session,
                         provider_dispatch_attempt,
@@ -413,7 +415,6 @@ async def _enqueue_llm_usage_event_payload(
                             event="llm_usage.projection_deferred",
                             data={"tenant": tenant_id, "error_type": type(exc).__name__},
                         )
-                    await session.commit()
                 if outbox_id is not None:
                     schedule_outbox_apply(outbox_id, HANDLER_RECORD_LLM_USAGE, payload)
                 # Swap the hold for the settled charge (or release it) now,

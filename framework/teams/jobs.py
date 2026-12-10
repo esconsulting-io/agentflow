@@ -26,6 +26,7 @@ from framework.teams.conversations import resolve_teams_conversation, teams_orig
 from framework.teams.events import TeamsChannelMessage, normalize_teams_channel_message
 from framework.teams.identity import teams_bot_identity, teams_member_identity
 from framework.teams.service import get_bot, resolve_linked_user
+from framework.utils.db_session import write_scope
 from framework.utils.startup_slot import StartupSlot
 
 
@@ -86,7 +87,8 @@ async def queue_teams_turn(*, tenant_id: str, request: TeamsTurnJob) -> str | No
             raise ValueError("The Teams job has an invalid channel message")
         request.thread_id = teams_origin_id(message)
         db = await get_database()
-        async with db.async_session_factory() as session:
+        # Boundary: it enters the job's tenant itself, so there is no caller session to join.
+        async with write_scope(db, None) as session:
             if message.mentions_bot:
                 await session.execute(
                     insert(TeamsThread)
@@ -102,7 +104,6 @@ async def queue_teams_turn(*, tenant_id: str, request: TeamsTurnJob) -> str | No
                 items=[],
                 metadata=JobMetadata(operation="teams_turn", config=request.model_dump(mode="json")),
             )
-            await session.commit()
     return job_id
 
 
@@ -130,7 +131,8 @@ async def process_teams_turn_job(*, job_id: str, tenant_id: str, request_payload
             raise
         finally:
             db = await get_database()
-            async with db.async_session_factory() as session:
+            # Boundary: the worker releases the thread claim in its own transaction after the turn.
+            async with write_scope(db, None) as session:
                 await session.execute(
                     sa.update(TeamsThread)
                     .where(
@@ -139,12 +141,12 @@ async def process_teams_turn_job(*, job_id: str, tenant_id: str, request_payload
                     )
                     .values(active_job_id=None)
                 )
-                await session.commit()
 
 
 async def _claim_thread(thread_id: str, job_id: str) -> bool:
     db = await get_database()
-    async with db.async_session_factory() as session:
+    # Boundary: the claim commits before the long-running turn and its Teams calls.
+    async with write_scope(db, None) as session:
         current_created_at = sa.select(BatchJob.created_at).where(BatchJob.id == job_id).scalar_subquery()
         earlier = sa.exists(
             sa.select(BatchJob.id).where(
@@ -175,8 +177,7 @@ async def _claim_thread(thread_id: str, job_id: str) -> bool:
             .values(active_job_id=job_id)
             .returning(TeamsThread.id)
         )
-        await session.commit()
-        return claimed is not None
+    return claimed is not None
 
 
 async def _run(*, request: TeamsTurnJob, tenant_id: str, job_id: str) -> None:

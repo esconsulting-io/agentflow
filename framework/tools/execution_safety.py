@@ -41,8 +41,11 @@ from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.services.admin_audit_log_service import record_audit_event
 from framework.tools.content_trust import content_trust_label
+from framework.utils.db_session import session_scope, write_scope
 
 if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
     from framework.connections.requirements import Connection
     from framework.tools.runtime_context import ToolRuntimeContext
 
@@ -177,9 +180,12 @@ class ExecutionSafetyConfirmation:
 
 
 async def record_untrusted_content(*, conversation_id: str, tool_name: str, content_trust: str, call_id: str) -> None:
-    """Mark ``conversation_id`` as having read untrusted content from ``tool_name``. One statement; idempotent."""
+    """Mark ``conversation_id`` as having read untrusted content from ``tool_name``. One statement; idempotent.
+
+    Boundary: the mark commits before the result reaches the model, so no caller transaction can roll it back.
+    """
     db = await get_database()
-    async with db.async_session_factory() as session:
+    async with write_scope(db, None) as session:
         await session.execute(
             sa.text(
                 """
@@ -196,15 +202,16 @@ async def record_untrusted_content(*, conversation_id: str, tool_name: str, cont
                 "call_id": call_id,
             },
         )
-        await session.commit()
 
 
-async def conversation_untrusted_sources(conversation_id: str) -> tuple[UntrustedSource, ...]:
+async def conversation_untrusted_sources(
+    conversation_id: str, *, session: AsyncSession | None = None
+) -> tuple[UntrustedSource, ...]:
     """The newest tools that brought untrusted content into the conversation; empty when it has read none."""
     db = await get_database()
-    async with db.async_session_factory() as session:
+    async with session_scope(db, session) as scoped:
         rows = (
-            await session.execute(
+            await scoped.execute(
                 sa.text(
                     """
                     SELECT tool_name, content_trust

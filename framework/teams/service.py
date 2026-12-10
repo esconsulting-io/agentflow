@@ -1,5 +1,8 @@
 """Tenant-scoped Teams bot settings and trusted sender enrollment."""
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
 import sqlalchemy as sa
@@ -10,15 +13,21 @@ from framework.database.migration_models import Agent, TeamsBot, TeamsUserLink
 from framework.domain_errors import DomainOperationError
 from framework.services.agent_catalog_service import get_active_agent_catalog_entry
 from framework.teams.models import TeamsBotSettings, TeamsBotView
+from framework.utils.db_session import session_scope, write_scope
 from framework.utils.encryption import get_encryption_service
 
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
-async def list_bots(*, agent_id: str, principal_id: str, limit: int | None = None) -> list[TeamsBotView]:
+
+async def list_bots(
+    *, agent_id: str, principal_id: str, limit: int | None = None, session: AsyncSession | None = None
+) -> list[TeamsBotView]:
     """The agent's Teams bots by name, with the principal's account link; at most ``limit`` when given."""
     db = await get_database()
-    async with db.async_session_factory() as session:
+    async with session_scope(db, session) as scoped:
         rows = (
-            await session.execute(
+            await scoped.execute(
                 sa.select(TeamsBot, TeamsUserLink.principal_id, TeamsUserLink.email)
                 .outerjoin(
                     TeamsUserLink,
@@ -46,12 +55,12 @@ async def list_bots(*, agent_id: str, principal_id: str, limit: int | None = Non
         ]
 
 
-async def save_bot(settings: TeamsBotSettings) -> UUID:
+async def save_bot(settings: TeamsBotSettings, *, session: AsyncSession | None = None) -> UUID:
     db = await get_database()
-    async with db.async_session_factory() as session:
-        if await session.scalar(sa.select(Agent.id).where(Agent.id == settings.agent_id)) is None:
+    async with write_scope(db, session) as scoped:
+        if await scoped.scalar(sa.select(Agent.id).where(Agent.id == settings.agent_id)) is None:
             raise DomainOperationError("not_found", "Agent not found")
-        existing = await session.scalar(
+        existing = await scoped.scalar(
             sa.select(TeamsBot).where(TeamsBot.agent_id == settings.agent_id).with_for_update()
         )
         if existing and (
@@ -72,7 +81,7 @@ async def save_bot(settings: TeamsBotSettings) -> UUID:
         elif existing is not None:
             values["encrypted_client_secret"] = existing.encrypted_client_secret
         statement = insert(TeamsBot).values(**values)
-        await session.execute(
+        await scoped.execute(
             statement.on_conflict_do_update(
                 index_elements=["agent_id"],
                 set_={
@@ -81,40 +90,42 @@ async def save_bot(settings: TeamsBotSettings) -> UUID:
                 },
             )
         )
-        await session.commit()
         return values["id"]
 
 
-async def get_bot(bot_id: UUID) -> TeamsBot:
+async def get_bot(bot_id: UUID, *, session: AsyncSession | None = None) -> TeamsBot:
     db = await get_database()
-    async with db.async_session_factory() as session:
-        bot = await session.get(TeamsBot, bot_id)
+    async with session_scope(db, session) as scoped:
+        bot = await scoped.get(TeamsBot, bot_id)
         if bot is None or not bot.enabled:
             raise DomainOperationError("not_found", "Teams bot connection is unavailable")
         return bot
 
 
-async def enroll_current_user(*, bot_id: UUID, principal_id: str, email: str) -> None:
-    bot = await get_bot(bot_id)
+async def enroll_current_user(
+    *, bot_id: UUID, principal_id: str, email: str, session: AsyncSession | None = None
+) -> None:
+    bot = await get_bot(bot_id, session=session)
     agent = await get_active_agent_catalog_entry(bot.agent_id)
     if not agent.config.available:
         raise DomainOperationError("conflict", "This agent is unavailable.")
     db = await get_database()
-    async with db.async_session_factory() as session:
+    async with write_scope(db, session) as scoped:
         statement = insert(TeamsUserLink).values(bot_id=bot_id, principal_id=principal_id, email=email.casefold())
-        await session.execute(
+        await scoped.execute(
             statement.on_conflict_do_update(
                 index_elements=["bot_id", "principal_id"],
                 set_={"email": statement.excluded.email, "microsoft_user_id": None},
             )
         )
-        await session.commit()
 
 
-async def resolve_linked_user(*, bot_id: UUID, microsoft_user_id: UUID, verified_email: str) -> str | None:
+async def resolve_linked_user(
+    *, bot_id: UUID, microsoft_user_id: UUID, verified_email: str, session: AsyncSession | None = None
+) -> str | None:
     db = await get_database()
-    async with db.async_session_factory() as session:
-        link = await session.scalar(
+    async with write_scope(db, session) as scoped:
+        link = await scoped.scalar(
             sa.select(TeamsUserLink)
             .where(
                 TeamsUserLink.bot_id == bot_id,
@@ -125,5 +136,4 @@ async def resolve_linked_user(*, bot_id: UUID, microsoft_user_id: UUID, verified
         if link is None or (link.microsoft_user_id is not None and link.microsoft_user_id != microsoft_user_id):
             return None
         link.microsoft_user_id = microsoft_user_id
-        await session.commit()
         return link.principal_id

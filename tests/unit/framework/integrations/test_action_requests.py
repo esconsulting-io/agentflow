@@ -64,6 +64,12 @@ class _Session:
     async def commit(self) -> None:
         self.commits += 1
 
+    @asynccontextmanager
+    async def begin(self) -> Any:
+        # An owned transaction commits on clean exit and rolls back (no commit) on raise.
+        yield self
+        await self.commit()
+
 
 def _principal(**overrides: Any) -> Any:
     fields = {
@@ -199,7 +205,7 @@ async def test_repeat_card_is_rate_limited_without_writes(
     assert offer.payload is None
     assert offer.result == {"status": "rate_limited", "message": message}
     assert len(harness.session.executions) == 1
-    assert harness.session.commits == 0
+    assert harness.session.added == []
 
 
 @pytest.mark.parametrize(
@@ -220,7 +226,8 @@ async def test_nothing_new_to_offer_points_at_ready_tools(
     offer = await _offer()
 
     assert offer.result == {"status": status, "ready": ["crm.other"], "message": message}
-    assert harness.session.commits == 0
+    assert len(harness.session.executions) == 1
+    assert harness.session.added == []
 
 
 async def test_already_offered_when_nothing_is_ready(harness: SimpleNamespace) -> None:

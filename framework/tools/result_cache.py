@@ -7,10 +7,12 @@ The middleware can later resolve a cache_id back to the items array
 for inline artifact expansion.
 """
 
+from __future__ import annotations
+
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 import uuid
 
 import sqlalchemy as sa
@@ -20,6 +22,10 @@ from framework.context.tool_context import get_tenant_id
 from framework.database.connection import get_database
 from framework.database.migration_models import CachedResult
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.db_session import session_scope, write_scope
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 # How long a reader waits for the response outbox to apply a just-finished tool response.
 OUTBOX_READY_WAIT_SECONDS = 1.5
@@ -117,6 +123,7 @@ class ResultCache:
         tool_call_id: str,
         items_key: str | None = None,
         ttl_seconds: int,
+        session: AsyncSession | None = None,
     ) -> CachedResultRef | None:
         """Store an already-serialized result in Postgres, return cache ref metadata.
 
@@ -149,8 +156,8 @@ class ResultCache:
         cached_at = datetime.now(timezone.utc)
         expires_at = cached_at + timedelta(seconds=ttl_seconds) if ttl_seconds > 0 else None
         db = await get_database()
-        async with db.async_session_factory() as session:
-            await session.execute(
+        async with write_scope(db, session) as scoped:
+            await scoped.execute(
                 sa.insert(CACHED_RESULTS_TABLE).values(
                     id=cache_id,
                     conversation_id=conversation_id,
@@ -162,29 +169,30 @@ class ResultCache:
                     expires_at=expires_at,
                 )
             )
-            await session.commit()
         return CachedResultRef(cache_id=cache_id, cached_at=cached_at, expires_at=expires_at)
 
-    async def get(self, conversation_id: str, cache_id: str) -> dict | None:
+    async def get(self, conversation_id: str, cache_id: str, *, session: AsyncSession | None = None) -> dict | None:
         """Retrieve full cached result dict. Returns None if expired or missing."""
         predicate = _scoped_predicate(conversation_id, cache_id)
         if predicate is None:
             return None
         db = await get_database()
-        async with db.async_session_factory() as session:
-            result = await session.execute(sa.select(CACHED_RESULTS_TABLE.c.data).where(predicate))
+        async with session_scope(db, session) as scoped:
+            result = await scoped.execute(sa.select(CACHED_RESULTS_TABLE.c.data).where(predicate))
             row = result.first()
         return row.data if row else None
 
-    async def get_source(self, conversation_id: str, cache_id: str) -> CachedResultSource | None:
+    async def get_source(
+        self, conversation_id: str, cache_id: str, *, session: AsyncSession | None = None
+    ) -> CachedResultSource | None:
         """Return a live row with its producing tool call, or ``None`` when missing, expired or out of scope."""
         predicate = _scoped_predicate(conversation_id, cache_id)
         if predicate is None:
             return None
         db = await get_database()
-        async with db.async_session_factory() as session:
+        async with session_scope(db, session) as scoped:
             row = (
-                await session.execute(
+                await scoped.execute(
                     sa.select(
                         CACHED_RESULTS_TABLE.c.data,
                         CACHED_RESULTS_TABLE.c.tool_name,
@@ -199,7 +207,9 @@ class ResultCache:
             data=row.data, tool_name=row.tool_name, tool_call_id=row.tool_call_id, cached_at=row.created_at
         )
 
-    async def get_sources(self, conversation_id: str, cache_ids: Sequence[str]) -> dict[str, CachedResultSource]:
+    async def get_sources(
+        self, conversation_id: str, cache_ids: Sequence[str], *, session: AsyncSession | None = None
+    ) -> dict[str, CachedResultSource]:
         """Read deduplicated live sources in one tenant/conversation-scoped query."""
         if not cache_ids:
             return {}
@@ -207,9 +217,9 @@ class ResultCache:
         if predicate is None:
             return {}
         db = await get_database()
-        async with db.async_session_factory() as session:
+        async with session_scope(db, session) as scoped:
             rows = (
-                await session.execute(
+                await scoped.execute(
                     sa.select(
                         CACHED_RESULTS_TABLE.c.id,
                         CACHED_RESULTS_TABLE.c.data,
@@ -226,7 +236,9 @@ class ResultCache:
             for row in rows
         }
 
-    async def get_items(self, conversation_id: str, cache_id: str) -> list[Any] | None | _ItemsNotTabular:
+    async def get_items(
+        self, conversation_id: str, cache_id: str, *, session: AsyncSession | None = None
+    ) -> list[Any] | None | _ItemsNotTabular:
         """Retrieve the items array for artifact expansion.
 
         Returns the list on success, ``None`` when the row is missing or expired,
@@ -237,8 +249,8 @@ class ResultCache:
         if predicate is None:
             return None
         db = await get_database()
-        async with db.async_session_factory() as session:
-            result = await session.execute(
+        async with session_scope(db, session) as scoped:
+            result = await scoped.execute(
                 sa.select(CACHED_RESULTS_TABLE.c.data, CACHED_RESULTS_TABLE.c.items_key).where(predicate)
             )
             row = result.first()
@@ -256,7 +268,9 @@ class ResultCache:
                 return ITEMS_NOT_TABULAR
         return obj if isinstance(obj, list) else ITEMS_NOT_TABULAR
 
-    async def clear_conversation(self, conversation_id: str, *, tenant_id: str | None = None) -> None:
+    async def clear_conversation(
+        self, conversation_id: str, *, tenant_id: str | None = None, session: AsyncSession | None = None
+    ) -> None:
         """Delete this tenant's entries for a conversation.
 
         The selected tenant database holds only this tenant's rows. With no tenant context there is no provable
@@ -271,11 +285,10 @@ class ResultCache:
             )
             return
         db = await get_database()
-        async with db.async_session_factory() as session:
-            await session.execute(
+        async with write_scope(db, session) as scoped:
+            await scoped.execute(
                 sa.delete(CACHED_RESULTS_TABLE).where(CACHED_RESULTS_TABLE.c.conversation_id == conversation_id)
             )
-            await session.commit()
 
     async def cleanup_expired(self, *, batch_size: int = 1000) -> int:
         """Delete expired entries in batches to avoid long-running locks.
@@ -287,7 +300,8 @@ class ResultCache:
         db = await get_database()
         total_deleted = 0
         while True:
-            async with db.async_session_factory() as session:
+            # Boundary: one transaction per batch keeps each delete's locks short.
+            async with write_scope(db, None) as session:
                 # Select a batch of expired cache_ids, then delete them
                 expired_ids = (
                     (
@@ -310,7 +324,6 @@ class ResultCache:
                         CACHED_RESULTS_TABLE.c.id.in_(expired_ids),
                     )
                 )
-                await session.commit()
             total_deleted += len(expired_ids)
         if total_deleted:
             logger.info(f"Cleaned up {total_deleted} expired cached_results entries")

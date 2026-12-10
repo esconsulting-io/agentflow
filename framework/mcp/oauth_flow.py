@@ -964,13 +964,16 @@ async def peek_oauth_state(*, state: str, session: AsyncSession | None = None) -
     return await _read_oauth_state_binding(state=state, include_consumed=False, session=session)
 
 
-async def peek_oauth_completion_url(*, state: str) -> str | None:
+async def peek_oauth_completion_url(*, state: str, session: AsyncSession | None = None) -> str | None:
     """Return the app completion URL of an unconsumed, unexpired flow."""
     if not isinstance(state, str) or not state:
         return None
     now = utc_now_aware()
-    async with (await get_database()).async_session_factory() as raw_session:
-        row = await load_flow_state(cast(AsyncSession, raw_session), kind="mcp_server", state=state)
+    if session is not None:
+        row = await load_flow_state(session, kind="mcp_server", state=state)
+    else:
+        async with (await get_database()).async_session_factory() as raw_session:
+            row = await load_flow_state(cast(AsyncSession, raw_session), kind="mcp_server", state=state)
     if row is None or row.expires_at <= now or row.consumed_at is not None:
         return None
     payload = decrypt_mcp_credential_payload(
@@ -985,11 +988,16 @@ async def peek_oauth_completion_url(*, state: str) -> str | None:
     return completion_url
 
 
-async def validate_authorization_response_issuer(*, state: str, issuer: str | None) -> None:
-    """Bind a callback issuer to the encrypted flow before handing its code to the app."""
-    async with (await get_database()).async_session_factory() as raw_session:
-        session = cast(AsyncSession, raw_session)
-        row = await load_flow_state(session, kind="mcp_server", state=state, for_update=True)
+async def validate_authorization_response_issuer(
+    *, state: str, issuer: str | None, session: AsyncSession | None = None
+) -> None:
+    """Bind a callback issuer to the encrypted flow before handing its code to the app.
+
+    A caller's ``session`` joins its transaction, and the caller commits; without one the binding commits here.
+    """
+
+    async def bind(active: AsyncSession) -> None:
+        row = await load_flow_state(active, kind="mcp_server", state=state, for_update=True)
         if row is None or row.consumed_at is not None or row.expires_at <= utc_now_aware():
             raise _redacted("Invalid or expired MCP OAuth state")
         payload = decrypt_mcp_credential_payload(
@@ -1012,7 +1020,14 @@ async def validate_authorization_response_issuer(*, state: str, issuer: str | No
             payload,
             associated_data=secret_associated_data("mcp_flow", row.state_hash, str(row.server_id), row.user_id),
         )
-        await session.commit()
+
+    if session is not None:
+        await bind(session)
+        return
+    async with (await get_database()).async_session_factory() as raw_session:
+        owned = cast(AsyncSession, raw_session)
+        await bind(owned)
+        await owned.commit()
 
 
 @dataclass(frozen=True)

@@ -23,8 +23,9 @@ from collections import defaultdict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 import threading
-from typing import Any
+from typing import Any, cast
 
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import SQLAlchemyError
 
 from config.settings import AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED
@@ -38,6 +39,7 @@ from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE
 from framework.tools.integration_dependencies import integration_dependencies_to_dicts
 from framework.tools.retired import RETIRED_EVICTABLE_TOOLS
 from framework.tools.tool import TOOL_RUNTIME_VISIBILITY_ALWAYS, TOOL_RUNTIME_VISIBILITY_VALUES, Tool
+from framework.utils.db_session import write_scope
 
 logger = get_logger()
 
@@ -277,7 +279,8 @@ class TenantToolState:
             extension_contribution_registry.validate_agent_tool_defaults(registered_tool_names=active_tool_names)
             system_agent_tool_defaults = extension_contribution_registry.agent_tool_defaults()
 
-            async with db.async_session_factory() as session:
+            # Boundary: the sync commits before the registry reloads assignments from the database below.
+            async with write_scope(db, None) as session:
                 result = await session.execute(text("SELECT id, name FROM agents WHERE archived_at IS NULL"))
                 agent_name_to_id = {row.name: str(row.id) for row in result.fetchall()}
                 default_consumers_by_tool = {
@@ -350,7 +353,7 @@ class TenantToolState:
                         text(_SYSTEM_TOOL_UPSERT_SQL),
                         {"specs": json.dumps(tool_specs[offset : offset + 256], default=str)},
                     )
-                    tools_synced += result.rowcount or 0
+                    tools_synced += cast(CursorResult[Any], result).rowcount or 0
 
                 system_tool_rows = await session.execute(
                     text("""
@@ -410,7 +413,7 @@ class TenantToolState:
                             "assignment_source": SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
                         },
                     )
-                    assignments_synced += result.rowcount or 0
+                    assignments_synced += cast(CursorResult[Any], result).rowcount or 0
 
                 # Hard delete on purpose: these are system-managed seeded rows, not user data (CQ-093).
                 result = await session.execute(
@@ -470,7 +473,7 @@ class TenantToolState:
                         """),
                         {"stale_names": stale_names},
                     )
-                    tools_pruned = result.rowcount or 0
+                    tools_pruned = cast(CursorResult[Any], result).rowcount or 0
 
                     # Hard delete on purpose: links to retired system tools are seeded rows, not user data (CQ-093).
                     result = await session.execute(
@@ -485,9 +488,7 @@ class TenantToolState:
                             "assignment_source": SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
                         },
                     )
-                    assignments_pruned = result.rowcount or 0
-
-                await session.commit()
+                    assignments_pruned = cast(CursorResult[Any], result).rowcount or 0
 
             await self._load_tool_assignments_from_db(db)
             self._system_tool_sync_complete = True

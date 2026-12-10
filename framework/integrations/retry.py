@@ -20,6 +20,7 @@ from framework.mcp.projection_refresh import refresh_user_projection
 from framework.mcp.service import McpService
 from framework.mcp.token_refresh import oauth_token_needs_refresh, refresh_oauth_credential
 from framework.tools.runtime_context import build_tool_runtime_context
+from framework.utils.db_session import session_scope, write_scope
 
 
 async def retry_integration_entry(
@@ -27,7 +28,8 @@ async def retry_integration_entry(
 ) -> IntegrationEntryState:
     if principal.principal_kind != "human" or principal.is_runtime_session:
         raise PermissionError("Integration retry requires a signed-in member")
-    async with (await get_database()).async_session_factory() as session:
+    # Boundary: provider health checks run between these reads and the final write, never inside a transaction.
+    async with session_scope(await get_database(), None) as session:
         try:
             [state] = await resolve_integration_states(
                 session, principal=principal, agent_id=agent_id, entry_ids=[entry_id]
@@ -43,7 +45,7 @@ async def retry_integration_entry(
         spec = get_connection_provider(entry.provider_id).connection
         if spec is None:
             raise IntegrationActionConflict("Connection provider has no account identity endpoint")
-        async with (await get_database()).async_session_factory() as session:
+        async with session_scope(await get_database(), None) as session:
             records = await default_user_connections(
                 session, owner_user_id=principal.user_id, provider_ids=(entry.provider_id,)
             )
@@ -105,7 +107,7 @@ async def retry_integration_entry(
             async with asyncio.timeout(10):
                 discovery = await McpService.discover_url(server.endpoint_url, headers=headers)
             await McpService.update_server_catalog(server.id, discovery=discovery, expected_server=server)
-    async with (await get_database()).async_session_factory() as session, session.begin():
+    async with write_scope(await get_database(), None) as session:
         await record_integration_success(session, user_id=principal.user_id, entry_id=entry_id, agent_id=agent_id)
         [current] = await resolve_integration_states(
             session, principal=principal, agent_id=agent_id, entry_ids=[entry_id]

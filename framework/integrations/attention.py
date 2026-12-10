@@ -20,6 +20,7 @@ from framework.integrations.states import IntegrationState, integration_actions,
 from framework.services.access_control_service import get_accessible_conversation_ids
 from framework.services.tenant_config_service import get_agent_display_name_overrides
 from framework.tools.runtime_context import ToolRuntimeContext
+from framework.utils.db_session import write_scope
 
 MAX_INTEGRATION_ATTENTION = 100
 
@@ -30,15 +31,16 @@ async def record_unattended_integration_attention(
     runtime: ToolRuntimeContext,
     entry_ids: Sequence[str],
     include_installed_alternatives: bool = True,
+    session: AsyncSession | None = None,
 ) -> None:
     """Persist known directory problems without making a card or follow-up request."""
     if runtime.identity.user_id != principal.user_id or runtime.identity.agent_id is None:
         return
     if not entry_ids or len(entry_ids) > 3:
         return
-    async with (await get_database()).async_session_factory() as session, session.begin():
+    async with write_scope(await get_database(), session) as scoped:
         states = await resolve_integration_states(
-            session,
+            scoped,
             principal=principal,
             agent_id=runtime.identity.agent_id,
             entry_ids=entry_ids,
@@ -53,7 +55,7 @@ async def record_unattended_integration_attention(
                 else ("needs_reauth" if state.state == "needs_reauth" else "not_connected")
             )
             await record_integration_failure(
-                session,
+                scoped,
                 user_id=principal.user_id,
                 entry_id=state.entry_id,
                 reason=reason,

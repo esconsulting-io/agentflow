@@ -7,7 +7,7 @@ from collections import defaultdict
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 import json
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, NonNegativeInt
 import sqlalchemy as sa
@@ -21,6 +21,10 @@ from framework.budget.providers import tenant_budget_context
 from framework.database.connection import get_current_tenant, get_database
 from framework.extensions.budget_context import BudgetReportingEntitlement
 from framework.plugins.contracts import ScopeRef
+from framework.utils.db_session import session_scope
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 
 class CacheReportCounts(BaseModel):
@@ -124,6 +128,7 @@ async def load_scoped_cache_report(
     range_: UsageRange,
     covered_since: date,
     now: datetime,
+    session: AsyncSession | None = None,
 ) -> ScopedCacheReport:
     """Read the verified tenant and scope from a single reporting snapshot."""
     if get_current_tenant() != tenant:
@@ -148,10 +153,10 @@ async def load_scoped_cache_report(
     hour = now.replace(minute=0, second=0, microsecond=0)
     async with asyncio.timeout(15):
         db = await get_database()
-        async with db.async_session_factory() as session:
+        async with session_scope(db, session) as scoped:
             row = (
                 (
-                    await session.execute(
+                    await scoped.execute(
                         _cache_report_query(scope_sql),
                         {
                             **params,

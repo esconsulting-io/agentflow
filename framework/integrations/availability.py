@@ -32,6 +32,7 @@ from framework.tools.integration_dependencies import (
     normalize_tool_integration_dependencies,
 )
 from framework.utils.async_tasks import bounded_gather
+from framework.utils.db_session import session_scope
 from framework.utils.shared_read import SharedRead
 
 if TYPE_CHECKING:
@@ -259,7 +260,8 @@ async def load_integration_statuses(tenant_id: str | None) -> list[IntegrationSt
     """The workspace's key state per manifest; without a tenant there is no workspace, so no key is configured."""
     if tenant_id is None:
         return integration_statuses([])
-    async with tenant_context(tenant_id), (await get_database()).async_session_factory() as session:
+    # Boundary: it enters the tenant itself (behind a request cache), so there is no caller session to join.
+    async with tenant_context(tenant_id), session_scope(await get_database(), None) as session:
         return await list_integration_statuses(session)
 
 

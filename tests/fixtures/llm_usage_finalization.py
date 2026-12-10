@@ -38,8 +38,13 @@ def capture_dispatch_finalization(
         return False
 
     @asynccontextmanager
+    async def begin():
+        yield
+
+    @asynccontextmanager
     async def session_factory():
-        yield SimpleNamespace()
+        # The owned outcome transaction opens through ``begin()``; nothing is written, so it has nothing to commit.
+        yield SimpleNamespace(begin=begin)
 
     async def get_database() -> Any:
         return SimpleNamespace(async_session_factory=session_factory)

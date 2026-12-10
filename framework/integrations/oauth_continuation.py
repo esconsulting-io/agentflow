@@ -9,12 +9,14 @@ import sqlalchemy as sa
 
 from framework.context import tool_context
 from framework.database import connection
-from framework.database.connection import get_async_session
+from framework.database.connection import tenant_session_scope
 from framework.database.migration_models import visible_root_message_sql
 from framework.integrations.action_completion import integration_follow_up_call_id
 from framework.integrations.action_requests import parse_action_request_id
 
 if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
     from framework.mcp.credentials import McpCredentialRecord
     from framework.tools.runtime_context import ToolRuntimeContext
 
@@ -49,7 +51,7 @@ class _OAuthContinuationAuthority:
 
 
 async def _mint_oauth_continuation_authority(
-    *, request_id: str, conversation_id: str, root_call_id: str
+    *, request_id: str, conversation_id: str, root_call_id: str, session: AsyncSession | None = None
 ) -> _OAuthContinuationAuthority | None:
     """Revalidate durable human consent once per worker turn; never accept wire authority."""
 
@@ -65,9 +67,9 @@ async def _mint_oauth_continuation_authority(
     ):
         return None
     # Completed actions retain the bound grant and ready descriptor after short-lived OAuth flow cleanup.
-    async with get_async_session() as session:
+    async with tenant_session_scope(session) as scoped:
         row = (
-            await session.execute(
+            await scoped.execute(
                 sa.text(f"""
             SELECT action.agent_id, credential.server_id, credential.oauth_grant_id
             FROM integration_action_requests action

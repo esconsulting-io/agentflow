@@ -548,6 +548,9 @@ class TestTenantToolState:
             async def execute(self, *_args, **_kwargs):
                 raise RuntimeError("database unavailable")
 
+            def begin(self):
+                return self
+
         class _Db:
             def async_session_factory(self):
                 return _Session()

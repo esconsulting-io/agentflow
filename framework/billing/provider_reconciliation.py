@@ -12,6 +12,7 @@ from sqlalchemy import text
 
 from config import environment as envvars
 from framework.database.connection import get_database, tenant_context
+from framework.utils.db_session import session_scope
 
 
 def provider_billing_headers(provider: str) -> dict[str, str]:
@@ -160,7 +161,8 @@ async def compare_day(
         billed = await readers[provider](client, provider_scope, start, end)
     async with tenant_context(tenant):
         db = await get_database()
-        async with db.async_session_factory() as session:
+        # Boundary: it enters the tenant itself, so there is no caller session to join.
+        async with session_scope(db, None) as session:
             count, ledger, delta = (
                 await session.execute(
                     text("""

@@ -20,6 +20,7 @@ from framework.identity.display import ProfileObservation, record_profiles
 from framework.slack.identity import slack_bot_identity, slack_member_identity
 from framework.slack.stream_sink import _call_slack_api, _ensure_ok
 from framework.utils.datetime_utils import utc_now_aware
+from framework.utils.db_session import session_scope, write_scope
 
 
 class SlackWorkspaceAccessError(ValueError):
@@ -34,14 +35,16 @@ class SlackWorkspaceMember:
 
 
 class SlackWorkspaceAccessService:
-    async def matching_principal(self, *, tenant_id: str, team_id: str, user_id: str, email: str | None) -> str | None:
+    async def matching_principal(
+        self, *, tenant_id: str, team_id: str, user_id: str, email: str | None, session: AsyncSession | None = None
+    ) -> str | None:
         """Reuse one established email identity, respecting deliberate disconnects."""
         if email is None:
             return None
         async with tenant_context(tenant_id):
             db = await get_database()
-            async with db.async_session_factory() as session:
-                existing = await session.scalar(
+            async with session_scope(db, session) as scoped:
+                existing = await scoped.scalar(
                     select(SlackUserLink.id)
                     .where(
                         SlackUserLink.slack_team_id == team_id,
@@ -52,7 +55,7 @@ class SlackWorkspaceAccessService:
                 if existing is not None:
                     return None
                 principals = (
-                    await session.scalars(
+                    await scoped.scalars(
                         select(SlackUserLink.principal_id)
                         .where(
                             SlackUserLink.live(),
@@ -71,19 +74,21 @@ class SlackWorkspaceAccessService:
             return bool(await session.scalar(query))
         async with tenant_context(tenant_id):
             db = await get_database()
-            async with db.async_session_factory() as owned_session:
+            async with session_scope(db, None) as owned_session:
                 return bool(await owned_session.scalar(query))
 
-    async def set_enabled(self, *, tenant_id: str, team_id: str, enabled: bool, updated_by: str) -> None:
+    async def set_enabled(
+        self, *, tenant_id: str, team_id: str, enabled: bool, updated_by: str, session: AsyncSession | None = None
+    ) -> None:
         async with tenant_context(tenant_id):
             db = await get_database()
-            async with db.async_session_factory() as session:
+            async with write_scope(db, session) as scoped:
                 statement = insert(SlackWorkspaceAccess).values(
                     slack_team_id=team_id,
                     enabled=enabled,
                     updated_by_user_id=updated_by,
                 )
-                await session.execute(
+                await scoped.execute(
                     statement.on_conflict_do_update(
                         index_elements=[SlackWorkspaceAccess.slack_team_id],
                         set_={
@@ -95,7 +100,7 @@ class SlackWorkspaceAccessService:
                 )
                 if enabled:
                     bots = (
-                        await session.execute(
+                        await scoped.execute(
                             select(SlackBot.id, SlackBot.name)
                             .join(
                                 SlackInstallation,
@@ -106,7 +111,7 @@ class SlackWorkspaceAccessService:
                     ).all()
                     identities = [(slack_bot_identity(tenant_id, bot.id).user_id, bot.name) for bot in bots]
                     if identities:
-                        await session.execute(
+                        await scoped.execute(
                             insert(UserBudgetConfig)
                             .values(
                                 [
@@ -121,7 +126,7 @@ class SlackWorkspaceAccessService:
                             .on_conflict_do_nothing(index_elements=[UserBudgetConfig.user_id])
                         )
                         await record_profiles(
-                            session,
+                            scoped,
                             [
                                 ProfileObservation(
                                     tenant_name=tenant_id,
@@ -134,7 +139,6 @@ class SlackWorkspaceAccessService:
                                 for principal_id, name in identities
                             ],
                         )
-                await session.commit()
 
     async def verify_member(self, *, slack_client: Any, team_id: str, user_id: str) -> SlackWorkspaceMember:
         identity = slack_member_identity(team_id, user_id)

@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import settings
 from framework.attachments.ingestion import download_attachment_bytes, get_attachment_metadata_by_ids
-from framework.database.connection import get_async_session, tenant_context
+from framework.database.connection import tenant_context, tenant_write_scope
 from framework.services.outbox_service import (
     TerminalOutboxError,
     enqueue_outbox_in_session,
@@ -68,10 +68,9 @@ class SlackResponseDelivery(BaseModel):
         return self
 
 
-async def queue_response_delivery(delivery: SlackResponseDelivery) -> None:
-    async with get_async_session() as session:
-        await enqueue_outbox_in_session(session, _UPLOAD, delivery.model_dump(mode="json"))
-        await session.commit()
+async def queue_response_delivery(delivery: SlackResponseDelivery, *, session: AsyncSession | None = None) -> None:
+    async with tenant_write_scope(session) as scoped:
+        await enqueue_outbox_in_session(scoped, _UPLOAD, delivery.model_dump(mode="json"))
 
 
 async def _delivery_client(delivery: SlackResponseDelivery, *, session: AsyncSession) -> AsyncWebClient:

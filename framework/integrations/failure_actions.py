@@ -18,6 +18,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.mcp.client import McpClientError
 from framework.mcp.credentials import McpCredentialError
 from framework.tools.runtime_context import ToolRuntimeContext
+from framework.utils.db_session import session_scope, write_scope
 
 logger = get_logger()
 _AUTH_ERRORS = frozenset(
@@ -82,7 +83,8 @@ async def integration_action_for_failure(error: ToolError, *, runtime: ToolRunti
         isinstance(details.get("http_status"), int) and details["http_status"] >= 500
     ):
         return None
-    async with (await get_database()).async_session_factory() as session:
+    # Boundary: the read, the attention record, the failure evidence and the offer are separate transactions.
+    async with session_scope(await get_database(), None) as session:
         entries = [
             entry
             for entry in await get_integration_directory(session, include_installed_alternatives=True)
@@ -97,7 +99,7 @@ async def integration_action_for_failure(error: ToolError, *, runtime: ToolRunti
             principal=principal, runtime=runtime, entry_ids=[entry.entry_id for entry in entries]
         )
         return None
-    async with (await get_database()).async_session_factory() as session:
+    async with write_scope(await get_database(), None) as session:
         for entry in entries:
             if error.error_type == "MCP_SCOPE_STEP_UP_REQUIRED":
                 scopes = details.get("required_scopes")
@@ -165,7 +167,6 @@ async def integration_action_for_failure(error: ToolError, *, runtime: ToolRunti
                     if error.error_type in {"MCP_OUTPUT_SCHEMA_INVALID", "MCP_OUTPUT_SCHEMA_MISSING"}
                     else "transport",
                 )
-        await session.commit()
     if not runtime.client.interactive or runtime.client.automated or runtime.client.goal_unattended:
         return None
     offer = await offer_integrations(
@@ -199,7 +200,8 @@ async def clear_integration_transport_failures(
     if user_id is None or agent_id is None or not entry_ids:
         return
     try:
-        async with (await get_database()).async_session_factory() as session, session.begin():
+        # Boundary: the failure is swallowed below, so it must never poison a caller's transaction.
+        async with write_scope(await get_database(), None) as session:
             await session.execute(
                 sa.text(
                     "DELETE FROM integration_failure_ledger WHERE user_id = :user_id AND agent_id = :agent_id "

@@ -38,6 +38,7 @@ from framework.services.outbox_service import enqueue_outbox_in_session
 from framework.services.system_events import SystemEventKind, write_system_event_in_session
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import utc_now_aware
+from framework.utils.db_session import write_scope
 
 INTEGRATION_CONNECTED_FOLLOW_UP_OPERATION = "integration_connected_follow_up"
 
@@ -186,16 +187,17 @@ async def bind_integration_action_flow(
     principal: AuthenticatedPrincipal,
     server_id: str | None = None,
     provider_id: str | None = None,
+    session: AsyncSession | None = None,
 ) -> None:
     """Bind a provider flow before its authorization URL is returned to the member."""
-    async with (await get_database()).async_session_factory() as session, session.begin():
-        row = await _owned_request(session, request_id, principal)
+    async with write_scope(await get_database(), session) as scoped:
+        row = await _owned_request(scoped, request_id, principal)
         if row.resolved_at is not None or row.dismissed_at is not None:
             raise IntegrationActionConflict("Integration action request is no longer pending")
         offered = {item["entry_id"] for item in row.entries}
         candidates = [
             entry
-            for entry in await get_integration_directory(session, include_installed_alternatives=True)
+            for entry in await get_integration_directory(scoped, include_installed_alternatives=True)
             if entry.entry_id in offered
             and entry.server_id == server_id
             and entry.provider_id == provider_id
@@ -205,11 +207,11 @@ async def bind_integration_action_flow(
             raise IntegrationActionConflict("OAuth flow does not match one offered integration")
         entry_id = candidates[0].entry_id
         states = await resolve_integration_states(
-            session, principal=principal, agent_id=row.agent_id, entry_ids=[entry_id]
+            scoped, principal=principal, agent_id=row.agent_id, entry_ids=[entry_id]
         )
         if not any(action.kind in {"connect", "reconnect", "grant_access"} for action in states[0].actions):
             raise IntegrationActionConflict("This integration action does not authorize an OAuth connection")
-        await session.execute(
+        await scoped.execute(
             sa.text(
                 "UPDATE integration_action_requests SET action_started_at = :now, action_entry_id = :entry_id, "
                 "action_flow_id = :flow_id, credential_grant_id = NULL, connection_id = NULL WHERE id = :id"
@@ -358,7 +360,8 @@ async def complete_integration_action_in_session(
 async def complete_integration_action(
     *, request_id: str, entry_id: str, principal: AuthenticatedPrincipal
 ) -> IntegrationActionCompletion:
-    async with (await get_database()).async_session_factory() as session, session.begin():
+    # Boundary: the stream notification follows the commit; a caller in a transaction uses the _in_session form.
+    async with write_scope(await get_database(), None) as session:
         completion = await complete_integration_action_in_session(
             session, request_id=request_id, entry_id=entry_id, principal=principal
         )
@@ -426,8 +429,8 @@ async def complete_bound_oauth_action_in_session(
 
 
 async def stop_integration_action(*, request_id: str, principal: AuthenticatedPrincipal) -> None:
-
-    async with (await get_database()).async_session_factory() as session, session.begin():
+    # Boundary: the dismissal commits before cancellation is delivered below.
+    async with write_scope(await get_database(), None) as session:
         row = await _owned_request(session, request_id, principal)
         await session.execute(
             sa.text("UPDATE integration_action_requests SET dismissed_at = :now WHERE id = :id"),

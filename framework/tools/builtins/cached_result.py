@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from typing import Annotated, Any, Literal, NamedTuple
+from typing import TYPE_CHECKING, Annotated, Any, Literal, NamedTuple
 
 from pydantic import Field
 import sqlalchemy as sa
@@ -25,7 +25,7 @@ from framework.citations.handles import citation_handle_ordinal
 from framework.citations.keys import CITATION_SOURCE_HINT_KEY
 from framework.citations.source_slots import cached_page_citation_slots, citation_source_slots
 from framework.database.base import ConversationPartData
-from framework.database.connection import get_async_session, resolved_tenant_name
+from framework.database.connection import resolved_tenant_name, tenant_session_scope
 from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
@@ -59,6 +59,9 @@ from framework.tools.tool import (
     is_private_artifact_read_result,
     private_artifact_read_result,
 )
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = get_logger()
 
@@ -184,7 +187,9 @@ def _execution_result_not_found(tool_call_id: str) -> ToolError:
     )
 
 
-async def require_execution_result_access(part: Any, runtime: ToolRuntimeContext) -> None:
+async def require_execution_result_access(
+    part: Any, runtime: ToolRuntimeContext, *, session: AsyncSession | None = None
+) -> None:
     """Revalidate this exact active result under the same parent/source authority as task lookup.
 
     Blocking executions have no batch job. Their saved parent/root identity is
@@ -258,8 +263,8 @@ async def require_execution_result_access(part: Any, runtime: ToolRuntimeContext
             sa.or_(~any_source, owned_source),
         )
     )
-    async with get_async_session() as session:
-        allowed = await session.scalar(statement)
+    async with tenant_session_scope(session) as scoped:
+        allowed = await scoped.scalar(statement)
     if allowed is None:
         raise _execution_result_not_found(part.call_id)
 

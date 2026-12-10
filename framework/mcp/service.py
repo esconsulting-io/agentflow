@@ -182,8 +182,7 @@ def _row_to_credential_summary(row: Any) -> McpCredentialSummaryRecord:
 def _oauth_token_expires_at(*, auth_type: str, payload: dict[str, Any] | None) -> Any:
     """Return the aware UTC datetime for the queryable ``token_expires_at`` column.
 
-    For oauth payloads, parses ``tokens.expires_at`` (strict ISO-8601 UTC). All
-    other auth types persist NULL.
+    For oauth payloads, parses ``tokens.expires_at`` (strict ISO-8601 UTC). All other auth types persist NULL.
     """
     if auth_type != "oauth" or not isinstance(payload, dict):
         return None
@@ -501,10 +500,7 @@ def _resolve_server_update(
             catalog_digest=current.catalog_digest,
             last_discovered_at=current.last_discovered_at,
         )
-        # Resolve the at-rest secret ciphertext mutation:
-        #   - issuer cleared -> drop the stored secret;
-        #   - secret explicitly provided -> re-encrypt (or clear when None);
-        #   - otherwise leave the stored ciphertext untouched.
+        # Issuer cleared drops the stored secret; a provided secret re-encrypts (None clears); otherwise keep it.
         if next_oauth_issuer is None:
             secret_ciphertext: Any = None
             rewrite_secret = True
@@ -523,10 +519,12 @@ class McpService:
     """Management service for tenant-local MCP configuration."""
 
     @staticmethod
-    async def invalidate_notified_catalog(*, server_id: str, credential_id: str, endpoint: str) -> None:
+    async def invalidate_notified_catalog(
+        *, server_id: str, credential_id: str, endpoint: str, session: AsyncSession | None = None
+    ) -> None:
         """Expire only the catalog authority bound to the notifying transport; never import or assign."""
-        async with (await get_database()).async_session_factory() as session:
-            server = await session.execute(
+        async with _mcp_session(session, write=True) as scoped:
+            server = await scoped.execute(
                 sa.text("SELECT auth_type FROM mcp_servers WHERE id = :id AND endpoint_url = :endpoint FOR UPDATE"),
                 {"id": _require_uuid(server_id, field_name="server_id"), "endpoint": endpoint},
             )
@@ -534,7 +532,7 @@ class McpService:
             if auth_type is None:
                 return
             if auth_type == "oauth":
-                await session.execute(
+                await scoped.execute(
                     sa.text("""
                         UPDATE mcp_credentials SET tool_projection_refreshed_at = NULL, updated_at = :notified_at
                         WHERE id = :credential_id AND server_id = :server_id
@@ -547,7 +545,7 @@ class McpService:
                     },
                 )
             else:
-                await session.execute(
+                await scoped.execute(
                     sa.text("""
                         UPDATE mcp_servers SET last_catalog =
                             COALESCE(last_catalog, '{}'::jsonb) || CAST(:notification AS jsonb)
@@ -555,13 +553,12 @@ class McpService:
                     """),
                     {"server_id": server_id, "notification": json.dumps({"notification_token": str(uuid.uuid4())})},
                 )
-            await session.commit()
 
     @staticmethod
-    async def list_notified_servers(*, limit: int) -> list[McpServerRecord]:
+    async def list_notified_servers(*, limit: int, session: AsyncSession | None = None) -> list[McpServerRecord]:
         """Load bounded non-OAuth catalogs due after a notification or freshness hint."""
-        async with (await get_database()).async_session_factory() as session:
-            rows = await session.execute(
+        async with _mcp_session(session) as scoped:
+            rows = await scoped.execute(
                 sa.text(
                     "SELECT id FROM mcp_servers WHERE available = true AND auth_type != 'oauth' "
                     "AND (last_catalog ? 'notification_token' OR (last_catalog ? 'cache_ttl_ms' "
@@ -572,7 +569,7 @@ class McpService:
                 {"limit": limit, "max_cache_ms": MCP_CATALOG_MAX_CACHE_SECONDS * 1000},
             )
             ids = [str(row.id) for row in rows]
-        return await McpService.list_servers_by_ids(ids)
+        return await McpService.list_servers_by_ids(ids, session=session)
 
     @staticmethod
     async def resolve_user_visible_tool_names(
@@ -583,9 +580,8 @@ class McpService:
     ) -> set[str]:
         """Return MCP runtime names visible to one authenticated user.
 
-        Non-OAuth servers remain tenant-visible. OAuth tools require all of:
-        an active user credential, a user-specific discovery row, and an exact
-        remote-name/schema-digest match with the tenant-imported tool.
+        Non-OAuth servers remain tenant-visible. An OAuth tool requires an active user credential, a user-specific
+        discovery row and an exact remote-name/schema-digest match with the tenant-imported tool.
         """
         imported: list[tuple[str, McpToolConfiguration]] = []
         for tool in tools:
@@ -2075,22 +2071,27 @@ class McpService:
 
     @staticmethod
     async def approve_catalog_tool(
-        server_id: str, tool_id: str, *, expected_digest: str, audit_principal: AuthenticatedPrincipal
+        server_id: str,
+        tool_id: str,
+        *,
+        expected_digest: str,
+        audit_principal: AuthenticatedPrincipal,
+        session: AsyncSession | None = None,
     ) -> None:
         """Approve the exact reviewed remote definition, refusing a superseded review."""
-        async with (await get_database()).async_session_factory() as session:
-            await session.execute(
+        async with _mcp_session(session, write=True) as scoped:
+            await scoped.execute(
                 sa.text("SELECT id FROM mcp_servers WHERE id = :id FOR UPDATE"),
                 {"id": _require_uuid(server_id, field_name="server_id")},
             )
-            server = await McpService.get_server(server_id, session=session)
+            server = await McpService.get_server(server_id, session=scoped)
             if server is None:
                 raise McpServiceError("MCP server was not found")
             await acquire_locks(
-                session,
+                scoped,
                 [
                     tool_lock_key(tool.name)
-                    for tool in await McpService.list_imported_tools(server_id, session=session)
+                    for tool in await McpService.list_imported_tools(server_id, session=scoped)
                     if str(tool.id) == tool_id
                 ],
             )
@@ -2098,7 +2099,7 @@ class McpService:
                 (
                     item
                     for item in _index_imported_tools(
-                        await McpService.list_imported_tools(server_id, session=session)
+                        await McpService.list_imported_tools(server_id, session=scoped)
                     ).values()
                     if str(item.tool.id) == tool_id
                 ),
@@ -2123,14 +2124,14 @@ class McpService:
                 "active", title=discovered.title, discovered_schema=schema
             )
             await _bulk_update_imported_tool_configurations(
-                session, [{"tool_id": tool_id, "configuration": configuration}]
+                scoped, [{"tool_id": tool_id, "configuration": configuration}]
             )
-            await session.execute(
+            await scoped.execute(
                 sa.text("UPDATE tools SET description = :description WHERE id = :id"),
                 {"description": discovered.description, "id": tool_id},
             )
             await record_catalog_mutation(
-                session,
+                scoped,
                 audit_principal,
                 action="mcp_tool.catalog_approve",
                 kind="tool",
@@ -2146,7 +2147,6 @@ class McpService:
                     "description": discovered.description,
                 },
             )
-            await session.commit()
 
     @staticmethod
     async def update_server_catalog(

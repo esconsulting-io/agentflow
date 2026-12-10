@@ -1268,7 +1268,7 @@ async def update_custom_api_integration(
             auth_header_name=payload.auth_header_name,
             user_id=current_user.user_id,
             actor_principal_kind=current_user.principal_kind,
-            **({"test_path": payload.test_path} if "test_path" in payload.model_fields_set else {}),
+            **cast(dict[str, Any], {"test_path": payload.test_path} if "test_path" in payload.model_fields_set else {}),
         )
     except CustomApiRevisionConflict as exc:
         raise ApiError(409, ErrorCode.CONFLICT, redact_text(str(exc))) from exc

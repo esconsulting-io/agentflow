@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.billing.usage_rows import USAGE_ROWS_CTE
 from framework.database.bounded_transaction import TimeoutProfile, apply_profile
-from framework.database.connection import get_async_session
+from framework.database.connection import tenant_write_scope
 
 USAGE_SUMMARY_PROJECTION_VERSION = 3
 
@@ -263,13 +263,12 @@ async def refresh_usage_summary_day(
 async def handle_usage_summary_daily(tenant_id: str, _config: dict) -> dict:
     """Existing tenant scheduler performs one bounded transaction per invocation."""
 
-    # Live-hour work runs first so a large historical backfill cannot starve it.
-    async with get_async_session() as session:
+    # Live-hour work runs first so a large historical backfill cannot starve it. Boundary: each refresh needs its
+    # own fresh repeatable-read transaction, so neither can join a caller's.
+    async with tenant_write_scope(None) as session:
         hour = await refresh_usage_summary_hour(session, tenant=tenant_id)
-        await session.commit()
-    async with get_async_session() as session:
+    async with tenant_write_scope(None) as session:
         day = await refresh_usage_summary_day(session, tenant=tenant_id)
-        await session.commit()
     return {
         "refreshed_day": day.isoformat() if day is not None else None,
         "refreshed_hour": hour.isoformat() if hour is not None else None,

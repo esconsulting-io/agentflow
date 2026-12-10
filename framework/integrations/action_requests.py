@@ -23,6 +23,7 @@ from framework.integrations.states import IntegrationEntryState, resolve_integra
 from framework.services.admin_audit_log_service import record_audit_event_in_session
 from framework.services.execution_locks import acquire_locks
 from framework.tools.runtime_context import ToolRuntimeContext
+from framework.utils.db_session import write_scope
 
 _TOPIC = re.compile(r"^[a-z]+( [a-z]+)?$")
 
@@ -197,7 +198,7 @@ async def _record_offer(
     offered: list[IntegrationEntryState],
     action_context: dict[str, Any],
 ) -> tuple[uuid.UUID, list[dict[str, Any]]]:
-    """Persist and audit the offer of ``offered``, then commit; returns the request id and its wire entries."""
+    """Persist and audit the offer of ``offered`` in the caller's transaction; return its id and wire entries."""
     conversation_id = caller.conversation_id
     user_id = caller.user_id
     original_user_seq = (
@@ -241,7 +242,6 @@ async def _record_offer(
         before=None,
         after={"entry_ids": [state.entry_id for state in offered], "origin": origin, "trigger": trigger},
     )
-    await session.commit()
     return request_id, entries
 
 
@@ -253,14 +253,15 @@ async def offer_integrations(
     topic: str,
     trigger: Literal["user_asked", "proactive"],
     origin: Literal["suggestion", "tool_failure"],
+    session: AsyncSession | None = None,
 ) -> IntegrationOffer:
     caller = await _require_interactive_caller(principal=principal, runtime=runtime, entry_ids=entry_ids, origin=origin)
     _validate_offer_request(entry_ids=entry_ids, topic=topic, trigger=trigger, origin=origin)
     action_context = _offer_action_context(principal, caller.budget_context)
-    async with (await get_database()).async_session_factory() as session:
-        await acquire_locks(session, [f"integration-suggestion:{caller.conversation_id}"])
+    async with write_scope(await get_database(), session) as scoped:
+        await acquire_locks(scoped, [f"integration-suggestion:{caller.conversation_id}"])
         states = await resolve_integration_states(
-            session,
+            scoped,
             principal=principal,
             agent_id=caller.agent_id,
             entry_ids=entry_ids,
@@ -270,7 +271,7 @@ async def offer_integrations(
             state.display_name.lower() for state in states
         }:
             raise ValueError("topic must be a generic noun, not a provider name")
-        history = await _offer_history(session, caller, origin=origin, entry_ids=entry_ids)
+        history = await _offer_history(scoped, caller, origin=origin, entry_ids=entry_ids)
         rate_limited = _rate_limited_offer(history, trigger)
         if rate_limited is not None:
             return rate_limited
@@ -289,7 +290,7 @@ async def offer_integrations(
                 },
             )
         request_id, entries = await _record_offer(
-            session,
+            scoped,
             principal=principal,
             runtime=runtime,
             caller=caller,

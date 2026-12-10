@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import sqlalchemy as sa
 
 from framework.agents.access import agent_is_accessible
 from framework.agents.agent_factory import AgentFactory
-from framework.database.connection import get_async_session
+from framework.database.connection import tenant_session_scope
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.mcp.server_assignment import _EFFECTIVE_SERVER_ASSIGNMENT
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,12 +26,14 @@ class McpUserConnection:
     status: Literal["active", "disabled", "needs_reauth", "not_connected", "connecting"]
 
 
-async def list_user_connections(principal: AuthenticatedPrincipal) -> list[McpUserConnection]:
+async def list_user_connections(
+    principal: AuthenticatedPrincipal, *, session: AsyncSession | None = None
+) -> list[McpUserConnection]:
     """One query regardless of the number of servers, credentials or assigned tools."""
     AgentFactory.ensure_implementations_registered()
     excluded_agents = [name for name in AgentFactory.list_implementations() if not agent_is_accessible(name, principal)]
-    async with get_async_session() as session:
-        rows = await session.execute(
+    async with tenant_session_scope(session) as scoped:
+        rows = await scoped.execute(
             sa.text(f"""
                 SELECT s.id::text AS server_id, s.name AS server_name, s.display_name,
                        credential.id::text AS credential_id,
@@ -55,12 +60,14 @@ async def list_user_connections(principal: AuthenticatedPrincipal) -> list[McpUs
         return [McpUserConnection(**dict(row._mapping)) for row in rows]
 
 
-async def member_can_connect_server(server_id: str, principal: AuthenticatedPrincipal) -> bool:
+async def member_can_connect_server(
+    server_id: str, principal: AuthenticatedPrincipal, *, session: AsyncSession | None = None
+) -> bool:
     """One assignment read; admin-only agents never authorize ordinary member OAuth."""
-    async with get_async_session() as session:
+    async with tenant_session_scope(session) as scoped:
         names = (
             (
-                await session.execute(
+                await scoped.execute(
                     sa.text(f"""
             SELECT a.name FROM agents a JOIN mcp_servers s ON s.id = CAST(:server_id AS uuid)
             WHERE a.available AND a.archived_at IS NULL AND s.available AND ({_EFFECTIVE_SERVER_ASSIGNMENT})

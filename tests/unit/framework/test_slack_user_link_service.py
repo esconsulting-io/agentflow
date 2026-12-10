@@ -76,6 +76,19 @@ class _Session:
     async def refresh(self, _value):
         return None
 
+    async def flush(self):
+        return None
+
+    @contextlib.asynccontextmanager
+    async def begin(self):
+        # An owned transaction commits on clean exit; a raise rolls it back without committing.
+        try:
+            yield self
+        except BaseException:
+            await self.rollback()
+            raise
+        await self.commit()
+
 
 class _Database:
     def __init__(self, session: _Session):

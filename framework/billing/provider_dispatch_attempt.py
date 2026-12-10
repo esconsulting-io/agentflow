@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Literal, TypedDict
+from typing import TYPE_CHECKING, Any, Literal, TypedDict
 import uuid
 
 import sqlalchemy as sa
@@ -19,7 +19,11 @@ from framework.billing.execution_charges import require_exact_string
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.database.connection import get_current_tenant, get_database, tenant_context, validate_tenant_name
 from framework.services.outbox_service import TerminalOutboxError
+from framework.utils.db_session import session_scope, write_scope
 from framework.utils.validation import require_trimmed_str
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 HANDLER_PROVIDER_DISPATCH_ATTEMPT = "provider_dispatch_attempt"
 PROVIDER_DISPATCH_ATTEMPT_SCHEMA = "provider-dispatch-attempt/v2"
@@ -105,7 +109,8 @@ async def provider_charge_outstanding(attempts: Sequence[ProviderDispatchAttempt
     for tenant_id, ids in attempt_ids.items():
         async with _dispatch_tenant(tenant_id):
             database = await get_database()
-            async with database.async_session_factory() as session:
+            # One read per tenant database, so it cannot join a caller's session.
+            async with session_scope(database, None) as session:
                 if await session.scalar(
                     sa.text(
                         "SELECT EXISTS (SELECT 1 FROM provider_attempt_evidence WHERE tenant_name = :tenant "
@@ -239,7 +244,8 @@ async def arm_provider_dispatch_attempt(
         raise ValueError("Provider dispatch requires an explicit tenant")
     async with _dispatch_tenant(tenant_id):
         database = await get_database()
-        async with database.async_session_factory() as session:
+        # Boundary: the evidence commits before the provider can receive a request.
+        async with write_scope(database, None) as session:
             attempt = await prepare_provider_dispatch_attempt_in_session(
                 session,
                 tenant_id=tenant_id,
@@ -247,13 +253,12 @@ async def arm_provider_dispatch_attempt(
                 dispatch_evidence=dispatch_evidence,
                 now=now,
             )
-            await session.commit()
     observe_prepared_provider_dispatch_attempt(attempt)
     return attempt
 
 
 async def load_provider_dispatch_attempt(
-    *, tenant_id: str, attempt_id: str, usage_event_key: str
+    *, tenant_id: str, attempt_id: str, usage_event_key: str, session: AsyncSession | None = None
 ) -> ProviderDispatchAttempt:
     """Rebuild an attempt armed by an earlier process from its immutable evidence.
 
@@ -263,9 +268,9 @@ async def load_provider_dispatch_attempt(
     """
     async with _dispatch_tenant(tenant_id):
         database = await get_database()
-        async with database.async_session_factory() as session:
+        async with session_scope(database, session) as scoped:
             evidence = (
-                await session.execute(
+                await scoped.execute(
                     sa.text(
                         "SELECT evidence FROM provider_attempt_evidence "
                         "WHERE attempt_id = :id AND tenant_name = :tenant AND usage_event_key = :key"
@@ -291,7 +296,8 @@ async def cancel_provider_dispatch_attempt(attempt: ProviderDispatchAttempt, *, 
 
     async with _dispatch_tenant(attempt.tenant_id):
         database = await get_database()
-        async with database.async_session_factory() as session:
+        # Boundary: the no-spend outcome is durable once this returns.
+        async with write_scope(database, None) as session:
             if not any_phase:
                 phase = (
                     await session.execute(
@@ -309,7 +315,6 @@ async def cancel_provider_dispatch_attempt(attempt: ProviderDispatchAttempt, *, 
                 phase="rejected",
                 payload={"reason": "provider_rejected" if any_phase else "cancelled_before_dispatch"},
             )
-            await session.commit()
 
 
 async def prepare_provider_dispatch_finalization_in_session(
@@ -348,7 +353,8 @@ async def record_provider_dispatch_unknown(
         payload["provider_generation_id"] = attempt.provider_generation_id
     async with _dispatch_tenant(attempt.tenant_id):
         database = await get_database()
-        async with database.async_session_factory() as session:
+        # Boundary: uncertain exposure is durable once this returns.
+        async with write_scope(database, None) as session:
             await transition_attempt_in_session(
                 session,
                 attempt_id=attempt.attempt_id,
@@ -357,7 +363,6 @@ async def record_provider_dispatch_unknown(
                 phase="unknown",
                 payload=payload,
             )
-            await session.commit()
 
 
 async def drain_stale_provider_dispatch_attempt(payload: dict[str, Any], *, session: Any) -> None:

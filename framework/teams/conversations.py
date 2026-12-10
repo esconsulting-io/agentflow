@@ -1,7 +1,10 @@
 """Resolve one persisted chat per Teams bot and channel thread."""
 
+from __future__ import annotations
+
 import hashlib
 import json
+from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
@@ -11,6 +14,10 @@ from framework.database.connection import get_database
 from framework.database.migration_models import Conversation
 from framework.services.conversation_service import ConversationService
 from framework.teams.events import TeamsChannelMessage
+from framework.utils.db_session import session_scope
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 
 def teams_origin_id(message: TeamsChannelMessage) -> str:
@@ -18,10 +25,12 @@ def teams_origin_id(message: TeamsChannelMessage) -> str:
     return hashlib.sha256(json.dumps([str(tenant_id), *thread]).encode()).hexdigest()
 
 
-async def find_teams_conversation(message: TeamsChannelMessage) -> ConversationData | None:
+async def find_teams_conversation(
+    message: TeamsChannelMessage, *, session: AsyncSession | None = None
+) -> ConversationData | None:
     db = await get_database()
-    async with db.async_session_factory() as session:
-        conversation_id = await session.scalar(
+    async with session_scope(db, session) as scoped:
+        conversation_id = await scoped.scalar(
             sa.select(Conversation.id).where(
                 Conversation.origin_type == TEAMS_THREAD_ORIGIN_TYPE,
                 Conversation.origin_id == teams_origin_id(message),

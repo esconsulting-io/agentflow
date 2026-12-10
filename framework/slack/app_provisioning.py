@@ -40,6 +40,7 @@ from framework.services.tenant_config_service import get_agent_display_name_over
 from framework.slack.provisioning_models import PROVISIONING_KEY, SlackBotUsername, SlackProvisioningStatus
 from framework.slack.user_links import slack_user_link_redirect_uris
 from framework.utils.datetime_utils import utc_now_aware
+from framework.utils.db_session import session_scope
 from framework.utils.encryption import get_encryption_service
 
 AUTHORIZATION_INTEGRATION_ID = "slack_app_provisioner"
@@ -362,9 +363,10 @@ class SlackAppProvisioningService:
 
     @contextlib.asynccontextmanager
     async def _session(self, tenant_id: str):
+        # Boundary: each setup step enters the tenant, calls Slack and commits its own transaction.
         async with tenant_context(tenant_id):
             db = await get_database()
-            async with db.async_session_factory() as session:
+            async with session_scope(db, None) as session:
                 try:
                     yield session
                 except DBAPIError as exc:

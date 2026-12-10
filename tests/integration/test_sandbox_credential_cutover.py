@@ -57,7 +57,7 @@ async def credential_stack(monkeypatch, *, pool_size=3):
         raise RuntimeError("Credential cutover proof requires local disposable PostgreSQL")
     schema = "credential_" + uuid.uuid4().hex
     engine = create_async_engine(
-        url, connect_args={"server_settings": {"search_path": schema}}, pool_size=3, max_overflow=0
+        url, connect_args={"server_settings": {"search_path": schema}}, pool_size=pool_size, max_overflow=0
     )
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     legacy = ToolData(
@@ -90,11 +90,13 @@ async def credential_stack(monkeypatch, *, pool_size=3):
         tenant = await connection.scalar(text("SELECT current_database()"))
 
     @asynccontextmanager
-    async def owned_session():
-        async with sessions() as session:
-            yield session
+    async def owned_write_scope(session):
+        # The policy owns each of its transactions (``tenant_write_scope(None)``) on the fixture's pool.
+        assert session is None
+        async with sessions() as owned, owned.begin():
+            yield owned
 
-    monkeypatch.setattr(policy, "get_async_session", owned_session)
+    monkeypatch.setattr(policy, "tenant_write_scope", owned_write_scope)
     principal = authenticated_principal_fixture(user_id="credential-proof-owner", tenant_name=tenant)
     before = get_auth_principal()
     token = current_tenant_id.set(tenant)

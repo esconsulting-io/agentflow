@@ -14,7 +14,7 @@ from framework.tools.tool import Tool
 @pytest.mark.parametrize("policy", ["unclassified", "none", "idempotent"])
 async def test_foreground_nonjournal_tool_has_no_receipt_io_and_receives_a_stable_operation_key(monkeypatch, policy):
     no_database = Mock(side_effect=AssertionError("Ordinary foreground calls must not query the operation journal"))
-    monkeypatch.setattr(operation_receipts, "get_async_session", no_database)
+    monkeypatch.setattr(operation_receipts, "tenant_write_scope", no_database)
     seen = []
 
     async def body(*, runtime: ToolRuntimeContext):

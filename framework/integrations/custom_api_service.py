@@ -44,6 +44,7 @@ from framework.services.admin_audit_log_service import record_audit_event_in_ses
 from framework.services.tool_service import ToolService, validate_stored_argument_settings
 from framework.tools.tool import reject_reserved_tool_parameters
 from framework.utils.datetime_utils import utc_now_aware
+from framework.utils.db_session import session_scope, write_scope
 from framework.utils.validation import is_exact_str
 
 _UNSET = object()
@@ -162,11 +163,13 @@ async def _audit_change(
 
 
 class CustomApiIntegrationService:
-    async def list_integrations(self, tenant_id: str) -> list[CustomApiIntegrationRecord]:
-        async with tenant_context(tenant_id), (await get_database()).async_session_factory() as session:
+    async def list_integrations(
+        self, tenant_id: str, *, session: AsyncSession | None = None
+    ) -> list[CustomApiIntegrationRecord]:
+        async with tenant_context(tenant_id), session_scope(await get_database(), session) as scoped:
             definitions = (
                 (
-                    await session.execute(
+                    await scoped.execute(
                         sa.select(CustomApiIntegrationModel)
                         .where(CustomApiIntegrationModel.live())
                         .order_by(CustomApiIntegrationModel.display_name, CustomApiIntegrationModel.id)
@@ -179,10 +182,10 @@ class CustomApiIntegrationService:
                 return []
             ids = [str(item.id) for item in definitions]
             key_states = await stored_key_states(
-                session, provider_ids=tuple(custom_api_storage_integration_id(item_id) for item_id in ids)
+                scoped, provider_ids=tuple(custom_api_storage_integration_id(item_id) for item_id in ids)
             )
             tool_rows = (
-                await session.execute(
+                await scoped.execute(
                     sa.text(
                         """
                             SELECT t.name, t.extra_metadata->>'custom_api_integration_id' AS integration_id,
@@ -216,20 +219,24 @@ class CustomApiIntegrationService:
                 for definition in definitions
             ]
 
-    async def get_integration(self, tenant_id: str, integration_id: str) -> CustomApiIntegrationRecord | None:
-        for integration in await self.list_integrations(tenant_id):
+    async def get_integration(
+        self, tenant_id: str, integration_id: str, *, session: AsyncSession | None = None
+    ) -> CustomApiIntegrationRecord | None:
+        for integration in await self.list_integrations(tenant_id, session=session):
             if integration.id == integration_id or integration.slug == integration_id:
                 return integration
         return None
 
-    async def get_runtime_definition(self, tenant_id: str, integration_id: str) -> CustomApiRuntimeDefinition | None:
+    async def get_runtime_definition(
+        self, tenant_id: str, integration_id: str, *, session: AsyncSession | None = None
+    ) -> CustomApiRuntimeDefinition | None:
         try:
             predicate = CustomApiIntegrationModel.id == uuid.UUID(integration_id)
         except (TypeError, ValueError):
             predicate = CustomApiIntegrationModel.slug == validate_custom_api_slug(integration_id)
-        async with tenant_context(tenant_id), (await get_database()).async_session_factory() as session:
+        async with tenant_context(tenant_id), session_scope(await get_database(), session) as scoped:
             row = (
-                await session.execute(
+                await scoped.execute(
                     sa.select(CustomApiIntegrationModel).where(
                         predicate,
                         CustomApiIntegrationModel.live(),
@@ -268,6 +275,7 @@ class CustomApiIntegrationService:
         auth_query_param: str | None = None,
         test_method: str = "GET",
         test_path: str | None = None,
+        session: AsyncSession | None = None,
     ) -> CustomApiIntegrationRecord:
         integration_id = new_custom_api_integration_id()
         slug, display_name, description, base_url, auth_type, auth_header_name = self._validate_definition(
@@ -292,7 +300,7 @@ class CustomApiIntegrationService:
         if auth_type == "none" and api_key is not None:
             raise ValueError("no-auth integrations must not provide api_key")
 
-        async with tenant_context(tenant_id), (await get_database()).async_session_factory() as session:
+        async with tenant_context(tenant_id), write_scope(await get_database(), session) as scoped:
             row = CustomApiIntegrationModel(
                 id=uuid.UUID(integration_id),
                 slug=slug,
@@ -307,18 +315,18 @@ class CustomApiIntegrationService:
                 created_by_user_id=user_id,
                 updated_by_user_id=user_id,
             )
-            session.add(row)
-            await session.flush()
+            scoped.add(row)
+            await scoped.flush()
             if api_key is not None:
                 await save_workspace_api_key(
-                    session,
+                    scoped,
                     provider_id=custom_api_storage_integration_id(integration_id),
                     fields={CUSTOM_API_KEY_FIELD: api_key},
                     saved_by=user_id,
                     audit_principal=None,
                 )
             await self._replace_operations(
-                session=session,
+                session=scoped,
                 integration_id=integration_id,
                 slug=slug,
                 operations=operations,
@@ -327,11 +335,11 @@ class CustomApiIntegrationService:
             )
             after = _definition_receipt(row)
             after["configured"] = api_key is not None
-            after["catalog_sha256"] = await _catalog_sha256(session, integration_id)
+            after["catalog_sha256"] = await _catalog_sha256(scoped, integration_id)
             after["operations_sha256"] = hashlib.sha256(json.dumps(operations, sort_keys=True).encode()).hexdigest()
             after["agent_ids"] = sorted(agent_ids)
             await _audit_change(
-                session,
+                scoped,
                 tenant_id=tenant_id,
                 user_id=user_id,
                 actor_principal_kind=actor_principal_kind,
@@ -340,8 +348,7 @@ class CustomApiIntegrationService:
                 before=None,
                 after=after,
             )
-            await session.commit()
-        created = await self.get_integration(tenant_id, integration_id)
+        created = await self.get_integration(tenant_id, integration_id, session=session)
         if created is None:
             raise RuntimeError("Custom API integration was not created")
         return created
@@ -359,15 +366,16 @@ class CustomApiIntegrationService:
         user_id: str,
         actor_principal_kind: PrincipalKind,
         test_path: str | None | object = _UNSET,
+        session: AsyncSession | None = None,
     ) -> CustomApiIntegrationRecord | None:
         if not isinstance(expected_revision, int) or isinstance(expected_revision, bool) or expected_revision < 1:
             raise ValueError("expected_revision must be a positive integer")
         base_url = validate_custom_api_base_url(base_url)
         display_name = self._required_text(display_name, "display_name", max_length=255)
         description = self._required_text(description, "description")
-        async with tenant_context(tenant_id), (await get_database()).async_session_factory() as session:
+        async with tenant_context(tenant_id), write_scope(await get_database(), session) as scoped:
             row = (
-                await session.execute(
+                await scoped.execute(
                     sa.select(CustomApiIntegrationModel)
                     .where(
                         CustomApiIntegrationModel.id == uuid.UUID(integration_id),
@@ -400,7 +408,7 @@ class CustomApiIntegrationService:
             row.revision = current_revision + 1
             row.updated_by_user_id = user_id
             await _audit_change(
-                session,
+                scoped,
                 tenant_id=tenant_id,
                 user_id=user_id,
                 actor_principal_kind=actor_principal_kind,
@@ -409,8 +417,7 @@ class CustomApiIntegrationService:
                 before=before,
                 after=_definition_receipt(row),
             )
-            await session.commit()
-        return await self.get_integration(tenant_id, integration_id)
+        return await self.get_integration(tenant_id, integration_id, session=session)
 
     async def replace_operations(
         self,
@@ -422,12 +429,13 @@ class CustomApiIntegrationService:
         agent_ids: list[str],
         user_id: str,
         actor_principal_kind: PrincipalKind,
+        session: AsyncSession | None = None,
     ) -> CustomApiIntegrationRecord | None:
         if not isinstance(expected_revision, int) or isinstance(expected_revision, bool) or expected_revision < 1:
             raise ValueError("expected_revision must be a positive integer")
-        async with tenant_context(tenant_id), (await get_database()).async_session_factory() as session:
+        async with tenant_context(tenant_id), write_scope(await get_database(), session) as scoped:
             row = (
-                await session.execute(
+                await scoped.execute(
                     sa.select(CustomApiIntegrationModel)
                     .where(
                         CustomApiIntegrationModel.id == uuid.UUID(integration_id),
@@ -444,9 +452,9 @@ class CustomApiIntegrationService:
                     f"Integration revision conflict: expected {expected_revision}, found {current_revision}"
                 )
             before = _definition_receipt(row)
-            before["catalog_sha256"] = await _catalog_sha256(session, integration_id)
+            before["catalog_sha256"] = await _catalog_sha256(scoped, integration_id)
             await self._replace_operations(
-                session=session,
+                session=scoped,
                 integration_id=integration_id,
                 slug=row.slug,
                 operations=operations,
@@ -456,11 +464,11 @@ class CustomApiIntegrationService:
             row.revision = current_revision + 1
             row.updated_by_user_id = user_id
             after = _definition_receipt(row)
-            after["catalog_sha256"] = await _catalog_sha256(session, integration_id)
+            after["catalog_sha256"] = await _catalog_sha256(scoped, integration_id)
             after["operations_sha256"] = hashlib.sha256(json.dumps(operations, sort_keys=True).encode()).hexdigest()
             after["agent_ids"] = sorted(agent_ids)
             await _audit_change(
-                session,
+                scoped,
                 tenant_id=tenant_id,
                 user_id=user_id,
                 actor_principal_kind=actor_principal_kind,
@@ -469,8 +477,7 @@ class CustomApiIntegrationService:
                 before=before,
                 after=after,
             )
-            await session.commit()
-        return await self.get_integration(tenant_id, integration_id)
+        return await self.get_integration(tenant_id, integration_id, session=session)
 
     async def save_api_key(
         self,
@@ -480,11 +487,12 @@ class CustomApiIntegrationService:
         api_key: str,
         user_id: str,
         actor_principal_kind: PrincipalKind,
+        session: AsyncSession | None = None,
     ) -> bool:
         if not isinstance(api_key, str) or not api_key.strip() or any(char in api_key for char in "\r\n"):
             raise ValueError("api_key must be non-empty and must not contain line breaks")
-        async with tenant_context(tenant_id), (await get_database()).async_session_factory() as session:
-            row = await session.scalar(
+        async with tenant_context(tenant_id), write_scope(await get_database(), session) as scoped:
+            row = await scoped.scalar(
                 sa.select(CustomApiIntegrationModel)
                 .where(
                     CustomApiIntegrationModel.id == uuid.UUID(integration_id),
@@ -497,14 +505,14 @@ class CustomApiIntegrationService:
             if cast(str, row.auth_type) == "none":
                 raise ValueError("This custom API integration uses no authentication")
             await save_workspace_api_key(
-                session,
+                scoped,
                 provider_id=custom_api_storage_integration_id(integration_id),
                 fields={CUSTOM_API_KEY_FIELD: api_key},
                 saved_by=user_id,
                 audit_principal=None,
             )
             await _audit_change(
-                session,
+                scoped,
                 tenant_id=tenant_id,
                 user_id=user_id,
                 actor_principal_kind=actor_principal_kind,
@@ -513,7 +521,6 @@ class CustomApiIntegrationService:
                 before=None,
                 after={"revision": row.revision, "configured": True},
             )
-            await session.commit()
         return True
 
     async def delete_integration(
@@ -523,9 +530,10 @@ class CustomApiIntegrationService:
         integration_id: str,
         user_id: str,
         actor_principal_kind: PrincipalKind,
+        session: AsyncSession | None = None,
     ) -> bool:
-        async with tenant_context(tenant_id), (await get_database()).async_session_factory() as session:
-            row = await session.scalar(
+        async with tenant_context(tenant_id), write_scope(await get_database(), session) as scoped:
+            row = await scoped.scalar(
                 sa.select(CustomApiIntegrationModel)
                 .where(
                     CustomApiIntegrationModel.id == uuid.UUID(integration_id),
@@ -536,9 +544,9 @@ class CustomApiIntegrationService:
             if row is None:
                 return False
             before = _definition_receipt(row)
-            before["catalog_sha256"] = await _catalog_sha256(session, integration_id)
+            before["catalog_sha256"] = await _catalog_sha256(scoped, integration_id)
             managed_tool_names = (
-                await session.execute(
+                await scoped.execute(
                     sa.text(
                         """
                         SELECT name FROM tools
@@ -551,7 +559,7 @@ class CustomApiIntegrationService:
             ).scalars()
             if any(not is_tool_exposed_in_catalog(str(name)) for name in managed_tool_names):
                 raise ValueError("Unknown integration id")
-            await session.execute(
+            await scoped.execute(
                 sa.update(CustomApiIntegrationModel)
                 .where(
                     CustomApiIntegrationModel.id == uuid.UUID(integration_id),
@@ -560,9 +568,9 @@ class CustomApiIntegrationService:
                 .values(archived_at=sa.func.now(), updated_by_user_id=user_id)
             )
             await delete_stored_workspace_connection(
-                session, provider_id=custom_api_storage_integration_id(integration_id)
+                scoped, provider_id=custom_api_storage_integration_id(integration_id)
             )
-            await session.execute(
+            await scoped.execute(
                 sa.text(
                     """
                         UPDATE agent_tools SET archived_at = COALESCE(archived_at, :now), updated_at = :now
@@ -579,7 +587,7 @@ class CustomApiIntegrationService:
                     "integration_id": integration_id,
                 },
             )
-            await session.execute(
+            await scoped.execute(
                 sa.text(
                     """
                         UPDATE tools SET archived_at = :now, updated_at = :now
@@ -595,7 +603,7 @@ class CustomApiIntegrationService:
                 },
             )
             await _audit_change(
-                session,
+                scoped,
                 tenant_id=tenant_id,
                 user_id=user_id,
                 actor_principal_kind=actor_principal_kind,
@@ -606,10 +614,9 @@ class CustomApiIntegrationService:
                     "revision": row.revision,
                     "available": False,
                     "deleted": True,
-                    "catalog_sha256": await _catalog_sha256(session, integration_id),
+                    "catalog_sha256": await _catalog_sha256(scoped, integration_id),
                 },
             )
-            await session.commit()
         return True
 
     @staticmethod

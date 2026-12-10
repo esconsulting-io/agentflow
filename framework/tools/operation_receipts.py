@@ -10,7 +10,7 @@ import sqlalchemy as sa
 
 from config.settings import production_like_environment
 from framework.artifacts.json_contract import canonical_json_hash
-from framework.database.connection import get_async_session, require_resolved_tenant_name
+from framework.database.connection import require_resolved_tenant_name, tenant_write_scope
 from framework.exceptions import ToolError
 from framework.models.executable import ExecutionContext
 from framework.tools.runtime_context import ToolRuntimeContext
@@ -119,7 +119,8 @@ async def tool_operation_receipt(
         }
     )
     attempt = uuid4()
-    async with get_async_session() as session:
+    # Boundary: the receipt commits before the body runs, and settles in its own transaction after it.
+    async with tenant_write_scope(None) as session:
         if claim is not None:
             await lock_processing_claim_in_session(session, claim)
         if context.conversation_id is not None:
@@ -150,7 +151,6 @@ async def tool_operation_receipt(
                     is_retryable=False,
                 )
             raise _refuse(tool_name, existing["status"])
-        await session.commit()
     status = "unknown"
     try:
         yield
@@ -158,7 +158,7 @@ async def tool_operation_receipt(
     finally:
         # If this write fails or the process dies, 'started' preserves the same
         # no-replay decision. No result, arguments or provider secret is copied.
-        async with get_async_session() as session:
+        async with tenant_write_scope(None) as session:
             updated = await session.scalar(
                 sa.text(
                     "UPDATE tool_operation_receipts SET status=:status,finished_at=clock_timestamp() "
@@ -168,4 +168,3 @@ async def tool_operation_receipt(
             )
             if updated is None:
                 raise RuntimeError("Tool operation receipt no longer belongs to its dispatch attempt")
-            await session.commit()

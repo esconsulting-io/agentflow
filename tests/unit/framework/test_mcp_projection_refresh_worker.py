@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any, cast
@@ -48,6 +49,12 @@ async def test_user_projection_refresh_merges_catalog_and_projection_in_one_tran
     class _Session:
         async def commit(self) -> None:
             calls.append("commit")
+
+        @asynccontextmanager
+        async def begin(self):  # noqa: ANN202
+            # The owned transaction commits on clean exit; a raise skips the commit.
+            yield
+            await self.commit()
 
     session = _Session()
 

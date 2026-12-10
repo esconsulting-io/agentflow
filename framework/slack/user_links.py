@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 import hashlib
 import hmac
 import secrets
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlencode, urlsplit
 import uuid
 
@@ -34,8 +34,12 @@ from framework.services.slack_integration_service import (
 )
 from framework.slack.user_link_store import WorkspaceIdentityConflict, bind_workspace_identity
 from framework.utils.datetime_utils import utc_now_aware
+from framework.utils.db_session import session_scope, write_scope
 from framework.utils.encryption import get_encryption_service
 from framework.utils.validation import is_exact_str
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 SLACK_OPENID_AUTHORIZE_URL = "https://slack.com/openid/connect/authorize"
 SLACK_OPENID_EXCHANGE_URL = "https://slack.com/api/openid.connect.token"
@@ -214,29 +218,28 @@ class SlackUserLinkService:
         except ValueError as exc:
             raise SlackUserLinkConfigurationError("Slack user linking state encryption is not configured.") from exc
 
-        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
-            session.add(
-                new_flow_state(
-                    kind="slack_user_link",
-                    state=state,
-                    tenant_id=tenant_id,
-                    user_id=exact_principal_id,
-                    bot_id=bot_id,
-                    redirect_uri=exact_redirect_uri,
-                    payload={
-                        "expected_slack_team_id": exact_team_id,
-                        "nonce_hash": _sha256_hex(nonce),
-                        "encrypted_code_verifier": encrypted_code_verifier,
-                    },
-                    expires_at=expires_at,
-                    created_at=now,
+        # Boundary: the state commits here so a duplicate surfaces as a linking error before the URL is returned.
+        try:
+            async with self._database_for_tenant(tenant_id) as db, write_scope(db, None) as session:
+                session.add(
+                    new_flow_state(
+                        kind="slack_user_link",
+                        state=state,
+                        tenant_id=tenant_id,
+                        user_id=exact_principal_id,
+                        bot_id=bot_id,
+                        redirect_uri=exact_redirect_uri,
+                        payload={
+                            "expected_slack_team_id": exact_team_id,
+                            "nonce_hash": _sha256_hex(nonce),
+                            "encrypted_code_verifier": encrypted_code_verifier,
+                        },
+                        expires_at=expires_at,
+                        created_at=now,
+                    )
                 )
-            )
-            try:
-                await session.commit()
-            except IntegrityError as exc:
-                await session.rollback()
-                raise SlackUserLinkError("Could not allocate a unique Slack user linking state.") from exc
+        except IntegrityError as exc:
+            raise SlackUserLinkError("Could not allocate a unique Slack user linking state.") from exc
 
         authorization_params = {
             "response_type": "code",
@@ -291,10 +294,12 @@ class SlackUserLinkService:
             slack_user_id=verified_identity.slack_user_id,
         )
 
-    async def list_current(self, *, tenant_id: str, principal_id: str) -> list[SlackUserLink]:
+    async def list_current(
+        self, *, tenant_id: str, principal_id: str, session: AsyncSession | None = None
+    ) -> list[SlackUserLink]:
         exact_principal_id = _require_human_principal_id(principal_id)
-        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
-            result = await session.execute(
+        async with self._database_for_tenant(tenant_id) as db, session_scope(db, session) as scoped:
+            result = await scoped.execute(
                 sa.select(SlackUserLink)
                 .where(SlackUserLink.principal_id == exact_principal_id, SlackUserLink.live())
                 .order_by(SlackUserLink.slack_team_id)
@@ -307,11 +312,12 @@ class SlackUserLinkService:
         tenant_id: str,
         principal_id: str,
         slack_team_id: str,
+        session: AsyncSession | None = None,
     ) -> SlackUserLink:
         exact_principal_id = _require_human_principal_id(principal_id)
         exact_team_id = _require_exact_text(slack_team_id, field_name="slack_team_id", max_length=64)
-        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
-            result = await session.execute(
+        async with self._database_for_tenant(tenant_id) as db, write_scope(db, session) as scoped:
+            result = await scoped.execute(
                 sa.select(SlackUserLink)
                 .where(
                     SlackUserLink.slack_team_id == exact_team_id,
@@ -327,8 +333,8 @@ class SlackUserLinkService:
             now = utc_now_aware()
             link_row.archived_at = now
             link_row.updated_at = now
-            await session.commit()
-            await session.refresh(link)
+            await scoped.flush()
+            await scoped.refresh(link)
             return link
 
     async def _consume_state(
@@ -340,7 +346,8 @@ class SlackUserLinkService:
         redirect_uri: str,
     ) -> _ConsumedSlackUserLinkState:
         now = utc_now_aware()
-        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+        # Boundary: the one-time state is consumed and committed before the remote code exchange that follows.
+        async with self._database_for_tenant(tenant_id) as db, write_scope(db, None) as session:
             row = await consume_flow_state(
                 session,
                 kind="slack_user_link",
@@ -349,7 +356,6 @@ class SlackUserLinkService:
                 # The state row lives in the tenant's own database (`_database_for_tenant`), so the tenant is bound.
                 bound_to={"user_id": principal_id, "redirect_uri": redirect_uri},
             )
-            await session.commit()
         if row is None:
             raise SlackUserLinkStateError("Slack user linking state is invalid, expired, or already used.")
         payload = row.payload
@@ -496,11 +502,12 @@ class SlackUserLinkService:
         principal_id: str,
         slack_team_id: str,
         slack_user_id: str,
+        session: AsyncSession | None = None,
     ) -> SlackUserLink:
-        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+        async with self._database_for_tenant(tenant_id) as db, write_scope(db, session) as scoped:
             try:
                 link = await bind_workspace_identity(
-                    session,
+                    scoped,
                     team_id=slack_team_id,
                     slack_user_id=slack_user_id,
                     principal_id=principal_id,
@@ -510,7 +517,6 @@ class SlackUserLinkService:
                 raise SlackUserLinkConflictError(
                     "The Slack user or current principal is already linked to another identity in this workspace."
                 ) from exc
-            await session.commit()
             return link
 
 

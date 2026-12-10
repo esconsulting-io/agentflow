@@ -2548,7 +2548,7 @@ def _owned_retrieval_fixture(monkeypatch, *, call_id, tool_name, payload, part_t
         return part.id
 
     @asynccontextmanager
-    async def _session():
+    async def _session(_joined=None):
         yield SimpleNamespace(scalar=_scalar)
 
     monkeypatch.setattr(
@@ -2562,7 +2562,7 @@ def _owned_retrieval_fixture(monkeypatch, *, call_id, tool_name, payload, part_t
         "framework.tools.builtins.cached_result.ConversationService.get_execution_responses_by_cache_id",
         _responses_by_cache_id,
     )
-    monkeypatch.setattr("framework.tools.builtins.cached_result.get_async_session", _session)
+    monkeypatch.setattr("framework.tools.builtins.cached_result.tenant_session_scope", _session)
     monkeypatch.setattr("framework.tools.builtins.cached_result.resolved_tenant_name", lambda: "cache-tenant")
 
 

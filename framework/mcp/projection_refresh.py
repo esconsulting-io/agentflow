@@ -26,6 +26,7 @@ from framework.oauth.flow_states import complete_grant_flows
 from framework.security.redaction import redact_text
 from framework.tools.registry import tool_registry
 from framework.utils.async_tasks import bounded_gather
+from framework.utils.db_session import write_scope
 
 logger = get_logger()
 
@@ -83,7 +84,8 @@ async def refresh_user_projection(
             )
         raise
 
-    async with (await get_database()).async_session_factory() as db_session:
+    # Boundary: remote discovery precedes this commit and neutral provisioning follows it, outside any transaction.
+    async with write_scope(await get_database(), None) as db_session:
         await McpService.merge_user_discovery_into_catalog(
             server.id,
             discovery=discovery,
@@ -98,13 +100,12 @@ async def refresh_user_projection(
             session=db_session,
             expected_credential_updated_at=current.updated_at,
         )
-        await db_session.commit()
 
     provisioned = await _provision_new_neutral_definitions(server=server, actor_user_id=current.user_id)
     if current.status == "pending_projection":
         if not provisioned:
             raise McpServiceError("MCP tool definitions are not yet ready for the new grant")
-        async with (await get_database()).async_session_factory() as session, session.begin():
+        async with write_scope(await get_database(), None) as session:
             await activate_projected_oauth_grant(session, server=server, credential=current)
     return discovery
 
