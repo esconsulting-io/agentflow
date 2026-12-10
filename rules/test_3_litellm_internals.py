@@ -23,7 +23,7 @@ RULE = Rule(
     id="TEST-3/litellm-internals",
     title="test patch target inside framework.llm.litellm_service",
     detector=Visitor(check),
-    mode="ratchet",
+    mode="block",
     scope=TEST_FILES,
     fix=(
         "Fake the provider at the transport seam (the LLM test double or an httpx mock transport) instead of "

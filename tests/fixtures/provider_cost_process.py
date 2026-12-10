@@ -112,8 +112,8 @@ async def _run(action: str, tenant: str, payload_path: Path | None) -> None:
                         billing_scope_id="crash-test-provider", credential_version_id="crash-test-credential"
                     )
                 ),
-                patch("framework.llm.litellm_service.LLM_RATE_LIMIT_RPM_PER_TENANT", None),
-                patch("framework.llm.litellm_service.LLM_RATE_LIMIT_RPM_PER_USER", None),
+                patch("config.settings.LLM_RATE_LIMIT_RPM_PER_TENANT", None),
+                patch("config.settings.LLM_RATE_LIMIT_RPM_PER_USER", None),
                 patch("framework.services.llm_request_snapshot_service.record_llm_request_snapshot", new=AsyncMock()),
                 patch("framework.observability.llmobs.start_llm_span", return_value=MagicMock()),
                 patch("framework.observability.llmobs.annotate_llmobs_span"),

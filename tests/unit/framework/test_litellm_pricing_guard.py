@@ -435,7 +435,7 @@ async def test_chat_preflight_failures_do_not_report_provider_dispatch(failure_s
     if failure_stage == "credentials":
         fake_tenant_llm.credentials_error = RuntimeError("tenant key missing")
     else:
-        monkeypatch.setattr("framework.llm.litellm_service.LLM_RATE_LIMIT_RPM_PER_TENANT", 1)
+        monkeypatch.setattr("config.settings.LLM_RATE_LIMIT_RPM_PER_TENANT", 1)
 
     monkeypatch.setattr("framework.llm.counter_redis.get_llm_counter_redis", FailingCounterRedis)
     with (

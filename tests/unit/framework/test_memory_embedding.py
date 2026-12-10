@@ -87,7 +87,7 @@ async def test_memory_preflight_uses_materialized_embedding_card_without_paid_di
     monkeypatch.setattr("framework.billing.provider_charge_plan.code_catalog_rate_card", lookup)
     monkeypatch.setattr("framework.billing.dispatch_admission.arm_provider_dispatch_accounting", dispatch)
     # A tenant RPM limit is on, so an admission would reserve a slot in the recorded counter Redis.
-    monkeypatch.setattr("framework.llm.litellm_service.LLM_RATE_LIMIT_RPM_PER_TENANT", 1_000_000)
+    monkeypatch.setattr("config.settings.LLM_RATE_LIMIT_RPM_PER_TENANT", 1_000_000)
 
     if embedding_priced:
         await embedding.validate_memory_embedding_pricing("memory-tenant")

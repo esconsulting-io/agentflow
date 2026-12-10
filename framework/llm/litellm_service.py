@@ -53,19 +53,10 @@ from typing import Any, Literal, TypedDict
 import uuid
 import warnings
 
+import config.settings as config
 from config.settings import (
     DEFAULT_LLM_CONCURRENCY_LIMIT,
     LITELLM_TIMEOUT,
-    LLM_RATE_LIMIT_RPM_PER_TENANT,
-    LLM_RATE_LIMIT_RPM_PER_USER,
-    LLM_STREAM_FIRST_CHUNK_TIMEOUT,
-    LLM_STREAM_IDLE_TIMEOUT,
-    LLM_STREAM_RETRY_BACKOFF_FACTOR,
-    LLM_STREAM_RETRY_BASE_DELAY,
-    LLM_STREAM_RETRY_MAX_ATTEMPTS,
-    LLM_STREAM_RETRY_MAX_DELAY,
-    LLM_STREAM_RETRY_MAX_TOTAL,
-    LLM_STREAM_TERMINAL_RECEIPT_TIMEOUT,
 )
 from framework.billing import (
     dispatch_admission,
@@ -655,7 +646,7 @@ def _start_diagnostic_span(
     span = {
         "name": name,
         "label": label,
-        "started_at": (started_at or datetime.now(timezone.utc)).isoformat(),
+        "started_at": (started_at or llm_clock().utcnow()).isoformat(),
         "input": dict(input_data or {}),
         # Persisted, unlike the ``_``-prefixed keys, because the consumer that
         # turns spans into phases needs them to rebuild the tree.
@@ -682,7 +673,7 @@ def _finish_diagnostic_span(
 ) -> None:
     if span is None:
         return
-    completed_at = datetime.now(timezone.utc)
+    completed_at = llm_clock().utcnow()
     # Removed by identity rather than popped: several spans are started and
     # finished by hand (``open_provider_stream``, ``first_chunk_wait``,
     # ``usage_cost_accounting``) and do not close in the order they opened, so
@@ -1958,25 +1949,25 @@ async def _check_llm_rate_limit_for_user(tenant_id: str | None, user_id: str | N
 
     reserved_keys: list[str] = []
     try:
-        if user_id and LLM_RATE_LIMIT_RPM_PER_USER is not None:
+        if user_id and config.LLM_RATE_LIMIT_RPM_PER_USER is not None:
             reserved_keys.append(
                 await _reserve_rate_limit_counter(
                     key=_rate_limit_key(scope="user", tenant_id=tenant_id, user_id=user_id),
                     scope="user",
                     tenant_id=tenant_id,
                     user_id=user_id,
-                    limit=LLM_RATE_LIMIT_RPM_PER_USER,
+                    limit=config.LLM_RATE_LIMIT_RPM_PER_USER,
                 )
             )
 
-        if LLM_RATE_LIMIT_RPM_PER_TENANT is not None:
+        if config.LLM_RATE_LIMIT_RPM_PER_TENANT is not None:
             reserved_keys.append(
                 await _reserve_rate_limit_counter(
                     key=_rate_limit_key(scope="tenant", tenant_id=tenant_id),
                     scope="tenant",
                     tenant_id=tenant_id,
                     user_id=None,
-                    limit=LLM_RATE_LIMIT_RPM_PER_TENANT,
+                    limit=config.LLM_RATE_LIMIT_RPM_PER_TENANT,
                 )
             )
     except Exception:
@@ -2010,8 +2001,8 @@ async def admit_llm_request(
     user_id = get_usage_principal_id()
     rate_limit_result: dict[str, Any] = {
         "has_user_id": bool(user_id),
-        "tenant_limit_enabled": LLM_RATE_LIMIT_RPM_PER_TENANT is not None,
-        "user_limit_enabled": LLM_RATE_LIMIT_RPM_PER_USER is not None,
+        "tenant_limit_enabled": config.LLM_RATE_LIMIT_RPM_PER_TENANT is not None,
+        "user_limit_enabled": config.LLM_RATE_LIMIT_RPM_PER_USER is not None,
     }
     with _diagnostic_span(
         response_metadata,
@@ -2560,7 +2551,10 @@ class LiteLLMService:
           immediately without retry.
         """
         attempts = 0
-        jitter_ceiling = min(LLM_STREAM_RETRY_MAX_DELAY, LLM_STREAM_RETRY_BASE_DELAY * LLM_STREAM_RETRY_BACKOFF_FACTOR)
+        jitter_ceiling = min(
+            config.LLM_STREAM_RETRY_MAX_DELAY,
+            config.LLM_STREAM_RETRY_BASE_DELAY * config.LLM_STREAM_RETRY_BACKOFF_FACTOR,
+        )
         backoff_seconds = 0.0
         started = llm_clock().perf_counter()
         try:
@@ -2573,22 +2567,25 @@ class LiteLLMService:
                     return await open_fn()
                 except interactive_retryable_errors() as exc:
                     retry_after_seconds = provider_retry_after_seconds(exc)
-                    jitter_ceiling = min(LLM_STREAM_RETRY_MAX_DELAY, jitter_ceiling * LLM_STREAM_RETRY_BACKOFF_FACTOR)
+                    jitter_ceiling = min(
+                        config.LLM_STREAM_RETRY_MAX_DELAY,
+                        jitter_ceiling * config.LLM_STREAM_RETRY_BACKOFF_FACTOR,
+                    )
                     wait_seconds = (
                         retry_after_seconds
                         if retry_after_seconds is not None
                         else random.uniform(  # noqa: S311 — backoff jitter, not security
-                            LLM_STREAM_RETRY_BASE_DELAY,
+                            config.LLM_STREAM_RETRY_BASE_DELAY,
                             jitter_ceiling,
                         )
                     )
                     elapsed_seconds = llm_clock().perf_counter() - started
-                    attempts_exhausted = attempts >= LLM_STREAM_RETRY_MAX_ATTEMPTS
-                    if not attempts_exhausted and elapsed_seconds + wait_seconds < LLM_STREAM_RETRY_MAX_TOTAL:
+                    attempts_exhausted = attempts >= config.LLM_STREAM_RETRY_MAX_ATTEMPTS
+                    if not attempts_exhausted and elapsed_seconds + wait_seconds < config.LLM_STREAM_RETRY_MAX_TOTAL:
                         await llm_clock().sleep(wait_seconds)
                         backoff_seconds += wait_seconds
                         elapsed_seconds = llm_clock().perf_counter() - started
-                        if elapsed_seconds < LLM_STREAM_RETRY_MAX_TOTAL:
+                        if elapsed_seconds < config.LLM_STREAM_RETRY_MAX_TOTAL:
                             continue
                     log_provider_retry_exhausted(
                         exc,
@@ -3213,7 +3210,7 @@ class LiteLLMService:
                                 chunk = await _await_stream_chunk(
                                     stream_iter,
                                     model=model,
-                                    timeout=LLM_STREAM_IDLE_TIMEOUT,
+                                    timeout=config.LLM_STREAM_IDLE_TIMEOUT,
                                     stage="terminal_receipt",
                                     responses_event_heartbeat=responses_event_heartbeat,
                                     provider_accepted=provider_accepted,
@@ -3229,7 +3226,7 @@ class LiteLLMService:
                         _capture_billing_evidence(chunk)
 
                 try:
-                    async with asyncio.timeout(LLM_STREAM_TERMINAL_RECEIPT_TIMEOUT):
+                    async with asyncio.timeout(config.LLM_STREAM_TERMINAL_RECEIPT_TIMEOUT):
                         await _drain_terminal_billing()
                 except TimeoutError:
                     stream_error_type = stream_error_type or "TerminalReceiptDrainTimeout"
@@ -3237,7 +3234,7 @@ class LiteLLMService:
                     logger.warning(
                         f"Terminal receipt deadline reached for model '{model}'; preserving unresolved charge evidence",
                         event="llm.stream.terminal_billing_drain_timeout",
-                        data={"model": model, "timeout_seconds": LLM_STREAM_TERMINAL_RECEIPT_TIMEOUT},
+                        data={"model": model, "timeout_seconds": config.LLM_STREAM_TERMINAL_RECEIPT_TIMEOUT},
                     )
                 except asyncio.CancelledError:  # allow[ASYNC-2/cancel-swallow:process-boundary]: shutdown drain
                     # Shutdown may stop receipt collection. Close the provider
@@ -3471,7 +3468,9 @@ class LiteLLMService:
 
         try:
             while True:
-                chunk_timeout = LLM_STREAM_IDLE_TIMEOUT if seen_first_chunk else LLM_STREAM_FIRST_CHUNK_TIMEOUT
+                chunk_timeout = (
+                    config.LLM_STREAM_IDLE_TIMEOUT if seen_first_chunk else config.LLM_STREAM_FIRST_CHUNK_TIMEOUT
+                )
                 try:
                     read = _await_stream_chunk(
                         stream_iter,

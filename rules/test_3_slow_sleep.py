@@ -136,7 +136,7 @@ RULE = Rule(
     id="TEST-3/slow-sleep",
     title=f"unit/component test sleeps over {int(MAX_TEST_SLEEP_SECONDS * 1000)} ms or asserts on elapsed time",
     detector=Visitor(check),
-    mode="ratchet",
+    mode="block",
     scope=FAST_TESTS,
     fix=(
         "Wait on the event itself (an asyncio.Event, the awaited task, a polled condition with a deadline) and drive "

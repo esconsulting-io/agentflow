@@ -121,10 +121,10 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [TEST-1/test-docs](#test_1_test_docs) | test docs name a marker, directory, script or make target that does not exist | block | script |
 | [TEST-2/env-skipif](#test_2_env_skipif) | skipif conditioned on the environment or settings | block | visitor |
 | [TEST-2/unconditional-skip](#test_2_unconditional_skip) | unconditional pytest skip | block | visitor |
-| [TEST-3/litellm-internals](#test_3_litellm_internals) | test patch target inside framework.llm.litellm_service | ratchet | visitor |
+| [TEST-3/litellm-internals](#test_3_litellm_internals) | test patch target inside framework.llm.litellm_service | block | visitor |
 | [TEST-3/private-patch](#test_3_private_patch) | test patches a leading-underscore production member | block | visitor |
 | [TEST-3/shared-fixture](#test_3_shared_fixture) | fixture name defined in 3+ test modules | block | script |
-| [TEST-3/slow-sleep](#test_3_slow_sleep) | unit/component test sleeps over 50 ms or asserts on elapsed time | ratchet | visitor |
+| [TEST-3/slow-sleep](#test_3_slow_sleep) | unit/component test sleeps over 50 ms or asserts on elapsed time | block | visitor |
 | [TYPE-1/pyright-baseline](#type_1_pyright_baseline) | pyright error, new pyright warning, or a broken type contract | external | external |
 | [TYPE-2/dict-any](#type_2_dict_any) | dict[str, Any] in a public database/service/endpoint signature | block | visitor |
 
@@ -5733,10 +5733,10 @@ def test_known_failure() -> None:
 
 ## TEST-3/litellm-internals: test patch target inside framework.llm.litellm_service
 
-- Mode: ratchet
+- Mode: block
 - Detector: visitor in `rules/test_3_litellm_internals.py`
 - Scope: tests/**; excluding **/__pycache__/**
-- Waiver: `# allow[TEST-3/litellm-internals:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Waiver: `# allow[TEST-3/litellm-internals:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Fake the provider at the transport seam (the LLM test double or an httpx mock transport) instead of patching litellm_service internals.
 - Good example in the tree: `tests/TESTING_GUIDELINES.md:11`
 
@@ -5833,10 +5833,10 @@ def test_public_and_non_production_targets(monkeypatch):
 
 ## TEST-3/slow-sleep: unit/component test sleeps over 50 ms or asserts on elapsed time
 
-- Mode: ratchet
+- Mode: block
 - Detector: visitor in `rules/test_3_slow_sleep.py`
 - Scope: tests/unit/**, tests/component/**; excluding **/__pycache__/**
-- Waiver: `# allow[TEST-3/slow-sleep:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Waiver: `# allow[TEST-3/slow-sleep:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Wait on the event itself (an asyncio.Event, the awaited task, a polled condition with a deadline) and drive time with a fake clock instead of sleeping or asserting on wall-clock durations.
 - Good example in the tree: `tests/conftest.py:1`
 

@@ -835,7 +835,7 @@
       "framework/batch/processor.py": 3870,
       "framework/database/_conversation_parts_mixin.py": 2166,
       "framework/database/postgresql.py": 5537,
-      "framework/llm/litellm_service.py": 6109,
+      "framework/llm/litellm_service.py": 6108,
       "framework/mcp/service.py": 2444,
       "framework/services/conversation_service.py": 2440,
       "framework/services/evaluation_run_service.py": 2876,
@@ -856,23 +856,6 @@
     "STRM-1/streaming-response": {
       "app/endpoints/knowledge_bases/preview.py": 1
     },
-    "STRM-1/streaming-response-waived": {},
-    "TEST-3/litellm-internals": {
-      "tests/component/llm/test_litellm_responses_api.py": 2,
-      "tests/component/llm/test_litellm_service_core.py": 23,
-      "tests/component/llm/test_litellm_stream_cancellation.py": 1,
-      "tests/fixtures/provider_cost_process.py": 2,
-      "tests/integration/test_native_stream_acceptance.py": 4,
-      "tests/integration/test_provider_cost_persistence.py": 1,
-      "tests/integration/test_responses_stream_failures.py": 2,
-      "tests/unit/framework/test_litellm_pricing_guard.py": 1,
-      "tests/unit/framework/test_litellm_rate_limit.py": 7,
-      "tests/unit/framework/test_memory_embedding.py": 1
-    },
-    "TEST-3/litellm-internals-waived": {},
-    "TEST-3/slow-sleep": {
-      "tests/unit/framework/test_stream_open_trace_phases.py": 1
-    },
-    "TEST-3/slow-sleep-waived": {}
+    "STRM-1/streaming-response-waived": {}
   }
 }

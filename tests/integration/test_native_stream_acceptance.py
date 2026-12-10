@@ -18,14 +18,12 @@ pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixt
 
 @pytest.mark.parametrize("failure_mode", ["first-event-error", "after-start-error", "idle-after-start"])
 async def test_accepted_native_error_never_reopens_generation(chat, fake_lab_provider, monkeypatch, failure_mode):  # noqa: F811
-    from framework.llm import litellm_service
-
     client, agent_id, conversation_id = chat
     monkeypatch.setenv("ANTHROPIC_API_KEY", "local-accepted-stream-key")
-    monkeypatch.setattr(litellm_service, "LLM_STREAM_RETRY_BASE_DELAY", 0.001)
-    monkeypatch.setattr(litellm_service, "LLM_STREAM_RETRY_MAX_DELAY", 0.001)
-    monkeypatch.setattr(litellm_service, "LLM_STREAM_RETRY_MAX_ATTEMPTS", 2)
-    monkeypatch.setattr(litellm_service, "LLM_STREAM_IDLE_TIMEOUT", 0.02)
+    monkeypatch.setattr("config.settings.LLM_STREAM_RETRY_BASE_DELAY", 0.001)
+    monkeypatch.setattr("config.settings.LLM_STREAM_RETRY_MAX_DELAY", 0.001)
+    monkeypatch.setattr("config.settings.LLM_STREAM_RETRY_MAX_ATTEMPTS", 2)
+    monkeypatch.setattr("config.settings.LLM_STREAM_IDLE_TIMEOUT", 0.02)
     await (await get_database()).update_agent(agent_id, {"llm_config": {"model": "anthropic/claude-sonnet-4-6"}})
     requests = []
     stalled_bodies = []

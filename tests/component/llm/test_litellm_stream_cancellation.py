@@ -239,7 +239,7 @@ async def test_paid_early_close_bounds_receipt_drain_and_preserves_partial_usage
     service = LiteLLMService()
     accounting = AsyncMock(return_value=SimpleNamespace(input_tokens=8, output_tokens=2, total_cost=0.01))
     metadata = {}
-    monkeypatch.setattr("framework.llm.litellm_service.LLM_STREAM_TERMINAL_RECEIPT_TIMEOUT", 0.01)
+    monkeypatch.setattr("config.settings.LLM_STREAM_TERMINAL_RECEIPT_TIMEOUT", 0.01)
     monkeypatch.setattr(service, "_record_stream_usage_accounting", accounting)
     monkeypatch.setattr(service, "_finalize_stream_observability", lambda **_kwargs: None)
     stream = service._wrap_stream_with_metrics(

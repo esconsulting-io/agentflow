@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 import contextlib
+from datetime import datetime, timedelta, timezone
 
 from framework.llm.llm_clock import LLMClock, use_llm_clock_for_testing
 
@@ -22,6 +23,9 @@ class FakeLLMClock:
     def perf_counter(self) -> float:
         return self.now
 
+    def utcnow(self) -> datetime:
+        return datetime(2026, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=self.now)
+
     def advance(self, seconds: float) -> None:
         self.now += seconds
 
@@ -33,5 +37,5 @@ class FakeLLMClock:
 @contextlib.contextmanager
 def fake_llm_clock(start: float = 1000.0) -> Iterator[FakeLLMClock]:
     clock = FakeLLMClock(start)
-    with use_llm_clock_for_testing(LLMClock(perf_counter=clock.perf_counter, sleep=clock.sleep)):
+    with use_llm_clock_for_testing(LLMClock(perf_counter=clock.perf_counter, sleep=clock.sleep, utcnow=clock.utcnow)):
         yield clock

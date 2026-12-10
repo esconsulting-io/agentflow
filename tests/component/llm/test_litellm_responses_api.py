@@ -2130,8 +2130,8 @@ class TestCreateResponse:
         with (
             patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
             patch("framework.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as usage_event,
-            patch("framework.llm.litellm_service.LLM_STREAM_RETRY_MAX_DELAY", 0.001),
-            patch("framework.llm.litellm_service.LLM_STREAM_RETRY_BASE_DELAY", 0.001),
+            patch("config.settings.LLM_STREAM_RETRY_MAX_DELAY", 0.001),
+            patch("config.settings.LLM_STREAM_RETRY_BASE_DELAY", 0.001),
             patch(
                 "framework.llm.providers.litellm_transport.shared_request_client",
                 side_effect=lambda *_args, **_kwargs: current_handler["value"],

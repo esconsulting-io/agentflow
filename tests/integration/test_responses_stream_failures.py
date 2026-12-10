@@ -17,7 +17,6 @@ from framework.agents._models import LLMCallOverrides, RuntimeContextInvariants,
 from framework.agents.agent import Agent
 from framework.context.tool_context import clear_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.llm import litellm_service as litellm_service_module
 from framework.llm.counter_redis import close_llm_counter_redis
 from framework.llm.litellm_service import LiteLLMService
 from framework.models.enums import MessageRole
@@ -301,7 +300,7 @@ async def test_eof_after_visible_output_keeps_the_partial_and_fails(
 async def test_stall_after_response_created_fails_with_first_chunk_timeout(
     processing_tenant, funded_processing_tenant, monkeypatch
 ):
-    monkeypatch.setattr(litellm_service_module, "LLM_STREAM_FIRST_CHUNK_TIMEOUT", 0.5)
+    monkeypatch.setattr("config.settings.LLM_STREAM_FIRST_CHUNK_TIMEOUT", 0.5)
     async with _fake_responses_provider([_sse(_stall_after_created), _sse(_completed_text)], monkeypatch) as requests:
         events = await _run_agent(
             processing_tenant=processing_tenant,
@@ -318,7 +317,7 @@ async def test_rate_limit_waits_the_provider_retry_after_then_succeeds(
     processing_tenant, funded_processing_tenant, monkeypatch
 ):
     # Without the provider's 50 ms wait the jittered backoff would sleep at least this long.
-    monkeypatch.setattr(litellm_service_module, "LLM_STREAM_RETRY_BASE_DELAY", 20.0)
+    monkeypatch.setattr("config.settings.LLM_STREAM_RETRY_BASE_DELAY", 20.0)
     async with _fake_responses_provider(
         [_rate_limited({"retry-after-ms": "50"}), _sse(_completed_text)], monkeypatch
     ) as requests:

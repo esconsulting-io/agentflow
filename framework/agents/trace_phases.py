@@ -7,10 +7,11 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 import contextvars
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, TypeGuard
 
 from framework.database.base import json_object_arg
+from framework.llm.llm_clock import llm_clock
 from framework.models.events import Event, EventMetadata, EventType
 from framework.security.redaction import redact_text
 from framework.services.agent_chat_error_classifier import classify_agent_chat_error
@@ -54,7 +55,7 @@ def _public_phase_error_message(error_type: str | None, error_message: str) -> s
 
 
 def _now() -> datetime:
-    return datetime.now(timezone.utc)
+    return llm_clock().utcnow()
 
 
 def _duration_seconds(started_at: datetime, ended_at: datetime) -> float:

@@ -9,7 +9,6 @@ preparation filed seconds of provider latency inside a row labelled
 "Prepare", so users read their own setup as the slow part.
 """
 
-import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -29,10 +28,17 @@ from framework.models.executable import EventType, ExecutionContext
 from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
 from framework.utils.kwargs_utils import build_call_id
 from tests.fixtures.agent_chat import model_turn_inputs
+from tests.fixtures.llm_clock import FakeLLMClock, fake_llm_clock
 
 pytestmark = pytest.mark.usefixtures("isolate_accounting_admission_for_provider_protocol")
 
 PROVIDER_SECONDS = 0.15
+
+
+@pytest.fixture
+def stream_phase_clock():
+    with fake_llm_clock() as clock:
+        yield clock
 
 
 def _make_context() -> ExecutionContext:
@@ -46,7 +52,7 @@ def _make_context() -> ExecutionContext:
     )
 
 
-def _fake_create_response(*, open_error: Exception | None = None):
+def _fake_create_response(clock: FakeLLMClock, *, open_error: Exception | None = None):
     """Stand in for the LLM service, recording the provider-open span."""
 
     async def _create_response(**kwargs):
@@ -58,7 +64,7 @@ def _fake_create_response(*, open_error: Exception | None = None):
             "Open provider stream",
             input_data={"operation": "responses_api", "model": "openai/gpt-5.4"},
         ):
-            await asyncio.sleep(PROVIDER_SECONDS)
+            clock.advance(PROVIDER_SECONDS)
             if open_error is not None:
                 raise open_error
 
@@ -99,10 +105,10 @@ def _phase_event(events: list, phase_name: str, event_type: EventType):
     return matches[0]
 
 
-async def test_model_stream_open_is_a_peer_row_not_a_prepare_child(monkeypatch):
+async def test_model_stream_open_is_a_peer_row_not_a_prepare_child(monkeypatch, stream_phase_clock):
     """The waterfall shows prepare and the provider wait as sibling rows."""
     agent = Agent(name="TestAgent")
-    monkeypatch.setattr(agent.llm_service, "create_response", _fake_create_response())
+    monkeypatch.setattr(agent.llm_service, "create_response", _fake_create_response(stream_phase_clock))
     context = _make_context()
 
     events = await _drain_chat(agent, context)
@@ -124,10 +130,10 @@ async def test_model_stream_open_is_a_peer_row_not_a_prepare_child(monkeypatch):
     assert provider_start.metadata.display_name == "Open provider stream"
 
 
-async def test_prepare_duration_excludes_the_provider_wait(monkeypatch):
+async def test_prepare_duration_excludes_the_provider_wait(monkeypatch, stream_phase_clock):
     """Preparation is billed for preparation only — the bug this split fixes."""
     agent = Agent(name="TestAgent")
-    monkeypatch.setattr(agent.llm_service, "create_response", _fake_create_response())
+    monkeypatch.setattr(agent.llm_service, "create_response", _fake_create_response(stream_phase_clock))
     context = _make_context()
 
     events = await _drain_chat(agent, context)
@@ -141,17 +147,17 @@ async def test_prepare_duration_excludes_the_provider_wait(monkeypatch):
 
     # The provider wait keeps its measured duration through the replay, and
     # preparation no longer absorbs it (it used to report >= this value).
-    assert provider_end.content["duration"] == pytest.approx(PROVIDER_SECONDS, abs=0.1)
-    assert prepare_end.content["duration"] < PROVIDER_SECONDS
+    assert provider_end.content["duration"] == PROVIDER_SECONDS
+    assert prepare_end.content["duration"] == 0.0
 
 
-async def test_failed_provider_open_still_reports_the_wait(monkeypatch):
+async def test_failed_provider_open_still_reports_the_wait(monkeypatch, stream_phase_clock):
     """A provider that errors after 150ms shows those 150ms against the provider."""
     agent = Agent(name="TestAgent")
     monkeypatch.setattr(
         agent.llm_service,
         "create_response",
-        _fake_create_response(open_error=RuntimeError("provider refused the stream")),
+        _fake_create_response(stream_phase_clock, open_error=RuntimeError("provider refused the stream")),
     )
     context = _make_context()
 
@@ -175,13 +181,13 @@ async def test_failed_provider_open_still_reports_the_wait(monkeypatch):
     assert prepare_end.content["success"] is False
     assert provider_end.content["success"] is False
     assert provider_end.parent_call_id == context.call_id
-    assert provider_end.content["duration"] == pytest.approx(PROVIDER_SECONDS, abs=0.1)
+    assert provider_end.content["duration"] == PROVIDER_SECONDS
 
 
-async def test_closing_after_model_stream_start_persists_failed_phase(monkeypatch):
+async def test_closing_after_model_stream_start_persists_failed_phase(monkeypatch, stream_phase_clock):
     """Closing the chat generator cannot leave the visible stream phase open."""
     agent = Agent(name="TestAgent")
-    monkeypatch.setattr(agent.llm_service, "create_response", _fake_create_response())
+    monkeypatch.setattr(agent.llm_service, "create_response", _fake_create_response(stream_phase_clock))
     context = _make_context()
     context.conversation_id = "conv_1"
     context.persist_trace_phases = True

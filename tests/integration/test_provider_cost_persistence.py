@@ -1229,7 +1229,7 @@ async def test_recorded_openrouter_stream_that_stalls_before_its_receipt_stays_u
     from framework.budget.funder_delivery import deliver_funder_events
     from framework.budget.policy import exact_usd
 
-    monkeypatch.setattr(litellm_service_module, "LLM_STREAM_IDLE_TIMEOUT", 0.2)
+    monkeypatch.setattr("config.settings.LLM_STREAM_IDLE_TIMEOUT", 0.2)
     recorded = _recorded_response("openrouter_deepseek_v4_flash_stream_tool_call.sse")
     before_receipt, marker, receipt_and_done = recorded.rpartition("data: {")
     provider_stalled = asyncio.Event()

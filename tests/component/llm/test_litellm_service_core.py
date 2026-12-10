@@ -250,8 +250,8 @@ def _protocol_service():
 def recorded_admission(recorded_admission, monkeypatch):
     """A generous per-tenant RPM limit, so every admitted request leaves a reservation to assert on."""
     # The RPM limits are import-time settings; cq-contracts/config (CQ-114) owns their read path.
-    monkeypatch.setattr("framework.llm.litellm_service.LLM_RATE_LIMIT_RPM_PER_TENANT", 1_000_000)
-    monkeypatch.setattr("framework.llm.litellm_service.LLM_RATE_LIMIT_RPM_PER_USER", None)
+    monkeypatch.setattr("config.settings.LLM_RATE_LIMIT_RPM_PER_TENANT", 1_000_000)
+    monkeypatch.setattr("config.settings.LLM_RATE_LIMIT_RPM_PER_USER", None)
     return recorded_admission
 
 
@@ -2791,7 +2791,7 @@ async def test_wrap_stream_with_metrics_raises_stream_idle_timeout(service):
         await asyncio.Event().wait()  # stall forever between chunks
         yield SimpleNamespace(choices=[])  # never reached
 
-    with patch("framework.llm.litellm_service.LLM_STREAM_IDLE_TIMEOUT", 0.05):
+    with patch("config.settings.LLM_STREAM_IDLE_TIMEOUT", 0.05):
         wrapped = service._wrap_stream_with_metrics(
             stream_generator=_stalling_stream(),
             messages=[],
@@ -2823,7 +2823,7 @@ async def test_idle_stall_releases_slot_through_managed_stream(service):
         yield SimpleNamespace(choices=[])
 
     with (
-        patch("framework.llm.litellm_service.LLM_STREAM_IDLE_TIMEOUT", 0.05),
+        patch("config.settings.LLM_STREAM_IDLE_TIMEOUT", 0.05),
         patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
     ):
         mock_litellm.acompletion = AsyncMock(return_value=_stalling_stream())
@@ -2867,8 +2867,8 @@ async def test_pre_first_chunk_gap_longer_than_idle_timeout_does_not_abort(servi
         )
 
     with (
-        patch("framework.llm.litellm_service.LLM_STREAM_IDLE_TIMEOUT", 0.02),
-        patch("framework.llm.litellm_service.LLM_STREAM_FIRST_CHUNK_TIMEOUT", 5.0),
+        patch("config.settings.LLM_STREAM_IDLE_TIMEOUT", 0.02),
+        patch("config.settings.LLM_STREAM_FIRST_CHUNK_TIMEOUT", 5.0),
     ):
         wrapped = service._wrap_stream_with_metrics(
             stream_generator=_slow_to_open_stream(),
@@ -2904,8 +2904,8 @@ async def test_inter_chunk_stall_still_raises_idle_timeout_and_releases_slot(ser
         yield SimpleNamespace(choices=[])  # never reached
 
     with (
-        patch("framework.llm.litellm_service.LLM_STREAM_IDLE_TIMEOUT", 0.05),
-        patch("framework.llm.litellm_service.LLM_STREAM_FIRST_CHUNK_TIMEOUT", 30.0),
+        patch("config.settings.LLM_STREAM_IDLE_TIMEOUT", 0.05),
+        patch("config.settings.LLM_STREAM_FIRST_CHUNK_TIMEOUT", 30.0),
         patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
     ):
         mock_litellm.acompletion = AsyncMock(return_value=_stall_after_first_chunk())
@@ -3004,7 +3004,7 @@ async def test_streamed_tool_arguments_keep_idle_budget_without_silent_rescue(se
     )
 
     with (
-        patch("framework.llm.litellm_service.LLM_STREAM_IDLE_TIMEOUT", 0.1),
+        patch("config.settings.LLM_STREAM_IDLE_TIMEOUT", 0.1),
     ):
         wrapped = service._wrap_stream_with_metrics(
             stream_generator=adapted,
@@ -3057,8 +3057,8 @@ async def test_reasoning_only_raw_events_rescue_first_chunk_budget(service, reco
     )
 
     with (
-        patch("framework.llm.litellm_service.LLM_STREAM_IDLE_TIMEOUT", 0.25),
-        patch("framework.llm.litellm_service.LLM_STREAM_FIRST_CHUNK_TIMEOUT", 0.25),
+        patch("config.settings.LLM_STREAM_IDLE_TIMEOUT", 0.25),
+        patch("config.settings.LLM_STREAM_FIRST_CHUNK_TIMEOUT", 0.25),
     ):
         wrapped = service._wrap_stream_with_metrics(
             stream_generator=adapted,
@@ -3103,7 +3103,7 @@ async def test_true_raw_silence_mid_stream_still_raises_idle_timeout(service, re
     )
 
     with (
-        patch("framework.llm.litellm_service.LLM_STREAM_IDLE_TIMEOUT", 0.05),
+        patch("config.settings.LLM_STREAM_IDLE_TIMEOUT", 0.05),
     ):
         wrapped = service._wrap_stream_with_metrics(
             stream_generator=adapted,
@@ -3145,8 +3145,8 @@ async def test_true_raw_silence_before_first_event_uses_first_chunk_budget(servi
     )
 
     with (
-        patch("framework.llm.litellm_service.LLM_STREAM_IDLE_TIMEOUT", 0.02),
-        patch("framework.llm.litellm_service.LLM_STREAM_FIRST_CHUNK_TIMEOUT", 0.08),
+        patch("config.settings.LLM_STREAM_IDLE_TIMEOUT", 0.02),
+        patch("config.settings.LLM_STREAM_FIRST_CHUNK_TIMEOUT", 0.08),
     ):
         wrapped = service._wrap_stream_with_metrics(
             stream_generator=adapted,
@@ -3261,9 +3261,9 @@ async def test_transient_rate_limit_retried_by_jittered_layer_and_litellm_retrie
 
     handlers = [object(), object(), object()]
     with (
-        patch("framework.llm.litellm_service.LLM_STREAM_RETRY_BASE_DELAY", 0.001),
-        patch("framework.llm.litellm_service.LLM_STREAM_RETRY_MAX_DELAY", 0.01),
-        patch("framework.llm.litellm_service.LLM_STREAM_IDLE_TIMEOUT", 0.25),
+        patch("config.settings.LLM_STREAM_RETRY_BASE_DELAY", 0.001),
+        patch("config.settings.LLM_STREAM_RETRY_MAX_DELAY", 0.01),
+        patch("config.settings.LLM_STREAM_IDLE_TIMEOUT", 0.25),
         patch("framework.billing.dispatch_admission.arm_provider_dispatch_accounting", new=arm_dispatch),
         patch("framework.llm.providers.litellm_transport.shared_request_client", side_effect=handlers),
         _optb_boundary(_side_effect) as mock_litellm,
@@ -3404,8 +3404,8 @@ async def test_slot_released_before_backoff_sleep(service):
     # Backoff window (~0.4s) >> the probe's acquire, so the probe lands
     # squarely inside the sleep rather than racing attempt 2.
     with (
-        patch("framework.llm.litellm_service.LLM_STREAM_RETRY_BASE_DELAY", 0.4),
-        patch("framework.llm.litellm_service.LLM_STREAM_RETRY_MAX_DELAY", 0.4),
+        patch("config.settings.LLM_STREAM_RETRY_BASE_DELAY", 0.4),
+        patch("config.settings.LLM_STREAM_RETRY_MAX_DELAY", 0.4),
         _optb_boundary(_side_effect),
     ):
         probe = asyncio.create_task(_probe_slot_during_backoff())
@@ -3466,10 +3466,10 @@ async def test_total_retry_time_bounded_by_turn_budget(service):
     total_cap = 1.5  # stand-in for the production LLM_STREAM_RETRY_MAX_TOTAL
     with (
         fake_llm_clock() as clock,
-        patch("framework.llm.litellm_service.LLM_STREAM_RETRY_MAX_TOTAL", total_cap),
-        patch("framework.llm.litellm_service.LLM_STREAM_RETRY_MAX_ATTEMPTS", 50),
-        patch("framework.llm.litellm_service.LLM_STREAM_RETRY_BASE_DELAY", 0.2),
-        patch("framework.llm.litellm_service.LLM_STREAM_RETRY_MAX_DELAY", 0.5),
+        patch("config.settings.LLM_STREAM_RETRY_MAX_TOTAL", total_cap),
+        patch("config.settings.LLM_STREAM_RETRY_MAX_ATTEMPTS", 50),
+        patch("config.settings.LLM_STREAM_RETRY_BASE_DELAY", 0.2),
+        patch("config.settings.LLM_STREAM_RETRY_MAX_DELAY", 0.5),
         _optb_boundary(_always_rate_limited),
         pytest.raises(Exception) as exc_info,
     ):  # noqa: PT011 - type asserted below
