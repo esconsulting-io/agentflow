@@ -303,7 +303,7 @@ async def _require_tenant_scope_conversation_access(current_user: AuthenticatedP
         return
     if await is_tenant_admin_principal(current_user, detail=detail):
         return
-    raise HTTPException(status_code=403, detail=detail)
+    raise ApiError(403, ErrorCode.PERMISSION_DENIED, detail)
 
 
 async def get_conversation_debug_principal(
@@ -314,7 +314,7 @@ async def get_conversation_debug_principal(
         return current_user
     if await is_tenant_admin_principal(current_user, detail=detail):
         return current_user
-    raise HTTPException(status_code=403, detail=detail)
+    raise ApiError(403, ErrorCode.PERMISSION_DENIED, detail)
 
 
 def _validate_context_ref_filter_value(
@@ -3212,7 +3212,7 @@ async def get_cached_result(
     try:
         result = await read_visible_cached_tool_result(conversation_id, cache_id)
     except ToolError as error:
-        raise HTTPException(status_code=404, detail=error.message) from error
+        raise ApiError(404, ErrorCode.NOT_FOUND, error.message) from error
     if result is None:
         raise ApiError(404, ErrorCode.NOT_FOUND, "Cached result not found")
     return {"id": cache_id, "conversation_id": conversation_id, "data": result.value}
@@ -3233,7 +3233,7 @@ async def get_cached_result_items(
     try:
         result = await read_visible_cached_tool_result(conversation_id, cache_id)
     except ToolError as error:
-        raise HTTPException(status_code=404, detail=error.message) from error
+        raise ApiError(404, ErrorCode.NOT_FOUND, error.message) from error
     items = cached_result_items(result.tool_name, result.value) if result is not None else None
     if items is None:
         raise ApiError(404, ErrorCode.NOT_FOUND, "Cached result items not found")
@@ -3388,7 +3388,7 @@ async def get_conversation_timeline(
     )
     if timeline is None:
         detail = "Conversation not found" if scope == "visible" else f"Conversation {conversation_id} not found"
-        raise HTTPException(status_code=404, detail=detail)
+        raise ApiError(404, ErrorCode.NOT_FOUND, detail)
     conversation = timeline.conversation
     parts = withhold_drafts_from_parts(timeline.parts, artifact_privacy)
     parts = await expand_visible_citation_parts(parts, surface="conversation_timeline")

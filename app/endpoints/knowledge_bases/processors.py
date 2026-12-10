@@ -47,20 +47,20 @@ MAX_KB_CRAWL_DELAY_SECONDS = MAX_CRAWL_DELAY_SECONDS
 def validate_website_crawl_config(max_crawl_depth: int, max_crawl_pages: int, crawl_delay: float) -> None:
     """Validate website crawling controls shared by create and preview endpoints."""
     if max_crawl_depth < MIN_KB_CRAWL_DEPTH or max_crawl_depth > MAX_KB_CRAWL_DEPTH:
-        raise HTTPException(
-            status_code=400, detail=f"max_crawl_depth must be between {MIN_KB_CRAWL_DEPTH} and {MAX_KB_CRAWL_DEPTH}"
+        raise ApiError(
+            400, ErrorCode.BAD_REQUEST, f"max_crawl_depth must be between {MIN_KB_CRAWL_DEPTH} and {MAX_KB_CRAWL_DEPTH}"
         )
     if max_crawl_pages < 1 or max_crawl_pages > MAX_KB_CRAWL_PAGES:
-        raise HTTPException(status_code=400, detail=f"max_crawl_pages must be between 1 and {MAX_KB_CRAWL_PAGES}")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, f"max_crawl_pages must be between 1 and {MAX_KB_CRAWL_PAGES}")
     if (
         not math.isfinite(crawl_delay)
         or crawl_delay < MIN_KB_CRAWL_DELAY_SECONDS
         or crawl_delay > MAX_KB_CRAWL_DELAY_SECONDS
     ):
-        raise HTTPException(
-            status_code=400,
-            detail=f"crawl_delay must be between {MIN_KB_CRAWL_DELAY_SECONDS:g} and "
-            f"{MAX_KB_CRAWL_DELAY_SECONDS:g} seconds",
+        raise ApiError(
+            400,
+            ErrorCode.BAD_REQUEST,
+            f"crawl_delay must be between {MIN_KB_CRAWL_DELAY_SECONDS:g} and {MAX_KB_CRAWL_DELAY_SECONDS:g} seconds",
         )
 
 
@@ -69,7 +69,7 @@ def validate_kb_icon_request(icon: str | None) -> None:
     try:
         validate_kb_icon(icon)
     except ValueError as e:
-        raise HTTPException(status_code=422, detail=str(e)) from e
+        raise ApiError(422, ErrorCode.REQUEST_INVALID, str(e)) from e
 
 
 def validate_kb_animation_type(value: str | None) -> str | None:
@@ -88,7 +88,7 @@ def validate_kb_animation_type_request(animation_type: str | None) -> None:
     try:
         validate_kb_animation_type(animation_type)
     except ValueError as e:
-        raise HTTPException(status_code=422, detail=str(e)) from e
+        raise ApiError(422, ErrorCode.REQUEST_INVALID, str(e)) from e
 
 
 def validate_chunking_strategy(chunking_strategy: str | None) -> None:
@@ -97,7 +97,7 @@ def validate_chunking_strategy(chunking_strategy: str | None) -> None:
     try:
         parse_chunking_strategy(chunking_strategy)
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
+        raise ApiError(400, ErrorCode.BAD_REQUEST, str(e)) from e
 
 
 def validate_chunking_parameters(
@@ -112,15 +112,13 @@ def validate_chunking_parameters(
     range check applies only to explicit sizes.
     """
     if chunk_size is not None and (chunk_size < MIN_KB_CHUNK_SIZE or chunk_size > MAX_KB_CHUNK_SIZE):
-        raise HTTPException(
-            status_code=400,
-            detail=f"chunk_size must be between {MIN_KB_CHUNK_SIZE} and {MAX_KB_CHUNK_SIZE}",
+        raise ApiError(
+            400, ErrorCode.BAD_REQUEST, f"chunk_size must be between {MIN_KB_CHUNK_SIZE} and {MAX_KB_CHUNK_SIZE}"
         )
 
     if not math.isfinite(overlap_percentage) or overlap_percentage < 0.0 or overlap_percentage >= 1.0:
-        raise HTTPException(
-            status_code=400,
-            detail="overlap_percentage must be between 0.0 and 1.0 (e.g., 0.15 for 15%)",
+        raise ApiError(
+            400, ErrorCode.BAD_REQUEST, "overlap_percentage must be between 0.0 and 1.0 (e.g., 0.15 for 15%)"
         )
 
     validate_chunking_strategy(chunking_strategy)
@@ -152,20 +150,21 @@ async def validate_kb_config(
     """
     # Name validation
     if not name or not name.strip():
-        raise HTTPException(status_code=400, detail="KB name is required")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "KB name is required")
 
     if len(name) > 255:
-        raise HTTPException(status_code=400, detail="KB name must be less than 255 characters")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "KB name must be less than 255 characters")
 
     if _UNSAFE_KB_NAME_RE.search(name) or name in {".", ".."}:
-        raise HTTPException(
-            status_code=400,
-            detail="KB name cannot contain path separators, dot path segments, or control characters",
+        raise ApiError(
+            400,
+            ErrorCode.BAD_REQUEST,
+            "KB name cannot contain path separators, dot path segments, or control characters",
         )
 
     # Description validation (optional but recommended)
     if description and len(description) > 1000:
-        raise HTTPException(status_code=400, detail="Description must be less than 1000 characters")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "Description must be less than 1000 characters")
 
     validate_chunking_parameters(
         chunk_size=chunk_size,
@@ -174,11 +173,11 @@ async def validate_kb_config(
     )
 
     if check_name_uniqueness and await knowledge_base_name_exists(name, owner_scope=owner_scope):
-        raise HTTPException(status_code=400, detail=f"Knowledge base '{name}' already exists")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, f"Knowledge base '{name}' already exists")
 
     # Vector DB validation (only pgvector supported)
     if vector_db_type != "pgvector":
-        raise HTTPException(status_code=400, detail=f"Only 'pgvector' is supported. Got: '{vector_db_type}'")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, f"Only 'pgvector' is supported. Got: '{vector_db_type}'")
 
 
 async def resolve_kb_embedding_model(model: str | None, tenant_id: str) -> str:
@@ -189,14 +188,14 @@ async def resolve_kb_embedding_model(model: str | None, tenant_id: str) -> str:
     """
 
     if model is not None and (not model or model != model.strip()):
-        raise HTTPException(status_code=422, detail="embedding_model must be a non-empty model id.")
+        raise ApiError(422, ErrorCode.REQUEST_INVALID, "embedding_model must be a non-empty model id.")
     try:
         if model is not None:
             await validate_tenant_embedding_model(tenant_id, model)
             return model
         return (await resolve_tenant_model(tenant_id, DEFAULT_EMBEDDING_MODEL, allow_fallback=True)).model
     except TenantModelPolicyError as e:
-        raise HTTPException(status_code=422, detail=str(e)) from e
+        raise ApiError(422, ErrorCode.REQUEST_INVALID, str(e)) from e
 
 
 def knowledge_base_settings_error(exc: ValidationError) -> HTTPException:
@@ -204,7 +203,7 @@ def knowledge_base_settings_error(exc: ValidationError) -> HTTPException:
     problems = "; ".join(
         f"{'.'.join(str(part) for part in error['loc']) or 'settings'}: {error['msg']}" for error in exc.errors()
     )
-    return HTTPException(status_code=422, detail=f"Invalid knowledge base settings: {problems}")
+    return ApiError(422, ErrorCode.REQUEST_INVALID, f"Invalid knowledge base settings: {problems}")
 
 
 def resolve_overlap_percentage(
@@ -216,23 +215,22 @@ def resolve_overlap_percentage(
     """Resolve legacy char-based overlap into the percentage stored by KB config."""
     if chunk_overlap is None:
         if not math.isfinite(overlap_percentage):
-            raise HTTPException(status_code=400, detail="overlap_percentage must be a finite number")
+            raise ApiError(400, ErrorCode.BAD_REQUEST, "overlap_percentage must be a finite number")
         return overlap_percentage
 
     if chunk_size is None:
-        raise HTTPException(
-            status_code=422,
-            detail=(
-                "chunk_overlap requires an explicit chunk_size; with auto chunk sizing "
-                "(chunk_size omitted or null) send overlap_percentage instead"
-            ),
+        raise ApiError(
+            422,
+            ErrorCode.REQUEST_INVALID,
+            "chunk_overlap requires an explicit chunk_size; with auto chunk sizing "
+            "(chunk_size omitted or null) send overlap_percentage instead",
         )
     if chunk_size <= 0:
-        raise HTTPException(status_code=400, detail="chunk_size must be greater than 0")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "chunk_size must be greater than 0")
     if chunk_overlap < 0:
-        raise HTTPException(status_code=400, detail="chunk_overlap must be greater than or equal to 0")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "chunk_overlap must be greater than or equal to 0")
     if chunk_overlap >= chunk_size:
-        raise HTTPException(status_code=400, detail="chunk_overlap must be less than chunk_size")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "chunk_overlap must be less than chunk_size")
 
     return chunk_overlap / chunk_size
 
@@ -245,26 +243,26 @@ def parse_url_patterns(patterns: str | None, field_name: str) -> list[str] | Non
     try:
         parsed = json.loads(patterns)
     except json.JSONDecodeError as e:
-        raise HTTPException(status_code=400, detail=f"Invalid {field_name} JSON: {e}") from e
+        raise ApiError(400, ErrorCode.BAD_REQUEST, f"Invalid {field_name} JSON: {e}") from e
 
     if not isinstance(parsed, list):
-        raise HTTPException(status_code=400, detail=f"{field_name} must be a JSON array")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, f"{field_name} must be a JSON array")
 
     validated: list[str] = []
     seen: set[str] = set()
     for item in parsed:
         if not isinstance(item, str):
-            raise HTTPException(status_code=400, detail=f"{field_name} must only contain strings")
+            raise ApiError(400, ErrorCode.BAD_REQUEST, f"{field_name} must only contain strings")
         if not item:
-            raise HTTPException(status_code=400, detail=f"{field_name} cannot contain empty values")
+            raise ApiError(400, ErrorCode.BAD_REQUEST, f"{field_name} cannot contain empty values")
         if item != item.strip():
-            raise HTTPException(status_code=400, detail=f"{field_name} values cannot include surrounding whitespace")
+            raise ApiError(400, ErrorCode.BAD_REQUEST, f"{field_name} values cannot include surrounding whitespace")
         if len(item) > 200:
-            raise HTTPException(status_code=400, detail=f"{field_name} values must be 200 characters or less")
+            raise ApiError(400, ErrorCode.BAD_REQUEST, f"{field_name} values must be 200 characters or less")
         if item in seen:
-            raise HTTPException(status_code=400, detail=f"{field_name} cannot contain duplicate values")
+            raise ApiError(400, ErrorCode.BAD_REQUEST, f"{field_name} cannot contain duplicate values")
         if len(validated) >= 50:
-            raise HTTPException(status_code=400, detail=f"{field_name} may contain at most 50 patterns")
+            raise ApiError(400, ErrorCode.BAD_REQUEST, f"{field_name} may contain at most 50 patterns")
         seen.add(item)
         validated.append(item)
 
@@ -291,7 +289,7 @@ def parse_json_field(field_value: str | None, field_name: str) -> Any:
     try:
         return json.loads(field_value)
     except json.JSONDecodeError as e:
-        raise HTTPException(status_code=400, detail=f"Invalid JSON in {field_name}: {e.msg}") from e
+        raise ApiError(400, ErrorCode.BAD_REQUEST, f"Invalid JSON in {field_name}: {e.msg}") from e
 
 
 def parse_kb_metadata_field(field_value: str | None) -> JsonObject | None:
@@ -300,12 +298,12 @@ def parse_kb_metadata_field(field_value: str | None) -> JsonObject | None:
     if parsed is None:
         return None
     if not isinstance(parsed, dict):
-        raise HTTPException(status_code=400, detail="kb_metadata must be a JSON object")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "kb_metadata must be a JSON object")
     reserved = sorted(
         key for key in parsed if isinstance(key, str) and (key == "managed_by" or key.startswith("ownership_"))
     )
     if reserved:
-        raise HTTPException(status_code=400, detail="kb_metadata contains reserved ownership keys")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "kb_metadata contains reserved ownership keys")
     return parsed
 
 
@@ -344,12 +342,12 @@ def parse_multi_vector_fields(multi_vector_fields: str | None) -> list[str] | No
 
     # Strict validation
     if not isinstance(parsed, list):
-        raise HTTPException(
-            status_code=400, detail='multi_vector_fields must be a JSON array (e.g., ["title","description"])'
+        raise ApiError(
+            400, ErrorCode.BAD_REQUEST, 'multi_vector_fields must be a JSON array (e.g., ["title","description"])'
         )
 
     if not all(isinstance(x, str) for x in parsed):
-        raise HTTPException(status_code=400, detail="multi_vector_fields must be an array of strings")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "multi_vector_fields must be an array of strings")
 
     _reject_unknown_vector_fields("multi_vector_fields", parsed)
     return parsed
@@ -378,9 +376,7 @@ def parse_field_alphas(default_field_alphas: str | None) -> dict[str, float] | N
         return None
 
     if not isinstance(parsed, dict):
-        raise HTTPException(
-            status_code=400, detail="default_field_alphas must be a JSON object mapping field -> number"
-        )
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "default_field_alphas must be a JSON object mapping field -> number")
     _reject_unknown_vector_fields("default_field_alphas", list(parsed))
 
     # Validate each value is a number between 0 and 1
@@ -392,8 +388,8 @@ def parse_field_alphas(default_field_alphas: str | None) -> dict[str, float] | N
                 raise ValueError()
             result[str(k)] = fv
         except (ValueError, TypeError) as e:
-            raise HTTPException(
-                status_code=400, detail=f"default_field_alphas['{k}'] must be a number between 0 and 1"
+            raise ApiError(
+                400, ErrorCode.BAD_REQUEST, f"default_field_alphas['{k}'] must be a number between 0 and 1"
             ) from e
 
     return result

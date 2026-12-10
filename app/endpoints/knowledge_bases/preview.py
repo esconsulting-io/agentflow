@@ -11,6 +11,7 @@ from typing import Any
 from fastapi import Depends, File, Form, HTTPException, UploadFile
 from starlette.responses import StreamingResponse
 
+from app.api_errors import ApiError
 from app.authorization import CALLER_OWNED, authorize
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.processors import (
@@ -28,6 +29,7 @@ from app.endpoints.knowledge_bases.response_models import (
     KnowledgeBaseWebsitePreviewResponse,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.error_codes import ErrorCode
 from framework.knowledge.chunking import (
     ChunkingOverrides,
     get_supported_chunking_strategies,
@@ -56,7 +58,7 @@ def _parse_strategy_or_400(name: str | None):
     try:
         return parse_chunking_strategy(name)
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
+        raise ApiError(400, ErrorCode.BAD_REQUEST, str(e)) from e
 
 
 def _cleanup_preview_materialized(temp_files: list[str], temp_dirs: list[str]) -> None:
@@ -170,12 +172,12 @@ async def preview_knowledge_base(
     cleanup_deferred = False
     try:
         if not files or len(files) == 0:
-            raise HTTPException(status_code=400, detail="At least one file is required for preview")
+            raise ApiError(400, ErrorCode.BAD_REQUEST, "At least one file is required for preview")
 
         # Materialize uploads to temp paths
         paths, temp_files, temp_dirs = await _materialize_uploads(files)
         if not paths:
-            raise HTTPException(status_code=400, detail="No valid files found in upload for preview")
+            raise ApiError(400, ErrorCode.BAD_REQUEST, "No valid files found in upload for preview")
 
         overlap_percentage = resolve_overlap_percentage(
             chunk_size=chunk_size,
@@ -418,12 +420,12 @@ async def preview_website_knowledge_base(
     the same URL safety, redirect, same-origin, include, and exclude behavior.
     """
     if not website_url or not website_url.strip():
-        raise HTTPException(status_code=400, detail="website_url is required for website preview")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "website_url is required for website preview")
 
     try:
         website_url = await assert_url_fetch_allowed(website_url)
     except UnsafeUrlError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
+        raise ApiError(400, ErrorCode.BAD_REQUEST, str(e)) from e
 
     include_list = parse_url_patterns(include_patterns, "include_patterns")
     exclude_list = parse_url_patterns(exclude_patterns, "exclude_patterns")
@@ -531,7 +533,7 @@ async def preview_website_knowledge_base(
             )
             page["metrics"]["sampled_chunks"] = len(chunks)
     except WebsiteIngestionError as e:
-        raise HTTPException(status_code=502, detail=str(e)) from e
+        raise ApiError(502, ErrorCode.SERVER_ERROR, str(e)) from e
 
     pages = list(page_map.values())
     warnings: list[str] = []

@@ -20,6 +20,7 @@ import pytest
 import sqlalchemy as sa
 
 from app import agent_start_service as execution_endpoint
+from app.api_errors import ApiError, api_error_handler
 from app.endpoints import execution as execution_routes, shared as shared_endpoint
 from app.endpoints.cancellation import cancel_active_runs_for_conversation
 from framework.agents.conversation_memory import HistoryBudgetExceeded
@@ -42,6 +43,7 @@ async def chat(processing_tenant):
     """Own the funded chat's catalog and accounting; the registry performs normal bootstrap."""
     principal = authenticated_principal_fixture(user_id=OWNER, tenant_name=processing_tenant)
     app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(execution_routes.router, prefix="/api/v1")
     app.dependency_overrides[execution_routes.get_current_principal] = lambda: principal
     try:
@@ -202,7 +204,7 @@ async def test_busy_turn_keeps_admitted_input_and_returns_retryable_503(chat, mo
     assert run.status == "failed" and run.root_turn_generation is None
     user = await ConversationService.get_conversation_part(message_id, conversation_id=conversation_id)
     assert user is not None and user.content == "Summarize the account."
-    assert run.error_info["error_type"] == "HTTPException"
+    assert run.error_info["error_type"] == "ApiError"
     # This request never owned the turn; its durable failure cannot issue a response.
     assert await _error_types(conversation_id) == []
 

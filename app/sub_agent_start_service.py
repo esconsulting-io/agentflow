@@ -52,7 +52,6 @@ from app.endpoints.principal_guards import (
     require_user_or_scoped_machine_principal,
 )
 from app.endpoints.shared import (
-    AGENTFLOW_ERROR_CODE_HEADER,
     ERROR_CODE_DUPLICATE_IN_FLIGHT,
     ERROR_CODE_ROOT_TURN_BUSY,
     SubAgentCallRequest,
@@ -77,6 +76,7 @@ from framework.context.tool_context import (
 )
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.connection import get_database
+from framework.error_codes import ErrorCode
 from framework.execution.request_lock import RequestLockUnavailable
 from framework.execution.root_turn import RootTurnBusy, hold_root_turn
 from framework.execution.root_turn_authority import RootTurnLease, bind_root_turn
@@ -126,7 +126,7 @@ async def start_sub_agent(
             detail="Machine token is missing required scope for direct sub-agent execution.",
         )
         if request.retry_failed_turn:
-            raise HTTPException(status_code=422, detail="Failed-turn retry is supported only by the chat endpoint.")
+            raise ApiError(422, ErrorCode.REQUEST_INVALID, "Failed-turn retry is supported only by the chat endpoint.")
         user_settings, agent = await init_authenticated_request(
             current_user=current_user,
             credentials=credentials,
@@ -137,19 +137,19 @@ async def start_sub_agent(
         try:
             apply_runtime_effective_resources_to_request(request, current_user)
         except ValueError as exc:
-            raise HTTPException(status_code=403, detail=str(exc)) from exc
+            raise ApiError(403, ErrorCode.PERMISSION_DENIED, str(exc)) from exc
         parent_agent_db_id = _resolve_agent_db_id(agent, id)
         sub_agent = await require_sub_agent(agent, subagent_id)
         require_agent_lab_credentials(request, sub_agent, credentials)
         if not sub_agent.config.available:
-            raise HTTPException(status_code=409, detail=f"Agent '{sub_agent.name}' is not available in this workspace.")
+            raise ApiError(409, ErrorCode.CONFLICT, f"Agent '{sub_agent.name}' is not available in this workspace.")
         if not resource_is_enabled_by_runtime_decisions(
             runtime_resource_decisions(current_user),
             resource_type="sub_agent",
             resource_name=sub_agent.name,
             resource_id=str(getattr(sub_agent, "id", None) or subagent_id),
         ):
-            raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
+            raise ApiError(404, ErrorCode.NOT_FOUND, f"Sub-agent '{subagent_id}' not found")
         if sub_agent._db_agent_id:
             set_agent_id(sub_agent._db_agent_id)
         set_agent_name(sub_agent.name)
@@ -162,7 +162,7 @@ async def start_sub_agent(
                 agent._active_sub_agent_fingerprints,
             )
         except InactiveSubAgentRelationshipError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
+            raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
         requested_conversation_id, message_id = extract_client_continuation_ids(request)
         request_lock_ttl_sec = DEFAULT_SSE_CONNECTION_TIMEOUT if request.stream else 30
         lifecycle = await _acquire_request_lock_and_slot(
@@ -540,7 +540,7 @@ async def start_sub_agent(
         )
     except OperationCancelled as exc:
         await _fail_unhanded_chat_turn(lifecycle, status="cancelled", error_info=None)
-        raise HTTPException(status_code=409, detail="Execution was cancelled before dispatch.") from exc
+        raise ApiError(409, ErrorCode.CONFLICT, "Execution was cancelled before dispatch.") from exc
     except asyncio.CancelledError:
         await _fail_unhanded_chat_turn(lifecycle, status="cancelled", error_info=None)
         raise
@@ -569,7 +569,7 @@ async def start_sub_agent(
             error_type=type(e).__name__,
             error_message=str(e),
         )
-        raise HTTPException(status_code=500, detail="Internal error") from e
+        raise ApiError(500, ErrorCode.SERVER_ERROR, "Internal error") from e
     finally:
         await lifecycle.release_lock_if_unhanded()
 
@@ -609,7 +609,7 @@ async def adopt_direct_root(
             extra={"conversation_id": conversation_id},
         ) from exc
     if lifecycle.run_id is None:
-        raise HTTPException(status_code=503, detail="Persisted direct execution requires its durable run")
+        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Persisted direct execution requires its durable run")
     await lifecycle.release_conversation_turn_lock()
     resources = lifecycle.execution_resources
     if resources is None:
@@ -626,13 +626,11 @@ async def adopt_direct_root(
                 )
             )
     except RootTurnBusy as exc:
-        raise HTTPException(
-            status_code=503,
-            detail=f"{ERROR_CODE_ROOT_TURN_BUSY}: Another turn on this conversation is still running. Retry shortly.",
-            headers={
-                "Retry-After": str(_ROOT_TURN_BUSY_RETRY_AFTER_SECONDS),
-                AGENTFLOW_ERROR_CODE_HEADER: ERROR_CODE_ROOT_TURN_BUSY,
-            },
+        raise ApiError(
+            503,
+            ErrorCode.ROOT_TURN_BUSY,
+            f"{ERROR_CODE_ROOT_TURN_BUSY}: Another turn on this conversation is still running. Retry shortly.",
+            headers={"Retry-After": str(_ROOT_TURN_BUSY_RETRY_AFTER_SECONDS)},
         ) from exc
     resources.enter_context(bind_root_turn(lease))
     return lease

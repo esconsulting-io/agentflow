@@ -3,16 +3,17 @@
 from typing import Any, cast
 from uuid import uuid4
 
-from fastapi import HTTPException
 from sqlalchemy import select
 
 from app import agent_lab_sessions
 from app.agent_lab_job_admission import claim_lane_in_session, enqueue_lane_in_session
+from app.api_errors import ApiError
 from app.endpoints.agent_lab_dispatch import stored_dispatch_fingerprint
 from app.endpoints.shared import RecordedAgentRuntimeOverrides
 from framework.database.base import ConversationData
 from framework.database.connection import get_database
 from framework.database.migration_models import BatchJob, Conversation, ConversationPart, ConversationRun
+from framework.error_codes import ErrorCode
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.services.agent_lab_candidate_writes import lock_candidate_configuration
 from framework.services.agent_lab_conversations import agent_lab_candidate_experiment_id, agent_lab_lane_job_id
@@ -55,14 +56,14 @@ async def write_response(
             .with_for_update()
         )
         if part is None or part.extra_metadata.get("agent_lab_event") != "message":
-            raise HTTPException(404, "Agent Lab message not found")
+            raise ApiError(404, ErrorCode.NOT_FOUND, "Agent Lab message not found")
         if not isinstance(part.content, str):
-            raise HTTPException(409, "Agent Lab prompt is unavailable. Refresh the experiment.")
+            raise ApiError(409, ErrorCode.CONFLICT, "Agent Lab prompt is unavailable. Refresh the experiment.")
         metadata = cast(dict[str, Any], part.extra_metadata)
         responses = [agent_lab_sessions.AgentLabStoredMessageResponse.model_validate(r) for r in metadata["responses"]]
         matching = [r for r in responses if r.candidate_id == candidate_id]
         if len(matching) != 1:
-            raise HTTPException(404, "Agent Lab response not found")
+            raise ApiError(404, ErrorCode.NOT_FOUND, "Agent Lab response not found")
         response = matching[0]
         receipts = dict(metadata.get("retry_receipts", {}))
         if response.message_id != expected_message_id:
@@ -71,15 +72,15 @@ async def write_response(
                 "message_id": response.message_id,
             }:
                 return response
-            raise HTTPException(409, "Agent Lab response changed. Refresh the experiment.")
+            raise ApiError(409, ErrorCode.CONFLICT, "Agent Lab response changed. Refresh the experiment.")
         if retry or start:
             if execution_principal is None:
                 raise ValueError("Lab dispatch requires its authenticated execution principal")
             if response.observed:
-                raise HTTPException(409, "The original Agent Lab response content is read-only")
+                raise ApiError(409, ErrorCode.CONFLICT, "The original Agent Lab response content is read-only")
             candidates = [c for c in agent_lab_sessions.stored_candidates(conversation) if c.id == candidate_id]
             if len(candidates) != 1:
-                raise HTTPException(409, "Agent Lab candidate changed. Refresh the experiment.")
+                raise ApiError(409, ErrorCode.CONFLICT, "Agent Lab candidate changed. Refresh the experiment.")
             candidate = candidates[0]
             child = await session.scalar(select(Conversation).where(Conversation.id == candidate.conversation_id))
             child_data = None if child is None else db._conversation_to_data(child)
@@ -90,7 +91,9 @@ async def write_response(
                 or child_data.metadata["agent_lab"]["candidate_id"] != candidate_id
                 or child_data.agent_id != candidate.agent_id
             ):
-                raise HTTPException(409, "Agent Lab candidate conversation changed. Refresh the experiment.")
+                raise ApiError(
+                    409, ErrorCode.CONFLICT, "Agent Lab candidate conversation changed. Refresh the experiment."
+                )
             job = await session.scalar(
                 select(BatchJob)
                 .where(BatchJob.id == agent_lab_lane_job_id(candidate.conversation_id, response.message_id))
@@ -118,7 +121,9 @@ async def write_response(
                 .limit(1)
             )
             if active is not None:
-                raise HTTPException(409, "Agent Lab candidate is still running. Wait or stop it before retrying.")
+                raise ApiError(
+                    409, ErrorCode.CONFLICT, "Agent Lab candidate is still running. Wait or stop it before retrying."
+                )
             terminal = await session.scalar(
                 select(ConversationRun.id)
                 .where(

@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
+from fastapi import APIRouter, Depends, Path, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.api_errors import ApiError
@@ -95,7 +95,7 @@ class AgentMcpExposureResponse(BaseModel):
 
 async def _require_admin(current_user: AuthenticatedPrincipal) -> None:
     if current_user.is_runtime_session:
-        raise HTTPException(status_code=403, detail=_ADMIN_MESSAGE)
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, _ADMIN_MESSAGE)
     await require_tenant_admin_principal(current_user, detail=_ADMIN_MESSAGE)
 
 

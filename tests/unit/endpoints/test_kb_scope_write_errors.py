@@ -111,7 +111,13 @@ async def test_scope_write_errors_have_safe_http_responses(
         response = await client.request(method, path, **kwargs)
     assert response.status_code == (500 if seam == "file-parse-error" else 503 if unavailable else 400)
     assert response.json() == (
-        {"detail": "Error creating knowledge base"}
+        {
+            "code": "server_error",
+            "message": "Error creating knowledge base",
+            "details": None,
+            "request_id": "unknown",
+            "detail": "Error creating knowledge base",
+        }
         if seam == "file-parse-error"
         else {
             "code": "knowledge_base_scope_unavailable" if unavailable else "knowledge_base_scope_invalid",

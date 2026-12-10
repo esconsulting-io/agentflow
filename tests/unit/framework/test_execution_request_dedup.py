@@ -1078,9 +1078,9 @@ async def test_reserve_seq_and_persist_user_message_exhausts_seq_collision_retri
         )
 
     assert exc_info.value.status_code == 503
-    assert exc_info.value.headers == {
-        "X-AgentFlow-Error-Code": "conversation_seq_reservation_exhausted",
-    }
+    # The ApiError handler sends the code as X-AgentFlow-Error-Code; the exception carries it as ``code``.
+    assert isinstance(exc_info.value, ApiError)
+    assert exc_info.value.code == "conversation_seq_reservation_exhausted"
     assert "conversation_seq_reservation_exhausted" in exc_info.value.detail
     assert "Could not reserve a conversation message sequence" in exc_info.value.detail
     assert persisted_seqs == [2, 65538, 131074]

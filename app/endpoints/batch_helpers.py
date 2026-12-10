@@ -103,7 +103,7 @@ async def submit_async_operation(
         and request.temperature is not None
         and (error := temperature_range_error(request.model, request.temperature))
     ):
-        raise HTTPException(status_code=422, detail=error)
+        raise ApiError(422, ErrorCode.REQUEST_INVALID, error)
 
     job_id = str(uuid.uuid4())
     items_serialized = request.serialized_items()

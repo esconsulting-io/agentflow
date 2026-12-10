@@ -15,7 +15,6 @@ from app.endpoints.cancellation import cancel_active_runs_for_conversation
 from app.endpoints.chat_configuration_events import load_regenerated_root_agent_event_best_effort
 from app.endpoints.context_loading_warnings import ContextLoadingWarning, ContextLoadingWarningSource
 from app.endpoints.shared import (
-    AGENTFLOW_ERROR_CODE_HEADER,
     ERROR_CODE_ALREADY_PROCESSED,
     ERROR_CODE_SEQ_RESERVATION_EXHAUSTED,
     BaseAgentRequest,
@@ -680,16 +679,12 @@ async def reserve_seq_and_persist_user_message(
                         f"error_code={ERROR_CODE_SEQ_RESERVATION_EXHAUSTED}",
                         exc_info=True,
                     )
-                    raise HTTPException(
-                        status_code=503,
-                        detail=(
-                            f"{ERROR_CODE_SEQ_RESERVATION_EXHAUSTED}: "
-                            "Could not reserve a conversation message sequence after multiple attempts. "
-                            "Retry the request."
-                        ),
-                        headers={
-                            AGENTFLOW_ERROR_CODE_HEADER: ERROR_CODE_SEQ_RESERVATION_EXHAUSTED,
-                        },
+                    raise ApiError(
+                        503,
+                        ErrorCode.CONVERSATION_SEQ_RESERVATION_EXHAUSTED,
+                        f"{ERROR_CODE_SEQ_RESERVATION_EXHAUSTED}: "
+                        "Could not reserve a conversation message sequence after multiple attempts. "
+                        "Retry the request.",
                     ) from exc
 
                 recovered_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id)

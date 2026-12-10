@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 import json
 from typing import Any
 
-from fastapi import HTTPException, Request
+from fastapi import Request
 from fastapi.security import HTTPAuthorizationCredentials
 
 from app.api_errors import ApiError
@@ -83,7 +83,7 @@ async def apply_artifact_state_delta_if_matches(
     if updated_artifact is None:
         raise ApiError(404, ErrorCode.NOT_FOUND, f"Artifact {artifact_id} not found")
     if not updated:
-        raise HTTPException(status_code=409, detail=conflict_detail)
+        raise ApiError(409, ErrorCode.CONFLICT, conflict_detail)
 
 
 async def queue_goal_progress_after_artifact_action(

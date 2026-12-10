@@ -3,13 +3,14 @@
 from collections.abc import Mapping
 from typing import Any, Literal
 
-from fastapi import HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.api_errors import ApiError
 from app.endpoints.shared import AgentRuntimeOverrides, RecordedAgentRuntimeOverrides
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent as SubAgentBase
 from framework.database.base import AGENT_LAB_ORIGIN_TYPE, ConversationData
+from framework.error_codes import ErrorCode
 from framework.json_types import JsonObject
 from framework.models.agent_lab_recommendations import AgentLabEffectiveConfig
 from framework.models.evaluation_lab import EvaluationLabSource
@@ -80,7 +81,7 @@ def agent_lab_payload(conversation: ConversationData) -> JsonObject:
     if AGENT_LAB_METADATA_KEY not in conversation.metadata:
         return {}
     if not isinstance(payload, dict):
-        raise HTTPException(409, f"Conversation '{conversation.id}' has malformed Agent Lab metadata")
+        raise ApiError(409, ErrorCode.CONFLICT, f"Conversation '{conversation.id}' has malformed Agent Lab metadata")
     return payload
 
 
@@ -137,12 +138,11 @@ async def require_writable_agent_lab_session(conversation: ConversationData) -> 
         if candidate.agent_id not in available_agent_ids
     ]
     if unavailable_candidates:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=(
-                "Agent Lab session is read-only because these candidates are no longer available: "
-                f"{', '.join(unavailable_candidates)}"
-            ),
+        raise ApiError(
+            409,
+            ErrorCode.CONFLICT,
+            "Agent Lab session is read-only because these candidates are no longer available: "
+            f"{', '.join(unavailable_candidates)}",
         )
 
 
@@ -154,17 +154,15 @@ async def require_writable_agent_lab_conversation(conversation: ConversationData
     experiment_id = agent_lab_candidate_experiment_id(conversation)
     if experiment_id is None:
         if getattr(conversation, "origin_type", None) == AGENT_LAB_ORIGIN_TYPE:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"Conversation '{getattr(conversation, 'id', 'unknown')}' is not a valid Agent Lab record",
+            raise ApiError(
+                409,
+                ErrorCode.CONFLICT,
+                f"Conversation '{getattr(conversation, 'id', 'unknown')}' is not a valid Agent Lab record",
             )
         return
     parent = await ConversationService.get_conversation(experiment_id)
     if parent is None or not is_agent_lab_session_conversation(parent):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Agent Lab experiment '{experiment_id}' is no longer available",
-        )
+        raise ApiError(409, ErrorCode.CONFLICT, f"Agent Lab experiment '{experiment_id}' is no longer available")
     await require_writable_agent_lab_session(parent)
 
 
@@ -172,4 +170,4 @@ async def require_source_unchanged(source: EvaluationLabSource, agent_id: str, u
     try:
         await require_configuration_fingerprint(agent_id, user_id, source.source_config_fingerprint)
     except EvaluationConfigurationConflict as exc:
-        raise HTTPException(409, str(exc)) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc

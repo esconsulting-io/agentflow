@@ -6,11 +6,11 @@ from copy import deepcopy
 from typing import Any
 import uuid
 
-from fastapi import HTTPException, status
+from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
-from app.api_errors import ApiError
+from app.api_errors import ApiError, default_error_code
 from app.conversation_access import require_conversation_access
 from app.endpoints.artifact_action_helpers import RequireArtifact
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
@@ -66,7 +66,7 @@ def _resolve_language(value: str | None) -> str:
     try:
         return podcast_audio.language_code(value)
     except ToolError as exc:
-        raise HTTPException(status_code=400, detail=_tool_error_message(exc)) from exc
+        raise ApiError(400, ErrorCode.BAD_REQUEST, _tool_error_message(exc)) from exc
 
 
 def _tool_error_message(exc: ToolError) -> str:
@@ -87,6 +87,11 @@ def _tool_error_status(exc: ToolError) -> int:
     if "xai" in message:
         return 502
     return 500
+
+
+def _tool_api_error(exc: ToolError, message: str) -> ApiError:
+    status_code = _tool_error_status(exc)
+    return ApiError(status_code, default_error_code(status_code), message)
 
 
 def _content_with_updated_voices(
@@ -132,9 +137,7 @@ async def _set_progress(artifact_id: str, *, index: int) -> None:
             event="podcast.progress_contract_error",
             data={"error": str(exc)},
         )
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=_PROGRESS_CONTRACT_ERROR_DETAIL
-        ) from exc
+        raise ApiError(500, ErrorCode.SERVER_ERROR, _PROGRESS_CONTRACT_ERROR_DETAIL) from exc
     await ArtifactService.update_artifact_state(
         artifact_id,
         {
@@ -173,7 +176,7 @@ async def regenerate_podcast_episode_audio(
             podcast_audio.DEFAULT_VOICE_B,
         )
     except ToolError as exc:
-        raise HTTPException(status_code=_tool_error_status(exc), detail=_tool_error_message(exc)) from exc
+        raise _tool_api_error(exc, _tool_error_message(exc)) from exc
     # Episodes saved before the content recorded a language were spoken in the default language.
     language = _resolve_language(body.language if body.language is not None else artifact.content.get("language"))
     content = _content_with_updated_voices(
@@ -230,7 +233,7 @@ async def regenerate_podcast_episode_audio(
             artifact_id,
             {"stream_status": "error", "status_label": message[: podcast_audio.STATUS_LABEL_MAX_CHARS]},
         )
-        raise HTTPException(status_code=_tool_error_status(exc), detail=message) from exc
+        raise _tool_api_error(exc, message) from exc
     except Exception:
         logger.error(
             f"Failed to regenerate podcast episode audio artifact_id={artifact_id} user_id={current_user.user_id}",

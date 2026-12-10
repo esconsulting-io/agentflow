@@ -7,10 +7,10 @@ Crawls websites and extracts content for indexing.
 
 import uuid
 
-from fastapi import Depends, Form, HTTPException, Request, status
+from fastapi import Depends, Form, Request
 from pydantic import ValidationError
 
-from app.api_errors import api_error_responses
+from app.api_errors import ApiError, api_error_responses
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.api_errors import knowledge_base_scope_write_errors
 from app.endpoints.knowledge_bases.authorization import selected_knowledge_base_operation_scope
@@ -32,6 +32,7 @@ from app.endpoints.knowledge_bases.response_models import KnowledgeBaseCreateJob
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from app.resource_draft_context import resource_draft_creation
 from config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
+from framework.error_codes import ErrorCode
 from framework.knowledge.creation_runtime import create_kb_instance, submit_website_creation_job
 from framework.security.url_safety import UnsafeUrlError, assert_url_fetch_allowed
 from framework.services.catalog_scope_policy import catalog_owner_path
@@ -106,19 +107,16 @@ async def create_kb_from_url(
     owner_scope = owner_path[-1] if owner_path else None
     budget_context = current_user.runtime_budget_context
     if budget_context is None:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Budget context is unavailable for knowledge-base creation.",
-        )
+        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Budget context is unavailable for knowledge-base creation.")
 
     # Validate URL format
     if not website_url or not website_url.strip():
-        raise HTTPException(status_code=400, detail="website_url is required")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "website_url is required")
 
     try:
         website_url = await assert_url_fetch_allowed(website_url)
     except UnsafeUrlError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
+        raise ApiError(400, ErrorCode.BAD_REQUEST, str(e)) from e
 
     overlap_percentage = resolve_overlap_percentage(
         chunk_size=chunk_size,

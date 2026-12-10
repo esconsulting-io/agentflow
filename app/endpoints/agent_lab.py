@@ -783,7 +783,7 @@ async def _resolve_candidates(candidate_ids: list[str]) -> list[AgentLabCandidat
     for candidate_id in candidate_ids:
         selected = candidates_by_id[candidate_id]
         if selected.unavailable_reason is not None:
-            raise HTTPException(409, selected.unavailable_reason)
+            raise ApiError(409, ErrorCode.CONFLICT, selected.unavailable_reason)
         candidate = _candidate_with_next_slot_id(selected, resolved)
         resolved.append(candidate)
     return resolved

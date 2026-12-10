@@ -17,6 +17,7 @@ from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer, SecurityScopes
 import jwt
 
+from app.api_errors import ApiError, default_error_code
 from app.auth_failures import auth_rejection
 from app.scope_headers import (
     IncompleteSelectedScopeHeaders,
@@ -36,6 +37,7 @@ from framework.budget import BudgetContext, tenant_budget_context
 from framework.budget.contributed_context import attach_budget_guardrail_identity
 from framework.context.tool_context import set_auth_principal, set_tenant_context
 from framework.database.connection import get_database, set_current_tenant, validate_tenant_name
+from framework.error_codes import ErrorCode
 from framework.execution.runtime_session_tokens import (
     RUNTIME_SESSION_TOKEN_USE,
     RuntimeSessionError,
@@ -155,9 +157,8 @@ def _claim_prefixes() -> tuple[str, ...]:
 def _require_unpadded_header(value: str | None, *, header_name: str) -> str:
     """Require a non-empty header without repairing its identity."""
     if not is_exact_str(value):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"{header_name} header must be a non-empty string without padding.",
+        raise ApiError(
+            403, ErrorCode.PERMISSION_DENIED, f"{header_name} header must be a non-empty string without padding."
         )
     return value
 
@@ -173,9 +174,10 @@ def read_identity_header(request: Request | None, header: IdentityHeader) -> Ide
     named_value = request.headers.get(header.name)
     alias_value = request.headers.get(header.alias)
     if named_value is not None and alias_value is not None and named_value != alias_value:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Conflicting {header.name} and {header.alias} headers: send one value under {header.name}.",
+        raise ApiError(
+            400,
+            ErrorCode.BAD_REQUEST,
+            f"Conflicting {header.name} and {header.alias} headers: send one value under {header.name}.",
         )
     if named_value is not None:
         return IdentityHeaderValue(sent_as=header.name, value=named_value)
@@ -214,10 +216,7 @@ def _get_auth_service_trust_config() -> AuthServiceTrustConfig:
     issuer = (settings.AUTH_SERVICE_ISSUER or "").strip()
     audiences = _parse_auth_service_audiences(settings.AUTH_SERVICE_AUDIENCE)
     if not issuer or not audiences:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Auth-service token verification is not configured.",
-        )
+        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Auth-service token verification is not configured.")
     jwks_url = (settings.AUTH_SERVICE_JWKS_URL or "").strip()
     if not jwks_url:
         jwks_url = _auth_service_jwks_url_for_issuer(issuer)
@@ -254,7 +253,7 @@ def _runtime_session_secret() -> str:
     try:
         return runtime_session_secret()
     except RuntimeSessionError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+        raise ApiError(exc.status_code, default_error_code(exc.status_code), exc.detail) from exc
 
 
 def _matches_configured_runtime_session_issuer(claims: dict | None) -> bool:
@@ -284,9 +283,8 @@ def _parse_trusted_issuer_audiences(raw: str | None, *, setting_name: str) -> li
         issuer = issuer.strip()
         audiences = tuple(audience for audience in audience_blob.replace(";", " ").split() if audience)
         if not separator or not issuer or not audiences:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail=f"{setting_name} must use issuer|audience[;audience] entries.",
+            raise ApiError(
+                503, ErrorCode.SERVICE_UNAVAILABLE, f"{setting_name} must use issuer|audience[;audience] entries."
             )
         entries.append(Auth0TrustEntry(issuer=issuer, audiences=audiences))
     return entries
@@ -336,13 +334,12 @@ async def _verify_token_against_trust_entries(
     principal_label: Literal["machine", "user"],
 ) -> dict:
     if principal_label == "user" and _custom_admin_auth_enabled():
-        raise HTTPException(401, "Direct legacy user authentication is disabled.")
+        raise ApiError(401, ErrorCode.AUTHENTICATION_REQUIRED, "Direct legacy user authentication is disabled.")
     if principal_label == "machine" and not config_settings.AGENTFLOW_LEGACY_M2M_AUTH_ENABLED:
-        raise HTTPException(401, "Direct legacy machine authentication is disabled.")
+        raise ApiError(401, ErrorCode.AUTHENTICATION_REQUIRED, "Direct legacy machine authentication is disabled.")
     if not trust_entries:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"{principal_label.title()} token verification is not configured.",
+        raise ApiError(
+            503, ErrorCode.SERVICE_UNAVAILABLE, f"{principal_label.title()} token verification is not configured."
         )
 
     unverified_claims = jwt.decode(
@@ -355,11 +352,11 @@ async def _verify_token_against_trust_entries(
         },
     )
     if not isinstance(unverified_claims, dict):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=f"Invalid {principal_label} token payload")
+        raise ApiError(401, ErrorCode.AUTHENTICATION_REQUIRED, f"Invalid {principal_label} token payload")
 
     token_issuer = str(unverified_claims.get("iss") or "").strip()
     if not token_issuer:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=f"Invalid {principal_label} token")
+        raise ApiError(401, ErrorCode.AUTHENTICATION_REQUIRED, f"Invalid {principal_label} token")
 
     token_issuer_key = _issuer_cache_key(token_issuer)
     entry = next(
@@ -367,7 +364,7 @@ async def _verify_token_against_trust_entries(
         None,
     )
     if entry is None:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=f"Invalid {principal_label} token")
+        raise ApiError(401, ErrorCode.AUTHENTICATION_REQUIRED, f"Invalid {principal_label} token")
 
     jwks_client = _get_jwks_client_for_issuer(entry.issuer)
     signing_key = await jwks_client.signing_key(token)
@@ -379,7 +376,7 @@ async def _verify_token_against_trust_entries(
         issuer=token_issuer,
     )
     if not isinstance(claims, dict):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=f"Invalid {principal_label} token payload")
+        raise ApiError(401, ErrorCode.AUTHENTICATION_REQUIRED, f"Invalid {principal_label} token payload")
     return claims
 
 
@@ -388,7 +385,7 @@ async def _verify_auth_service_token(token: str, *, unverified_claims: dict | No
     claims_hint = unverified_claims if isinstance(unverified_claims, dict) else _unverified_token_claims(token)
     token_issuer = str((claims_hint or {}).get("iss") or "").strip()
     if not token_issuer or _issuer_cache_key(token_issuer) != _issuer_cache_key(trust_config.issuer):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid auth-service token")
+        raise ApiError(401, ErrorCode.AUTHENTICATION_REQUIRED, "Invalid auth-service token")
 
     try:
         jwks_client = _get_jwks_client_for_url(trust_config.jwks_url)
@@ -403,25 +400,22 @@ async def _verify_auth_service_token(token: str, *, unverified_claims: dict | No
     except HTTPException:
         raise
     except jwt.ExpiredSignatureError:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Auth-service token has expired") from None
+        raise ApiError(401, ErrorCode.AUTHENTICATION_REQUIRED, "Auth-service token has expired") from None
     except jwt.InvalidTokenError as exc:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid auth-service token") from exc
+        raise ApiError(401, ErrorCode.AUTHENTICATION_REQUIRED, "Invalid auth-service token") from exc
     except Exception as exc:
         logger.error(f"Auth-service token verification failed: {redact_text(str(exc), max_chars=500)}")
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Unable to verify auth-service token at this time.",
-        ) from exc
+        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Unable to verify auth-service token at this time.") from exc
 
     if not isinstance(verified_claims, dict):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid auth-service token payload")
+        raise ApiError(401, ErrorCode.AUTHENTICATION_REQUIRED, "Invalid auth-service token payload")
     return verified_claims
 
 
 async def _verify_runtime_session_token(token: str, *, unverified_claims: dict | None = None) -> dict:
     claims_hint = unverified_claims if isinstance(unverified_claims, dict) else _unverified_token_claims(token)
     if not _matches_configured_runtime_session_issuer(claims_hint):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid runtime session token")
+        raise ApiError(401, ErrorCode.AUTHENTICATION_REQUIRED, "Invalid runtime session token")
 
     token_issuer = str((claims_hint or {}).get("iss") or "").strip()
     try:
@@ -433,15 +427,12 @@ async def _verify_runtime_session_token(token: str, *, unverified_claims: dict |
             issuer=token_issuer,
         )
     except jwt.ExpiredSignatureError:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Runtime session token has expired",
-        ) from None
+        raise ApiError(401, ErrorCode.AUTHENTICATION_REQUIRED, "Runtime session token has expired") from None
     except jwt.InvalidTokenError as exc:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid runtime session token") from exc
+        raise ApiError(401, ErrorCode.AUTHENTICATION_REQUIRED, "Invalid runtime session token") from exc
 
     if not isinstance(verified_claims, dict):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid runtime session token payload")
+        raise ApiError(401, ErrorCode.AUTHENTICATION_REQUIRED, "Invalid runtime session token payload")
     return verified_claims
 
 
@@ -455,31 +446,22 @@ async def _verify_machine_token(token: str) -> dict:
     except HTTPException:
         raise
     except jwt.ExpiredSignatureError:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Machine token has expired") from None
+        raise ApiError(401, ErrorCode.AUTHENTICATION_REQUIRED, "Machine token has expired") from None
     except jwt.InvalidTokenError as exc:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid machine token") from exc
+        raise ApiError(401, ErrorCode.AUTHENTICATION_REQUIRED, "Invalid machine token") from exc
     except Exception as exc:
         logger.error(f"Machine token verification failed: {redact_text(str(exc), max_chars=500)}")
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Unable to verify machine token at this time.",
-        ) from exc
+        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Unable to verify machine token at this time.") from exc
 
     if not isinstance(claims, dict):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid machine token payload")
+        raise ApiError(401, ErrorCode.AUTHENTICATION_REQUIRED, "Invalid machine token payload")
     if not _is_machine_token_payload(claims):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=MACHINE_TOKEN_CLASSIFICATION_DETAIL,
-        )
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, MACHINE_TOKEN_CLASSIFICATION_DETAIL)
 
     required_scope = (settings.AUTH0_M2M_REQUIRED_SCOPE or "").strip()
     token_scopes = _extract_token_scopes(claims)
     if required_scope and required_scope not in token_scopes:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Machine token is missing required scope: {required_scope}",
-        )
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, f"Machine token is missing required scope: {required_scope}")
     return claims
 
 
@@ -493,23 +475,17 @@ async def _verify_user_token(token: str) -> dict:
     except HTTPException:
         raise
     except jwt.ExpiredSignatureError:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User token has expired") from None
+        raise ApiError(401, ErrorCode.AUTHENTICATION_REQUIRED, "User token has expired") from None
     except jwt.InvalidTokenError as exc:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid user token") from exc
+        raise ApiError(401, ErrorCode.AUTHENTICATION_REQUIRED, "Invalid user token") from exc
     except Exception as exc:
         logger.error(f"User token verification failed: {redact_text(str(exc), max_chars=500)}")
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Unable to verify user token at this time.",
-        ) from exc
+        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Unable to verify user token at this time.") from exc
 
     if not isinstance(claims, dict):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid user token payload")
+        raise ApiError(401, ErrorCode.AUTHENTICATION_REQUIRED, "Invalid user token payload")
     if _is_machine_token_payload(claims):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=MACHINE_TOKEN_ON_USER_PATH_DETAIL,
-        )
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, MACHINE_TOKEN_ON_USER_PATH_DETAIL)
     return claims
 
 
@@ -567,14 +543,14 @@ async def _verify_admin_provider(request: Request | None, token: str) -> dict:
     except HTTPException:
         raise
     except jwt.InvalidTokenError as exc:
-        raise HTTPException(401, "Invalid or expired admin credentials.") from exc
+        raise ApiError(401, ErrorCode.AUTHENTICATION_REQUIRED, "Invalid or expired admin credentials.") from exc
     except Exception as exc:
         logger.warning("Configured admin authentication provider failed", exc_info=True)
-        raise HTTPException(503, "Admin authentication provider is unavailable.") from exc
+        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Admin authentication provider is unavailable.") from exc
     if principal is None:
-        raise HTTPException(401, "Invalid admin credentials.")
+        raise ApiError(401, ErrorCode.AUTHENTICATION_REQUIRED, "Invalid admin credentials.")
     if principal.principal_type not in ("user", "admin"):
-        raise HTTPException(403, "A user principal is required.")
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "A user principal is required.")
     if not principal.tenant_name:
         principal = await _resolve_admin_provider_tenant(request, principal)
     return principal.model_dump()
@@ -583,31 +559,33 @@ async def _verify_admin_provider(request: Request | None, token: str) -> dict:
 async def _resolve_admin_provider_tenant(request: Request | None, principal: AuthPrincipal) -> AuthPrincipal:
     provider_id = _configured_tenant_mapping_provider_id()
     if not _tenant_override_mapping_enabled(provider_id):
-        raise HTTPException(403, "Admin principal requires a verified tenant mapping.")
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Admin principal requires a verified tenant mapping.")
     scope = _selected_scope_from_headers(request) if request is not None else None
     if scope is None and principal.asserted_scope is not None:
         scope = principal.asserted_scope.leaf
     if scope is not None and scope.provider != provider_id:
-        raise HTTPException(403, "Selected scope provider is not configured for tenant mapping.")
+        raise ApiError(
+            403, ErrorCode.PERMISSION_DENIED, "Selected scope provider is not configured for tenant mapping."
+        )
     scope = await _tenant_mapping_scope(request, principal, scope)
     try:
         provider = plugin_registry.get_tenant_mapping_provider(provider_id)
         mapping = await provider.resolve_tenant_mapping(principal=principal, scope=scope)
     except (PluginProviderNotFoundError, PluginProviderUnavailableError) as exc:
-        raise HTTPException(503, "Tenant mapping provider is unavailable.") from exc
+        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Tenant mapping provider is unavailable.") from exc
     except HTTPException:
         raise
     except Exception as exc:
         raise auth_rejection(exc, status_code=403, detail="Admin tenant mapping could not be verified.") from exc
     if mapping is None or mapping.provider != provider_id or (scope is not None and mapping.scope != scope):
-        raise HTTPException(403, "Admin tenant mapping is not authorized.")
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Admin tenant mapping is not authorized.")
     try:
         tenant_name = validate_tenant_name(mapping.tenant_name)
     except ValueError as exc:
-        raise HTTPException(403, "Admin tenant mapping is invalid.") from exc
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Admin tenant mapping is invalid.") from exc
     requested_tenant = _optional_identity_header_value(request, TENANT_HEADER)
     if requested_tenant is not None and requested_tenant != tenant_name:
-        raise HTTPException(403, "Requested tenant does not match the verified mapping.")
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Requested tenant does not match the verified mapping.")
     return principal.model_copy(update={"tenant_name": tenant_name, "tenant_id": mapping.tenant_id or tenant_name})
 
 
@@ -770,28 +748,23 @@ def _auth_service_principal_type(claims: dict) -> Literal["user", "machine"]:
     declared_type = str(claims.get("principal_type") or "").strip().lower()
     if token_use == "client_credentials":
         if actor_type not in {"", "client", "service"} or declared_type not in {"", "machine", "service"}:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Auth-service token has contradictory machine principal claims.",
+            raise ApiError(
+                401, ErrorCode.AUTHENTICATION_REQUIRED, "Auth-service token has contradictory machine principal claims."
             )
         return "machine"
     if token_use == AUTH_SERVICE_USER_EXCHANGE_TOKEN_USE:
         if actor_type not in {"", "user", "human"} or declared_type not in {"", "user", "human"}:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Auth-service token has contradictory user principal claims.",
+            raise ApiError(
+                401, ErrorCode.AUTHENTICATION_REQUIRED, "Auth-service token has contradictory user principal claims."
             )
         return "user"
-    raise HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Auth-service token has unsupported token_use.",
-    )
+    raise ApiError(401, ErrorCode.AUTHENTICATION_REQUIRED, "Auth-service token has unsupported token_use.")
 
 
 def _verified_issuer(claims: dict, *, fallback: str | None = None, detail: str) -> str:
     issuer = claims.get("iss") or fallback
     if not isinstance(issuer, str) or not issuer.strip():
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=detail)
+        raise ApiError(401, ErrorCode.AUTHENTICATION_REQUIRED, detail)
     return _issuer_cache_key(issuer)
 
 
@@ -814,10 +787,7 @@ def _principal_ref(*, claims: dict, provider: str, subject: str, kind: Literal["
 def _require_authenticated_principal_id(value: object, *, invalid_detail: str) -> str:
     """Validate an auth-boundary principal ID without repairing it."""
     if not is_exact_str(value):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=invalid_detail,
-        )
+        raise ApiError(401, ErrorCode.AUTHENTICATION_REQUIRED, invalid_detail)
     return value
 
 
@@ -875,16 +845,15 @@ def _apply_tenant_context(tenant_name: str, *, invalid_detail: str) -> str:
     try:
         tenant_name = validate_tenant_name(tenant_name)
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=invalid_detail) from exc
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, invalid_detail) from exc
 
     try:
         set_current_tenant(tenant_name)
         set_tenant_context(tenant_name)
     except ValueError as exc:
         logger.error(f"Failed to set tenant context for tenant {tenant_name}: {redact_text(str(exc), max_chars=500)}")
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Unable to initialize tenant context for this request.",
+        raise ApiError(
+            503, ErrorCode.SERVICE_UNAVAILABLE, "Unable to initialize tenant context for this request."
         ) from exc
     return tenant_name
 
@@ -913,21 +882,20 @@ async def _get_machine_principal(request: Request, token: str, claims: dict | No
         declared_user_id = _require_unpadded_identity_header(declared_user_header)
         # The user-id header attests the verified service identity; it never selects an on-behalf-of user.
         if declared_user_id != user_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"{declared_user_header.sent_as} header must match the authenticated machine subject.",
+            raise ApiError(
+                403,
+                ErrorCode.PERMISSION_DENIED,
+                f"{declared_user_header.sent_as} header must match the authenticated machine subject.",
             )
     token_tenant = _extract_machine_token_tenant(claims)
     if not token_tenant:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Machine token is missing required tenant claim.",
-        )
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Machine token is missing required tenant claim.")
     tenant_header = read_identity_header(request, TENANT_HEADER)
     if tenant_header is not None and token_tenant != _require_unpadded_identity_header(tenant_header):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Machine token tenant claim does not match {tenant_header.sent_as} header.",
+        raise ApiError(
+            403,
+            ErrorCode.PERMISSION_DENIED,
+            f"Machine token tenant claim does not match {tenant_header.sent_as} header.",
         )
     credential_identity = _principal_ref(claims=claims, provider="auth0", subject=user_id, kind="service")
     actor_claims = {
@@ -938,21 +906,18 @@ async def _get_machine_principal(request: Request, token: str, claims: dict | No
     delegated_actor: DelegatedActor | None = None
     if any(value is not None for value in actor_claims.values()):
         if not all(value is not None for value in actor_claims.values()):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Machine token includes incomplete delegated actor claims.",
+            raise ApiError(
+                403, ErrorCode.PERMISSION_DENIED, "Machine token includes incomplete delegated actor claims."
             )
         required_delegation_scope = settings.AUTH0_M2M_DELEGATION_REQUIRED_SCOPE.strip()
         if not required_delegation_scope:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Machine-token delegation is not configured.",
-            )
+            raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Machine-token delegation is not configured.")
         token_scopes = _extract_token_scopes(claims)
         if required_delegation_scope not in token_scopes:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Machine token is missing required delegation scope: {required_delegation_scope}",
+            raise ApiError(
+                403,
+                ErrorCode.PERMISSION_DENIED,
+                f"Machine token is missing required delegation scope: {required_delegation_scope}",
             )
         actor_subject = _require_authenticated_principal_id(
             actor_claims["actor_user_id"],
@@ -1014,17 +979,11 @@ async def _build_auth_service_principal(
 
     principal_type = _auth_service_principal_type(claims)
     if principal_type == "machine" and not allow_machine:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=MACHINE_TOKEN_ON_USER_PATH_DETAIL,
-        )
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, MACHINE_TOKEN_ON_USER_PATH_DETAIL)
 
     tenant_name = _extract_auth_service_claim(claims, "tenant")
     if not tenant_name:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Auth-service token is missing required tenant claim.",
-        )
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Auth-service token is missing required tenant claim.")
 
     actor_user_id = claims.get("actor_user_id")
     credential_identity = _principal_ref(
@@ -1036,9 +995,8 @@ async def _build_auth_service_principal(
     delegated_actor: DelegatedActor | None = None
     if actor_user_id is not None:
         if principal_type != "user":
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Auth-service machine tokens must not include actor_user_id.",
+            raise ApiError(
+                403, ErrorCode.PERMISSION_DENIED, "Auth-service machine tokens must not include actor_user_id."
             )
         actor_subject = _require_authenticated_principal_id(
             actor_user_id,
@@ -1189,21 +1147,18 @@ async def _validate_runtime_snapshot_scope(
         if tuple(segment.ref for segment in validated.segments) != refs:
             raise ValueError("scope hierarchy changed")
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Runtime session scope authority is stale or invalid.",
+        raise ApiError(
+            401, ErrorCode.AUTHENTICATION_REQUIRED, "Runtime session scope authority is stale or invalid."
         ) from exc
     except (PluginProviderNotFoundError, PluginProviderUnavailableError) as exc:
         logger.error(f"Runtime scope authority provider is unavailable: {redact_text(str(exc))}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Runtime session scope verification is temporarily unavailable.",
+        raise ApiError(
+            503, ErrorCode.SERVICE_UNAVAILABLE, "Runtime session scope verification is temporarily unavailable."
         ) from exc
     except Exception as exc:  # noqa: BLE001 - dependency outages are retryable, never authorization fallbacks
         logger.error(f"Runtime scope authority verification failed: {redact_text(str(exc))}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Runtime session scope verification is temporarily unavailable.",
+        raise ApiError(
+            503, ErrorCode.SERVICE_UNAVAILABLE, "Runtime session scope verification is temporarily unavailable."
         ) from exc
 
 
@@ -1215,10 +1170,7 @@ async def _build_runtime_session_principal(claims: dict) -> AuthenticatedPrincip
 
     tenant_name = str(claims.get("tenant") or "").strip()
     if not tenant_name:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Runtime session token is missing required tenant claim.",
-        )
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Runtime session token is missing required tenant claim.")
 
     session_principal_type = str(claims.get("principal_type") or "").strip().lower()
     if session_principal_type in {"machine", "service"}:
@@ -1226,10 +1178,7 @@ async def _build_runtime_session_principal(claims: dict) -> AuthenticatedPrincip
     elif session_principal_type in {"user", "human"}:
         principal_type = "user"
     else:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Runtime session token has unsupported principal_type.",
-        )
+        raise ApiError(401, ErrorCode.AUTHENTICATION_REQUIRED, "Runtime session token has unsupported principal_type.")
 
     principal_provider = _require_authenticated_principal_id(
         claims.get("principal_provider"),
@@ -1254,9 +1203,10 @@ async def _build_runtime_session_principal(claims: dict) -> AuthenticatedPrincip
         invalid_detail="Invalid runtime session token: user_id must be a non-empty string without padding.",
     )
     if declared_user_id != identity.user_id:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Runtime session token user_id does not match its signed principal identity.",
+        raise ApiError(
+            401,
+            ErrorCode.AUTHENTICATION_REQUIRED,
+            "Runtime session token user_id does not match its signed principal identity.",
         )
     tenant_name = _apply_tenant_context(
         tenant_name,
@@ -1265,9 +1215,8 @@ async def _build_runtime_session_principal(claims: dict) -> AuthenticatedPrincip
 
     runtime_provider_claim = str(claims.get("principal_provider") or "").strip()
     if not runtime_provider_claim:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Runtime session token is missing its principal provider.",
+        raise ApiError(
+            401, ErrorCode.AUTHENTICATION_REQUIRED, "Runtime session token is missing its principal provider."
         )
     try:
         snapshot_id = uuid.UUID(str(claims.get("snapshot_id")))
@@ -1293,30 +1242,23 @@ async def _build_runtime_session_principal(claims: dict) -> AuthenticatedPrincip
             expected_provider=runtime_provider_claim,
         )
     except (TypeError, ValueError, RuntimeSessionReplayError) as exc:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Runtime session is stale or invalid.",
-        ) from exc
+        raise ApiError(401, ErrorCode.AUTHENTICATION_REQUIRED, "Runtime session is stale or invalid.") from exc
     except Exception as exc:  # noqa: BLE001 - storage outage is not an invalid credential
         logger.error(f"Runtime policy snapshot lookup failed: {redact_text(str(exc), max_chars=500)}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Runtime session verification is temporarily unavailable.",
+        raise ApiError(
+            503, ErrorCode.SERVICE_UNAVAILABLE, "Runtime session verification is temporarily unavailable."
         ) from exc
 
     snapshot_document = snapshot.context_document
     runtime_context = snapshot_document.get("runtime")
     if not isinstance(runtime_context, dict):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Runtime session is stale or invalid.",
-        )
+        raise ApiError(401, ErrorCode.AUTHENTICATION_REQUIRED, "Runtime session is stale or invalid.")
     runtime_principal = runtime_context.get("principal")
     runtime_principal = runtime_principal if isinstance(runtime_principal, dict) else {}
 
     client_id = snapshot_document.get("clientId", claims.get("client_id"))
     if client_id is not None and (not isinstance(client_id, str) or not client_id or client_id != client_id.strip()):
-        raise HTTPException(status_code=401, detail="Runtime session contains an invalid client identity.")
+        raise ApiError(401, ErrorCode.AUTHENTICATION_REQUIRED, "Runtime session contains an invalid client identity.")
 
     email = str(snapshot_document.get("email") or runtime_principal.get("email") or "").strip() or None
     # A missing name stays missing: never silently fall back to the email.
@@ -1324,21 +1266,20 @@ async def _build_runtime_session_principal(claims: dict) -> AuthenticatedPrincip
     runtime_provider = str(runtime_context.get("provider") or runtime_provider_claim or "").strip() or None
     scope_path = runtime_context.get("scopePath")
     if not isinstance(scope_path, list):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Runtime session scope authority is stale or invalid.",
-        )
+        raise ApiError(401, ErrorCode.AUTHENTICATION_REQUIRED, "Runtime session scope authority is stale or invalid.")
     # Empty authority is valid only for an explicitly issued tenant-level user
     # session. A scoped snapshot must never degrade to the unscoped baseline.
     fallback = runtime_context.get("fallback")
     if not scope_path and (
         principal_type == "machine" or not isinstance(fallback, dict) or fallback.get("tenantLevel") is not True
     ):
-        raise HTTPException(status_code=401, detail="Runtime session scope authority is stale or invalid.")
+        raise ApiError(401, ErrorCode.AUTHENTICATION_REQUIRED, "Runtime session scope authority is stale or invalid.")
     if scope_path:
         detail = runtime_context.get("effectiveConfigDetail")
         if not isinstance(detail, dict) or not isinstance(detail.get("resourceDecisions"), list):
-            raise HTTPException(status_code=401, detail="Runtime session scope policy is missing or invalid.")
+            raise ApiError(
+                401, ErrorCode.AUTHENTICATION_REQUIRED, "Runtime session scope policy is missing or invalid."
+            )
     await _validate_runtime_snapshot_scope(
         runtime_principal=runtime_principal,
         runtime_provider=runtime_provider or "",
@@ -1359,29 +1300,27 @@ async def _build_runtime_session_principal(claims: dict) -> AuthenticatedPrincip
     }
     raw_budget_context = runtime_context.get("budgetContext")
     if not isinstance(raw_budget_context, dict):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Runtime policy snapshot is missing its budget context.",
-        )
+        raise ApiError(401, ErrorCode.AUTHENTICATION_REQUIRED, "Runtime policy snapshot is missing its budget context.")
     try:
         budget_context = BudgetContext.model_validate(raw_budget_context)
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Runtime policy snapshot contains an invalid budget context.",
+        raise ApiError(
+            401, ErrorCode.AUTHENTICATION_REQUIRED, "Runtime policy snapshot contains an invalid budget context."
         ) from exc
     effective_config = runtime_context.get("effectiveConfig", {})
     if not isinstance(effective_config, dict):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid runtime session token: effectiveConfig violates the settings contract.",
+        raise ApiError(
+            401,
+            ErrorCode.AUTHENTICATION_REQUIRED,
+            "Invalid runtime session token: effectiveConfig violates the settings contract.",
         )
     try:
         effective_config = validate_runtime_effective_config(effective_config)
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid runtime session token: effectiveConfig violates the settings contract.",
+        raise ApiError(
+            401,
+            ErrorCode.AUTHENTICATION_REQUIRED,
+            "Invalid runtime session token: effectiveConfig violates the settings contract.",
         ) from exc
 
     await _apply_tenant_service_tier_context()
@@ -1412,7 +1351,9 @@ async def _build_runtime_session_principal(claims: dict) -> AuthenticatedPrincip
     try:
         runtime_resource_decisions(principal)
     except ValueError as exc:
-        raise HTTPException(status_code=401, detail="Runtime session scope policy is missing or invalid.") from exc
+        raise ApiError(
+            401, ErrorCode.AUTHENTICATION_REQUIRED, "Runtime session scope policy is missing or invalid."
+        ) from exc
     return _bind_authenticated_principal(principal)
 
 
@@ -1429,15 +1370,11 @@ def selected_scope_from_headers(request: Request) -> Any | None:
     try:
         return selected_scope_ref_from_headers(request)
     except IncompleteSelectedScopeHeaders as exc:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Tenant-scoped requests require complete selected scope headers.",
+        raise ApiError(
+            403, ErrorCode.PERMISSION_DENIED, "Tenant-scoped requests require complete selected scope headers."
         ) from exc
     except InvalidSelectedScopeHeaders as exc:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Selected scope headers are invalid.",
-        ) from exc
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Selected scope headers are invalid.") from exc
 
 
 _selected_scope_from_headers = selected_scope_from_headers
@@ -1469,10 +1406,12 @@ async def _tenant_mapping_scope(
         if any(ref.provider != selected_scope.provider for ref in path):
             raise ValueError("scope path providers must match")
     except (KeyError, TypeError, ValueError) as exc:
-        raise HTTPException(403, "Selected scope path header is invalid.") from exc
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Selected scope path header is invalid.") from exc
 
     if selected_scope.provider != config_settings.AGENTFLOW_SCOPE_RESOLVER_PROVIDER:
-        raise HTTPException(403, "Selected scope provider is not configured for scope resolution.")
+        raise ApiError(
+            403, ErrorCode.PERMISSION_DENIED, "Selected scope provider is not configured for scope resolution."
+        )
 
     try:
         resolver = plugin_registry.get_scope_resolver(selected_scope.provider)
@@ -1482,7 +1421,7 @@ async def _tenant_mapping_scope(
         if tuple(segment.ref for segment in validated.segments) != path:
             raise ValueError("resolved ancestry does not match the requested path")
     except PluginProviderNotFoundError as exc:
-        raise HTTPException(503, "Scope resolver is unavailable.") from exc
+        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Scope resolver is unavailable.") from exc
     except Exception as exc:
         raise auth_rejection(exc, status_code=403, detail="Selected scope ancestry could not be verified.") from exc
     return path[0]
@@ -1519,22 +1458,15 @@ async def _resolve_verified_user_tenant_override(
     try:
         requested_tenant = validate_tenant_name(requested_tenant)
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Requested tenant override is invalid.",
-        ) from exc
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Requested tenant override is invalid.") from exc
 
     selected_scope = _selected_scope_from_headers(request)
     if selected_scope is None:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Tenant override requires selected scope headers.",
-        )
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Tenant override requires selected scope headers.")
 
     if selected_scope.provider != configured_provider_id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Selected scope provider is not configured for tenant mapping.",
+        raise ApiError(
+            403, ErrorCode.PERMISSION_DENIED, "Selected scope provider is not configured for tenant mapping."
         )
 
     plugin_principal = verified_principal or AuthPrincipal(
@@ -1565,18 +1497,14 @@ async def _resolve_verified_user_tenant_override(
         mapping = await provider.resolve_tenant_mapping(principal=plugin_principal, scope=mapping_scope)
     except PluginProviderNotFoundError as exc:
         logger.warning(f"Tenant mapping provider unavailable for scoped user tenant override: {redact_text(str(exc))}")
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Tenant mapping provider is unavailable.",
-        ) from exc
+        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Tenant mapping provider is unavailable.") from exc
     except Exception as exc:
         logger.warning(f"Scoped user tenant override verification failed: {redact_text(str(exc))}", exc_info=True)
         raise auth_rejection(exc, status_code=403, detail="Requested tenant override could not be verified.") from exc
 
     if mapping is None or mapping.tenant_name != requested_tenant:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Requested tenant override is not authorized for the selected scope.",
+        raise ApiError(
+            403, ErrorCode.PERMISSION_DENIED, "Requested tenant override is not authorized for the selected scope."
         )
 
     return requested_tenant
@@ -1614,17 +1542,17 @@ async def _build_user_principal(
     if verified_principal:
         tenant_name = verified_principal.tenant_name
     if not tenant_name:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="User account is not associated with a tenant. Contact your administrator.",
+        raise ApiError(
+            403,
+            ErrorCode.PERMISSION_DENIED,
+            "User account is not associated with a tenant. Contact your administrator.",
         )
     try:
         base_tenant_name = validate_tenant_name(str(tenant_name).strip())
     except ValueError as exc:
         logger.warning(f"Rejecting invalid tenant claim for subject {subject}")
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="User account has an invalid tenant mapping. Contact your administrator.",
+        raise ApiError(
+            403, ErrorCode.PERMISSION_DENIED, "User account has an invalid tenant mapping. Contact your administrator."
         ) from exc
     tenant_name = await _resolve_verified_user_tenant_override(
         request=request,
@@ -1672,9 +1600,8 @@ def parse_special_keys(payload: dict) -> dict:
     """
     existing_claims = payload.get(AUTH0_CLAIM_KEY, {})
     if not isinstance(existing_claims, dict):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=f"Invalid token: {AUTH0_CLAIM_KEY} claim is not an object.",
+        raise ApiError(
+            401, ErrorCode.AUTHENTICATION_REQUIRED, f"Invalid token: {AUTH0_CLAIM_KEY} claim is not an object."
         )
     parsed_claims = dict(existing_claims)
     if AUTH0_LEGACY_CLAIM_KEY is not None and AUTH0_LEGACY_CLAIM_KEY != AUTH0_CLAIM_KEY:
@@ -1753,7 +1680,7 @@ def _require_delegated_principal_scopes(
     detail = "Delegated user token is not authorized for this endpoint."
     if required_scopes:
         detail = f"Delegated user token is missing required scope: {' '.join(required_scopes)}"
-    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
+    raise ApiError(403, ErrorCode.PERMISSION_DENIED, detail)
 
 
 async def _get_current_user(
@@ -1775,16 +1702,14 @@ async def _get_current_user(
         return dev_user
 
     if not credentials:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication required",
-            headers={"WWW-Authenticate": "Bearer"},
+        raise ApiError(
+            401, ErrorCode.AUTHENTICATION_REQUIRED, "Authentication required", headers={"WWW-Authenticate": "Bearer"}
         )
 
     token = credentials.credentials
     kind, claims = await verify_token_for_request(request, token, purpose="user")
     if kind == "machine":
-        raise HTTPException(403, MACHINE_TOKEN_ON_USER_PATH_DETAIL)
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, MACHINE_TOKEN_ON_USER_PATH_DETAIL)
     if kind == "auth_service":
         return await _build_auth_service_principal(claims, allow_machine=False)
     return await _principal_from_verified(request, token, kind, claims)
@@ -1823,10 +1748,8 @@ async def _get_current_principal(
         return dev_user
 
     if not credentials:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication required",
-            headers={"WWW-Authenticate": "Bearer"},
+        raise ApiError(
+            401, ErrorCode.AUTHENTICATION_REQUIRED, "Authentication required", headers={"WWW-Authenticate": "Bearer"}
         )
 
     token = credentials.credentials

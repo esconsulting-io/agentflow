@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from fastapi import HTTPException
-
+from app.api_errors import ApiError
 from app.domain_errors import http_domain_boundary
 from config.settings import MAIN_AGENT_NAME
 from framework.agents.shared_registry import get_agent_registry
+from framework.error_codes import ErrorCode
 from framework.services import agent_catalog_service
 
 if TYPE_CHECKING:
@@ -21,5 +21,5 @@ async def require_main_agent(*, detail: str = "MainAgent not available") -> Agen
     """Resolve the installation's root agent for a trusted HTTP adapter."""
     agent = await get_agent_registry().get_agent_by_name(MAIN_AGENT_NAME)
     if agent is None:
-        raise HTTPException(status_code=503, detail=detail)
+        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, detail)
     return agent

@@ -1830,7 +1830,7 @@ async def test_inherited_agent_policy_reaches_runtime_catalog_and_direct_chat(
                 headers=headers,
             )
             assert denied_child.status_code == 404, denied_child.text
-            assert denied_child.json() == {"detail": f"Sub-agent '{agent_id}' not found"}
+            assert _error_message(denied_child) == f"Sub-agent '{agent_id}' not found"
             acquire.assert_not_awaited()
             resolve_conversation.assert_not_awaited()
         bypass = await client.get("/api/v1/agents?include_unavailable=true", headers=headers)

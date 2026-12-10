@@ -77,7 +77,6 @@ from app.endpoints.request_context import (
     set_resolved_request_tool_context as _set_resolved_request_tool_context,
 )
 from app.endpoints.shared import (
-    AGENTFLOW_ERROR_CODE_HEADER,
     CONVERSATION_ACCESS_MANAGED_GRANT_SOURCES,
     CONVERSATION_ACCESS_SHARE_GRANT_SOURCE,
     CONVERSATION_ACCESS_VISIBILITY_GRANT_SOURCE,
@@ -152,6 +151,7 @@ from framework.database.base import (
 )
 from framework.database.connection import get_async_session
 from framework.domain_errors import DomainOperationError
+from framework.error_codes import ErrorCode
 from framework.evals.context import EvalChatContext, eval_environment_scope, eval_environment_tool_catalog_scope
 from framework.evals.reference import eval_environment_now
 from framework.exceptions import FrameworkError
@@ -352,11 +352,11 @@ async def _load_authenticated_agent(
         ),
     )
     if not agent.config.available:
-        raise HTTPException(status_code=409, detail=f"Agent '{agent.name}' is not available in this workspace.")
+        raise ApiError(409, ErrorCode.CONFLICT, f"Agent '{agent.name}' is not available in this workspace.")
     if not executable_is_enabled_by_runtime_decisions(
         runtime_resource_decisions(current_user), executable=agent, resource_name=agent.name
     ):
-        raise HTTPException(status_code=404, detail=f"Agent with ID '{agent_id}' not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Agent with ID '{agent_id}' not found")
     return agent, is_tenant_admin
 
 
@@ -530,7 +530,7 @@ def _resolve_selected_tools_for_request(
     try:
         return tool_catalog.resolve_selected_tool_names(request.selected_tools, request_context=request_context)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
 
 
 def _request_needs_tool_validation(request: BaseAgentRequest) -> bool:
@@ -620,13 +620,13 @@ def _validate_tool_choice_for_request(
     if request.tool_choice is None or request.tool_choice == "auto":
         return
     if not available_tool_names:
-        raise HTTPException(status_code=422, detail="tool_choice requires at least one enabled tool")
+        raise ApiError(422, ErrorCode.REQUEST_INVALID, "tool_choice requires at least one enabled tool")
     if request.tool_choice == "required":
         return
 
     function_name = _tool_choice_function_name(request.tool_choice)
     if function_name is None:
-        raise HTTPException(status_code=422, detail="tool_choice function choice is malformed")
+        raise ApiError(422, ErrorCode.REQUEST_INVALID, "tool_choice function choice is malformed")
     try:
         resolved_tool_names = tool_catalog.resolve_selected_tool_names(
             [function_name],
@@ -635,11 +635,10 @@ def _validate_tool_choice_for_request(
     except ValueError:
         resolved_tool_names = set()
     if not resolved_tool_names:
-        raise HTTPException(status_code=422, detail=f"tool_choice references unknown tool: {function_name}")
+        raise ApiError(422, ErrorCode.REQUEST_INVALID, f"tool_choice references unknown tool: {function_name}")
     if not resolved_tool_names <= available_tool_names:
-        raise HTTPException(
-            status_code=422,
-            detail=f"tool_choice references a tool excluded by selected_tools: {function_name}",
+        raise ApiError(
+            422, ErrorCode.REQUEST_INVALID, f"tool_choice references a tool excluded by selected_tools: {function_name}"
         )
 
 
@@ -661,7 +660,7 @@ def _resolve_policy_tool_names(
             unresolved.append(tool_name)
         resolved.update(names)
     if unresolved:
-        raise HTTPException(status_code=400, detail=f"{field_name} contains unknown tools: {sorted(unresolved)}")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, f"{field_name} contains unknown tools: {sorted(unresolved)}")
     return resolved
 
 
@@ -679,9 +678,8 @@ def _bind_tool_approval_policies(
     # Trusted workflow execution is a service credential: a plain machine principal, or one that signs a run on
     # behalf of the workflow's owner (the API's run-as-owner token). A person's own token cannot set policies.
     if not current_user.is_machine and current_user.delegated_actor is None:
-        raise HTTPException(
-            status_code=403,
-            detail="tool_approval_policies can only be set by trusted workflow execution.",
+        raise ApiError(
+            403, ErrorCode.PERMISSION_DENIED, "tool_approval_policies can only be set by trusted workflow execution."
         )
     if isinstance(policy, str):
         set_tool_approval_policies(policy)
@@ -701,15 +699,15 @@ def _bind_tool_approval_policies(
     )
     conflict = always_require_approval & never_require_approval
     if conflict:
-        raise HTTPException(
-            status_code=400,
-            detail=f"tool_approval_policies contains conflicting tools: {sorted(conflict)}",
+        raise ApiError(
+            400, ErrorCode.BAD_REQUEST, f"tool_approval_policies contains conflicting tools: {sorted(conflict)}"
         )
     unavailable_tools = (always_require_approval | never_require_approval) - selected_tool_names
     if unavailable_tools:
-        raise HTTPException(
-            status_code=400,
-            detail=f"tool_approval_policies can only reference enabled tools: {sorted(unavailable_tools)}",
+        raise ApiError(
+            400,
+            ErrorCode.BAD_REQUEST,
+            f"tool_approval_policies can only reference enabled tools: {sorted(unavailable_tools)}",
         )
 
     resolved_policy: dict[str, list[str]] = {}
@@ -727,9 +725,8 @@ def _bind_tool_pre_authorizations(request: BaseAgentRequest, current_user: Authe
     if grants is None:
         return None
     if not current_user.is_machine and current_user.delegated_actor is None:
-        raise HTTPException(
-            status_code=403,
-            detail="tool_pre_authorizations can only be set by trusted workflow execution.",
+        raise ApiError(
+            403, ErrorCode.PERMISSION_DENIED, "tool_pre_authorizations can only be set by trusted workflow execution."
         )
     declared: dict[str, ApprovalConfig | None] = {}
     for grant in grants:
@@ -860,7 +857,7 @@ async def _resolve_origin_conversation_before_sync(
 ) -> ConversationResolveResult:
     """Resolve an origin row without mutating an existing conversation before staged sync."""
     if origin_type == AGENT_LAB_ORIGIN_TYPE:
-        raise HTTPException(status_code=400, detail="Agent Lab conversations must be created through Agent Lab")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "Agent Lab conversations must be created through Agent Lab")
     existing = await ConversationService.find_conversation_by_origin(
         owner_user_id=owner_user_id,
         origin_type=origin_type,
@@ -925,10 +922,7 @@ async def resolve_or_create_conversation(
             user_id=current_user.user_id,
         )
         if existing is None or not conversation_access_satisfies(existing.access_level, "editor"):
-            raise HTTPException(
-                status_code=404,
-                detail=f"Conversation {requested_conversation_id} not found.",
-            )
+            raise ApiError(404, ErrorCode.NOT_FOUND, f"Conversation {requested_conversation_id} not found.")
         if not _conversation_allows_root_agent_switch(
             existing,
             allow_root_agent_switch=allow_root_agent_switch,
@@ -947,16 +941,17 @@ async def resolve_or_create_conversation(
         if (requested_agent_lab_origin or existing_agent_lab_origin) and not is_agent_lab_candidate_conversation(
             existing
         ):
-            raise HTTPException(
-                status_code=400,
-                detail=f"Conversation {requested_conversation_id} is not an Agent Lab candidate conversation.",
+            raise ApiError(
+                400,
+                ErrorCode.BAD_REQUEST,
+                f"Conversation {requested_conversation_id} is not an Agent Lab candidate conversation.",
             )
         if is_agent_lab_candidate_conversation(existing):
             await agent_lab_sessions.require_writable_agent_lab_conversation(existing)
         return ConversationResolveResult(was_created=False, conversation=existing)
 
     if origin_type == AGENT_LAB_ORIGIN_TYPE:
-        raise HTTPException(status_code=400, detail="Agent Lab conversations must be created through Agent Lab")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "Agent Lab conversations must be created through Agent Lab")
 
     if origin_id is not None:
         conv, was_created = await ConversationService.get_or_create_conversation_by_origin(
@@ -1022,7 +1017,7 @@ async def _switch_conversation_agent_for_turn(
         agent_id=agent_id,
     )
     if updated is None:
-        raise HTTPException(status_code=404, detail=f"Conversation {conversation.id} not found.")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Conversation {conversation.id} not found.")
     return updated
 
 
@@ -1560,7 +1555,7 @@ async def _acquire_request_lock_and_slot(
             )
         if duplicate_error_code is not None:
             raise conflict_error(error_code=duplicate_error_code, message=duplicate_detail)
-        raise HTTPException(status_code=409, detail=duplicate_detail)
+        raise ApiError(409, ErrorCode.CONFLICT, duplicate_detail)
 
     if isinstance(slot_outcome, BaseException):
         await lifecycle.release_lock_if_unhanded()
@@ -1612,7 +1607,7 @@ def _reject_response_variants_without_stream(request: BaseAgentRequest) -> None:
     billing) every variant and returning one.
     """
     if request.response_variants is not None and not request.stream:
-        raise HTTPException(status_code=422, detail="response_variants requires stream=true.")
+        raise ApiError(422, ErrorCode.REQUEST_INVALID, "response_variants requires stream=true.")
 
 
 async def _serialized_chat_run(
@@ -1685,7 +1680,9 @@ async def _register_owned_chat_root(
     admission = None
     if request.durable_cancellation:
         if not config_settings.REDIS_URL:
-            raise HTTPException(status_code=503, detail="Durable cancellation activity visibility is unavailable.")
+            raise ApiError(
+                503, ErrorCode.SERVICE_UNAVAILABLE, "Durable cancellation activity visibility is unavailable."
+            )
         # The request validator requires the exact caller correlation in this
         # mode; it remains unrelated to the server-generated execution handle.
         assert request.call_id is not None
@@ -1699,7 +1696,7 @@ async def _register_owned_chat_root(
                 agent_id=agent_id,
             )
         except PermissionError as exc:
-            raise HTTPException(status_code=404, detail="Conversation was not found in the selected scope.") from exc
+            raise ApiError(404, ErrorCode.NOT_FOUND, "Conversation was not found in the selected scope.") from exc
         resources.push_async_callback(record_client_request_producer_drained, admission)
         token = await register_call(
             root_call_id,
@@ -1712,7 +1709,9 @@ async def _register_owned_chat_root(
     resources.push_async_callback(deregister_call, root_call_id)
     if admission is not None and token.is_set():
         if cancelled_outcome(token) == TERMINAL_OUTCOME_INCOMPLETE:
-            raise HTTPException(status_code=503, detail="Durable cancellation activity registration is unavailable.")
+            raise ApiError(
+                503, ErrorCode.SERVICE_UNAVAILABLE, "Durable cancellation activity registration is unavailable."
+            )
         raise OperationCancelled(root_call_id, cancellation_token=token)
     return token, admission
 
@@ -1726,7 +1725,7 @@ async def _reload_chat_conversation_for_turn(
     """Read mutable history checkpoints only after acquiring root-turn ownership."""
     conversation = await ConversationService.get_conversation(conversation_id, user_id=current_user.user_id)
     if conversation is None or not conversation_access_satisfies(conversation.access_level, "editor"):
-        raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found.")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Conversation {conversation_id} not found.")
     require_conversation_agent_scope(conversation, agent_id)
     return conversation
 
@@ -1841,13 +1840,11 @@ async def _admit_and_prepare_chat_turn(
                 call_id=root_call_id,
             )
     except RootTurnBusy as exc:
-        raise HTTPException(
-            status_code=503,
-            detail=f"{ERROR_CODE_ROOT_TURN_BUSY}: Another turn on this conversation is still running. Retry shortly.",
-            headers={
-                "Retry-After": str(_ROOT_TURN_BUSY_RETRY_AFTER_SECONDS),
-                AGENTFLOW_ERROR_CODE_HEADER: ERROR_CODE_ROOT_TURN_BUSY,
-            },
+        raise ApiError(
+            503,
+            ErrorCode.ROOT_TURN_BUSY,
+            f"{ERROR_CODE_ROOT_TURN_BUSY}: Another turn on this conversation is still running. Retry shortly.",
+            headers={"Retry-After": str(_ROOT_TURN_BUSY_RETRY_AFTER_SECONDS)},
         ) from exc
     resources.enter_context(bind_root_turn(turn_lease))
     if client_admission is not None:
@@ -1967,13 +1964,10 @@ def _require_experiment_conversation_origin(
         conversation.origin_metadata is None
         or conversation.origin_metadata.get("skill_preview_draft_id") != skill_preview_draft_id
     ):
-        raise HTTPException(status_code=409, detail="Skill previews require their private draft conversation.")
+        raise ApiError(409, ErrorCode.CONFLICT, "Skill previews require their private draft conversation.")
     if experiment_id is None or conversation.origin_type == EXPERIMENT_ORIGIN_TYPE:
         return
-    raise HTTPException(
-        status_code=409,
-        detail="Internal experiment turns require an experiment-owned conversation.",
-    )
+    raise ApiError(409, ErrorCode.CONFLICT, "Internal experiment turns require an experiment-owned conversation.")
 
 
 def _stamp_preflight_step(timings: dict[str, float], name: str, started_at: float) -> None:
@@ -2463,9 +2457,10 @@ async def _prewarm_agent_cache_impl(
     if provider not in {"anthropic", "openai"}:
         # Fail loud — no silent fallback. A provider we haven't validated a warm
         # parameterization for would either error opaquely or warm nothing.
-        raise HTTPException(
-            status_code=400,
-            detail=f"Prompt-cache pre-warming is not supported for provider '{provider}' (model '{target_model}').",
+        raise ApiError(
+            400,
+            ErrorCode.BAD_REQUEST,
+            f"Prompt-cache pre-warming is not supported for provider '{provider}' (model '{target_model}').",
         )
 
     request_context = await _build_prewarm_request_context(
@@ -2587,14 +2582,16 @@ async def _register_completion_callback(request: BaseAgentRequest, run_id: str |
     if request.callback_url is None or request.callback_secret is None:
         return False
     if not run_id:
-        raise HTTPException(
-            status_code=503,
-            detail="Completion callback unavailable: the run could not be recorded; retry the request",
+        raise ApiError(
+            503,
+            ErrorCode.SERVICE_UNAVAILABLE,
+            "Completion callback unavailable: the run could not be recorded; retry the request",
         )
     if not await register_run_callback(run_id, url=request.callback_url, secret=request.callback_secret):
-        raise HTTPException(
-            status_code=503,
-            detail="Completion callback unavailable: the callback could not be registered; retry the request",
+        raise ApiError(
+            503,
+            ErrorCode.SERVICE_UNAVAILABLE,
+            "Completion callback unavailable: the callback could not be registered; retry the request",
         )
     return True
 
@@ -3620,7 +3617,7 @@ async def execute_agent_chat(
             error_type="HistoryBudgetExceeded",
             error_message=detail,
         )
-        raise HTTPException(status_code=413, detail=detail) from exc
+        raise ApiError(413, ErrorCode.REQUEST_TOO_LARGE, detail) from exc
     except Exception as e:
         await _cancel_and_drain_tasks(chat_setup_tasks)
         retryable_registry_error = isinstance(e, (TenantBootstrapDeferred, AgentRegistryUnavailable))
@@ -3637,4 +3634,4 @@ async def execute_agent_chat(
         if retryable_registry_error or isinstance(e, ReasoningNotSupportedError):
             # Preserve expected admission errors after rightful failure cleanup.
             raise
-        raise HTTPException(status_code=500, detail="Internal error") from e
+        raise ApiError(500, ErrorCode.SERVER_ERROR, "Internal error") from e

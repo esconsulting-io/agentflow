@@ -735,7 +735,7 @@ async def download_artifact(
             raise ApiError(400, ErrorCode.BAD_REQUEST, "Spreadsheet has no valid calculated snapshot") from exc
         except ValueError as exc:
             detail = str(exc) if output_format == "csv" else "Spreadsheet has no valid calculated snapshot"
-            raise HTTPException(status_code=400, detail=detail) from exc
+            raise ApiError(400, ErrorCode.BAD_REQUEST, detail) from exc
         return Response(
             content=export_bytes,
             media_type=CSV_CONTENT_TYPE if output_format == "csv" else XLSX_CONTENT_TYPE,
