@@ -22,7 +22,7 @@ from framework.observability.usage_context import LLMUsageContext
 from tests.component.llm.test_litellm_service_core import _local_charge_plan
 from tests.fixtures.provider_prices import captured_chat_price_snapshot
 from tests.integration.test_funder_recovery import recovery_stack
-from tests.utils.principal_fakes import principal_namespace
+from tests.utils.principal_fakes import human_principal
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -260,7 +260,9 @@ async def test_budget_enforced_anthropic_prewarm_is_admitted_to_the_provider(mon
         agent.llm_service = llm.LiteLLMService()
         _patch_prewarm_dependencies(monkeypatch, agent)
         set_tenant_context("budget-disposable")
-        user = principal_namespace(tenant_name="budget-disposable", user_id="qa", runtime_budget_context=context)
+        # A real principal: the prewarm binds it as the request's auth principal, and dispatch reads its
+        # derived fields (such as ``principal_kind``), which a field-only namespace does not carry.
+        user = human_principal(subject="qa", tenant_name="budget-disposable", runtime_budget_context=context)
 
         assert await prewarm_agent_cache(id="agent-db-id", current_user=user, credentials=None) == {
             "status": "scheduled",
