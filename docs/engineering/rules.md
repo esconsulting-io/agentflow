@@ -103,6 +103,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [QRY-1/session-open](#qry_1_session_open) | function opens its own session | ratchet | visitor |
 | [QRY-3/db-timeout-literal](#qry_3_db_timeout_literal) | hand-set database timeout | block | visitor |
 | [QRY-3/hnsw-without-timeout](#qry_3_hnsw_without_timeout) | hnsw search without a statement bound | block | visitor |
+| [QRY-3/slow-work-under-lock](#qry_3_slow_work_under_lock) | remote or CPU-heavy work while holding a row lock | block | visitor |
 | [QRY-3/vector-text-bind](#qry_3_vector_text_bind) | embedding bound as pgvector text | block | visitor |
 | [QRY-3/whole-run-embedding-retry](#qry_3_whole_run_embedding_retry) | retry around a whole multi-batch embedding call | block | visitor |
 | [QRY-4/list-route-limit](#qry_4_list_route_limit) | list route without a limit | block | visitor |
@@ -4889,6 +4890,71 @@ async def search(session):
 async def search_inline(session):
     await session.execute(text("SET LOCAL statement_timeout = '5s'"))
     await session.execute(text("SET LOCAL hnsw.ef_search = 100"))
+```
+
+<a id="qry_3_slow_work_under_lock"></a>
+
+## QRY-3/slow-work-under-lock: remote or CPU-heavy work while holding a row lock
+
+- Mode: block
+- Detector: visitor in `rules/qry_3_slow_work_under_lock.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Waiver: none
+- Why: A FOR UPDATE lock held across a secrets-store call, provider discovery or a summary regroup blocks every other writer of that row for the whole call, and a slow remote turns into a lock pile-up.
+- Fix: Do the slow work first, against an unlocked snapshot, then take the lock only to compare a version (append_seq, structural_version, a fingerprint of what was read) and write; retry when it moved. Or split the function so the lock-holding transaction is its own function.
+- Good example in the tree: `framework/llm/tenant_default_models.py:173`
+
+Violation (`framework/rules_fixture.py`):
+
+```python
+from sqlalchemy import text
+
+from framework.citations.egress import expand_owned_citation_messages
+
+
+async def set_default(self, session, tenant_id, model):
+    await self._lock_model_policy_state_in_session(session)
+    await self.resolve_litellm_credentials(tenant_id, model)
+
+
+async def checkpoint(session, prefix):
+    await session.execute(text("SELECT extra_metadata FROM conversations WHERE id = :id FOR UPDATE"), {"id": 1})
+    await expand_owned_citation_messages(prefix, session=session)
+
+
+async def refresh(session, query, provider):
+    row = (await session.execute(query.with_for_update())).scalar_one()
+    if row:
+        await provider.discover_models()
+```
+
+Compliant (`framework/rules_fixture.py`):
+
+```python
+from sqlalchemy import text
+
+from framework.citations.egress import expand_owned_citation_messages
+
+
+async def set_default(self, session, tenant_id, model):
+    credentials = await self.resolve_litellm_credentials(tenant_id, model)
+    await self._lock_model_policy_state_in_session(session)
+    return credentials
+
+
+async def checkpoint(session, prefix):
+    expanded = await expand_owned_citation_messages(prefix, session=session)
+    await session.execute(text("SELECT append_seq FROM conversations WHERE id = :id FOR UPDATE"), {"id": 1})
+    return expanded
+
+
+async def outer(session, query):
+    await session.execute(query.with_for_update())
+
+    async def later(provider):
+        await provider.discover_models()
+
+    return later
 ```
 
 <a id="qry_3_vector_text_bind"></a>

@@ -44,7 +44,6 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import defer
 from sqlalchemy.orm.attributes import flag_modified
 
-from framework.agents.message_seq import strip_seq_keys
 from framework.artifacts.json_contract import canonical_json_hash, json_values_equal
 from framework.artifacts.specs import normalize_artifact_state
 from framework.context.tool_context import EVALUATION_SERVICE_IDENTITY
@@ -70,10 +69,9 @@ from framework.database._postgresql_helpers import (
     _escape_like_pattern,
 )
 from framework.database._root_memory_checkpoint_source import (
+    CHECKPOINT_SOURCE_ATTEMPTS,
     checkpoint_source_inputs_unverifiable,
     compaction_events,
-    is_message_list,
-    match_summary_source_messages,
     write_compaction_events,
 )
 from framework.database._wiki_mixin import _WikiMixin
@@ -1176,10 +1174,15 @@ class PostgreSQLDatabase(
         root_call_id: str | None,
         trigger_reason: str | None,
     ) -> str:
-        """Atomically commit a source-verified root checkpoint and its events."""
-        from framework.agents.history_rebuilder import rebuild_in_session
-        from framework.agents.hydration_retention import replay_tool_result_evictions
-        from framework.citations.egress import expand_owned_citation_messages
+        """Atomically commit a source-verified root checkpoint and its events.
+
+        Optimistic: the source is verified (history rebuild, citation expansion, summary regrouping) without any row
+        lock, against a snapshot of the conversation's ``structural_version`` and ``append_seq``. The write
+        transaction then locks lease, run and conversation, and commits only when the stored checkpoint and both
+        cursors still match that snapshot. A concurrent append re-runs the verification, at most
+        ``CHECKPOINT_SOURCE_ATTEMPTS`` times.
+        """
+        from framework.agents.checkpoint_source import read_checkpoint_source_cursor, verify_root_checkpoint_source
         from framework.execution.root_turn_authority import RootTurnAuthorityLost
         from framework.services.conversation_service import ConversationService
         from framework.services.response_write_fences import guard_root_memory_checkpoint_source_in_session
@@ -1192,155 +1195,93 @@ class PostgreSQLDatabase(
             root_call_id=root_call_id,
         ):
             return "source_unverifiable"
-        native_compaction = checkpoint.get("native_compaction") is not None
+        covered_until_seq = checkpoint.get("covered_until_seq")
+        if type(covered_until_seq) is not int:
+            return "source_unverifiable"
 
         try:
-            async with self.async_session_factory() as session:
-                await session.begin()
-                parsed_issuer = await guard_root_memory_checkpoint_source_in_session(
-                    session, issuer, scope_partition_key=scope_partition_key
-                )
-                if (
-                    parsed_issuer.conversation_id != conversation_id
-                    or parsed_issuer.response_root_call_id != root_call_id
-                ):
-                    return "source_unverifiable"
-
-                conversation_metadata = await session.scalar(
-                    text("SELECT extra_metadata FROM conversations WHERE id = :conversation_id FOR UPDATE"),
-                    {"conversation_id": conversation_id},
-                )
-                if not isinstance(conversation_metadata, dict):
-                    return "source_unverifiable"
-                from framework.agents.conversation_memory import (
-                    ConversationMemoryManager,
-                    MemoryCheckpoint,
-                    MemoryConfig,
-                    SummaryRequest,
-                    compaction_request_digest,
-                    conversation_summary_message,
-                )
-
-                previous = conversation_metadata.get("llm_memory_checkpoint")
-                # The caller read the stored row through MemoryCheckpoint, which fills
-                # fields an older writer never stored; compare in that same reading.
-                stored = (
-                    MemoryCheckpoint.model_validate(previous).model_dump() if isinstance(previous, dict) else previous
-                )
-                if not json_values_equal(stored, expected_checkpoint):
-                    return "checkpoint_compare_lost"
-
-                covered_until_seq = checkpoint.get("covered_until_seq")
-                if type(covered_until_seq) is not int:
-                    return "source_unverifiable"
-
-                memory_manager = ConversationMemoryManager()
-                checkpoint_window = bool(
-                    covered_prefix
-                    and covered_prefix[0].get("_seq") is None
-                    and memory_manager._is_conversation_summary_message(covered_prefix[0])
-                )
-                min_seq = None
-                if checkpoint_window:
-                    if not isinstance(previous, dict):
-                        return "source_unverifiable"
-                    min_seq = previous["covered_until_seq"]
-                current_history = await rebuild_in_session(conversation_id, session, min_seq=min_seq)
-                if checkpoint_window and isinstance(previous, dict):
-                    current_history.insert(0, conversation_summary_message(MemoryCheckpoint.model_validate(previous)))
-                replay_tool_result_evictions(
-                    current_history,
-                    ConversationService.tool_result_eviction_watermark(conversation_metadata, None),
-                )
-                _, current_body = memory_manager._split_body_messages(current_history)
-                actual_prefix = current_body[: len(covered_prefix)]
-                if (
-                    not actual_prefix
-                    or actual_prefix[-1].get("_seq") != covered_until_seq
-                    or self._checkpoint_source_json(strip_seq_keys(actual_prefix))
-                    != self._checkpoint_source_json(strip_seq_keys(covered_prefix))
-                ):
-                    return "source_unverifiable"
-
-                source_messages = summary_material["messages"]
-                if not is_message_list(source_messages):
-                    return "source_unverifiable"
-                expanded_prefix = await expand_owned_citation_messages(
-                    actual_prefix, surface="history_compaction", session=session
-                )
-                # Private seq/provenance keys are not part of the summarizer's input.
-                candidates = match_summary_source_messages(
-                    source_messages,
-                    expanded_prefix,
-                    lambda message: self._checkpoint_source_json(strip_seq_keys([message])),
-                )
-                if candidates is None:
-                    return "source_unverifiable"
-                if native_compaction:
-                    # The provider compacted exactly the history the request carried: re-derive it from the
-                    # rebuilt history and compare digests.
-                    if compaction_request_digest(candidates) != summary_material["request_input_sha256"]:
-                        return "source_unverifiable"
-                else:
-                    memory_manager = ConversationMemoryManager(
-                        MemoryConfig.model_validate(summary_material["summary_config"])
+            for _attempt in range(CHECKPOINT_SOURCE_ATTEMPTS):
+                async with self.async_session_factory() as session:
+                    verified = await verify_root_checkpoint_source(
+                        session,
+                        source_json=self._checkpoint_source_json,
+                        conversation_id=conversation_id,
+                        checkpoint=checkpoint,
+                        expected_checkpoint=expected_checkpoint,
+                        covered_prefix=covered_prefix,
+                        summary_material=summary_material,
                     )
-                    groups = await memory_manager._summary_groups_for_model(
-                        candidates,
-                        request=SummaryRequest(
-                            model=checkpoint["fingerprint"]["summary_model"],
-                            prefix_tokens=summary_material["prefix_tokens"],
-                        ),
-                        prior_summary=summary_material.get("prior_summary"),
+                if isinstance(verified, str):
+                    return verified
+
+                async with self.async_session_factory() as session:
+                    await session.begin()
+                    parsed_issuer = await guard_root_memory_checkpoint_source_in_session(
+                        session, issuer, scope_partition_key=scope_partition_key
                     )
-                    formatted = [line for group in groups for line in memory_manager._format_messages(group)]
-                    if formatted != summary_material["formatted_messages"]:
+                    if (
+                        parsed_issuer.conversation_id != conversation_id
+                        or parsed_issuer.response_root_call_id != root_call_id
+                    ):
                         return "source_unverifiable"
+                    locked = await read_checkpoint_source_cursor(session, conversation_id, lock=True)
+                    if locked is None:
+                        return "source_unverifiable"
+                    if not json_values_equal(locked.stored_checkpoint, expected_checkpoint):
+                        return "checkpoint_compare_lost"
+                    if locked.versions != verified.versions or ConversationService.tool_result_eviction_watermark(
+                        locked.metadata, None
+                    ) != ConversationService.tool_result_eviction_watermark(verified.metadata, None):
+                        # History moved after verification; release the locks and verify again.
+                        await session.rollback()
+                        continue
 
-                events = compaction_events(
-                    conversation_id=conversation_id,
-                    checkpoint=checkpoint,
-                    covered_until_seq=covered_until_seq,
-                    prior_covered_seq=(previous.get("covered_until_seq", -1) if isinstance(previous, dict) else -1),
-                    compacted_count=compacted_count,
-                    parent_call_id=parent_call_id,
-                    root_call_id=root_call_id,
-                    trigger_reason=trigger_reason,
-                )
+                    previous = verified.previous
+                    events = compaction_events(
+                        conversation_id=conversation_id,
+                        checkpoint=checkpoint,
+                        covered_until_seq=covered_until_seq,
+                        prior_covered_seq=(previous.get("covered_until_seq", -1) if isinstance(previous, dict) else -1),
+                        compacted_count=compacted_count,
+                        parent_call_id=parent_call_id,
+                        root_call_id=root_call_id,
+                        trigger_reason=trigger_reason,
+                    )
 
-                result = await session.execute(
-                    text("""
-                    UPDATE conversations
-                    SET extra_metadata = jsonb_set(
-                        COALESCE(extra_metadata::jsonb, '{}'::jsonb),
-                        '{llm_memory_checkpoint}',
-                        CAST(:checkpoint_json AS jsonb),
-                        true
-                    )::jsonb,
-                    updated_at = :updated_at
-                    WHERE id = :conversation_id
-                    RETURNING id
-                    """),
-                    {
-                        "conversation_id": conversation_id,
-                        "checkpoint_json": json.dumps(checkpoint),
-                        "updated_at": utc_now_aware(),
-                    },
-                )
-                if result.first() is None:
-                    return "checkpoint_compare_lost"
+                    result = await session.execute(
+                        text("""
+                        UPDATE conversations
+                        SET extra_metadata = jsonb_set(
+                            COALESCE(extra_metadata::jsonb, '{}'::jsonb),
+                            '{llm_memory_checkpoint}',
+                            CAST(:checkpoint_json AS jsonb),
+                            true
+                        )::jsonb,
+                        updated_at = :updated_at
+                        WHERE id = :conversation_id
+                        RETURNING id
+                        """),
+                        {
+                            "conversation_id": conversation_id,
+                            "checkpoint_json": json.dumps(checkpoint),
+                            "updated_at": utc_now_aware(),
+                        },
+                    )
+                    if result.first() is None:
+                        return "checkpoint_compare_lost"
 
-                await write_compaction_events(
-                    self,
-                    session,
-                    conversation_id=conversation_id,
-                    events=events,
-                    system_event_part_data=ConversationService._system_event_part_data,
-                )
+                    await write_compaction_events(
+                        self,
+                        session,
+                        conversation_id=conversation_id,
+                        events=events,
+                        system_event_part_data=ConversationService._system_event_part_data,
+                    )
 
-                await session.commit()
-            await notify_conversation_stream_changed(conversation_id)
-            return "checkpoint_written"
+                    await session.commit()
+                await notify_conversation_stream_changed(conversation_id)
+                return "checkpoint_written"
+            return "checkpoint_compare_lost"
         except SQLAlchemyError as e:
             e.add_note(f"Failed source-bound memory checkpoint conversation_id={conversation_id}")
             raise

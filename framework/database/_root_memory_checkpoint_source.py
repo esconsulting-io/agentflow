@@ -14,6 +14,10 @@ from framework.json_types import JsonObject
 from framework.services.system_events import SystemEventKind, build_system_event
 from framework.utils.datetime_utils import utc_now_aware
 
+# How many times a root checkpoint re-verifies its source when the conversation moved between the unlocked
+# verification and the locked compare-and-write.
+CHECKPOINT_SOURCE_ATTEMPTS = 3
+
 
 class _PartWriter(Protocol):
     def _apply_part_updates(self, row: ConversationPart, updates: dict[str, Any]) -> bool: ...

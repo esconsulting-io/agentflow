@@ -107,6 +107,11 @@ from framework.llm.providers.bedrock_identity import (
     resolve_platform_bedrock_identity,
 )
 from framework.llm.reasoning import agent_turn_reasoning
+from framework.llm.tenant_default_models import (
+    _TENANT_CONFIG_SINGLETON_ID,
+    TenantProviderConfigurationSnapshot,
+    set_credentialed_default,
+)
 from framework.llm.tenant_llm_types import OpenRouterLiteLLMParams, ResolvedAgentLlmConfig
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
@@ -130,7 +135,6 @@ _KEY_CACHE_TTL = 30  # seconds — short TTL for decrypted API keys (security-se
 _KEY_CACHE_MAX = 1000
 _LOCAL_DEVELOPMENT_BEDROCK_REGION = "us-west-2"
 _BEDROCK_REGION_ENV_NAMES = ("AWS_REGION_NAME", "AWS_REGION", "AWS_DEFAULT_REGION")
-_TENANT_CONFIG_SINGLETON_ID = "00000000-0000-0000-0000-000000000001"
 _POLICY_CAPABILITY_NAMES = ("vision", "tool calling", "JSON object responses", "strict JSON-schema responses")
 _RATE_CARD_OPERATION_BY_MODEL_CATEGORY = {
     "chat": "chat_completion",
@@ -327,14 +331,6 @@ class TenantModelPolicy:
         if not self.is_provider_enabled(provider) or model in self.disabled_models:
             return False
         return model in (self.allowed_models if self.uses_byo else self.enabled_models)
-
-
-@dataclass(frozen=True)
-class TenantProviderConfigurationSnapshot:
-    """Already-read provider rows owned by one tenant catalog request."""
-
-    tenant_id: str
-    configurations: tuple[LLMConfigurationModel, ...]
 
 
 @dataclass(frozen=True)
@@ -1848,50 +1844,22 @@ class TenantLLMService:
         ``None`` clears it; an image call without a model is then refused until an admin sets one.
         """
         normalized = validate_image_generation_model_id(model) if model is not None else None
-        async with self._tenant_scope(tenant_id, session, write=True) as session:
-            policy_state = await self._lock_model_policy_state_in_session(session)
-            if normalized is not None:
-                result = await session.execute(
-                    sa.select(LLMConfigurationModel).where(
-                        sa.and_(
-                            LLMConfigurationModel.live(),
-                        )
-                    )
-                )
-                configs = list(result.scalars().all())
-                policy = self._with_model_availability(
-                    await self._build_model_policy_from_configs(policy_state.mode, configs),
-                    disabled_providers=policy_state.disabled_providers,
-                    enabled_models=policy_state.enabled_models,
-                    disabled_models=policy_state.disabled_models,
-                    enabled_embedding_models=policy_state.enabled_embedding_models,
-                )
-                if not policy.is_model_enabled(normalized):
-                    raise ValueError(f"Model {normalized!r} is not available in this tenant.")
-                credentials = await self.resolve_litellm_credentials(
-                    tenant_id,
-                    normalized,
-                    credential_mode=policy.mode,
-                    provider_snapshot=TenantProviderConfigurationSnapshot(tenant_id, tuple(configs)),
-                )
-                if not credentials.params.get("api_key"):
-                    raise ValueError(f"Configure credentials for image model {normalized!r} before selecting it.")
-            await session.execute(
-                sa.text(
-                    """
-                    UPDATE tenant_config
-                    SET default_image_generation_model = :model,
-                        updated_by_user_id = :updated_by,
-                        updated_at = NOW()
-                    WHERE id = CAST(:id AS UUID)
-                    """
-                ),
-                {
-                    "id": _TENANT_CONFIG_SINGLETON_ID,
-                    "model": normalized,
-                    "updated_by": updated_by,
-                },
-            )
+
+        def require_enabled(policy: TenantModelPolicy, selected: str) -> None:
+            if not policy.is_model_enabled(selected):
+                raise ValueError(f"Model {selected!r} is not available in this tenant.")
+
+        await set_credentialed_default(
+            self,
+            tenant_id,
+            normalized,
+            configs_in_platform_mode=True,
+            require_enabled=require_enabled,
+            missing_key_message=f"Configure credentials for image model {normalized!r} before selecting it.",
+            column="default_image_generation_model",
+            updated_by=updated_by,
+            session=session,
+        )
         return normalized
 
     async def set_default_decision_model(
@@ -1900,20 +1868,22 @@ class TenantLLMService:
         """Set or clear the enabled, credentialed native decision default atomically with model policy."""
         if model is not None:
             validate_decision_model_id(model)
-        async with self._tenant_scope(tenant_id, session, write=True) as session:
-            state = await self._lock_model_policy_state_in_session(session)
-            policy = await self._get_model_policy_in_session(session, state)
-            if model is not None:
-                if not policy.is_model_enabled(model):
-                    raise ValueError("The default decision model must be enabled and allowed")
-                credentials = await self.resolve_litellm_credentials(tenant_id, model, credential_mode=policy.mode)
-                if not credentials.params.get("api_key"):
-                    raise ValueError("Configure OpenRouter credentials before selecting a decision default")
-            await session.execute(
-                sa.update(TenantConfigModel)
-                .where(TenantConfigModel.id == uuid.UUID(_TENANT_CONFIG_SINGLETON_ID))
-                .values(default_decision_model=model, updated_by_user_id=updated_by, updated_at=datetime.now(UTC))
-            )
+
+        def require_enabled(policy: TenantModelPolicy, selected: str) -> None:
+            if not policy.is_model_enabled(selected):
+                raise ValueError("The default decision model must be enabled and allowed")
+
+        await set_credentialed_default(
+            self,
+            tenant_id,
+            model,
+            configs_in_platform_mode=False,
+            require_enabled=require_enabled,
+            missing_key_message="Configure OpenRouter credentials before selecting a decision default",
+            column="default_decision_model",
+            updated_by=updated_by,
+            session=session,
+        )
         return model
 
     async def resolve_model(
