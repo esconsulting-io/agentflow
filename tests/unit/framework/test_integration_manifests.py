@@ -325,7 +325,7 @@ def test_customer_manifest_registration_updates_external_key_catalog(monkeypatch
         "EXTERNAL_API_KEY_PROVIDERS",
         dict(manifests_module.EXTERNAL_API_KEY_PROVIDERS),
     )
-    monkeypatch.setattr(manifests_module, "_KEY_ID_TO_LOCATION", dict(manifests_module._KEY_ID_TO_LOCATION))
+    monkeypatch.setattr(manifests_module, "INTEGRATION_KEY_LOCATIONS", dict(manifests_module.INTEGRATION_KEY_LOCATIONS))
     manifest = IntegrationManifest(
         provider_id="customer_crm",
         display_name="Customer CRM",
@@ -350,7 +350,7 @@ def test_customer_manifest_registration_updates_external_key_catalog(monkeypatch
 
     assert manifests_module.INTEGRATION_MANIFESTS["customer_crm"] is manifest
     assert manifests_module.EXTERNAL_API_KEY_PROVIDERS["customer_crm_api_key"].env_vars == ("CUSTOMER_CRM_API_KEY",)
-    assert manifests_module._KEY_ID_TO_LOCATION["customer_crm_api_key"] == ("customer_crm", "api_key")
+    assert manifests_module.INTEGRATION_KEY_LOCATIONS["customer_crm_api_key"] == ("customer_crm", "api_key")
 
     with pytest.raises(ValueError, match="already registered"):
         register_integration_manifest(manifest)

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import Mock
 
 import pytest
 
@@ -30,6 +30,7 @@ class _RecordingSession:
         self.added: list[object] = []
         self.committed = False
         self.existing = existing
+        self.lock_keys: list[str] = []
 
     async def __aenter__(self) -> _RecordingSession:
         return self
@@ -43,7 +44,11 @@ class _RecordingSession:
     async def get(self, _model, _agent_id: str, *, with_for_update=False, populate_existing=False) -> Agent | None:
         return self.existing
 
-    async def execute(self, _stmt):
+    async def execute(self, stmt, params=None):
+        # The only statement allowed before the name check is the agent's row advisory lock.
+        if "pg_advisory_xact_lock" in str(stmt):
+            self.lock_keys.extend(params["lock_keys"])
+            return None
         raise AssertionError("reserved names must be rejected before querying")
 
     async def commit(self) -> None:
@@ -104,6 +109,7 @@ async def test_create_agent_rejects_reserved_usage_name(reserved):
     with pytest.raises(ValueError, match="reserved"):
         await catalog.create_agent(_config(reserved))
     assert catalog.session.added == []
+    assert catalog.session.lock_keys == []
     assert catalog.session.committed is False
 
 
@@ -118,9 +124,8 @@ async def test_reserved_names_match_usage_buckets():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reserved", ["System", "system", "Maintenance", "maintenance"])
-async def test_update_agent_rejects_renaming_to_reserved_usage_name(monkeypatch, reserved):
+async def test_update_agent_rejects_renaming_to_reserved_usage_name(reserved):
     """Renaming cannot bypass the reservation enforced during creation."""
-    monkeypatch.setattr("framework.database._agent_catalog_mixin.acquire_locks", AsyncMock())
     existing = Agent(id="00000000-0000-4000-8000-000000000abc", name="Helper")
     catalog = _Catalog(existing)
 

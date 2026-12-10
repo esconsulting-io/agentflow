@@ -14,6 +14,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import timedelta
 import json
+from types import SimpleNamespace
 from typing import Any
 import uuid
 
@@ -33,6 +34,7 @@ from framework.mcp.service import McpService
 from framework.mcp.token_refresh import (
     McpReauthRequiredError,
     McpTokenRefreshError,
+    oauth_refresh_lock_key,
     oauth_token_needs_refresh,
     refresh_oauth_credential,
 )
@@ -186,6 +188,23 @@ def _credential(
     )
 
 
+class _FakeRefreshSession:
+    """Stands in for the database session a refresh opens when the caller passes none."""
+
+    async def __aenter__(self) -> _FakeRefreshSession:
+        return self
+
+    async def __aexit__(self, *_exc: object) -> None:
+        return None
+
+    async def commit(self) -> None:
+        return None
+
+
+async def _fake_refresh_database() -> Any:
+    return SimpleNamespace(async_session_factory=_FakeRefreshSession)
+
+
 class _FakeStore:
     """In-memory McpService stand-in keyed by (scope, user_id)."""
 
@@ -193,13 +212,18 @@ class _FakeStore:
         self.by_key: dict[tuple[str, str | None], McpCredentialRecord] = {}
         self.upserts: list[dict[str, Any]] = []
         self.needs_reauth_calls: list[str] = []
+        self.refresh_locks: list[str] = []
+
+    async def record_refresh_lock(self, _session: object, keys: list[str]) -> None:
+        self.refresh_locks.extend(keys)
 
     def put(self, credential: McpCredentialRecord) -> None:
         self.by_key[(credential.credential_scope, credential.user_id)] = credential
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
         store = self
-        monkeypatch.setattr(token_refresh, "_perform_refresh", token_refresh._refresh_credential_after_lock)
+        monkeypatch.setattr(token_refresh, "get_database", _fake_refresh_database)
+        monkeypatch.setattr(token_refresh, "acquire_locks", store.record_refresh_lock)
 
         async def _get_credential(*, server_id, credential_id, user_id, session=None):  # noqa: ANN001
             return next((record for record in store.by_key.values() if record.id == credential_id), None)
@@ -350,6 +374,7 @@ async def test_refresh_rotates_refresh_token_and_persists(monkeypatch: pytest.Mo
     assert refreshed.status == "active"
     assert store.upserts[0]["expected_oauth_grant_id"] == credential.oauth_grant_id
     assert refreshed.oauth_grant_id == credential.oauth_grant_id
+    assert store.refresh_locks == [oauth_refresh_lock_key(credential)]
 
 
 @pytest.mark.protected_behavior("security-0439")

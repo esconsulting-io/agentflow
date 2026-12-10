@@ -12,6 +12,8 @@ from framework.extensions.contributions import (
     ExtensionContributionRegistry,
     extension_contribution_registry,
 )
+from framework.observability.backend import NO_BACKEND, use_observability_backend
+from tests.fixtures.process_settings import configure_process_settings
 
 
 class _AccountResponse(BaseModel):
@@ -238,18 +240,14 @@ async def test_application_lifespan_mounts_routes_registered_during_application_
         return None
 
     snapshot = extension_contribution_registry.snapshot()
-    monkeypatch.setattr(lifespan_module, "_start_observability", lambda: None)
-    monkeypatch.setattr(lifespan_module, "_check_customer_toolkit_sandbox", lambda _app: None)
-    monkeypatch.setattr(lifespan_module, "_prewarm_llm_providers", no_async_cleanup)
+    configure_process_settings(monkeypatch, CUSTOMER_TOOLKITS_ENABLED=False)
+    monkeypatch.setattr("app.lifespan.prewarm_provider_connections", no_async_cleanup)
     monkeypatch.setattr("framework.budget.funder_runtime.start_funder_runtime", no_async_cleanup)
     monkeypatch.setattr("app.lifespan.start_funder_runtime", no_async_cleanup)
     monkeypatch.setattr("framework.budget.funder_runtime.close_funder_runtime", no_async_cleanup)
     monkeypatch.setattr("app.lifespan.close_funder_runtime", no_async_cleanup)
     monkeypatch.setattr(lifespan_module, "resolve_worker_mode", lambda: "web")
     monkeypatch.setattr(lifespan_module, "drain_background_tasks", no_async_cleanup)
-    monkeypatch.setattr(lifespan_module, "_cleanup_knowledge_bases", no_async_cleanup)
-    monkeypatch.setattr(lifespan_module, "_cleanup_services", no_async_cleanup)
-    monkeypatch.setattr(lifespan_module, "_close_shared_http_client", no_async_cleanup)
     monkeypatch.setattr("framework.extensions.shutdown.run_extension_shutdown_hooks", no_async_cleanup)
     monkeypatch.setattr("app.lifespan.run_extension_shutdown_hooks", no_async_cleanup)
     monkeypatch.setattr("framework.bootstrap.startup.get_application", get_application)
@@ -264,9 +262,10 @@ async def test_application_lifespan_mounts_routes_registered_during_application_
     monkeypatch.setattr("app.lifespan.set_agent_registry", lambda _registry: None)
 
     try:
-        async with lifespan_module.lifespan(app):
-            events.append("serving")
-            assert "/api/v1/customer/ready" in app.openapi()["paths"]
+        with use_observability_backend(NO_BACKEND):
+            async with lifespan_module.lifespan(app):
+                events.append("serving")
+                assert "/api/v1/customer/ready" in app.openapi()["paths"]
     finally:
         extension_contribution_registry.restore(snapshot)
 

@@ -1192,7 +1192,7 @@ def test_test_integration_probes_unsaved_credentials_without_persisting(monkeypa
         return probes.httpx.Response(200, json={"status": "ACTIVE"})
 
     monkeypatch.setattr(
-        probes, "_new_client", lambda: probes.httpx.AsyncClient(transport=probes.httpx.MockTransport(handle))
+        probes, "new_probe_client", lambda: probes.httpx.AsyncClient(transport=probes.httpx.MockTransport(handle))
     )
     logged: list[str] = []
     monkeypatch.setattr(integrations.logger, "warning", lambda message, **kwargs: logged.append(f"{message} {kwargs}"))

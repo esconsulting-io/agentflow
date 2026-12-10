@@ -655,7 +655,7 @@ EXTERNAL_API_KEY_PROVIDERS: dict[str, ExternalApiKeyProvider] = {
 }
 
 # allow[ASYNC-3/module-global-state:import-time-registry]: filled by integration and extension registration at startup
-_KEY_ID_TO_LOCATION: dict[str, tuple[str, str]] = {
+INTEGRATION_KEY_LOCATIONS: dict[str, tuple[str, str]] = {
     field.key_id: (manifest.provider_id, field.field_id)
     for manifest in INTEGRATION_MANIFESTS.values()
     if manifest.uses_external_api_keys
@@ -672,7 +672,7 @@ def register_integration_manifest(manifest: IntegrationManifest) -> None:
     if manifest.provider_id in INTEGRATION_MANIFESTS or manifest.provider_id in CONNECTION_PROVIDERS:
         raise ValueError(f"Integration manifest {manifest.provider_id!r} is already registered")
 
-    duplicate_key_ids = sorted(field.key_id for field in manifest.fields if field.key_id in _KEY_ID_TO_LOCATION)
+    duplicate_key_ids = sorted(field.key_id for field in manifest.fields if field.key_id in INTEGRATION_KEY_LOCATIONS)
     if duplicate_key_ids:
         raise ValueError(
             f"Integration manifest {manifest.provider_id!r} reuses registered key ids: {duplicate_key_ids}"
@@ -689,7 +689,7 @@ def register_integration_manifest(manifest: IntegrationManifest) -> None:
             category=manifest.category,
             description=field.description,
         )
-        _KEY_ID_TO_LOCATION[field.key_id] = (manifest.provider_id, field.field_id)
+        INTEGRATION_KEY_LOCATIONS[field.key_id] = (manifest.provider_id, field.field_id)
 
 
 # allow[ASYNC-3/module-global-state:import-time-registry]: filled by integration and extension registration at startup
@@ -836,7 +836,7 @@ def is_integration_provider_id(provider_id: str) -> bool:
 
 def integration_location_for_key_id(key_id: str) -> tuple[str, str]:
     """Map a canonical underlying key id to ``(provider_id, field_id)``."""
-    location = _KEY_ID_TO_LOCATION.get(key_id)
+    location = INTEGRATION_KEY_LOCATIONS.get(key_id)
     if location is None:
         raise ValueError(f"No integration field maps to key id {key_id!r}.")
     return location

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 import json
 from types import SimpleNamespace
 from typing import Any, cast
@@ -240,6 +242,53 @@ def _stored_mcp_configuration(
             "catalog_status": catalog_status,
         },
     }
+
+
+class _ToolInsertSession:
+    """Records the statements ``ToolService`` issues on its own database session."""
+
+    def __init__(self) -> None:
+        self.executions: list[tuple[str, dict[str, Any]]] = []
+        self.commits = 0
+
+    async def __aenter__(self) -> _ToolInsertSession:
+        return self
+
+    async def __aexit__(self, *_exc: object) -> None:
+        return None
+
+    async def execute(self, statement: object, params: dict[str, Any] | None = None) -> None:
+        self.executions.append((str(statement), dict(params or {})))
+
+    async def commit(self) -> None:
+        self.commits += 1
+
+    async def rollback(self) -> None:
+        return None
+
+    @asynccontextmanager
+    async def begin(self) -> AsyncIterator[None]:
+        """An owned transaction commits on a clean exit and rolls back when the block raises."""
+        try:
+            yield
+        except BaseException:
+            await self.rollback()
+            raise
+        await self.commit()
+
+    def inserted_tool_ids(self) -> list[object]:
+        return [params["tool_id"] for sql, params in self.executions if "INSERT INTO tools" in sql]
+
+    def inserted_tool(self) -> dict[str, Any]:
+        (inserted,) = [params for sql, params in self.executions if "INSERT INTO tools" in sql]
+        return inserted
+
+
+def _install_tool_insert_session(monkeypatch: pytest.MonkeyPatch) -> _ToolInsertSession:
+    session = _ToolInsertSession()
+    database = SimpleNamespace(async_session_factory=lambda: session)
+    monkeypatch.setattr("framework.services.tool_service.get_database", AsyncMock(return_value=database))
+    return session
 
 
 def _event_payload(event: Event) -> dict[str, Any]:
@@ -688,15 +737,8 @@ async def test_create_mcp_tool_hydrates_default_approval_before_remote_execution
 ) -> None:
     clear_context()
     async with tenant_context("tenant-a"):
-        saved_tools: list[ToolData] = []
         approver_id = canonical_test_user_id("mcp-admin")
-
-        async def _save_tool(tool: ToolData, *, session=None) -> bool:  # noqa: ANN001
-            assert session is None
-            saved_tools.append(tool)
-            return True
-
-        monkeypatch.setattr(ToolService, "_save_tool", _save_tool)
+        insert_session = _install_tool_insert_session(monkeypatch)
 
         created = await ToolService.create_mcp_tool(
             user_id=approver_id,
@@ -716,7 +758,8 @@ async def test_create_mcp_tool_hydrates_default_approval_before_remote_execution
             },
         )
 
-        assert saved_tools == [created]
+        assert insert_session.inserted_tool_ids() == [created.id]
+        assert insert_session.commits == 1
         assert created.function_code is None
         assert created.source == "mcp_server"
         assert created.available is False
@@ -760,13 +803,7 @@ async def test_tool_service_create_mcp_tool_persists_exact_initial_availability(
     monkeypatch: pytest.MonkeyPatch,
     available: bool,
 ) -> None:
-    saved_tools: list[ToolData] = []
-
-    async def _save_tool(tool: ToolData, *, session=None) -> bool:  # noqa: ANN001
-        saved_tools.append(tool)
-        return True
-
-    monkeypatch.setattr(ToolService, "_save_tool", _save_tool)
+    insert_session = _install_tool_insert_session(monkeypatch)
 
     created = await ToolService.create_mcp_tool(
         user_id="auth0|admin",
@@ -783,7 +820,9 @@ async def test_tool_service_create_mcp_tool_persists_exact_initial_availability(
         available=available,
     )
 
-    assert saved_tools == [created]
+    inserted = insert_session.inserted_tool()
+    assert inserted["tool_id"] == created.id
+    assert (inserted["available"], inserted["archived_at"]) == (available, None)
     assert (created.available, created.archived_at) == (available, None)
 
 

@@ -105,6 +105,27 @@ def _tool_data(*, source: str = "custom", version: int = 1) -> ToolData:
     )
 
 
+def _inserted_tools(session: _FakeSession) -> list[dict[str, object]]:
+    return [params for sql, params in session.executions if "INSERT INTO tools" in sql]
+
+
+def _assert_inserted_exactly(session: _FakeSession, tool: ToolData) -> None:
+    inserted = _inserted_tools(session)
+    assert len(inserted) == 1
+    row = inserted[0]
+    assert row["tool_id"] == tool.id
+    assert row["created_by_user_id"] == tool.created_by_user_id
+    assert row["name"] == tool.name
+    assert row["description"] == tool.description
+    assert row["function_code"] == tool.function_code
+    assert row["source"] == tool.source
+    assert row["available"] == tool.available
+    assert row["archived_at"] == tool.archived_at
+    assert json.loads(str(row["configuration"])) == tool.configuration
+    assert json.loads(str(row["metadata"])) == tool.metadata
+    assert session.commits == 1
+
+
 def _tool_row(*, configuration: dict[str, object] | None = None, metadata: dict[str, object] | None = None):
     return SimpleNamespace(
         id="tool-1",
@@ -136,15 +157,8 @@ async def test_list_tools_by_ids_uses_one_query_and_preserves_requested_order(mo
 
 
 async def test_create_tool_persists_user_tool(monkeypatch: pytest.MonkeyPatch) -> None:
-    saved_tools: list[ToolData] = []
-
-    async def _save_tool(tool: ToolData, *, session=None) -> bool:  # noqa: ANN001
-        assert session is None
-        saved_tools.append(tool)
-        return True
-
-    monkeypatch.setattr(tool_service, "get_database", AsyncMock(return_value=object()))
-    monkeypatch.setattr(ToolService, "_save_tool", _save_tool)
+    session = _FakeSession()
+    monkeypatch.setattr(tool_service, "get_database", AsyncMock(return_value=_FakeDB(session)))
 
     created = await ToolService.create_tool(
         user_id="auth0|user",
@@ -157,7 +171,7 @@ async def test_create_tool_persists_user_tool(monkeypatch: pytest.MonkeyPatch) -
         evictable=True,
     )
 
-    assert saved_tools == [created]
+    _assert_inserted_exactly(session, created)
     assert created.source == "custom"
     assert created.created_by_user_id == "auth0|user"
     assert created.configuration["integration_dependencies"] == [
@@ -180,15 +194,8 @@ async def test_create_tool_persists_user_tool(monkeypatch: pytest.MonkeyPatch) -
 async def test_create_tool_canonicalizes_omitted_integration_dependencies(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    saved_tools: list[ToolData] = []
-
-    async def _save_tool(tool: ToolData, *, session=None) -> bool:  # noqa: ANN001
-        assert session is None
-        saved_tools.append(tool)
-        return True
-
-    monkeypatch.setattr(tool_service, "get_database", AsyncMock(return_value=object()))
-    monkeypatch.setattr(ToolService, "_save_tool", _save_tool)
+    session = _FakeSession()
+    monkeypatch.setattr(tool_service, "get_database", AsyncMock(return_value=_FakeDB(session)))
 
     created = await ToolService.create_tool(
         user_id="auth0|user",
@@ -198,15 +205,13 @@ async def test_create_tool_canonicalizes_omitted_integration_dependencies(
         export_name="custom_lookup",
     )
 
-    assert saved_tools == [created]
+    _assert_inserted_exactly(session, created)
     assert created.configuration["integration_dependencies"] == []
 
 
 async def test_create_tool_rejects_reserved_blocking_before_persistence(monkeypatch: pytest.MonkeyPatch) -> None:
     get_database = AsyncMock()
-    save_tool = AsyncMock()
     monkeypatch.setattr(tool_service, "get_database", get_database)
-    monkeypatch.setattr(ToolService, "_save_tool", save_tool)
 
     with pytest.raises(ValueError, match="parameter 'blocking' is reserved"):
         await ToolService.create_tool(
@@ -222,7 +227,6 @@ async def test_create_tool_rejects_reserved_blocking_before_persistence(monkeypa
         )
 
     get_database.assert_not_awaited()
-    save_tool.assert_not_awaited()
 
 
 async def test_update_tool_keeps_stored_configuration_and_checks_expected_version(

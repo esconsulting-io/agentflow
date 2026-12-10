@@ -79,7 +79,7 @@ def _status_for(integration_id: str, *, source: str = "none") -> IntegrationStat
 
 def _install_status_service(monkeypatch: pytest.MonkeyPatch, statuses: list[IntegrationStatus]) -> AsyncMock:
     load = AsyncMock(return_value=statuses)
-    monkeypatch.setattr(availability, "_load_integration_statuses", load)
+    monkeypatch.setattr(availability, "load_integration_statuses", load)
     return load
 
 
@@ -554,7 +554,7 @@ async def test_tool_availability_snapshot_cancels_shared_external_status_load(
             load_cancelled.set()
             raise
 
-    monkeypatch.setattr(availability, "_load_integration_statuses", load_integration_statuses)
+    monkeypatch.setattr(availability, "load_integration_statuses", load_integration_statuses)
     tool = SimpleNamespace(
         name="search_web",
         integration_dependencies=(ToolIntegrationDependency(provider_id="perplexity", capability="web_search"),),

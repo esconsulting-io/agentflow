@@ -16,6 +16,7 @@ from framework.agents.agent import Agent
 import framework.agents.sub_agent as sub_agent_module
 from framework.agents.sub_agent import SubAgent
 from framework.decorators.sub_agent import sub_agent
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.models.executable import ExecutionContext
 from framework.tools.registry import tool_registry
 
@@ -70,17 +71,18 @@ class TypedHandoffSubAgentForTest(SubAgent):
 @pytest.mark.parametrize("implementation", [SubAgent, TypedHandoffSubAgentForTest])
 def test_catalog_schema_generation_is_bounded_by_implementation_not_agent_count(monkeypatch, implementation):
     """Large catalogs retain exact schemas without rebuilding one Pydantic model per agent."""
-    build = sub_agent_module._input_schema_openai
-    expected = build(implementation, "Actual catalog agent")
+    expected = sub_agent_module._input_schema_openai(implementation, "Actual catalog agent")
+    clean_schema = sub_agent_module.get_parameter_schema_clean
     builds = 0
 
-    def counted_build(selected, name):
+    def counted_clean_schema(model):
+        # Every schema compilation cleans exactly one generated Pydantic model.
         nonlocal builds
         builds += 1
-        return build(selected, name)
+        return clean_schema(model)
 
     sub_agent_module._catalog_input_schema_openai.cache_clear()
-    monkeypatch.setattr(sub_agent_module, "_input_schema_openai", counted_build)
+    monkeypatch.setattr(sub_agent_module, "get_parameter_schema_clean", counted_clean_schema)
     try:
         # More than the old 512-entry cache: a second ordered listing used to thrash it again.
         for _ in range(2):
@@ -333,17 +335,26 @@ class TestSubAgentCapabilityParameters:
             {"type": "image_url", "image_url": {"url": "https://example.com/chart.png"}},
         ]
 
-        async def fake_do(self, input, context, **kwargs):  # noqa: ARG001
+        class _StopAfterHandoff(Exception):
+            pass
+
+        async def fake_prepare_delegated_knowledge(agent_id, retrieval_options, input, request_context, **kwargs):  # noqa: ARG001
+            # The delegated parent loop hands the run input to retrieval before anything else reads it.
             captured["input"] = input
-            if False:
-                yield
+            raise _StopAfterHandoff
 
-        monkeypatch.setattr(Agent, "_do", fake_do)
-        sub = TypedHandoffSubAgentForTest()
+        monkeypatch.setattr(
+            "framework.knowledge.delegated_retrieval.prepare_delegated_knowledge", fake_prepare_delegated_knowledge
+        )
+        sub = TypedHandoffSubAgentForTest(llm_service=Mock())
+        request_context = RuntimeContext(agent_invocation_mode=AgentInvocationMode.DELEGATED, memory_enabled=False)
 
-        events = [event async for event in sub._do(content_parts, ExecutionContext(call_id="call_1"))]
+        with pytest.raises(_StopAfterHandoff):
+            async for _event in sub._do(
+                content_parts, ExecutionContext(call_id="call_1"), request_context=request_context
+            ):
+                pass
 
-        assert events == []
         assert captured["input"] is content_parts
 
     @pytest.mark.asyncio
@@ -418,11 +429,12 @@ class TestSubAgentCapabilityParameters:
 
 
 def test_fresh_sub_agent_instances_reuse_schema_compilation_with_independent_definitions(monkeypatch):
-    from framework.agents.sub_agent import _catalog_input_schema_openai, _input_schema_openai
+    from framework.agents.sub_agent import _catalog_input_schema_openai
+    from framework.tools.clean_validation import get_parameter_schema_clean
 
     _catalog_input_schema_openai.cache_clear()
-    compile_schema = Mock(wraps=_input_schema_openai)
-    monkeypatch.setattr("framework.agents.sub_agent._input_schema_openai", compile_schema)
+    compile_schema = Mock(wraps=get_parameter_schema_clean)
+    monkeypatch.setattr("framework.agents.sub_agent.get_parameter_schema_clean", compile_schema)
     first = TypedHandoffSubAgentForTest().get_tool_definition()
     second = TypedHandoffSubAgentForTest().get_tool_definition()
     assert first == second

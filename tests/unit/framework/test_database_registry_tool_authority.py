@@ -730,6 +730,11 @@ async def test_cached_runtime_rebuilds_when_required_child_integration_disappear
 
     with (
         patch("framework.agents.database_registry.AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True),
-        patch.object(AgentFactory, "_filter_available_sub_agents", AsyncMock(return_value=[])),
+        patch("framework.agents.agent_factory.AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True),
+        patch(
+            "framework.integrations.availability.agent_available_for_integrations",
+            AsyncMock(return_value=False),
+        ) as child_availability,
     ):
         assert not await _cached_agent_integration_availability_is_current(cached, live, relationships)
+    child_availability.assert_awaited_once()

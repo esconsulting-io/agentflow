@@ -580,17 +580,17 @@ async def test_shared_sub_agent_built_once_per_tree(monkeypatch):
 
     monkeypatch.setattr("framework.agents.agent_factory.get_database", _get_database)
 
-    original_build_from_db = AgentFactory._build_from_db
     build_counts: dict[str, int] = {}
 
-    async def _counting_build_from_db(agent_id: str, *args, **kwargs):
-        # ``_build_from_db`` is the real construction path; ``create_from_db``
-        # is the de-dup wrapper that may be *called* many times but must only
+    class _CountingSubAgent(SubAgent):
+        # User-created agents are constructed as the factory's ``SubAgent``;
+        # ``create_from_db`` may be *called* many times per id but must only
         # let one construction through per id per tree.
-        build_counts[agent_id] = build_counts.get(agent_id, 0) + 1
-        return await original_build_from_db(agent_id, *args, **kwargs)
+        def __init__(self, config: AgentConfig, **kwargs: Any) -> None:
+            build_counts[config.id] = build_counts.get(config.id, 0) + 1
+            super().__init__(config=config, **kwargs)
 
-    monkeypatch.setattr(AgentFactory, "_build_from_db", staticmethod(_counting_build_from_db))
+    monkeypatch.setattr("framework.agents.agent_factory.SubAgent", _CountingSubAgent)
 
     parent = await AgentFactory.create_from_db("parent")
 
@@ -610,16 +610,20 @@ async def test_cancelled_waiter_does_not_cancel_shared_build_task(monkeypatch):
     """Cancelling one waiter must not cancel the per-tree task shared by others."""
     started = asyncio.Event()
     release = asyncio.Event()
-    build_counts: dict[str, int] = {}
-    built_agent = object()
+    db = _FakeDB()
+    db.agents["shared"] = AgentConfig(id="shared", name="Shared", is_system_agent=False, metadata={})
+    db.session = _FakeSession(relationships={"shared": []})
+    database_reads = 0
 
-    async def _slow_build_from_db(agent_id: str, *args, **kwargs):
-        build_counts[agent_id] = build_counts.get(agent_id, 0) + 1
+    async def _slow_get_database():
+        # Every build starts by acquiring the database; hold the shared build there.
+        nonlocal database_reads
+        database_reads += 1
         started.set()
         await release.wait()
-        return built_agent
+        return db
 
-    monkeypatch.setattr(AgentFactory, "_build_from_db", staticmethod(_slow_build_from_db))
+    monkeypatch.setattr("framework.agents.agent_factory.get_database", _slow_get_database)
 
     build_cache = {}
     first = asyncio.create_task(AgentFactory.create_from_db("shared", _build_cache=build_cache))
@@ -635,5 +639,7 @@ async def test_cancelled_waiter_does_not_cancel_shared_build_task(monkeypatch):
 
     assert not shared_task.cancelled()
     release.set()
-    assert await second is built_agent
-    assert build_counts == {"shared": 1}
+    built_agent = await second
+    assert built_agent is shared_task.result()
+    assert built_agent._db_agent_id == "shared"
+    assert database_reads == 1

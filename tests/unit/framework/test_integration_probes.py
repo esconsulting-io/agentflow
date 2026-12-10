@@ -1,7 +1,7 @@
 """Unit tests for per-provider live connection probes.
 
 httpx is not actually called: each probe acquires its client through
-``framework.integrations.probes._new_client``, so we monkeypatch that factory
+``framework.integrations.probes.new_probe_client``, so we monkeypatch that factory
 with a recording fake that returns canned :class:`httpx.Response` objects (or
 raises a transport error). This keeps the tests offline and deterministic while
 still exercising the real status-classification, reddit token handling, and
@@ -82,7 +82,7 @@ class _RecordingClient:
 def _install_client(monkeypatch, *, response: _FakeResponse | None = None, exc: Exception | None = None):
     """Patch the probe client factory and hand back the recording client."""
     client = _RecordingClient(response=response, exc=exc)
-    monkeypatch.setattr(probes, "_new_client", lambda: client)
+    monkeypatch.setattr(probes, "new_probe_client", lambda: client)
     return client
 
 

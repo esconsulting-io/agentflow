@@ -166,7 +166,7 @@ class McpCatalogManifest:
         return "discover"
 
 
-_MANIFESTS_DIR = Path(__file__).with_name("catalog_manifests")
+MCP_CATALOG_MANIFESTS_DIR = Path(__file__).with_name("catalog_manifests")
 _REQUIRED_MANIFEST_FIELDS: frozenset[str] = frozenset(
     {
         "catalog_id",
@@ -230,7 +230,7 @@ def _validate_manifest_payload(path: Path, payload: object) -> dict[str, Any]:
 
 def _load_mcp_catalog_manifests() -> dict[str, McpCatalogManifest]:
     manifests: dict[str, McpCatalogManifest] = {}
-    for path in sorted(_MANIFESTS_DIR.glob("*.yaml")):
+    for path in sorted(MCP_CATALOG_MANIFESTS_DIR.glob("*.yaml")):
         source = path.read_text(encoding="utf-8")
         node = yaml.compose(source)
         if isinstance(node, yaml.MappingNode):

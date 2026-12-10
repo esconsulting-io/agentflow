@@ -669,7 +669,7 @@ extension = AgentFlowExtension(id="customer", version="1.2.3", register=register
 
     manifest_snapshot = dict(manifests.INTEGRATION_MANIFESTS)
     external_key_snapshot = dict(manifests.EXTERNAL_API_KEY_PROVIDERS)
-    key_location_snapshot = dict(manifests._KEY_ID_TO_LOCATION)
+    key_location_snapshot = dict(manifests.INTEGRATION_KEY_LOCATIONS)
     probe_snapshot = dict(probes.INTEGRATION_PROBES)
 
     try:
@@ -718,8 +718,8 @@ extension = AgentFlowExtension(id="customer", version="1.2.3", register=register
         manifests.INTEGRATION_MANIFESTS.update(manifest_snapshot)
         manifests.EXTERNAL_API_KEY_PROVIDERS.clear()
         manifests.EXTERNAL_API_KEY_PROVIDERS.update(external_key_snapshot)
-        manifests._KEY_ID_TO_LOCATION.clear()
-        manifests._KEY_ID_TO_LOCATION.update(key_location_snapshot)
+        manifests.INTEGRATION_KEY_LOCATIONS.clear()
+        manifests.INTEGRATION_KEY_LOCATIONS.update(key_location_snapshot)
         probes.INTEGRATION_PROBES.clear()
         probes.INTEGRATION_PROBES.update(probe_snapshot)
         _remove_modules("customer_extension")

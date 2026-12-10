@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from html import escape
 from typing import Any, Protocol, TypedDict, runtime_checkable
 
@@ -184,6 +184,17 @@ class PlaceholderMentionProvider(MentionSearchProvider):
 
 # allow[ASYNC-3/module-global-state:import-time-registry]: filled by core and extension provider registration at startup
 _PROVIDERS: dict[str, MentionSearchProvider] = {"static": StaticOptionsMentionProvider()}
+
+
+def snapshot_mention_providers() -> dict[str, MentionSearchProvider]:
+    """A copy of the provider registry, to hand back to ``restore_mention_providers``."""
+    return dict(_PROVIDERS)
+
+
+def restore_mention_providers(snapshot: Mapping[str, MentionSearchProvider]) -> None:
+    """Replace the provider registry with ``snapshot`` (undoes a failed extension import; isolates tests)."""
+    _PROVIDERS.clear()
+    _PROVIDERS.update(snapshot)
 
 
 def is_mention_provider_registered(provider_key: str) -> bool:

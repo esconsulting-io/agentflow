@@ -298,10 +298,10 @@ async def test_readiness_checks_all_lineages_in_one_query(
     database = SimpleNamespace(async_session_factory=lambda: session)
     monkeypatch.setattr(connection_module, "build_migration_plan", lambda: plan)
 
-    async def readiness_database():
+    async def get_database():
         return database
 
-    monkeypatch.setattr(connection_module, "_readiness_database", readiness_database)
+    monkeypatch.setattr(connection_module, "get_database", get_database)
 
     assert await connection_module.check_migrations_current() is expected
     assert len(session.statements) == 1
@@ -330,9 +330,9 @@ async def test_readiness_accepts_newer_unknown_head_but_rejects_known_old_head(
     database = SimpleNamespace(async_session_factory=lambda: session)
     monkeypatch.setattr(connection_module, "build_migration_plan", lambda: plan)
 
-    async def readiness_database():
+    async def get_database():
         return database
 
-    monkeypatch.setattr(connection_module, "_readiness_database", readiness_database)
+    monkeypatch.setattr(connection_module, "get_database", get_database)
 
     assert await connection_module.check_migrations_current() is expected

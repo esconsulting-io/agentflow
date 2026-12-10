@@ -141,6 +141,28 @@ class _MentionDiscovery:
 _discovery = _MentionDiscovery()
 
 
+@dataclass(frozen=True)
+class MentionDefinitionSnapshot:
+    """The registered mention definitions and where each came from."""
+
+    definitions: dict[str, MentionDefinition] = field(default_factory=dict)
+    sources: dict[str, tuple[str, str]] = field(default_factory=dict)
+
+
+def snapshot_mention_definitions() -> MentionDefinitionSnapshot:
+    """A copy of the definition registry, to hand back to ``restore_mention_definitions``."""
+    return MentionDefinitionSnapshot(definitions=dict(_DEFINITIONS), sources=dict(_DEFINITION_SOURCES))
+
+
+def restore_mention_definitions(snapshot: MentionDefinitionSnapshot) -> None:
+    """Replace the definition registry with ``snapshot`` and refresh the read views."""
+    _DEFINITIONS.clear()
+    _DEFINITIONS.update(snapshot.definitions)
+    _DEFINITION_SOURCES.clear()
+    _DEFINITION_SOURCES.update(snapshot.sources)
+    _refresh_caches()
+
+
 def _refresh_caches() -> None:
     _discovery.refresh(_DEFINITIONS)
 
@@ -259,9 +281,8 @@ def _import_mention_module(
     if module_name in sys.modules:
         result.loaded_modules.append(str(path))
         return
-    definitions_before = dict(_DEFINITIONS)
-    sources_before = dict(_DEFINITION_SOURCES)
-    providers_before = dict(providers._PROVIDERS)
+    definitions_before = snapshot_mention_definitions()
+    providers_before = providers.snapshot_mention_providers()
     token = _current_definition_source.set(ContentSource(source_layer, path))
     try:
         spec = importlib.util.spec_from_file_location(module_name, path)
@@ -273,13 +294,8 @@ def _import_mention_module(
         result.loaded_modules.append(str(path))
     except BaseException:
         sys.modules.pop(module_name, None)
-        _DEFINITIONS.clear()
-        _DEFINITIONS.update(definitions_before)
-        _DEFINITION_SOURCES.clear()
-        _DEFINITION_SOURCES.update(sources_before)
-        providers._PROVIDERS.clear()
-        providers._PROVIDERS.update(providers_before)
-        _refresh_caches()
+        providers.restore_mention_providers(providers_before)
+        restore_mention_definitions(definitions_before)
         raise
     finally:
         _current_definition_source.reset(token)

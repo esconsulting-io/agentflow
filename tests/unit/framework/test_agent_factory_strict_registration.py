@@ -229,28 +229,12 @@ async def test_create_from_db_keeps_disabled_capability_out_of_tool_manager(monk
             ),
         )
         monkeypatch.setattr(
-            "framework.agents.agent_factory.AgentFactory._resolve_assignment_tools",
-            AsyncMock(return_value=[normal_tool]),
+            "framework.tools.assigned_catalog.resolve_assigned_tools",
+            AsyncMock(return_value=([normal_tool], [normal_tool])),
         )
         monkeypatch.setattr(
             "framework.agents.agent_factory.AgentFactory.ensure_implementations_registered",
             lambda: None,
-        )
-        monkeypatch.setattr(
-            "framework.agents.agent_factory.AgentFactory._load_tool_catalog_approval_defaults",
-            AsyncMock(return_value=None),
-        )
-        monkeypatch.setattr(
-            "framework.agents.agent_factory.AgentFactory._load_tool_config_overrides",
-            AsyncMock(return_value=None),
-        )
-        monkeypatch.setattr(
-            "framework.agents.agent_factory.AgentFactory._load_agent_knowledge_bases",
-            AsyncMock(return_value=None),
-        )
-        monkeypatch.setattr(
-            "framework.agents.agent_factory.AgentFactory._load_sub_agents",
-            AsyncMock(return_value=None),
         )
 
         agent = await AgentFactory.create_from_db("agent_123")
@@ -428,7 +412,7 @@ async def test_create_from_db_registers_new_customer_tool_from_tenant_registry(m
         is_system_agent=True,
     )
     mock_db = SimpleNamespace(get_agent=AsyncMock(return_value=agent_data))
-    assignment_resolver = AsyncMock(return_value=[customer_tool])
+    assignment_resolver = AsyncMock(return_value=([customer_tool], [customer_tool]))
     original_implementations = AgentFactory.list_implementations()
 
     try:
@@ -452,28 +436,12 @@ async def test_create_from_db_registers_new_customer_tool_from_tenant_registry(m
             ),
         )
         monkeypatch.setattr(
-            "framework.agents.agent_factory.AgentFactory._resolve_assignment_tools",
+            "framework.tools.assigned_catalog.resolve_assigned_tools",
             assignment_resolver,
         )
         monkeypatch.setattr(
             "framework.agents.agent_factory.AgentFactory.ensure_implementations_registered",
             lambda: None,
-        )
-        monkeypatch.setattr(
-            "framework.agents.agent_factory.AgentFactory._load_tool_catalog_approval_defaults",
-            AsyncMock(return_value=None),
-        )
-        monkeypatch.setattr(
-            "framework.agents.agent_factory.AgentFactory._load_tool_config_overrides",
-            AsyncMock(return_value=None),
-        )
-        monkeypatch.setattr(
-            "framework.agents.agent_factory.AgentFactory._load_agent_knowledge_bases",
-            AsyncMock(return_value=None),
-        )
-        monkeypatch.setattr(
-            "framework.agents.agent_factory.AgentFactory._load_sub_agents",
-            AsyncMock(return_value=None),
         )
 
         agent = await AgentFactory.create_from_db("agent_123")

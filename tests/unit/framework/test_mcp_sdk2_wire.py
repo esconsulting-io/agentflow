@@ -9,7 +9,18 @@ import pytest
 
 from framework.mcp import client as client_module
 from framework.mcp.client import McpClientError, McpRequestTimeoutError
-from tests.fixtures.mcp_wire import SCHEMA, wire
+from tests.fixtures.mcp_wire import SCHEMA, RecordingTransport, wire
+
+
+class _CloseRecordingTransport(RecordingTransport):
+    """One MCP client's transport; records whether that client closed it, leaving the shared wire open."""
+
+    def __init__(self, inner: httpx2.AsyncBaseTransport) -> None:
+        super().__init__(inner)
+        self.closed = False
+
+    async def aclose(self) -> None:
+        self.closed = True
 
 
 @pytest.mark.parametrize("version", ["2025-11-25", "2026-07-28"])
@@ -194,15 +205,15 @@ async def test_pagination_deadline_closes_transport(monkeypatch):
         await asyncio.Event().wait()
 
     async with wire(monkeypatch, list_handler=list_handler) as (client, _calls, _requests):
-        factory = client_module._create_mcp_http_client
-        clients = []
+        routed_transport = client_module.public_http2_transport
+        transports: list[_CloseRecordingTransport] = []
 
-        def create(**kwargs):
-            result = factory(**kwargs)
-            clients.append(result)
-            return result
+        def per_client_transport():
+            transport = _CloseRecordingTransport(routed_transport())
+            transports.append(transport)
+            return transport
 
-        monkeypatch.setattr(client_module, "_create_mcp_http_client", create)
+        monkeypatch.setattr(client_module, "public_http2_transport", per_client_transport)
         monkeypatch.setattr(
             client_module,
             "asyncio",
@@ -210,7 +221,8 @@ async def test_pagination_deadline_closes_transport(monkeypatch):
         )
         with pytest.raises(McpRequestTimeoutError):
             await client.discover("https://wire.example/mcp")
-        assert started.is_set() and all(http.is_closed for http in clients)
+        # Closing an HTTP client closes its transport, so every client the timed-out discovery opened was closed.
+        assert started.is_set() and transports and all(transport.closed for transport in transports)
 
 
 @pytest.mark.parametrize(

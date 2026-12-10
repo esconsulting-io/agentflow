@@ -79,10 +79,10 @@ def test_compact_error_serialization_redacts_secrets():
 def test_serialization_failure_redacts_fallback_error(monkeypatch):
     fake_api_key = "sk-live-fallback-error-secret-1234567890"  # pragma: allowlist secret
 
-    def fail_bound_payload(*_args, **_kwargs):
+    def fail_bound_result(*_args, **_kwargs):
         raise RuntimeError(f"api_key={fake_api_key}")
 
-    monkeypatch.setattr(result_serialization, "_bound_payload_for_history", fail_bound_payload)
+    monkeypatch.setattr(result_serialization, "bound_result", fail_bound_result)
 
     decoded = json.loads(tool_result_to_json_string({"value": "x"}, tool_name="fallback_fixture"))
 

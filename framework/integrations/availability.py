@@ -251,11 +251,11 @@ async def _integration_display_name(integration_id: str, tenant_id: str | None) 
 async def _get_external_integration_statuses(tenant_id: str | None) -> list[IntegrationStatus]:
     return await resolve_request_cached_integration_availability(
         ("external_statuses", tenant_id or ""),
-        lambda: _load_integration_statuses(tenant_id),
+        lambda: load_integration_statuses(tenant_id),
     )
 
 
-async def _load_integration_statuses(tenant_id: str | None) -> list[IntegrationStatus]:
+async def load_integration_statuses(tenant_id: str | None) -> list[IntegrationStatus]:
     """The workspace's key state per manifest; without a tenant there is no workspace, so no key is configured."""
     if tenant_id is None:
         return integration_statuses([])
@@ -652,6 +652,7 @@ __all__ = [
     "IntegrationAvailabilityResolver",
     "IntegrationDependencyAvailabilityResolver",
     "filter_required_integration_tools",
+    "load_integration_statuses",
     "get_integration_availability",
     "get_integration_dependency_availability",
     "toolkit_integration_dependencies",

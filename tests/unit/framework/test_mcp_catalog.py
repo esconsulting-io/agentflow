@@ -29,7 +29,7 @@ def test_mcp_catalog_has_expected_candidate_set_and_stable_order() -> None:
 
 
 def test_mcp_catalog_uses_one_manifest_file_per_provider() -> None:
-    manifest_dir = mcp_catalog._MANIFESTS_DIR
+    manifest_dir = mcp_catalog.MCP_CATALOG_MANIFESTS_DIR
     manifest_files = sorted(path for path in manifest_dir.glob("*.yaml"))
 
     assert manifest_files
@@ -41,7 +41,7 @@ def test_mcp_catalog_loads_manifests_lazily_and_fails_on_access(
     tmp_path,
 ) -> None:
     mcp_catalog._get_mcp_catalog_manifests.cache_clear()
-    monkeypatch.setattr(mcp_catalog, "_MANIFESTS_DIR", tmp_path)
+    monkeypatch.setattr(mcp_catalog, "MCP_CATALOG_MANIFESTS_DIR", tmp_path)
 
     with pytest.raises(ValueError, match="MCP catalog must include at least one manifest"):
         list_mcp_catalog_manifests()
@@ -100,8 +100,8 @@ def test_mcp_catalog_records_validation_notes_and_official_sources() -> None:
 
 
 def test_catalog_rejects_duplicate_yaml_fields(monkeypatch, tmp_path):
-    source = (mcp_catalog._MANIFESTS_DIR / "linear.yaml").read_text()
+    source = (mcp_catalog.MCP_CATALOG_MANIFESTS_DIR / "linear.yaml").read_text()
     (tmp_path / "linear.yaml").write_text(source + "\nsummary: silently replaced summary\n")
-    monkeypatch.setattr(mcp_catalog, "_MANIFESTS_DIR", tmp_path)
+    monkeypatch.setattr(mcp_catalog, "MCP_CATALOG_MANIFESTS_DIR", tmp_path)
     with pytest.raises(ValueError, match="Duplicate MCP catalog field"):
         mcp_catalog._load_mcp_catalog_manifests()

@@ -1874,13 +1874,13 @@ async def test_prepare_run_closes_llmobs_span_when_run_state_build_raises(monkey
         lambda *args, **kwargs: _RecordingHandle(),  # noqa: ARG005 — patched signature
     )
 
-    # Force ``_RunState(...)`` to raise — simulates any failure between
-    # the span open and the return (TurnState init, dataclass field
-    # default raising, etc.).
-    def _raising_run_state(*args, **kwargs):  # noqa: ARG001
+    # Force the run-state build to raise: ``TurnState()`` is evaluated
+    # inside the guarded ``_RunState(...)`` call, between the span open and
+    # the return, like any other failure while building the run state.
+    def _raising_turn_state(*args, **kwargs):  # noqa: ARG001
         raise RuntimeError("simulated _RunState build failure")
 
-    monkeypatch.setattr("framework.agents.agent._RunState", _raising_run_state)
+    monkeypatch.setattr("framework.agents.agent.TurnState", _raising_turn_state)
 
     with pytest.raises(RuntimeError, match="simulated _RunState build failure"):
         async for _event in agent._do(input="hi", context=context):

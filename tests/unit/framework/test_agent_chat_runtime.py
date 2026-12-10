@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import timedelta
+import itertools
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
@@ -11,7 +12,6 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from framework.database.errors import DatabaseBusyError
 from framework.execution import request_lock as request_dedup_module
-from framework.execution.request_lock import RequestLockLease
 from framework.models.executable import Event, EventMetadata, EventType
 from framework.services import agent_chat_runtime
 from framework.services.execution_contract import (
@@ -647,7 +647,6 @@ def test_derive_run_status_ignores_child_end_error_when_root_completes() -> None
 async def test_consume_agent_chat_stream_publishes_events_and_finalizes(monkeypatch) -> None:
 
     finalized: dict[str, Any] = {}
-    released: dict[str, Any] = {}
     scheduled: dict[str, Any] = {}
     started_spans: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
     annotated_spans: list[dict[str, Any]] = []
@@ -665,10 +664,6 @@ async def test_consume_agent_chat_stream_publishes_events_and_finalizes(monkeypa
     async def finish_run(**kwargs: Any) -> None:
         finalized.update(kwargs)
 
-    async def release_lock(*args: Any, **kwargs: Any) -> None:
-        released["args"] = args
-        released["kwargs"] = kwargs
-
     def schedule_memory(*args: Any, **kwargs: Any) -> None:
         scheduled["args"] = args
         scheduled["kwargs"] = kwargs
@@ -681,11 +676,15 @@ async def test_consume_agent_chat_stream_publishes_events_and_finalizes(monkeypa
         return _SpanHandle()
 
     monkeypatch.setattr(agent_chat_runtime, "settle_conversation_run", finish_run)
-    monkeypatch.setattr(request_dedup_module, "_release_lock", release_lock)
     monkeypatch.setattr(agent_chat_runtime, "schedule_memory_creation", schedule_memory)
     monkeypatch.setattr(agent_chat_runtime, "record_conversation_run_event_markers", record_marker)
     monkeypatch.setattr(agent_chat_runtime, "resolve_ml_app", lambda: "agentflow-test")
     monkeypatch.setattr(agent_chat_runtime, "start_llmobs_span", start_llmobs_span)
+
+    lock_key = {"tenant_id": "tenant-a", "conversation_id": "conv_123", "message_id": "msg_123"}
+    lock_lease = await request_dedup_module.try_acquire_request_lock(**lock_key)
+    assert lock_lease is not None
+    assert await request_dedup_module.try_acquire_request_lock(**lock_key) is None
 
     sink = CollectingSink()
     result = await agent_chat_runtime.consume_agent_chat_stream(
@@ -699,12 +698,7 @@ async def test_consume_agent_chat_stream_publishes_events_and_finalizes(monkeypa
         tenant_name="tenant-a",
         agent_id="agent_123",
         root_call_id="root",
-        lock_lease=RequestLockLease(
-            tenant_id="tenant-a",
-            conversation_id="conv_123",
-            message_id="msg_123",
-            owner_token="owner-token",
-        ),
+        lock_lease=lock_lease,
         conversation_run_id="run_123",
     )
 
@@ -715,8 +709,8 @@ async def test_consume_agent_chat_stream_publishes_events_and_finalizes(monkeypa
     assert sink.finished is True
     assert finalized["status"] == "completed"
     assert finalized["run_id"] == "run_123"
-    assert released["args"] == ("tenant-a", "conv_123", "msg_123")
-    assert released["kwargs"] == {"owner_token": "owner-token"}
+    assert lock_lease.released is True
+    assert await request_dedup_module.try_acquire_request_lock(**lock_key) is not None
     assert scheduled["args"] == ("conv_123", "auth0|u", "tenant-a")
     assert scheduled["kwargs"] == {"agent_id": "agent_123"}
     assert started_spans == [
@@ -1183,7 +1177,14 @@ async def test_detached_progress_heartbeat_stamps_during_mid_tool_gap(monkeypatc
     while it is open the heartbeat keeps stamping progress so the run is not
     mistaken for idle, even though no events flow during the gap.
     """
-    monkeypatch.setattr(agent_chat_runtime, "_detached_progress_heartbeat_seconds", lambda: 0.01)
+
+    async def fast_ticks(_interval_seconds: float):
+        for tick in itertools.count(1):
+            await asyncio.sleep(0.01)
+            yield tick
+
+    # The heartbeat's real interval is >= 1s; tick fast so the gap lasts milliseconds.
+    monkeypatch.setattr(agent_chat_runtime, "every", fast_ticks)
     monkeypatch.setattr(agent_chat_runtime, "settle_conversation_run", AsyncMock(return_value=None))
     monkeypatch.setattr(agent_chat_runtime, "record_conversation_run_event_markers", AsyncMock(return_value=None))
 

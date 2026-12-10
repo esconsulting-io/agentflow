@@ -103,7 +103,7 @@ def _missing_field(provider: str, field_id: str) -> ProbeResult:
 _PROBE_TRANSPORT_ERRORS = (httpx.HTTPError, httpx.InvalidURL, httpx.CookieConflict, httpx.StreamError)
 
 
-def _new_client() -> httpx.AsyncClient:
+def new_probe_client() -> httpx.AsyncClient:
     return httpx.AsyncClient(timeout=_PROBE_TIMEOUT)
 
 
@@ -123,7 +123,7 @@ def _web_search_probe(provider: WebSearchProvider) -> ProbeFn:
             "Accept": "application/json",
         }
         try:
-            async with _new_client() as client:
+            async with new_probe_client() as client:
                 response = await client.post(
                     provider.endpoint,
                     headers=headers,
@@ -147,7 +147,7 @@ async def _probe_newsapi(credentials: dict[str, str]) -> ProbeResult:
     api_key = credentials["api_key"]
     params = {"country": "us", "pageSize": 1, "apiKey": api_key}
     try:
-        async with _new_client() as client:
+        async with new_probe_client() as client:
             response = await client.get("https://newsapi.org/v2/top-headlines", params=params)
     except _PROBE_TRANSPORT_ERRORS:
         return _unreachable("NewsAPI")
@@ -169,7 +169,7 @@ async def _probe_x_bearer_token(credentials: dict[str, str]) -> ProbeResult:
         "User-Agent": "AgentFlow IntegrationProbe/1.0",
     }
     try:
-        async with _new_client() as client:
+        async with new_probe_client() as client:
             response = await client.get(
                 "https://api.x.com/2/users/by/username/x",
                 headers=headers,
@@ -202,7 +202,7 @@ async def _probe_reddit(credentials: dict[str, str]) -> ProbeResult:
     }
     data = {"grant_type": "client_credentials"}
     try:
-        async with _new_client() as client:
+        async with new_probe_client() as client:
             response = await client.post(
                 "https://www.reddit.com/api/v1/access_token",
                 headers=headers,
@@ -250,7 +250,7 @@ async def _probe_theirstack(credentials: dict[str, str]) -> ProbeResult:
         "company_domain_or": ["agentflow-integration-probe.invalid"],
     }
     try:
-        async with _new_client() as client:
+        async with new_probe_client() as client:
             response = await client.post(
                 "https://api.theirstack.com/v1/jobs/search",
                 headers=headers,
@@ -277,7 +277,7 @@ async def _probe_technologychecker(credentials: dict[str, str]) -> ProbeResult:
         "User-Agent": "AgentFlow IntegrationProbe/1.0",
     }
     try:
-        async with _new_client() as client:
+        async with new_probe_client() as client:
             response = await client.get(
                 "https://api.technologychecker.io/v1/domain/example.com",
                 headers=headers,
@@ -306,7 +306,7 @@ async def _probe_opencorporates(credentials: dict[str, str]) -> ProbeResult:
     params = {"q": "test", "per_page": 1, "api_token": api_token}
     headers = {"User-Agent": "AccountResearch/1.0"}
     try:
-        async with _new_client() as client:
+        async with new_probe_client() as client:
             response = await client.get(
                 "https://api.opencorporates.com/v0.4/companies/search",
                 params=params,
@@ -370,7 +370,7 @@ async def _probe_youtube(credentials: dict[str, str]) -> ProbeResult:
         "key": api_key,
     }
     try:
-        async with _new_client() as client:
+        async with new_probe_client() as client:
             response = await client.get(
                 "https://www.googleapis.com/youtube/v3/i18nLanguages",
                 params=params,
@@ -399,7 +399,7 @@ async def _probe_alpaca(credentials: dict[str, str]) -> ProbeResult:
         "APCA-API-SECRET-KEY": credentials["secret_key"],
     }
     try:
-        async with _new_client() as client:
+        async with new_probe_client() as client:
             response = await client.get(ALPACA_ACCOUNT_ENDPOINT, headers=headers)
     except _PROBE_TRANSPORT_ERRORS:
         return _unreachable(ALPACA_DISPLAY_NAME)

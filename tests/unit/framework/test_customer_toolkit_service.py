@@ -73,6 +73,36 @@ class _ToolkitDbSessionMixin:
         return True
 
 
+def _hidden_tool_parser(*_args: object, **_kwargs: object) -> list[SimpleNamespace]:
+    return [SimpleNamespace(name="hidden_tool", args_schema=lambda: {})]
+
+
+class _RecordingS3Service:
+    def __init__(self, key: str = "toolkits/modules/acme-tools/deadbeef/module.ts") -> None:
+        self.upload_bytes = AsyncMock(return_value=key)
+
+
+def _toolkit_row(*, archived_at: datetime | None = None, version: int = 1) -> SimpleNamespace:
+    return SimpleNamespace(
+        id="tool-1",
+        created_by_user_id="user-1",
+        name="customer_echo",
+        description="Old echo",
+        function_code="",
+        configuration={},
+        source="toolkit",
+        created_at=None,
+        updated_at=None,
+        available=True,
+        archived_at=archived_at,
+        extra_metadata={"module_name": "acme-tools", "version": version},
+    )
+
+
+def _is_module_tools_query(sql: str) -> bool:
+    return "SELECT *" in sql and "extra_metadata->>'module_name' = :module_name" in sql
+
+
 @pytest.fixture(autouse=True)
 async def toolkit_tenant():
     async with tenant_context("toolkit-test"):
@@ -90,7 +120,7 @@ def test_preview_customer_toolkit_source_accepts_jsdoc_module() -> None:
 
 
 def test_toolkit_preview_rejects_policy_hidden_generated_name(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(module, "_parse_module_source", lambda *_args, **_kwargs: [SimpleNamespace(name="hidden_tool")])
+    monkeypatch.setattr(module, "parse_sandbox_tools_from_source", _hidden_tool_parser)
     snapshot = extension_contribution_registry.snapshot()
     try:
         register_catalog_exposure_policy("test.catalog", hidden_tools={"hidden_tool"})
@@ -105,9 +135,9 @@ def test_toolkit_preview_rejects_policy_hidden_generated_name(monkeypatch: pytes
 async def test_toolkit_import_rejects_policy_hidden_name_before_archiving_or_persistence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(module, "_parse_module_source", lambda *_args, **_kwargs: [SimpleNamespace(name="hidden_tool")])
-    archive = AsyncMock()
-    monkeypatch.setattr(module, "_archive_module_source", archive)
+    monkeypatch.setattr(module, "parse_sandbox_tools_from_source", _hidden_tool_parser)
+    s3_service = _RecordingS3Service()
+    monkeypatch.setattr(module, "get_s3_service", lambda _tenant_id: s3_service)
     snapshot = extension_contribution_registry.snapshot()
     try:
         register_catalog_exposure_policy("test.catalog", hidden_tools={"hidden_tool"})
@@ -124,7 +154,7 @@ async def test_toolkit_import_rejects_policy_hidden_name_before_archiving_or_per
     finally:
         extension_contribution_registry.restore(snapshot)
 
-    archive.assert_not_awaited()
+    s3_service.upload_bytes.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -134,16 +164,12 @@ async def test_import_customer_toolkit_persists_deno_tools(
     monkeypatch: pytest.MonkeyPatch, assign_to_agent: bool
 ) -> None:
     created_kwargs: dict[str, Any] = {}
-    archived: dict[str, Any] = {}
+    s3_service = _RecordingS3Service()
     assignments: list[tuple[str, str]] = []
 
     class _AssignmentRecordingDb(_ToolkitDbSessionMixin):
         async def assign_tool_to_agent(self, agent_id, tool_id, *, session):
             assignments.append((agent_id, tool_id))
-
-    async def fake_archive(**kwargs):
-        archived.update(kwargs)
-        return "toolkits/modules/acme-tools/deadbeef/module.ts"
 
     async def fake_create_tool(**kwargs):
         created_kwargs.update(kwargs)
@@ -162,18 +188,7 @@ async def test_import_customer_toolkit_persists_deno_tools(
             metadata=kwargs.get("metadata"),
         )
 
-    monkeypatch.setattr(module, "_archive_module_source", fake_archive)
-
-    async def fake_load_existing(*_args, **_kwargs):
-        return {}
-
-    monkeypatch.setattr(module, "_load_existing_module_tools", fake_load_existing)
-
-    async def fake_lock(*_args, **_kwargs):
-        return None
-
-    monkeypatch.setattr(module, "_lock_tool_names_for_import", fake_lock)
-
+    monkeypatch.setattr(module, "get_s3_service", lambda _tenant_id: s3_service)
     monkeypatch.setattr(module.ToolService, "create_tool", fake_create_tool)
 
     async def fake_get_database():
@@ -192,7 +207,8 @@ async def test_import_customer_toolkit_persists_deno_tools(
     )
 
     assert assignments == ([("agent-1", "tool-1")] if assign_to_agent else [])
-    assert archived["module_name"] == "acme-tools"
+    s3_service.upload_bytes.assert_awaited_once()
+    assert s3_service.upload_bytes.await_args.kwargs["metadata"]["module_name"] == "acme-tools"
     assert created_kwargs["sandbox_mode"] == "deno"
     assert created_kwargs["function_code"] == ""
     assert created_kwargs["export_name"] == "customer_echo"
@@ -234,24 +250,22 @@ def test_tool_runtime_from_data_carries_customer_integration_dependencies() -> N
 @pytest.mark.asyncio
 @requires_deno
 async def test_import_customer_toolkit_revives_uninstalled_tool(monkeypatch: pytest.MonkeyPatch) -> None:
-    archived_tool = ToolData(
-        id="tool-1",
-        name="customer_echo",
-        description="Old echo",
-        function_code="",
-        source="toolkit",
-        archived_at=datetime(2026, 1, 1),
-        metadata={"module_name": "acme-tools", "version": 2},
-    )
+    executed: list[tuple[str, dict[str, Any]]] = []
     update_called = False
-    restore_called = False
 
-    async def fake_archive(**_kwargs):
-        return "toolkits/modules/acme-tools/deadbeef/module.ts"
+    class _ArchivedToolSession(_NoopAsyncSession):
+        async def execute(self, statement, params=None, **_kwargs):
+            sql = str(statement)
+            executed.append((sql, params or {}))
+            if _is_module_tools_query(sql):
+                return SimpleNamespace(
+                    fetchall=lambda: [_toolkit_row(archived_at=datetime(2026, 1, 1), version=2)],
+                )
+            return _NoopResult()
 
-    async def fake_load_existing(_session, module_name):
-        assert module_name == "acme-tools"
-        return {archived_tool.name: archived_tool}
+    class _ArchivedToolDb(_ToolkitDbSessionMixin):
+        def async_session_factory(self):
+            return _ArchivedToolSession()
 
     async def fake_update_tool(tool_id, **kwargs):
         nonlocal update_called
@@ -280,29 +294,16 @@ async def test_import_customer_toolkit_revives_uninstalled_tool(monkeypatch: pyt
             metadata={"module_name": "acme-tools", "version": 3},
         )
 
-    async def fake_restore_tool(_session, tool_id):
-        nonlocal restore_called
-        restore_called = True
-        assert tool_id == "tool-1"
-
     async def fake_create_tool(**_kwargs):
         raise AssertionError("create_tool should not run when an uninstalled tool row already exists")
 
-    monkeypatch.setattr(module, "_archive_module_source", fake_archive)
-    monkeypatch.setattr(module, "_load_existing_module_tools", fake_load_existing)
-
-    async def fake_lock(*_args, **_kwargs):
-        return None
-
-    monkeypatch.setattr(module, "_lock_tool_names_for_import", fake_lock)
-
-    monkeypatch.setattr(module, "_restore_tool", fake_restore_tool)
+    monkeypatch.setattr(module, "get_s3_service", lambda _tenant_id: _RecordingS3Service())
     monkeypatch.setattr(module.ToolService, "update_tool", fake_update_tool)
     monkeypatch.setattr(module.ToolService, "get_tool", fake_get_tool)
     monkeypatch.setattr(module.ToolService, "create_tool", fake_create_tool)
 
     async def fake_get_database():
-        return _ToolkitDbSessionMixin()
+        return _ArchivedToolDb()
 
     monkeypatch.setattr(module, "get_database", fake_get_database)
 
@@ -316,7 +317,10 @@ async def test_import_customer_toolkit_revives_uninstalled_tool(monkeypatch: pyt
     )
 
     assert update_called is True
-    assert restore_called is True
+    module_tool_lookups = [params for sql, params in executed if _is_module_tools_query(sql)]
+    assert module_tool_lookups == [{"source": "toolkit", "module_name": "acme-tools"}]
+    restores = [params for sql, params in executed if "SET archived_at = NULL" in sql]
+    assert restores == [{"tool_id": "tool-1"}]
     assert result.tools[0].status == "updated"
     assert result.tools[0].name == "customer_echo"
 
@@ -365,30 +369,19 @@ async def test_reject_conflicting_tool_name_allows_same_module_toolkit_row() -> 
 
 @pytest.mark.asyncio
 async def test_uninstall_customer_toolkit_marks_tools_deleted(monkeypatch: pytest.MonkeyPatch) -> None:
-    tool = ToolData(
-        id="tool-1",
-        name="customer_echo",
-        description="Echo",
-        function_code="",
-        source="toolkit",
-        metadata={"module_name": "acme-tools"},
-    )
     executed: list[tuple[str, dict[str, Any]]] = []
 
     class _RecordingSession(_NoopAsyncSession):
         async def execute(self, statement, params=None, **_kwargs):
-            executed.append((str(statement), params or {}))
+            sql = str(statement)
+            executed.append((sql, params or {}))
+            if _is_module_tools_query(sql):
+                return SimpleNamespace(fetchall=lambda: [_toolkit_row()])
             return None
 
     class _RecordingDb(_ToolkitDbSessionMixin):
         def async_session_factory(self):
             return _RecordingSession()
-
-    async def fake_load_module_tools(module_name, *, session=None):
-        assert module_name == "acme-tools"
-        return [tool]
-
-    monkeypatch.setattr(module, "_load_module_tools", fake_load_module_tools)
 
     async def fake_get_database():
         return _RecordingDb()
@@ -404,6 +397,8 @@ async def test_uninstall_customer_toolkit_marks_tools_deleted(monkeypatch: pytes
 
     assert result.module_name == "acme-tools"
     assert result.removed_tools == ["customer_echo"]
+    module_tool_lookups = [params for statement, params in executed if _is_module_tools_query(statement)]
+    assert module_tool_lookups == [{"source": "toolkit", "module_name": "acme-tools"}]
     assert any("SET archived_at = CURRENT_TIMESTAMP" in statement for statement, _params in executed)
     assignment_update_sql = next(statement for statement, _params in executed if "UPDATE agent_tools" in statement)
     assert "assignment_source" not in assignment_update_sql

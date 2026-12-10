@@ -46,7 +46,9 @@ from framework.mentions.providers import (
     get_data_object_catalog_provider,
     get_provider,
     hydrate_mention_context,
+    restore_mention_providers,
     search_mentions,
+    snapshot_mention_providers,
 )
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.utils.principal_fakes import human_principal
@@ -61,7 +63,16 @@ def _policy_gates(dependant):
     return gates
 
 
-async def test_mention_provider_completion_preserves_the_concrete_adapter_on_conflicting_registration(monkeypatch):
+@pytest.fixture
+def isolated_mention_providers():
+    """Restore the mention provider registry after a test registers or replaces providers."""
+    registry_before = snapshot_mention_providers()
+    yield
+    restore_mention_providers(registry_before)
+
+
+@pytest.mark.usefixtures("isolated_mention_providers")
+async def test_mention_provider_completion_preserves_the_concrete_adapter_on_conflicting_registration():
     from framework.mentions import providers
     from framework.mentions.models import MentionOption
 
@@ -79,7 +90,6 @@ async def test_mention_provider_completion_preserves_the_concrete_adapter_on_con
         async def hydrate(self, definition, *, ref_id, ref=None):
             return MentionHydrationResult(id=ref_id, name=self.entity_name)
 
-    monkeypatch.setattr(providers, "_PROVIDERS", dict(providers._PROVIDERS))
     key = "fixture_registry"
     providers.register_placeholder_mention_provider(key, "Pending adapter", "Declared by this extension.")
     providers.register_placeholder_mention_provider(key, "Pending adapter", "Declared by this extension.")
@@ -1340,7 +1350,8 @@ def test_standalone_agentflow_has_generic_mention_providers():
     assert get_provider("file").custom_config_available is False
 
 
-def test_data_object_catalog_provider_selection_requires_one_explicit_capability(monkeypatch):
+@pytest.mark.usefixtures("isolated_mention_providers")
+def test_data_object_catalog_provider_selection_requires_one_explicit_capability():
     class _CatalogProvider(MentionSearchProvider):
         label = "Catalog"
         description = ""
@@ -1352,21 +1363,18 @@ def test_data_object_catalog_provider_selection_requires_one_explicit_capability
             return []
 
     first = _CatalogProvider("first")
-    monkeypatch.setattr("framework.mentions.providers._PROVIDERS", {"first": first})
+    restore_mention_providers({"first": first})
 
     assert get_data_object_catalog_provider() is first
 
-    monkeypatch.setattr(
-        "framework.mentions.providers._PROVIDERS",
-        {"second": _CatalogProvider("second"), "first": first},
-    )
+    restore_mention_providers({"second": _CatalogProvider("second"), "first": first})
     with pytest.raises(
         MentionProviderError,
         match="Multiple data-object mention catalog providers are registered: first, second",
     ):
         get_data_object_catalog_provider()
 
-    monkeypatch.setattr("framework.mentions.providers._PROVIDERS", {})
+    restore_mention_providers({})
     with pytest.raises(MentionProviderError, match="No data-object mention catalog provider is registered"):
         get_data_object_catalog_provider()
 
@@ -1379,17 +1387,25 @@ def test_mention_discovery_rejects_unregistered_required_provider(monkeypatch):
         provider_key="missing_provider",
     )
 
-    monkeypatch.setattr(mention_defaults, "_DEFINITIONS", {definition.key: definition})
+    definitions_before = mention_defaults.snapshot_mention_definitions()
     monkeypatch.setattr(
         "framework.mentions.providers.is_mention_provider_registered",
         lambda provider_key: provider_key != "missing_provider",
     )
+    try:
+        mention_defaults.restore_mention_definitions(
+            mention_defaults.MentionDefinitionSnapshot(
+                definitions={definition.key: definition}, sources={definition.key: ("framework", "test")}
+            )
+        )
 
-    with pytest.raises(
-        ValueError,
-        match="unregistered required providers: missing_provider: support_ticket",
-    ):
-        mention_defaults._validate_registered_provider_references()
+        with pytest.raises(
+            ValueError,
+            match="unregistered required providers: missing_provider: support_ticket",
+        ):
+            mention_defaults._validate_registered_provider_references()
+    finally:
+        mention_defaults.restore_mention_definitions(definitions_before)
 
 
 @pytest.mark.asyncio

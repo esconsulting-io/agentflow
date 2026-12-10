@@ -12,6 +12,7 @@ from framework.integrations.shared_provider import (
     SharedIntegrationActionRequest,
     SharedIntegrationActionResult,
     SharedIntegrationGrantRequest,
+    SharedIntegrationGrantRequirement,
     SharedIntegrationGrantResult,
     SharedIntegrationProviderRegistry,
     SharedIntegrationProviderUnavailableError,
@@ -95,7 +96,11 @@ async def test_graphql_grants_fail_before_remote_io_when_provider_is_absent(
         "shared_integration_provider_registry",
         SharedIntegrationProviderRegistry(),
     )
-    monkeypatch.setattr(shared_grants, "_DECLARED_REQUIREMENTS", {"slack": ("channels_read",)})
+    monkeypatch.setattr(
+        shared_grants,
+        "declared_shared_integration_requirements",
+        lambda: (SharedIntegrationGrantRequirement(provider_id="slack", capabilities=("channels_read",)),),
+    )
     set_full_context_fixture(
         bearer_token="token",
         tenant_id="tenant-a",
