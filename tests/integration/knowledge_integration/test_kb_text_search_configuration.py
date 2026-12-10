@@ -57,17 +57,19 @@ async def test_populated_language_opt_in_search_index_and_ordinary_settings_are_
             for kb in kbs:
                 await session.execute(
                     sa.text("""
-                    INSERT INTO kb_documents(id,kb_id,document_id,chunk_index,content,source_file,s3_key)
+                    INSERT INTO kb_documents(id,kb_id,document_id,chunk_index,content,source_file,s3_key,
+                                             embedding_model)
                     VALUES(:id,CAST(:kb AS uuid),'language-document',0,
-                           'Le cheval rapide est disponible. on','language.txt',:key)
+                           'Le cheval rapide est disponible. on','language.txt',:key,
+                           'openai/text-embedding-3-small')
                 """),
                     {"id": kb.id + ":evidence", "kb": kb.id, "key": f"knowledge_bases/{kb.id}/language.txt"},
                 )
             await session.execute(
                 sa.text("""
-                INSERT INTO kb_documents(id,kb_id,document_id,chunk_index,content,source_file,s3_key)
+                INSERT INTO kb_documents(id,kb_id,document_id,chunk_index,content,source_file,s3_key,embedding_model)
                 SELECT :prefix||n,CAST(:kb AS uuid),:prefix||n,n,'Ordinary unrelated reference material',
-                       'filler.txt',:key FROM generate_series(1,2000) n
+                       'filler.txt',:key,'openai/text-embedding-3-small' FROM generate_series(1,2000) n
             """),
                 {"prefix": english.id + ":", "kb": english.id, "key": f"knowledge_bases/{english.id}/filler.txt"},
             )
@@ -208,8 +210,9 @@ async def test_upload_and_language_change_serialize_in_both_commit_orders(proces
 
     async def insert(conn, suffix):
         await conn.execute(
-            "INSERT INTO kb_documents(id,kb_id,document_id,chunk_index,content,source_file,s3_key) "
-            "VALUES($1,$2::uuid,$1,0,'Le cheval rapide','race.txt','race.txt')",
+            "INSERT INTO kb_documents(id,kb_id,document_id,chunk_index,content,source_file,s3_key,embedding_model) "
+            "VALUES($1,$2::uuid,$1,0,'Le cheval rapide','race.txt','race.txt',"
+            "'openai/text-embedding-3-small')",
             kb.id + suffix,
             kb.id,
         )

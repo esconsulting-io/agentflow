@@ -89,8 +89,8 @@ async def insert_legacy_chunk(kb_id: str, index: int, fingerprint: str | None, *
         await session.execute(
             sa.text(
                 "INSERT INTO kb_documents (id, kb_id, document_id, chunk_index, content, chunk_metadata, embedding, "
-                "source_file, s3_key, file_hash) VALUES (:id, :kb_id, :document_id, 0, :content, "
-                "CAST(:metadata AS jsonb), CAST(:embedding AS vector), :s3_key, :s3_key, :file_hash)"
+                "embedding_model, source_file, s3_key, file_hash) VALUES (:id, :kb_id, :document_id, 0, :content, "
+                "CAST(:metadata AS jsonb), CAST(:embedding AS vector), :embedding_model, :s3_key, :s3_key, :file_hash)"
             ),
             {
                 "id": f"{kb_id}:{document_id}:0",
@@ -101,5 +101,6 @@ async def insert_legacy_chunk(kb_id: str, index: int, fingerprint: str | None, *
                 "embedding": embedding or "[" + ",".join(["0.01"] * 1536) + "]",
                 "s3_key": s3_key,
                 "file_hash": "0" * 64,
+                "embedding_model": DEFAULT_EMBEDDING_MODEL,
             },
         )

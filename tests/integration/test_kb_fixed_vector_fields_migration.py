@@ -151,8 +151,9 @@ async def _chunk(
     source_text = {"processing_fingerprint": fingerprint, "document_id": document_id}
     await _sql(
         "INSERT INTO kb_documents (id, kb_id, document_id, chunk_index, content, chunk_metadata, embedding, "
-        f"source_file, s3_key, file_hash{''.join(f', {name}_embedding' for name in columns)}) "
-        "VALUES (:id, :kb_id, :document_id, 0, :content, CAST(:metadata AS jsonb), CAST(:body AS vector), "
+        f"embedding_model, source_file, s3_key, file_hash{''.join(f', {name}_embedding' for name in columns)}) "
+        "VALUES (:id, :kb_id, :document_id, 0, :content, CAST(:metadata AS jsonb), "
+        "CAST(:body AS vector), :embedding_model, "
         f":source_file, :s3_key, :file_hash{''.join(f', CAST(:{name} AS vector)' for name in columns)})",
         {
             "id": chunk_id,
@@ -161,6 +162,7 @@ async def _chunk(
             "content": f"chunk {index}",
             "metadata": json.dumps({"kb_cache_fingerprint": fingerprint, "kb_source_text": source_text}),
             "body": _literal(body),
+            "embedding_model": DEFAULT_EMBEDDING_MODEL,
             "source_file": s3_key,
             "s3_key": s3_key,
             "file_hash": "0" * 64,

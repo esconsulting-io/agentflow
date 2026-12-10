@@ -35,6 +35,7 @@ async def test_document_pages_visibility_ties_and_cursor_validation(processing_t
         session.add_all(
             [
                 KBDocumentModel(
+                    embedding_model=DEFAULT_EMBEDDING_MODEL,
                     id=str(uuid4()),
                     kb_id=kb_id,
                     document_id=document_id,

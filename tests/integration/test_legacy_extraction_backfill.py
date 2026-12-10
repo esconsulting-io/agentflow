@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 import pytest
 import sqlalchemy as sa
 
+from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.batch.job_store import BatchJobDeletionConflict, delete_job, mark_cancelled
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_async_session, tenant_context
@@ -31,6 +32,7 @@ async def _legacy(kb, *, document_id="legacy", chunks=2):
         session.add_all(
             [
                 KBDocumentModel(
+                    embedding_model=DEFAULT_EMBEDDING_MODEL,
                     id=str(uuid4()),
                     kb_id=UUID(kb.id),
                     document_id=document_id,

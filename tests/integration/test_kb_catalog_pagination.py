@@ -60,10 +60,10 @@ async def test_authorized_kb_page_preserves_counts_and_bounds_chunk_reads(
                 await session.execute(
                     sa.text("""
                     INSERT INTO kb_documents
-                        (id, kb_id, document_id, chunk_index, content, source_file, s3_key)
+                        (id, kb_id, document_id, chunk_index, content, source_file, s3_key, embedding_model)
                     SELECT :prefix || '-' || :kb_id || '-' || i,
                         CAST(:kb_id AS uuid), :prefix || '-doc-' || (i % 2), i,
-                        'Fixture content', 'fixture.txt', 'fixture/catalog.txt'
+                        'Fixture content', 'fixture.txt', 'fixture/catalog.txt', 'openai/text-embedding-3-small'
                     FROM generate_series(1, 300) i
                 """),
                     {"prefix": prefix, "kb_id": str(id_)},
@@ -169,9 +169,10 @@ async def test_kb_pages_with_tied_created_at_are_stable_and_disjoint(
                 await session.flush()
             await session.execute(
                 sa.text("""
-                    INSERT INTO kb_documents (id, kb_id, document_id, chunk_index, content, source_file, s3_key)
+                    INSERT INTO kb_documents (id, kb_id, document_id, chunk_index, content, source_file, s3_key,
+                                              embedding_model)
                     SELECT :prefix || '-' || k.id || '-' || i, k.id, :prefix || '-doc-' || (i % 2), i,
-                        'Fixture content', 'fixture.txt', 'fixture/catalog.txt'
+                        'Fixture content', 'fixture.txt', 'fixture/catalog.txt', 'openai/text-embedding-3-small'
                     FROM knowledge_bases k, generate_series(1, 4) i
                     WHERE k.name LIKE :prefix || '-%'
                 """),

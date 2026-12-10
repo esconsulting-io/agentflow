@@ -202,8 +202,9 @@ async def _insert_null_body_row(
         await conn.execute(
             "INSERT INTO kb_documents "
             f"(id, kb_id, document_id, chunk_index, source_file, s3_key, content, chunk_metadata, "
-            f"embedding, title_embedding) "
-            f"VALUES ($1, $2, $3, 0, 'f.txt', 'knowledge_bases/{db.kb_id}/source.txt', $4, $5, NULL, $6::vector)",
+            f"embedding, title_embedding, embedding_model) "
+            f"VALUES ($1, $2, $3, 0, 'f.txt', 'knowledge_bases/{db.kb_id}/source.txt', $4, $5, NULL, $6::vector, "
+            f"'openai/text-embedding-3-small')",
             chunk_id,
             db.kb_id,
             f"null_body_{chunk_id}",

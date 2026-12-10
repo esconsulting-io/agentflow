@@ -56,8 +56,9 @@ async def _insert_chunks(conn: asyncpg.Connection, kb_id: str, rows: list[tuple[
     await conn.executemany(
         """
         INSERT INTO kb_documents (id, kb_id, document_id, chunk_index, content, chunk_metadata, embedding,
-                                  source_file, s3_key, created_at, updated_at)
-        VALUES ($1, $2::uuid, $1, 0, $3, $4::jsonb, $5::vector, $1, 'knowledge_bases/' || $2 || '/' || $1, now(), now())
+                                  source_file, s3_key, created_at, updated_at, embedding_model)
+        VALUES ($1, $2::uuid, $1, 0, $3, $4::jsonb, $5::vector, $1, 'knowledge_bases/' || $2 || '/' || $1, now(), now(),
+                'openai/text-embedding-3-small')
         """,
         [(chunk_id, kb_id, content, json.dumps(metadata), _literal(vec)) for chunk_id, content, metadata, vec in rows],
     )
@@ -98,10 +99,10 @@ async def test_small_kb_in_a_large_shared_table_gets_its_full_semantic_candidate
         await conn.execute(
             """
             INSERT INTO kb_documents (id, kb_id, document_id, chunk_index, content, chunk_metadata, embedding,
-                                      source_file, s3_key, created_at, updated_at)
+                                      source_file, s3_key, created_at, updated_at, embedding_model)
             SELECT 'r' || g, $1::uuid, 'doc-' || g, 0, 'chunk ' || g, '{}'::jsonb,
                    ARRAY(SELECT sin(g * 12.9898 + i * 78.233) FROM generate_series(1, 1536) AS i)::vector,
-                   'doc-' || g, 'knowledge_bases/' || $1 || '/doc-' || g, now(), now()
+                   'doc-' || g, 'knowledge_bases/' || $1 || '/doc-' || g, now(), now(), 'openai/text-embedding-3-small'
             FROM generate_series($2::int, $3::int) AS g
             """,
             kb_id,

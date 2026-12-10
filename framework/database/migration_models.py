@@ -3247,7 +3247,7 @@ class KBDocumentModel(Base):
     description_embedding: Mapped[Any | None] = mapped_column(VECTOR(1536), nullable=True, deferred=True)
     context_embedding: Mapped[Any | None] = mapped_column(VECTOR(1536), nullable=True, deferred=True)
     # The embedding model whose vectors this row stores, and the processing fingerprint of the build that wrote it.
-    embedding_model: Mapped[str | None] = mapped_column(Text, nullable=True)
+    embedding_model: Mapped[str] = mapped_column(Text, nullable=False)
     kb_cache_fingerprint: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     # File tracking for incremental updates

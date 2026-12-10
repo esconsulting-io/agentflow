@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 import pytest
 import sqlalchemy as sa
 
+from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.database.connection import get_async_session, get_current_tenant, get_database
 from framework.database.migration_models import Agent, AgentKnowledgeBases, KBDocumentModel, KnowledgeBaseModel
 from framework.knowledge.knowledge_base import KnowledgeBase
@@ -126,6 +127,7 @@ async def test_attached_counts_use_one_bulk_read_after_assignment_and_kb_denials
                 for index, document_id in enumerate(["sales-guide", "sales-guide", "pricing-guide"]):
                     session.add(
                         KBDocumentModel(
+                            embedding_model=DEFAULT_EMBEDDING_MODEL,
                             id=uuid4().hex,
                             kb_id=ids[0],
                             document_id=document_id,

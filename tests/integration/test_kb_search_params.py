@@ -39,9 +39,10 @@ async def _kb_with_chunk(tenant: str, name: str, content: str, **settings) -> st
                 """
                 INSERT INTO kb_documents
                     (id, kb_id, document_id, chunk_index, content, chunk_metadata, source_file, s3_key,
-                             kb_cache_fingerprint)
+                             kb_cache_fingerprint, embedding_model)
                 VALUES (:id, CAST(:kb_id AS uuid), :document_id, 0, :content,
-                        CAST(:metadata AS jsonb), :source_file, :s3_key, :fingerprint)
+                        CAST(:metadata AS jsonb), :source_file, :s3_key, :fingerprint,
+                                'openai/text-embedding-3-small')
                 """
             ),
             {

@@ -432,8 +432,9 @@ async def test_migration_finishes_inflight_web_process_creations(source_kb, proc
                 async with tenant_asyncpg_connection() as conn:
                     await conn.execute(
                         "INSERT INTO kb_documents (id, kb_id, document_id, chunk_index, content, source_file, s3_key, "
-                        "chunk_metadata, created_at, updated_at) "
-                        "VALUES ($1, $2, $3, 0, 'Evidence', $4, $4, '{}'::jsonb, now(), now())",
+                        "chunk_metadata, created_at, updated_at, embedding_model) "
+                        "VALUES ($1, $2, $3, 0, 'Evidence', $4, $4, '{}'::jsonb, now(), now(), "
+                        "'openai/text-embedding-3-small')",
                         f"chunk-{name}-{uuid4()}",
                         UUID(kb.id),
                         f"doc-{name}",

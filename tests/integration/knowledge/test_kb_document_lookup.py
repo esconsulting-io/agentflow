@@ -9,6 +9,7 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
+from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.knowledge.kb_document_lookup import lookup_kb_document_reference
 from tests.fixtures.knowledge_bases import stored_config
 
@@ -43,6 +44,7 @@ async def seeded_kb_document():
         )
         session.add(
             KBDocumentModel(
+                embedding_model=DEFAULT_EMBEDDING_MODEL,
                 id=chunk_id,
                 kb_id=kb_uuid,
                 document_id=document_id,
@@ -135,6 +137,7 @@ async def test_invalid_source_names_do_not_select_an_arbitrary_citation_file(see
         )
         session.add(
             KBDocumentModel(
+                embedding_model=DEFAULT_EMBEDDING_MODEL,
                 id=uuid.uuid4().hex,
                 kb_id=uuid.UUID(fixture["kb_id"]),
                 document_id=fixture["document_id"],
