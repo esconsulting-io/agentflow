@@ -120,10 +120,16 @@ async def test_scoped_sub_agent_capture_records_explicit_history_scope(_recordin
 
 
 async def test_turn_local_system_message_does_not_claim_root_history_fidelity(_recording_enqueue, monkeypatch):
-    async def _unexpected_rebuild(**_kwargs):
-        raise AssertionError("turn-local system messages are not present in rebuilt history")
+    rebuilds: list[str] = []
 
-    monkeypatch.setattr(snapshot_service, "_rebuild_capture_reason", _unexpected_rebuild)
+    async def _recording_rebuild(conversation_id):
+        # Turn-local system messages are not present in rebuilt history, so no rebuild may run.
+        rebuilds.append(conversation_id)
+        return []
+
+    import framework.agents.history_rebuilder as history_rebuilder
+
+    monkeypatch.setattr(history_rebuilder, "rebuild", _recording_rebuild)
 
     assert await _record(
         context=SimpleNamespace(call_id="call_turn_local_context", conversation_id="conv_1"),
@@ -134,6 +140,7 @@ async def test_turn_local_system_message_does_not_claim_root_history_fidelity(_r
         ],
     )
 
+    assert rebuilds == []
     assert _recording_enqueue[0][1]["capture_reason"] == "mid_turn"
 
 
@@ -150,10 +157,16 @@ async def test_checkpointed_conversation_does_not_record_a_false_mismatch(_recor
     leaving it to be recognised from the summary envelope's text.
     """
 
-    async def _unexpected_rebuild(**_kwargs):
-        raise AssertionError("a windowed history must not be compared against a full rebuild")
+    rebuilds: list[str] = []
 
-    monkeypatch.setattr(snapshot_service, "_rebuild_capture_reason", _unexpected_rebuild)
+    async def _recording_rebuild(conversation_id):
+        # A windowed history must not be compared against a full rebuild.
+        rebuilds.append(conversation_id)
+        return []
+
+    import framework.agents.history_rebuilder as history_rebuilder
+
+    monkeypatch.setattr(history_rebuilder, "rebuild", _recording_rebuild)
 
     assert await _record(
         context=SimpleNamespace(call_id="call_checkpointed", conversation_id="conv_1"),
@@ -167,6 +180,7 @@ async def test_checkpointed_conversation_does_not_record_a_false_mismatch(_recor
         ],
     )
 
+    assert rebuilds == []
     reason = _recording_enqueue[0][1]["capture_reason"]
     assert reason == "checkpointed"
     assert snapshot_service._snapshot_fidelity(capture_reason=reason, matches_now=False) == "unknown"
@@ -181,11 +195,13 @@ async def test_absent_history_windowed_flag_still_compares_a_full_turn_boundary(
     """
     rebuilds: list[str] = []
 
-    async def _rebuild(*, conversation_id, system_prefix, replay_hash):
+    async def _matching_rebuild(conversation_id):
         rebuilds.append(conversation_id)
-        return "verified"
+        return [{"role": "user", "content": "hi"}]
 
-    monkeypatch.setattr(snapshot_service, "_rebuild_capture_reason", _rebuild)
+    import framework.agents.history_rebuilder as history_rebuilder
+
+    monkeypatch.setattr(history_rebuilder, "rebuild", _matching_rebuild)
 
     assert await _record(
         context=SimpleNamespace(call_id="call_plain_boundary", conversation_id="conv_1"),
@@ -254,7 +270,7 @@ async def test_capture_rebuild_timeout_returns_unknown(monkeypatch):
     import framework.agents.history_rebuilder as history_rebuilder
 
     monkeypatch.setattr(history_rebuilder, "rebuild", _slow_rebuild)
-    monkeypatch.setattr(snapshot_service, "_CAPTURE_REBUILD_TIMEOUT_S", 0.001)
+    monkeypatch.setattr(snapshot_service, "CAPTURE_REBUILD_TIMEOUT_S", 0.001)
 
     assert (
         await snapshot_service._rebuild_capture_reason(

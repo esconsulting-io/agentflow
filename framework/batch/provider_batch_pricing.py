@@ -47,7 +47,7 @@ def _serialize_provider_charge_plan(charge_plan: ProviderChargePlan) -> dict[str
     }
 
 
-def _deserialize_provider_charge_plan(provider_metadata: dict[str, Any]) -> ProviderChargePlan:
+def deserialize_provider_charge_plan(provider_metadata: dict[str, Any]) -> ProviderChargePlan:
     payload = provider_metadata.get(_PROVIDER_CHARGE_PLAN_METADATA_KEY)
     if payload is None and isinstance(provider_metadata.get("submission"), dict):
         payload = provider_metadata["submission"].get(_PROVIDER_CHARGE_PLAN_METADATA_KEY)

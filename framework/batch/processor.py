@@ -98,7 +98,6 @@ from framework.batch.kb_ingest_steps import _begin_kb_source_records, _ingest_kb
 from framework.batch.models import CompletionRequest
 from framework.batch.payloads import AsyncJobTarget, GoalProgressPayload, GoalVersionPayload
 from framework.batch.provider_batch_pricing import (
-    _deserialize_provider_charge_plan,
     _provider_batch_rate_card_breakdown,
     _provider_batch_service_tier,
     _provider_batch_usage_items,
@@ -107,6 +106,7 @@ from framework.batch.provider_batch_pricing import (
     _provider_reported_batch_cost_usd,
     _provider_zero_charge_breakdown,
     _serialize_provider_charge_plan,
+    deserialize_provider_charge_plan,
 )
 from framework.batch.provider_batches import (
     ProviderBatchCancelled,
@@ -281,7 +281,7 @@ KB_INGEST_FETCH_LIMIT = 100
 BATCH_CHUNK_TIMEOUT_SECONDS = 1800.0
 
 
-async def _provider_batch_dispatch_attempt(
+async def provider_batch_dispatch_attempt(
     job_id: str, provider_metadata: dict[str, Any], *, tenant_id: str
 ) -> ProviderDispatchAttempt:
     """Load the attempt this job was admitted under from its submission checkpoint."""
@@ -322,10 +322,10 @@ async def _record_provider_batch_usage_event(
     model = str(provider_metadata.get("model") or request.model or "")
     if not model:
         raise ProviderBatchError(f"Provider batch {job_id} reached a terminal state without a billable model")
-    charge_plan = _deserialize_provider_charge_plan(provider_metadata)
+    charge_plan = deserialize_provider_charge_plan(provider_metadata)
     if charge_plan.provider != provider:
         raise ProviderBatchError(f"Provider batch {job_id} billing provider does not match its captured charge plan")
-    dispatch_attempt = await _provider_batch_dispatch_attempt(job_id, provider_metadata, tenant_id=tenant_id)
+    dispatch_attempt = await provider_batch_dispatch_attempt(job_id, provider_metadata, tenant_id=tenant_id)
 
     provider_cost = _provider_reported_batch_cost_usd(provider, provider_metadata, item_results)
     if provider == "xai" and provider_cost is None:

@@ -55,6 +55,18 @@ def _session(session_key: str, region: str) -> Any:
     return entry[1]
 
 
+def clear_platform_identity_cache() -> None:
+    """Forget every reused SDK session, confirmed identity and credential-presence verdict.
+
+    The next lookup starts from the AWS default credential chain again. Background
+    identity refreshes already running are left to finish.
+    """
+    with _lock:
+        _sessions.clear()
+        _identities.clear()
+        _credential_presence.clear()
+
+
 def platform_aws_credentials_available(region: str) -> bool:
     """Whether the AWS default credential chain yields credentials in this environment.
 

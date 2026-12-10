@@ -91,7 +91,7 @@ async def test_embed_query_cache_hit_emits_hit_metric(admitted_budget_context, _
             "litellm.aembedding",
             new=AsyncMock(return_value=MagicMock(data=[{"embedding": [0.5, 0.6, 0.7]}])),
         ) as provider,
-        patch.object(LiteLLMEmbedder, "_safe_record_embedding_usage", new=AsyncMock()),
+        patch("framework.knowledge.embedders.litellm_embedder.record_raw_embedding_usage", new=AsyncMock()),
     ):
         await embedder.embed_query("warm query")
         _mock_metrics_client.reset_mock()

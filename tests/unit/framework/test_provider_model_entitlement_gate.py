@@ -29,7 +29,6 @@ from framework.llm.provider_model_access import (
 from framework.services.agent_chat_error_classifier import _source_for_category, classify_agent_chat_error
 from framework.services.tenant_llm_service import (
     ResolvedLiteLLMCredentials,
-    ResolvedTenantModel,
     TenantLLMService,
     TenantModelPolicy,
     TenantModelPolicyError,
@@ -240,10 +239,7 @@ async def test_a_slow_provider_probe_degrades_to_unknown_rather_than_delaying_th
 async def test_the_resolve_gate_itself_enforces_provider_entitlement() -> None:
     """The check must sit on `resolve_model`, not merely exist beside it."""
     service = TenantLLMService()
-    resolved = ResolvedTenantModel(
-        model=_MODEL,
-        policy=TenantModelPolicy("platform", frozenset({_MODEL}), frozenset()),
-    )
+    policy = TenantModelPolicy("platform", frozenset({"openai"}), frozenset(), enabled_models=frozenset({_MODEL}))
     with (
         patch(
             "framework.llm.provider_model_access.resolve_tenant_litellm_credentials",
@@ -253,7 +249,8 @@ async def test_the_resolve_gate_itself_enforces_provider_entitlement() -> None:
             "framework.llm.provider_model_access.get_provider_metadata_client",
             ProviderModelListing({"openai": {"gpt-5.4"}}).client_for,
         ),
-        patch.object(TenantLLMService, "_resolve_policy_model", new=AsyncMock(return_value=resolved)),
+        # The tenant policy allows the model, so only provider entitlement can refuse it.
+        patch.object(TenantLLMService, "get_model_policy", new=AsyncMock(return_value=policy)),
     ):
         await resolve_provider_model_access(
             tenant_id="tenant-a",

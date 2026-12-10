@@ -779,7 +779,7 @@ async def test_hung_provider_does_not_exhaust_another_providers_inventory_transp
         "openai": f"http://127.0.0.1:{hung_server.sockets[0].getsockname()[1]}/v1/models",
         "anthropic": f"http://127.0.0.1:{healthy_server.sockets[0].getsockname()[1]}/v1/models",
     }
-    monkeypatch.setattr(provider_model_access, "_PROVIDER_LIST_URLS", urls)
+    monkeypatch.setattr(provider_model_access, "PROVIDER_LIST_URLS", urls)
     # More hung probes than one transport has connections.
     hung = [
         asyncio.create_task(

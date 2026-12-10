@@ -136,7 +136,7 @@ async def test_gemini_charge_plan_uses_google_billing_provider(monkeypatch):
             )
         ),
     )
-    monkeypatch.setattr("framework.billing.provider_charge_plan._code_catalog_rate_card", lambda **_kwargs: card)
+    monkeypatch.setattr("framework.billing.provider_charge_plan.code_catalog_rate_card", lambda **_kwargs: card)
 
     plan = await capture_provider_charge_plan(
         model="gemini/gemini-3.5-flash-lite",
@@ -172,7 +172,7 @@ async def test_direct_provider_charge_plan_rejects_incomplete_card_before_dispat
             ),
         ),
     )
-    monkeypatch.setattr("framework.billing.provider_charge_plan._code_catalog_rate_card", lambda **_kwargs: card)
+    monkeypatch.setattr("framework.billing.provider_charge_plan.code_catalog_rate_card", lambda **_kwargs: card)
 
     with pytest.raises(ModelPricingMissingError):
         await capture_provider_charge_plan(
@@ -336,7 +336,7 @@ async def test_chat_rejects_unresolved_rate_dimension_before_provider_dispatch(m
         effective_from=datetime(2026, 8, 22, tzinfo=timezone.utc),
         entries=entries,
     )
-    monkeypatch.setattr("framework.billing.provider_charge_plan._code_catalog_rate_card", lambda **_kwargs: card)
+    monkeypatch.setattr("framework.billing.provider_charge_plan.code_catalog_rate_card", lambda **_kwargs: card)
     service = LiteLLMService.__new__(LiteLLMService)
     service.default_model = model
     service.request_timeout = 60
@@ -448,7 +448,7 @@ async def test_bedrock_profile_charge_plan_uses_dispatch_model_capabilities(monk
             )
         ),
     )
-    monkeypatch.setattr("framework.billing.provider_charge_plan._code_catalog_rate_card", lambda **_kwargs: card)
+    monkeypatch.setattr("framework.billing.provider_charge_plan.code_catalog_rate_card", lambda **_kwargs: card)
 
     original_get_model_spec = litellm_service.get_model_spec
 
@@ -558,7 +558,7 @@ async def test_long_aged_catalog_snapshot_does_not_block_dispatch(monkeypatch):
             )
         ),
     )
-    monkeypatch.setattr("framework.billing.provider_charge_plan._code_catalog_rate_card", lambda **_kwargs: card)
+    monkeypatch.setattr("framework.billing.provider_charge_plan.code_catalog_rate_card", lambda **_kwargs: card)
 
     plan = await capture_provider_charge_plan(
         model="gemini/gemini-3.5-flash-lite",

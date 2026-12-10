@@ -12,6 +12,12 @@ from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
 pytestmark = [pytest.mark.asyncio]
 
 
+def _skip_usage_recording(monkeypatch) -> None:
+    """These tests are about the query cache, so every usage record is a no-op."""
+    for recorder in ("record_raw_embedding_usage", "record_llm_usage_event", "record_provider_attempt_failure"):
+        monkeypatch.setattr(module, recorder, AsyncMock())
+
+
 @pytest.mark.parametrize("batched", [False, True])
 async def test_query_reuse_tracks_effective_identity_and_credential_rotation(
     monkeypatch, admitted_budget_context, batched
@@ -48,7 +54,7 @@ async def test_query_reuse_tracks_effective_identity_and_credential_rotation(
     monkeypatch.setattr(
         "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt", provider
     )
-    monkeypatch.setattr(module.LiteLLMEmbedder, "_safe_record_embedding_usage", AsyncMock())
+    _skip_usage_recording(monkeypatch)
     embedder = module.LiteLLMEmbedder(enforce_tenant_model_policy=False)
 
     async def query():
@@ -105,7 +111,7 @@ async def test_unidentified_credential_context_does_not_cache(monkeypatch, admit
     monkeypatch.setattr(module, "resolve_tenant_litellm_credentials", resolver)
     monkeypatch.setattr(module, "capture_provider_charge_plan", AsyncMock(return_value=None))
     monkeypatch.setattr(module, "admit_llm_request", AsyncMock())
-    monkeypatch.setattr(module.LiteLLMEmbedder, "_safe_record_embedding_usage", AsyncMock())
+    _skip_usage_recording(monkeypatch)
     provider = AsyncMock(return_value=SimpleNamespace(data=[{"embedding": [0.1, 0.2]}]))
     monkeypatch.setattr(
         "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt", provider

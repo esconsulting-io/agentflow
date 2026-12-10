@@ -27,7 +27,7 @@ from framework.utils.validation import is_unpadded_str
 _BEDROCK_MODEL_DISCOVERY_CACHE_TTL = 300
 _BEDROCK_MODEL_DISCOVERY_CACHE_MAX = 500
 BEDROCK_MODEL_DISCOVERY_DEADLINE_SECONDS = 5.0
-_BEDROCK_FOUNDATION_ACCESS_CONCURRENCY = 8
+BEDROCK_FOUNDATION_ACCESS_CONCURRENCY = 8
 _BEDROCK_FOUNDATION_ACCESS_TARGET_MAX = 256
 # GetFoundationModelAvailability errors that definitively answer "this exact
 # model is not available to these credentials in this region": denied access,
@@ -623,7 +623,7 @@ class BedrockModelDiscovery:
             )
         if foundation_targets:
             with ThreadPoolExecutor(
-                max_workers=min(_BEDROCK_FOUNDATION_ACCESS_CONCURRENCY, len(foundation_targets))
+                max_workers=min(BEDROCK_FOUNDATION_ACCESS_CONCURRENCY, len(foundation_targets))
             ) as executor:
                 availability = executor.map(
                     lambda raw_id: self._bedrock_foundation_model_is_available(client, raw_id),

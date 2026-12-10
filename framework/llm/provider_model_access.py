@@ -27,7 +27,7 @@ from framework.services.tenant_llm_service import (
 if TYPE_CHECKING:
     from framework.services.tenant_llm_service import TenantLLMService
 
-_PROVIDER_LIST_URLS: dict[str, str] = {
+PROVIDER_LIST_URLS: dict[str, str] = {
     "cohere": "https://api.cohere.com/v1/models?endpoint=rerank&page_size=1000",
     "openai": "https://api.openai.com/v1/models",
     "anthropic": "https://api.anthropic.com/v1/models",
@@ -108,7 +108,7 @@ def is_provider_model_access_probe_supported(model_id: str) -> bool:
     provider = _provider_name_for_model(model_id)
     # Bedrock uses its credential- and region-scoped discovery service rather
     # than the generic HTTP model-list probes below.
-    return provider == "bedrock" or provider in _PROVIDER_LIST_URLS
+    return provider == "bedrock" or provider in PROVIDER_LIST_URLS
 
 
 def _normalize_provider_model_ids(provider: str, payload: Any) -> set[str]:
@@ -217,7 +217,7 @@ async def _request_provider_model_ids(
     timeout_s: float = 10.0,
     decision_models: bool = False,
 ) -> set[str]:
-    list_url = _PROVIDER_LIST_URLS.get(provider)
+    list_url = PROVIDER_LIST_URLS.get(provider)
     if list_url is None:
         raise ProviderCredentialValidationError(f"Provider {provider!r} does not expose model discovery")
 
@@ -582,7 +582,7 @@ async def _cached_provider_model_ids(
     provider_snapshot: TenantProviderConfigurationSnapshot | None = None,
     decision_models: bool = False,
 ) -> set[str] | None:
-    if provider not in _PROVIDER_LIST_URLS:
+    if provider not in PROVIDER_LIST_URLS:
         return None
 
     try:

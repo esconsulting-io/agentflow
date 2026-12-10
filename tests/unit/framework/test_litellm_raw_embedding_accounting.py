@@ -2,10 +2,12 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+import uuid
 
 import pytest
 
 from framework.context.tool_context import clear_context, set_auth_principal
+from tests.fixtures.llm_usage_finalization import capture_dispatch_finalization
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
@@ -203,32 +205,38 @@ async def test_openrouter_embedding_without_lossless_receipt_fails_without_usage
     usage_event.assert_not_awaited()
 
 
-async def test_openrouter_embedding_persists_exact_provider_receipt_total():
+async def test_openrouter_embedding_persists_exact_provider_receipt_total(monkeypatch):
     from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
+    from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
     from framework.billing.provider_usage_recording import record_raw_embedding_usage
 
     response = SimpleNamespace(
         id="gen-embedding-2",
         usage=SimpleNamespace(prompt_tokens=11, total_tokens=11, cost="0.0000042000000007"),
     )
+    # Billable usage is finalized against the dispatch attempt the embedder armed before the provider call.
+    attempt = ProviderDispatchAttempt(
+        attempt_id=str(uuid.uuid4()), tenant_id="usage-tenant", usage_event_key="embedding-receipt-usage"
+    )
+    outcomes = capture_dispatch_finalization(monkeypatch)
 
-    with patch(
-        "framework.billing.usage_recording._enqueue_llm_usage_event_payload",
-        new=AsyncMock(return_value=True),
-    ) as enqueue_usage:
-        await record_raw_embedding_usage(
-            tenant_id="usage-tenant",
-            context=None,
-            model="openrouter/openai/text-embedding-3-small",
-            response=response,
-            duration_ms=12,
-            charge_plan=_raw_embedding_charge_plan(
-                "openrouter/openai/text-embedding-3-small",
-                receipt_authoritative=True,
-            ),
-        )
+    await record_raw_embedding_usage(
+        tenant_id="usage-tenant",
+        context=None,
+        model="openrouter/openai/text-embedding-3-small",
+        response=response,
+        duration_ms=12,
+        charge_plan=_raw_embedding_charge_plan(
+            "openrouter/openai/text-embedding-3-small",
+            receipt_authoritative=True,
+        ),
+        usage_event_key=attempt.usage_event_key,
+        provider_dispatch_attempt=attempt,
+    )
 
-    payload = LlmUsageOutboxPayload.decode(enqueue_usage.await_args.kwargs["payload"])
+    [outcome] = outcomes
+    assert outcome.attempt is attempt
+    payload = LlmUsageOutboxPayload.decode(outcome.payload)
     assert payload.input_cost_usd == Decimal(0)
     assert payload.total_cost_usd == Decimal("0.0000042000000007")
     assert payload.execution_charge is not None

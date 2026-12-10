@@ -87,18 +87,20 @@ async def test_process_batch_returns_build_failures_without_provider_call_when_a
     ]
 
 
-async def test_process_batch_fails_on_provider_result_count_mismatch(monkeypatch: pytest.MonkeyPatch):
+async def test_process_batch_fails_on_provider_result_count_mismatch(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
     llm_service = _RecordingLLMService(responses=[{"success": True, "content": "result-a"}])
     service = BatchLLMService(llm_service)
-    mismatches: list[dict[str, Any]] = []
+    metrics: list[tuple[str, list[str]]] = []
 
     def build_messages(item: str) -> list[dict[str, str]]:
         return [{"role": "user", "content": item}]
 
-    def _record_mismatch(**kwargs: Any) -> None:
-        mismatches.append(kwargs)
+    def _record_metric(name: str, *, tags: list[str]) -> None:
+        metrics.append((name, tags))
 
-    monkeypatch.setattr("framework.llm.batch_service._record_batch_result_count_mismatch", _record_mismatch)
+    monkeypatch.setattr("framework.observability.metrics.safe_increment", _record_metric)
 
     with pytest.raises(RuntimeError, match="LLM batch returned 1 result\\(s\\) for 2 submitted item\\(s\\)"):
         await service.process_batch(
@@ -107,6 +109,9 @@ async def test_process_batch_fails_on_provider_result_count_mismatch(monkeypatch
             model="openai/gpt-5.4",
         )
 
+    mismatches = [
+        record.data for record in caplog.records if getattr(record, "event", None) == "llm.batch.result_count_mismatch"
+    ]
     assert mismatches == [
         {
             "expected": 2,
@@ -114,6 +119,7 @@ async def test_process_batch_fails_on_provider_result_count_mismatch(monkeypatch
             "model": "openai/gpt-5.4",
         }
     ]
+    assert metrics == [("llm_batch_result_count_mismatch", ["model:openai/gpt-5.4"])]
 
 
 @pytest.mark.parametrize(

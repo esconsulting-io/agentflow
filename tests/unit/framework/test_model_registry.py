@@ -873,7 +873,11 @@ def test_static_catalog_rejects_incomplete_required_pricing(tmp_path: Path) -> N
 def test_static_replacement_targets_appear_in_the_agentflow_catalog(monkeypatch) -> None:
     source_id = "openai/gpt-5.5"
     replacement_id = "openai/gpt-5.5-pro"
-    monkeypatch.setattr(model_registry, "_platform_model_replacements", lambda: {source_id: replacement_id})
+    from framework.extensions.contributions import extension_contribution_registry
+
+    monkeypatch.setattr(
+        extension_contribution_registry, "platform_model_replacements", lambda: {source_id: replacement_id}
+    )
     assert replacement_id in get_model_catalog_ids(agent_invocable=True)
 
 

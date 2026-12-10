@@ -2,6 +2,7 @@
 
 import asyncio
 from dataclasses import replace
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from botocore.exceptions import ClientError
@@ -237,7 +238,7 @@ async def test_unknown_foundation_target_is_cached_as_unavailable_without_repeat
 
     monkeypatch.setattr("boto3.client", create_client)
     # Stubber serves responses in order, so check the targets one at a time.
-    monkeypatch.setattr("framework.llm.providers.bedrock_access._BEDROCK_FOUNDATION_ACCESS_CONCURRENCY", 1)
+    monkeypatch.setattr("framework.llm.providers.bedrock_access.BEDROCK_FOUNDATION_ACCESS_CONCURRENCY", 1)
     discovery = BedrockModelDiscovery()
     credentials = BedrockCredentialPayload(
         auth_mode="aws_credentials",
@@ -263,8 +264,10 @@ async def test_profile_inventory_reuses_different_targets_without_renewing_or_cr
     clock = [100.0]
     monkeypatch.setattr(access.time, "monotonic", lambda: clock[0])
     client = MagicMock()
+    # Treat both inference profiles as catalogued models; nothing else is supported.
     monkeypatch.setattr(
-        "framework.llm.providers.bedrock_access._is_supported_bedrock_model", lambda model: model in {SONNET, HAIKU}
+        "framework.llm.providers.bedrock_access.get_model_spec",
+        lambda model: SimpleNamespace(id=model) if model in {SONNET, HAIKU} else None,
     )
     client.list_inference_profiles.return_value = {
         "inferenceProfileSummaries": [

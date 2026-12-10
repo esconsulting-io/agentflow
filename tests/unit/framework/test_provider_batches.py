@@ -32,10 +32,12 @@ from framework.billing.provider_charge_plan import ProviderChargePlan
 from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
 from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
 from framework.budget.providers import tenant_budget_context
+from framework.context.tool_context import current_auth_principal
 from framework.database.connection import tenant_context
 from framework.identity.principal import PrincipalRef
 from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
 from tests.fixtures.batch_jobs import make_batch_job_ownership, make_provider_poll_ownership
+from tests.fixtures.llm_usage_finalization import capture_dispatch_finalization
 
 pytestmark = [pytest.mark.asyncio]
 
@@ -60,7 +62,7 @@ _TEST_CHARGE_PLAN = ProviderChargePlan(
     effective_at=datetime(2026, 8, 22, tzinfo=timezone.utc),
     request_dimensions={"service_tier": "batch"},
 )
-_REAL_DESERIALIZE_PROVIDER_CHARGE_PLAN = provider_batch_pricing._deserialize_provider_charge_plan
+_REAL_DESERIALIZE_PROVIDER_CHARGE_PLAN = provider_batch_pricing.deserialize_provider_charge_plan
 _TEST_BUDGET_CONTEXT = tenant_budget_context("tenant-a").model_dump(mode="json", by_alias=True)
 
 
@@ -171,7 +173,7 @@ async def _provider_billing_identity(monkeypatch: pytest.MonkeyPatch) -> AsyncIt
         "capture_provider_charge_plan",
         AsyncMock(side_effect=capture_charge_plan),
     )
-    monkeypatch.setattr(processor, "_deserialize_provider_charge_plan", charge_plan_for_metadata)
+    monkeypatch.setattr(processor, "deserialize_provider_charge_plan", charge_plan_for_metadata)
 
     async def get_job_status(job_id: str) -> dict[str, Any]:
         return {
@@ -184,7 +186,7 @@ async def _provider_billing_identity(monkeypatch: pytest.MonkeyPatch) -> AsyncIt
     async def admitted_attempt(job_id: str, _provider_metadata: dict[str, Any], *, tenant_id: str):
         return _test_dispatch_attempt(job_id, tenant_id)
 
-    monkeypatch.setattr(processor, "_provider_batch_dispatch_attempt", admitted_attempt)
+    monkeypatch.setattr(processor, "provider_batch_dispatch_attempt", admitted_attempt)
     monkeypatch.setattr(
         processor, "captured_provider_batch_credentials", AsyncMock(return_value={"api_key": "captured-key"})
     )
@@ -247,6 +249,7 @@ class _BatchPollResponse:
 class _BatchPollClient:
     def __init__(self, responses: list[_BatchPollResponse]) -> None:
         self._responses = responses
+        self.urls: list[str] = []
 
     async def __aenter__(self) -> _BatchPollClient:
         return self
@@ -254,7 +257,8 @@ class _BatchPollClient:
     async def __aexit__(self, *_args: Any) -> None:
         return None
 
-    async def get(self, _url: str, **_kwargs: Any) -> _BatchPollResponse:
+    async def get(self, url: str, **_kwargs: Any) -> _BatchPollResponse:
+        self.urls.append(url)
         if not self._responses:
             raise AssertionError("unexpected provider GET")
         return self._responses.pop(0)
@@ -701,14 +705,12 @@ async def test_xai_polling_keeps_missing_pending_count_non_terminal(monkeypatch:
         async def __aexit__(self, *_args: Any) -> None:
             return None
 
-        async def get(self, _url: str, **_kwargs: Any) -> _Response:
+        async def get(self, url: str, **_kwargs: Any) -> _Response:
+            if url.endswith("/results"):
+                raise AssertionError("missing num_pending must not trigger result fetching")
             return _Response()
 
-    async def _fetch_xai_results(*_args: Any, **_kwargs: Any) -> str:
-        raise AssertionError("missing num_pending must not trigger result fetching")
-
     monkeypatch.setattr(provider_batches.httpx, "AsyncClient", _Client)
-    monkeypatch.setattr(provider_batches, "_fetch_xai_results", _fetch_xai_results)
 
     result = await provider_batches._poll_xai_batch(
         request=_request(model="xai/grok-4-1-fast-reasoning", operation="sentiment"),
@@ -920,19 +922,19 @@ async def test_xai_poll_maps_native_statuses_to_closed_results(
     expected_provider_status: str,
     expected_error: str | None,
 ) -> None:
-    client = _BatchPollClient([_BatchPollResponse(payload)])
-    monkeypatch.setattr(provider_batches.httpx, "AsyncClient", lambda *_args, **_kwargs: client)
-    fetch_results = AsyncMock(
-        return_value=json.dumps(
+    results_page = {
+        "results": [
             {
                 "custom_id": "item_0",
                 "batch_result": {
                     "response": {"chat_get_completion": {"choices": [{"message": {"content": "positive"}}]}}
                 },
             }
-        )
-    )
-    monkeypatch.setattr(provider_batches, "_fetch_xai_results", fetch_results)
+        ]
+    }
+    client = _BatchPollClient([_BatchPollResponse(payload), _BatchPollResponse(results_page)])
+    monkeypatch.setattr(provider_batches.httpx, "AsyncClient", lambda *_args, **_kwargs: client)
+    results_url = "https://api.x.ai/v1/batches/batch-1/results"
 
     result = await provider_batches._poll_xai_batch(
         request=_request(model="xai/grok-4-1-fast-reasoning"),
@@ -945,9 +947,9 @@ async def test_xai_poll_maps_native_statuses_to_closed_results(
     assert result.provider_metadata["provider_status"] == expected_provider_status
     assert getattr(result, "error", None) == expected_error
     if isinstance(result, ProviderBatchPending):
-        fetch_results.assert_not_awaited()
+        assert results_url not in client.urls
     else:
-        fetch_results.assert_awaited_once()
+        assert client.urls.count(results_url) == 1
         assert result.item_results[0]["success"] is True
         assert result.billable_results_complete is True
 
@@ -1224,7 +1226,22 @@ def submission_flow(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         ),
     )
     monkeypatch.setattr(processor, "resolved_provider_batch_request", AsyncMock(side_effect=lambda request, _: request))
-    monkeypatch.setattr(processor, "_admit_provider_batch_attempt", flow.admit)
+    # The job's stored funding and scope snapshots are what admission restores for the owner.
+    monkeypatch.setattr(
+        processor,
+        "get_status",
+        AsyncMock(
+            return_value={
+                "id": "job-1",
+                "metadata": {
+                    "tenant_id": "tenant-a",
+                    "budget_context": _TEST_BUDGET_CONTEXT,
+                    "runtime_scope_snapshot": None,
+                },
+            }
+        ),
+    )
+    monkeypatch.setattr(processor, "arm_provider_dispatch_accounting", flow.admit)
     monkeypatch.setattr(processor, "checkpoint_provider_batch_submission_intent", flow.checkpoint)
     monkeypatch.setattr(processor, "submit_provider_batch", flow.submit)
     monkeypatch.setattr(processor, "mark_provider_batch_submitted", flow.mark_submitted)
@@ -1248,7 +1265,15 @@ async def test_provider_submission_admits_checkpoints_then_sends_with_the_captur
     submission_flow: SimpleNamespace,
 ) -> None:
     order: list[str] = []
-    submission_flow.admit.side_effect = lambda **_kwargs: order.append("admit") or submission_flow.attempt
+    admitted_principals: list[str | None] = []
+
+    def _admit(**_kwargs: Any) -> ProviderDispatchAttempt:
+        order.append("admit")
+        principal = current_auth_principal.get()
+        admitted_principals.append(principal.user_id if principal is not None else None)
+        return submission_flow.attempt
+
+    submission_flow.admit.side_effect = _admit
     submission_flow.checkpoint.side_effect = lambda *_args, **_kwargs: order.append("checkpoint") or True
     submission_flow.submit.side_effect = lambda **_kwargs: (
         order.append("send")
@@ -1261,9 +1286,11 @@ async def test_provider_submission_admits_checkpoints_then_sends_with_the_captur
 
     assert order == ["admit", "checkpoint", "send"]
     admit_kwargs = submission_flow.admit.await_args.kwargs
-    assert admit_kwargs["owner_user_id"] == _BATCH_OWNER_ID
+    # The job is admitted as its owner, once, with the captured charge plan and both pending items.
+    assert admitted_principals == [_BATCH_OWNER_ID]
     assert admit_kwargs["charge_plan"].credential_version_id == "credential-version-test"
-    assert [item.id for item in admit_kwargs["request"].items] == ["email-1", "email-2"]
+    first_item, second_item = admit_kwargs["request_params"]["items"]
+    assert "first" in json.dumps(first_item) and "second" in json.dumps(second_item)
     checkpoint_kwargs = submission_flow.checkpoint.await_args.kwargs
     assert checkpoint_kwargs["execution_charge_plan"]["schema"] == "agentflow.provider_charge_plan.v1"
     assert checkpoint_kwargs["execution_charge_plan"]["credential_version_id"] == "credential-version-test"
@@ -1463,7 +1490,7 @@ async def test_submitted_provider_poll_routes_each_closed_result_branch(
     verify_ownership = AsyncMock(return_value=True)
     deliver_webhook = AsyncMock()
     monkeypatch.setattr(processor, "poll_provider_batch", AsyncMock(return_value=poll_result))
-    monkeypatch.setattr(processor, "_record_provider_batch_usage_event", record_usage)
+    monkeypatch.setattr(usage_recording, "record_llm_usage_event", record_usage)
     monkeypatch.setattr(processor, "release_provider_poll_lease", release_poll)
     monkeypatch.setattr(processor, "complete_provider_batch_poll", complete_poll)
     monkeypatch.setattr(processor, "fail_provider_batch_poll", fail_poll)
@@ -1494,7 +1521,8 @@ async def test_submitted_provider_poll_routes_each_closed_result_branch(
     if expected_terminal_status is not None:
         record_usage.assert_awaited_once()
         verify_ownership.assert_awaited_once_with(ownership)
-        assert record_usage.await_args.kwargs["provider_backed_zero_charge"] is (
+        # Failed and cancelled batches with no item usage are accounted as a provider-proven zero charge.
+        assert (record_usage.await_args.kwargs["pricing_basis"]["cost_source"] == "provider_zero_charge_proof") is (
             expected_terminal_status in {"failed", "cancelled"}
         )
     if expected_terminal_status == "completed":
@@ -1544,7 +1572,7 @@ async def test_completed_legacy_provider_batch_is_accounted_then_terminally_fail
     fail_poll = AsyncMock(return_value=True)
     deliver_webhook = AsyncMock()
     monkeypatch.setattr(processor, "poll_provider_batch", AsyncMock(return_value=result))
-    monkeypatch.setattr(processor, "_record_provider_batch_usage_event", record_usage)
+    monkeypatch.setattr(usage_recording, "record_llm_usage_event", record_usage)
     monkeypatch.setattr(processor, "release_provider_poll_lease", release_poll)
     monkeypatch.setattr(processor, "complete_provider_batch_poll", complete_poll)
     monkeypatch.setattr(processor, "fail_provider_batch_poll", fail_poll)
@@ -1653,7 +1681,7 @@ async def test_failed_provider_batch_accounts_partial_success_before_terminalizi
         ),
     )
     monkeypatch.setattr(processor, "verify_provider_poll_ownership", AsyncMock(return_value=True))
-    monkeypatch.setattr(processor, "_record_provider_batch_usage_event", record)
+    monkeypatch.setattr(usage_recording, "record_llm_usage_event", record)
     monkeypatch.setattr(processor, "fail_provider_batch_poll", fail)
     monkeypatch.setattr(webhooks, "deliver_batch_webhook", AsyncMock())
 
@@ -1673,7 +1701,9 @@ async def test_failed_provider_batch_accounts_partial_success_before_terminalizi
     )
 
     record.assert_awaited_once()
-    assert record.await_args.kwargs["item_results"] == item_results
+    # The one successful item's usage is billed even though the batch failed.
+    assert (record.await_args.kwargs["input_tokens"], record.await_args.kwargs["output_tokens"]) == (2, 1)
+    assert record.await_args.kwargs["metadata"]["item_count"] == 3
     assert record.await_args.kwargs["success"] is False
     fail.assert_awaited_once_with(
         ownership,
@@ -1726,8 +1756,8 @@ async def test_completed_provider_batch_accounting_failure_releases_lease_for_re
     monkeypatch.setattr(processor, "poll_provider_batch", AsyncMock(return_value=result))
     monkeypatch.setattr(processor, "verify_provider_poll_ownership", AsyncMock(return_value=True))
     monkeypatch.setattr(
-        processor,
-        "_record_provider_batch_usage_event",
+        usage_recording,
+        "record_llm_usage_event",
         AsyncMock(side_effect=RuntimeError("tenant database unavailable")),
     )
     monkeypatch.setattr(processor, "release_provider_poll_lease", release)
@@ -1771,7 +1801,7 @@ async def test_failed_xai_batch_records_exact_receipt_before_terminalizing(
     fail = AsyncMock(return_value=True)
     monkeypatch.setattr(processor, "poll_provider_batch", AsyncMock(return_value=result))
     monkeypatch.setattr(processor, "verify_provider_poll_ownership", AsyncMock(return_value=True))
-    monkeypatch.setattr(processor, "_record_provider_batch_usage_event", record)
+    monkeypatch.setattr(usage_recording, "record_llm_usage_event", record)
     monkeypatch.setattr(processor, "fail_provider_batch_poll", fail)
     monkeypatch.setattr(webhooks, "deliver_batch_webhook", AsyncMock())
 
@@ -2358,14 +2388,7 @@ async def test_provider_batch_producer_emits_the_canonical_durable_usage_payload
     from framework.billing.attempt_price_snapshot import snapshot_provider_rate_card
     from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 
-    captured: dict[str, Any] = {}
-
-    async def _enqueue_attempt_outcome(**kwargs: Any) -> bool:
-        captured["payload"] = kwargs["payload"]
-        captured["attempt"] = kwargs["provider_dispatch_attempt"]
-        return True
-
-    monkeypatch.setattr(usage_recording, "_enqueue_llm_usage_event_payload", _enqueue_attempt_outcome)
+    outcomes = capture_dispatch_finalization(monkeypatch)
     dimensions = {"long_context_tier": "standard", "service_tier": "batch"}
     rate_card = ProviderRateCard(
         rate_card_id="rate-card-openai-batch-v1",
@@ -2403,7 +2426,7 @@ async def test_provider_batch_producer_emits_the_canonical_durable_usage_payload
         request_dimensions={"service_tier": "batch"},
         rate_card=rate_card,
     )
-    monkeypatch.setattr(processor, "_deserialize_provider_charge_plan", lambda _metadata: charge_plan)
+    monkeypatch.setattr(processor, "deserialize_provider_charge_plan", lambda _metadata: charge_plan)
     attempt = ProviderDispatchAttempt(
         attempt_id=str(uuid.uuid4()),
         tenant_id="tenant-a",
@@ -2429,7 +2452,7 @@ async def test_provider_batch_producer_emits_the_canonical_durable_usage_payload
         assert (job_id, tenant_id) == ("job-codec-parity", "tenant-a")
         return attempt
 
-    monkeypatch.setattr(processor, "_provider_batch_dispatch_attempt", _admitted_attempt)
+    monkeypatch.setattr(processor, "provider_batch_dispatch_attempt", _admitted_attempt)
 
     await processor._record_provider_batch_usage_event(
         job_id="job-codec-parity",
@@ -2454,9 +2477,10 @@ async def test_provider_batch_producer_emits_the_canonical_durable_usage_payload
         ],
     )
 
-    assert captured["attempt"] is attempt
-    usage_event = LlmUsageOutboxPayload.decode(captured["payload"])
-    assert captured["payload"] == usage_event.to_payload()
+    [outcome] = outcomes
+    assert outcome.attempt is attempt
+    usage_event = LlmUsageOutboxPayload.decode(outcome.payload)
+    assert outcome.payload == usage_event.to_payload()
     assert usage_event.usage_event_key == attempt.usage_event_key
     # Every billed line is one of the rates the attempt froze at admission.
     assert usage_event.price_snapshot == attempt.price_snapshot

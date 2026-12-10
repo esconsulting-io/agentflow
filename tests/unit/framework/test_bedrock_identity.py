@@ -1,6 +1,5 @@
 """Platform identity reuse must not conceal refreshed credentials or STS failures."""
 
-from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 import logging
 import threading
@@ -16,8 +15,7 @@ from framework.services.tenant_llm_service import _platform_bedrock_default_chai
 
 @pytest.fixture
 def aws(monkeypatch):
-    monkeypatch.setattr(identity, "_sessions", OrderedDict())
-    monkeypatch.setattr(identity, "_identities", OrderedDict())
+    identity.clear_platform_identity_cache()
     assert not identity._identity_refreshes
     clock = [100.0]
     monkeypatch.setattr(identity.time, "monotonic", lambda: clock[0])
@@ -33,7 +31,8 @@ def aws(monkeypatch):
     }
     factory = MagicMock(return_value=session)
     monkeypatch.setattr(identity.boto3, "Session", factory)
-    return clock, frozen, credentials, session, factory
+    yield clock, frozen, credentials, session, factory
+    identity.clear_platform_identity_cache()
 
 
 def _join_identity_refreshes() -> None:

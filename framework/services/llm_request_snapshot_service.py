@@ -72,7 +72,7 @@ _REDACT_MAX_STRING = 1_000_000
 # The capture-time rebuild is awaited before the provider call, so
 # bound it: a slow rebuild degrades the fidelity verdict to "unknown" rather than
 # stalling the request. Normally a cache hit, well under this ceiling.
-_CAPTURE_REBUILD_TIMEOUT_S = 5.0
+CAPTURE_REBUILD_TIMEOUT_S = 5.0
 
 
 def _redact_snapshot_value(value: Any) -> Any:
@@ -283,7 +283,7 @@ async def _rebuild_capture_reason(
         if not conversation_id:
             history = []
         else:
-            rebuilt = await asyncio.wait_for(rebuild(conversation_id), timeout=_CAPTURE_REBUILD_TIMEOUT_S)
+            rebuilt = await asyncio.wait_for(rebuild(conversation_id), timeout=CAPTURE_REBUILD_TIMEOUT_S)
             history = strip_seq_keys(rebuilt)
         return (
             "verified"

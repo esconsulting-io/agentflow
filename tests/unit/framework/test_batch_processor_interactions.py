@@ -507,16 +507,27 @@ async def test_goal_check_now_job_defers_when_conversation_run_starts_after_enqu
     internal_wake_jobs.mark_completed.assert_not_awaited()
 
 
-async def test_background_sub_agent_interaction_projects_marker_without_duplicate_part(monkeypatch: pytest.MonkeyPatch):
-    projected = []
-    persisted = []
+@pytest.fixture
+def interaction_store(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """Fake the conversation and execution stores that background interaction projection writes to."""
+    store = SimpleNamespace(
+        reserve_seq=AsyncMock(return_value=7),
+        record_interaction_event=AsyncMock(),
+        get_marker=AsyncMock(return_value=None),
+        create_marker=AsyncMock(),
+        update_marker=AsyncMock(),
+        resolve_marker=AsyncMock(),
+    )
+    monkeypatch.setattr(processor.ConversationService, "reserve_conversation_part_seq_block", store.reserve_seq)
+    monkeypatch.setattr(processor.ExecutionService, "record_interaction_event", store.record_interaction_event)
+    for name in ("get_marker", "create_marker", "update_marker", "resolve_marker"):
+        monkeypatch.setattr(processor.ConversationService, name, getattr(store, name))
+    return store
 
-    async def _sync_background_interaction_marker(**kwargs):
-        projected.append(kwargs)
 
-    async def _persist_background_interaction_event(**kwargs):
-        persisted.append(kwargs)
-
+async def test_background_sub_agent_interaction_projects_marker_without_duplicate_part(
+    interaction_store: SimpleNamespace,
+):
     async def _runner():
         yield Event(
             type=EventType.APPROVAL_REQUIRED,
@@ -524,9 +535,6 @@ async def test_background_sub_agent_interaction_projects_marker_without_duplicat
             content={"id": "approval-1", "tool_name": "send_email"},
         )
 
-    monkeypatch.setattr(processor, "_sync_background_interaction_marker", _sync_background_interaction_marker)
-    monkeypatch.setattr(processor, "_persist_background_interaction_event", _persist_background_interaction_event)
-
     await processor._consume_background_runner_events(
         runner=_runner(),
         conversation_id="conv-1",
@@ -536,21 +544,13 @@ async def test_background_sub_agent_interaction_projects_marker_without_duplicat
         tool_call_id="sub-agent-call",
     )
 
-    assert persisted == []
-    assert len(projected) == 1
-    assert projected[0]["role"] == "sub-agent"
+    # A nested call's interaction is already a part of the child's own trace: only the marker is projected.
+    interaction_store.record_interaction_event.assert_not_awaited()
+    interaction_store.create_marker.assert_awaited_once()
+    assert interaction_store.create_marker.await_args.kwargs["value"]["role"] == "sub-agent"
 
 
-async def test_background_sub_agent_boundary_interaction_persists_part(monkeypatch: pytest.MonkeyPatch):
-    projected = []
-    persisted = []
-
-    async def _sync_background_interaction_marker(**kwargs):
-        projected.append(kwargs)
-
-    async def _persist_background_interaction_event(**kwargs):
-        persisted.append(kwargs)
-
+async def test_background_sub_agent_boundary_interaction_persists_part(interaction_store: SimpleNamespace):
     async def _runner():
         yield Event(
             type=EventType.APPROVAL_REQUIRED,
@@ -558,9 +558,6 @@ async def test_background_sub_agent_boundary_interaction_persists_part(monkeypat
             content={"id": "approval-1", "tool_name": "ResearchAgent"},
         )
 
-    monkeypatch.setattr(processor, "_sync_background_interaction_marker", _sync_background_interaction_marker)
-    monkeypatch.setattr(processor, "_persist_background_interaction_event", _persist_background_interaction_event)
-
     await processor._consume_background_runner_events(
         runner=_runner(),
         conversation_id="conv-1",
@@ -570,25 +567,19 @@ async def test_background_sub_agent_boundary_interaction_persists_part(monkeypat
         tool_call_id="sub-agent-call",
     )
 
-    assert projected == []
-    assert len(persisted) == 1
-    assert persisted[0]["role"] == "sub-agent"
+    interaction_store.record_interaction_event.assert_awaited_once()
+    assert interaction_store.record_interaction_event.await_args.kwargs["call_id"] == "sub-agent-call"
+    interaction_store.create_marker.assert_awaited_once()
+    assert interaction_store.create_marker.await_args.kwargs["value"]["role"] == "sub-agent"
 
 
-async def test_background_tool_interaction_still_persists_event_and_marker(monkeypatch: pytest.MonkeyPatch):
-    persisted = []
-
-    async def _persist_background_interaction_event(**kwargs):
-        persisted.append(kwargs)
-
+async def test_background_tool_interaction_still_persists_event_and_marker(interaction_store: SimpleNamespace):
     async def _runner():
         yield Event(
             type=EventType.QUESTION_REQUIRED,
             call_id="call-1",
             content={"id": "question-1", "question": "Need input?"},
         )
-
-    monkeypatch.setattr(processor, "_persist_background_interaction_event", _persist_background_interaction_event)
 
     await processor._consume_background_runner_events(
         runner=_runner(),
@@ -599,8 +590,11 @@ async def test_background_tool_interaction_still_persists_event_and_marker(monke
         tool_call_id="call-1",
     )
 
-    assert len(persisted) == 1
-    assert persisted[0]["role"] == "tool"
+    interaction_store.record_interaction_event.assert_awaited_once()
+    interaction_store.create_marker.assert_awaited_once()
+    marker = interaction_store.create_marker.await_args.kwargs
+    assert marker["kind"] == "needs_reply"
+    assert marker["value"]["role"] == "tool"
 
 
 async def test_approved_sub_agent_runner_gates_child_until_approved() -> None:
@@ -699,24 +693,23 @@ async def test_background_sub_agent_job_uses_saved_controls_without_approval(mon
         def __init__(self) -> None:
             self.controls = {}
 
-        async def execute_as_tool(self, message: str, **kwargs):
+        def execute_as_tool(self, message: str, **kwargs):
+            # The controls are bound when the runner is built, before the job is claimed.
             self.controls = {key: kwargs[key] for key in self.control_field_names}
-            yield Event.end(
-                call_id=kwargs["call_id"],
-                parent_call_id=kwargs["parent_call_id"],
-                root_call_id=kwargs["root_call_id"],
-                result={"message": message},
-            )
 
-    async def _execute_background_job(**kwargs):
-        try:
-            async for _event in kwargs["runner"]:
-                pass
-        finally:
-            await processor.deregister_call(kwargs["tool_call_id"])
+            async def _runner():
+                yield Event.end(
+                    call_id=kwargs["call_id"],
+                    parent_call_id=kwargs["parent_call_id"],
+                    root_call_id=kwargs["root_call_id"],
+                    result={"message": message},
+                )
+
+            return _runner()
 
     sub_agent = FakeSubAgent()
-    monkeypatch.setattr(processor, "_execute_background_job", _execute_background_job)
+    # The job is no longer queued, so the claimed lifecycle is skipped once the runner is built.
+    monkeypatch.setattr(processor, "mark_processing", AsyncMock(return_value=None))
 
     await processor.process_sub_agent_job(
         job_id="job-bg",
@@ -856,11 +849,7 @@ async def test_background_runner_reports_approval_wait_state_changes() -> None:
     assert interaction_state_changes.empty()
 
 
-async def test_background_approval_pending_heartbeat_is_transport_only(monkeypatch: pytest.MonkeyPatch) -> None:
-    record_interaction_event = AsyncMock()
-    sync_marker = AsyncMock()
-    monkeypatch.setattr(processor.ExecutionService, "record_interaction_event", record_interaction_event)
-    monkeypatch.setattr(processor, "_sync_background_interaction_marker", sync_marker)
+async def test_background_approval_pending_heartbeat_is_transport_only(interaction_store: SimpleNamespace) -> None:
 
     await processor._persist_background_interaction_event(
         conversation_id="conv-1",
@@ -874,8 +863,9 @@ async def test_background_approval_pending_heartbeat_is_transport_only(monkeypat
         ),
     )
 
-    record_interaction_event.assert_not_awaited()
-    sync_marker.assert_not_awaited()
+    interaction_store.record_interaction_event.assert_not_awaited()
+    for marker_write in ("get_marker", "create_marker", "update_marker", "resolve_marker"):
+        getattr(interaction_store, marker_write).assert_not_awaited()
 
 
 async def test_nested_approval_pending_heartbeat_keeps_marker_active(monkeypatch: pytest.MonkeyPatch) -> None:
