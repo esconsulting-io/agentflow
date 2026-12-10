@@ -1132,14 +1132,17 @@ async def search_attachment_files(
     conversation_id: str = "",
     agent_id: str = "",
     limit: int = 10,
-    offset: int = 0,
+    after: tuple[datetime, str] | None = None,
     viewer_user_id: str | None = None,
     tenant: str | None = None,
     *,
+    legacy_offset: int = 0,
     session: AsyncSession | None = None,
 ) -> list[dict[str, Any]]:
     """
     Search attachment files by various criteria.
+
+    ``legacy_offset`` serves an old client's ``offset`` page until the release after ES-1039.
 
     Args:
         query: Search query for filename
@@ -1147,6 +1150,7 @@ async def search_attachment_files(
         conversation_id: Filter by conversation
         agent_id: Filter by agent (filtered in metadata)
         limit: Maximum number of results
+        after: The ``(uploaded_at, file_id)`` of the last row already returned; results are newest first
         tenant: Tenant name for database scoping (optional)
 
     Returns:
@@ -1166,7 +1170,8 @@ async def search_attachment_files(
             scope_partition_key=current_runtime_scope_partition(),
             session=session,
             limit=limit,
-            offset=offset,
+            after=after,
+            legacy_offset=legacy_offset,
         )
 
         return [_attachment_search_result(att) for att in attachments]
@@ -1180,7 +1185,7 @@ async def search_attachment_page(
     generated: bool | None,
     viewer_user_id: str | None,
     limit: int,
-    offset: int,
+    after: tuple[datetime, str] | None,
     tenant: str,
 ) -> tuple[list[dict[str, Any]], int]:
     """One page of matching attachments' metadata and the total match count, in a single database round trip."""
@@ -1195,7 +1200,7 @@ async def search_attachment_page(
             viewer_user_id=viewer_user_id,
             scope_partition_key=current_runtime_scope_partition(),
             limit=limit,
-            offset=offset,
+            after=after,
         )
     return [_attachment_metadata(att) for att in attachments], total
 

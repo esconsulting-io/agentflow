@@ -105,9 +105,9 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [QRY-3/hnsw-without-timeout](#qry_3_hnsw_without_timeout) | hnsw search without a statement bound | block | visitor |
 | [QRY-3/whole-run-embedding-retry](#qry_3_whole_run_embedding_retry) | retry around a whole multi-batch embedding call | block | visitor |
 | [QRY-4/list-route-limit](#qry_4_list_route_limit) | list route without a limit | block | visitor |
-| [QRY-4/offset](#qry_4_offset) | OFFSET pagination | ratchet | visitor |
+| [QRY-4/offset](#qry_4_offset) | OFFSET pagination | block | visitor |
 | [QRY-4/per-item-await](#qry_4_per_item_await) | per-item service read in a loop | block | visitor |
-| [QRY-4/python-pagination](#qry_4_python_pagination) | pagination in Python | ratchet | visitor |
+| [QRY-4/python-pagination](#qry_4_python_pagination) | pagination in Python | block | visitor |
 | [QRY-5/formatted-sql](#qry_5_formatted_sql) | formatted SQL reaches text()/execute() (shapes S608 misses) | block | visitor |
 | [QRY-5/S608](#qry_5_s608) | SQL text built from runtime values | block | ruff |
 | [SEC-5/principal-getattr](#sec_5_principal_getattr) | authenticated principal field read through getattr | block | visitor |
@@ -5002,10 +5002,10 @@ async def one():
 
 ## QRY-4/offset: OFFSET pagination
 
-- Mode: ratchet
+- Mode: block
 - Detector: visitor in `rules/qry_4_offset.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# allow[QRY-4/offset:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Waiver: `# allow[QRY-4/offset:<case>]: <reason>` on the line or the comment line above; allowed cases: `deprecated-offset`: the one-release compatibility path of a route that now pages by cursor: it runs only when an old client still sends `offset > 0` (or `page > 1`) without a cursor, and is removed after that release (ES-1039). A waiver without an allowed case is debt (a violation).
 - Why: OFFSET makes the database read and discard every earlier row, so page N costs O(N) and grows forever.
 - Fix: Page by a keyset: filter on the last row's sort key (`WHERE (created_at, id) < (:after_ts, :after_id)`), order by the same key and `LIMIT :page_size`; return the last key as the next cursor.
 - Good example in the tree: `framework/agent_mcp/run_service.py:201`
@@ -5089,10 +5089,10 @@ async def wait_for_terminal(run_id, ConversationService):
 
 ## QRY-4/python-pagination: pagination in Python
 
-- Mode: ratchet
+- Mode: block
 - Detector: visitor in `rules/qry_4_python_pagination.py`
 - Scope: app/endpoints/**; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# allow[QRY-4/python-pagination:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Waiver: `# allow[QRY-4/python-pagination:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: Slicing after loading reads every row on every page.
 - Fix: Push the page into SQL with a keyset cursor and `LIMIT`; load only the rows you return.
 - Good example in the tree: `framework/agent_mcp/run_service.py:201`

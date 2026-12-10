@@ -6,6 +6,7 @@ Provides comprehensive approval management with better error handling.
 """
 
 from dataclasses import asdict
+from datetime import datetime, timezone
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, Security
@@ -13,9 +14,12 @@ from pydantic import BaseModel, Field, field_validator
 
 from app.api_errors import ApiError
 from app.authorization import CALLER_OWNED, READ_ONLY, TENANT_ADMIN, authorize
+from app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
 from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE, require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
+from framework.database.base import PendingApprovalPosition
 from framework.error_codes import ErrorCode
+from framework.listing_cursor import decode_keyset_cursor, encode_keyset_cursor, listing_context
 from framework.models.approval_models import (
     ApprovalArgumentsLockedError,
     ApprovalDecisionOutcome,
@@ -111,6 +115,8 @@ class ApprovalListResponse(BaseModel):
     expired: int
     page: int
     page_size: int
+    has_more: bool = False
+    next_cursor: str | None = Field(default=None, description="Continue the listing; null on the last page.")
 
 
 class ApprovalStatsResponse(BaseModel):
@@ -141,56 +147,86 @@ class DashboardSummaryResponse(BaseModel):
 # === API Endpoints ===
 
 
+_PENDING_APPROVAL_ORDER = "escalated:desc,timestamp:desc,id:desc"
+_PENDING_APPROVAL_FIELDS = ("escalated", "timestamp", "id")
+
+
+def _pending_approval_context(
+    current_user: AuthenticatedPrincipal, *, tool_name: str | None, include_expired: bool
+) -> str:
+    return listing_context(
+        listing="pending_approvals",
+        tenant=current_user.tenant_name,
+        caller=current_user.user_id,
+        tool_name=None if tool_name is None else tool_name.lower(),
+        include_expired=include_expired,
+    )
+
+
+def _decode_pending_approval_cursor(cursor: str, *, context: str) -> PendingApprovalPosition:
+    try:
+        position = decode_keyset_cursor(
+            cursor, context=context, order=_PENDING_APPROVAL_ORDER, fields=_PENDING_APPROVAL_FIELDS
+        )
+        if position["escalated"] not in {"true", "false"}:
+            raise ValueError
+        timestamp = datetime.fromisoformat(position["timestamp"])
+        if timestamp.tzinfo is None:
+            raise ValueError
+    except ValueError as exc:
+        raise ApiError(400, ErrorCode.INVALID_LISTING_CURSOR, "Invalid or mismatched approval cursor.") from exc
+    return PendingApprovalPosition(
+        escalated=position["escalated"] == "true", timestamp=timestamp.astimezone(timezone.utc), id=position["id"]
+    )
+
+
+def _encode_pending_approval_cursor(request: ApprovalRequest, *, context: str) -> str:
+    return encode_keyset_cursor(
+        {
+            "escalated": "true" if request.escalated else "false",
+            "timestamp": request.timestamp.astimezone(timezone.utc).isoformat(),
+            "id": request.id,
+        },
+        context=context,
+        order=_PENDING_APPROVAL_ORDER,
+    )
+
+
 @router.get("/pending", response_model=ApprovalListResponse)
 async def get_pending_approvals(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
-    page: int = Query(1, ge=1, description="Page number"),
+    page: int = Query(1, ge=1, deprecated=True, description=DEPRECATED_OFFSET),
     page_size: int = Query(20, ge=1, le=100, description="Items per page"),
-    tool_name: str | None = Query(None, description="Filter by tool name"),
+    tool_name: str | None = Query(None, min_length=1, max_length=255, description="Filter by tool name"),
     include_expired: bool = Query(False, description="Include expired requests"),
+    cursor: str | None = Query(None, min_length=1, max_length=2048, description="next_cursor of the previous page"),
 ):
-    """
-    Get pending approval requests for the current user.
-
-    Args:
-        current_user: Authenticated user from JWT token
-        page: Page number for pagination
-        page_size: Number of items per page
-        tool_name: Optional tool name filter
-        include_expired: Whether to include expired requests
-
-    Returns:
-        Paginated list of pending approval requests
-    """
-    approval_manager = get_approval_manager()
-
-    # Get pending approvals
-    pending_approvals = await approval_manager.get_pending_approvals(
-        approver_id=current_user.user_id, include_expired=include_expired
+    """The current user's pending approval requests, escalated then newest first, one keyset page at a time."""
+    skip = legacy_offset((page - 1) * page_size, cursor)
+    context = _pending_approval_context(current_user, tool_name=tool_name, include_expired=include_expired)
+    after = _decode_pending_approval_cursor(cursor, context=context) if cursor is not None else None
+    result = await get_approval_manager().get_pending_approval_page(
+        approver_id=current_user.user_id,
+        tool_name=tool_name,
+        include_expired=include_expired,
+        limit=page_size,
+        after=after,
+        legacy_offset=skip,
     )
-
-    # Apply filters
-    if tool_name:
-        pending_approvals = [
-            approval for approval in pending_approvals if approval.tool_name.lower() == tool_name.lower()
-        ]
-
-    # Count expired requests
-    expired_count = sum(1 for a in pending_approvals if a.is_expired())
-
-    # Pagination
-    total = len(pending_approvals)
-    start_idx = (page - 1) * page_size
-    end_idx = start_idx + page_size
-    paginated_approvals = pending_approvals[start_idx:end_idx]
-
+    next_cursor = (
+        _encode_pending_approval_cursor(result.approvals[-1], context=context)
+        if result.has_more and result.approvals
+        else None
+    )
     return ApprovalListResponse(
-        approvals=paginated_approvals,
-        total=total,
-        pending=total - expired_count,
-        expired=expired_count,
+        approvals=result.approvals,
+        total=result.total,
+        pending=result.total - result.expired,
+        expired=result.expired,
         page=page,
         page_size=page_size,
+        has_more=next_cursor is not None,
+        next_cursor=next_cursor,
     )
 
 

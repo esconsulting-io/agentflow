@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import datetime
 import json
 from typing import Any, cast as typing_cast
 
@@ -18,6 +19,7 @@ from sqlalchemy import (
     select,
     text,
     true,
+    tuple_,
 )
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,10 +28,12 @@ from framework.database._mixin_contract import AttachmentsHost
 from framework.database._postgresql_helpers import (
     _attachment_link_conflicts,
     _escape_like_pattern,
+    _utc_position,
 )
 from framework.database.base import (
     AttachmentData,
 )
+from framework.database.legacy_offset import with_legacy_offset
 from framework.database.migration_models import (
     ArtifactInstance,
     Attachment,
@@ -201,15 +205,16 @@ class _AttachmentsMixin(AttachmentsHost):
         viewer_user_id: str | None = None,
         scope_partition_key: str | None = None,
         limit: int = 100,
-        offset: int = 0,
+        after: tuple[datetime, str] | None = None,
         source: str | None = None,
         content_hash: str | None = None,
         filename: str | None = None,
         content_type: str | None = None,
         *,
+        legacy_offset: int = 0,
         session: AsyncSession | None = None,
     ) -> list[AttachmentData]:
-        """Search attachments by various criteria."""
+        """Matching attachments, newest first, after the ``(uploaded_at, id)`` position ``after``."""
         try:
             async with session_scope(self, session) as scoped:
                 stmt = select(Attachment).where(
@@ -228,9 +233,11 @@ class _AttachmentsMixin(AttachmentsHost):
                         content_type=content_type,
                     )
                 )
-                stmt = stmt.order_by(Attachment.uploaded_at.desc(), Attachment.id.desc()).offset(offset).limit(limit)
+                if after is not None:
+                    stmt = stmt.where(tuple_(Attachment.uploaded_at, Attachment.id) < _utc_position(after))
+                stmt = stmt.order_by(Attachment.uploaded_at.desc(), Attachment.id.desc()).limit(limit)
 
-                result = await scoped.execute(stmt)
+                result = await scoped.execute(with_legacy_offset(stmt, legacy_offset))
                 attachments = result.scalars().all()
 
                 return [self._attachment_to_data(att) for att in attachments]
@@ -249,10 +256,10 @@ class _AttachmentsMixin(AttachmentsHost):
         viewer_user_id: str | None,
         scope_partition_key: str | None,
         limit: int,
-        offset: int,
+        after: tuple[datetime, str] | None,
         session: AsyncSession | None = None,
     ) -> tuple[list[AttachmentData], int]:
-        """One page of matching attachments, newest first, with the total match count from the same statement.
+        """One page of matching attachments, newest first after ``after``, with the total match count in one statement.
 
         ``generated`` selects agent-produced attachments (a provenance ``source`` tag) when true and user uploads
         when false. An empty page returns a zero total.
@@ -272,13 +279,11 @@ class _AttachmentsMixin(AttachmentsHost):
                 if generated is not None:
                     source = Attachment.extra_metadata["source"].as_string()
                     filters.append(source.is_not(None) if generated else source.is_(None))
-                stmt = (
-                    select(Attachment, func.count().over().label("total"))
-                    .where(*filters)
-                    .order_by(Attachment.uploaded_at.desc(), Attachment.id.desc())
-                    .offset(offset)
-                    .limit(limit)
-                )
+                total = select(func.count()).select_from(Attachment).where(*filters).scalar_subquery()
+                if after is not None:
+                    filters.append(tuple_(Attachment.uploaded_at, Attachment.id) < _utc_position(after))
+                stmt = select(Attachment, total.label("total")).where(*filters)
+                stmt = stmt.order_by(Attachment.uploaded_at.desc(), Attachment.id.desc()).limit(limit)
                 rows = (await scoped.execute(stmt)).all()
                 total = int(rows[0].total) if rows else 0
                 return [self._attachment_to_data(row.Attachment) for row in rows], total

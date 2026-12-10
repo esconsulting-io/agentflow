@@ -9,8 +9,10 @@ from unittest.mock import AsyncMock, Mock, patch
 from fastapi import HTTPException, UploadFile
 import pytest
 
+from app.api_errors import ApiError
 from app.endpoints import batches
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.batch.job_listing import JobListPosition
 from framework.batch.models import CompletionRequest, OperationJobResponse
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -207,7 +209,6 @@ async def test_stream_batch_status_releases_sse_slot_if_response_creation_fails(
 async def test_get_batch_status_redacts_internal_and_secret_metadata():
     job = _job(canonical_test_user_id("auth0|owner"))
     job["metadata"] = {
-        "tenant_id": "tenant-a",
         "operation": "label",
         "budget_context": {"provider": "private-funder"},
         "config": {
@@ -221,7 +222,6 @@ async def test_get_batch_status_redacts_internal_and_secret_metadata():
         response = await batches.get_batch_status("batch-1", current_user=_user())
 
     assert response.metadata == {
-        "tenant_id": "tenant-a",
         "operation": "label",
         "config": {"webhook_url": "https://example.com/webhooks/agentflow/batches"},
     }
@@ -235,7 +235,6 @@ async def test_get_batch_status_redacts_internal_knowledge_base_scope_projection
     }
     job = _job(canonical_test_user_id("auth0|owner"))
     job["metadata"] = {
-        "tenant_id": "tenant-a",
         "knowledge_base_scope": scope,
         "config": {
             "operation": "sub_agent_async",
@@ -249,7 +248,6 @@ async def test_get_batch_status_redacts_internal_knowledge_base_scope_projection
         response = await batches.get_batch_status("batch-1", current_user=_user())
 
     assert response.metadata == {
-        "tenant_id": "tenant-a",
         "config": {
             "operation": "sub_agent_async",
             "request_context": {"locale": "en"},
@@ -304,97 +302,125 @@ async def test_upload_batch_file_reuses_canonical_file_upload_handler():
     assert kwargs["current_user"] == _user()
 
 
-async def test_get_batch_output_includes_pagination_metadata():
-    results = [
-        {"index": 2, "status": "completed", "result": {"label": "Support"}},
-        {"index": 3, "status": "completed", "result": {"label": "Sales"}},
-    ]
+def _result(index: int) -> dict:
+    return {"index": index, "status": "completed", "result": {"label": f"label-{index}"}}
+
+
+async def test_get_batch_output_pages_by_item_index_cursor():
+    """Each page resumes after the previous page's last item_index; the cursor is bound to its batch."""
+    stored = [_result(index) for index in range(3)]
+
+    async def _get_results(
+        job_id: str, *, limit: int, after_index: int | None = None, legacy_offset: int = 0
+    ) -> list[dict]:
+        return [row for row in stored if after_index is None or row["index"] > after_index][legacy_offset:][:limit]
+
+    get_results = AsyncMock(side_effect=_get_results)
     with (
         patch.object(batches, "get_status", new=AsyncMock(return_value=_job(canonical_test_user_id("auth0|owner")))),
-        patch.object(batches, "get_results", new=AsyncMock(return_value=results)) as get_results,
+        patch.object(batches, "get_results", new=get_results),
+        patch.object(batches, "count_results", new=AsyncMock(return_value=3)),
+    ):
+        first = await batches.get_batch_output(
+            "batch-1", format="json", offset=0, cursor=None, limit=2, current_user=_user()
+        )
+        second = await batches.get_batch_output(
+            "batch-1", format="json", offset=0, cursor=first.next_cursor, limit=2, current_user=_user()
+        )
+        jsonl = await batches.get_batch_output(
+            "batch-1", format="jsonl", offset=0, cursor=None, limit=2, current_user=_user()
+        )
+        with pytest.raises(ApiError) as mismatched:
+            await batches.get_batch_output(
+                "batch-2", format="json", offset=0, cursor=first.next_cursor, limit=2, current_user=_user()
+            )
+
+    assert [row["index"] for row in first.results] == [0, 1]
+    assert first.total == 3
+    assert first.has_more is True
+    assert [row["index"] for row in second.results] == [2]
+    assert second.has_more is False
+    assert second.next_cursor is None
+    assert get_results.await_args_list[0].kwargs == {"limit": 3, "after_index": None, "legacy_offset": 0}
+    assert get_results.await_args_list[1].kwargs == {"limit": 3, "after_index": 1, "legacy_offset": 0}
+    assert (first.offset, first.next_offset, second.next_offset) == (0, 2, None)
+    assert jsonl.headers["X-Next-Cursor"] == first.next_cursor
+    assert mismatched.value.status_code == 400
+
+
+async def test_get_batch_output_serves_legacy_offset_pages_for_one_release():
+    """An old client's offset page skips that many items and gets ``next_offset``; offset with a cursor is a 400."""
+    stored = [_result(index) for index in range(5)]
+
+    async def _get_results(
+        job_id: str, *, limit: int, after_index: int | None = None, legacy_offset: int = 0
+    ) -> list[dict]:
+        return [row for row in stored if after_index is None or row["index"] > after_index][legacy_offset:][:limit]
+
+    get_results = AsyncMock(side_effect=_get_results)
+    with (
+        patch.object(batches, "get_status", new=AsyncMock(return_value=_job(canonical_test_user_id("auth0|owner")))),
+        patch.object(batches, "get_results", new=get_results),
         patch.object(batches, "count_results", new=AsyncMock(return_value=5)),
     ):
-        response = await batches.get_batch_output(
-            "batch-1",
-            format="json",
-            offset=2,
-            limit=2,
-            current_user=_user(),
+        middle = await batches.get_batch_output(
+            "batch-1", format="json", offset=2, cursor=None, limit=2, current_user=_user()
         )
-
-    get_results.assert_awaited_once_with("batch-1", offset=2, limit=2)
-    assert response.results == results
-    assert response.total == 5
-    assert response.has_more is True
-    assert response.next_offset == 4
-
-
-async def test_get_batch_output_advances_cursor_by_actual_page_size():
-    """Concurrent deletions can produce a short page even when more rows exist.
-
-    The cursor must advance by `len(results)`, not by the requested `limit`,
-    or the next request would skip the gap left by the missing rows.
-    """
-    results = [{"index": 0, "status": "completed", "result": {"label": "Support"}}]
-    with (
-        patch.object(batches, "get_status", new=AsyncMock(return_value=_job(canonical_test_user_id("auth0|owner")))),
-        patch.object(batches, "get_results", new=AsyncMock(return_value=results)),
-        patch.object(batches, "count_results", new=AsyncMock(return_value=10)),
-    ):
-        response = await batches.get_batch_output(
-            "batch-1",
-            format="json",
-            offset=0,
-            limit=5,
-            current_user=_user(),
+        last = await batches.get_batch_output(
+            "batch-1", format="json", offset=4, cursor=None, limit=2, current_user=_user()
         )
+        with pytest.raises(ApiError) as both:
+            await batches.get_batch_output(
+                "batch-1", format="json", offset=2, cursor=middle.next_cursor, limit=2, current_user=_user()
+            )
 
-    assert response.has_more is True
-    assert response.next_offset == 1
+    assert [row["index"] for row in middle.results] == [2, 3]
+    assert (middle.offset, middle.has_more, middle.next_offset) == (2, True, 4)
+    assert [row["index"] for row in last.results] == [4]
+    assert (last.offset, last.has_more, last.next_offset) == (4, False, None)
+    assert get_results.await_args_list[0].kwargs == {"limit": 3, "after_index": None, "legacy_offset": 2}
+    assert both.value.status_code == 400
+    assert get_results.await_count == 2
 
 
-async def test_list_batches_filters_to_current_user_and_paginates():
-    list_jobs = AsyncMock(return_value=([_job(canonical_test_user_id("auth0|owner"))], 3))
+async def test_list_batches_pages_by_created_at_id_cursor():
+    """The next page resumes after the last job's (created_at, id); a cursor cannot be reused across filters."""
+    newer = {**_job(), "id": "batch-2"}
+    older = {**_job(), "id": "batch-1"}
+    list_jobs = AsyncMock(side_effect=[([newer, older], 3), ([older], 3)])
 
     with patch.object(batches, "list_jobs", new=list_jobs):
-        response = await batches.list_batches(
-            status="completed",
-            operation="classify",
-            offset=1,
-            limit=1,
-            current_user=_user(),
+        first = await batches.list_batches(
+            status="completed", operation="classify", offset=0, cursor=None, limit=1, current_user=_user()
         )
+        second = await batches.list_batches(
+            status="completed", operation="classify", offset=0, cursor=first.next_cursor, limit=1, current_user=_user()
+        )
+        with pytest.raises(ApiError) as mismatched:
+            await batches.list_batches(
+                status="failed", operation="classify", offset=0, cursor=first.next_cursor, limit=1, current_user=_user()
+            )
 
     # The endpoint normalizes "classify" → "label" before filtering so the
     # query matches what `CompletionRequest.normalize_operation` writes at
-    # submission time. The test caller passes the alias, but the mock sees
-    # the canonical name.
-    list_jobs.assert_awaited_once_with(
-        user_id=canonical_test_user_id("auth0|owner"),
-        status="completed",
-        operation="label",
-        offset=1,
-        limit=1,
+    # submission time.
+    assert list_jobs.await_args_list[0].kwargs == {
+        "user_id": canonical_test_user_id("auth0|owner"),
+        "status": "completed",
+        "operation": "label",
+        "after": None,
+        "limit": 2,
+        "legacy_offset": 0,
+    }
+    assert list_jobs.await_args_list[1].kwargs["after"] == JobListPosition(
+        created_at=datetime(2026, 4, 25, tzinfo=UTC), id="batch-2"
     )
-    assert [job.id for job in response.jobs] == ["batch-1"]
-    assert response.total == 3
-    assert response.has_more is True
-    assert response.next_offset == 2
-
-
-async def test_list_batches_advances_cursor_by_actual_page_size():
-    """Short page from concurrent deletes must not create a cursor gap."""
-    list_jobs = AsyncMock(return_value=([_job(canonical_test_user_id("auth0|owner"))], 7))
-
-    with patch.object(batches, "list_jobs", new=list_jobs):
-        response = await batches.list_batches(
-            offset=0,
-            limit=4,
-            current_user=_user(),
-        )
-
-    assert response.has_more is True
-    assert response.next_offset == 1
+    assert [job.id for job in first.jobs] == ["batch-2"]
+    assert first.total == 3
+    assert first.has_more is True
+    assert [job.id for job in second.jobs] == ["batch-1"]
+    assert second.next_cursor is None
+    assert mismatched.value.status_code == 400
 
 
 @pytest.mark.parametrize("result", ["deleted", "missing", "pending_writes", "requeued"])

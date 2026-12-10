@@ -428,6 +428,17 @@ async def test_mock_catalog_seek_survives_availability_change_without_borrowing_
         assert second.status_code == 200, second.text
         assert [item["tool_name"] for item in second.json()["items"]] == ["cursor_c"]
         assert second.json()["next_cursor"] is None
+        # The legacy catalog route pages by the same cursor; a nonzero offset is refused, not silently ignored.
+        legacy = await client.get("/agent-lab/tool-mock-catalog", params={"limit": 1})
+        assert legacy.status_code == 200, legacy.text
+        assert [item["tool_name"] for item in legacy.json()["tools"]] == ["cursor_0"]
+        assert legacy.json()["next_offset"] is None
+        legacy_next = await client.get(
+            "/agent-lab/tool-mock-catalog", params={"limit": 2, "cursor": legacy.json()["next_cursor"]}
+        )
+        assert [item["tool_name"] for item in legacy_next.json()["tools"]] == ["cursor_a", "cursor_c"]
+        assert legacy_next.json()["next_cursor"] is None
+        assert (await client.get("/agent-lab/tool-mock-catalog", params={"offset": 1})).status_code == 422
         app.dependency_overrides[agent_lab.get_current_principal] = lambda: authenticated_principal_fixture(
             user_id="mock-page-user", tenant_name=processing_tenant
         )

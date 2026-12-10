@@ -48,12 +48,11 @@ from framework.utils.db_session import session_scope
 logger = get_logger()
 
 _LIST_TOOLS_SQL = (
-    "SELECT * FROM tools WHERE available = true AND archived_at IS NULL "
-    "ORDER BY created_at DESC LIMIT :limit OFFSET :offset"
+    "SELECT * FROM tools WHERE available = true AND archived_at IS NULL ORDER BY created_at DESC, id DESC LIMIT :limit"
 )
 _LIST_NON_SYSTEM_TOOLS_SQL = (
     "SELECT * FROM tools WHERE available = true AND archived_at IS NULL AND source <> 'system' "
-    "ORDER BY created_at DESC LIMIT :limit OFFSET :offset"
+    "ORDER BY created_at DESC, id DESC LIMIT :limit"
 )
 
 # Sentinel for `update_tool` field arguments so callers can distinguish
@@ -1112,21 +1111,17 @@ class ToolService:
         include_system: bool = True,
         *,
         limit: int = 1000,
-        offset: int = 0,
         session: AsyncSession | None = None,
     ) -> list[ToolData]:
-        """List the available, unarchived tools in the tenant's database.
+        """The newest ``limit`` (default 1000) available, unarchived tools in the tenant's database.
 
-        Bounded by ``limit`` (default 1000) to prevent unbounded fetches
-        when a tenant accumulates many user-created tools. Callers that
-        need to iterate the full set must paginate via ``offset``. To get
-        tools for a specific agent, query the ``agent_tools`` junction
-        table.
+        The cap prevents unbounded fetches when a tenant accumulates many user-created tools. To get tools for a
+        specific agent, query the ``agent_tools`` junction table.
         """
         async with session_scope(await get_database(), session) as scoped_session:
             result = await scoped_session.execute(
                 sa.text(_LIST_TOOLS_SQL if include_system else _LIST_NON_SYSTEM_TOOLS_SQL),
-                {"limit": limit, "offset": offset},
+                {"limit": limit},
             )
             return [ToolService._row_to_tool_data(row) for row in result.fetchall()]
 

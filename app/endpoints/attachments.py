@@ -6,6 +6,7 @@ Handles file upload, processing, and management for agent conversations.
 """
 
 import asyncio
+from datetime import datetime
 import mimetypes
 import os
 import shutil
@@ -31,6 +32,7 @@ from app.endpoints.attachment_access import (
 from app.endpoints.document_viewer import DocumentViewerResponse, get_attachment_document_view
 from app.endpoints.download_headers import download_headers, download_responses
 from app.endpoints.execution_principal import bind_selected_scope_partition
+from app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
 from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.endpoints.shared import MessageResponse, get_agent_by_id, require_conversation_agent_scope
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
@@ -50,6 +52,7 @@ from framework.attachments.ingestion import attachment_temp_path
 from framework.database.connection import get_database
 from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
+from framework.listing_cursor import decode_timestamp_cursor, encode_timestamp_cursor, listing_context
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
 from framework.services.conversation_service import ConversationService
@@ -169,6 +172,7 @@ class AttachmentListResponse(BaseModel):
     attachments: list[AttachmentResponse]
     total_count: int
     query_params: dict
+    next_cursor: str | None = None
 
 
 class AttachmentExcerptResponse(BaseModel):
@@ -353,6 +357,33 @@ async def upload_attachment(
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 
+def _attachment_list_context(principal: AuthenticatedPrincipal, *filters: object) -> str:
+    """Bind an attachment-list cursor to the caller and every filter, so it cannot continue another listing."""
+    return listing_context(
+        listing="attachments", tenant=principal.tenant_name, caller=principal.user_id, filters=list(filters)
+    )
+
+
+def _decode_attachment_cursor(cursor: str | None, context: str) -> tuple[datetime, str] | None:
+    if cursor is None:
+        return None
+    try:
+        return decode_timestamp_cursor(cursor, context=context, field="uploaded_at")
+    except ValueError as exc:
+        raise ApiError(400, ErrorCode.INVALID_LISTING_CURSOR, "Invalid or mismatched attachment cursor.") from exc
+
+
+def _attachment_page(
+    results: list[dict[str, Any]], limit: int, context: str
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Split a ``limit + 1`` newest-first read into the page and the cursor after its last row."""
+    if len(results) <= limit:
+        return results, None
+    anchor = results[limit - 1]
+    at = datetime.fromisoformat(anchor["uploaded_at"])
+    return results[:limit], encode_timestamp_cursor(at, anchor["file_id"], context=context, field="uploaded_at")
+
+
 @router.get("/{agent_id}/attachments", response_model=AttachmentListResponse)
 async def list_attachments(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
@@ -363,7 +394,8 @@ async def list_attachments(
     query: str | None = None,
     size_category: str | None = None,
     limit: int = Query(20, ge=1, le=100),
-    offset: int = Query(0, ge=0),
+    offset: int = Query(0, ge=0, deprecated=True, description=DEPRECATED_OFFSET),
+    cursor: str | None = Query(None, min_length=1, max_length=2048, description="next_cursor of the previous page"),
 ):
     """
     List attachments for an agent, optionally filtered by conversation, type, or name.
@@ -384,6 +416,9 @@ async def list_attachments(
             size_category = _validate_size_category(size_category)
             if conversation_id:
                 await require_conversation_access(conversation_id, current_user.user_id, session=session)
+            context = _attachment_list_context(
+                current_user, id, conversation_id, file_type, file_types, query, size_category, viewer_user_id
+            )
             # Search attachments
             results = await search_attachment_files(
                 query=query if query is not None else "",
@@ -392,8 +427,9 @@ async def list_attachments(
                 size_category=size_category,
                 conversation_id=conversation_id or "",
                 agent_id=agent_metadata_id,
-                limit=limit,
-                offset=offset,
+                limit=limit + 1,
+                after=_decode_attachment_cursor(cursor, context),
+                legacy_offset=legacy_offset(offset, cursor),
                 viewer_user_id=viewer_user_id,
                 tenant=current_user.tenant_name,
                 session=session,
@@ -410,6 +446,7 @@ async def list_attachments(
                 session=session,
             )
 
+        results, next_cursor = _attachment_page(results, limit, context)
         # Convert to response format
         attachments = _attachment_list_items(results, current_user, is_admin=viewer_user_id is None)
     except ValueError:
@@ -432,7 +469,9 @@ async def list_attachments(
             "size_category": size_category,
             "limit": limit,
             "offset": offset,
+            "cursor": cursor,
         },
+        next_cursor=next_cursor,
     )
 
 
@@ -694,7 +733,8 @@ async def list_universal_attachments(
     query: str | None = None,
     size_category: str | None = None,
     limit: int = Query(20, ge=1, le=100),
-    offset: int = Query(0, ge=0),
+    offset: int = Query(0, ge=0, deprecated=True, description=DEPRECATED_OFFSET),
+    cursor: str | None = Query(None, min_length=1, max_length=2048, description="next_cursor of the previous page"),
 ):
     """
     List all attachments universally, optionally filtered by conversation, type, or name.
@@ -710,6 +750,9 @@ async def list_universal_attachments(
         await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
         if conversation_id:
             await require_conversation_access(conversation_id, current_user.user_id, session=session)
+        context = _attachment_list_context(
+            current_user, None, conversation_id, file_type, file_types, query, size_category, viewer_user_id
+        )
         # Search attachments without agent_id filter
         results = await search_attachment_files(
             query=query if query is not None else "",
@@ -718,8 +761,9 @@ async def list_universal_attachments(
             size_category=size_category,
             conversation_id=conversation_id or "",
             agent_id="",  # Empty agent_id means search all
-            limit=limit,
-            offset=offset,
+            limit=limit + 1,
+            after=_decode_attachment_cursor(cursor, context),
+            legacy_offset=legacy_offset(offset, cursor),
             viewer_user_id=viewer_user_id,
             tenant=current_user.tenant_name,
             session=session,
@@ -735,6 +779,7 @@ async def list_universal_attachments(
             session=session,
         )
 
+    results, next_cursor = _attachment_page(results, limit, context)
     # Convert to response format
     attachments = _attachment_list_items(results, current_user, is_admin=viewer_user_id is None)
 
@@ -750,7 +795,9 @@ async def list_universal_attachments(
             "size_category": size_category,
             "limit": limit,
             "offset": offset,
+            "cursor": cursor,
         },
+        next_cursor=next_cursor,
     )
 
 

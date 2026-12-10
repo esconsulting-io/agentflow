@@ -1865,6 +1865,7 @@ async def test_skill_usage_separates_operations_files_outcomes_and_paginates(aut
             response = await client.get("/api/v1/admin/usage/metrics/skills", params={"range": "30d", "limit": 1})
             assert response.status_code == 200, response.text
             assert response.json()["has_more"] is True
+            assert response.json()["next_cursor"] is not None
             assert response.json()["rows"] == [
                 {
                     "skill_name": "brand",
@@ -1903,18 +1904,39 @@ async def test_skill_usage_separates_operations_files_outcomes_and_paginates(aut
                     "other_calls": 0,
                 },
             ]
-            rest = await client.get("/api/v1/admin/usage/metrics/skills", params={"range": "30d", "offset": 1})
+            # The cursor resumes after the first page's last row; unnamed attempts rank after named ones on a tie.
+            rest = await client.get(
+                "/api/v1/admin/usage/metrics/skills",
+                params={"range": "30d", "cursor": response.json()["next_cursor"]},
+            )
+            assert rest.status_code == 200, rest.text
             assert [(row["skill_name"], row["failed_calls"]) for row in rest.json()["rows"]] == [
                 ("removed-skill", 0),
                 (None, 1),
             ]
             assert rest.json()["has_more"] is False
+            assert rest.json()["next_cursor"] is None
+            # The SPA's offset pages are served for one release (ES-1039) and match the cursor pages.
+            legacy = await client.get("/api/v1/admin/usage/metrics/skills", params={"range": "30d", "offset": 1})
+            assert legacy.status_code == 200, legacy.text
+            assert legacy.json()["rows"] == rest.json()["rows"]
+            both = await client.get(
+                "/api/v1/admin/usage/metrics/skills",
+                params={"range": "30d", "offset": 1, "cursor": response.json()["next_cursor"]},
+            )
+            assert both.status_code == 400, both.text
+            # A cursor is bound to its listing: another range or skill filter rejects it.
+            foreign = await client.get(
+                "/api/v1/admin/usage/metrics/skills",
+                params={"range": "7d", "cursor": response.json()["next_cursor"]},
+            )
+            assert foreign.status_code == 400, foreign.text
             empty = await client.get(
                 "/api/v1/admin/usage/metrics/skills", params={"range": "30d", "skill_name": "missing"}
             )
             assert empty.json()["rows"] == []
             assert empty.json()["has_more"] is False
-        assert len(statements) == 4
+        assert len(statements) == 5  # neither the foreign cursor nor offset-with-cursor reaches the database
     finally:
         event.remove(db.engine.sync_engine, "before_cursor_execute", record_statement)
 
@@ -1978,7 +2000,7 @@ async def test_skill_usage_preserves_reporting_scope_and_rejects_invalid_request
         response = await client.get("/api/v1/admin/usage/metrics/skills")
         assert response.status_code == 200, response.text
         assert response.json()["rows"][0]["successful_reads"] == 1
-        for params in ({"range": "bad"}, {"limit": 101}, {"offset": -1}, {"skill_name": ""}):
+        for params in ({"range": "bad"}, {"limit": 101}, {"offset": -1}, {"offset": 100_001}, {"skill_name": ""}):
             invalid = await client.get("/api/v1/admin/usage/metrics/skills", params=params)
             assert invalid.status_code == 422, invalid.text
 

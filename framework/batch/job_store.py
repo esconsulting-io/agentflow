@@ -37,6 +37,7 @@ from framework.batch.subtree_cancellation import (
 )
 from framework.database.connection import get_database, require_resolved_tenant_name
 from framework.database.dml_result import affected_rows
+from framework.database.legacy_offset import legacy_offset_sql
 from framework.database.queue_claim import skip_locked_claim
 from framework.execution import root_turn_authority
 from framework.execution.completion_callback import enqueue_batch_completion
@@ -2567,25 +2568,26 @@ async def get_status(job_id: str, *, session: AsyncSession | None = None) -> dic
 
 async def get_results(
     job_id: str,
-    offset: int,
-    limit: int,
     *,
+    limit: int,
+    after_index: int | None = None,
+    legacy_offset: int = 0,
     session: AsyncSession | None = None,
 ) -> list[dict[str, Any]]:
-    """Fetch paginated job item results."""
+    """Job item results in ``item_index`` order, starting after ``after_index`` (keyset on the primary key)."""
     db = await get_database()
     async with session_scope(db, session) as session:
         result = await session.execute(
             sa.text(
-                """
+                f"""
                 SELECT item_index, item_data, status, result, error, processed_at
                 FROM batch_job_items
-                WHERE job_id = :job_id
+                WHERE job_id = :job_id AND (CAST(:after_index AS integer) IS NULL OR item_index > :after_index)
                 ORDER BY item_index
-                LIMIT :limit OFFSET :offset
-                """
+                LIMIT :limit{legacy_offset_sql(legacy_offset)}
+                """  # noqa: S608  # QRY-5[literal-fragment]: the only interpolation is the fixed legacy-offset literal; values bind as params
             ),
-            {"job_id": job_id, "limit": limit, "offset": offset},
+            {"job_id": job_id, "limit": limit, "after_index": after_index, "legacy_offset": legacy_offset},
         )
         rows = result.fetchall()
 
@@ -2883,55 +2885,6 @@ async def claim_submitted_provider_jobs(
             )
         )
     return claims
-
-
-async def list_jobs(
-    *,
-    user_id: str | None,
-    status: str | None = None,
-    operation: str | None = None,
-    conversation_id: str | None = None,
-    offset: int = 0,
-    limit: int = 100,
-    session: AsyncSession | None = None,
-) -> tuple[list[dict[str, Any]], int]:
-    """List jobs owned by a user with optional filters."""
-    clauses = ["created_by_user_id IS NOT DISTINCT FROM :user_id"]
-    params: dict[str, Any] = {"user_id": user_id, "offset": offset, "limit": limit}
-    if status:
-        clauses.append("status = :status")
-        params["status"] = status
-    if operation:
-        clauses.append("operation = :operation")
-        params["operation"] = operation
-    if conversation_id is not None:
-        clauses.append("metadata->'config'->>'conversation_id' = :conversation_id")
-        params["conversation_id"] = conversation_id
-    where_clause = " AND ".join(clauses)
-
-    db = await get_database()
-    async with session_scope(db, session) as session:
-        total_result = await session.execute(
-            sa.text(f"SELECT COUNT(*) FROM batch_jobs WHERE {where_clause}"),  # noqa: S608  # QRY-5[literal-fragment]: `where_clause` joins literal status/tenant predicates; values bind as params
-            params,
-        )
-        total = int(total_result.scalar() or 0)
-        result = await session.execute(
-            sa.text(
-                f"""
-                SELECT id, created_by_user_id, status,
-                       total_items, processed_items, created_at,
-                       started_at, claim_started_at, heartbeat_at,
-                       lease_expires_at, completed_at, error, metadata
-                FROM batch_jobs
-                WHERE {where_clause}
-                ORDER BY created_at DESC
-                LIMIT :limit OFFSET :offset
-                """  # noqa: S608  # QRY-5[literal-fragment]: `where_clause` joins literal status/tenant predicates; values bind as params
-            ),
-            params,
-        )
-        return [dict(row._mapping) for row in result.fetchall()], total
 
 
 async def delete_job(job_id: str, *, session: AsyncSession | None = None) -> bool:
@@ -3289,7 +3242,6 @@ __all__ = [
     "get_results",
     "get_job",
     "get_pending_jobs",
-    "list_jobs",
     "recover_stale_batch_jobs",
     "refresh_processing_lease",
     "refresh_provider_poll_lease",

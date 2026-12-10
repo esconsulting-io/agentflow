@@ -27,6 +27,7 @@ from app.endpoints.artifact_response import (
 from app.endpoints.download_headers import download_responses
 from app.endpoints.execution_principal import bind_selected_scope_partition, get_execution_principal
 from app.endpoints.knowledge_base_scope import bind_knowledge_base_scope_authority
+from app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
 from app.endpoints.request_context import (
     set_request_tool_context as _set_request_tool_context,
 )
@@ -60,7 +61,9 @@ from framework.error_codes import ErrorCode
 from framework.exceptions import ArtifactActionEventLimitError, OptimisticLockError, ToolError
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import runtime_model_policy_overlay
+from framework.listing_cursor import decode_timestamp_cursor, encode_timestamp_cursor, listing_context
 from framework.logging.enhanced_logger import get_logger
+from framework.models.legacy_paging import DeprecatedOffset
 from framework.security.redaction import redact_text
 from framework.services.artifact_review_markers import artifact_review_marker_projection
 from framework.services.artifact_service import (
@@ -230,7 +233,8 @@ class ArtifactListResponse(BaseModel):
     artifacts: list[ArtifactResponse]
     total: int
     limit: int
-    offset: int
+    offset: DeprecatedOffset = 0
+    next_cursor: str | None = None
 
 
 @router.get("", response_model=ArtifactListResponse)
@@ -238,23 +242,45 @@ async def list_artifacts(
     artifact_type: str | None = Query(None),
     state: str | None = Query(None),
     limit: int = Query(50, ge=1, le=200),
-    offset: int = Query(0, ge=0),
+    offset: int = Query(0, ge=0, deprecated=True, description=DEPRECATED_OFFSET),
+    cursor: str | None = Query(None, min_length=1, max_length=2048, description="next_cursor of the previous page"),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> ArtifactListResponse:
+    """Artifacts in conversations the caller can read, newest first."""
     if current_user.principal_kind != "human":
         raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Artifact listing requires a user principal")
+    skip = legacy_offset(offset, cursor)
+    context = listing_context(
+        listing="artifacts",
+        tenant=current_user.tenant_name,
+        caller=current_user.user_id,
+        filters=[artifact_type, state],
+    )
+    try:
+        after = decode_timestamp_cursor(cursor, context=context, field="created_at") if cursor is not None else None
+    except ValueError as exc:
+        raise ApiError(400, ErrorCode.INVALID_LISTING_CURSOR, str(exc)) from exc
     artifacts, total = await ArtifactService.list_artifacts_for_user(
         current_user.user_id,
         artifact_type=artifact_type,
         state=state,
-        limit=limit,
-        offset=offset,
+        limit=limit + 1,
+        after=after,
+        legacy_offset=skip,
     )
+    next_cursor = None
+    if len(artifacts) > limit:
+        anchor = artifacts[limit - 1]
+        if anchor.created_at is None:
+            # artifact_instances.created_at is NOT NULL and orders the keyset, so this is a broken invariant.
+            raise RuntimeError(f"Artifact {anchor.id} was listed without a creation time.")
+        next_cursor = encode_timestamp_cursor(anchor.created_at, anchor.id, context=context, field="created_at")
     return ArtifactListResponse(
-        artifacts=await artifacts_to_responses(artifacts),
+        artifacts=await artifacts_to_responses(artifacts[:limit]),
         total=total,
         limit=limit,
-        offset=offset,
+        offset=skip,
+        next_cursor=next_cursor,
     )
 
 

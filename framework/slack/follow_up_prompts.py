@@ -62,14 +62,8 @@ def follow_up_suggestion_to_slack_prompt(suggestion: FollowUpSuggestion) -> dict
 
 async def _load_recent_conversation_messages(conversation_id: str) -> list[LLMConversationMessage]:
     try:
-        total = await ConversationService.count_visible_root_message_parts(conversation_id)
-        if total <= 0:
-            return []
-        offset = max(total - _FOLLOW_UP_CONTEXT_MESSAGE_LIMIT, 0)
         parts, _ = await ConversationService.list_conversation_message_parts(
-            conversation_id,
-            limit=_FOLLOW_UP_CONTEXT_MESSAGE_LIMIT,
-            offset=offset,
+            conversation_id, limit=_FOLLOW_UP_CONTEXT_MESSAGE_LIMIT, newest=True
         )
     except Exception as exc:  # noqa: BLE001 - current Slack turn text is a safe fallback.
         logger.warning(

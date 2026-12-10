@@ -333,6 +333,11 @@ class ErrorCode(StrEnum):
         "core",
         "A listing cursor is malformed or was issued for another listing, filter set or caller.",
     )
+    LISTING_OFFSET_WITH_CURSOR = (
+        "listing_offset_with_cursor",
+        "core",
+        "A listing request sent both the deprecated offset and a cursor; page with the cursor alone.",
+    )
     INVALID_SOURCE_CURSOR = "invalid_source_cursor", "knowledge_bases", "Example message: Use an exact cursor."
     INVALID_SOURCE_ID = "invalid_source_id", "knowledge_bases", "Example message: Use the exact source identifier."
     INVALID_SOURCE_REPLACEMENT = (

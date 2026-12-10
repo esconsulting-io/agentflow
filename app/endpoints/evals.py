@@ -28,7 +28,6 @@ from app.agent_start_service import execute_agent_chat
 from app.api_errors import ApiError, api_error_responses
 from app.authorization import HUMAN_USER, authorize
 from app.endpoints.cancellation import cancel_active_runs_for_conversation
-from app.endpoints.conversations import ConversationSummary, _conversation_summary_payload
 from app.endpoints.detached_stream import agent_turn_http_response
 from app.endpoints.eval_question_set_listing import evaluation_page_context, list_evaluation_question_sets
 from app.endpoints.eval_question_sets import (
@@ -43,6 +42,7 @@ from app.endpoints.eval_question_sets import (
     question_set_input,
 )
 from app.endpoints.eval_tool_behavior import validate_question_tool_mocks
+from app.endpoints.evaluation_conversations import EvaluationConversationListResponse, list_evaluation_conversations
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.principal_guards import (
     is_tenant_admin_principal,
@@ -86,7 +86,7 @@ from framework.budget.funder_admission import AdmissionLimit, read_admission_hea
 from framework.budget.funder_authority import AuthorityUnavailable
 from framework.budget.funder_runtime import runtime_authority
 from framework.budget.run_budget import RunBudget
-from framework.context.tool_context import EVALUATION_SERVICE_IDENTITY, clear_context
+from framework.context.tool_context import clear_context
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE, is_user_visible_part
 from framework.database.connection import get_async_session
 from framework.error_codes import ErrorCode
@@ -926,16 +926,6 @@ def _evaluation_run_report_response(
             for candidate in report.candidates
         ],
     )
-
-
-class EvaluationConversationListResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    conversations: list[ConversationSummary]
-    total: int
-    limit: int
-    offset: int
-    has_more: bool
 
 
 class EvaluationEnvironmentResponse(BaseModel):
@@ -2844,39 +2834,6 @@ async def chat_with_agent_for_eval(
     )
 
 
-@router.get("", response_model=EvaluationConversationListResponse)
-async def list_evaluation_conversations(
-    limit: int = Query(50, ge=1, le=100),
-    offset: int = Query(0, ge=0),
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
-) -> EvaluationConversationListResponse:
-    """List the tenant's evaluation conversations; every tenant user reads all of them."""
-    require_user_principal(
-        current_user,
-        detail="Evaluation conversations require a user principal.",
-    )
-
-    conversations, total = await asyncio.gather(
-        ConversationService.list_conversations(
-            user_id=current_user.user_id,
-            viewer_user_id=current_user.user_id,
-            owner_user_id=EVALUATION_SERVICE_IDENTITY.user_id,
-            origin_type=EXPERIMENT_ORIGIN_TYPE,
-            limit=limit,
-            offset=offset,
-        ),
-        ConversationService.count_conversations(
-            user_id=current_user.user_id,
-            viewer_user_id=current_user.user_id,
-            owner_user_id=EVALUATION_SERVICE_IDENTITY.user_id,
-            origin_type=EXPERIMENT_ORIGIN_TYPE,
-        ),
-    )
-
-    return EvaluationConversationListResponse(
-        conversations=[ConversationSummary(**_conversation_summary_payload(item)) for item in conversations],
-        total=total,
-        limit=limit,
-        offset=offset,
-        has_more=offset + limit < total,
-    )
+router.add_api_route(
+    "", list_evaluation_conversations, methods=["GET"], response_model=EvaluationConversationListResponse
+)

@@ -211,13 +211,10 @@ async def test_list_tools_statement_is_fixed_per_mode(include_system: bool, wher
 
     session = _RecordingSession(result=Mock(fetchall=Mock(return_value=[])))
     with patch.object(tool_service, "get_database", AsyncMock()):
-        rows = await tool_service.ToolService.list_tools(include_system, limit=5, offset=2, session=session)
+        rows = await tool_service.ToolService.list_tools(include_system, limit=5, session=session)
     assert rows == []
     assert session.statements == [
-        (
-            f"SELECT * FROM tools WHERE {where} ORDER BY created_at DESC LIMIT :limit OFFSET :offset",
-            {"limit": 5, "offset": 2},
-        )
+        (f"SELECT * FROM tools WHERE {where} ORDER BY created_at DESC, id DESC LIMIT :limit", {"limit": 5})
     ]
 
 

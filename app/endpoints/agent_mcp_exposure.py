@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.api_errors import ApiError
 from app.authorization import AGENT_RESOURCE_ADMIN, HUMAN_USER, authorize
+from app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
 from app.endpoints.principal_guards import require_tenant_admin_principal, require_user_principal
 from app.mcp_server.delegation import end_upstream_session
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
@@ -33,6 +34,7 @@ from framework.agent_mcp.exposure_service import (
 from framework.agent_mcp.grant_service import list_user_connected_apps, revoke_user_connected_app
 from framework.error_codes import ErrorCode
 from framework.identity.principal import normalize_issuer
+from framework.listing_cursor import decode_timestamp_cursor, encode_timestamp_cursor, listing_context
 from framework.services.admin_audit_log_service import record_audit_event
 from framework.utils.validation import is_exact_str
 
@@ -226,16 +228,33 @@ def _connection_subject(current_user: AuthenticatedPrincipal) -> str:
 
 @router.get("/agent-mcp-connections", response_model=list[AgentMcpConnectedAppResponse])
 async def get_my_mcp_connections(
+    response: Response,
     current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    offset: Annotated[int, Query(ge=0, deprecated=True, description=DEPRECATED_OFFSET)] = 0,
+    cursor: Annotated[str | None, Query(min_length=1, max_length=2048)] = None,
 ) -> list[AgentMcpConnectedAppResponse]:
-    """The signed-in user's external MCP clients, across all agent exposures."""
+    """The signed-in user's external MCP clients, across all agent exposures, newest first.
+
+    The list body is the historical contract; the next page's cursor is the ``X-Next-Cursor`` response header.
+    """
+    skip = legacy_offset(offset, cursor)
     subject = _connection_subject(current_user)
-    return [
-        AgentMcpConnectedAppResponse.model_validate(app, from_attributes=True)
-        for app in await list_user_connected_apps(user_id=subject, limit=limit, offset=offset)
-    ]
+    context = listing_context(listing="agent_mcp_connections", tenant=current_user.tenant_name, caller=subject)
+    after = None
+    if cursor is not None:
+        try:
+            created_at, grant_id = decode_timestamp_cursor(cursor, context=context, field="created_at")
+        except ValueError as exc:
+            raise ApiError(400, ErrorCode.INVALID_LISTING_CURSOR, "Invalid or mismatched cursor.") from exc
+        after = (created_at.replace(tzinfo=timezone.utc), grant_id)
+    apps = await list_user_connected_apps(user_id=subject, limit=limit + 1, after=after, legacy_offset=skip)
+    page = apps[:limit]
+    if len(apps) > limit:
+        response.headers["X-Next-Cursor"] = encode_timestamp_cursor(
+            page[-1].created_at, page[-1].id, context=context, field="created_at"
+        )
+    return [AgentMcpConnectedAppResponse.model_validate(app, from_attributes=True) for app in page]
 
 
 @router.delete("/agent-mcp-connections/{grant_id}", status_code=204)

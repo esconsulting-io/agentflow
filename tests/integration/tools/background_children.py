@@ -433,7 +433,7 @@ class BackgroundChildren:
         # A follow-up job is enqueued after its trigger finishes, so the row may not exist yet.
         while (job := await get_status(task_id)) is None or job["status"] not in statuses:
             if job is not None and is_terminal_async_job_status(job["status"]):
-                items = await get_results(task_id, offset=0, limit=1)
+                items = await get_results(task_id, limit=1)
                 evidence = {
                     "task_id": task_id,
                     "status": job["status"],

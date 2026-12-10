@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -115,8 +116,10 @@ def attachments_harness(app_dependency_overrides, monkeypatch):
         agent_id: str,
         limit: int,
         tenant: str,
-        offset: int,
+        after: tuple[datetime, str] | None,
         viewer_user_id: str | None,
+        *,
+        legacy_offset: int = 0,
         session=None,
     ) -> list[dict[str, Any]]:
         state["search_calls"].append(
@@ -128,7 +131,8 @@ def attachments_harness(app_dependency_overrides, monkeypatch):
                 "conversation_id": conversation_id,
                 "agent_id": agent_id,
                 "limit": limit,
-                "offset": offset,
+                "after": after,
+                "legacy_offset": legacy_offset,
                 "viewer_user_id": viewer_user_id,
                 "tenant": tenant,
             }
@@ -383,8 +387,10 @@ async def test_list_attachments_returns_query_context(asgi_client: AsyncClient, 
             "size_category": "small",
             "conversation_id": "conv-a",
             "agent_id": AGENT_ID,
-            "limit": 5,
-            "offset": 0,
+            # One extra row tells the endpoint whether a next page exists.
+            "limit": 6,
+            "after": None,
+            "legacy_offset": 0,
             "viewer_user_id": canonical_test_user_id("auth0|attachments-test-user"),
             "tenant": "test-tenant",
         }

@@ -138,7 +138,7 @@ class _PartitionedConversationStore:
     async def count_conversations(self, **kwargs: Any) -> int:
         return len(self._listed(kwargs))
 
-    async def list_conversation_page(self, *, filters, partition_keys, limit, after, session):
+    async def list_conversation_page(self, *, filters, partition_keys, limit, after, legacy_offset, session):
         rows = [
             row
             for row in self.rows.values()

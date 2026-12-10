@@ -396,17 +396,20 @@ async def test_an_unreachable_object_store_is_a_retryable_storage_error_without_
     )
 
 
-async def test_search_attachments_pages_with_a_total_and_an_offset_continuation(attachment_world: World) -> None:
-    """Fails when search hides rows past the limit, omits the total, or its offset does not continue the listing."""
+async def test_search_attachments_pages_with_a_total_and_a_cursor_continuation(attachment_world: World) -> None:
+    """Fails when search hides rows past the limit, omits the total, or its cursor does not continue the listing."""
     arguments = {"attachment_conversation_id": attachment_world.conversation_a, "limit": 2}
     first = tool_result(await run_tool(search_attachments, arguments, tenant=attachment_world.tenant, user_id=_U1))
+    header, more = first.splitlines()[:2]
+    assert header == "Found 3 attachment(s); showing 1-2:"
+    prefix = "More available: call search_attachments again with the same filters and cursor='"
+    assert more.startswith(prefix) and more.endswith("'.")
+    assert first.splitlines()[-2:] == [more, "Use read_attachment(file_id) to read contents."]
+    cursor = more.removeprefix(prefix).removesuffix("'.")
     second = tool_result(
-        await run_tool(search_attachments, {**arguments, "offset": 2}, tenant=attachment_world.tenant, user_id=_U1)
+        await run_tool(search_attachments, {**arguments, "cursor": cursor}, tenant=attachment_world.tenant, user_id=_U1)
     )
 
-    more = "More available: call search_attachments again with the same filters and offset=2."
-    assert first.splitlines()[:2] == ["Found 3 attachment(s); showing 1-2:", more]
-    assert first.splitlines()[-2:] == [more, "Use read_attachment(file_id) to read contents."]
     assert second.splitlines()[0] == "Found 3 attachment(s); showing 3-3:"
     assert "More available" not in second
     listed = {
@@ -421,6 +424,16 @@ async def test_search_attachments_pages_with_a_total_and_an_offset_continuation(
         if f"file_id {file_id}" in page
     }
     assert listed == {attachment_world.notes_id, attachment_world.vendors_id, attachment_world.trace_id}
+    # A cursor is bound to its filters: reusing it with another filter is a validation error, not a wrong page.
+    error = tool_error(
+        await run_tool(
+            search_attachments,
+            {**arguments, "cursor": cursor, "query": "notes"},
+            tenant=attachment_world.tenant,
+            user_id=_U1,
+        )
+    )
+    assert error["error_type"] == "VALIDATION_ERROR"
 
 
 async def test_search_attachments_separates_generated_files_from_uploads(
@@ -465,8 +478,8 @@ async def test_search_attachments_separates_generated_files_from_uploads(
     assert f"file_id {upload_id}" in pages["uploaded"]
 
 
-async def test_search_pagination_never_advertises_an_offset_outside_its_schema(attachment_world: World) -> None:
-    """A large authorized listing must stop at its offset bound and give usable narrowing guidance."""
+async def test_deep_search_pages_continue_by_keyset_in_one_statement(attachment_world: World) -> None:
+    """A page deep in a large listing must be one keyset read (no OFFSET scan) that still advertises the next page."""
     async with tenant_context(attachment_world.tenant):
         db = await get_database()
         async with db.async_session_factory() as session:
@@ -486,33 +499,22 @@ async def test_search_pagination_never_advertises_an_offset_outside_its_schema(a
                 statements.append(statement)
 
         sa.event.listen(db.engine.sync_engine, "before_cursor_execute", capture)
+        prefix = "More available: call search_attachments again with the same filters and cursor='"
         try:
-            pages = []
-            for limit in (1, 50):
+            arguments: dict[str, object] = {"attachment_conversation_id": attachment_world.conversation_a, "limit": 50}
+            for expected_start in (1, 51, 101):
                 statements.clear()
-                pages.append(
-                    tool_result(
-                        await run_tool(
-                            search_attachments,
-                            {
-                                "attachment_conversation_id": attachment_world.conversation_a,
-                                "offset": 10000,
-                                "limit": limit,
-                            },
-                            tenant=attachment_world.tenant,
-                            user_id=_U1,
-                        )
-                    )
+                page = tool_result(
+                    await run_tool(search_attachments, arguments, tenant=attachment_world.tenant, user_id=_U1)
                 )
                 assert len(statements) == 1, statements
+                assert "OFFSET" not in statements[0].upper()
+                assert page.splitlines()[0].endswith(f"showing {expected_start}-{expected_start + 49}:")
+                more = page.splitlines()[1]
+                assert more.startswith(prefix)
+                arguments["cursor"] = more.removeprefix(prefix).removesuffix("'.")
         finally:
             sa.event.remove(db.engine.sync_engine, "before_cursor_execute", capture)
-    for page in pages:
-        assert "More available:" not in page
-        assert (
-            "Pagination limit reached. Narrow query, conversation, file_type or origin and restart with offset=0."
-            in page
-        )
 
 
 async def test_search_attachments_rejects_malformed_filters(attachment_world: World) -> None:
@@ -520,7 +522,8 @@ async def test_search_attachments_rejects_malformed_filters(attachment_world: Wo
     for arguments, error_type in (
         ({"file_type": "pdf"}, "ToolValidationError"),
         ({"query": "6284c29c-9221-470a-bf68-ac27364acff8"}, "VALIDATION_ERROR"),
-        ({"file_id": "6284c29c-9221-470a-bf68-ac27364acff8", "offset": 10}, "VALIDATION_ERROR"),
+        ({"file_id": "6284c29c-9221-470a-bf68-ac27364acff8", "cursor": "abc"}, "VALIDATION_ERROR"),
+        ({"cursor": "not-a-cursor"}, "VALIDATION_ERROR"),
     ):
         error = tool_error(await run_tool(search_attachments, arguments, tenant=attachment_world.tenant, user_id=_U1))
 

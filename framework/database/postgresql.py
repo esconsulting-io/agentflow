@@ -35,6 +35,7 @@ from sqlalchemy import (
     select,
     text,
     true,
+    tuple_,
     update,
 )
 from sqlalchemy.dialects.postgresql import JSONB, insert as pg_insert
@@ -123,6 +124,8 @@ from framework.database.base import (
     with_pgbouncer_dialect_args,
 )
 from framework.database.connection_metrics import install_connection_metrics
+from framework.database.conversation_pages import ConversationPagePosition
+from framework.database.legacy_offset import with_legacy_offset
 from framework.database.migration_models import (
     Agent,
     ApprovalDispatchWait,
@@ -1534,7 +1537,6 @@ class PostgreSQLDatabase(
         self,
         user_id: str | None = None,
         limit: int = 50,
-        offset: int = 0,
         agent_id: str | None = None,
         origin_type: str | None = None,
         metadata_key: str | None = None,
@@ -1583,7 +1585,7 @@ class PostgreSQLDatabase(
                 )
             )
 
-            stmt = stmt.order_by(desc(Conversation.updated_at), desc(Conversation.id)).limit(limit).offset(offset)
+            stmt = stmt.order_by(desc(Conversation.updated_at), desc(Conversation.id)).limit(limit)
             result = await scoped_session.execute(stmt)
             conversations = result.scalars().all()
 
@@ -2340,7 +2342,7 @@ class PostgreSQLDatabase(
         message_ids: Sequence[str] | None = None,
         origin_type: str | None = None,
         limit: int | None = 50,
-        offset: int = 0,
+        after: ConversationPagePosition | None = None,
     ) -> Select[tuple[ConversationRun]]:
         stmt = select(ConversationRun).where(ConversationRun.conversation_id == conversation_id)
         if status:
@@ -2366,9 +2368,9 @@ class PostgreSQLDatabase(
             stmt = stmt.where(ConversationRun.message_id.in_(message_ids))
         if origin_type is not None:
             stmt = stmt.where(ConversationRun.extra_metadata["origin_type"].astext == origin_type)
-        order = (desc(ConversationRun.updated_at), desc(ConversationRun.id))
-        stmt = stmt.order_by(*order).limit(limit).offset(offset)
-        return stmt
+        if after is not None:
+            stmt = stmt.where(tuple_(ConversationRun.updated_at, ConversationRun.id) < (after.updated_at, after.id))
+        return stmt.order_by(desc(ConversationRun.updated_at), desc(ConversationRun.id)).limit(limit)
 
     async def list_conversation_runs(
         self,
@@ -2381,7 +2383,8 @@ class PostgreSQLDatabase(
         message_ids: Sequence[str] | None = None,
         origin_type: str | None = None,
         limit: int | None = 50,
-        offset: int = 0,
+        after: ConversationPagePosition | None = None,
+        legacy_offset: int = 0,
     ) -> list[ConversationRunData]:
         """List runs for a conversation, newest first."""
         try:
@@ -2401,9 +2404,9 @@ class PostgreSQLDatabase(
                     message_ids=message_ids_tuple,
                     origin_type=origin_type,
                     limit=limit,
-                    offset=offset,
+                    after=after,
                 )
-                result = await session.execute(stmt)
+                result = await session.execute(with_legacy_offset(stmt, legacy_offset))
                 return [self._conversation_run_to_data(run) for run in result.scalars().all()]
         except SQLAlchemyError as e:
             e.add_note(f"Failed to list conversation runs for {conversation_id}")
@@ -2492,39 +2495,6 @@ class PostgreSQLDatabase(
         except SQLAlchemyError as e:
             e.add_note(f"Failed to count goal background turns (conversation_id={conversation_id})")
             raise
-
-    async def list_all_conversation_runs(
-        self,
-        *,
-        status: str | None = None,
-        since: datetime | None = None,
-        limit: int = 50,
-        offset: int = 0,
-    ) -> list[ConversationRunData]:
-        """List runs across tenant conversations, newest first."""
-        async with self.async_session_factory() as session:
-            stmt = select(ConversationRun).order_by(desc(ConversationRun.updated_at)).limit(limit).offset(offset)
-            if status:
-                stmt = stmt.where(ConversationRun.status == status)
-            if since is not None:
-                stmt = stmt.where(ConversationRun.started_at >= since)
-            result = await session.execute(stmt)
-            return [self._conversation_run_to_data(run) for run in result.scalars().all()]
-
-    async def count_all_conversation_runs(
-        self,
-        *,
-        status: str | None = None,
-        since: datetime | None = None,
-    ) -> int:
-        """Count runs across tenant conversations."""
-        async with self.async_session_factory() as session:
-            stmt = select(func.count()).select_from(ConversationRun)
-            if status:
-                stmt = stmt.where(ConversationRun.status == status)
-            if since is not None:
-                stmt = stmt.where(ConversationRun.started_at >= since)
-            return int((await session.execute(stmt)).scalar_one())
 
     # Conversation marker operations
     async def create_conversation_marker(self, marker: ConversationMarkerData) -> ConversationMarkerData:
@@ -2960,7 +2930,7 @@ class PostgreSQLDatabase(
         kind: str | None = None,
         state: str | None = None,
         limit: int | None = 100,
-        offset: int = 0,
+        after: ConversationPagePosition | None = None,
     ) -> Select[tuple[ConversationMarker]]:
         clauses = self._marker_filter_clauses(
             conversation_id=conversation_id,
@@ -2968,9 +2938,12 @@ class PostgreSQLDatabase(
             kind=kind,
             state=state,
         )
-        stmt = select(ConversationMarker).where(*clauses).order_by(desc(ConversationMarker.updated_at))
-        if offset:
-            stmt = stmt.offset(offset)
+        order = (desc(ConversationMarker.updated_at), desc(ConversationMarker.id))
+        stmt = select(ConversationMarker).where(*clauses).order_by(*order)
+        if after is not None:
+            stmt = stmt.where(
+                tuple_(ConversationMarker.updated_at, ConversationMarker.id) < (after.updated_at, after.id)
+            )
         if limit is not None:
             stmt = stmt.limit(limit)
         return stmt
@@ -2983,7 +2956,8 @@ class PostgreSQLDatabase(
         kind: str | None = None,
         state: str | None = None,
         limit: int | None = 100,
-        offset: int = 0,
+        after: ConversationPagePosition | None = None,
+        legacy_offset: int = 0,
     ) -> list[ConversationMarkerData]:
         """List markers for a conversation."""
         try:
@@ -2994,9 +2968,9 @@ class PostgreSQLDatabase(
                     kind=kind,
                     state=state,
                     limit=limit,
-                    offset=offset,
+                    after=after,
                 )
-                result = await session.execute(stmt)
+                result = await session.execute(with_legacy_offset(stmt, legacy_offset))
                 return [self._conversation_marker_to_data(marker) for marker in result.scalars().all()]
         except SQLAlchemyError as e:
             e.add_note(f"Failed to list conversation markers for {conversation_id}")
@@ -3536,10 +3510,11 @@ class PostgreSQLDatabase(
         state: str | None = None,
         exclude_artifact_types: Sequence[str] = (),
         limit: int = 50,
-        offset: int = 0,
+        after: tuple[datetime, str] | None = None,
         scope_partition_key: str | None = None,
+        legacy_offset: int = 0,
     ) -> list[ArtifactData]:
-        """List artifacts in conversations visible to a user."""
+        """Artifacts in conversations visible to a user, newest first, after the ``(created_at, id)`` position."""
         try:
             async with self.async_session_factory() as session:
                 stmt = (
@@ -3554,11 +3529,12 @@ class PostgreSQLDatabase(
                             scope_partition_key=scope_partition_key,
                         )
                     )
-                    .order_by(desc(ArtifactInstance.created_at), ArtifactInstance.id)
+                    .order_by(desc(ArtifactInstance.created_at), desc(ArtifactInstance.id))
                     .limit(limit)
-                    .offset(offset)
                 )
-                result = await session.execute(stmt)
+                if after is not None:
+                    stmt = stmt.where(tuple_(ArtifactInstance.created_at, ArtifactInstance.id) < after)
+                result = await session.execute(with_legacy_offset(stmt, legacy_offset))
                 return [self._artifact_to_data(artifact) for artifact in result.scalars().all()]
         except SQLAlchemyError as e:
             e.add_note(f"Failed to list artifacts for user {user_id}")

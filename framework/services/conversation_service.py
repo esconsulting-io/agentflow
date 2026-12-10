@@ -11,7 +11,17 @@ import uuid
 
 import sqlalchemy as sa
 
+from framework.conversation_list_filters import (
+    validate_conversation_attention_viewer_scope,
+    validate_conversation_feedback_filter,
+    validate_conversation_list_read_filters,
+    validate_conversation_metadata_contains_filter,
+    validate_conversation_metadata_key_filter,
+    validate_conversation_owner_filter,
+    validate_conversation_owner_ids_filter,
+)
 from framework.database.connection import get_database, resolved_tenant_name
+from framework.database.conversation_run_store import count_all_conversation_runs, list_all_conversation_runs
 from framework.database.migration_models import Conversation, ConversationPart, visible_root_message_part_filter
 from framework.execution.root_turn_authority import bind_root_turn, current_root_turn, detached_root_turn
 from framework.services.artifact_service import ArtifactService, artifact_creator_part_id
@@ -45,7 +55,6 @@ from framework.database._sqlstate import (
 )
 from framework.database.base import (
     CONVERSATION_ATTENTION_STATUSES,
-    CONVERSATION_GRANT_ACCESS_LEVELS,
     CONVERSATION_GRANT_ACCESS_ORDER,
     CONVERSATION_MARKER_KINDS,
     CONVERSATION_MARKER_SOURCE_TYPES,
@@ -76,7 +85,6 @@ from framework.database.conversation_pages import ConversationPage, Conversation
 from framework.execution.runtime_partition import current_runtime_creation_scope, current_runtime_scope_partition
 from framework.goals.metadata import validate_goal_metadata_update
 from framework.guardrails.constants import GuardrailEvaluationStatus
-from framework.identity.principal import parse_canonical_principal_id
 from framework.json_types import JsonObject
 from framework.knowledge.search_models import ConversationHistoryMessage
 from framework.logging.enhanced_logger import get_logger
@@ -271,69 +279,6 @@ def is_stale_conversation_run(run: ConversationRunData) -> bool:
     if last_seen is None:
         return False
     return utc_now_aware() - as_utc_aware(last_seen) > STALE_CONVERSATION_RUN_AFTER
-
-
-def _validate_conversation_list_read_filters(
-    *,
-    access_level: str | None,
-    unread: bool | None,
-    viewer_user_id: str | None,
-) -> None:
-    if access_level is not None and access_level not in CONVERSATION_GRANT_ACCESS_LEVELS:
-        raise ValueError(f"Unsupported conversation access level: {access_level}")
-    if access_level is not None and viewer_user_id is None:
-        raise ValueError("access_level filter requires a viewer user id")
-    if unread is not None and viewer_user_id is None:
-        raise ValueError("unread filter requires a viewer user id")
-
-
-def _validate_conversation_owner_filter(owner_user_id: str | None) -> str | None:
-    if owner_user_id is None:
-        return None
-    try:
-        return parse_canonical_principal_id(owner_user_id).user_id
-    except ValueError as exc:
-        raise ValueError("owner_user_id must be a canonical principal ID") from exc
-
-
-def _validate_conversation_owner_ids_filter(owner_user_ids: Sequence[str] | None) -> list[str] | None:
-    if owner_user_ids is None:
-        return None
-    if not owner_user_ids:
-        raise ValueError("owner_user_ids must contain canonical principal IDs")
-    try:
-        return [parse_canonical_principal_id(owner_user_id).user_id for owner_user_id in owner_user_ids]
-    except ValueError as exc:
-        raise ValueError("owner_user_ids must contain canonical principal IDs") from exc
-
-
-def _validate_conversation_feedback_filter(feedback: str | None) -> str | None:
-    if feedback is None:
-        return None
-    if feedback not in {"positive", "negative", "none"}:
-        raise ValueError(f"Unsupported conversation feedback filter: {feedback}")
-    return feedback
-
-
-def _validate_conversation_metadata_key_filter(metadata_key: str | None) -> None:
-    if metadata_key is not None and not is_exact_str(metadata_key):
-        raise ValueError("conversation metadata_key filter must be a non-empty canonical string")
-
-
-def _validate_conversation_metadata_contains_filter(metadata_contains: dict[str, Any] | None) -> None:
-    if metadata_contains is None:
-        return
-    if not isinstance(metadata_contains, dict) or not metadata_contains:
-        raise ValueError("conversation metadata_contains filter must be a non-empty JSON object")
-
-
-def _validate_conversation_attention_viewer_scope(
-    *,
-    attention_user_id: str | None,
-    viewer_user_id: str | None,
-) -> None:
-    if attention_user_id is not None and viewer_user_id is not None and attention_user_id != viewer_user_id:
-        raise ValueError("conversation filters require attention_user_id and viewer_user_id to match")
 
 
 def is_duplicate_conversation_part_error(exc: Exception) -> bool:
@@ -670,7 +615,6 @@ class ConversationService:
     async def list_conversations(
         user_id: str | None = None,
         limit: int = 50,
-        offset: int = 0,
         agent_id: str | None = None,
         origin_type: str | None = None,
         metadata_key: str | None = None,
@@ -692,27 +636,27 @@ class ConversationService:
         session: AsyncSession | None = None,
         visibility: ConversationReadVisibility | None = None,
     ) -> list[ConversationData]:
-        """List conversations with pagination."""
+        """The newest ``limit`` conversations matching the filters; cursor pages use ``list_conversation_page``."""
         if visibility is not None:
             visibility.require_tenant(get_current_tenant())
         validate_conversation_origin_type_filter(origin_type)
         validate_conversation_origin_type_filter(exclude_origin_type, field_name="exclude_origin_type")
-        _validate_conversation_metadata_key_filter(metadata_key)
-        _validate_conversation_metadata_contains_filter(metadata_contains)
-        owner_user_id = _validate_conversation_owner_filter(owner_user_id)
-        owner_user_ids = _validate_conversation_owner_ids_filter(owner_user_ids)
+        validate_conversation_metadata_key_filter(metadata_key)
+        validate_conversation_metadata_contains_filter(metadata_contains)
+        owner_user_id = validate_conversation_owner_filter(owner_user_id)
+        owner_user_ids = validate_conversation_owner_ids_filter(owner_user_ids)
         if owner_user_id is not None and owner_user_ids is not None:
             raise ValueError("Use either owner_user_id or owner_user_ids, not both")
-        feedback = _validate_conversation_feedback_filter(feedback)
+        feedback = validate_conversation_feedback_filter(feedback)
         if attention_status is not None and attention_status not in CONVERSATION_ATTENTION_STATUSES:
             raise ValueError(f"Unsupported conversation attention status: {attention_status}")
         resolved_attention_user_id = attention_user_id if attention_user_id is not None else user_id
         resolved_viewer_user_id = viewer_user_id if viewer_user_id is not None else user_id
-        _validate_conversation_attention_viewer_scope(
+        validate_conversation_attention_viewer_scope(
             attention_user_id=resolved_attention_user_id,
             viewer_user_id=resolved_viewer_user_id,
         )
-        _validate_conversation_list_read_filters(
+        validate_conversation_list_read_filters(
             access_level=access_level,
             unread=unread,
             viewer_user_id=resolved_viewer_user_id,
@@ -722,7 +666,6 @@ class ConversationService:
             "user_id": user_id,
             "owner_user_id": owner_user_id,
             "limit": limit,
-            "offset": offset,
             "agent_id": agent_id,
             "feedback": feedback,
             "origin_type": origin_type,
@@ -758,6 +701,7 @@ class ConversationService:
         limit: int = 50,
         after: ConversationPagePosition | None = None,
         visibility: ConversationReadVisibility | None = None,
+        legacy_offset: int = 0,
         session: AsyncSession | None = None,
     ) -> ConversationPage:
         """Read within selected visibility or the existing runtime boundary.
@@ -773,20 +717,24 @@ class ConversationService:
             partition_keys = None if partition is None else (partition,)
         validate_conversation_origin_type_filter(filters.origin_type)
         validate_conversation_origin_type_filter(filters.exclude_origin_type, field_name="exclude_origin_type")
-        _validate_conversation_owner_filter(filters.owner_user_id)
-        _validate_conversation_owner_ids_filter(filters.owner_user_ids)
+        validate_conversation_owner_filter(filters.owner_user_id)
+        validate_conversation_owner_ids_filter(filters.owner_user_ids)
         if filters.owner_user_id is not None and filters.owner_user_ids is not None:
             raise ValueError("Use either owner_user_id or owner_user_ids, not both")
-        _validate_conversation_feedback_filter(filters.feedback)
-        _validate_conversation_attention_viewer_scope(
+        validate_conversation_feedback_filter(filters.feedback)
+        validate_conversation_attention_viewer_scope(
             attention_user_id=filters.attention_user_id, viewer_user_id=filters.viewer_user_id
         )
-        _validate_conversation_list_read_filters(
+        validate_conversation_list_read_filters(
             access_level=filters.access_level, unread=filters.unread, viewer_user_id=filters.viewer_user_id
         )
-        db = await get_database()
-        return await db.list_conversation_page(
-            filters=filters, limit=limit, after=after, partition_keys=partition_keys, session=session
+        return await (await get_database()).list_conversation_page(
+            filters=filters,
+            limit=limit,
+            after=after,
+            partition_keys=partition_keys,
+            legacy_offset=legacy_offset,
+            session=session,
         )
 
     @staticmethod
@@ -818,22 +766,22 @@ class ConversationService:
             visibility.require_tenant(get_current_tenant())
         validate_conversation_origin_type_filter(origin_type)
         validate_conversation_origin_type_filter(exclude_origin_type, field_name="exclude_origin_type")
-        _validate_conversation_metadata_key_filter(metadata_key)
-        _validate_conversation_metadata_contains_filter(metadata_contains)
-        owner_user_id = _validate_conversation_owner_filter(owner_user_id)
-        owner_user_ids = _validate_conversation_owner_ids_filter(owner_user_ids)
+        validate_conversation_metadata_key_filter(metadata_key)
+        validate_conversation_metadata_contains_filter(metadata_contains)
+        owner_user_id = validate_conversation_owner_filter(owner_user_id)
+        owner_user_ids = validate_conversation_owner_ids_filter(owner_user_ids)
         if owner_user_id is not None and owner_user_ids is not None:
             raise ValueError("Use either owner_user_id or owner_user_ids, not both")
-        feedback = _validate_conversation_feedback_filter(feedback)
+        feedback = validate_conversation_feedback_filter(feedback)
         if attention_status is not None and attention_status not in CONVERSATION_ATTENTION_STATUSES:
             raise ValueError(f"Unsupported conversation attention status: {attention_status}")
         resolved_attention_user_id = attention_user_id if attention_user_id is not None else user_id
         resolved_viewer_user_id = viewer_user_id if viewer_user_id is not None else user_id
-        _validate_conversation_attention_viewer_scope(
+        validate_conversation_attention_viewer_scope(
             attention_user_id=resolved_attention_user_id,
             viewer_user_id=resolved_viewer_user_id,
         )
-        _validate_conversation_list_read_filters(
+        validate_conversation_list_read_filters(
             access_level=access_level,
             unread=unread,
             viewer_user_id=resolved_viewer_user_id,
@@ -891,11 +839,11 @@ class ConversationService:
         resolved_viewer_user_id = viewer_user_id if viewer_user_id is not None else user_id
         if resolved_viewer_user_id is None:
             raise ValueError("conversation inbox counts require a viewer user id")
-        _validate_conversation_attention_viewer_scope(
+        validate_conversation_attention_viewer_scope(
             attention_user_id=resolved_attention_user_id,
             viewer_user_id=resolved_viewer_user_id,
         )
-        _validate_conversation_list_read_filters(
+        validate_conversation_list_read_filters(
             access_level=access_level,
             unread=unread,
             viewer_user_id=resolved_viewer_user_id,
@@ -1379,7 +1327,8 @@ class ConversationService:
         message_ids: Sequence[str] | None = None,
         origin_type: str | None = None,
         limit: int | None = 50,
-        offset: int = 0,
+        after: ConversationPagePosition | None = None,
+        legacy_offset: int = 0,
     ) -> list[ConversationRunData]:
         """List conversation runs, newest first."""
         if status is not None and statuses is not None:
@@ -1408,7 +1357,8 @@ class ConversationService:
             message_ids=message_ids_tuple,
             origin_type=origin_type,
             limit=limit,
-            offset=offset,
+            after=after,
+            legacy_offset=legacy_offset,
         )
 
     @staticmethod
@@ -1446,13 +1396,16 @@ class ConversationService:
         status: str | None = None,
         since: datetime | None = None,
         limit: int = 50,
-        offset: int = 0,
+        after: ConversationPagePosition | None = None,
+        legacy_offset: int = 0,
     ) -> list[ConversationRunData]:
         """List runs across tenant conversations."""
         if status is not None:
             ConversationService._validate_run_status(status)
         db = await get_database()
-        return await db.list_all_conversation_runs(status=status, since=since, limit=limit, offset=offset)
+        return await list_all_conversation_runs(
+            db, status=status, since=since, limit=limit, after=after, legacy_offset=legacy_offset
+        )
 
     @staticmethod
     async def count_all_runs(
@@ -1464,7 +1417,7 @@ class ConversationService:
         if status is not None:
             ConversationService._validate_run_status(status)
         db = await get_database()
-        return await db.count_all_conversation_runs(status=status, since=since)
+        return await count_all_conversation_runs(db, status=status, since=since)
 
     @staticmethod
     def _validate_run_status(status: str) -> None:
@@ -1652,7 +1605,8 @@ class ConversationService:
         kind: str | None = None,
         state: str | None = None,
         limit: int | None = 100,
-        offset: int = 0,
+        after: ConversationPagePosition | None = None,
+        legacy_offset: int = 0,
     ) -> list[ConversationMarkerData]:
         """List conversation markers."""
         if kind is not None and kind not in CONVERSATION_MARKER_KINDS:
@@ -1666,7 +1620,8 @@ class ConversationService:
             kind=kind,
             state=state,
             limit=limit,
-            offset=offset,
+            after=after,
+            legacy_offset=legacy_offset,
         )
 
     @staticmethod
@@ -1928,7 +1883,6 @@ class ConversationService:
         conversation_id: str,
         parent_call_id: str | None = "__unset__",
         limit: int | None = None,
-        offset: int = 0,
         min_seq: int | None = None,
         part_type: str | None = None,
         part_types: Collection[str] | None = None,
@@ -1949,8 +1903,8 @@ class ConversationService:
         on tool_response rows whose cached summary stands in for it, for readers
         such as the timeline that render the summary instead of the full output.
 
-        Canonical replay readers should rely on the unbounded default. Callers that
-        want pagination must pass an explicit `limit` and `offset`.
+        Canonical replay readers should rely on the unbounded default; ``limit`` caps
+        the read and ``min_seq`` continues it.
         If min_seq is provided, only parts with seq > min_seq are returned.
         If max_seq is provided, only parts with seq <= max_seq are returned.
         If part_type (exact) or part_types (any-of set) or root_call_id are
@@ -1965,7 +1919,6 @@ class ConversationService:
             conversation_id,
             parent_call_id=parent_call_id,
             limit=limit,
-            offset=offset,
             min_seq=min_seq,
             max_seq=max_seq,
             part_type=part_type,
@@ -2036,11 +1989,14 @@ class ConversationService:
         conversation_id: str,
         *,
         limit: int = 50,
-        offset: int = 0,
+        after_seq: int | None = None,
+        newest: bool = False,
+        legacy_offset: int = 0,
     ) -> tuple[list[ConversationPartData], int]:
-        """List flat user/assistant message parts using database-level pagination."""
-        db = await get_database()
-        return await db.list_conversation_message_parts(conversation_id, limit=limit, offset=offset)
+        """Flat user/assistant message parts in ``seq`` order after ``after_seq``, or the newest ``limit``."""
+        return await (await get_database()).list_conversation_message_parts(
+            conversation_id, limit=limit, after_seq=after_seq, newest=newest, legacy_offset=legacy_offset
+        )
 
     @staticmethod
     async def count_visible_root_message_parts(conversation_id: str) -> int:

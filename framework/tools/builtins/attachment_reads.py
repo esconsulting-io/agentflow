@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 import time
 from typing import Annotated, Any, Literal, get_args
 import uuid
@@ -33,6 +34,7 @@ from framework.context.tool_context import (
 )
 from framework.decorators import tool
 from framework.exceptions import ToolError
+from framework.listing_cursor import decode_keyset_cursor, encode_keyset_cursor, listing_context
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
 from framework.services.access_control_service import ConversationAccessDenied, require_conversation_access
@@ -170,6 +172,27 @@ def _attachment_row(index: int, attachment: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+_SEARCH_ORDER = "uploaded_at:desc,id:desc"
+
+
+def _decode_search_cursor(cursor: str, *, context: str, tool_name: str) -> tuple[tuple[datetime, str] | None, int]:
+    """The ``(uploaded_at, file_id)`` a search page continues after, and how many rows earlier pages showed."""
+    if not cursor:
+        return None, 0
+    try:
+        position = decode_keyset_cursor(
+            cursor, context=context, order=_SEARCH_ORDER, fields=("uploaded_at", "id", "shown")
+        )
+        at = datetime.fromisoformat(position["uploaded_at"])
+        if not (position["shown"].isascii() and position["shown"].isdigit()):
+            raise ValueError
+    except ValueError:
+        raise _error(
+            tool_name, "VALIDATION_ERROR", "cursor must be copied exactly from a result with the same filters"
+        ) from None
+    return (at, position["id"]), int(position["shown"])
+
+
 @tool(
     name="search_attachments",
     label="Search Attachments",
@@ -178,7 +201,7 @@ def _attachment_row(index: int, attachment: dict[str, Any]) -> str:
         "substring (query), file_type, conversation or origin, or check one by file_id (UUID). origin='generated' "
         "lists files written in chats (write_file, edit_file, save_as_file); 'uploaded' lists user uploads. Each row "
         "has the filename, file_id, size with estimated tokens, origin and time, plus the state when a file is not "
-        "readable yet. The header gives the total; a 'More available ... offset=N' line means more rows exist. Empty "
+        "readable yet. The header gives the total; a 'More available ... cursor=...' line means more rows exist. Empty "
         "filters list the most recent files (limit default 10, max 50). query is filename text only, never a UUID. "
         "To read contents, pass file_id to read_attachment; a file uploaded in this turn already shows its UUID in "
         "its document header. Not for knowledge-base documents (retrieval, read_kb_document). "
@@ -204,7 +227,7 @@ async def search_attachments(
         str,
         Field(
             pattern=f"^(|{_UUID_PATTERN})$",
-            description="Check one attachment by UUID. Cannot be combined with other filters or offset.",
+            description="Check one attachment by UUID. Cannot be combined with other filters or cursor.",
         ),
     ] = "",
     origin: Annotated[
@@ -212,14 +235,10 @@ async def search_attachments(
         Field(description="'uploaded' = user uploads; 'generated' = files written in chats. Empty = both."),
     ] = "",
     limit: Annotated[int, Field(ge=1, le=MAX_ATTACHMENT_SEARCH_LIMIT, description="Rows to return, 1-50.")] = 10,
-    offset: Annotated[
-        int,
-        Field(
-            ge=0,
-            le=MAX_ATTACHMENT_SEARCH_OFFSET,
-            description="Rows to skip, from a previous result's 'More available' line.",
-        ),
-    ] = 0,
+    cursor: Annotated[
+        str,
+        Field(max_length=1024, description="Copy exactly from a previous result's 'More available' line."),
+    ] = "",
 ) -> str:
     """Search or look up attachments the caller can read."""
     tool_name = "search_attachments"
@@ -228,11 +247,11 @@ async def search_attachments(
             raise _error(tool_name, "VALIDATION_ERROR", f"{field_name} must not have surrounding whitespace")
     tenant_id = _require_tenant(tool_name)
     if file_id:
-        if query or file_type or attachment_conversation_id or origin or offset:
+        if query or file_type or attachment_conversation_id or origin or cursor:
             raise _error(
                 tool_name,
                 "VALIDATION_ERROR",
-                "file_id cannot be combined with query, file_type, attachment_conversation_id, origin or offset",
+                "file_id cannot be combined with query, file_type, attachment_conversation_id, origin or cursor",
             )
         metadata = await _authorized_metadata(file_id, tenant_id=tenant_id, tool_name=tool_name)
         return "\n".join(["Found 1 attachment:", "", _attachment_row(1, metadata), "", _READ_HINT])
@@ -251,6 +270,13 @@ async def search_attachments(
     viewer_user_id = None if is_tenant_admin else get_user_id()
     if not is_tenant_admin and viewer_user_id is None:
         raise _error(tool_name, "ACCESS_DENIED", "Searching attachments requires a user context")
+    context = listing_context(
+        listing="search_attachments",
+        tenant=tenant_id,
+        viewer=viewer_user_id,
+        filters=[query, file_type, attachment_conversation_id, origin],
+    )
+    after, shown_before = _decode_search_cursor(cursor, context=context, tool_name=tool_name)
     try:
         rows, total = await search_attachment_page(
             query=query,
@@ -259,7 +285,7 @@ async def search_attachments(
             generated=None if not origin else origin == "generated",
             viewer_user_id=viewer_user_id,
             limit=limit,
-            offset=offset,
+            after=after,
             tenant=tenant_id,
         )
     except Exception as exc:  # noqa: BLE001 - the model gets a fixed retry instruction; the log keeps the cause
@@ -277,22 +303,23 @@ async def search_attachments(
             "origin": origin,
         }
         filters = ", ".join(f"{key}={value!r}" for key, value in applied.items() if value) or "none"
-        if offset:
-            return f"No attachments match at offset={offset} (filters: {filters}). Call again with offset=0."
+        if cursor:
+            return f"No more attachments match (filters: {filters}). Call again without cursor to start over."
         return f"No attachments match (filters: {filters})."
-    shown_end = offset + len(rows)
+    shown_end = shown_before + len(rows)
     more = None
     if shown_end < total:
-        more = (
-            f"More available: call search_attachments again with the same filters and offset={shown_end}."
-            if shown_end <= MAX_ATTACHMENT_SEARCH_OFFSET
-            else "Pagination limit reached. Narrow query, conversation, file_type or origin and restart with offset=0."
+        next_cursor = encode_keyset_cursor(
+            {"uploaded_at": rows[-1]["uploaded_at"], "id": rows[-1]["file_id"], "shown": str(shown_end)},
+            context=context,
+            order=_SEARCH_ORDER,
         )
-    lines = [f"Found {total} attachment(s); showing {offset + 1}-{shown_end}:"]
+        more = f"More available: call search_attachments again with the same filters and cursor='{next_cursor}'."
+    lines = [f"Found {total} attachment(s); showing {shown_before + 1}-{shown_end}:"]
     if more is not None:
         lines.append(more)
     lines.append("")
-    lines.extend(_attachment_row(offset + index, row) for index, row in enumerate(rows, 1))
+    lines.extend(_attachment_row(shown_before + index, row) for index, row in enumerate(rows, 1))
     lines.append("")
     if more is not None:
         lines.append(more)
@@ -458,7 +485,7 @@ async def _text_search_candidates(
                 generated=None,
                 viewer_user_id=viewer_user_id,
                 limit=MAX_TEXT_SEARCH_FILES,
-                offset=0,
+                after=None,
                 tenant=tenant_id,
             )
         except SQLAlchemyError as error:

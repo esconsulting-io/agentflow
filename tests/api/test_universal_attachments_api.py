@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -118,8 +119,10 @@ def universal_attachments_harness(app_dependency_overrides, monkeypatch):
         agent_id: str,
         limit: int,
         tenant: str,
-        offset: int,
+        after: tuple[datetime, str] | None,
         viewer_user_id: str | None,
+        *,
+        legacy_offset: int = 0,
         session=None,
     ) -> list[dict[str, Any]]:
         state["search_calls"].append(
@@ -131,7 +134,8 @@ def universal_attachments_harness(app_dependency_overrides, monkeypatch):
                 "conversation_id": conversation_id,
                 "agent_id": agent_id,
                 "limit": limit,
-                "offset": offset,
+                "after": after,
+                "legacy_offset": legacy_offset,
                 "viewer_user_id": viewer_user_id,
                 "tenant": tenant,
             }
@@ -517,8 +521,10 @@ async def test_list_universal_attachments_returns_search_results(
             "size_category": "small",
             "conversation_id": "conv-1",
             "agent_id": "",
-            "limit": 7,
-            "offset": 0,
+            # One extra row tells the endpoint whether a next page exists.
+            "limit": 8,
+            "after": None,
+            "legacy_offset": 0,
             "viewer_user_id": canonical_test_user_id("auth0|universal-attachments-test-user"),
             "tenant": "test-tenant",
         }

@@ -67,7 +67,7 @@ async def _owned_job(job_id: str, principal: AuthenticatedPrincipal):
 async def decision_status(job_id: str, principal: AuthenticatedPrincipal) -> DecisionResponse:
     job, metadata = await _owned_job(job_id, principal)
     config = metadata["config"]["request"]
-    records = await store.get_results(job_id, offset=0, limit=1000)
+    records = await store.get_results(job_id, limit=1000)
     results = []
     item_progress = []
     counts = dict.fromkeys(
@@ -381,7 +381,7 @@ async def process_decision_job(
 async def retry_decisions(job_id: str, retry: DecisionRetry, principal: AuthenticatedPrincipal) -> DecisionResponse:
     """Only a provider-declined, explicitly retryable item can be submitted as a new operation."""
     _, metadata = await _owned_job(job_id, principal)
-    records = await store.get_results(job_id, offset=0, limit=1000)
+    records = await store.get_results(job_id, limit=1000)
     selected = set(retry.item_ids)
     if len(selected) != len(retry.item_ids):
         raise ValueError("Retry item IDs must be unique")

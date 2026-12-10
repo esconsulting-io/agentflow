@@ -14,6 +14,7 @@ import sqlalchemy as sa
 from config import settings as config_settings
 from config.settings import settings
 from framework.artifacts.json_contract import json_values_equal
+from framework.database.base import PendingApprovalPosition
 from framework.database.connection import get_async_session, require_resolved_tenant_name
 from framework.database.migration_models import ApprovalDispatchWait, ArtifactInstance, BatchJob
 from framework.database.queue_claim import skip_locked_select
@@ -33,6 +34,8 @@ from framework.models.approval_models import (
     ApprovalStatus,
     ApprovalTimelineState,
     ApprovalTimeoutError,
+    PendingApprovalPage,
+    pending_approval_sort_key,
 )
 from framework.services.approval_redis_coordination import ApprovalRedisCoordinator, RemoteApprovalOutcome
 from framework.services.approval_statistics import ApprovalDashboardStatistics, load_approval_statistics
@@ -272,6 +275,26 @@ class ApprovalManager:
             requests_by_id[request.id] = request
         return list(requests_by_id.values())
 
+    def _local_pending_requests(
+        self, *, approver_id: str | None, tool_name: str | None, include_expired: bool
+    ) -> list[ApprovalRequest]:
+        """Pending requests that exist only in this process.
+
+        A conversation-scoped request is persisted before it is registered (``_ensure_persisted_request``), so the
+        database is its single source. Only a request with no conversation has no durable row; those are bounded
+        by this process's live approval waiters.
+        """
+        return [
+            request
+            for request_id, request in self.pending_requests.items()
+            if request.conversation_id is None
+            and self._request_matches_current_tenant(request_id)
+            and request.status == ApprovalStatus.PENDING
+            and (include_expired or not request.is_expired())
+            and (not approver_id or request.user_id == approver_id)
+            and (tool_name is None or request.tool_name.lower() == tool_name.lower())
+        ]
+
     async def get_pending_approvals(
         self,
         approver_id: str | None = None,
@@ -279,17 +302,66 @@ class ApprovalManager:
         *,
         conversation_id: str | None = None,
     ) -> list[ApprovalRequest]:
-        """Get pending approval requests, optionally filtered by approver."""
-        pending: list[ApprovalRequest] = []
-        for req in await self._get_approval_requests(conversation_id):
-            if req.status != ApprovalStatus.PENDING:
-                continue
-            if not include_expired and req.is_expired():
-                continue
-            if approver_id and req.user_id != approver_id:
-                continue
-            pending.append(req)
-        return sorted(pending, key=lambda r: (r.escalated, r.timestamp), reverse=True)
+        """Every pending request matching the filters; status, approver and expiry are SQL predicates."""
+        stored = await ArtifactService.list_pending_approval_requests(
+            approver_id=approver_id or None,
+            tool_name=None,
+            include_expired=include_expired,
+            limit=None,
+            conversation_id=conversation_id,
+        )
+        local = (
+            []
+            if conversation_id is not None
+            else self._local_pending_requests(approver_id=approver_id, tool_name=None, include_expired=include_expired)
+        )
+        return sorted([*stored.approvals, *local], key=pending_approval_sort_key, reverse=True)
+
+    async def get_pending_approval_page(
+        self,
+        *,
+        approver_id: str,
+        tool_name: str | None,
+        include_expired: bool,
+        limit: int,
+        after: PendingApprovalPosition | None,
+        legacy_offset: int = 0,
+    ) -> PendingApprovalPage:
+        """One page of the approver's pending requests after ``after``, with the totals of every match.
+
+        The persisted page is read with ``LIMIT limit + 1``; process-local requests (no conversation) are merged in
+        the same order, so a page never loads the tenant's approval history.
+
+        ``legacy_offset`` (an old client's ``page``, until the release after ES-1039) reads that many more rows and
+        skips them after the merge: a SQL OFFSET on the persisted rows alone would miscount the local ones.
+        """
+        skip = max(legacy_offset, 0)
+        stored = await ArtifactService.list_pending_approval_requests(
+            approver_id=approver_id,
+            tool_name=tool_name,
+            include_expired=include_expired,
+            limit=skip + limit + 1,
+            after=after,
+            include_counts=True,
+        )
+        local = self._local_pending_requests(
+            approver_id=approver_id, tool_name=tool_name, include_expired=include_expired
+        )
+        after_key = None if after is None else (after.escalated, after.timestamp, after.id)
+        merged = sorted(
+            [
+                *stored.approvals,
+                *(r for r in local if after_key is None or pending_approval_sort_key(r) < after_key),
+            ],
+            key=pending_approval_sort_key,
+            reverse=True,
+        )
+        return PendingApprovalPage(
+            approvals=merged[skip : skip + limit],
+            total=stored.total + len(local),
+            expired=stored.expired + sum(1 for request in local if request.is_expired()),
+            has_more=len(merged) > skip + limit,
+        )
 
     async def cancel_approval(
         self, request_id: str, reason: str = "Cancelled by user", canceller_id: str = "system"

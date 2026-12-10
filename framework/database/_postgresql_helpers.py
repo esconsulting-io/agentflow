@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any, cast as typing_cast
 
 from framework.database.migration_models import Attachment
@@ -122,3 +123,12 @@ def _validate_positive_query_limit(method_name: str, limit: int) -> int:
     if limit <= 0:
         raise ValueError(f"{method_name}: limit must be positive, got {limit}")
     return limit
+
+
+def _utc_position(position: tuple[datetime, str]) -> tuple[datetime, str]:
+    """A keyset position for a ``timestamptz`` column, as an aware UTC instant; a naive timestamp is taken as UTC.
+
+    A naive bound would be read in the session's time zone, shifting the position on a non-UTC session.
+    """
+    at, row_id = position
+    return (at.astimezone(UTC) if at.tzinfo is not None else at.replace(tzinfo=UTC)), row_id

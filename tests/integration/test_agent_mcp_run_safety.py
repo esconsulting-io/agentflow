@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -513,7 +513,10 @@ async def test_connected_apps_api_lists_and_revokes_only_the_signed_in_users_gra
         identity=PrincipalRef(provider="auth0", issuer=issuer, subject=grant.user_id, kind="human"),
         tenant_name=grant.tenant,
     )
+    from app.api_errors import ApiError, api_error_handler
+
     app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(agent_mcp_exposure.router, prefix="/api/v1")
     app.dependency_overrides[get_current_user] = lambda: principal
     path = "/api/v1/agent-mcp-connections"
@@ -533,7 +536,13 @@ async def test_connected_apps_api_lists_and_revokes_only_the_signed_in_users_gra
             "created_at",
             "last_used_at",
         }
+        assert "x-next-cursor" not in listed.headers
         assert (await client.get(path, params={"limit": 101})).status_code == 422
+        # Old clients' offset pages are served for one release (ES-1039); mixing offset and cursor is refused.
+        past_end = await client.get(path, params={"offset": 1})
+        assert past_end.status_code == 200 and past_end.json() == []
+        assert (await client.get(path, params={"offset": 1, "cursor": "any"})).status_code == 400
+        assert (await client.get(path, params={"cursor": "not-a-cursor"})).status_code == 400
         original_principal = principal
         principal = authenticated_principal_fixture(
             identity=PrincipalRef(
@@ -548,6 +557,29 @@ async def test_connected_apps_api_lists_and_revokes_only_the_signed_in_users_gra
         assert (await client.delete(f"{path}/{grant.id}")).status_code == 204
         assert (await client.get(path)).json() == []
         assert (await client.delete(f"{path}/{grant.id}")).status_code == 404
+
+        # Keyset pages: three live grants with one created_at resume by id, each exactly once, newest first.
+        paged_ids = sorted((str(uuid4()) for _ in range(3)), reverse=True)
+        async with get_async_session() as session, session.begin():
+            for paged_id in paged_ids:
+                session.add(
+                    AgentMcpGrant(
+                        id=paged_id,
+                        agent_id=row.agent_id,
+                        public_id=row.public_id,
+                        user_id=grant.user_id,
+                        user_permissions=[],
+                        client_id=f"client-{paged_id}",
+                        redirect_uri="http://localhost/callback",
+                        scope="agentflow:read",
+                        created_at=datetime(2026, 11, 1, tzinfo=timezone.utc),
+                    )
+                )
+        first = await client.get(path, params={"limit": 2})
+        assert [item["id"] for item in first.json()] == paged_ids[:2]
+        second = await client.get(path, params={"limit": 2, "cursor": first.headers["x-next-cursor"]})
+        assert [item["id"] for item in second.json()] == paged_ids[2:]
+        assert "x-next-cursor" not in second.headers
     assert revoked_upstream == ["rt-1"]
     async with get_async_session() as session:
         rows = (

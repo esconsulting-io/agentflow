@@ -40,6 +40,7 @@ from app.endpoints.conversation_cursor import (
 )
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.knowledge_base_scope import bind_knowledge_base_scope_authority
+from app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
 from app.endpoints.meta import tenant_model_payloads
 from app.endpoints.principal_guards import (
     is_tenant_admin_principal,
@@ -109,6 +110,7 @@ from framework.models.agent_lab_source_change import (
 from framework.models.agent_models import AGENT_TOOL_COUNT_DESCRIPTION, AgentConfig
 from framework.models.enums import ExecutionType
 from framework.models.evaluation_lab import AgentLabPromotionEvidence, EvaluationLabRunReference, EvaluationLabSource
+from framework.models.legacy_paging import DeprecatedOffset
 from framework.models.system_prompt_provenance import SystemPromptUse
 from framework.prompts.catalog import build_prompt_block_catalog
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
@@ -179,7 +181,7 @@ from framework.services.conversation_title_generation import (
 from framework.services.conversation_trace_service import get_conversation_trace
 from framework.services.evaluation_config_integrity import EvaluationConfigurationConflict, configuration_fingerprint
 from framework.services.evaluation_run_service import EvaluationRunService
-from framework.services.evaluation_tool_behavior_service import available_mock_tools, validate_saved_tool_mocks
+from framework.services.evaluation_tool_behavior_service import available_mock_tool_page, validate_saved_tool_mocks
 from framework.services.execution_service import ExecutionService
 from framework.services.knowledge_base_scope_service import runtime_knowledge_base_assignment_authorizer
 from framework.services.prompt_config_service import get_prompt_config_service
@@ -304,7 +306,8 @@ class AgentLabSessionListResponse(BaseModel):
     sessions: list[AgentLabSession]
     total: int
     limit: int
-    offset: int
+    offset: DeprecatedOffset = 0
+    next_cursor: str | None = None
 
 
 class AgentLabSessionPageResponse(BaseModel):
@@ -1891,24 +1894,39 @@ class AgentLabMockTool(BaseModel):
 class AgentLabMockToolCatalog(BaseModel):
     model_config = ConfigDict(extra="forbid")
     tools: list[AgentLabMockTool]
-    next_offset: int | None
+    next_offset: None = Field(default=None, description="Deprecated; always null. Continue with next_cursor.")
+    next_cursor: str | None = Field(default=None, description="Continue the listing; null on the last page.")
+
+
+async def _mock_tool_catalog_page(
+    request: Request, current_user: AuthenticatedPrincipal, *, limit: int, cursor: str | None
+) -> tuple[list[AgentLabMockTool], str | None]:
+    """One (name, id) keyset page of the mockable tools, paged in SQL."""
+    await require_tenant_admin_principal(
+        current_user, detail="Tenant admin permission required to configure Lab mocks."
+    )
+    context = conversation_cursor_context(
+        request, current_user, scope="agent-lab-mock-tools", filters=ConversationPageFilters(), visibility=None
+    )
+    try:
+        after = decode_named_cursor(cursor, context=context) if cursor is not None else None
+    except ValueError as exc:
+        raise ApiError(400, ErrorCode.INVALID_LISTING_CURSOR, str(exc)) from exc
+    tools, has_more = await available_mock_tool_page(after=after, limit=limit)
+    next_cursor = encode_named_cursor(tools[-1].name, str(tools[-1].id), context=context) if has_more else None
+    return [_agent_lab_mock_tool(tool) for tool in tools], next_cursor
 
 
 @router.get("/tool-mock-catalog", response_model=AgentLabMockToolCatalog)
 async def get_agent_lab_mock_tool_catalog(
+    request: Request,
     limit: int = Query(100, ge=1, le=250),
-    offset: int = Query(0, ge=0),
+    offset: int = Query(0, ge=0, le=0, description="Deprecated; use cursor-based pagination."),
+    cursor: Annotated[str | None, Query(min_length=1, max_length=4096)] = None,
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> AgentLabMockToolCatalog:
-    await require_tenant_admin_principal(
-        current_user, detail="Tenant admin permission required to configure Lab mocks."
-    )
-
-    available = sorted(await available_mock_tools(), key=lambda tool: (tool.name, str(tool.id)))
-    return AgentLabMockToolCatalog(
-        tools=[_agent_lab_mock_tool(tool) for tool in available[offset : offset + limit]],
-        next_offset=offset + limit if offset + limit < len(available) else None,
-    )
+    tools, next_cursor = await _mock_tool_catalog_page(request, current_user, limit=limit, cursor=cursor)
+    return AgentLabMockToolCatalog(tools=tools, next_cursor=next_cursor)
 
 
 def _agent_lab_mock_tool(tool: Tool) -> AgentLabMockTool:
@@ -1935,25 +1953,8 @@ async def page_agent_lab_mock_tool_catalog(
     limit: Annotated[int, Query(ge=1, le=250)] = 100,
     cursor: Annotated[str | None, Query(min_length=1, max_length=4096)] = None,
 ) -> AgentLabMockToolPage:
-    await require_tenant_admin_principal(
-        current_user, detail="Tenant admin permission required to configure Lab mocks."
-    )
-
-    filters = ConversationPageFilters()
-    context = conversation_cursor_context(
-        request, current_user, scope="agent-lab-mock-tools", filters=filters, visibility=None
-    )
-    try:
-        after = decode_named_cursor(cursor, context=context) if cursor is not None else None
-    except ValueError as exc:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
-    tools = sorted(await available_mock_tools(), key=lambda tool: (tool.name, str(tool.id)))
-    page = [tool for tool in tools if after is None or (tool.name, str(tool.id)) > after][: limit + 1]
-    next_cursor = None
-    if len(page) > limit:
-        anchor = page[limit - 1]
-        next_cursor = encode_named_cursor(anchor.name, str(anchor.id), context=context)
-    return AgentLabMockToolPage(items=[_agent_lab_mock_tool(tool) for tool in page[:limit]], next_cursor=next_cursor)
+    items, next_cursor = await _mock_tool_catalog_page(request, current_user, limit=limit, cursor=cursor)
+    return AgentLabMockToolPage(items=items, next_cursor=next_cursor)
 
 
 @router.get("/seed", response_model=AgentLabSeed)
@@ -2855,29 +2856,16 @@ async def list_agent_lab_candidates(
 
 @router.get("/sessions", response_model=AgentLabSessionListResponse)
 async def list_agent_lab_sessions(
+    request: Request,
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
     limit: int = Query(25, ge=1, le=100),
-    offset: int = Query(0, ge=0),
+    offset: int = Query(0, ge=0, deprecated=True, description=DEPRECATED_OFFSET),
+    cursor: Annotated[str | None, Query(min_length=1, max_length=4096)] = None,
 ) -> AgentLabSessionListResponse:
-    session_metadata_filter = {AGENT_LAB_METADATA_KEY: {AGENT_LAB_CANDIDATES_KEY: []}}
-    sessions, total = await asyncio.gather(
-        ConversationService.list_conversations(
-            user_id=current_user.user_id,
-            limit=limit,
-            offset=offset,
-            origin_type=AGENT_LAB_ORIGIN_TYPE,
-            metadata_contains=session_metadata_filter,
-            viewer_user_id=current_user.user_id,
-        ),
-        ConversationService.count_conversations(
-            user_id=current_user.user_id,
-            origin_type=AGENT_LAB_ORIGIN_TYPE,
-            metadata_contains=session_metadata_filter,
-            viewer_user_id=current_user.user_id,
-        ),
-    )
+    skip = legacy_offset(offset, cursor)
+    page = await _agent_lab_session_page(request, current_user, limit=limit, cursor=cursor, legacy_offset=skip)
     return AgentLabSessionListResponse(
-        sessions=await _agent_lab_session_list_items(sessions), total=total, limit=limit, offset=offset
+        sessions=page.items, total=page.total, limit=limit, offset=skip, next_cursor=page.next_cursor
     )
 
 
@@ -2923,6 +2911,12 @@ async def page_agent_lab_sessions(
     cursor: Annotated[str | None, Query(min_length=1, max_length=4096)] = None,
 ) -> AgentLabSessionPageResponse:
     """Live recent-activity continuation; refresh page one to discover newly active sessions."""
+    return await _agent_lab_session_page(request, current_user, limit=limit, cursor=cursor, legacy_offset=0)
+
+
+async def _agent_lab_session_page(
+    request: Request, current_user: AuthenticatedPrincipal, *, limit: int, cursor: str | None, legacy_offset: int
+) -> AgentLabSessionPageResponse:
     metadata = {AGENT_LAB_METADATA_KEY: {AGENT_LAB_CANDIDATES_KEY: []}}
     filters = ConversationPageFilters(
         user_id=current_user.user_id,
@@ -2935,7 +2929,9 @@ async def page_agent_lab_sessions(
     )
     after = decode_conversation_cursor(cursor, context=context) if cursor is not None else None
     page, total = await asyncio.gather(
-        ConversationService.list_conversation_page(filters=filters, limit=limit, after=after),
+        ConversationService.list_conversation_page(
+            filters=filters, limit=limit, after=after, legacy_offset=legacy_offset
+        ),
         ConversationService.count_conversations(
             user_id=current_user.user_id,
             origin_type=AGENT_LAB_ORIGIN_TYPE,

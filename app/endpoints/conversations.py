@@ -33,10 +33,20 @@ from app.endpoints.artifact_response import ArtifactResponse, artifacts_to_respo
 from app.endpoints.cancellation import cancel_active_runs_for_conversation
 from app.endpoints.chat_preparation import reserve_seq_and_persist_user_message
 from app.endpoints.conversation_changes import conversation_change_events, conversation_revision
+from app.endpoints.conversation_context_usage import (
+    context_metadata_redaction_limits,
+    context_usage_assistant_call_ids,
+    context_usage_json_segments,
+)
 from app.endpoints.conversation_cursor import (
     conversation_cursor_context,
     decode_conversation_cursor,
+    decode_message_seq_cursor,
     encode_conversation_cursor,
+    encode_message_seq_cursor,
+    keyset_page,
+    message_seq_cursor_context,
+    scoped_keyset_cursor,
 )
 from app.endpoints.conversation_principal import (
     ConversationWriter,
@@ -56,6 +66,7 @@ from app.endpoints.detached_stream import (
 )
 from app.endpoints.execution_principal import bind_selected_scope_partition, get_execution_principal
 from app.endpoints.knowledge_base_scope import bind_knowledge_base_scope_authority
+from app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
 from app.endpoints.principal_guards import (
     MACHINE_CONVERSATIONS_ALL_SCOPE,
     MACHINE_CONVERSATIONS_DEBUG_SCOPE,
@@ -188,6 +199,7 @@ from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalTimelineState
 from framework.models.child_notice import CHILD_NOTICE_RESULT_KEY
+from framework.models.legacy_paging import DeprecatedOffset
 from framework.models.saved_agent_definition import SavedAgentDefinition
 from framework.observability.request_debug import DEBUG_CAPTURE_METRIC_KEY
 from framework.observability.tracing import tag_span
@@ -269,66 +281,6 @@ CONTEXT_REF_FILTER_ID_MAX_CHARS = 255
 CONVERSATION_TITLE_MAX_LENGTH = 255
 COMPARE_VARIANT_SETTLE_WAIT_SECONDS = 1.0
 COMPARE_VARIANT_SETTLE_POLL_INTERVAL_SECONDS = 0.05
-
-
-def _context_metadata_redaction_limits(value: Any) -> tuple[int, int, int]:
-    """Size redaction bounds to the captured JSON metadata, avoiding false truncation changes."""
-    max_depth = 1
-    max_items = 1
-    max_string = 1
-    pending = [(value, 0)]
-    while pending:
-        current, depth = pending.pop()
-        max_depth = max(max_depth, depth + 1)
-        if isinstance(current, dict):
-            max_items = max(max_items, len(current))
-            pending.extend((item, depth + 1) for item in current.values())
-        elif isinstance(current, (list, tuple)):
-            max_items = max(max_items, len(current))
-            pending.extend((item, depth + 1) for item in current)
-        elif isinstance(current, str):
-            max_string = max(max_string, len(current))
-    return max_depth, max_items, max_string
-
-
-def _context_usage_json_segments(content: str) -> list[Any]:
-    values = []
-    for segment in content.split("\n\n"):
-        if not segment.lstrip().startswith(("{", "[")):
-            continue
-        try:
-            values.append(json.loads(segment))
-        except json.JSONDecodeError:
-            continue
-    return values
-
-
-def _context_usage_assistant_call_ids(item: dict[str, Any]) -> tuple[list[str], bool]:
-    metadata = item["metadata"]
-    if "_assistant_tool_call_ids" in metadata:
-        call_ids = metadata["_assistant_tool_call_ids"]
-        if (
-            not isinstance(call_ids, list)
-            or any(not isinstance(call_id, str) or not call_id or call_id != call_id.strip() for call_id in call_ids)
-            or len(call_ids) != len(set(call_ids))
-        ):
-            return [], True
-        return call_ids, False
-    if metadata.get("_privacy_scan_version") == CONTEXT_USAGE_PRIVACY_SCAN_VERSION:
-        return [], False
-
-    call_ids: list[str] = []
-    for value in _context_usage_json_segments(item["content"]):
-        if not isinstance(value, list) or not any(
-            isinstance(call, dict) and ("function" in call or call.get("type") == "function") for call in value
-        ):
-            continue
-        for call in value:
-            call_id = call.get("id") if isinstance(call, dict) else None
-            if not isinstance(call_id, str) or not call_id or call_id != call_id.strip() or call_id in call_ids:
-                return call_ids, True
-            call_ids.append(call_id)
-    return call_ids, False
 
 
 def _strip_string(value: Any) -> Any:
@@ -689,7 +641,8 @@ class ConversationRunListResponse(BaseModel):
     runs: list[ConversationRunResponse]
     total: int
     limit: int
-    offset: int
+    offset: DeprecatedOffset = 0
+    next_cursor: str | None = None
 
 
 class ConversationMarkerListResponse(BaseModel):
@@ -698,7 +651,8 @@ class ConversationMarkerListResponse(BaseModel):
     markers: list[ConversationMarkerResponse]
     total: int
     limit: int
-    offset: int
+    offset: DeprecatedOffset = 0
+    next_cursor: str | None = None
 
 
 class ConversationTimelineResponse(BaseModel):
@@ -763,7 +717,8 @@ class ConversationMessageListResponse(BaseModel):
     messages: list[ConversationMessageResponse]
     total: int
     limit: int
-    offset: int
+    offset: DeprecatedOffset = 0
+    next_cursor: str | None = None
 
 
 class ConversationLlmMessageResponse(BaseModel):
@@ -2565,7 +2520,6 @@ async def list_conversation_titles(
     conversations = await ConversationService.list_conversations(
         user_id=current_user.user_id,
         limit=1000,
-        offset=0,
         exclude_origin_type=EXPERIMENT_ORIGIN_TYPE,
     )
     return ConversationTitlesResponse(titles={conv.id: conv.title or "New Conversation" for conv in conversations})
@@ -3330,27 +3284,30 @@ async def get_conversation_dataset(
     response_model=ConversationMessageListResponse,
 )
 async def list_conversation_messages(
+    request: Request,
     conversation_id: str = Path(..., description="The conversation ID"),
     current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
     limit: int = Query(50, ge=1, le=500, description="Number of messages to return"),
-    offset: int = Query(0, ge=0, description="Number of messages to skip"),
+    offset: int = Query(0, ge=0, deprecated=True, description=DEPRECATED_OFFSET),
+    cursor: str | None = Query(None, min_length=1, max_length=4096, description="next_cursor of the previous page"),
 ) -> ConversationMessageListResponse:
-    """List flat user/assistant messages for SDK conversation history."""
-    await require_conversation_access(
-        conversation_id,
-        current_user.user_id,
-    )
+    """List flat user/assistant messages for SDK conversation history, oldest first."""
+    await require_conversation_access(conversation_id, current_user.user_id)
+    skip = legacy_offset(offset, cursor)
+    context = message_seq_cursor_context(request, current_user, conversation_id)
+    after_seq = decode_message_seq_cursor(cursor, context=context)
     (message_parts, total), runs, artifact_privacy = await asyncio.gather(
         ConversationService.list_conversation_message_parts(
-            conversation_id,
-            limit=limit,
-            offset=offset,
+            conversation_id, limit=limit + 1, after_seq=after_seq, legacy_offset=skip
         ),
         ConversationService.list_runs(conversation_id, limit=CONVERSATION_GUARDRAIL_REVIEW_RUN_LIMIT),
         load_artifact_privacy_context(conversation_id),
     )
+    next_cursor = (
+        encode_message_seq_cursor(message_parts[limit - 1].seq, context=context) if len(message_parts) > limit else None
+    )
     message_parts = await expand_visible_citation_parts(
-        withhold_drafts_from_parts(message_parts, artifact_privacy), surface="conversation_messages"
+        withhold_drafts_from_parts(message_parts[:limit], artifact_privacy), surface="conversation_messages"
     )
     runs_by_message_id = index_runs_by_message_id(runs)
     messages = [
@@ -3359,10 +3316,7 @@ async def list_conversation_messages(
         if (message := _conversation_part_message_response(part, runs_by_message_id=runs_by_message_id)) is not None
     ]
     return ConversationMessageListResponse(
-        messages=messages,
-        total=total,
-        limit=limit,
-        offset=offset,
+        messages=messages, total=total, limit=limit, offset=skip, next_cursor=next_cursor
     )
 
 
@@ -3755,34 +3709,36 @@ async def mark_conversation_read(
     response_model=ConversationRunListResponse,
 )
 async def list_conversation_runs(
+    request: Request,
     conversation_id: str = Path(..., description="The conversation ID"),
     current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
     status: ConversationRunStatus | None = Query(None, description="Optional run status filter"),
     limit: int = Query(50, ge=1, le=100, description="Number of runs to return"),
-    offset: int = Query(0, ge=0, description="Number of runs to skip"),
+    offset: int = Query(0, ge=0, deprecated=True, description=DEPRECATED_OFFSET),
+    cursor: str | None = Query(None, min_length=1, max_length=4096, description="next_cursor of the previous page"),
 ) -> ConversationRunListResponse:
-    """List durable execution lifecycle rows for a conversation."""
-    await require_conversation_access(
-        conversation_id,
-        current_user.user_id,
+    """List durable execution lifecycle rows for a conversation, most recently updated first."""
+    await require_conversation_access(conversation_id, current_user.user_id)
+    skip = legacy_offset(offset, cursor)
+    context, after = scoped_keyset_cursor(
+        request, current_user, scope=f"runs:{conversation_id}:{status}", cursor=cursor
     )
     try:
         runs, total = await asyncio.gather(
             ConversationService.list_runs(
-                conversation_id,
-                status=status,
-                limit=limit,
-                offset=offset,
+                conversation_id, status=status, limit=limit + 1, after=after, legacy_offset=skip
             ),
             ConversationService.count_runs(conversation_id, status=status),
         )
     except ValueError as e:
         raise ApiError(400, ErrorCode.BAD_REQUEST, str(e)) from e
+    runs, next_cursor = keyset_page(runs, limit, context=context)
     return ConversationRunListResponse(
         runs=[conversation_run_to_response(run) for run in runs],
         total=total,
         limit=limit,
-        offset=offset,
+        offset=skip,
+        next_cursor=next_cursor,
     )
 
 
@@ -3895,18 +3851,20 @@ async def create_run_event_stream(
     response_model=ConversationMarkerListResponse,
 )
 async def list_conversation_markers(
+    request: Request,
     conversation_id: str = Path(..., description="The conversation ID"),
     current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
     kind: ConversationMarkerKind | None = Query(None, description="Optional marker kind filter"),
     state: ConversationMarkerState | None = Query("active", description="Optional marker state filter"),
     limit: int = Query(100, ge=1, le=200, description="Number of markers to return"),
-    offset: int = Query(0, ge=0, description="Number of markers to skip"),
+    offset: int = Query(0, ge=0, deprecated=True, description=DEPRECATED_OFFSET),
+    cursor: str | None = Query(None, min_length=1, max_length=4096, description="next_cursor of the previous page"),
 ) -> ConversationMarkerListResponse:
-    """List filterable inbox/action markers for a conversation."""
-    await require_conversation_access(
-        conversation_id,
-        current_user.user_id,
-    )
+    """List filterable inbox/action markers for a conversation, most recently updated first."""
+    await require_conversation_access(conversation_id, current_user.user_id)
+    skip = legacy_offset(offset, cursor)
+    scope = f"markers:{conversation_id}:{kind}:{state}"
+    context, after = scoped_keyset_cursor(request, current_user, scope=scope, cursor=cursor)
     try:
         markers, total = await asyncio.gather(
             ConversationService.list_markers(
@@ -3914,8 +3872,9 @@ async def list_conversation_markers(
                 user_id=current_user.user_id,
                 kind=kind,
                 state=state,
-                limit=limit,
-                offset=offset,
+                limit=limit + 1,
+                after=after,
+                legacy_offset=skip,
             ),
             ConversationService.count_markers(
                 conversation_id,
@@ -3926,11 +3885,13 @@ async def list_conversation_markers(
         )
     except ValueError as e:
         raise ApiError(400, ErrorCode.BAD_REQUEST, str(e)) from e
+    markers, next_cursor = keyset_page(markers, limit, context=context)
     return ConversationMarkerListResponse(
         markers=[_conversation_marker_to_response(marker) for marker in markers],
         total=total,
         limit=limit,
-        offset=offset,
+        offset=skip,
+        next_cursor=next_cursor,
     )
 
 
@@ -4185,7 +4146,7 @@ async def get_conversation_context_usage_detail(
                 if isinstance(tool_call_id, str) and tool_call_id and tool_call_id == tool_call_id.strip():
                     privacy_call_ids.append(tool_call_id)
             elif item["source_type"] == "assistant":
-                assistant_call_ids, invalid = _context_usage_assistant_call_ids(item)
+                assistant_call_ids, invalid = context_usage_assistant_call_ids(item)
                 assistant_tool_call_ids_by_item[id(item)] = (assistant_call_ids, invalid)
                 privacy_call_ids.extend(assistant_call_ids)
     privacy = await load_artifact_privacy_context(conversation_id, call_ids=list(dict.fromkeys(privacy_call_ids)))
@@ -4210,8 +4171,7 @@ async def get_conversation_context_usage_detail(
             assistant_arguments_private = bool(private_call_ids.intersection(assistant_call_ids))
             if scan_version is None and scan_result is None:
                 structured_secret = context_usage_value_contains_sensitive_data(content) or any(
-                    context_usage_value_contains_sensitive_data(value)
-                    for value in _context_usage_json_segments(content)
+                    context_usage_value_contains_sensitive_data(value) for value in context_usage_json_segments(content)
                 )
             metadata = {
                 key: value
@@ -4250,7 +4210,7 @@ async def get_conversation_context_usage_detail(
                 historical_snapshots=historical_snapshots,
             )
             structured_draft_content = False
-            for value in _context_usage_json_segments(content):
+            for value in context_usage_json_segments(content):
                 if item["source_type"] == "assistant" and isinstance(value, list):
                     for tool_call in value:
                         if not isinstance(tool_call, dict) or not isinstance(tool_call.get("function"), dict):
@@ -4284,7 +4244,7 @@ async def get_conversation_context_usage_detail(
                 privacy.draft_ids,
                 historical_snapshots=historical_snapshots,
             )
-            max_depth, max_items, max_string = _context_metadata_redaction_limits(metadata)
+            max_depth, max_items, max_string = context_metadata_redaction_limits(metadata)
             redacted_metadata = redact_value(
                 metadata,
                 max_depth=max_depth,

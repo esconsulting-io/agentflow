@@ -722,7 +722,6 @@ async def test_ambiguous_provider_handoff_can_be_attached_and_polled_exactly_onc
 
     pending, total = await list_ambiguous_provider_batch_submissions(
         limit=10,
-        offset=0,
     )
     assert total == 1
     assert pending[0]["job_id"] == batch_job_id

@@ -210,7 +210,7 @@ async def test_one_failed_chunk_context_fails_the_whole_file(make_kb, processing
     )
     job_id, embedded = await _ingest(kb, processing_tenant, monkeypatch, tmp_path, {source: content})
     try:
-        assert [row["status"] for row in await get_results(job_id, 0, 10)] == ["failed"]
+        assert [row["status"] for row in await get_results(job_id, limit=10)] == ["failed"]
         [row] = (await read_source_file_page(kb_id=UUID(kb.id))).sources
         assert row.state == "failed"
         assert "provider rejected the context request" in row.error_message

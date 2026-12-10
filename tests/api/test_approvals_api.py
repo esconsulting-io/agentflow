@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 import uuid
 
@@ -124,6 +125,50 @@ async def test_get_pending_approvals_returns_paginated_current_user_requests(
         )
         await own_task
         await other_task
+
+
+async def test_pending_approvals_page_by_cursor_across_stored_and_process_local_requests(
+    approvals_client: AsyncClient,
+    approval_manager: ApprovalManager,
+    auth_user: AuthenticatedPrincipal,
+):
+    now = datetime.now(timezone.utc)
+    owner = canonical_test_user_id("auth0|test-user")
+    oldest = (await _build_request(user_id=owner)).model_copy(update={"timestamp": now - timedelta(minutes=3)})
+    newest = (await _build_request(user_id=owner)).model_copy(update={"timestamp": now - timedelta(minutes=1)})
+    for stored in (oldest, newest):
+        await ArtifactService.create_approval_artifact(stored)
+    # No conversation, so no durable row: only this process can list it, between the two stored ones.
+    local = (await _build_request(user_id=owner)).model_copy(
+        update={"conversation_id": None, "timestamp": now - timedelta(minutes=2)}
+    )
+    approval_manager.pending_requests[local.id] = local
+    approval_manager.request_tenants[local.id] = auth_user.tenant_name
+
+    seen: list[str] = []
+    cursor = None
+    for _ in range(3):
+        params = {"page_size": 1, **({"cursor": cursor} if cursor else {})}
+        data = (await approvals_client.get("/api/v1/approvals/pending", params=params)).json()
+        assert (data["total"], data["pending"], data["expired"]) == (3, 3, 0)
+        seen.extend(approval["id"] for approval in data["approvals"])
+        cursor = data["next_cursor"]
+        assert data["has_more"] is (cursor is not None)
+    assert seen == [newest.id, local.id, oldest.id]
+    assert cursor is None
+
+    first = (await approvals_client.get("/api/v1/approvals/pending", params={"page_size": 1})).json()
+    mismatched = await approvals_client.get(
+        "/api/v1/approvals/pending", params={"cursor": first["next_cursor"], "tool_name": "other_tool"}
+    )
+    assert mismatched.status_code == 400
+    # Old clients still page by number for one release (ES-1039): page 2 is the cursor walk's second row.
+    legacy = (await approvals_client.get("/api/v1/approvals/pending", params={"page": 2, "page_size": 1})).json()
+    assert [approval["id"] for approval in legacy["approvals"]] == [local.id]
+    both = await approvals_client.get(
+        "/api/v1/approvals/pending", params={"page": 2, "page_size": 1, "cursor": first["next_cursor"]}
+    )
+    assert both.status_code == 400
 
 
 async def test_get_approval_request_returns_404_for_missing_request(approvals_client: AsyncClient):

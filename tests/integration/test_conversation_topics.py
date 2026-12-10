@@ -355,7 +355,6 @@ async def test_topic_filter_matches_count_pagination_and_archived_assignments(to
     rows = await ConversationService.list_conversations(topic_id=topic, limit=1)
     assert [row.id for row in rows] == [topic_conversation]
     assert await ConversationService.count_conversations(topic_id=topic) == 1
-    assert await ConversationService.list_conversations(topic_id=topic, limit=1, offset=1) == []
     assert await ConversationService.list_conversations(topic_id="missing-topic") == []
     assert await ConversationService.count_conversations(topic_id="missing-topic") == 0
 

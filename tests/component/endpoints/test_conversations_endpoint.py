@@ -1891,7 +1891,7 @@ def test_list_conversation_messages_returns_flat_user_assistant_page():
         ("p_user", "user", "Hi"),
         ("p_agent", "assistant", "Hello"),
     ]
-    list_mock.assert_awaited_once_with("conv_1", limit=10, offset=20)
+    list_mock.assert_awaited_once_with("conv_1", limit=11, after_seq=None, legacy_offset=20)
 
 
 def test_add_conversation_message_uses_shared_seq_and_duplicate_contract():
@@ -6065,3 +6065,21 @@ def test_truncation_reports_lost_or_unavailable_authority_and_releases_admission
     assert response.status_code == status
     assert response.json() == {"detail": detail}
     admission.release.assert_awaited_once()
+
+
+def test_list_conversation_titles_reads_the_newest_thousand_with_the_service_signature():
+    """Fails if the titles route passes the listing an argument it no longer takes, such as the removed offset."""
+    titled = _make_conversation(conversation_id="conv_titled", title="Quarterly plan")
+    untitled = _make_conversation(conversation_id="conv_untitled", title="")
+    with patch.object(
+        conversations.ConversationService, "list_conversations", autospec=True, return_value=[titled, untitled]
+    ) as list_mock:
+        response = TestClient(_build_test_app(_test_user)).get("/conversations/titles")
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"titles": {"conv_titled": "Quarterly plan", "conv_untitled": "New Conversation"}}
+    assert list_mock.await_args.kwargs == {
+        "user_id": _test_user().user_id,
+        "limit": 1000,
+        "exclude_origin_type": conversations.EXPERIMENT_ORIGIN_TYPE,
+    }

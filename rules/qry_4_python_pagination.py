@@ -8,7 +8,7 @@ from rules.engine.api import PRODUCTION, Rule, Scope, Visitor
 RULE = Rule(
     id="QRY-4/python-pagination",
     title="pagination in Python",
-    mode="ratchet",
+    mode="block",
     detector=Visitor(_qry.python_pagination),
     scope=Scope(include=("app/endpoints/**",), exclude=PRODUCTION.exclude),
     fix=("Push the page into SQL with a keyset cursor and `LIMIT`; load only the rows you return."),

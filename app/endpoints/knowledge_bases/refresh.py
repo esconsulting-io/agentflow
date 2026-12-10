@@ -159,7 +159,7 @@ async def _index_job_response(
     if job_status == KnowledgeBaseRefreshStatus.COMPLETED:
         job_uuid = _strict_job_uuid(job, kind=kind)
         try:
-            records = await get_results(str(job_uuid), offset=0, limit=1)
+            records = await get_results(str(job_uuid), limit=1)
         except Exception as exc:  # noqa: BLE001 - status must expose a structured failure.
             raise ApiError(
                 status.HTTP_500_INTERNAL_SERVER_ERROR,

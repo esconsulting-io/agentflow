@@ -1,8 +1,11 @@
 """Versioned, query-bound cursors. Authorization is repeated before decoding."""
 
+from collections.abc import Sequence
 from dataclasses import asdict
+from datetime import datetime
 import hashlib
 import json
+from typing import Protocol, TypeVar
 
 from fastapi import Request
 
@@ -12,10 +15,26 @@ from framework.database.conversation_pages import ConversationPageFilters, Conve
 from framework.error_codes import ErrorCode
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.listing_cursor import decode_timestamp_cursor, encode_timestamp_cursor
+from framework.listing_cursor import (
+    decode_keyset_cursor,
+    decode_timestamp_cursor,
+    encode_keyset_cursor,
+    encode_timestamp_cursor,
+)
 from framework.utils.datetime_utils import as_utc_aware
 
 _ORDER = "updated_at:desc,id:desc"
+_SEQ_ORDER = "seq:asc"
+
+
+class _UpdatedAtRow(Protocol):
+    @property
+    def updated_at(self) -> datetime: ...
+    @property
+    def id(self) -> str: ...
+
+
+_Row = TypeVar("_Row", bound=_UpdatedAtRow)
 
 
 def conversation_cursor_context(
@@ -57,3 +76,46 @@ def decode_conversation_cursor(cursor: str, *, context: str) -> ConversationPage
         raise ApiError(400, ErrorCode.BAD_REQUEST, "Invalid or mismatched conversation cursor.") from exc
     # conversations.updated_at is timestamptz: compare against the aware UTC instant.
     return ConversationPagePosition(as_utc_aware(updated_at), row_id)
+
+
+def keyset_page(rows: Sequence[_Row], limit: int, *, context: str) -> tuple[list[_Row], str | None]:
+    """Split a ``limit + 1`` read into the page and the cursor after its last row, newest ``(updated_at, id)`` first."""
+    if len(rows) <= limit:
+        return list(rows), None
+    anchor = rows[limit - 1]
+    return list(rows[:limit]), encode_conversation_cursor(
+        ConversationPagePosition(anchor.updated_at, anchor.id), context=context
+    )
+
+
+def scoped_keyset_cursor(
+    request: Request, principal: AuthenticatedPrincipal, *, scope: str, cursor: str | None
+) -> tuple[str, ConversationPagePosition | None]:
+    """The cursor context of a newest-first ``(updated_at, id)`` listing named by ``scope``, and the decoded cursor."""
+    context = conversation_cursor_context(
+        request, principal, scope=scope, filters=ConversationPageFilters(), visibility=None
+    )
+    return context, decode_conversation_cursor(cursor, context=context) if cursor is not None else None
+
+
+def message_seq_cursor_context(request: Request, principal: AuthenticatedPrincipal, conversation_id: str) -> str:
+    return conversation_cursor_context(
+        request, principal, scope=f"messages:{conversation_id}", filters=ConversationPageFilters(), visibility=None
+    )
+
+
+def encode_message_seq_cursor(seq: int, *, context: str) -> str:
+    return encode_keyset_cursor({"seq": str(seq)}, context=context, order=_SEQ_ORDER)
+
+
+def decode_message_seq_cursor(cursor: str | None, *, context: str) -> int | None:
+    """The ``seq`` after which the next message page starts; 400 for any other listing's cursor."""
+    if cursor is None:
+        return None
+    try:
+        seq = decode_keyset_cursor(cursor, context=context, order=_SEQ_ORDER, fields=("seq",))["seq"]
+    except ValueError as exc:
+        raise ApiError(400, ErrorCode.INVALID_LISTING_CURSOR, "Invalid or mismatched conversation cursor.") from exc
+    if not (seq.isascii() and seq.isdigit()):
+        raise ApiError(400, ErrorCode.INVALID_LISTING_CURSOR, "Invalid or mismatched conversation cursor.")
+    return int(seq)

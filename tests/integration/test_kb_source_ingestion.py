@@ -320,7 +320,7 @@ async def test_retry_worker_reads_stored_original_after_reload(
         kb_registry.clear()
         await process_kb_ingest_job(submission.job_id, {"kb_id": kb.id}, processing_tenant)
         assert (await get_status(submission.job_id))["status"] == "completed"
-        assert [row["result"]["status"] for row in await get_results(submission.job_id, 0, 10)] == [
+        assert [row["result"]["status"] for row in await get_results(submission.job_id, limit=10)] == [
             "added" if empty_unavailable else "updated"
         ]
         after = (await read_source_file_page(kb_id=UUID(kb.id))).sources[0]
@@ -528,7 +528,7 @@ async def test_worker_indexes_exact_originals_and_recovers_checkpoint_without_re
             await session.commit()
         await process_kb_ingest_job(job_id, {"kb_id": kb.id}, processing_tenant)
         assert (await get_status(job_id))["status"] == "completed"
-        results = await get_results(job_id, 0, 10)
+        results = await get_results(job_id, limit=10)
         assert [
             (row["index"], row["status"], row["result"]["status"] if row["result"] else None) for row in results
         ] == [(0, "completed", "added"), (1, "completed", "skipped_empty"), (2, "failed", None)]
@@ -578,7 +578,10 @@ async def test_worker_indexes_exact_originals_and_recovers_checkpoint_without_re
             await session.commit()
         await process_kb_ingest_job(replay_id, {"kb_id": kb.id}, processing_tenant)
         assert (await get_status(replay_id))["status"] == "completed"
-        assert [row["result"]["status"] for row in await get_results(replay_id, 0, 10)] == ["skipped", "skipped_empty"]
+        assert [row["result"]["status"] for row in await get_results(replay_id, limit=10)] == [
+            "skipped",
+            "skipped_empty",
+        ]
         assert len(downloads) == 3 and len(embedding_inputs) == 1
         assert await database.source_inventory_is_complete() is True
     finally:

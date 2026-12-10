@@ -80,11 +80,10 @@ def test_batch_response_models_serialize_current_public_fields():
     results_response = JobResultsResponse(
         id="job_123",
         status="completed",
-        offset=0,
         limit=2,
         total=3,
         has_more=True,
-        next_offset=2,
+        next_cursor="opaque-cursor",
         results=[
             {"index": 0, "success": True, "result": {"category": "Support"}, "error": None},
             {"index": 1, "success": True, "result": {"category": "Sales"}, "error": None},
@@ -95,7 +94,7 @@ def test_batch_response_models_serialize_current_public_fields():
     assert status_response.progress["percent"] == 50.0
     assert results_response.total == 3
     assert results_response.has_more is True
-    assert results_response.next_offset == 2
+    assert results_response.next_cursor == "opaque-cursor"
     assert results_response.results[1]["result"] == {"category": "Sales"}
 
 

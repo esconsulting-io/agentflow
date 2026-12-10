@@ -30,6 +30,7 @@ from framework.database.base import (
     compare_variant_group,
     is_user_visible_part,
 )
+from framework.database.legacy_offset import with_legacy_offset
 from framework.database.migration_models import (
     ArtifactInstance,
     Attachment,
@@ -964,7 +965,6 @@ class _ConversationPartsMixin(ConversationPartsHost):
         conversation_id: str,
         parent_call_id: str | None = "__unset__",
         limit: int | None = None,
-        offset: int = 0,
         min_seq: int | None = None,
         part_type: str | None = None,
         part_types: Collection[str] | None = None,
@@ -1032,8 +1032,6 @@ class _ConversationPartsMixin(ConversationPartsHost):
             )
         if limit is not None:
             stmt = stmt.limit(limit)
-        if offset:
-            stmt = stmt.offset(offset)
         return stmt
 
     async def is_visible_feedback_assistant_part(self, conversation_id: str, part_id: str) -> bool:
@@ -1084,7 +1082,6 @@ class _ConversationPartsMixin(ConversationPartsHost):
         conversation_id: str,
         parent_call_id: str | None = "__unset__",
         limit: int | None = None,
-        offset: int = 0,
         min_seq: int | None = None,
         part_type: str | None = None,
         part_types: Collection[str] | None = None,
@@ -1108,7 +1105,6 @@ class _ConversationPartsMixin(ConversationPartsHost):
                 If None, return only root-level parts (parent_call_id IS NULL).
                 If a string, return parts with that specific parent_call_id.
             limit: Max number of parts to return. `None` returns all parts.
-            offset: Offset for pagination.
             min_seq: If provided, only return parts with seq > min_seq
                 (strict greater, matching the ``DatabaseBackend`` contract
                 and the "parts newer than what's cached" semantics the
@@ -1135,7 +1131,6 @@ class _ConversationPartsMixin(ConversationPartsHost):
                 conversation_id,
                 parent_call_id=parent_call_id,
                 limit=limit,
-                offset=offset,
                 min_seq=min_seq,
                 max_seq=max_seq,
                 part_type=part_type,
@@ -1344,25 +1339,22 @@ class _ConversationPartsMixin(ConversationPartsHost):
         conversation_id: str,
         *,
         limit: int = 50,
-        offset: int = 0,
+        after_seq: int | None = None,
+        newest: bool = False,
+        legacy_offset: int = 0,
     ) -> tuple[list[ConversationPartData], int]:
-        """List flat user/assistant message parts with database-level pagination."""
-        message_filter = and_(
-            ConversationPart.conversation_id == conversation_id,
-            *visible_root_message_part_filter(),
-        )
+        """Flat user/assistant message parts in ``seq`` order (unique per conversation) after ``after_seq``, or the
+        newest ``limit`` of them; ``total`` counts every visible message."""
+        message_filter = and_(ConversationPart.conversation_id == conversation_id, *visible_root_message_part_filter())
+        page_filter = message_filter if after_seq is None else and_(message_filter, ConversationPart.seq > after_seq)
         try:
             async with self.async_session_factory() as session:
                 total = await session.scalar(select(func.count()).select_from(ConversationPart).where(message_filter))
-                stmt = (
-                    select(ConversationPart)
-                    .where(message_filter)
-                    .order_by(ConversationPart.seq, ConversationPart.started_at, ConversationPart.id)
-                    .limit(limit)
-                    .offset(offset)
+                order = ConversationPart.seq.desc() if newest else ConversationPart.seq
+                stmt = with_legacy_offset(
+                    select(ConversationPart).where(page_filter).order_by(order).limit(limit), legacy_offset
                 )
-                result = await session.execute(stmt)
-                parts = result.scalars().all()
+                parts = sorted((await session.execute(stmt)).scalars().all(), key=lambda part: part.seq)
                 return [self._conversation_part_to_data(part) for part in parts], int(total or 0)
         except SQLAlchemyError as e:
             e.add_note(f"Failed to list conversation messages for {conversation_id}")

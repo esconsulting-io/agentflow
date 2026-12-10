@@ -73,28 +73,30 @@ async def test_evaluation_conversation_list_filters_and_paginates_real_tenant_ro
                 )
             await session.commit()
 
-        expected_page_ids = [eligible[1].id, eligible[0].id]
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            page = await client.get("/api/v1/evals", params={"limit": 1, "offset": 1})
-            assert page.status_code == 200, page.text
-            body = page.json()
-            assert (body["total"], body["limit"], body["offset"], body["has_more"]) == (3, 1, 1, True)
-            [item] = body["conversations"]
-            assert item["id"] == expected_page_ids[0]
-            assert item["owner_user_id"] == service_owner
-            assert item["origin_type"] == EXPERIMENT_ORIGIN_TYPE
+            seen, cursor = [], None
+            for expected_more in (True, True, False):
+                params = {"limit": 1} | ({"cursor": cursor} if cursor else {})
+                page = await client.get("/api/v1/evals", params=params)
+                assert page.status_code == 200, page.text
+                body = page.json()
+                assert (body["total"], body["limit"], body["offset"], body["has_more"]) == (3, 1, 0, expected_more)
+                [item] = body["conversations"]
+                assert item["owner_user_id"] == service_owner
+                assert item["origin_type"] == EXPERIMENT_ORIGIN_TYPE
+                seen.append(item["id"])
+                cursor = body["next_cursor"]
+                assert (cursor is not None) == expected_more
+            # Most recently active first; each page continues after the last row by (updated_at, id).
+            assert seen == [eligible[2].id, eligible[1].id, eligible[0].id]
 
-            last_page = await client.get("/api/v1/evals", params={"limit": 1, "offset": 2})
-            assert last_page.status_code == 200, last_page.text
-            last_body = last_page.json()
-            assert (last_body["total"], last_body["limit"], last_body["offset"], last_body["has_more"]) == (
-                3,
+            # Old clients' offset pages are served for one release (ES-1039), in the same order as the cursor pages.
+            skipped = await client.get("/api/v1/evals", params={"limit": 1, "offset": 1})
+            assert skipped.status_code == 200, skipped.text
+            assert (skipped.json()["offset"], [item["id"] for item in skipped.json()["conversations"]]) == (
                 1,
-                2,
-                False,
+                [eligible[1].id],
             )
-            [last_item] = last_body["conversations"]
-            assert last_item["id"] == expected_page_ids[1]
 
             machine_identity = PrincipalRef(
                 provider="agentflow-test",

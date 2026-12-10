@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from framework.database._mixin_contract import ConversationPagesHost
 from framework.database.base import CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES
 from framework.database.conversation_pages import ConversationPage, ConversationPageFilters, ConversationPagePosition
+from framework.database.legacy_offset import with_legacy_offset
 from framework.database.migration_models import (
     Conversation,
     ConversationPart,
@@ -90,6 +91,7 @@ class _ConversationPagesMixin(ConversationPagesHost):
         limit: int,
         after: ConversationPagePosition | None,
         partition_keys: tuple[str, ...] | None,
+        legacy_offset: int = 0,
     ) -> sa.Select:
         database = cast("PostgreSQLDatabase", self)
         predicates = database._conversation_list_filters(**asdict(filters))
@@ -97,13 +99,16 @@ class _ConversationPagesMixin(ConversationPagesHost):
             predicates.append(sa.tuple_(Conversation.updated_at, Conversation.id) < (after.updated_at, after.id))
         order = (Conversation.updated_at.desc(), Conversation.id.desc())
         if partition_keys is None:
-            return sa.select(Conversation).where(*predicates).order_by(*order).limit(limit + 1)
+            return with_legacy_offset(
+                sa.select(Conversation).where(*predicates).order_by(*order).limit(limit + 1), legacy_offset
+            )
         if len(partition_keys) <= 1:
-            return (
+            return with_legacy_offset(
                 sa.select(Conversation)
                 .where(*predicates, Conversation.scope_partition_key.in_(partition_keys))
                 .order_by(*order)
-                .limit(limit + 1)
+                .limit(limit + 1),
+                legacy_offset,
             )
         # A global IN predicate can walk the tenant index or sort the entire HQ.
         # Each child instead contributes at most limit+1 indexed candidates;
@@ -113,17 +118,17 @@ class _ConversationPagesMixin(ConversationPagesHost):
             sa.select(Conversation.id, Conversation.updated_at)
             .where(*predicates, Conversation.scope_partition_key == partitions.c.key)
             .order_by(*order)
-            .limit(limit + 1)
+            .limit(limit + 1 + max(legacy_offset, 0))
             .correlate(partitions)
             .lateral()
         )
-        winners = (
+        winners = with_legacy_offset(
             sa.select(candidates.c.id, candidates.c.updated_at)
             .select_from(partitions.join(candidates, sa.true()))
             .order_by(candidates.c.updated_at.desc(), candidates.c.id.desc())
-            .limit(limit + 1)
-            .subquery()
-        )
+            .limit(limit + 1),
+            legacy_offset,
+        ).subquery()
         return sa.select(Conversation).join(winners, Conversation.id == winners.c.id).order_by(*order)
 
     async def list_conversation_page(
@@ -133,6 +138,7 @@ class _ConversationPagesMixin(ConversationPagesHost):
         limit: int,
         after: ConversationPagePosition | None = None,
         partition_keys: tuple[str, ...] | None = None,
+        legacy_offset: int = 0,
         session: AsyncSession | None = None,
     ) -> ConversationPage:
         if not 1 <= limit <= 100:
@@ -141,7 +147,11 @@ class _ConversationPagesMixin(ConversationPagesHost):
         async with session_scope(database, session) as scoped_session:
             result = await scoped_session.execute(
                 self._conversation_page_statement(
-                    filters=filters, limit=limit, after=after, partition_keys=partition_keys
+                    filters=filters,
+                    limit=limit,
+                    after=after,
+                    partition_keys=partition_keys,
+                    legacy_offset=legacy_offset,
                 )
             )
             rows = list(result.scalars().all())

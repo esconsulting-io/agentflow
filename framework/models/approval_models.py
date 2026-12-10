@@ -5,6 +5,7 @@ This module defines improved data models for the user approval system in tool ca
 Includes better validation, cleaner logic, and enhanced error handling.
 """
 
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 import json
@@ -391,3 +392,18 @@ class ApprovalOrphanedError(ApprovalError):
         super().__init__(
             f"Approval request '{request_id}' is orphaned; the original tool execution is no longer running"
         )
+
+
+@dataclass(frozen=True, slots=True)
+class PendingApprovalPage:
+    """Pending approvals in (escalated, timestamp, id) descending order, with the totals of every match."""
+
+    approvals: list[ApprovalRequest]
+    total: int
+    expired: int
+    has_more: bool = False
+
+
+def pending_approval_sort_key(request: ApprovalRequest) -> tuple[bool, datetime, str]:
+    """The listing order of pending approvals (sorted descending): escalated first, newest first, then id."""
+    return (request.escalated, request.timestamp, request.id)

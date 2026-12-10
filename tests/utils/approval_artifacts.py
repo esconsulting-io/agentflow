@@ -3,8 +3,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import uuid
 
-from framework.database.base import ArtifactData
-from framework.models.approval_models import ApprovalStatus
+from framework.database.base import ArtifactData, PendingApprovalPosition
+from framework.models.approval_models import ApprovalStatus, PendingApprovalPage, pending_approval_sort_key
 
 
 def install_approval_artifact_store(monkeypatch) -> dict[str, ArtifactData]:
@@ -91,6 +91,43 @@ def install_approval_artifact_store(monkeypatch) -> dict[str, ArtifactData]:
         )
         return artifact, matched
 
+    async def _list_pending_approval_requests(
+        *,
+        approver_id: str | None,
+        tool_name: str | None,
+        include_expired: bool,
+        limit: int | None,
+        after: PendingApprovalPosition | None = None,
+        conversation_id: str | None = None,
+        include_counts: bool = False,
+    ) -> PendingApprovalPage:
+        from framework.services.artifact_service import APPROVAL_ARTIFACT_TYPE, ArtifactService  # noqa: PLC0415
+
+        matches = [
+            request
+            for request in (
+                ArtifactService.approval_request_from_artifact(artifact)
+                for artifact in store.values()
+                if artifact.artifact_type == APPROVAL_ARTIFACT_TYPE
+                and (conversation_id is None or artifact.conversation_id == conversation_id)
+            )
+            if request.status == ApprovalStatus.PENDING
+            and (approver_id is None or request.user_id == approver_id)
+            and (tool_name is None or request.tool_name.lower() == tool_name.lower())
+            and (include_expired or not request.is_expired())
+        ]
+        matches.sort(key=pending_approval_sort_key, reverse=True)
+        page = [
+            request
+            for request in matches
+            if after is None or pending_approval_sort_key(request) < (after.escalated, after.timestamp, after.id)
+        ]
+        return PendingApprovalPage(
+            approvals=page if limit is None else page[:limit],
+            total=len(matches) if include_counts else 0,
+            expired=sum(1 for request in matches if request.is_expired()) if include_counts else 0,
+        )
+
     monkeypatch.setattr(
         "framework.services.artifact_service.ArtifactService.create_artifact",
         _create_artifact,
@@ -114,5 +151,9 @@ def install_approval_artifact_store(monkeypatch) -> dict[str, ArtifactData]:
     monkeypatch.setattr(
         "framework.services.artifact_service.ArtifactService.update_approval_artifact_state_if_pending",
         _update_approval_artifact_state_if_pending,
+    )
+    monkeypatch.setattr(
+        "framework.services.artifact_service.ArtifactService.list_pending_approval_requests",
+        _list_pending_approval_requests,
     )
     return store

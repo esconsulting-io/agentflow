@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from framework.agent_mcp.exposure_service import AgentMcpExposure, _row_to_exposure
 from framework.agent_mcp.tokens import pkce_s256_matches
 from framework.database.connection import get_async_session
+from framework.database.legacy_offset import legacy_offset_sql
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -472,18 +473,33 @@ class AgentMcpConnectedApp:
     last_used_at: datetime
 
 
-async def list_user_connected_apps(*, user_id: str, limit: int, offset: int) -> list[AgentMcpConnectedApp]:
-    """One bounded query; no OAuth credentials or other users' grants leave this boundary."""
+_CONNECTED_APPS_SELECT = (
+    "SELECT g.id, g.agent_id, a.name AS agent_name, g.client_id, g.client_name, g.scope, "
+    "g.created_at, g.last_used_at FROM agent_mcp_grants g JOIN agents a ON a.id = g.agent_id "
+    "WHERE g.user_id = :user_id AND g.revoked_at IS NULL "
+)
+_CONNECTED_APPS_ORDER = "ORDER BY g.created_at DESC, g.id DESC LIMIT :limit"
+_CONNECTED_APPS_SQL = _CONNECTED_APPS_SELECT + _CONNECTED_APPS_ORDER
+_CONNECTED_APPS_AFTER_SQL = (
+    _CONNECTED_APPS_SELECT + "AND (g.created_at, g.id) < (:after_created_at, :after_id) " + _CONNECTED_APPS_ORDER
+)
+
+
+async def list_user_connected_apps(
+    *, user_id: str, limit: int, after: tuple[datetime, str] | None = None, legacy_offset: int = 0
+) -> list[AgentMcpConnectedApp]:
+    """One bounded keyset query, newest first; no OAuth credentials or other users' grants leave this boundary."""
+    params: dict[str, object] = {"user_id": user_id, "limit": limit, "legacy_offset": legacy_offset}
+    if after is not None:
+        params.update({"after_created_at": after[0], "after_id": after[1]})
     async with get_async_session() as session:
         rows = (
             await session.execute(
                 sa_text(
-                    "SELECT g.id, g.agent_id, a.name AS agent_name, g.client_id, g.client_name, g.scope, "
-                    "g.created_at, g.last_used_at FROM agent_mcp_grants g JOIN agents a ON a.id = g.agent_id "
-                    "WHERE g.user_id = :user_id AND g.revoked_at IS NULL "
-                    "ORDER BY g.created_at DESC, g.id LIMIT :limit OFFSET :offset"
+                    (_CONNECTED_APPS_SQL if after is None else _CONNECTED_APPS_AFTER_SQL)
+                    + legacy_offset_sql(legacy_offset)
                 ),
-                {"user_id": user_id, "limit": limit, "offset": offset},
+                params,
             )
         ).all()
     return [AgentMcpConnectedApp(**row._mapping) for row in rows]

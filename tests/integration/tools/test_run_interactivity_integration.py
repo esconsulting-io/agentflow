@@ -272,7 +272,7 @@ async def test_async_job_question_returns_at_once_and_is_durable(processing_tena
     status = await get_status(job_id)
     assert status is not None
     assert status["status"] == "completed", status
-    [item] = await get_results(job_id, offset=0, limit=10)
+    [item] = await get_results(job_id, limit=10)
     assert item["result"]["status"] == "pending", item
     async with get_async_session() as session:
         rows = (

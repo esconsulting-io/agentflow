@@ -79,6 +79,7 @@ async def list_page(user, agent_id, suffix, *, universal=False, conversation_id=
         "size_category": "small",
         "limit": 20,
         "offset": offset,
+        "cursor": None,
     }
     if universal:
         return await attachments.list_universal_attachments(**kwargs)

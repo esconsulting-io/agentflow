@@ -4,6 +4,7 @@ import asyncio
 from types import SimpleNamespace
 from uuid import uuid4
 
+from fastapi import Request
 import pytest
 import sqlalchemy as sa
 
@@ -98,7 +99,13 @@ async def test_recorded_lab_policy_reaches_cold_root_and_subagent_and_replays_wi
     await tool_registry.sync_system_tools_to_db(db)
     assert await db.assign_tool_to_agent(child.id if kind == "queued_child" else agent_id, str(tool.id))
     if kind == "agent" and behavior == "fixture":
-        catalog = await agent_lab.get_agent_lab_mock_tool_catalog(limit=250, offset=0, current_user=owner)
+        catalog = await agent_lab.get_agent_lab_mock_tool_catalog(
+            Request({"type": "http", "headers": [], "query_string": b""}),
+            limit=250,
+            offset=0,
+            cursor=None,
+            current_user=owner,
+        )
         [contract] = [entry for entry in catalog.tools if entry.tool_id == str(tool.id)]
         assert contract.tool_name == tool.name
         assert contract.contract_hash == tool_contract_hash(tool)

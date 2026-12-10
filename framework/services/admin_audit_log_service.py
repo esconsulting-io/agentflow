@@ -11,6 +11,7 @@ import uuid
 import sqlalchemy as sa
 
 from framework.database.connection import get_database
+from framework.database.legacy_offset import legacy_offset_sql
 from framework.identity.principal import PrincipalKind
 from framework.json_types import JsonObject
 from framework.plugins.principal_adapter import plugin_principal_type
@@ -144,10 +145,16 @@ async def list_audit_events(
     action: str | None = None,
     since: datetime | None = None,
     limit: int = 50,
-    offset: int = 0,
+    after: tuple[datetime, str] | None = None,
+    legacy_offset: int = 0,
 ) -> list[AdminAuditEvent]:
+    """Newest events first, after the ``(created_at, id)`` keyset position of the previous page's last event."""
     where_clause, params = _audit_event_filter_clause(resource_type=resource_type, action=action, since=since)
-    params.update({"limit": limit, "offset": offset})
+    params.update({"limit": limit, "legacy_offset": legacy_offset})
+    if after is not None:
+        keyset = "(created_at, id) < (:after_created_at, CAST(:after_id AS uuid))"
+        where_clause = f"{where_clause} AND {keyset}" if where_clause else f"WHERE {keyset}"
+        params.update({"after_created_at": after[0], "after_id": after[1]})
 
     db = await get_database()
     async with db.async_session_factory() as session:
@@ -158,9 +165,9 @@ async def list_audit_events(
                        action, resource_type, resource_id, "before", "after"
                 FROM admin_audit_events
                 {where_clause}
-                ORDER BY created_at DESC
-                LIMIT :limit OFFSET :offset
-                """  # noqa: S608  # QRY-5[sql-builder]: where_clause comes from _audit_event_filter_clause (fixed clause literals, values bound)
+                ORDER BY created_at DESC, id DESC
+                LIMIT :limit{legacy_offset_sql(legacy_offset)}
+                """  # noqa: S608  # QRY-5[sql-builder]: where_clause is _audit_event_filter_clause's fixed literals plus the keyset literal, then the fixed legacy-offset literal; values bound
             ),
             params,
         )

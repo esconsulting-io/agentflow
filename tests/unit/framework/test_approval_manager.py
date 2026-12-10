@@ -15,6 +15,7 @@ from framework.models.approval_models import (
     ApprovalRequest,
     ApprovalResponse,
     ApprovalStatus,
+    PendingApprovalPage,
 )
 from framework.services import (
     approval_manager as approval_manager_module,
@@ -1464,6 +1465,8 @@ async def test_cleanup_expired_requests_ignores_in_memory_requests_from_other_te
     request = _approval_request().model_copy(
         update={
             "id": "approval_tenant_b",
+            # Conversation-less, so it lives only in this process and the tenant check is the manager's own.
+            "conversation_id": None,
             "timestamp": now - timedelta(minutes=10),
             "expires_at": now - timedelta(minutes=1),
         }
@@ -1474,12 +1477,12 @@ async def test_cleanup_expired_requests_ignores_in_memory_requests_from_other_te
     manager.response_futures[request.id] = future
     manager.request_tenants[request.id] = "tenant_b"
 
-    async def _list_approval_requests(conversation_id=None):  # noqa: ARG001
-        return []
+    async def _no_stored_pending(**kwargs):  # noqa: ARG001
+        return PendingApprovalPage(approvals=[], total=0, expired=0)
 
     monkeypatch.setattr(
-        "framework.services.artifact_service.ArtifactService.list_approval_requests",
-        _list_approval_requests,
+        "framework.services.artifact_service.ArtifactService.list_pending_approval_requests",
+        _no_stored_pending,
     )
 
     async with tenant_context("tenant_a"):
@@ -1665,17 +1668,11 @@ async def test_local_approval_lookup_requires_canonical_tenant_and_preserves_sta
     async def absent(*args, **kwargs):
         return None
 
-    async def no_requests(*args, **kwargs):
-        return []
-
     monkeypatch.setattr(ArtifactService, "get_approval_request", absent)
-    monkeypatch.setattr(ArtifactService, "list_approval_requests", no_requests)
     assert await manager.get_approval_request(request.id) is None
-    assert await manager.get_pending_approvals() == []
     assert not future.done()
     monkeypatch.setenv("TENANT", "tenant_b")
     assert await manager.get_approval_request(request.id) is request
-    assert await manager.get_pending_approvals() == [request]
     monkeypatch.setattr(settings, "AGENTFLOW_TENANT_ROUTING_MODE", "context")
     with pytest.raises(RuntimeError, match="tenant"):
         await manager.get_approval_request(request.id)

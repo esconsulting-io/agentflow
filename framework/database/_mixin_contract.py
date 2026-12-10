@@ -26,6 +26,7 @@ if TYPE_CHECKING:
         ConversationPartData,
         ConversationRunData,
     )
+    from framework.database.conversation_pages import ConversationPagePosition
     from framework.database.migration_models import (
         Agent,
         ArtifactInstance,
@@ -164,7 +165,7 @@ if TYPE_CHECKING:
             message_ids: Sequence[str] | None = None,
             origin_type: str | None = None,
             limit: int | None = 50,
-            offset: int = 0,
+            after: ConversationPagePosition | None = None,
         ) -> Select[tuple[ConversationRun]]: ...
 
         @abstractmethod
@@ -176,7 +177,7 @@ if TYPE_CHECKING:
             kind: str | None = None,
             state: str | None = None,
             limit: int | None = 100,
-            offset: int = 0,
+            after: ConversationPagePosition | None = None,
         ) -> Select[tuple[ConversationMarker]]: ...
 
         @staticmethod
@@ -202,7 +203,6 @@ if TYPE_CHECKING:
             conversation_id: str,
             parent_call_id: str | None = "__unset__",
             limit: int | None = None,
-            offset: int = 0,
             min_seq: int | None = None,
             part_type: str | None = None,
             part_types: Collection[str] | None = None,

@@ -15,6 +15,7 @@ from framework.knowledge.enrichment.processor import _field_json_schema
 from framework.llm.reasoning import ReasoningConfig
 from framework.llm.response_formats import strict_json_schema
 from framework.llm.task_executor import OperationConfig, OperationItem
+from framework.models.legacy_paging import DeprecatedNextOffset, DeprecatedOffset
 from framework.security.url_safety import UnsafeUrlError, is_public_ip, parse_http_url
 
 BATCH_MAX_TOKENS = 16384
@@ -403,11 +404,12 @@ class JobResultsResponse(BaseModel):
 
     id: str = Field(..., description="Unique job identifier")
     status: str = Field(..., description="Job status")
-    offset: int = Field(..., description="Result offset for pagination")
+    offset: DeprecatedOffset = 0
     limit: int = Field(..., description="Maximum results returned")
     total: int = Field(..., description="Total results available")
     has_more: bool = Field(..., description="Whether more results are available after this page")
-    next_offset: int | None = Field(None, description="Offset to request the next page")
+    next_offset: DeprecatedNextOffset = None
+    next_cursor: str | None = Field(None, description="Pass as `cursor` to read the next page; null on the last page")
     results: list[dict[str, Any]] = Field(..., description="Job results")
 
 
@@ -424,10 +426,11 @@ class JobListResponse(BaseModel):
 
     jobs: list[JobStatusResponse]
     total: int
-    offset: int
+    offset: DeprecatedOffset = 0
     limit: int
     has_more: bool
-    next_offset: int | None = None
+    next_offset: DeprecatedNextOffset = None
+    next_cursor: str | None = None
 
 
 __all__ = [

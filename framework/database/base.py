@@ -1201,6 +1201,24 @@ class ApprovalArtifactPersistenceProjection:
     projector: None = None
 
 
+@dataclass(frozen=True, slots=True)
+class PendingApprovalPosition:
+    """Keyset position in the pending-approval order: escalated first, then newest request, then id (all descending)."""
+
+    escalated: bool
+    timestamp: datetime
+    id: str
+
+
+@dataclass(frozen=True, slots=True)
+class PendingApprovalArtifactPage:
+    """Pending approval artifacts in ``PendingApprovalPosition`` order, with the totals of every match."""
+
+    artifacts: list["ArtifactData"]
+    total: int
+    expired: int
+
+
 ArtifactPersistenceProjection: TypeAlias = (
     ArtifactReviewMarkerProjection | InternalArtifactPersistenceProjection | ApprovalArtifactPersistenceProjection
 )

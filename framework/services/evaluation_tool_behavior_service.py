@@ -3,7 +3,7 @@
 from collections.abc import Mapping, Sequence
 
 from jsonschema.exceptions import ValidationError
-from sqlalchemy import select
+from sqlalchemy import String, cast, literal, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.connection import tenant_session_scope
@@ -16,14 +16,41 @@ from framework.tools.tool import Tool
 
 async def available_mock_tools(*, session: AsyncSession | None = None) -> list[Tool]:
     tools = await tool_registry.list_tenant_tools()
-    async with tenant_session_scope(session) as session:
+    async with tenant_session_scope(session) as read_session:
         active_ids = {
             str(value)
-            for value in await session.scalars(
+            for value in await read_session.scalars(
                 select(ToolModel.id).where(ToolModel.available.is_(True), ToolModel.archived_at.is_(None))
             )
         }
     return [tool for tool in tools if str(tool.id) in active_ids]
+
+
+async def available_mock_tool_page(
+    *, after: tuple[str, str] | None, limit: int, session: AsyncSession | None = None
+) -> tuple[list[Tool], bool]:
+    """Registered, available tools ordered by (name, id) after ``after``: at most ``limit``, and whether more follow.
+
+    The tools table is paged in SQL (byte order, matching the cursor); a row whose tool is not registered in this
+    tenant is skipped and the next chunk read, so a page reads ``limit + 1`` rows per chunk, not the whole catalog.
+    """
+    registered = {str(tool.id): tool for tool in await tool_registry.list_tenant_tools()}
+    name = ToolModel.name.collate("C")
+    tool_id = cast(ToolModel.id, String).collate("C")
+    page: list[Tool] = []
+    position = after
+    async with tenant_session_scope(session) as read_session:
+        while True:
+            stmt = select(ToolModel.id, ToolModel.name).where(
+                ToolModel.available.is_(True), ToolModel.archived_at.is_(None)
+            )
+            if position is not None:
+                stmt = stmt.where(tuple_(name, tool_id) > tuple_(literal(position[0]), literal(position[1])))
+            rows = (await read_session.execute(stmt.order_by(name, tool_id).limit(limit + 1))).all()
+            page.extend(registered[str(row.id)] for row in rows if str(row.id) in registered)
+            if len(page) > limit or len(rows) <= limit:
+                return page[:limit], len(page) > limit
+            position = (rows[-1].name, str(rows[-1].id))
 
 
 async def validate_saved_tool_mocks(values: Sequence[EvaluationToolMock | Mapping[str, object]] | None) -> None:

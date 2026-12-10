@@ -61,6 +61,7 @@ from framework.artifacts.specs import (
     normalize_artifact_state,
 )
 from framework.artifacts.summarizers import artifact_title, get_summarizer
+from framework.database.approval_artifact_store import list_pending_approval_artifacts
 from framework.database.base import (
     ApprovalArtifactPersistenceProjection,
     ArtifactCatalogChangedError,
@@ -71,6 +72,7 @@ from framework.database.base import (
     ArtifactStateSystemEventBuilder,
     ConversationMarkerData,
     InternalArtifactPersistenceProjection,
+    PendingApprovalPosition,
 )
 from framework.database.connection import get_async_session, get_database
 from framework.execution.runtime_partition import current_runtime_scope_partition
@@ -81,6 +83,7 @@ from framework.models.approval_models import (
     ApprovalResponse,
     ApprovalStatus,
     ApprovalTimelineState,
+    PendingApprovalPage,
     parse_approval_datetime,
     validate_approval_timeout_seconds,
 )
@@ -1046,9 +1049,10 @@ class ArtifactService:
         artifact_type: str | None = None,
         state: str | None = None,
         limit: int = 50,
-        offset: int = 0,
+        after: tuple[datetime, str] | None = None,
+        legacy_offset: int = 0,
     ) -> tuple[list[ArtifactData], int]:
-        """List artifacts in conversations accessible to ``user_id``."""
+        """Artifacts in conversations accessible to ``user_id``, newest first after ``after``, and their total."""
         db = await get_database()
         excluded = tuple(INTERNAL_ARTIFACT_TYPES)
         scope_partition_key = current_runtime_scope_partition()
@@ -1059,8 +1063,9 @@ class ArtifactService:
                 state=state,
                 exclude_artifact_types=excluded,
                 limit=limit,
-                offset=offset,
+                after=after,
                 scope_partition_key=scope_partition_key,
+                legacy_offset=legacy_offset,
             ),
             db.count_artifacts_for_user(
                 user_id,
@@ -1633,6 +1638,37 @@ class ArtifactService:
             conversation_id=conversation_id,
         )
         return [ArtifactService.approval_request_from_artifact(artifact) for artifact in artifacts]
+
+    @staticmethod
+    async def list_pending_approval_requests(
+        *,
+        approver_id: str | None,
+        tool_name: str | None,
+        include_expired: bool,
+        limit: int | None,
+        after: PendingApprovalPosition | None = None,
+        conversation_id: str | None = None,
+        include_counts: bool = False,
+    ) -> PendingApprovalPage:
+        """Persisted pending approvals, escalated then newest first, filtered and paged in SQL."""
+        db = await get_database()
+        page = await list_pending_approval_artifacts(
+            db,
+            APPROVAL_ARTIFACT_TYPE,
+            status=ApprovalStatus.PENDING.value,
+            approver_id=approver_id,
+            tool_name=tool_name,
+            conversation_id=conversation_id,
+            include_expired=include_expired,
+            limit=limit,
+            after=after,
+            include_counts=include_counts,
+        )
+        return PendingApprovalPage(
+            approvals=[ArtifactService.approval_request_from_artifact(artifact) for artifact in page.artifacts],
+            total=page.total,
+            expired=page.expired,
+        )
 
     @staticmethod
     async def list_approval_timeline_states(conversation_id: str) -> list[ApprovalTimelineState]:

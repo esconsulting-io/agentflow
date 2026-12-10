@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import datetime
 import json
 from typing import Any
 
@@ -19,6 +20,7 @@ from framework.batch.provider_batches import (
     poll_provider_batch,
 )
 from framework.database.connection import get_database
+from framework.database.legacy_offset import legacy_offset_sql
 from framework.identity.principal import PrincipalKind
 from framework.services.admin_audit_log_service import record_audit_event_in_session
 from framework.utils.db_session import session_scope, write_scope
@@ -142,10 +144,13 @@ async def verify_provider_batch_attachment(
 async def list_ambiguous_provider_batch_submissions(
     *,
     limit: int,
-    offset: int,
+    after: tuple[datetime, str] | None = None,
+    legacy_offset: int = 0,
     session: AsyncSession | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
-    """List only submissions whose provider acceptance must be resolved by evidence."""
+    """Submissions whose provider acceptance must be resolved by evidence, oldest first, after the
+    ``(created_at, id)`` keyset position of the previous page's last row; with the total of all of them.
+    """
 
     db = await get_database()
     where = (
@@ -153,6 +158,11 @@ async def list_ambiguous_provider_batch_submissions(
         "AND abandonment_reason = 'provider_submission_outcome_unknown' "
         "AND jsonb_typeof(metadata->'provider_batch_submission') = 'object'"
     )
+    page_where = where
+    params: dict[str, object] = {"limit": limit, "legacy_offset": legacy_offset}
+    if after is not None:
+        page_where += " AND (created_at, id) > (:after_created_at, :after_id)"
+        params.update({"after_created_at": after[0], "after_id": after[1]})
     async with session_scope(db, session) as read_session:
         rows = (
             (
@@ -161,12 +171,12 @@ async def list_ambiguous_provider_batch_submissions(
                         f"""
                     SELECT id, created_at, total_items, metadata->'provider_batch_submission' AS submission
                     FROM batch_jobs
-                    WHERE {where}
+                    WHERE {page_where}
                     ORDER BY created_at ASC, id ASC
-                    LIMIT :limit OFFSET :offset
-                    """  # noqa: S608  # QRY-5[literal-fragment]: `where` is a literal predicate string defined just above
+                    LIMIT :limit{legacy_offset_sql(legacy_offset)}
+                    """  # noqa: S608  # QRY-5[literal-fragment]: `page_where` is the literal predicate above plus a literal keyset clause, then the fixed legacy-offset literal; values bind as params
                     ),
-                    {"limit": limit, "offset": offset},
+                    params,
                 )
             )
             .mappings()

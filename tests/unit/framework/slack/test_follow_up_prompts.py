@@ -118,20 +118,11 @@ async def test_build_slack_follow_up_messages_uses_persisted_history_and_current
         ),
     ]
 
-    async def count_parts(conversation_id: str) -> int:
+    async def list_parts(conversation_id: str, *, limit: int, newest: bool):
         assert conversation_id == "conv-slack"
-        return len(parts)
+        assert (limit, newest) == (5, True)
+        return parts[-limit:], len(parts)
 
-    async def list_parts(conversation_id: str, *, limit: int, offset: int):
-        assert conversation_id == "conv-slack"
-        assert limit == 5
-        return parts[offset : offset + limit], len(parts)
-
-    monkeypatch.setattr(
-        follow_up_prompts.ConversationService,
-        "count_visible_root_message_parts",
-        count_parts,
-    )
     monkeypatch.setattr(
         follow_up_prompts.ConversationService,
         "list_conversation_message_parts",

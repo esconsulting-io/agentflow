@@ -62,9 +62,15 @@ from app.endpoints.decimal_response import (
     canonical_decimal,
 )
 from app.endpoints.download_headers import download_responses
+from app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.scope_selection import resolve_scoped_budget_principal
 from app.endpoints.usage_balance import admission_balance_amounts
+from app.endpoints.usage_skills import (
+    SkillUsageResponse,
+    decode_skill_usage_cursor,
+    skill_usage_page,
+)
 from app.endpoints.usage_stage_reads import UsageStageRead, stage_reads as _stage_reads
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import (
@@ -79,6 +85,7 @@ from framework.billing.scoped_usage_metrics import (
     scope_usage_metrics_queries,
 )
 from framework.billing.scoped_usage_summary import reporting_scope_predicate
+from framework.billing.skill_usage_query import skill_usage_sql
 from framework.billing.usage_cache_metrics import (
     RANGE_DAYS as _RANGE_DAYS,
     CacheUsageFields,
@@ -102,6 +109,7 @@ from framework.database.errors import DatabaseBusyError
 from framework.database.tenant_registry import sessions_are_admission_leases
 from framework.identity.channel_reporting import load_channel_principal_displays
 from framework.identity.display import PrincipalDisplay, load_principal_displays
+from framework.listing_cursor import listing_context
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.tracing import start_span
 from framework.services.execution_contract import (
@@ -2435,28 +2443,6 @@ async def get_usage_metrics_comparison(
     return UsageMetricsComparisonResponse(range=range_, since=since, comparison=comparison)
 
 
-class SkillUsageRow(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    skill_name: str | None
-    file_path: str | None
-    calls: int
-    successful_reads: int
-    failed_calls: int
-    listings: int
-    searches: int
-    other_calls: int
-
-
-class SkillUsageResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    range: RangeLiteral
-    since: str
-    rows: list[SkillUsageRow]
-    has_more: bool
-
-
 @router.get("/metrics/skills", response_model=SkillUsageResponse)
 @_bounded_usage_metric_read
 async def get_skill_usage(
@@ -2464,62 +2450,46 @@ async def get_skill_usage(
     range_: Annotated[RangeLiteral, Query(alias="range")] = "7d",
     skill_name: Annotated[str | None, Query(min_length=1, max_length=128)] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 25,
-    offset: Annotated[int, Query(ge=0, le=100_000)] = 0,
+    offset: Annotated[int, Query(ge=0, le=100_000, deprecated=True, description=DEPRECATED_OFFSET)] = 0,
+    cursor: Annotated[str | None, Query(min_length=1, max_length=2048)] = None,
 ) -> SkillUsageResponse:
     """Bundle calls, or read-only file activity for one exact requested skill name.
 
     Names come from recorded requests, including unsuccessful guesses, rather
     than the current catalog. Removed skills remain visible in historical usage.
+    Rows rank by calls, then by a stable digest of the name and file (unnamed
+    rows last); ``next_cursor`` resumes after the last row and keeps the first
+    page's window start, so later pages do not drift as ``range`` slides.
     """
     await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for usage metrics.")
+    skip = legacy_offset(offset, cursor)
     tenant = current_user.tenant_name
     context = current_user.runtime_budget_context or tenant_budget_context(tenant)
     entitlement = await _reporting_entitlement(current_user, context)
-    since = _resolve_since(range_, datetime.now(timezone.utc))
-    # Missing action is the tool's read default. An explicitly invalid action
-    # stays unclassified, never a successful read. Listings/searches target
-    # bundles or directories, so they do not become file-load rows.
-    action = "CASE WHEN req.input_data ? 'action' THEN req.input_data->>'action' ELSE 'read' END"
-    file_column = "COALESCE(req.input_data->>'file_path', 'SKILL.md')" if skill_name is not None else "NULL::text"
-    skill_filter = (
-        f"AND req.input_data->>'skill_name' = :skill_name AND ({action}) = 'read'" if skill_name is not None else ""
+    cursor_context = listing_context(
+        listing="skill_usage",
+        tenant=tenant,
+        caller=current_user.user_id,
+        budget_context=repr(context),
+        range=range_,
+        skill_name=skill_name,
     )
-    # Classify once rather than rereading large response JSONB in every aggregate.
-    sql = sa.text(f"""
-        WITH skill_calls AS MATERIALIZED (
-            SELECT req.input_data->>'skill_name' AS skill_name,
-                   {file_column} AS file_path,
-                   {action} AS action,
-                   req.status,
-                   {_successful_execution_flag_expr(request_alias="req", response_alias="resp")} AS is_successful
-            FROM conversation_parts req
-            LEFT JOIN conversation_parts resp
-              ON resp.id = req.id || '{EXECUTION_RESPONSE_PART_ID_SUFFIX}'
-             AND resp.conversation_id = req.conversation_id
-            WHERE req.part_type = 'tool_request'
-              AND req.tool_name = 'load_skill'
-              AND req.started_at >= :history_since
-              {skill_filter}
-        ), counts AS (
-            SELECT skill_name, file_path, COUNT(*) AS calls,
-                   COUNT(*) FILTER (WHERE is_successful = 1 AND action = 'read') AS successful_reads,
-                   COUNT(*) FILTER (WHERE status = 'failed') AS failed_calls,
-                   COUNT(*) FILTER (WHERE is_successful = 1 AND action = 'list') AS listings,
-                   COUNT(*) FILTER (WHERE is_successful = 1 AND action = 'search') AS searches
-            FROM skill_calls
-            GROUP BY skill_name, file_path
-        )
-        SELECT *, calls - successful_reads - failed_calls - listings - searches AS other_calls
-        FROM counts
-        ORDER BY calls DESC, skill_name ASC NULLS LAST, file_path ASC NULLS LAST
-        LIMIT :limit OFFSET :offset
-    """)  # noqa: S608  # QRY-5[sql-builder]: action/file_column/skill_filter are literals chosen by `skill_name is None`; skill_name itself is bound
+    after = decode_skill_usage_cursor(cursor, context=cursor_context) if cursor is not None else None
+    since = after.since if after is not None else _resolve_since(range_, datetime.now(timezone.utc))
+    sql = skill_usage_sql(
+        skill_name_filter=skill_name is not None,
+        successful_flag=_successful_execution_flag_expr(request_alias="req", response_alias="resp"),
+        keyset=after is not None,
+        legacy_offset=skip,
+    )
     params: dict[str, object] = {
         "tenant": tenant,
         "history_since": _history_since(since),
         "skill_name": skill_name,
         "limit": limit + 1,
-        "offset": offset,
+        "legacy_offset": skip,
+        "response_part_id_suffix": EXECUTION_RESPONSE_PART_ID_SUFFIX,
+        **(after.params() if after is not None else {}),
     }
     db = await get_database()
     try:
@@ -2533,12 +2503,8 @@ async def get_skill_usage(
     except RuntimeError as exc:
         logger.error("Failed to load skill usage", event="skill_usage_query_failed")
         raise HTTPException(status_code=500, detail="Failed to load skill usage") from exc
-    rows = results["skill_usage"]
-    return SkillUsageResponse(
-        range=range_,
-        since=since.isoformat().replace("+00:00", "Z"),
-        rows=[SkillUsageRow(**row) for row in rows[:limit]],
-        has_more=len(rows) > limit,
+    return skill_usage_page(
+        results["skill_usage"], range_=range_, since=since, limit=limit, cursor_context=cursor_context
     )
 
 

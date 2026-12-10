@@ -20,7 +20,9 @@ from app.api_errors import ApiError
 from app.authorization import CALLER_OWNED, authorize
 from app.endpoints.batch_helpers import MAX_RESULTS_LIMIT, submit_async_operation
 from app.endpoints.files import UPLOAD_FORMATS_DESCRIPTION, submit_uploaded_batch_file
+from app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_next_offset, legacy_offset
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.batch.job_listing import JobListPosition, list_jobs
 from framework.batch.job_metadata import parse_metadata_dict
 from framework.batch.job_store import (
     ASYNC_JOB_TERMINAL_STATUSES,
@@ -32,7 +34,6 @@ from framework.batch.job_store import (
     get_failed_items,
     get_results,
     get_status,
-    list_jobs,
     mark_cancelled,
     public_async_job_status,
 )
@@ -50,7 +51,15 @@ from framework.batch.provider_batches import (
 )
 from framework.cancellation import cancel_call
 from framework.error_codes import ErrorCode
+from framework.listing_cursor import (
+    decode_keyset_cursor,
+    decode_timestamp_cursor,
+    encode_keyset_cursor,
+    encode_timestamp_cursor,
+    listing_context,
+)
 from framework.logging.enhanced_logger import get_logger
+from framework.models.legacy_paging import DeprecatedNextOffset, DeprecatedOffset
 from framework.services.conversation_service import ConversationService
 from framework.streaming.capacity import acquire_sse_slot_or_503
 from framework.streaming.response import SSE_RESPONSE, create_sse_response
@@ -110,10 +119,40 @@ class BackgroundSubAgentTaskProjection(BaseModel):
 class BackgroundSubAgentTaskListResponse(BaseModel):
     tasks: list[BackgroundSubAgentTaskProjection]
     total: int
-    offset: int
+    offset: DeprecatedOffset = 0
     limit: int
     has_more: bool
-    next_offset: int | None = None
+    next_offset: DeprecatedNextOffset = None
+    next_cursor: str | None = None
+
+
+_JOB_ORDER_FIELD = "created_at"
+_RESULT_ORDER = "item_index:asc"
+
+
+def _job_list_context(current_user: AuthenticatedPrincipal, **filters: object) -> str:
+    return listing_context(
+        listing="batch_jobs", tenant=current_user.tenant_name, caller=current_user.user_id, **filters
+    )
+
+
+def _decode_job_cursor(cursor: str | None, *, context: str) -> JobListPosition | None:
+    if cursor is None:
+        return None
+    try:
+        created_at, job_id = decode_timestamp_cursor(cursor, context=context, field=_JOB_ORDER_FIELD)
+    except ValueError as exc:
+        raise ApiError(400, ErrorCode.INVALID_LISTING_CURSOR, "Invalid or mismatched cursor.") from exc
+    return JobListPosition(created_at=created_at.replace(tzinfo=timezone.utc), id=job_id)
+
+
+def _job_page(jobs: list[dict[str, Any]], *, limit: int, context: str) -> tuple[list[dict[str, Any]], str | None]:
+    """Trim the look-ahead row; the last returned job is the next page's keyset position."""
+    if len(jobs) <= limit:
+        return jobs, None
+    page = jobs[:limit]
+    last = page[-1]
+    return page, encode_timestamp_cursor(last["created_at"], str(last["id"]), context=context, field=_JOB_ORDER_FIELD)
 
 
 def _require_batch_owner(job: dict, current_user: AuthenticatedPrincipal) -> None:
@@ -408,39 +447,36 @@ async def upload_batch_file(
 async def list_batches(
     status: str | None = None,
     operation: str | None = None,
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, deprecated=True, description=DEPRECATED_OFFSET),
+    cursor: str | None = Query(default=None, min_length=1, max_length=2048),
     limit: int = Query(default=100, ge=1, le=MAX_RESULTS_LIMIT),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> JobListResponse:
-    """List batch jobs owned by the authenticated user."""
+    """List batch jobs owned by the authenticated user, newest first, one keyset page at a time."""
     # `CompletionRequest.normalize_operation` rewrites `"classify"` → `"label"`
     # before persistence, so jobs land in the store under the canonical name.
     # The filter must apply the same normalization or `?operation=classify`
     # would query `metadata->>'operation' = 'classify'` and match nothing.
     normalized_operation = "label" if operation == "classify" else operation
+    skip = legacy_offset(offset, cursor)
+    context = _job_list_context(current_user, status=status, operation=normalized_operation)
     jobs, total = await list_jobs(
         user_id=current_user.user_id,
         status=status,
         operation=normalized_operation,
-        offset=offset,
-        limit=limit,
+        after=_decode_job_cursor(cursor, context=context),
+        limit=limit + 1,
+        legacy_offset=skip,
     )
-    # Cursor advances by the actual rows returned, not the requested limit:
-    # concurrent deletions can produce a short page even when more rows exist
-    # past the count, and bumping by `limit` would skip the gap. The extra
-    # `len(jobs) > 0` guard handles the racier corner case where the COUNT
-    # query saw more rows than the paginated query returned (e.g. a delete
-    # landed in between the two reads); without it `cursor == offset` and
-    # `next_offset == offset` traps clients in an infinite paging loop.
-    cursor = offset + len(jobs)
-    next_offset = cursor if cursor < total and len(jobs) > 0 else None
+    page, next_cursor = _job_page(jobs, limit=limit, context=context)
     return JobListResponse(
-        jobs=[_to_status_response(job) for job in jobs],
+        jobs=[_to_status_response(job) for job in page],
         total=total,
-        offset=offset,
+        offset=skip,
         limit=limit,
-        has_more=next_offset is not None,
-        next_offset=next_offset,
+        has_more=next_cursor is not None,
+        next_offset=legacy_next_offset(skip, cursor, returned=len(page), has_more=next_cursor is not None),
+        next_cursor=next_cursor,
     )
 
 
@@ -451,30 +487,34 @@ async def list_background_sub_agent_tasks(
         min_length=1,
         description="Optional conversation id to narrow background sub-agent tasks",
     ),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, deprecated=True, description=DEPRECATED_OFFSET),
+    cursor: str | None = Query(default=None, min_length=1, max_length=2048),
     limit: int = Query(default=100, ge=1, le=MAX_RESULTS_LIMIT),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> BackgroundSubAgentTaskListResponse:
     """List durable background sub-agent tasks as first-class task projections."""
     if conversation_id is not None and conversation_id != conversation_id.strip():
         raise ApiError(400, ErrorCode.BAD_REQUEST, "conversation_id cannot include leading or trailing whitespace")
+    skip = legacy_offset(offset, cursor)
+    context = _job_list_context(current_user, operation="sub_agent_async", conversation_id=conversation_id)
     jobs, total = await list_jobs(
         user_id=current_user.user_id,
         operation="sub_agent_async",
         conversation_id=conversation_id,
-        offset=offset,
-        limit=limit,
+        after=_decode_job_cursor(cursor, context=context),
+        limit=limit + 1,
+        legacy_offset=skip,
     )
-    markers_by_job_id = await _active_background_markers_by_job_id(jobs, user_id=current_user.user_id)
-    cursor = offset + len(jobs)
-    next_offset = cursor if cursor < total and len(jobs) > 0 else None
+    page, next_cursor = _job_page(jobs, limit=limit, context=context)
+    markers_by_job_id = await _active_background_markers_by_job_id(page, user_id=current_user.user_id)
     return BackgroundSubAgentTaskListResponse(
-        tasks=[_to_sub_agent_task_projection(job, active_marker=markers_by_job_id.get(str(job["id"]))) for job in jobs],
+        tasks=[_to_sub_agent_task_projection(job, active_marker=markers_by_job_id.get(str(job["id"]))) for job in page],
         total=total,
-        offset=offset,
+        offset=skip,
         limit=limit,
-        has_more=next_offset is not None,
-        next_offset=next_offset,
+        has_more=next_cursor is not None,
+        next_offset=legacy_next_offset(skip, cursor, returned=len(page), has_more=next_cursor is not None),
+        next_cursor=next_cursor,
     )
 
 
@@ -594,40 +634,57 @@ async def stream_batch_status(
 async def get_batch_output(
     batch_id: str,
     format: Literal["json", "jsonl", "csv"] = Query("json"),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, deprecated=True, description=DEPRECATED_OFFSET),
+    cursor: str | None = Query(default=None, min_length=1, max_length=2048),
     limit: int = Query(default=1000, ge=1, le=MAX_RESULTS_LIMIT),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> JobResultsResponse | Response:
-    """Get batch job results."""
+    """Get batch job results in item order; the next page's cursor is `next_cursor` (json) or `X-Next-Cursor`."""
     job = await get_status(batch_id)
     if not job:
         raise ApiError(404, ErrorCode.NOT_FOUND, "Job not found")
     _require_batch_owner(job, current_user)
+    skip = legacy_offset(offset, cursor)
 
-    results = await get_results(batch_id, offset=offset, limit=limit)
+    context = listing_context(
+        listing="batch_results", tenant=current_user.tenant_name, caller=current_user.user_id, job=batch_id
+    )
+    after_index = None
+    if cursor is not None:
+        try:
+            after_index = int(
+                decode_keyset_cursor(cursor, context=context, order=_RESULT_ORDER, fields=("item_index",))["item_index"]
+            )
+        except ValueError as exc:
+            raise ApiError(400, ErrorCode.INVALID_LISTING_CURSOR, "Invalid or mismatched cursor.") from exc
+    rows = await get_results(batch_id, limit=limit + 1, after_index=after_index, legacy_offset=skip)
+    results = rows[:limit]
+    next_cursor = (
+        encode_keyset_cursor({"item_index": str(results[-1]["index"])}, context=context, order=_RESULT_ORDER)
+        if len(rows) > limit
+        else None
+    )
     total = await count_results(batch_id)
-    # See `list_batches` — same `len(results) > 0` guard handles the rare
-    # COUNT-vs-page race that would otherwise loop the client.
-    cursor = offset + len(results)
-    next_offset = cursor if cursor < total and len(results) > 0 else None
 
     if format == "json":
         return JobResultsResponse(
             id=batch_id,
             status=job["status"],
-            offset=offset,
+            offset=skip,
             limit=limit,
             total=total,
-            has_more=next_offset is not None,
-            next_offset=next_offset,
+            has_more=next_cursor is not None,
+            next_offset=legacy_next_offset(skip, cursor, returned=len(results), has_more=next_cursor is not None),
+            next_cursor=next_cursor,
             results=results,
         )
 
+    headers = {"X-Next-Cursor": next_cursor} if next_cursor is not None else None
     if format == "jsonl":
         lines = "\n".join(json.dumps(record) for record in results)
-        return Response(content=lines, media_type="application/x-ndjson")
+        return Response(content=lines, media_type="application/x-ndjson", headers=headers)
 
-    return Response(content=_records_to_csv(results), media_type="text/csv")
+    return Response(content=_records_to_csv(results), media_type="text/csv", headers=headers)
 
 
 class BatchCancellationResponse(BaseModel):

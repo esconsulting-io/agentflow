@@ -74,6 +74,7 @@ async def test_list_background_sub_agent_tasks_projects_durable_jobs(monkeypatch
     response = await batches.list_background_sub_agent_tasks(
         conversation_id="conv-123",
         offset=0,
+        cursor=None,
         limit=100,
         current_user=SimpleNamespace(user_id="auth0|user", tenant_name="tenant-a"),
     )
@@ -198,7 +199,8 @@ async def test_list_background_sub_agent_tasks_bulk_loads_distinct_conversations
 
     response = await batches.list_background_sub_agent_tasks(
         conversation_id=None,
-        offset=2,
+        offset=0,
+        cursor=None,
         limit=4,
         current_user=SimpleNamespace(user_id="auth0|viewer", tenant_name="tenant-a"),
     )
@@ -219,7 +221,6 @@ async def test_list_background_sub_agent_tasks_bulk_loads_distinct_conversations
     assert response.tasks[0].blocked_on.marker_id == "cm-approval"
     assert response.tasks[3].blocked_on is None
     assert response.total == 9
-    assert response.next_offset == 6
 
 
 async def test_list_background_sub_agent_tasks_survives_bulk_marker_read_failure(
@@ -243,6 +244,7 @@ async def test_list_background_sub_agent_tasks_survives_bulk_marker_read_failure
     response = await batches.list_background_sub_agent_tasks(
         conversation_id=None,
         offset=0,
+        cursor=None,
         limit=100,
         current_user=SimpleNamespace(user_id="auth0|viewer", tenant_name="tenant-a"),
     )
@@ -319,6 +321,7 @@ async def test_list_background_sub_agent_tasks_rejects_whitespace_conversation_i
         await batches.list_background_sub_agent_tasks(
             conversation_id=" conv-123",
             offset=0,
+            cursor=None,
             limit=100,
             current_user=SimpleNamespace(user_id="auth0|user", tenant_name="tenant-a"),
         )
