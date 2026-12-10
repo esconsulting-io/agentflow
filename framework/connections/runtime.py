@@ -56,9 +56,12 @@ from framework.security.public_http import public_http_transport
 from framework.security.redaction import redact_text
 from framework.services.tenant_config_service import get_tenant_web_search_provider
 from framework.utils.datetime_utils import utc_now_aware
+from framework.utils.db_session import session_scope
 from framework.utils.http_headers import parse_retry_after
 
 if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
     from framework.tools.runtime_context import ToolRuntimeContext
 
 logger = get_logger()
@@ -440,17 +443,17 @@ async def _selected_provider(tool_name: str, capability: str) -> str:
         raise _configuration_error(tool_name, str(exc), details=details) from exc
 
 
-async def _bind_workspace_keys(tool_name: str, requirements: tuple[Connection, ...]) -> dict[str, WorkspaceApiKey]:
+async def _bind_workspace_keys(
+    tool_name: str, requirements: tuple[Connection, ...], *, session: AsyncSession | None = None
+) -> dict[str, WorkspaceApiKey]:
     provider_by_key: dict[str, str] = {}
     for requirement in requirements:
         if requirement.provider is not None:
             provider_by_key[requirement.key] = requirement.provider
         else:
             provider_by_key[requirement.key] = await _selected_provider(tool_name, requirement.capabilities[0])
-    async with (await get_database()).async_session_factory() as session:
-        resolved = await resolve_workspace_api_keys(
-            session, provider_ids=tuple(dict.fromkeys(provider_by_key.values()))
-        )
+    async with session_scope(await get_database(), session) as scoped:
+        resolved = await resolve_workspace_api_keys(scoped, provider_ids=tuple(dict.fromkeys(provider_by_key.values())))
     keys: dict[str, WorkspaceApiKey] = {}
     for key, provider_id in provider_by_key.items():
         result = resolved[provider_id]
@@ -489,7 +492,11 @@ async def bind_tool_connections(
 
 
 async def _bind_member_accounts(
-    tool_name: str, requirements: tuple[Connection, ...], runtime: ToolRuntimeContext
+    tool_name: str,
+    requirements: tuple[Connection, ...],
+    runtime: ToolRuntimeContext,
+    *,
+    session: AsyncSession | None = None,
 ) -> dict[str, _Binding]:
     # A tool can outlive its provider being turned off; its requirement is then unavailable, never resolved.
     manifests = {requirement.key: CONNECTION_PROVIDERS.get(requirement.key) for requirement in requirements}
@@ -510,9 +517,9 @@ async def _bind_member_accounts(
                 _missing(requirement, reason="no_personal_account", record=None) for requirement in requirements
             ),
         )
-    async with (await get_database()).async_session_factory() as session:
+    async with session_scope(await get_database(), session) as scoped:
         records = await default_user_connections(
-            session,
+            scoped,
             owner_user_id=owner_user_id,
             provider_ids=tuple(requirement.key for requirement in requirements),
         )

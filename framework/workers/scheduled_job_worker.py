@@ -13,18 +13,21 @@ from datetime import datetime, timedelta, timezone
 from enum import StrEnum
 import json
 import time
-from typing import Any, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 from uuid import uuid4
 
 from sqlalchemy import CursorResult, text
 
 from framework.context.tool_context import service_principal_context
-from framework.database.connection import get_async_session, tenant_context
+from framework.database.connection import tenant_context, tenant_write_scope
 from framework.database.queue_claim import skip_locked_claim
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import MetricsClient
 from framework.security.redaction import exception_log_data
 from framework.utils.scheduled_job_time import calculate_next_run
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = get_logger()
 # Where this worker reports execution and drift metrics; tests install a recorder here.
@@ -97,14 +100,17 @@ def _build_execution_key(job_id: str, scheduled_run_at: datetime) -> str:
     return f"{job_id}:{scheduled_utc.isoformat(timespec='seconds')}"
 
 
-async def _claim_due_jobs(tenant_id: str, *, lane: ScheduledJobLane = ScheduledJobLane.GENERAL) -> list[dict[str, Any]]:
+async def _claim_due_jobs(
+    tenant_id: str, *, lane: ScheduledJobLane = ScheduledJobLane.GENERAL, session: AsyncSession | None = None
+) -> list[dict[str, Any]]:
     """Atomically claim due jobs by scheduled occurrence.
 
     The scheduled job row is locked, an execution row is inserted with a key
     derived from the claimed ``next_run_at`` occurrence, and ``next_run_at`` is
     advanced in the same transaction before the handler runs. Claims are
     best-effort per occurrence: a handler failure records a failed execution
-    for that occurrence, and the same fire time is never retried.
+    for that occurrence, and the same fire time is never retried. The worker
+    passes no ``session``, so the claim commits before any handler runs.
     """
     lane_job_types = _LANE_JOB_TYPES[lane]
     registered_job_types = sorted(name for name in job_handlers if lane_job_types.covers(name))
@@ -114,8 +120,8 @@ async def _claim_due_jobs(tenant_id: str, *, lane: ScheduledJobLane = ScheduledJ
     now = datetime.now(timezone.utc)
     claimed_jobs: list[dict[str, Any]] = []
 
-    async with get_async_session() as session:
-        result = await session.execute(
+    async with tenant_write_scope(session) as scoped:
+        result = await scoped.execute(
             skip_locked_claim(
                 """
                 SELECT id, job_type, schedule, timezone, config_json, next_run_at AS scheduled_run_at
@@ -142,7 +148,7 @@ async def _claim_due_jobs(tenant_id: str, *, lane: ScheduledJobLane = ScheduledJ
             next_run = calculate_next_run(job["schedule"], job["timezone"])
             execution_key = _build_execution_key(job_id, scheduled_run_at)
 
-            insert_result = await session.execute(
+            insert_result = await scoped.execute(
                 text(
                     """
                     INSERT INTO scheduled_job_executions
@@ -161,7 +167,7 @@ async def _claim_due_jobs(tenant_id: str, *, lane: ScheduledJobLane = ScheduledJ
             )
             inserted = insert_result.first()
 
-            advance_result = await session.execute(
+            advance_result = await scoped.execute(
                 text(
                     """
                     UPDATE scheduled_jobs
@@ -199,8 +205,7 @@ async def _claim_due_jobs(tenant_id: str, *, lane: ScheduledJobLane = ScheduledJ
             job["execution_id"] = inserted[0]
             claimed_jobs.append(job)
 
-        await session.commit()
-        return claimed_jobs
+    return claimed_jobs
 
 
 async def reap_stale_executions(
@@ -208,6 +213,7 @@ async def reap_stale_executions(
     lane: ScheduledJobLane,
     stale_after_seconds: int = STALE_EXECUTION_AFTER_SECONDS,
     stale_queued_after_seconds: int = STALE_QUEUED_EXECUTION_AFTER_SECONDS,
+    session: AsyncSession | None = None,
 ) -> int:
     """Mark the lane's orphaned queued/running executions failed so crashes do not leave them forever-active."""
     if stale_after_seconds <= 0:
@@ -217,8 +223,8 @@ async def reap_stale_executions(
     now = datetime.now(timezone.utc)
     running_cutoff = now - timedelta(seconds=stale_after_seconds)
     queued_cutoff = now - timedelta(seconds=stale_queued_after_seconds)
-    async with get_async_session() as session:
-        result = await session.execute(
+    async with tenant_write_scope(session) as scoped:
+        result = await scoped.execute(
             text(
                 """
                 UPDATE scheduled_job_executions
@@ -246,8 +252,7 @@ async def reap_stale_executions(
                 ),
             },
         )
-        await session.commit()
-        return int(cast(CursorResult[Any], result).rowcount or 0)
+    return int(cast(CursorResult[Any], result).rowcount or 0)
 
 
 def _jsonb_param(value: Any) -> str | None:
@@ -256,9 +261,16 @@ def _jsonb_param(value: Any) -> str | None:
     return json.dumps(value, ensure_ascii=False)
 
 
-async def _complete_execution(exec_id: str, status: str, error: str | None = None, result_json: Any = None) -> None:
-    async with get_async_session() as session:
-        result = await session.execute(
+async def _complete_execution(
+    exec_id: str,
+    status: str,
+    error: str | None = None,
+    result_json: Any = None,
+    *,
+    session: AsyncSession | None = None,
+) -> None:
+    async with tenant_write_scope(session) as scoped:
+        result = await scoped.execute(
             text(
                 "UPDATE scheduled_job_executions "
                 "SET status = :status, completed_at = now(), error = :error, "
@@ -267,18 +279,17 @@ async def _complete_execution(exec_id: str, status: str, error: str | None = Non
             ),
             {"id": exec_id, "status": status, "error": error, "result_json": _jsonb_param(result_json)},
         )
-        await session.commit()
-        if not cast(CursorResult[Any], result).rowcount:
-            logger.warning(
-                f"Scheduled job execution {exec_id} was not completed because it is no longer running",
-                event="worker.scheduled.complete_not_running",
-                data={"execution_id": exec_id, "status": status},
-            )
+    if not cast(CursorResult[Any], result).rowcount:
+        logger.warning(
+            f"Scheduled job execution {exec_id} was not completed because it is no longer running",
+            event="worker.scheduled.complete_not_running",
+            data={"execution_id": exec_id, "status": status},
+        )
 
 
-async def _mark_execution_started(exec_id: str) -> bool:
-    async with get_async_session() as session:
-        result = await session.execute(
+async def _mark_execution_started(exec_id: str, *, session: AsyncSession | None = None) -> bool:
+    async with tenant_write_scope(session) as scoped:
+        result = await scoped.execute(
             text(
                 "UPDATE scheduled_job_executions "
                 "SET status = 'running', started_at = now() "
@@ -286,20 +297,21 @@ async def _mark_execution_started(exec_id: str) -> bool:
             ),
             {"id": exec_id},
         )
-        await session.commit()
-        started = bool(cast(CursorResult[Any], result).rowcount)
-        if not started:
-            logger.warning(
-                f"Scheduled job execution {exec_id} could not be marked started",
-                event="worker.scheduled.start_not_queued",
-                data={"execution_id": exec_id},
-            )
-        return started
+    started = bool(cast(CursorResult[Any], result).rowcount)
+    if not started:
+        logger.warning(
+            f"Scheduled job execution {exec_id} could not be marked started",
+            event="worker.scheduled.start_not_queued",
+            data={"execution_id": exec_id},
+        )
+    return started
 
 
-async def _update_job_after_run(job_id: str, duration_ms: int, error: str | None = None) -> None:
-    async with get_async_session() as session:
-        await session.execute(
+async def _update_job_after_run(
+    job_id: str, duration_ms: int, error: str | None = None, *, session: AsyncSession | None = None
+) -> None:
+    async with tenant_write_scope(session) as scoped:
+        await scoped.execute(
             text(
                 "UPDATE scheduled_jobs "
                 "SET last_run_at = now(), "
@@ -312,7 +324,6 @@ async def _update_job_after_run(job_id: str, duration_ms: int, error: str | None
                 "error": error,
             },
         )
-        await session.commit()
 
 
 @dataclass(frozen=True, slots=True)

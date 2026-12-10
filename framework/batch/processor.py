@@ -250,6 +250,7 @@ from framework.tools.result_serialization import sub_agent_result_for_parent, to
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
 from framework.tools.tool import get_full_tool_result
 from framework.utils.datetime_utils import utc_now_aware
+from framework.utils.db_session import write_scope
 from framework.utils.validation import require_trimmed_str
 
 if TYPE_CHECKING:
@@ -3020,51 +3021,46 @@ async def finalize_background_job(
     outbox_id: str | None = None
     subtree_stop: tuple[str, dict[str, Any], str, str] | None = None
     try:
-        async with db.async_session_factory() as session:
-            try:
-                await lock_processing_claim_in_session(session, ownership)
-                completed_part = await ExecutionService.complete_execution_part(
-                    part_id=request_part_id,
-                    output_data=output_data,
-                    error_info=output_data if terminal_status == "failed" else None,
-                    status=terminal_status,
-                    extra_metadata={**(background_result_extra_metadata(background_result) or {}), **run_metadata}
-                    or None,
-                    session=session,
-                )
-                if completed_part is None:
-                    raise ValueError(f"Background {role} execution part not found: {tool_call_id}")
-                if follow_up_payload is not None:
-                    outbox_id = await enqueue_outbox_in_session(
-                        session,
-                        HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP,
-                        follow_up_payload,
-                    )
-                terminal_applied = await mark_async_job_terminal_in_session(
+        # Boundary: owns its transaction; the follow-up outbox apply and stream notices run after it commits.
+        async with write_scope(db, None) as session:
+            await lock_processing_claim_in_session(session, ownership)
+            completed_part = await ExecutionService.complete_execution_part(
+                part_id=request_part_id,
+                output_data=output_data,
+                error_info=output_data if terminal_status == "failed" else None,
+                status=terminal_status,
+                extra_metadata={**(background_result_extra_metadata(background_result) or {}), **run_metadata} or None,
+                session=session,
+            )
+            if completed_part is None:
+                raise ValueError(f"Background {role} execution part not found: {tool_call_id}")
+            if follow_up_payload is not None:
+                outbox_id = await enqueue_outbox_in_session(
                     session,
-                    ownership=ownership,
-                    status=terminal_status,
-                    producer_outcome=producer_outcome,
-                    error=terminal_error,
+                    HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP,
+                    follow_up_payload,
                 )
-                if not terminal_applied:
-                    raise BatchJobClaimLost("Background producer lost its claim before terminal commit")
-                if follow_up_payload is not None:
-                    await _persist_root_background_completion_receipt(
-                        session, job_id=job_id, follow_up_payload=follow_up_payload, terminal_status=terminal_status
-                    )
-                if role == "sub-agent" and terminal_status in {"failed", "cancelled"}:
-                    subtree_stop = await _enqueue_unfinished_manager_subtree_stop(
-                        session,
-                        job_id=job_id,
-                        conversation_id=conversation_id,
-                        tool_call_id=tool_call_id,
-                        is_cancelled=is_cancelled,
-                    )
-                await session.commit()
-            except Exception:
-                await session.rollback()
-                raise
+            terminal_applied = await mark_async_job_terminal_in_session(
+                session,
+                ownership=ownership,
+                status=terminal_status,
+                producer_outcome=producer_outcome,
+                error=terminal_error,
+            )
+            if not terminal_applied:
+                raise BatchJobClaimLost("Background producer lost its claim before terminal commit")
+            if follow_up_payload is not None:
+                await _persist_root_background_completion_receipt(
+                    session, job_id=job_id, follow_up_payload=follow_up_payload, terminal_status=terminal_status
+                )
+            if role == "sub-agent" and terminal_status in {"failed", "cancelled"}:
+                subtree_stop = await _enqueue_unfinished_manager_subtree_stop(
+                    session,
+                    job_id=job_id,
+                    conversation_id=conversation_id,
+                    tool_call_id=tool_call_id,
+                    is_cancelled=is_cancelled,
+                )
     except (ConnectionError, TimeoutError, ValueError, TypeError, RuntimeError, SQLAlchemyError) as exc:
         _log_background_finalize_failure(
             role=role, job_id=job_id, conversation_id=conversation_id, tool_call_id=tool_call_id, exc=exc

@@ -26,7 +26,7 @@ from framework.citations.handles import (
     citation_from_json,
     citation_handle,
 )
-from framework.database.connection import get_async_session, require_canonical_tenant_session
+from framework.database.connection import require_canonical_tenant_session, tenant_session_scope, tenant_write_scope
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -116,13 +116,17 @@ def _entries_json(citations: Sequence[Citation]) -> str:
 async def assign_citation_handles(
     conversation_id: str,
     citations: Iterable[Citation],
+    *,
+    session: AsyncSession | None = None,
 ) -> dict[CitationSourceKey, str]:
     """Give every source a handle in the conversation, reusing the handle a source already has.
 
     New sources are numbered after the conversation's highest handle in the
     order given. The advisory lock serializes concurrent assignment in one
     conversation (a parent and its sub-agents searching at once), so two
-    sources never draw the same number.
+    sources never draw the same number. A caller that passes ``session`` joins
+    its open transaction (the lock is held until the caller commits) and owns
+    the commit.
     """
     validate_exact_id(conversation_id)
     distinct = _distinct_citations(citations)
@@ -134,13 +138,15 @@ async def assign_citation_handles(
         if key in identities and identities[key] != citation.source_identity:
             raise CitationHandleContractError("Citation source identity digest collision")
         identities[key] = citation.source_identity
-    async with get_async_session() as session, session.begin():
-        await session.execute(
+    if session is not None:
+        await require_canonical_tenant_session(session)
+    async with tenant_write_scope(session) as scoped:
+        await scoped.execute(
             text("SELECT pg_advisory_xact_lock(hashtextextended(:lock_key, 0))"),
             {"lock_key": f"conversation-citation-handles:{conversation_id}"},
         )
         rows = (
-            await session.execute(
+            await scoped.execute(
                 _ASSIGN_SQL,
                 {"conversation_id": conversation_id, "entries": _entries_json(distinct)},
             )
@@ -172,10 +178,8 @@ async def load_admitted_citations(
     params = {"keys": json.dumps([{"conversation_id": cid, "ordinal": ordinal} for cid, ordinal in wanted])}
     if session is not None:
         await require_canonical_tenant_session(session)
-        rows = (await session.execute(_LOOKUP_SQL, params)).all()
-    else:
-        async with get_async_session() as owned_session:
-            rows = (await owned_session.execute(_LOOKUP_SQL, params)).all()
+    async with tenant_session_scope(session) as scoped:
+        rows = (await scoped.execute(_LOOKUP_SQL, params)).all()
     citations: dict[ConversationHandleKey, Citation] = {}
     for row in rows:
         try:

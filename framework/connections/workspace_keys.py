@@ -58,6 +58,7 @@ from framework.integrations.manifests import (
 from framework.logging.enhanced_logger import get_logger
 from framework.services.admin_audit_log_service import record_audit_event_in_session
 from framework.utils.datetime_utils import utc_now_aware
+from framework.utils.db_session import session_scope
 
 logger = get_logger()
 
@@ -405,12 +406,16 @@ async def resolve_workspace_api_key(session: AsyncSession, *, provider_id: str) 
     return result
 
 
-async def resolve_tenant_workspace_api_key(tenant_id: str, *, provider_id: str) -> WorkspaceApiKey:
-    """The provider's usable key in ``tenant_id``'s workspace, read in its own session, or
-    ``WorkspaceApiKeyUnavailable``."""
+async def resolve_tenant_workspace_api_key(
+    tenant_id: str, *, provider_id: str, session: AsyncSession | None = None
+) -> WorkspaceApiKey:
+    """The provider's usable key in ``tenant_id``'s workspace, or ``WorkspaceApiKeyUnavailable``.
+
+    Read in the caller's ``session`` (one on ``tenant_id``'s database) or in a session of its own.
+    """
     require_matching_tenant_identity(tenant_id)
-    async with tenant_context(tenant_id), (await get_database()).async_session_factory() as session:
-        return await resolve_workspace_api_key(session, provider_id=provider_id)
+    async with tenant_context(tenant_id), session_scope(await get_database(), session) as scoped:
+        return await resolve_workspace_api_key(scoped, provider_id=provider_id)
 
 
 async def resolve_external_api_key(provider: str, tenant_id: str | None = None) -> str | None:

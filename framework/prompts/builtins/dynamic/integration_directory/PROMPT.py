@@ -6,6 +6,7 @@ from framework.context.tool_context import get_tools
 from framework.database.connection import get_database
 from framework.integrations.directory import get_integration_directory
 from framework.prompts.block_registry import PromptBlockEmpty, PromptContext, prompt_block
+from framework.utils.db_session import session_scope
 
 
 def _visibility_key() -> str:
@@ -27,7 +28,8 @@ def _visibility_key() -> str:
 async def render(ctx: PromptContext) -> str:
     if ctx.available_tool_names is None or "suggest_integrations" not in ctx.available_tool_names:
         raise PromptBlockEmpty()
-    async with (await get_database()).async_session_factory() as session:
+    # Boundary: the block registry calls the builder with its context only, so it reads in a session of its own.
+    async with session_scope(await get_database(), None) as session:
         entries = await get_integration_directory(session)
     if not entries:
         raise PromptBlockEmpty()

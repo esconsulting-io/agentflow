@@ -50,6 +50,7 @@ from framework.services.response_write_fences import (
     recovered_job_settlement_in_session,
 )
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
+from framework.utils.db_session import write_scope
 
 logger = get_logger()
 
@@ -751,48 +752,42 @@ async def recover_stale_async_jobs(
     recovered = 0
     changed_conversations: ChangedConversations = set()
     follow_up_outbox_rows: FollowUpOutboxRows = []
-    async with db.async_session_factory() as session:
-        try:
-            stale_jobs = await _select_stale_async_jobs_in_session(session, limit=limit)
-            if not stale_jobs:
-                await session.commit()
-                return 0
+    # Boundary: owns its transaction, and schedules follow-ups and stream notifications only after it commits.
+    async with write_scope(db, None) as session:
+        stale_jobs = await _select_stale_async_jobs_in_session(session, limit=limit)
+        if not stale_jobs:
+            return 0
 
-            now = stale_jobs[0].observed_at
-            recovered += await _quarantine_invalid_metadata_jobs(session, stale_jobs, now)
-            stale_jobs = [row for row in stale_jobs if not row.invalid_metadata]
-            if not stale_jobs:
-                await session.commit()
-                return recovered
-            candidates = await _load_recovery_candidates(session, stale_jobs)
-
-            requeue_candidates = [candidate for candidate in candidates if candidate.status is None]
-            terminal_candidates = [candidate for candidate in candidates if candidate.status is not None]
-
-            if requeue_candidates:
-                recovered += await _requeue_stale_jobs(session, requeue_candidates, now, changed_conversations)
-
-            terminal_job_ids: set[str] = set()
-            if terminal_candidates:
-                terminal_job_ids = await _mark_terminal_jobs(session, terminal_candidates, now)
-            recovered += await _settle_terminal_jobs(
-                session,
-                terminal_candidates,
-                terminal_job_ids,
-                now=now,
-                tenant_id=tenant_id,
-                changed_conversations=changed_conversations,
-                follow_up_outbox_rows=follow_up_outbox_rows,
-            )
-
-            await session.commit()
-            _schedule_recovered_follow_ups(follow_up_outbox_rows)
-            for changed_tenant_id, changed_conversation_id in changed_conversations:
-                await notify_conversation_stream_changed(changed_conversation_id, tenant_id=changed_tenant_id)
+        now = stale_jobs[0].observed_at
+        recovered += await _quarantine_invalid_metadata_jobs(session, stale_jobs, now)
+        stale_jobs = [row for row in stale_jobs if not row.invalid_metadata]
+        if not stale_jobs:
             return recovered
-        except Exception:
-            await session.rollback()
-            raise
+        candidates = await _load_recovery_candidates(session, stale_jobs)
+
+        requeue_candidates = [candidate for candidate in candidates if candidate.status is None]
+        terminal_candidates = [candidate for candidate in candidates if candidate.status is not None]
+
+        if requeue_candidates:
+            recovered += await _requeue_stale_jobs(session, requeue_candidates, now, changed_conversations)
+
+        terminal_job_ids: set[str] = set()
+        if terminal_candidates:
+            terminal_job_ids = await _mark_terminal_jobs(session, terminal_candidates, now)
+        recovered += await _settle_terminal_jobs(
+            session,
+            terminal_candidates,
+            terminal_job_ids,
+            now=now,
+            tenant_id=tenant_id,
+            changed_conversations=changed_conversations,
+            follow_up_outbox_rows=follow_up_outbox_rows,
+        )
+
+    _schedule_recovered_follow_ups(follow_up_outbox_rows)
+    for changed_tenant_id, changed_conversation_id in changed_conversations:
+        await notify_conversation_stream_changed(changed_conversation_id, tenant_id=changed_tenant_id)
+    return recovered
 
 
 __all__ = ["recover_stale_async_jobs"]

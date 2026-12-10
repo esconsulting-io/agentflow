@@ -6,6 +6,7 @@ no real API calls.
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from importlib import import_module
 from types import SimpleNamespace
 from typing import Any
@@ -41,6 +42,18 @@ class _FakeSession:
     async def execute(self, statement: Any, params: dict[str, Any] | None = None) -> _FakeResult:
         self.statements.append((str(statement), params))
         return _FakeResult(self._rowcounts.pop(0))
+
+
+def _install_session(monkeypatch: pytest.MonkeyPatch, fake_session: _FakeSession) -> None:
+    """Every owned transaction the handlers open runs on ``fake_session``."""
+
+    @asynccontextmanager
+    async def _tenant_write_scope(caller_session: Any):
+        assert caller_session is None
+        async with fake_session, fake_session.begin():
+            yield fake_session
+
+    monkeypatch.setattr(handlers, "tenant_write_scope", _tenant_write_scope)
 
 
 @pytest.mark.asyncio
@@ -222,7 +235,7 @@ def test_positive_int_config_honors_defaults_and_rejects_invalid():
 async def test_agent_lab_trace_phase_reaper_deletes_old_phase_rows_and_orphan_blobs(monkeypatch):
     fake_session = _FakeSession([2, 1, 3])
 
-    monkeypatch.setattr(handlers, "get_async_session", lambda: fake_session)
+    _install_session(monkeypatch, fake_session)
 
     result = await handlers.handle_agent_lab_trace_phase_reaper(_TENANT_ID, {"retention_days": 14})
 
@@ -247,7 +260,7 @@ async def test_llm_request_snapshot_reaper_deletes_in_bounded_batches_before_swe
     """Fails when the snapshot delete runs as one unbounded statement or the blob sweep runs before it finishes."""
     batch = handlers._REAP_BATCH_SIZE
     fake_session = _FakeSession([batch, 5, 0])
-    monkeypatch.setattr(handlers, "get_async_session", lambda: fake_session)
+    _install_session(monkeypatch, fake_session)
 
     result = await handlers.handle_llm_request_snapshot_reaper(_TENANT_ID, {"retention_days": 30})
 
@@ -267,7 +280,7 @@ async def test_llm_request_snapshot_reaper_deletes_in_bounded_batches_before_swe
 async def test_llm_request_snapshot_reaper_signals_backlog_at_the_run_limit(monkeypatch):
     """Fails when a run past its row ceiling keeps deleting or hides that backlog remains."""
     fake_session = _FakeSession([2, 2, 1])
-    monkeypatch.setattr(handlers, "get_async_session", lambda: fake_session)
+    _install_session(monkeypatch, fake_session)
 
     result = await handlers.handle_llm_request_snapshot_reaper(_TENANT_ID, {"reap_batch_size": 2, "reap_run_limit": 4})
 
@@ -343,7 +356,7 @@ async def test_runtime_scope_policy_snapshot_reaper_stops_at_run_ceiling_and_sig
 async def test_scheduled_job_execution_reaper_keeps_running_rows_and_each_jobs_latest_failure(monkeypatch):
     """Fails when the reaper can touch queued/running rows or every failure of a job, or names a dropped column."""
     fake_session = _FakeSession([3])
-    monkeypatch.setattr(handlers, "get_async_session", lambda: fake_session)
+    _install_session(monkeypatch, fake_session)
 
     result = await handlers.handle_scheduled_job_execution_reaper(_TENANT_ID, {"retention_days": 3})
 
@@ -360,7 +373,7 @@ async def test_scheduled_job_execution_reaper_keeps_running_rows_and_each_jobs_l
 @pytest.mark.asyncio
 async def test_slack_event_receipt_reaper_only_deletes_settled_receipts(monkeypatch):
     fake_session = _FakeSession([0])
-    monkeypatch.setattr(handlers, "get_async_session", lambda: fake_session)
+    _install_session(monkeypatch, fake_session)
 
     result = await handlers.handle_slack_event_receipt_reaper(_TENANT_ID, {})
 
@@ -373,7 +386,7 @@ async def test_slack_event_receipt_reaper_only_deletes_settled_receipts(monkeypa
 async def test_client_request_fence_reaper_deletes_closed_admissions_before_empty_fences(monkeypatch):
     """Fails when fences go first (their admissions reference them) or open admissions age out."""
     fake_session = _FakeSession([2, 1])
-    monkeypatch.setattr(handlers, "get_async_session", lambda: fake_session)
+    _install_session(monkeypatch, fake_session)
 
     result = await handlers.handle_client_request_fence_reaper(_TENANT_ID, {})
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
+from functools import partial
 import json
 import os
 from uuid import uuid4
@@ -17,6 +17,7 @@ from framework.database.postgresql import PostgreSQLDatabase
 from framework.evals import dispatcher
 from framework.extensions.eval_environment_registry import eval_environment_registry
 from framework.extensions.eval_environments import EvalEnvironmentContribution
+from framework.utils.db_session import session_scope, write_scope
 
 pytestmark = [
     pytest.mark.integration,
@@ -65,12 +66,9 @@ async def test_eval_environment_state_survives_process_cache_reset_and_serialize
     contribution = EvalEnvironmentContribution(name=environment_name, environment_root=environment_root.resolve())
     eval_environment_registry.register(contribution)
 
-    @asynccontextmanager
-    async def test_async_session():
-        async with database.async_session_factory() as session:
-            yield session
-
-    monkeypatch.setattr(dispatcher, "get_async_session", test_async_session)
+    # The dispatcher's tenant scopes open on this test's database instead of the tenant registry.
+    monkeypatch.setattr(dispatcher, "tenant_write_scope", partial(write_scope, database))
+    monkeypatch.setattr(dispatcher, "tenant_session_scope", partial(session_scope, database))
     try:
         async with database.async_session_factory() as session, session.begin():
             session.add_all(

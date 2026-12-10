@@ -14,12 +14,12 @@ import hashlib
 import json
 from pathlib import Path
 import re
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-from framework.database.connection import get_async_session
+from framework.database.connection import tenant_session_scope, tenant_write_scope
 from framework.database.migration_models import EvaluationEnvironmentSession
 from framework.evals.demo_simulation import (
     lookup_arguments as legacy_lookup_arguments,
@@ -38,6 +38,9 @@ from framework.extensions.eval_environments import (
 from framework.utils.local_ttl_cache import MISSING
 from framework.utils.lru_cache import LruCache
 from framework.utils.validation import is_exact_str
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 _SUPPORTED_FORMAT_VERSIONS = frozenset({1, 2})
 _REQUIRED_ENVIRONMENT_KEYS = frozenset({"format_version", "eval_environment", "initial_state", "interactions"})
@@ -1248,8 +1251,12 @@ async def dispatch_eval_environment_tool(
     conversation_id: str | None,
     tool_name: str,
     arguments: dict[str, Any],
+    session: AsyncSession | None = None,
 ) -> Any:
-    """Dispatch one mocked tool against state persisted in the current tenant database."""
+    """Dispatch one mocked tool against state persisted in the current tenant database.
+
+    A caller that passes ``session`` joins its open transaction and owns the commit.
+    """
     environment, conversation_id = _validated_dispatch_environment(
         eval_environment=eval_environment,
         conversation_id=conversation_id,
@@ -1258,7 +1265,7 @@ async def dispatch_eval_environment_tool(
 
     dispatch_error: EvalEnvironmentDispatchError | None = None
     result: Any = None
-    async with get_async_session() as db_session, db_session.begin():
+    async with tenant_write_scope(session) as db_session:
         statement = (
             pg_insert(EvaluationEnvironmentSession)
             .values(
@@ -1284,14 +1291,14 @@ async def dispatch_eval_environment_tool(
                 error_type="EVAL_ENVIRONMENT_SESSION_MISMATCH",
             )
 
-        session = _EvalSession(
+        eval_session = _EvalSession(
             state_updates=copy.deepcopy(persisted.state_updates),
             next_interaction=persisted.next_interaction,
         )
         try:
             result = _dispatch_in_session(
                 environment,
-                session,
+                eval_session,
                 conversation_id=conversation_id,
                 tool_name=tool_name,
                 arguments=arguments,
@@ -1300,17 +1307,19 @@ async def dispatch_eval_environment_tool(
             # Ordered fixtures consume explicit error interactions, as they did
             # before state moved from process memory into the tenant database.
             dispatch_error = exc
-        persisted.state_updates = session.state_updates
-        persisted.next_interaction = session.next_interaction
+        persisted.state_updates = eval_session.state_updates
+        persisted.next_interaction = eval_session.next_interaction
 
     if dispatch_error is not None:
         raise dispatch_error
     return result
 
 
-async def eval_environment_state_snapshot(eval_environment: str, conversation_id: str) -> dict[str, Any]:
+async def eval_environment_state_snapshot(
+    eval_environment: str, conversation_id: str, *, session: AsyncSession | None = None
+) -> dict[str, Any]:
     environment = _load_environment(eval_environment)
-    async with get_async_session() as db_session:
+    async with tenant_session_scope(session) as db_session:
         persisted = await db_session.scalar(
             select(EvaluationEnvironmentSession).where(EvaluationEnvironmentSession.conversation_id == conversation_id)
         )

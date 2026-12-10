@@ -48,6 +48,7 @@ from framework.services.tenant_llm_service import (
     get_available_guardrail_model_ids,
     get_tenant_llm_service,
 )
+from framework.utils.db_session import write_scope
 
 logger = get_logger()
 
@@ -384,8 +385,12 @@ async def create_guardrail(
     on_violation: GuardrailViolationAction,
     created_by: str,
     draft_creation: ResourceDraftCreation | None = None,
+    session: AsyncSession | None = None,
 ) -> GuardrailEditorSetting:
-    """Create a workspace LLM guardrail; its initial settings are its shipped defaults."""
+    """Create a workspace LLM guardrail; its initial settings are its shipped defaults.
+
+    A caller that passes ``session`` joins its open transaction and owns the commit.
+    """
     tenant = _require_tenant()
     models = await _available_guardrail_models(tenant)
     cleaned_policy = validate_guardrail_policy(policy)
@@ -399,11 +404,11 @@ async def create_guardrail(
         guardrail_id=slug, model=cleaned_model, tenant=tenant, policy=cleaned_policy, custom_stage=stage
     )
     db = await get_database()
-    async with db.async_session_factory() as session:
+    async with write_scope(db, session) as scoped:
         if draft_creation is not None:
-            await draft_creation.lock(session)
+            await draft_creation.lock(scoped)
         row = await db.insert_db_guardrail_in_session(
-            session,
+            scoped,
             slug=slug,
             label=name,
             description=description,
@@ -418,8 +423,7 @@ async def create_guardrail(
             created_by=created_by,
         )
         if draft_creation is not None:
-            await draft_creation.finish(session, slug)
-        await session.commit()
+            await draft_creation.finish(scoped, slug)
     logger.info(
         f"Workspace guardrail created: guardrail_id={slug} by={created_by}",
         event="guardrails.created",
@@ -440,11 +444,13 @@ async def set_guardrail_setting(
     on_violation: GuardrailViolationAction,
     available: bool | None,
     updated_by: str,
+    session: AsyncSession | None = None,
 ) -> GuardrailEditorSetting:
     """Write one guardrail's tenant settings and return them.
 
     ``available`` keeps its stored value when ``None``; it gates new assignments and whether assigned instances run.
-    A changed LLM policy or model is probed before anything is written.
+    A changed LLM policy or model is probed before anything is written. A caller that passes ``session`` joins its
+    open transaction and owns the commit.
     """
     tenant = _require_tenant()
     current = await require_guardrail_catalog_row(guardrail_id)
@@ -469,9 +475,9 @@ async def set_guardrail_setting(
             custom_stage=stage if definition is None else None,
         )
     db = await get_database()
-    async with db.async_session_factory() as session:
+    async with write_scope(db, session) as scoped:
         row = await db.update_db_guardrail_settings_in_session(
-            session,
+            scoped,
             guardrail_id,
             policy=cleaned_policy,
             model=cleaned_model,
@@ -485,7 +491,6 @@ async def set_guardrail_setting(
         )
         if row is None:
             raise GuardrailNotFoundError(f"Guardrail '{guardrail_id}' not found")
-        await session.commit()
     logger.info(
         f"Tenant guardrail setting updated: guardrail_id={guardrail_id} customized={row['customized']} by={updated_by}",
         event="tenant_config.guardrails.updated",
@@ -499,18 +504,21 @@ def guardrail_delete_authorized(created_by_user_id: str | None, *, user_id: str,
     return is_tenant_admin or created_by_user_id == user_id
 
 
-async def delete_guardrail(guardrail_id: str, *, deleted_by: str, is_tenant_admin: bool) -> None:
+async def delete_guardrail(
+    guardrail_id: str, *, deleted_by: str, is_tenant_admin: bool, session: AsyncSession | None = None
+) -> None:
     """Archive a workspace guardrail and deactivate every agent instance of it, in one transaction.
 
     Checks run in the API order: an unknown slug raises :class:`GuardrailNotFoundError`, a caller who is neither a
     tenant admin nor the guardrail's creator raises :class:`GuardrailDeleteForbiddenError`, and a built-in raises
-    :class:`GuardrailBuiltInError`.
+    :class:`GuardrailBuiltInError`. A caller that passes ``session`` joins its open transaction and owns the
+    commit.
     """
     definition = guardrail_definition(guardrail_id)
     db = await get_database()
-    async with db.async_session_factory() as session:
+    async with write_scope(db, session) as scoped:
         # The row lock makes a concurrent assignment wait, then see the archived row and write nothing.
-        row = await db.get_db_guardrail(guardrail_id, session=session, for_update=True)
+        row = await db.get_db_guardrail(guardrail_id, session=scoped, for_update=True)
         if row is None:
             raise GuardrailNotFoundError(f"Guardrail '{guardrail_id}' not found")
         if not guardrail_delete_authorized(
@@ -521,8 +529,7 @@ async def delete_guardrail(guardrail_id: str, *, deleted_by: str, is_tenant_admi
             )
         if definition is not None:
             raise GuardrailBuiltInError(f"Guardrail '{guardrail_id}' is built in and cannot be deleted.")
-        deactivated = await db.archive_db_guardrail_in_session(session, guardrail_id, archived_by=deleted_by)
-        await session.commit()
+        deactivated = await db.archive_db_guardrail_in_session(scoped, guardrail_id, archived_by=deleted_by)
     logger.info(
         f"Workspace guardrail deleted: guardrail_id={guardrail_id} instances={deactivated} by={deleted_by}",
         event="guardrails.deleted",
@@ -536,6 +543,7 @@ async def assign_agent_guardrail(
     *,
     settings: GuardrailInstanceSettings | None,
     updated_by: str,
+    session: AsyncSession | None = None,
 ) -> None:
     """Assign a guardrail to an agent (idempotent) and, when ``settings`` are given, set the instance's settings.
 
@@ -543,6 +551,7 @@ async def assign_agent_guardrail(
     instance; later catalog edits never rewrite it. The guardrail must be available unless the agent already holds
     it, so an existing instance stays editable while the guardrail is unavailable. ``settings`` are validated, and a
     changed LLM model or policy probed, before the assignment and the settings are written in one transaction.
+    A caller that passes ``session`` joins its open transaction and owns the commit.
     """
     catalog = await require_guardrail_catalog_row(guardrail_id)
     definition = guardrail_definition(guardrail_id)
@@ -579,14 +588,12 @@ async def assign_agent_guardrail(
                 custom_stage=stage if definition is None else None,
             )
 
-    async with db.async_session_factory() as session:
-        if not await db.assign_guardrail_in_session(
-            session, agent_id, cast(str, catalog["id"]), assigned_by=updated_by
-        ):
+    async with write_scope(db, session) as scoped:
+        if not await db.assign_guardrail_in_session(scoped, agent_id, cast(str, catalog["id"]), assigned_by=updated_by):
             raise GuardrailUnavailableError(f"Guardrail '{guardrail_id}' is unavailable and cannot be assigned.")
         if cleaned is not None:
             updated = await db.update_agent_guardrail_instance_in_session(
-                session,
+                scoped,
                 agent_id,
                 guardrail_id,
                 policy=cleaned.policy,
@@ -600,7 +607,6 @@ async def assign_agent_guardrail(
             )
             if updated is None:
                 raise RuntimeError(f"Guardrail '{guardrail_id}' instance for agent '{agent_id}' was not written")
-        await session.commit()
     logger.info(
         f"Agent guardrail assigned: agent_id={agent_id} guardrail_id={guardrail_id} by={updated_by}",
         event="agent_config.guardrails.instance_updated",

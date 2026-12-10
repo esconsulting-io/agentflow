@@ -21,6 +21,7 @@ from framework.mentions.models import (
 from framework.mentions.provider_contract import MentionSearchProvider
 from framework.services.access_control_service import get_accessible_conversation_ids
 from framework.services.knowledge_base_scope_service import runtime_visible_knowledge_base_scope
+from framework.utils.db_session import session_scope
 from framework.utils.validation import exact_str_or_none
 
 
@@ -218,13 +219,12 @@ class FileMentionProvider(_DeveloperOwnedMentionProvider):
         return (await self.hydrate_many(definition, ref_ids=[ref_id])).get(ref_id)
 
     async def hydrate_many(
-        self, definition: MentionDefinition, *, ref_ids: list[str]
+        self, definition: MentionDefinition, *, ref_ids: list[str], session: AsyncSession | None = None
     ) -> dict[str, MentionHydrationResult]:
         _tenant_id, user_id = get_tenant_context()
-        db = await get_database()
-        async with db.async_session_factory() as session:
-            metadata = await get_attachment_metadata_by_ids(list(dict.fromkeys(ref_ids)), session=session)
-            visible = await self._filter_visible_attachments(list(metadata.values()), user_id, session=session)
+        async with session_scope(await get_database(), session) as scoped:
+            metadata = await get_attachment_metadata_by_ids(list(dict.fromkeys(ref_ids)), session=scoped)
+            visible = await self._filter_visible_attachments(list(metadata.values()), user_id, session=scoped)
         return {
             attachment["file_id"]: MentionHydrationResult(
                 id=attachment["file_id"],

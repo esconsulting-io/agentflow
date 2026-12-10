@@ -225,8 +225,14 @@ async def test_settings_save_only_resolves_probe_funding_for_changed_model_or_po
     commit = AsyncMock()
 
     @asynccontextmanager
+    async def begin():
+        # AsyncSession.begin(): the owned transaction commits when the block exits cleanly.
+        yield
+        await commit()
+
+    @asynccontextmanager
     async def session():
-        yield SimpleNamespace(commit=commit)
+        yield SimpleNamespace(commit=commit, begin=begin)
 
     update = AsyncMock(return_value=row)
     db = SimpleNamespace(

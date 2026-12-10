@@ -15,7 +15,7 @@ from collections.abc import Callable, Iterator
 import json
 import re
 import time
-from typing import Any, TypeVar, cast
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 from xml.parsers.expat import ExpatError
 
 import asyncpg
@@ -31,6 +31,10 @@ from framework.extensions import contributions
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data
 from framework.utils.async_tasks import fire_and_forget
+from framework.utils.db_session import session_scope
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = get_logger()
 
@@ -137,7 +141,7 @@ def get_streaming_artifact_types() -> set[str]:
     return _merged_types(streaming_only=True)
 
 
-async def refresh_tenant_artifact_types(tenant_id: str) -> None:
+async def refresh_tenant_artifact_types(tenant_id: str, *, session: "AsyncSession | None" = None) -> None:
     """Query the DB for ``tenant_id``'s artifact rows and prime the cache.
 
     Per-tenant lock guards against concurrent siblings double-querying the DB.
@@ -148,9 +152,8 @@ async def refresh_tenant_artifact_types(tenant_id: str) -> None:
         raise ValueError("Artifact cache refresh requires the matching database tenant")
     lock = artifact_vocabulary.refresh_locks.setdefault(tenant_id, asyncio.Lock())
     async with lock:
-        db = cast(Any, await get_database())
-        async with db.async_session_factory() as session:
-            result = await session.execute(
+        async with session_scope(await get_database(), session) as scoped:
+            result = await scoped.execute(
                 sa.text("SELECT name, supports_streaming FROM artifacts WHERE archived_at IS NULL")
             )
             rows = result.all()

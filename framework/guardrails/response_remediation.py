@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from sqlalchemy import text
 
@@ -23,6 +23,10 @@ from framework.observability.usage_context import LLMUsageContext
 from framework.security.redaction import redact_text
 from framework.services import ServiceRegistry
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
+from framework.utils.db_session import write_scope
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = get_logger()
 
@@ -247,8 +251,13 @@ async def replace_published_answer(
     *,
     replacement: str,
     metadata: dict[str, object],
+    session: AsyncSession | None = None,
 ) -> bool:
-    """Replace the published answer part if it still holds the published text; ``False`` when it no longer does."""
+    """Replace the published answer part if it still holds the published text; ``False`` when it no longer does.
+
+    The stream is notified once the replacement commits. A caller that passes ``session`` joins its open
+    transaction and must notify the stream itself after it commits.
+    """
     db = await get_database()
     params = {
         "conversation_id": answer.conversation_id,
@@ -258,10 +267,10 @@ async def replace_published_answer(
         "replacement": replacement,
         "metadata": json.dumps({**metadata, "background_guardrail_remediated": True}),
     }
-    async with db.async_session_factory() as session, session.begin():
+    async with write_scope(db, session) as scoped:
         # Regeneration locks this row before retiring the previous response parts.
-        await session.execute(text("SELECT id FROM conversations WHERE id = :conversation_id FOR UPDATE"), params)
-        updated = await session.execute(
+        await scoped.execute(text("SELECT id FROM conversations WHERE id = :conversation_id FOR UPDATE"), params)
+        updated = await scoped.execute(
             text("""
                 UPDATE conversation_parts
                 SET content = :replacement,
@@ -278,7 +287,7 @@ async def replace_published_answer(
         )
         if updated.scalar_one_or_none() is None:
             return False
-        await session.execute(
+        await scoped.execute(
             text("""
                 UPDATE conversations SET replay_version = replay_version + 1,
                     structural_version = structural_version + 1, append_seq = append_seq + 1
@@ -286,5 +295,6 @@ async def replace_published_answer(
             """),
             params,
         )
-    await notify_conversation_stream_changed(answer.conversation_id, tenant_id=answer.tenant)
+    if session is None:
+        await notify_conversation_stream_changed(answer.conversation_id, tenant_id=answer.tenant)
     return True

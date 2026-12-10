@@ -1,7 +1,9 @@
 """Durable interim-wake allowance across publication rollback, concurrency and upgrade."""
 
 import asyncio
+from functools import partial
 import importlib
+from types import SimpleNamespace
 from uuid import uuid4
 
 from alembic.migration import MigrationContext
@@ -12,6 +14,7 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from framework.batch.wake_throttle import increment_conversation_wake_count_in_session
+from framework.utils.db_session import write_scope
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -144,7 +147,12 @@ async def test_counter_reservations_rollback_and_serialize_across_publishers(wak
         """)
         )
         await session.commit()
-    monkeypatch.setattr(scheduled_job_handlers, "get_async_session", sessions)
+    # The reaper's owned transaction opens on this test's engine instead of the tenant registry.
+    monkeypatch.setattr(
+        scheduled_job_handlers,
+        "tenant_write_scope",
+        partial(write_scope, SimpleNamespace(async_session_factory=sessions)),
+    )
     assert await scheduled_job_handlers.handle_conversation_wake_budget_reaper("tenant", {}) == {"deleted_budgets": 1}
     async with sessions() as session:
         assert await increment_conversation_wake_count_in_session(session, conversation_id="recent") == 1

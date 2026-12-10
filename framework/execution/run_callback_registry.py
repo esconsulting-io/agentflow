@@ -9,7 +9,7 @@ Those legacy registrations retain their old crash/outage limitations until drain
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from redis.exceptions import RedisError
 import sqlalchemy as sa
@@ -20,8 +20,12 @@ from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.security.redaction import exception_log_data
+from framework.utils.db_session import session_scope, write_scope
 from framework.utils.encryption import get_encryption_service
 from framework.utils.redis_pool import get_shared_redis, redis_key_segment
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = get_logger()
 
@@ -82,14 +86,16 @@ async def _require_redis() -> Any:
     return redis
 
 
-async def register_run_callback(run_id: str, *, url: str, secret: str) -> bool:
+async def register_run_callback(run_id: str, *, url: str, secret: str, session: AsyncSession | None = None) -> bool:
     """Record where this run's terminal outcome should be delivered.
 
     Returns whether the PostgreSQL registration committed. The caller needs that answer
     rather than a silent best-effort: a request that asked for a callback is
     told either "accepted, stop waiting" or that the callback is unavailable,
     and it can only be told the former once the destination is actually
-    recorded.
+    recorded. A caller that passes ``session`` joins its open transaction, so
+    ``True`` means recorded in that transaction: the caller must commit before
+    it answers "accepted".
     """
     if not run_id:
         raise ValueError("run_id is required to register a completion callback")
@@ -107,12 +113,11 @@ async def register_run_callback(run_id: str, *, url: str, secret: str) -> bool:
         return False
     secret_enc = encryption.encrypt(secret, associated_data=_associated_data(run_id))
     try:
-        database = await get_database()
-        async with database.async_session_factory() as session:
+        async with write_scope(await get_database(), session) as scoped:
             # Same lock order as terminal CAS: run, then private destination.
             run = (
                 (
-                    await session.execute(
+                    await scoped.execute(
                         sa.text("""
                 SELECT status,message_id FROM conversation_runs WHERE id=:run FOR UPDATE
             """),
@@ -126,7 +131,7 @@ async def register_run_callback(run_id: str, *, url: str, secret: str) -> bool:
                 return False
             existing = (
                 (
-                    await session.execute(
+                    await scoped.execute(
                         sa.text("""
                 SELECT callback_url,secret_enc FROM conversation_run_callbacks WHERE run_id=:run
             """),
@@ -145,13 +150,12 @@ async def register_run_callback(run_id: str, *, url: str, secret: str) -> bool:
                 return True
             if run["status"] not in {"queued", "running", "waiting_for_user"}:
                 return False
-            await session.execute(
+            await scoped.execute(
                 sa.text("""
                 INSERT INTO conversation_run_callbacks(run_id,callback_url,secret_enc) VALUES(:run,:url,:secret)
             """),
                 {"run": run_id, "url": url, "secret": secret_enc},
             )
-            await session.commit()
     except SQLAlchemyError:
         logger.error(
             "Failed to persist completion callback; the turn is refused",
@@ -164,13 +168,12 @@ async def register_run_callback(run_id: str, *, url: str, secret: str) -> bool:
     return True
 
 
-async def read_run_callback_for_testing(run_id: str) -> dict[str, str] | None:
+async def read_run_callback_for_testing(run_id: str, *, session: AsyncSession | None = None) -> dict[str, str] | None:
     """Inspect a pending durable destination without exposing it on the run model."""
-    database = await get_database()
-    async with database.async_session_factory() as session:
+    async with session_scope(await get_database(), session) as scoped:
         row = (
             (
-                await session.execute(
+                await scoped.execute(
                     sa.text("""
             SELECT callback_url,secret_enc FROM conversation_run_callbacks WHERE run_id=:run AND outbox_id IS NULL
         """),
@@ -183,17 +186,18 @@ async def read_run_callback_for_testing(run_id: str) -> dict[str, str] | None:
     return {"url": row["callback_url"], "secret_enc": row["secret_enc"]} if row else None
 
 
-async def read_callback_delivery(run_id: str) -> tuple[str | None, dict[str, Any] | None] | None:
+async def read_callback_delivery(
+    run_id: str, *, session: AsyncSession | None = None
+) -> tuple[str | None, dict[str, Any] | None] | None:
     """None means legacy/unregistered; a durable destination may not yet be terminal.
 
     A delivered outbox row is absent but its stable identity remains, preventing
     a post-commit notifier or repeated finalizer from creating a second delivery.
     """
-    database = await get_database()
-    async with database.async_session_factory() as session:
+    async with session_scope(await get_database(), session) as scoped:
         row = (
             (
-                await session.execute(
+                await scoped.execute(
                     sa.text("""
             SELECT c.outbox_id,o.payload FROM conversation_run_callbacks c
             LEFT JOIN persistence_outbox o ON o.id=c.outbox_id WHERE c.run_id=:run

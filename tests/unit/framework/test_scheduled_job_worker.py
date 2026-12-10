@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import importlib.util
@@ -70,7 +71,7 @@ async def test_claim_due_jobs_without_registered_handlers_performs_no_io(monkeyp
         raise AssertionError("stale jobs without code handlers must not reach the database")
 
     try:
-        monkeypatch.setattr(scheduled_job_worker, "get_async_session", fail_session)
+        monkeypatch.setattr(scheduled_job_worker, "tenant_write_scope", _owned_scope(fail_session))
         assert await scheduled_job_worker._claim_due_jobs("tenant-a") == []
     finally:
         scheduled_job_worker.job_handlers.clear()
@@ -92,7 +93,7 @@ async def test_worker_lanes_claim_only_their_allowed_jobs(monkeypatch, lane):
     result = MagicMock()
     result.mappings.return_value.all.return_value = []
     session = MagicMock(execute=AsyncMock(return_value=result), commit=AsyncMock(), rollback=AsyncMock())
-    monkeypatch.setattr(worker, "get_async_session", lambda: _FakeSessionContext(session))
+    monkeypatch.setattr(worker, "tenant_write_scope", _owned_scope(lambda: _FakeSessionContext(session)))
     assert await worker._claim_due_jobs("tenant", lane=worker.ScheduledJobLane(lane)) == []
     selected = set(session.execute.call_args.args[1]["registered_job_types"])
     assert (
@@ -114,6 +115,33 @@ class _FakeSessionContext:
         return self.session
 
     async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+
+def _owned_scope(open_session):
+    """``tenant_write_scope`` with no caller session: open one from ``open_session`` and own its transaction."""
+
+    @asynccontextmanager
+    async def _tenant_write_scope(caller_session):
+        assert caller_session is None
+        async with open_session() as session, session.begin():
+            yield session
+
+    return _tenant_write_scope
+
+
+class _FakeTransaction:
+    """``AsyncSession.begin()``: commits when the block exits cleanly, rolls back when it raises."""
+
+    def __init__(self, session):
+        self.session = session
+
+    async def __aenter__(self):
+        return None
+
+    async def __aexit__(self, exc_type, exc, tb):
+        if exc_type is None:
+            await self.session.commit()
         return False
 
 
@@ -342,12 +370,15 @@ class _FakeReapSession:
     async def commit(self):
         self.committed = True
 
+    def begin(self):
+        return _FakeTransaction(self)
+
 
 async def test_reap_stale_executions_marks_orphaned_running_rows_failed(monkeypatch):
     scheduled_job_worker = _load_scheduled_job_worker()
     session = _FakeReapSession()
 
-    monkeypatch.setattr(scheduled_job_worker, "get_async_session", lambda: _FakeSessionContext(session))
+    monkeypatch.setattr(scheduled_job_worker, "tenant_write_scope", _owned_scope(lambda: _FakeSessionContext(session)))
 
     stale_after_seconds = 60
     stale_queued_after_seconds = 180
@@ -386,12 +417,15 @@ class _FakeStartSession:
     async def commit(self):
         self.committed = True
 
+    def begin(self):
+        return _FakeTransaction(self)
+
 
 async def test_mark_execution_started_transitions_queued_claim_to_running(monkeypatch):
     scheduled_job_worker = _load_scheduled_job_worker()
     session = _FakeStartSession()
 
-    monkeypatch.setattr(scheduled_job_worker, "get_async_session", lambda: _FakeSessionContext(session))
+    monkeypatch.setattr(scheduled_job_worker, "tenant_write_scope", _owned_scope(lambda: _FakeSessionContext(session)))
 
     started = await scheduled_job_worker._mark_execution_started("exec-1")
 

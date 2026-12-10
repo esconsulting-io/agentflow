@@ -42,7 +42,7 @@ from framework.conversation_topics import SCHEDULED_JOB_TYPE as CONVERSATION_TOP
 from framework.conversation_topics.runner import run as run_conversation_topics
 from framework.database._wiki_mixin import WIKI_PAGE_VERSION_RETENTION_DAYS
 from framework.database.batched_reaper import ReapResult, reap_in_batches
-from framework.database.connection import get_async_session, get_database
+from framework.database.connection import get_database, tenant_write_scope
 from framework.database.dml_result import affected_rows
 from framework.database.queue_claim import skip_locked_claim
 from framework.extensions.contributions import (
@@ -155,7 +155,7 @@ async def _reap(statement: TextClause, params: dict[str, Any], config: dict[str,
     """Run ``statement`` (a ``LIMIT :limit ... SKIP LOCKED`` delete) in bounded batches, one transaction each."""
 
     async def delete_batch(limit: int) -> int:
-        async with get_async_session() as session, session.begin():
+        async with tenant_write_scope(None) as session:
             return affected_rows(await session.execute(statement, {**params, "limit": limit}))
 
     return await reap_in_batches(
@@ -293,8 +293,8 @@ async def handle_runtime_scope_policy_snapshot_reaper(tenant_id: str, _config: d
 
 
 async def handle_conversation_wake_budget_reaper(_tenant_id: str, _config: dict[str, Any]) -> dict[str, int]:
-    """Remove expired fan-out counters without blocking active publishers."""
-    async with get_async_session() as session, session.begin():
+    """Remove expired fan-out counters without blocking active publishers. A job handler: owns its transaction."""
+    async with tenant_write_scope(None) as session:
         deleted = await session.execute(
             skip_locked_claim("""
             WITH expired AS (

@@ -4,8 +4,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.connection import get_async_session
+from framework.database.connection import tenant_session_scope, tenant_write_scope
 from framework.evals.calibration import JudgeConfusionMatrix, JudgeReview
 from framework.evals.judge_contract import EvaluationJudgeContract
 
@@ -28,11 +29,14 @@ class JudgeReviewConflict(ValueError):
     pass
 
 
-async def record_judge_review(run_id: str, attempt_id: str, reviewer: str, review: JudgeReviewInput) -> JudgeReview:
-    async with get_async_session() as session, session.begin():
+async def record_judge_review(
+    run_id: str, attempt_id: str, reviewer: str, review: JudgeReviewInput, *, session: AsyncSession | None = None
+) -> JudgeReview:
+    """Save a revision-checked label. A caller passing ``session`` joins its open transaction and owns the commit."""
+    async with tenant_write_scope(session) as scoped:
         judge = (
             (
-                await session.execute(
+                await scoped.execute(
                     text("""
             SELECT j.status, j.verdict, j.judge_contract FROM evaluation_judge_attempts j
             JOIN evaluation_candidate_attempts c ON c.id=j.candidate_attempt_id
@@ -52,7 +56,7 @@ async def record_judge_review(run_id: str, attempt_id: str, reviewer: str, revie
         EvaluationJudgeContract.model_validate(judge["judge_contract"])
         previous = (
             (
-                await session.execute(
+                await scoped.execute(
                     text("""
             SELECT revision, annotator_id, verdict, reviewed_at FROM evaluation_judge_reviews
             WHERE judge_attempt_id=:id ORDER BY revision DESC LIMIT 1
@@ -75,7 +79,7 @@ async def record_judge_review(run_id: str, attempt_id: str, reviewer: str, revie
             raise JudgeReviewConflict("This judge review changed. Reload the current label before editing.")
         saved = (
             (
-                await session.execute(
+                await scoped.execute(
                     text("""
             INSERT INTO evaluation_judge_reviews (judge_attempt_id, revision, annotator_id, verdict)
             VALUES (:id, :revision, :user, :verdict) RETURNING revision, annotator_id, verdict, reviewed_at
@@ -89,12 +93,12 @@ async def record_judge_review(run_id: str, attempt_id: str, reviewer: str, revie
         return JudgeReview(run_id=run_id, judge_attempt_id=attempt_id, **saved)
 
 
-async def get_run_judge_reviews(run_id: str) -> RunJudgeReviews:
-    async with get_async_session() as session:
+async def get_run_judge_reviews(run_id: str, *, session: AsyncSession | None = None) -> RunJudgeReviews:
+    async with tenant_session_scope(session) as scoped:
         # Left joins include an unlabelled run and distinguish it from a nonexistent run in one read.
         rows = (
             (
-                await session.execute(
+                await scoped.execute(
                     text("""
             SELECT r.id AS run_id, labels.* FROM evaluation_runs r
             LEFT JOIN LATERAL (
@@ -139,12 +143,12 @@ class RunJudgeCalibration(BaseModel):
     groups: list[JudgeCalibrationGroup]
 
 
-async def get_run_judge_calibration(run_id: str) -> RunJudgeCalibration:
+async def get_run_judge_calibration(run_id: str, *, session: AsyncSession | None = None) -> RunJudgeCalibration:
     """Aggregate the current human verdict for each reviewed attempt in one database snapshot."""
-    async with get_async_session() as session:
+    async with tenant_session_scope(session) as scoped:
         rows = (
             (
-                await session.execute(
+                await scoped.execute(
                     text("""
             SELECT grouped.* FROM evaluation_runs r LEFT JOIN LATERAL (
                 SELECT j.model_id, j.reasoning, j.judge_contract->>'sha256' AS judge_contract_sha256,

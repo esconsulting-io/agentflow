@@ -47,6 +47,22 @@ class _RecordingSession:
     async def rollback(self) -> None:
         self.calls.append("rollback")
 
+    def begin(self) -> _Transaction:
+        return _Transaction(self)
+
+
+class _Transaction:
+    """``AsyncSession.begin()``: commits when the block exits cleanly, rolls back when it raises."""
+
+    def __init__(self, session: _RecordingSession) -> None:
+        self.session = session
+
+    async def __aenter__(self) -> None:
+        return None
+
+    async def __aexit__(self, exc_type: object, *_exc: object) -> None:
+        await (self.session.rollback() if exc_type is not None else self.session.commit())
+
 
 class _SessionContext:
     def __init__(self, session: _RecordingSession) -> None:

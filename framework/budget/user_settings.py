@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 from decimal import Decimal
+from typing import TYPE_CHECKING
 
 from sqlalchemy import bindparam, text as sa_text
 
 from framework.budget.audit import audit_budget_change
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.db_session import session_scope, write_scope
 from framework.utils.validation import is_unpadded_str
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = get_logger()
 
@@ -28,6 +33,7 @@ async def list_user_monthly_budgets(
     user_ids: list[str] | None = None,
     *,
     limit: int = _MAX_UNFILTERED_USER_BUDGETS,
+    session: AsyncSession | None = None,
 ) -> dict[str, Decimal | None]:
     """Return configured user cap overrides keyed by user id.
 
@@ -45,7 +51,7 @@ async def list_user_monthly_budgets(
         validated_ids = []
     resolved_limit = max(1, min(limit, _MAX_UNFILTERED_USER_BUDGETS))
     db = await get_database()
-    async with db.async_session_factory() as session:
+    async with session_scope(db, session) as scoped:
         if validated_ids:
             stmt = sa_text(
                 """
@@ -54,9 +60,9 @@ async def list_user_monthly_budgets(
                 WHERE user_id IN :user_ids
                 """
             ).bindparams(bindparam("user_ids", expanding=True))
-            rows = (await session.execute(stmt, {"user_ids": validated_ids})).mappings().all()
+            rows = (await scoped.execute(stmt, {"user_ids": validated_ids})).mappings().all()
         else:
-            result = await session.execute(
+            result = await scoped.execute(
                 sa_text(
                     """
                     SELECT user_id, monthly_budget_usd
@@ -83,27 +89,31 @@ async def set_user_monthly_budget(
     updated_by: str,
     request_id: str | None = None,
     reason: str = "Administrative user budget update",
+    session: AsyncSession | None = None,
 ) -> Decimal | None:
-    """Upsert a user's monthly LLM cap override."""
+    """Upsert a user's monthly LLM cap override and audit the change.
+
+    A caller that passes ``session`` joins its open transaction and owns the commit.
+    """
     validated_user_id = _validate_user_id(user_id)
     db = await get_database()
-    async with db.async_session_factory() as session:
-        await session.execute(
+    async with write_scope(db, session) as scoped:
+        await scoped.execute(
             sa_text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
             {"key": "user_budget:" + validated_user_id},
         )
-        old_value = await session.scalar(
+        old_value = await scoped.scalar(
             sa_text("SELECT monthly_budget_usd FROM user_budget_config WHERE user_id = :user_id"),
             {"user_id": validated_user_id},
         )
         if value is None:
-            await session.execute(
+            await scoped.execute(
                 sa_text("DELETE FROM user_budget_config WHERE user_id = :user_id"),
                 {"user_id": validated_user_id},
             )
             stored_value = None
         else:
-            result = await session.execute(
+            result = await scoped.execute(
                 sa_text(
                     """
                     INSERT INTO user_budget_config (user_id, monthly_budget_usd, updated_by_user_id, updated_at)
@@ -120,7 +130,7 @@ async def set_user_monthly_budget(
             stored_value = result.scalar_one()
         if old_value != stored_value:
             await audit_budget_change(
-                session,
+                scoped,
                 resource_type="user_budget",
                 resource_id=validated_user_id,
                 actor_id=updated_by,
@@ -129,7 +139,6 @@ async def set_user_monthly_budget(
                 old_value={"monthly_budget_usd": str(old_value)} if old_value is not None else None,
                 new_value={"monthly_budget_usd": str(stored_value)} if stored_value is not None else None,
             )
-        await session.commit()
     logger.info(
         f"User monthly budget updated: user_id={validated_user_id} value={stored_value} by={updated_by}",
         event="user_budget.updated",

@@ -219,7 +219,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M88-guardrail-status-commits-before-answer",
         "framework/guardrails/prompt_block.py",
-        "                session=session,\n",
+        "                session=scoped,\n",
         "",
         "A failed answer replacement leaves a durable applied guardrail status from a separate transaction.",
         (

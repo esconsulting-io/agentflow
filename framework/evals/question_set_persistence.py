@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
@@ -18,6 +19,10 @@ from framework.evals.datasets import EvaluationQuestionInput
 from framework.evals.persistence_ids import evaluation_fingerprint, new_evaluation_id
 from framework.evals.run_builder import turn_rows
 from framework.utils.datetime_utils import utc_now_aware
+from framework.utils.db_session import session_scope, write_scope
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 
 @dataclass(frozen=True)
@@ -85,10 +90,14 @@ def _check_question_set_create_receipt(receipt: EvaluationQuestionSetCreateRecei
 
 
 async def replay_question_set_create(
-    *, owner_user_id: str, idempotency_key: str, question_set: EvaluationQuestionSetInput
+    *,
+    owner_user_id: str,
+    idempotency_key: str,
+    question_set: EvaluationQuestionSetInput,
+    session: AsyncSession | None = None,
 ) -> str | None:
-    async with (await get_database()).async_session_factory() as session:
-        receipt = await session.get(EvaluationQuestionSetCreateReceipt, (owner_user_id, idempotency_key))
+    async with session_scope(await get_database(), session) as scoped:
+        receipt = await scoped.get(EvaluationQuestionSetCreateReceipt, (owner_user_id, idempotency_key))
         if receipt is None:
             return None
         return _check_question_set_create_receipt(receipt, _question_set_create_fingerprint(question_set))
@@ -99,17 +108,23 @@ async def create_question_set(
     owner_user_id: str,
     question_set: EvaluationQuestionSetInput,
     idempotency_key: str | None = None,
+    session: AsyncSession | None = None,
 ) -> str:
-    """Persist one reusable question set and arbitrate keyed creates in PostgreSQL."""
+    """Persist one reusable question set and arbitrate keyed creates in PostgreSQL.
+
+    A caller that passes ``session`` joins its open transaction and owns the commit.
+    """
     if idempotency_key is None:
-        return (await create_question_sets(owner_user_id=owner_user_id, question_sets=[question_set]))[0]
+        return (await create_question_sets(owner_user_id=owner_user_id, question_sets=[question_set], session=session))[
+            0
+        ]
     if not question_set.name or not question_set.questions:
         raise ValueError("Evaluation question sets must contain a name and at least one question")
 
     fingerprint = _question_set_create_fingerprint(question_set)
     question_set_id = new_evaluation_id("question_set")
-    async with (await get_database()).async_session_factory() as session, session.begin():
-        claimed = await session.scalar(
+    async with write_scope(await get_database(), session) as scoped:
+        claimed = await scoped.scalar(
             pg_insert(EvaluationQuestionSetCreateReceipt)
             .values(
                 owner_user_id=owner_user_id,
@@ -121,24 +136,29 @@ async def create_question_set(
             .returning(EvaluationQuestionSetCreateReceipt.owner_user_id)
         )
         if claimed is None:
-            receipt = await session.get(EvaluationQuestionSetCreateReceipt, (owner_user_id, idempotency_key))
+            receipt = await scoped.get(EvaluationQuestionSetCreateReceipt, (owner_user_id, idempotency_key))
             if receipt is None:
                 raise RuntimeError("The question set create receipt disappeared.")
             return _check_question_set_create_receipt(receipt, fingerprint)
 
-        session.add(_new_question_set_row(question_set_id, owner_user_id, question_set, utc_now_aware()))
+        scoped.add(_new_question_set_row(question_set_id, owner_user_id, question_set, utc_now_aware()))
     return question_set_id
 
 
-async def create_question_sets(*, owner_user_id: str, question_sets: Sequence[EvaluationQuestionSetInput]) -> list[str]:
-    """Persist multiple reusable question sets in one transaction."""
+async def create_question_sets(
+    *,
+    owner_user_id: str,
+    question_sets: Sequence[EvaluationQuestionSetInput],
+    session: AsyncSession | None = None,
+) -> list[str]:
+    """Persist multiple reusable question sets in one transaction (the caller's, when it passes ``session``)."""
     if not question_sets or any(not question_set.name or not question_set.questions for question_set in question_sets):
         raise ValueError("Evaluation question sets must contain a name and at least one question")
 
     now = utc_now_aware()
     question_set_ids = [new_evaluation_id("question_set") for _ in question_sets]
-    async with (await get_database()).async_session_factory() as session, session.begin():
-        session.add_all(
+    async with write_scope(await get_database(), session) as scoped:
+        scoped.add_all(
             _new_question_set_row(question_set_id, owner_user_id, question_set, now)
             for question_set_id, question_set in zip(question_set_ids, question_sets, strict=True)
         )

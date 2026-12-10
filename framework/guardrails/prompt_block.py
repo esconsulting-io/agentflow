@@ -58,6 +58,7 @@ from framework.services.tenant_llm_service import TenantModelPolicy, get_tenant_
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.async_tasks import bounded_gather, fire_and_forget
 from framework.utils.datetime_utils import utc_now_aware
+from framework.utils.db_session import session_scope, write_scope
 
 logger = get_logger()
 
@@ -175,6 +176,7 @@ async def resolve_prompt_guardrail_turn(
     conversation_id: str | None,
     message_id: str | None,
     prior_history: Sequence[Mapping[str, Any]],
+    session: AsyncSession | None = None,
 ) -> PromptGuardrailTurn:
     """Narrow ``plan`` to one input by cadence and collect the dialogue its prompt guardrails see.
 
@@ -199,9 +201,8 @@ async def resolve_prompt_guardrail_turn(
         )
     if not plan.needs_user_message_number() and not _reads_dialogue(plan):
         return PromptGuardrailTurn(plan=plan, dialogue=())
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        message_seq = await session.scalar(
+    async with session_scope(await get_database(), session) as scoped:
+        message_seq = await scoped.scalar(
             select(ConversationPart.seq).where(
                 ConversationPart.id == message_id,
                 ConversationPart.conversation_id == conversation_id,
@@ -213,7 +214,7 @@ async def resolve_prompt_guardrail_turn(
         turn_plan = plan
         if plan.needs_user_message_number():
             user_messages = (
-                await session.execute(
+                await scoped.execute(
                     select(func.count()).where(
                         ConversationPart.conversation_id == conversation_id,
                         ConversationPart.part_type == "user",
@@ -226,7 +227,7 @@ async def resolve_prompt_guardrail_turn(
         if not _reads_dialogue(turn_plan):
             return PromptGuardrailTurn(plan=turn_plan, dialogue=())
         rows = (
-            await session.execute(
+            await scoped.execute(
                 select(
                     ConversationPart.part_type,
                     func.left(ConversationPart.content, GUARDRAIL_DIALOGUE_MESSAGE_MAX_CHARS),
@@ -434,10 +435,9 @@ async def apply_prompt_guardrail_block(
     return GuardrailEvaluationStatus.BLOCKED_NOT_APPLIED
 
 
-async def _target_is_latest_visible_user(job: PromptGuardrailJob) -> bool:
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        latest_user = await _latest_visible_user_row(session, job.conversation_id)
+async def _target_is_latest_visible_user(job: PromptGuardrailJob, *, session: AsyncSession | None = None) -> bool:
+    async with session_scope(await get_database(), session) as scoped:
+        latest_user = await _latest_visible_user_row(scoped, job.conversation_id)
     return (
         latest_user is not None
         and cast(str, latest_user.id) == job.message_id
@@ -449,19 +449,25 @@ async def _replace_or_insert_blocked_assistant_part(
     job: PromptGuardrailJob,
     verdict: GuardrailEvaluation,
     replacement_message: str,
+    *,
+    session: AsyncSession | None = None,
 ) -> bool:
+    """Apply the block to every target in one transaction, then notify the stream once it commits.
+
+    A caller that passes ``session`` joins its open transaction and must notify the stream after it commits.
+    """
     db = await get_database()
     now = utc_now_aware()
 
-    async with db.async_session_factory() as session, session.begin():
-        lock_result = await session.execute(
+    async with write_scope(db, session) as scoped:
+        lock_result = await scoped.execute(
             text("SELECT id FROM conversations WHERE id = :conversation_id FOR UPDATE"),
             {"conversation_id": job.conversation_id},
         )
         if lock_result.first() is None:
             return False
 
-        latest_user = await _latest_visible_user_row(session, job.conversation_id)
+        latest_user = await _latest_visible_user_row(scoped, job.conversation_id)
         if latest_user is None:
             return False
         latest_user_id = cast(str, latest_user.id)
@@ -477,7 +483,7 @@ async def _replace_or_insert_blocked_assistant_part(
                 evaluation_key=PROMPT_BACKGROUND_EVALUATION_KEY,
                 expected_status=GuardrailEvaluationStatus.BLOCK_APPLYING,
                 evaluation_updates={"status": GuardrailEvaluationStatus.BLOCKED},
-                session=session,
+                session=scoped,
             )
             if applied is None:
                 return False
@@ -487,7 +493,7 @@ async def _replace_or_insert_blocked_assistant_part(
         # the remaining variants on screen with unscreened content.
         for target_root_call_id, target_assistant_seq in job.all_targets:
             await _apply_block_to_target(
-                session,
+                scoped,
                 job=job,
                 verdict=verdict,
                 replacement_message=replacement_message,
@@ -495,9 +501,10 @@ async def _replace_or_insert_blocked_assistant_part(
                 target_assistant_seq=target_assistant_seq,
                 now=now,
             )
-        await _bump_conversation_for_visible_guardrail_block(session, job.conversation_id, now)
+        await _bump_conversation_for_visible_guardrail_block(scoped, job.conversation_id, now)
 
-    await _notify_guardrail_block_applied(job)
+    if session is None:
+        await _notify_guardrail_block_applied(job)
     return True
 
 

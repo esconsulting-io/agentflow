@@ -1,8 +1,11 @@
 """Durable native decisions use the existing batch claims, items and cancellation registry."""
 
+from __future__ import annotations
+
 import asyncio
 import hashlib
 import json
+from typing import TYPE_CHECKING
 from uuid import NAMESPACE_URL, uuid5
 
 import sqlalchemy as sa
@@ -35,7 +38,11 @@ from framework.execution.scoped_runtime import capture_runtime_model_policy_over
 from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
 from framework.observability.usage_context import LLMUsageContext
 from framework.security.redaction import redact_text
+from framework.utils.db_session import write_scope
 from framework.utils.encryption import get_encryption_service
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 
 class DecisionConflict(ValueError):
@@ -121,8 +128,8 @@ async def cancel_decision_request(request_id: str, principal: AuthenticatedPrinc
             model_policy_overlay=capture_runtime_model_policy_overlay(principal),
             runtime_scope_snapshot=RuntimeScopeSnapshot.capture(principal),
         )
-        database = await get_database()
-        async with database.async_session_factory() as session, session.begin():
+        # Boundary: the suppressed job commits before the cancellation below is broadcast.
+        async with write_scope(await get_database(), None) as session:
             await store.create_job_in_session(
                 session, job_id=job_id, user_id=principal.user_id, items=[], metadata=metadata
             )
@@ -240,11 +247,14 @@ async def submit_decisions(
     return await decision_status(job_id, principal)
 
 
-async def _claim_items(ownership: store.BatchJobOwnership, indexes: list[int]) -> set[int]:
-    database = await get_database()
-    async with database.async_session_factory() as session, session.begin():
-        await store.lock_processing_claim_in_session(session, ownership)
-        rows = await session.execute(
+async def _claim_items(
+    ownership: store.BatchJobOwnership, indexes: list[int], *, session: AsyncSession | None = None
+) -> set[int]:
+    """Mark pending items processing under the job's claim. The worker loop passes no session, so each claim
+    commits before its item reaches the provider."""
+    async with write_scope(await get_database(), session) as scoped:
+        await store.lock_processing_claim_in_session(scoped, ownership)
+        rows = await scoped.execute(
             sa.text(
                 "UPDATE batch_job_items SET status='processing' WHERE job_id=:job AND item_index=ANY(:indexes) "
                 "AND status='pending' RETURNING item_index"

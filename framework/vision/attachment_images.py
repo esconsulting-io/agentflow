@@ -26,7 +26,7 @@ import hashlib
 import json
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from botocore.exceptions import BotoCoreError, ClientError
 from sqlalchemy.exc import SQLAlchemyError
@@ -35,7 +35,7 @@ from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.attachments import ingestion as attachment_ingestion, resolve as attachment_resolve
 from framework.attachments.policy import MAX_ATTACHMENT_FILE_COUNT, validate_attachment_file_id
 from framework.context.tool_context import get_tenant_id
-from framework.database.connection import get_async_session
+from framework.database.connection import tenant_session_scope
 from framework.document_parsing.native_parser import read_native_document
 from framework.llm.model_registry import get_model_provider, supports_vision
 from framework.logging.enhanced_logger import get_logger
@@ -44,6 +44,9 @@ from framework.utils.async_tasks import bounded_gather
 from framework.vision.content_parts import ATTACHMENT_IMAGE_PART_TYPE
 from framework.vision.message_formatter import is_ready_vision_file
 from framework.vision.types import MAX_IMAGE_SIZE, PROVIDER_IMAGE_BUDGETS, ProviderImageBudget
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = get_logger()
 
@@ -282,13 +285,15 @@ async def _with_one_retry(operation: Any, *, event: str, data: dict[str, Any]) -
     raise AssertionError("unreachable")
 
 
-async def _metadata_by_file_id(file_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
+async def _metadata_by_file_id(
+    file_ids: Sequence[str], *, session: AsyncSession | None = None
+) -> dict[str, dict[str, Any]]:
     found: dict[str, dict[str, Any]] = {}
-    async with get_async_session() as session:
+    async with tenant_session_scope(session) as scoped:
         for start in range(0, len(file_ids), MAX_ATTACHMENT_FILE_COUNT):
             found.update(
                 await attachment_ingestion.get_attachment_metadata_by_ids(
-                    list(file_ids[start : start + MAX_ATTACHMENT_FILE_COUNT]), session=session
+                    list(file_ids[start : start + MAX_ATTACHMENT_FILE_COUNT]), session=scoped
                 )
             )
     return found
