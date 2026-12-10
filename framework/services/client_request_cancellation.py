@@ -23,7 +23,7 @@ from framework.batch.subtree_cancellation import (
 from framework.cancellation import OperationCancelled, deliver_call_cancellation, wait_for_call_inactive
 from framework.context.tool_context import get_auth_principal, get_tenant_id, get_user_id
 from framework.database._grants_mixin import _GrantsMixin
-from framework.database.connection import get_async_session
+from framework.database.connection import tenant_write_scope
 from framework.database.migration_models import (
     BatchJob,
     ClientRequestCancellationFence,
@@ -160,7 +160,13 @@ async def _lock_existing_fence(session: AsyncSession, scope: ClientRequestScope)
 
 
 async def admit_client_request_root(
-    *, client_call_id: str, scope_id: str, conversation_id: str, root_call_id: str, agent_id: str
+    *,
+    client_call_id: str,
+    scope_id: str,
+    conversation_id: str,
+    root_call_id: str,
+    agent_id: str,
+    session: AsyncSession | None = None,
 ) -> ClientRequestAdmission:
     """Register the actual authorized server root before its producer does executable work.
 
@@ -174,11 +180,11 @@ async def admit_client_request_root(
     for value in (conversation_id, root_call_id, agent_id):
         if not isinstance(value, str) or not value or value != value.strip() or len(value) > 255:
             raise ValueError("Client-request admission requires exact server execution coordinates")
-    async with get_async_session() as session:
+    async with tenant_write_scope(session) as write_session:
         # Request admission already serializes its conversation. Acquire that
         # same row before the fence. Stop commits/releases the fence before
         # ever awaiting cancellation or taking conversation/job locks.
-        conversation = await session.scalar(
+        conversation = await write_session.scalar(
             sa.select(Conversation.id)
             .where(
                 Conversation.id == conversation_id,
@@ -193,11 +199,11 @@ async def admit_client_request_root(
         )
         if conversation is None:
             raise PermissionError("Client-request execution is not writable in the selected scope")
-        fence = await _lock_fence(session, scope)
+        fence = await _lock_fence(write_session, scope)
         if fence.stop_requested_at is not None:
             raise ClientRequestSuppressed(root_call_id, terminal_outcome=TERMINAL_OUTCOME_USER_STOPPED)
         admission = ClientRequestAdmission(uuid4(), scope, conversation_id, root_call_id, agent_id)
-        session.add(
+        write_session.add(
             ClientRequestExecutionAdmission(
                 id=admission.id,
                 fence_id=scope.fence_id,
@@ -206,20 +212,20 @@ async def admit_client_request_root(
                 agent_id=agent_id,
             )
         )
-        await session.commit()
         return admission
 
 
-async def prepare_client_request_scope(client_call_id: str) -> PreparedClientRequestScope:
+async def prepare_client_request_scope(
+    client_call_id: str, *, session: AsyncSession | None = None
+) -> PreparedClientRequestScope:
     """Inspect the actual authenticated owner/namespace before any executable root exists."""
     scope = current_client_request_scope(client_call_id)
     principal = get_auth_principal()
     if principal is None:
         raise PermissionError("Client-request preparation requires an authenticated execution identity")
-    async with get_async_session() as session:
-        fence = await _lock_fence(session, scope)
+    async with tenant_write_scope(session) as write_session:
+        fence = await _lock_fence(write_session, scope)
         accepting = fence.stop_requested_at is None
-        await session.commit()
     return PreparedClientRequestScope(
         protocol="durable_v1",
         scope_id=scope.fence_id,
@@ -232,7 +238,9 @@ async def prepare_client_request_scope(client_call_id: str) -> PreparedClientReq
     )
 
 
-async def begin_client_request_execution(admission: ClientRequestAdmission) -> None:
+async def begin_client_request_execution(
+    admission: ClientRequestAdmission, *, session: AsyncSession | None = None
+) -> None:
     """Cross the executable-effect boundary under the exact durable fence.
 
     A closed admission with no such marker is suppressed before work. Neither
@@ -242,9 +250,9 @@ async def begin_client_request_execution(admission: ClientRequestAdmission) -> N
     current = current_client_request_scope(admission.scope.client_call_id)
     if current != admission.scope:
         raise PermissionError("Client-request admission does not match the authenticated scope")
-    async with get_async_session() as session:
-        fence = await _lock_existing_fence(session, current)
-        row = await session.scalar(
+    async with tenant_write_scope(session) as write_session:
+        fence = await _lock_existing_fence(write_session, current)
+        row = await write_session.scalar(
             sa.select(ClientRequestExecutionAdmission)
             .where(
                 ClientRequestExecutionAdmission.fence_id == current.fence_id,
@@ -263,16 +271,17 @@ async def begin_client_request_execution(admission: ClientRequestAdmission) -> N
             raise ValueError("A drained client-request producer cannot begin executable work")
         if row.execution_started_at is None:
             row.execution_started_at = sa.func.now()
-        await session.commit()
 
 
-async def record_client_request_producer_drained(admission: ClientRequestAdmission) -> None:
+async def record_client_request_producer_drained(
+    admission: ClientRequestAdmission, *, session: AsyncSession | None = None
+) -> None:
     """Private producer cleanup: never infer completion from time or run status."""
     current = current_client_request_scope(admission.scope.client_call_id)
     if current != admission.scope:
         raise PermissionError("Client-request admission does not match the authenticated scope")
-    async with get_async_session() as session:
-        result = await session.execute(
+    async with tenant_write_scope(session) as write_session:
+        result = await write_session.execute(
             sa.update(ClientRequestExecutionAdmission)
             .where(
                 ClientRequestExecutionAdmission.id == admission.id,
@@ -285,7 +294,6 @@ async def record_client_request_producer_drained(admission: ClientRequestAdmissi
         )
         if cast(CursorResult[Any], result).rowcount != 1:  # stub: AsyncSession.execute drops CursorResult
             raise ValueError("Client-request producer drain has no matching admission")
-        await session.commit()
 
 
 async def _record_client_request_stop(
@@ -296,10 +304,11 @@ async def _record_client_request_stop(
     client_call_id: str,
     execution_principal_id: str,
     authority: Literal["owner", "tenant_admin"],
+    session: AsyncSession | None = None,
 ) -> tuple[ClientRequestScope, PrincipalRef]:
     """Lock the prepared fence in the authorized namespace and commit its Stop suppression."""
-    async with get_async_session() as session:
-        fence = await session.scalar(
+    async with tenant_write_scope(session) as write_session:
+        fence = await write_session.scalar(
             sa.select(ClientRequestCancellationFence)
             .where(
                 ClientRequestCancellationFence.id == scope_id,
@@ -337,7 +346,6 @@ async def _record_client_request_stop(
             fence.stop_authority = authority
         # Release suppression before touching jobs or delivering cancellation.
         # Admission uses conversation -> fence, so Stop never inverts that lock order.
-        await session.commit()
     return scope, execution_actor
 
 
@@ -631,51 +639,17 @@ async def cancel_client_request_scope(
             "authority": authority,
         },
     )
-    admission = ClientRequestExecutionAdmission
-    unknown = False
     stop_ids: dict[UUID, str] = {}
     expected_configs: dict[UUID, dict[str, Any]] = {}
-    async with get_async_session() as session:
-        await _lock_existing_fence(session, scope)
-        query = sa.select(admission).where(
-            admission.fence_id == scope.fence_id,
-            admission.stop_confirmed_at.is_(None),
-        )
-        if after_admission_id is not None:
-            query = query.where(admission.id > after_admission_id)
-        scanned = list(
-            (await session.scalars(query.order_by(admission.id).limit(_STOP_PAGE_SIZE + 1).with_for_update())).all()
-        )
-        rows = scanned[:_STOP_PAGE_SIZE]
-        next_id = str(rows[-1].id) if len(scanned) > _STOP_PAGE_SIZE else None
-        if rows:
-            await _suppress_admitted_client_runs(session, scope, rows)
-        prior_jobs = await _load_prior_client_stop_jobs(session, scope, rows)
-        new_stops, new_admissions, plan_unknown = _plan_client_request_stops(
-            rows, scope, prior_jobs, stop_ids=stop_ids, expected_configs=expected_configs
-        )
-        unknown = unknown or plan_unknown
-        if new_stops:
-            await _link_new_client_request_stops(session, scope, new_stops, new_admissions, stop_ids)
-        await session.commit()
-        # The existing tenant batch worker owns delivery of these queued jobs.
-        # Do not fan out a second worker per row from the HTTP request.
-
+    rows, next_id, unknown = await _queue_client_request_stop_page(
+        scope, after_admission_id=after_admission_id, stop_ids=stop_ids, expected_configs=expected_configs
+    )
     inactive_ids, delivery_unknown = await _deliver_client_request_stops(rows, scope)
     unknown = unknown or delivery_unknown
-
-    async with get_async_session() as session:
-        outcomes = await read_subtree_cancellation_results(session, list(stop_ids.values()), user_id=scope.user_id)
-        proven, proof_unknown = _proven_client_request_stops(
-            rows, inactive_ids, stop_ids=stop_ids, outcomes=outcomes, expected_configs=expected_configs
-        )
-        unknown = unknown or proof_unknown
-        if proven:
-            await _confirm_proven_client_request_stops(session, scope, proven)
-        pending = await session.scalar(
-            sa.select(sa.exists().where(admission.fence_id == scope.fence_id, admission.stop_confirmed_at.is_(None)))
-        )
-        await session.commit()
+    pending, proof_unknown = await _confirm_client_request_stop_page(
+        scope, rows, inactive_ids, stop_ids=stop_ids, expected_configs=expected_configs
+    )
+    unknown = unknown or proof_unknown
     status: Literal["STOPPING", "STOPPED", "UNKNOWN"]
     if not config_settings.REDIS_URL or (pending and unknown):
         status = "UNKNOWN"
@@ -697,3 +671,70 @@ async def cancel_client_request_scope(
         confirmed=status == "STOPPED",
         next_admission_id=next_id,
     )
+
+
+async def _queue_client_request_stop_page(
+    scope: ClientRequestScope,
+    *,
+    after_admission_id: UUID | None,
+    stop_ids: dict[UUID, str],
+    expected_configs: dict[UUID, dict[str, Any]],
+    session: AsyncSession | None = None,
+) -> tuple[list[ClientRequestExecutionAdmission], str | None, bool]:
+    """Suppress one page of open admissions and queue their Stop jobs; return the page, its cursor and ``unknown``.
+
+    Fills ``stop_ids`` and ``expected_configs``. A caller that passes ``session`` commits before delivering.
+    """
+    admission = ClientRequestExecutionAdmission
+    async with tenant_write_scope(session) as write_session:
+        await _lock_existing_fence(write_session, scope)
+        query = sa.select(admission).where(
+            admission.fence_id == scope.fence_id,
+            admission.stop_confirmed_at.is_(None),
+        )
+        if after_admission_id is not None:
+            query = query.where(admission.id > after_admission_id)
+        scanned = list(
+            (
+                await write_session.scalars(query.order_by(admission.id).limit(_STOP_PAGE_SIZE + 1).with_for_update())
+            ).all()
+        )
+        rows = scanned[:_STOP_PAGE_SIZE]
+        next_id = str(rows[-1].id) if len(scanned) > _STOP_PAGE_SIZE else None
+        if rows:
+            await _suppress_admitted_client_runs(write_session, scope, rows)
+        prior_jobs = await _load_prior_client_stop_jobs(write_session, scope, rows)
+        new_stops, new_admissions, unknown = _plan_client_request_stops(
+            rows, scope, prior_jobs, stop_ids=stop_ids, expected_configs=expected_configs
+        )
+        if new_stops:
+            await _link_new_client_request_stops(write_session, scope, new_stops, new_admissions, stop_ids)
+        # The existing tenant batch worker owns delivery of these queued jobs.
+        # Do not fan out a second worker per row from the HTTP request.
+    return rows, next_id, unknown
+
+
+async def _confirm_client_request_stop_page(
+    scope: ClientRequestScope,
+    rows: list[ClientRequestExecutionAdmission],
+    inactive_ids: set[UUID],
+    *,
+    stop_ids: dict[UUID, str],
+    expected_configs: dict[UUID, dict[str, Any]],
+    session: AsyncSession | None = None,
+) -> tuple[bool, bool]:
+    """Confirm the page's proven Stops; return whether any admission is still pending and whether proof is unknown."""
+    admission = ClientRequestExecutionAdmission
+    async with tenant_write_scope(session) as write_session:
+        outcomes = await read_subtree_cancellation_results(
+            write_session, list(stop_ids.values()), user_id=scope.user_id
+        )
+        proven, proof_unknown = _proven_client_request_stops(
+            rows, inactive_ids, stop_ids=stop_ids, outcomes=outcomes, expected_configs=expected_configs
+        )
+        if proven:
+            await _confirm_proven_client_request_stops(write_session, scope, proven)
+        pending = await write_session.scalar(
+            sa.select(sa.exists().where(admission.fence_id == scope.fence_id, admission.stop_confirmed_at.is_(None)))
+        )
+    return bool(pending), proof_unknown

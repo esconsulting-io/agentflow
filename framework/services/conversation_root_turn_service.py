@@ -18,7 +18,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.bounded_transaction import TimeoutProfile, apply_profile
-from framework.database.connection import get_async_session, resolved_tenant_name
+from framework.database.connection import resolved_tenant_name, tenant_write_scope
 from framework.database.migration_models import ConversationRootTurnLease
 from framework.execution.root_turn_authority import (
     RootTurnAuthority,
@@ -68,9 +68,10 @@ def _matches(authority: RootTurnAuthority):
     )
 
 
-async def _bound_transaction(session: AsyncSession) -> None:
-    """Bound a transaction this module owns end to end."""
-    await apply_profile(session, TimeoutProfile.OWNED_WRITE)
+async def _bound_transaction(session: AsyncSession, *, joined: bool) -> None:
+    """Bound a transaction this module owns end to end; a joined transaction keeps its caller's bounds."""
+    if not joined:
+        await apply_profile(session, TimeoutProfile.OWNED_WRITE)
 
 
 async def acquire_root_turn(
@@ -80,10 +81,12 @@ async def acquire_root_turn(
     run_id: str | None = None,
     approval_resume_job_id: str | None = None,
     continuation_job_id: str | None = None,
+    session: AsyncSession | None = None,
 ) -> RootTurnGrant | None:
     """Acquire once; return None when an unexpired owner already holds the turn.
 
-    ``run_id`` binds the admitted run to the new generation in the same transaction.
+    ``run_id`` binds the admitted run to the new generation in the same transaction. A caller that passes
+    ``session`` joins its open transaction and owns the commit; the grant takes effect only once it commits.
     """
     require_root_turn_identity(conversation_id)
     require_root_turn_identity(attempt_id)
@@ -125,17 +128,17 @@ async def acquire_root_turn(
         .returning(_LEASE.c.generation)
     )
     with root_turn_authority_errors():
-        async with get_async_session() as session, session.begin():
-            await _bound_transaction(session)
+        async with tenant_write_scope(session) as write_session:
+            await _bound_transaction(write_session, joined=session is not None)
             from framework.batch.job_store import current_job_claim  # noqa: PLC0415  # LAYER-1: cycle with job_store
 
             actual_claim = current_job_claim()
             if actual_claim is not None:
-                await fence_active_job_claim_in_session(session, actual_claim)
+                await fence_active_job_claim_in_session(write_session, actual_claim)
             # A rejected UPSERT still locks the conflicting row. Busy waiters must
             # not queue those locks ahead of the current owner's fenced writes.
             current = (
-                await session.execute(
+                await write_session.execute(
                     sa.select(
                         _LEASE.c.owner_id.is_not(None),
                         _LEASE.c.expires_at > sa.func.clock_timestamp(),
@@ -144,12 +147,12 @@ async def acquire_root_turn(
             ).first()
             if current is not None and current[0] and current[1]:
                 return None
-            generation = await session.scalar(statement)
+            generation = await write_session.scalar(statement)
             if generation is None:
                 return None
             if approval_resume_job_id is not None and run_id is not None:
                 run_root_call_id = await resume_root_writer_for_approval_in_session(
-                    session,
+                    write_session,
                     RootTurnAuthority(conversation_id, owner_id, generation, attempt_id, tenant),
                     run_id,
                     approval_resume_job_id,
@@ -158,7 +161,7 @@ async def acquire_root_turn(
                 if current is None or not current[0]:
                     raise RootTurnAuthorityLost("Foreground continuation requires an expired actual owner")
                 run_root_call_id = await resume_root_writer_for_continuation_in_session(
-                    session,
+                    write_session,
                     RootTurnAuthority(conversation_id, owner_id, generation, attempt_id, tenant),
                     run_id,
                     continuation_job_id,
@@ -166,7 +169,7 @@ async def acquire_root_turn(
             elif run_id is not None:
                 bound = (
                     (
-                        await session.execute(
+                        await write_session.execute(
                             sa.text(
                                 "UPDATE conversation_runs SET root_turn_generation=:generation "
                                 "WHERE id=:run_id AND conversation_id=:conversation_id "
@@ -183,12 +186,12 @@ async def acquire_root_turn(
                 run_root_call_id = bound["root_call_id"]
 
                 await register_root_writer_in_session(
-                    session,
+                    write_session,
                     RootTurnAuthority(conversation_id, owner_id, generation, attempt_id, tenant),
                     run_id,
                     run_root_call_id,
                 )
-            conversation_metadata = await session.scalar(
+            conversation_metadata = await write_session.scalar(
                 sa.text("SELECT extra_metadata FROM conversations WHERE id=:conversation_id"),
                 {"conversation_id": conversation_id},
             )
@@ -201,19 +204,19 @@ async def acquire_root_turn(
     )
 
 
-async def renew_root_turn(authority: RootTurnAuthority) -> None:
+async def renew_root_turn(authority: RootTurnAuthority, *, session: AsyncSession | None = None) -> None:
     """An expired owner cannot resurrect itself, even before takeover."""
     require_root_turn_authority(authority)
     with root_turn_authority_errors():
-        async with get_async_session() as session, session.begin():
-            await _bound_transaction(session)
+        async with tenant_write_scope(session) as write_session:
+            await _bound_transaction(write_session, joined=session is not None)
             # Lock first so the expiry check below runs after any wait behind fenced writers.
-            await session.execute(
+            await write_session.execute(
                 sa.select(_LEASE.c.conversation_id)
                 .where(_LEASE.c.conversation_id == authority.conversation_id)
                 .with_for_update()
             )
-            renewed = await session.scalar(
+            renewed = await write_session.scalar(
                 sa.update(_LEASE)
                 .where(
                     _matches(authority),
@@ -226,13 +229,13 @@ async def renew_root_turn(authority: RootTurnAuthority) -> None:
                 raise RootTurnAuthorityLost("Root-turn lease was expired or replaced")
 
 
-async def release_root_turn(authority: RootTurnAuthority) -> None:
+async def release_root_turn(authority: RootTurnAuthority, *, session: AsyncSession | None = None) -> None:
     """Revoke this exact owner's authority while retaining its generation."""
     require_root_turn_authority(authority)
     with root_turn_authority_errors():
-        async with get_async_session() as session, session.begin():
-            await _bound_transaction(session)
-            released = await session.scalar(
+        async with tenant_write_scope(session) as write_session:
+            await _bound_transaction(write_session, joined=session is not None)
+            released = await write_session.scalar(
                 sa.update(_LEASE)
                 .where(_matches(authority))
                 .values(

@@ -4,18 +4,23 @@ This is a scalar checkpoint, not permission to replay a tool or external effect.
 Native event waits retain their stronger slot/participant-specific checkpoint.
 """
 
+from __future__ import annotations
+
 from collections.abc import Mapping
 import json
 from types import MappingProxyType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import sqlalchemy as sa
 
 from framework.agents._models import _RunState
 from framework.batch.job_store import BatchJobClaimLost, BatchJobOwnership, sub_agent_async_job_id
 from framework.context.tool_context import get_agent_id, get_tenant_id, get_user_id
-from framework.database.connection import get_async_session
+from framework.database.connection import tenant_session_scope, tenant_write_scope
 from framework.execution.delegation_events import DelegationResumeState
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 
 def _scope() -> dict[str, str]:
@@ -49,7 +54,12 @@ def _saved_checkpoint(value: Any) -> tuple[str, Mapping[str, int | bool]]:
 
 
 async def save_delegated_turn_checkpoint(
-    claim: BatchJobOwnership, *, conversation_id: str, call_id: str, checkpoint: Mapping[str, int | bool]
+    claim: BatchJobOwnership,
+    *,
+    conversation_id: str,
+    call_id: str,
+    checkpoint: Mapping[str, int | bool],
+    session: AsyncSession | None = None,
 ) -> None:
     """One short fenced transaction per boundary; identical state locks without a JSONB rewrite."""
     agent_id = get_agent_id()
@@ -58,9 +68,9 @@ async def save_delegated_turn_checkpoint(
     # Version 5 additionally represents a first-round pre-output refund at turn zero. Native waits keep writing v4.
     saved = {"version": 1, "executing_agent_id": agent_id, "budget": {**checkpoint, "version": 5}}
     _saved_checkpoint(saved)
-    async with get_async_session() as session:
+    async with tenant_write_scope(session) as write_session:
         row = (
-            await session.execute(
+            await write_session.execute(
                 sa.text("""
                 WITH owned AS MATERIALIZED (
                     SELECT id,metadata FROM batch_jobs
@@ -96,14 +106,15 @@ async def save_delegated_turn_checkpoint(
             previous_agent_id, _budget = _saved_checkpoint(row.saved)
             if previous_agent_id != agent_id:
                 raise PermissionError("Delegated checkpoint belongs to another executing agent")
-        await session.commit()
 
 
-async def prepare_delegated_turn_resume(claim: BatchJobOwnership) -> DelegationResumeState | None:
+async def prepare_delegated_turn_resume(
+    claim: BatchJobOwnership, *, session: AsyncSession | None = None
+) -> DelegationResumeState | None:
     """Read only this reclaimed invocation's checkpoint, under its new current claim."""
-    async with get_async_session() as session:
+    async with tenant_session_scope(session) as read_session:
         row = (
-            await session.execute(
+            await read_session.execute(
                 sa.text("""
                 SELECT metadata->'config' ? 'delegated_turn_checkpoint' AS present,
                     metadata #> '{config,delegated_turn_checkpoint}' AS saved,

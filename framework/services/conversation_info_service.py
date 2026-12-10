@@ -4,12 +4,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import Decimal
+from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
 
 from framework.billing.llm_usage_outbox import CURRENT_ACCOUNTING_CONTRACT_VERSION
 from framework.database.connection import get_database
 from framework.database.migration_models import visible_root_message_sql
+from framework.utils.db_session import session_scope
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 
 @dataclass(frozen=True)
@@ -23,7 +28,9 @@ class ConversationInfo:
     duration_seconds: int
 
 
-async def get_conversation_info(conversation_id: str) -> ConversationInfo | None:
+async def get_conversation_info(
+    conversation_id: str, *, session: AsyncSession | None = None
+) -> ConversationInfo | None:
     """Return one conversation summary in one database query."""
     visible_message_predicate = visible_root_message_sql("part")
     statement = sa.text(
@@ -96,10 +103,10 @@ async def get_conversation_info(conversation_id: str) -> ConversationInfo | None
         """  # noqa: S608  # QRY-5[sql-builder]: visible_message_predicate is visible_root_message_sql() over a fixed alias
     )
     db = await get_database()
-    async with db.async_session_factory() as session:
+    async with session_scope(db, session) as read_session:
         row = (
             (
-                await session.execute(
+                await read_session.execute(
                     statement,
                     {
                         "conversation_id": conversation_id,

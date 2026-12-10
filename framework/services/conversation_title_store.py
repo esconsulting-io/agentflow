@@ -1,15 +1,18 @@
 """Durable title ownership and user-message refresh checkpoints."""
 
 from collections.abc import Mapping
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 
-from framework.database.connection import get_async_session
+from framework.database.connection import tenant_session_scope, tenant_write_scope
 from framework.database.migration_models import visible_root_message_sql
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 TITLE_STATE_KEY = "title_generation"
 DEFAULT_TITLE = "New Conversation"
@@ -29,11 +32,13 @@ def validate_title_metadata(metadata: Mapping[str, Any] | None) -> None:
         raise ValueError(f"metadata cannot include reserved title metadata key: {TITLE_STATE_KEY}")
 
 
-async def read_state(conversation_id: str) -> tuple[str | None, TitleState] | None:
-    async with get_async_session() as session:
+async def read_state(
+    conversation_id: str, *, session: "AsyncSession | None" = None
+) -> tuple[str | None, TitleState] | None:
+    async with tenant_session_scope(session) as read_session:
         row = (
             (
-                await session.execute(
+                await read_session.execute(
                     text("SELECT title, extra_metadata->'title_generation' AS state FROM conversations WHERE id=:id"),
                     {"id": conversation_id},
                 )
@@ -54,10 +59,17 @@ _HUMAN_USER_SQL = f"""{visible_root_message_sql("p")}
     AND p.enrichment_data->'regenerated' IS DISTINCT FROM 'true'::jsonb"""
 
 
-async def refresh_seed(conversation_id: str, *, after_seq: int, through_seq: int, interval: int) -> str | None:
+async def refresh_seed(
+    conversation_id: str,
+    *,
+    after_seq: int,
+    through_seq: int,
+    interval: int,
+    session: "AsyncSession | None" = None,
+) -> str | None:
     """Two bounded queries, with at most six messages returned regardless of chat length."""
-    async with get_async_session() as session:
-        count = await session.scalar(
+    async with tenant_session_scope(session) as read_session:
+        count = await read_session.scalar(
             text(f"""
             SELECT count(*) FROM (
                 SELECT 1 FROM conversation_parts p
@@ -71,7 +83,7 @@ async def refresh_seed(conversation_id: str, *, after_seq: int, through_seq: int
             return None
         messages = (
             (
-                await session.execute(
+                await read_session.execute(
                     text(f"""
             SELECT left(p.content, 900) AS content FROM conversation_parts p
             WHERE p.conversation_id=:id AND p.seq<=:through AND {_HUMAN_USER_SQL}
@@ -88,11 +100,19 @@ async def refresh_seed(conversation_id: str, *, after_seq: int, through_seq: int
 
 
 async def write_generated_title(
-    conversation_id: str, title: str, *, user_seq: int | None = None, claim_token: str | None = None
+    conversation_id: str,
+    title: str,
+    *,
+    user_seq: int | None = None,
+    claim_token: str | None = None,
+    session: "AsyncSession | None" = None,
 ) -> bool:
-    """A rename or a newer refresh wins even if this model request finishes later."""
-    async with get_async_session() as session:
-        result = await session.execute(
+    """A rename or a newer refresh wins even if this model request finishes later.
+
+    A caller that passes ``session`` commits the write and notifies the conversation stream after its commit.
+    """
+    async with tenant_write_scope(session) as write_session:
+        result = await write_session.execute(
             text("""
             UPDATE conversations SET title=:title, updated_at=now(),
                 extra_metadata=extra_metadata || jsonb_build_object('title_generation',
@@ -109,8 +129,7 @@ async def write_generated_title(
             {"id": conversation_id, "title": title, "seq": user_seq, "token": claim_token},
         )
         changed = result.scalar_one_or_none() is not None
-        await session.commit()
-    if changed:
+    if changed and session is None:
         await notify_conversation_stream_changed(conversation_id)
     return changed
 
@@ -124,10 +143,13 @@ async def claim_initial_title(conversation_id: str) -> str | None:
     return await _claim_refresh(conversation_id, after_seq=None)
 
 
-async def _claim_refresh(conversation_id: str, *, after_seq: int | None) -> str | None:
+async def _claim_refresh(
+    conversation_id: str, *, after_seq: int | None, session: "AsyncSession | None" = None
+) -> str | None:
+    """A caller that passes ``session`` commits the claim and notifies the conversation stream after its commit."""
     token = uuid4().hex
-    async with get_async_session() as session:
-        result = await session.execute(
+    async with tenant_write_scope(session) as write_session:
+        result = await write_session.execute(
             text("""
             UPDATE conversations SET extra_metadata=extra_metadata || jsonb_build_object('title_generation',
                 (extra_metadata->'title_generation') || jsonb_build_object(
@@ -146,15 +168,15 @@ async def _claim_refresh(conversation_id: str, *, after_seq: int | None) -> str 
             {"id": conversation_id, "after": after_seq, "token": token, "placeholder": DEFAULT_TITLE},
         )
         claimed = result.scalar_one_or_none() is not None
-        await session.commit()
-    if claimed:
+    if claimed and session is None:
         await notify_conversation_stream_changed(conversation_id)
     return token if claimed else None
 
 
-async def release_refresh(conversation_id: str, token: str) -> None:
-    async with get_async_session() as session:
-        result = await session.execute(
+async def release_refresh(conversation_id: str, token: str, *, session: "AsyncSession | None" = None) -> None:
+    """A caller that passes ``session`` commits the release and notifies the conversation stream after its commit."""
+    async with tenant_write_scope(session) as write_session:
+        result = await write_session.execute(
             text("""
             UPDATE conversations SET extra_metadata=extra_metadata || jsonb_build_object('title_generation',
                 (extra_metadata->'title_generation') - 'pending_token' - 'pending_until'),
@@ -165,15 +187,17 @@ async def release_refresh(conversation_id: str, token: str) -> None:
             {"id": conversation_id, "token": token},
         )
         changed = result.scalar_one_or_none() is not None
-        await session.commit()
-    if changed:
+    if changed and session is None:
         await notify_conversation_stream_changed(conversation_id)
 
 
-async def reset_auto_title(conversation_id: str) -> bool:
-    """Reset an automatic placeholder without converting manual or legacy titles."""
-    async with get_async_session() as session:
-        result = await session.execute(
+async def reset_auto_title(conversation_id: str, *, session: "AsyncSession | None" = None) -> bool:
+    """Reset an automatic placeholder without converting manual or legacy titles.
+
+    A caller that passes ``session`` commits the reset and notifies the conversation stream after its commit.
+    """
+    async with tenant_write_scope(session) as write_session:
+        result = await write_session.execute(
             text("""
             UPDATE conversations SET title=:title, updated_at=now()
             WHERE id=:id AND extra_metadata->'title_generation'->>'mode'='auto'
@@ -183,7 +207,6 @@ async def reset_auto_title(conversation_id: str) -> bool:
             {"id": conversation_id, "title": DEFAULT_TITLE},
         )
         changed = result.scalar_one_or_none() is not None
-        await session.commit()
-    if changed:
+    if changed and session is None:
         await notify_conversation_stream_changed(conversation_id)
     return changed

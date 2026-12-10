@@ -30,7 +30,7 @@ from framework.database.base import (
     ConversationRunData,
     PromptBlockDefinition,
 )
-from framework.database.connection import get_async_session, get_database
+from framework.database.connection import get_database, tenant_session_scope, tenant_write_scope
 from framework.database.migration_models import ConversationPart, ConversationRun, PromptBlock, PromptConfig
 from framework.json_types import JsonObject
 from framework.prompts.block_registry import prompt_block_registry
@@ -92,11 +92,11 @@ class AcceptedChatTurnTarget:
 
 
 async def load_failed_turn_retry_target(
-    *, conversation_id: str, message_id: str, user_id: str
+    *, conversation_id: str, message_id: str, user_id: str, session: AsyncSession | None = None
 ) -> AcceptedChatTurnTarget:
     """Read the owned accepted input; start/admission rechecks races before execution."""
-    async with get_async_session() as session:
-        failed = await _latest_run_for_message(session, conversation_id, message_id)
+    async with tenant_session_scope(session) as read_session:
+        failed = await _latest_run_for_message(read_session, conversation_id, message_id)
     reference = {"run_id": failed.id, "root_call_id": failed.root_call_id}
     if failed.user_id != user_id:
         raise FailedTurnRetryRefused("not_callers_turn", **reference)
@@ -108,15 +108,15 @@ async def load_failed_turn_retry_target(
 
 
 async def load_accepted_chat_turn_target(
-    *, conversation_id: str, message_id: str, user_id: str
+    *, conversation_id: str, message_id: str, user_id: str, session: AsyncSession | None = None
 ) -> AcceptedChatTurnTarget:
     """Load exact accepted input for deliberate replacement, independently of terminal outcome.
 
     Regeneration settles active work through normal turn admission; this read
     grants no cancellation or writer authority.
     """
-    async with get_async_session() as session:
-        run = await _latest_run_for_message(session, conversation_id, message_id)
+    async with tenant_session_scope(session) as read_session:
+        run = await _latest_run_for_message(read_session, conversation_id, message_id)
     return _accepted_chat_turn_target(run, user_id=user_id)
 
 
@@ -275,11 +275,15 @@ async def accept_chat_turn(
     run_id: str,
     accepted_request: JsonObject,
     user_started_at: datetime,
+    session: AsyncSession | None = None,
 ) -> JsonObject:
-    """Commit acceptance before attachment I/O/input insertion using the existing run row."""
-    async with get_async_session() as session, session.begin():
-        await _lock_conversation(session, conversation_id)
-        active = await session.scalar(
+    """Commit acceptance before attachment I/O/input insertion using the existing run row.
+
+    A caller that passes ``session`` commits the acceptance and notifies the conversation stream after its commit.
+    """
+    async with tenant_write_scope(session) as write_session:
+        await _lock_conversation(write_session, conversation_id)
+        active = await write_session.scalar(
             sa.select(ConversationRun.id)
             .where(
                 ConversationRun.conversation_id == conversation_id,
@@ -290,7 +294,7 @@ async def accept_chat_turn(
         )
         if active is not None:
             raise FailedTurnRetryInFlight(run_id=active, root_call_id=None)
-        existing_turn = await session.scalar(
+        existing_turn = await write_session.scalar(
             sa.select(ConversationRun.id)
             .where(
                 ConversationRun.conversation_id == conversation_id,
@@ -300,7 +304,7 @@ async def accept_chat_turn(
         )
         if existing_turn is not None:
             raise FailedTurnRetryRefused("accepted_turn_exists", run_id=existing_turn)
-        prior_user_seq = await session.scalar(
+        prior_user_seq = await write_session.scalar(
             sa.select(sa.func.max(ConversationPart.seq)).where(
                 ConversationPart.conversation_id == conversation_id,
                 ConversationPart.part_type == "user",
@@ -310,7 +314,7 @@ async def accept_chat_turn(
             )
         )
         receipt = {
-            **await with_prompt_fingerprint(session, accepted_request),
+            **await with_prompt_fingerprint(write_session, accepted_request),
             "accepted_at": utc_now_aware().isoformat(),
             "user_started_at": user_started_at.isoformat(),
             "prior_user_seq": prior_user_seq,
@@ -327,9 +331,10 @@ async def accept_chat_turn(
             client_call_id=client_call_id,
             accepted_request=receipt,
             run_id=run_id,
-            session=session,
+            session=write_session,
         )
-    await notify_conversation_stream_changed(conversation_id)
+    if session is None:
+        await notify_conversation_stream_changed(conversation_id)
     return receipt
 
 
@@ -350,10 +355,50 @@ async def admit_failed_turn_retry(
 
     Raises ``FailedTurnRetryRefused`` (or a subclass) without writing anything
     when the turn is not the caller's latest failed root turn, its accepted
-    input differs, or a tool it dispatched has no recorded outcome.
+    input differs, or a tool it dispatched has no recorded outcome. After the
+    commit it notifies the conversation stream and supersedes the artifacts of
+    the retired partial output.
+    """
+    admission, retired = await _admit_failed_turn_retry_transaction(
+        conversation_id=conversation_id,
+        message_id=message_id,
+        root_call_id=root_call_id,
+        user_id=user_id,
+        agent_id=agent_id,
+        stream=stream,
+        origin_type=origin_type,
+        client_call_id=client_call_id,
+        accepted_request=accepted_request,
+        run_id=run_id,
+    )
+    await notify_conversation_stream_changed(conversation_id)
+    if retired:
+        await ConversationService._supersede_replaced_part_artifacts(
+            conversation_id, {part_id for part_id, _ in retired}, {call_id for _, call_id in retired if call_id}
+        )
+    return admission
+
+
+async def _admit_failed_turn_retry_transaction(
+    *,
+    conversation_id: str,
+    message_id: str,
+    root_call_id: str,
+    user_id: str,
+    agent_id: str,
+    stream: bool,
+    origin_type: str,
+    client_call_id: str | None,
+    accepted_request: JsonObject,
+    run_id: str,
+    session: AsyncSession | None = None,
+) -> tuple[FailedTurnRetryAdmission, list[tuple[str, str | None]]]:
+    """The admission transaction of :func:`admit_failed_turn_retry`, and the retired ``(part_id, call_id)`` pairs.
+
+    A caller that passes ``session`` commits, then notifies the stream and supersedes the retired parts' artifacts.
     """
     db = await get_database()
-    async with get_async_session() as session, session.begin():
+    async with tenant_write_scope(session) as write_session:
         # Hint only: acquire exact old run scopes before the conversation lock.
         # Every refusal below rolls the tentative revocation back with admission.
         retired_attempts = sa.select(ConversationRun.id, ConversationRun.root_call_id).where(
@@ -362,30 +407,32 @@ async def admit_failed_turn_retry(
             ConversationRun.status == "failed",
             ConversationRun.root_call_id.is_not(None),
         )
-        scope_hint = frozenset((row.id, row.root_call_id) for row in await session.execute(retired_attempts))
+        scope_hint = frozenset((row.id, row.root_call_id) for row in await write_session.execute(retired_attempts))
 
         await revoke_response_writers_in_session(
-            session,
+            write_session,
             conversation_id,
             run_ids=sorted(run_id for run_id, _ in scope_hint),
         )
-        conversation_metadata = await _lock_conversation(session, conversation_id)
-        failed = await _latest_run_for_message(session, conversation_id, message_id)
+        conversation_metadata = await _lock_conversation(write_session, conversation_id)
+        failed = await _latest_run_for_message(write_session, conversation_id, message_id)
         await _require_retryable(
-            session, failed, conversation_id, message_id, user_id, accepted_request, agent_id=agent_id
+            write_session, failed, conversation_id, message_id, user_id, accepted_request, agent_id=agent_id
         )
-        actual_attempts = frozenset((row.id, row.root_call_id) for row in await session.execute(retired_attempts))
+        actual_attempts = frozenset((row.id, row.root_call_id) for row in await write_session.execute(retired_attempts))
         if actual_attempts != scope_hint:
             # Never expand run locks after Conversation: another attempt must be
             # re-admitted through the same lease -> run -> conversation order.
             raise FailedTurnRetryRefused("turn_superseded", run_id=failed.id, root_call_id=failed.root_call_id)
         receipt = failed.metadata[ACCEPTED_REQUEST_METADATA_KEY]
-        user_part = await _require_original_user_part(session, failed, conversation_id, message_id, accepted_request)
+        user_part = await _require_original_user_part(
+            write_session, failed, conversation_id, message_id, accepted_request
+        )
         retired = (
             []
             if user_part is None
             else await _retire_failed_attempt_parts(
-                session,
+                write_session,
                 conversation_id,
                 message_id,
                 user_seq=int(user_part.seq),
@@ -396,7 +443,7 @@ async def admit_failed_turn_retry(
             None
             if user_part is None
             else await db.reserve_conversation_part_seq_block(
-                conversation_id, ConversationService.DEFAULT_SEQ_BLOCK_SIZE, session=session
+                conversation_id, ConversationService.DEFAULT_SEQ_BLOCK_SIZE, session=write_session
             )
         )
         run_id = await start_conversation_run(
@@ -412,14 +459,9 @@ async def admit_failed_turn_retry(
             accepted_request=receipt,
             run_id=run_id,
             retry_of_run_id=failed.id,
-            session=session,
+            session=write_session,
         )
-    await notify_conversation_stream_changed(conversation_id)
-    if retired:
-        await ConversationService._supersede_replaced_part_artifacts(
-            conversation_id, {part_id for part_id, _ in retired}, {call_id for _, call_id in retired if call_id}
-        )
-    return FailedTurnRetryAdmission(
+    admission = FailedTurnRetryAdmission(
         run_id=run_id,
         retry_of_run_id=failed.id,
         user_seq=int(user_part.seq) if user_part is not None else None,
@@ -428,6 +470,7 @@ async def admit_failed_turn_retry(
         else datetime.fromisoformat(receipt["user_started_at"]),
         initial_seq=initial_seq,
     )
+    return admission, retired
 
 
 async def check_failed_turn_retry(
@@ -438,23 +481,24 @@ async def check_failed_turn_retry(
     agent_id: str,
     accepted_request: JsonObject,
     preflight_only: bool = False,
+    session: AsyncSession | None = None,
 ) -> ConversationRunData:
     """Refuse a retry before its response is accepted, with the admission's own rules.
 
     Advisory and read-only: ``admit_failed_turn_retry`` re-validates under the
     conversation lock, so a concurrent change between the two is still refused.
     """
-    async with get_async_session() as session, session.begin():
-        failed = await _latest_run_for_message(session, conversation_id, message_id)
+    async with tenant_session_scope(session) as read_session:
+        failed = await _latest_run_for_message(read_session, conversation_id, message_id)
         if failed.status == "completed" or preflight_only:
             _require_accepted_identity(failed, user_id, accepted_request, agent_id=agent_id)
             if failed.status == "completed":
                 raise FailedTurnRetryRefused("turn_not_failed", run_id=failed.id, root_call_id=failed.root_call_id)
             return failed
         await _require_retryable(
-            session, failed, conversation_id, message_id, user_id, accepted_request, agent_id=agent_id
+            read_session, failed, conversation_id, message_id, user_id, accepted_request, agent_id=agent_id
         )
-        await _require_original_user_part(session, failed, conversation_id, message_id, accepted_request)
+        await _require_original_user_part(read_session, failed, conversation_id, message_id, accepted_request)
         return failed
 
 

@@ -40,9 +40,12 @@ from framework.services.execution_contract import (
 )
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import as_utc_aware, utc_now_aware
+from framework.utils.db_session import write_scope
 from framework.utils.loop_local import LoopKeyed
 
 if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
     from framework.models.executable import ExecutionMetrics
 
 logger = get_logger()
@@ -778,8 +781,12 @@ class ExecutionService:
         status: str = "completed",
         display_metadata: JsonObject | None = None,
         extra_metadata: JsonObject | None = None,
+        session: AsyncSession | None = None,
     ) -> ConversationPartData:
-        """Persist a completed diagnostic phase as trace-only request/response rows."""
+        """Persist a completed diagnostic phase as trace-only request/response rows.
+
+        A caller that passes ``session`` commits the rows and notifies the conversation stream after its commit.
+        """
         _validate_trace_phase_identity(
             status=status,
             conversation_id=conversation_id,
@@ -826,63 +833,59 @@ class ExecutionService:
         }
         # These transactions serialize on the conversation row in PostgreSQL. Queue this
         # process's writers before they consume admission permits and physical connections.
-        async with _trace_write_lock(conversation_id), db.async_session_factory() as session:
-            try:
-                existing_request = await db.update_conversation_part(
-                    request_part_id,
-                    request_updates,
-                    bump_conversation_activity=False,
-                    bump_replay_version=False,
-                    session=session,
+        async with _trace_write_lock(conversation_id), write_scope(db, session) as write_session:
+            existing_request = await db.update_conversation_part(
+                request_part_id,
+                request_updates,
+                bump_conversation_activity=False,
+                bump_replay_version=False,
+                session=write_session,
+            )
+            persisted_request_seq = request_seq
+            if existing_request is None:
+                request_part = await _create_conversation_part(
+                    ConversationPartData(
+                        id=request_part_id,
+                        conversation_id=conversation_id,
+                        part_type=TRACE_PHASE_REQUEST_PART_TYPE,
+                        seq=request_seq,
+                        call_id=call_id,
+                        parent_call_id=parent_call_id,
+                        root_call_id=root_call_id,
+                        tool_name=phase_name,
+                        input_data=None,
+                        status=status,
+                        started_at=started,
+                        completed_at=completed,
+                        duration_ms=duration_ms,
+                        display_metadata=display,
+                        extra_metadata=metadata,
+                    ),
+                    operation="ExecutionService.record_trace_phase.request",
+                    session=write_session,
                 )
-                persisted_request_seq = request_seq
-                if existing_request is None:
-                    request_part = await _create_conversation_part(
-                        ConversationPartData(
-                            id=request_part_id,
-                            conversation_id=conversation_id,
-                            part_type=TRACE_PHASE_REQUEST_PART_TYPE,
-                            seq=request_seq,
-                            call_id=call_id,
-                            parent_call_id=parent_call_id,
-                            root_call_id=root_call_id,
-                            tool_name=phase_name,
-                            input_data=None,
-                            status=status,
-                            started_at=started,
-                            completed_at=completed,
-                            duration_ms=duration_ms,
-                            display_metadata=display,
-                            extra_metadata=metadata,
-                        ),
-                        operation="ExecutionService.record_trace_phase.request",
-                        session=session,
-                    )
-                    persisted_request_seq = request_part.seq
-                else:
-                    persisted_request_seq = existing_request.seq
+                persisted_request_seq = request_part.seq
+            else:
+                persisted_request_seq = existing_request.seq
 
-                response_result = await _upsert_trace_phase_response(
-                    db,
-                    session,
-                    response_part_id=response_part_id,
-                    response_seq=max(response_seq_value, persisted_request_seq + 1),
-                    conversation_id=conversation_id,
-                    call_id=call_id,
-                    parent_call_id=parent_call_id,
-                    root_call_id=root_call_id,
-                    phase_name=phase_name,
-                    status=status,
-                    completed=completed,
-                    duration_ms=duration_ms,
-                    metadata=metadata,
-                )
-                await db.upsert_trace_phase_payloads(trace_payloads, session=session)
-                await session.commit()
-            except Exception:
-                await session.rollback()
-                raise
-        await notify_conversation_stream_changed(conversation_id)
+            response_result = await _upsert_trace_phase_response(
+                db,
+                write_session,
+                response_part_id=response_part_id,
+                response_seq=max(response_seq_value, persisted_request_seq + 1),
+                conversation_id=conversation_id,
+                call_id=call_id,
+                parent_call_id=parent_call_id,
+                root_call_id=root_call_id,
+                phase_name=phase_name,
+                status=status,
+                completed=completed,
+                duration_ms=duration_ms,
+                metadata=metadata,
+            )
+            await db.upsert_trace_phase_payloads(trace_payloads, session=write_session)
+        if session is None:
+            await notify_conversation_stream_changed(conversation_id)
         return response_result
 
     @staticmethod

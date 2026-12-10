@@ -11,12 +11,12 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 import hashlib
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import sqlalchemy as sa
 
 from framework.database.base import PromptBlockDefinition
-from framework.database.connection import get_async_session
+from framework.database.connection import tenant_session_scope, tenant_write_scope
 from framework.execution.runtime_context import StoredSystemPrompt
 from framework.execution.runtime_partition import PersonalScopePartitionRequired, current_personal_scope_partition
 from framework.json_types import JsonObject
@@ -31,6 +31,9 @@ from framework.prompts.catalog import (
 from framework.prompts.company_context_deltas import COMPANY_CONTEXT_NAMES, COMPANY_CONTEXT_PROTOCOL
 from framework.prompts.db_blocks import filter_db_prompt_blocks_for_agent, registered_prompt_block_overrides
 from framework.services.conversation_service import ConversationService
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 _SELECT_STORED = sa.text(
     "SELECT content, cache_breakpoint_offsets, block_names, provenance, scope_key FROM conversation_system_prompts "
@@ -108,7 +111,9 @@ def memory_access_digest(policy: MemoryPolicy, withdrawal_revision: str | None =
     ).hexdigest()
 
 
-async def core_memory_withdrawal_revision(*, user_id: str | None, agent_id: str | None, policy: MemoryPolicy) -> str:
+async def core_memory_withdrawal_revision(
+    *, user_id: str | None, agent_id: str | None, policy: MemoryPolicy, session: AsyncSession | None = None
+) -> str:
     """Capture before rendering: additions do not invalidate an existing frozen prefix."""
     try:
         partition = current_personal_scope_partition()
@@ -116,9 +121,9 @@ async def core_memory_withdrawal_revision(*, user_id: str | None, agent_id: str 
         return "unavailable"
     if not user_id or not (policy.include_user_core or (policy.include_agent_core and agent_id)):
         return "disabled"
-    async with get_async_session() as session:
+    async with tenant_session_scope(session) as read_session:
         rows = (
-            await session.execute(
+            await read_session.execute(
                 sa.text("""
             SELECT scope, COALESCE(w.revision, 0) AS revision
             FROM (VALUES ('user'::text, NULL::text, CAST(:include_user AS boolean)),
@@ -227,11 +232,13 @@ def system_prompt_scope(
     )
 
 
-async def load_conversation_system_prompt(conversation_id: str, scope: SystemPromptScope) -> StoredSystemPrompt | None:
+async def load_conversation_system_prompt(
+    conversation_id: str, scope: SystemPromptScope, *, session: AsyncSession | None = None
+) -> StoredSystemPrompt | None:
     """Return the stored system prompt for one conversation scope, or ``None`` before its first request."""
-    async with get_async_session() as session:
+    async with tenant_session_scope(session) as read_session:
         row = (
-            await session.execute(_SELECT_STORED, {"conversation_id": conversation_id, "scope_key": scope.key})
+            await read_session.execute(_SELECT_STORED, {"conversation_id": conversation_id, "scope_key": scope.key})
         ).first()
     return _stored(row) if row is not None else None
 
@@ -244,6 +251,7 @@ async def load_latest_root_system_prompt(
     memory_policy: MemoryPolicy,
     withdrawal_revision: str | None = None,
     configuration_digest: str | None = None,
+    session: AsyncSession | None = None,
 ) -> StoredSystemPrompt | None:
     """Return the root prompt this user and agent stored most recently in the conversation, or ``None``.
 
@@ -252,9 +260,9 @@ async def load_latest_root_system_prompt(
     """
     if not isinstance(user_id, str) or not user_id:
         raise ValueError("A conversation run requires the acting user id")
-    async with get_async_session() as session:
+    async with tenant_session_scope(session) as read_session:
         row = (
-            await session.execute(
+            await read_session.execute(
                 sa.text(
                     "SELECT content, cache_breakpoint_offsets, block_names, provenance, scope_key "
                     "FROM conversation_system_prompts "
@@ -283,15 +291,15 @@ async def load_latest_root_system_prompt(
 
 
 async def store_conversation_system_prompt(
-    conversation_id: str, scope: SystemPromptScope, prompt: StoredSystemPrompt
+    conversation_id: str, scope: SystemPromptScope, prompt: StoredSystemPrompt, *, session: AsyncSession | None = None
 ) -> StoredSystemPrompt:
     """Store a scope's first rendered system prompt and return the stored one.
 
     When another request stored the scope's prompt first, that prompt is returned unchanged.
     """
     params = {"conversation_id": conversation_id, "scope_key": scope.key}
-    async with get_async_session() as session, session.begin():
-        await session.execute(
+    async with tenant_write_scope(session) as write_session:
+        await write_session.execute(
             sa.text(
                 """
                 INSERT INTO conversation_system_prompts
@@ -314,7 +322,7 @@ async def store_conversation_system_prompt(
             },
         )
         # A separate statement reads with a fresh snapshot, so it also sees a row a concurrent request committed.
-        row = (await session.execute(_SELECT_STORED, params)).one()
+        row = (await write_session.execute(_SELECT_STORED, params)).one()
     return _stored(row)
 
 
@@ -327,10 +335,11 @@ async def record_system_prompt_use(
     agent_key: str,
     user_id: str,
     scope_key: str,
+    session: AsyncSession | None = None,
 ) -> None:
     """Link an exact root execution to its frozen winner before sending it to the provider."""
-    async with get_async_session() as session, session.begin():
-        row = await session.execute(
+    async with tenant_write_scope(session) as write_session:
+        row = await write_session.execute(
             sa.text("""
             INSERT INTO conversation_system_prompt_uses
                 (conversation_id, call_id, message_id, agent_id, user_id, scope_key)
@@ -360,13 +369,13 @@ async def record_system_prompt_use(
 
 
 async def get_system_prompt_uses(
-    conversation_ids: Sequence[str], *, message_ids: Sequence[str] | None = None
+    conversation_ids: Sequence[str], *, message_ids: Sequence[str] | None = None, session: AsyncSession | None = None
 ) -> dict[str, list[SystemPromptUse]]:
     """Read content-free root receipts for a bounded set of already-authorized conversations in one query."""
     if not conversation_ids or message_ids == []:
         return {}
-    async with get_async_session() as session:
-        rows = await session.execute(
+    async with tenant_session_scope(session) as read_session:
+        rows = await read_session.execute(
             sa.text("""
             SELECT u.conversation_id, u.scope_key, u.call_id, u.message_id, u.agent_id, p.provenance
             FROM conversation_system_prompt_uses u

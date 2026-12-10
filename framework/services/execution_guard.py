@@ -14,8 +14,11 @@ from typing import TYPE_CHECKING, AsyncIterator
 from framework.services.agent_relationship_authority_service import require_active_sub_agent_relationships
 from framework.services.agent_tool_assignment_service import require_active_agent_tools
 from framework.services.execution_locks import acquire_locks, relationship_lock_key, tool_lock_keys
+from framework.utils.db_session import write_scope
 
 if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
     from framework.tools.runtime_context import ToolRuntimeContext
 
 
@@ -30,6 +33,7 @@ async def execution_guard(
     child_agent_ids: Collection[str] = (),
     expected_relationship_fingerprints: Mapping[str, str] | None = None,
     mcp_runtime: "ToolRuntimeContext | None" = None,
+    session: "AsyncSession | None" = None,
 ) -> AsyncIterator[None]:
     """Atomically validate permission and linearize the execution start.
 
@@ -38,6 +42,10 @@ async def execution_guard(
     to acquire for them. The transaction commits before yielding: mutations
     after that commit apply to future dispatches and never retain a tenant-pool
     connection for an external tool or child-agent run.
+
+    A caller that passes ``session`` must hold an open transaction on it. The
+    locks and validation then join that transaction, and the caller's commit
+    is what releases the locks and publishes the decision.
     """
     requested_tools = tuple(sorted(set(tool_names)))
     requested_children = tuple(sorted(set(child_agent_ids)))
@@ -61,15 +69,15 @@ async def execution_guard(
         lock_keys.extend(relationship_lock_key(parent_agent_id, child_id) for child_id in requested_children)
 
     db = await get_database()
-    async with db.async_session_factory() as session:
-        await acquire_locks(session, lock_keys)
+    async with write_scope(db, session) as guard_session:
+        await acquire_locks(guard_session, lock_keys)
         if agent_id is not None:
             await require_active_agent_tools(
                 db,
                 agent_id,
                 requested_tools,
                 expected_tool_fingerprints,
-                session=session,
+                session=guard_session,
                 runtime_fingerprints=runtime_tool_fingerprints,
                 mcp_runtime=mcp_runtime,
             )
@@ -79,9 +87,8 @@ async def execution_guard(
                 parent_agent_id,
                 requested_children,
                 expected_relationship_fingerprints,
-                session=session,
+                session=guard_session,
             )
-        await session.commit()
 
     yield
 

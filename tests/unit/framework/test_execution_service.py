@@ -79,11 +79,31 @@ class _FakeSession:
     def begin_nested(self) -> _NoopAsyncContext:
         return _NoopAsyncContext()
 
+    def begin(self) -> "_FakeTransaction":
+        return _FakeTransaction(self)
+
     async def commit(self) -> None:
         self.committed = True
 
     async def rollback(self) -> None:
         self.rolled_back = True
+
+
+class _FakeTransaction:
+    """``session.begin()``: commit on clean exit, roll back when the block raises."""
+
+    def __init__(self, session: _FakeSession) -> None:
+        self.session = session
+
+    async def __aenter__(self) -> None:
+        return None
+
+    async def __aexit__(self, exc_type, exc, tb):
+        if exc_type is None:
+            await self.session.commit()
+        else:
+            await self.session.rollback()
+        return False
 
 
 class _SessionFactory:

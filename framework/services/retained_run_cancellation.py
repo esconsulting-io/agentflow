@@ -25,7 +25,7 @@ from framework.cancellation import OperationCancelled, wait_for_call_inactive
 from framework.context.tool_context import get_auth_principal, get_tenant_id
 from framework.database._grants_mixin import _GrantsMixin
 from framework.database.base import ConversationRunData
-from framework.database.connection import get_async_session
+from framework.database.connection import tenant_session_scope, tenant_write_scope
 from framework.database.migration_models import BatchJob, Conversation, ConversationRun
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.identity.principal import AuthenticatedPrincipal, parse_canonical_principal_id
@@ -34,6 +34,10 @@ from framework.models.retained_run_cancellation import RetainedRunCancellationRe
 from framework.services.response_write_fences import revoke_run_writers_in_session
 
 logger = get_logger()
+
+
+class RetainedStopSourceUnavailable(Exception):
+    """The run's saved Stop intent names a Stop job that no longer matches it; the suppression must roll back."""
 
 
 @dataclass(frozen=True)
@@ -307,57 +311,15 @@ async def stop_retained_run(
         "scope_source": source.model_dump(),
     }
     owner = execution_actor.user_id
-    stop_job_id: str | None = None
-    stop_started_at: datetime | None = None
-    async with get_async_session() as session:
-        saved = await _lock_retained_stop_source(session, run, actor, authority=authority, owner=owner, scope=scope)
-        metadata = cast(dict[str, Any], saved.extra_metadata)
-        # Commit suppression with the actual Stop intent, before any producer
-        # network drain. Worker census can then retain only a shared run lock.
-        await session.execute(
-            sa.text(
-                "UPDATE conversation_runs SET extra_metadata=jsonb_set("
-                "extra_metadata, '{background_cancelled}', 'true'::jsonb) WHERE id=:id"
-            ),
-            {"id": saved.id},
+    try:
+        stop_job_id, stop_started_at, dispatch = await _record_retained_stop_intent(
+            run, actor, authority=authority, owner=owner, scope=scope, source=source, expected_config=expected_config
         )
-        previous = None
-        if "retained_stop" in metadata:
-            intent = metadata["retained_stop"]
-            prior = await _load_prior_retained_stop(
-                session, intent, actor, owner=owner, scope=scope, expected_config=expected_config
-            )
-            if prior is None:
-                return RetainedRunStopResult(base.model_copy(update={"reason_code": "STOP_SOURCE_UNAVAILABLE"}), False)
-            stop_job_id = intent["job_id"]
-            previous, stop_started_at = prior
-        else:
-            intent = {
-                "tenant_id": actor.tenant_name,
-                "requested_by": actor.user_id,
-                "authority": authority,
-                "scope_partition_key": scope.scope_partition_key,
-            }
-        stop_job_id, stop_started_at, dispatch = await _reserve_retained_stop(
-            session,
-            saved,
-            run,
-            actor,
-            intent=intent,
-            previous=previous,
-            stop_job_id=stop_job_id,
-            stop_started_at=stop_started_at,
-            owner=owner,
-            scope=scope,
-            source=source,
-            expected_config=expected_config,
-        )
-        await session.commit()
-    assert stop_job_id is not None
-    assert stop_started_at is not None
+    except RetainedStopSourceUnavailable:
+        return RetainedRunStopResult(base.model_copy(update={"reason_code": "STOP_SOURCE_UNAVAILABLE"}), False)
     attempt_failed = await _attempt_retained_stop(dispatch, actor, owner=owner, run_id=run.id, stop_job_id=stop_job_id)
-    async with get_async_session() as session:
-        outcomes = await read_subtree_cancellation_results(session, [stop_job_id], user_id=owner)
+    async with tenant_session_scope(None) as read_session:
+        outcomes = await read_subtree_cancellation_results(read_session, [stop_job_id], user_id=owner)
     outcome = outcomes.get(stop_job_id)
     if (
         outcome is None
@@ -389,3 +351,71 @@ async def stop_retained_run(
         ),
         stopped_any,
     )
+
+
+async def _record_retained_stop_intent(
+    run: ConversationRunData,
+    actor: AuthenticatedPrincipal,
+    *,
+    authority: Literal["owner", "tenant_admin"],
+    owner: str,
+    scope: RootCancellationScope,
+    source: ConversationRunCancellationSource,
+    expected_config: dict[str, Any],
+    session: AsyncSession | None = None,
+) -> tuple[str, datetime, tuple[str, dict] | None]:
+    """Suppress the run and save (or reuse) its Stop intent in one transaction; returns (job id, start, dispatch).
+
+    Raises :class:`RetainedStopSourceUnavailable` when the saved intent's Stop job no longer matches; the owned
+    transaction then rolls the suppression back, and a caller that passed ``session`` must roll back too.
+    """
+    stop_job_id: str | None = None
+    stop_started_at: datetime | None = None
+    async with tenant_write_scope(session) as write_session:
+        saved = await _lock_retained_stop_source(
+            write_session, run, actor, authority=authority, owner=owner, scope=scope
+        )
+        metadata = cast(dict[str, Any], saved.extra_metadata)
+        # Commit suppression with the actual Stop intent, before any producer
+        # network drain. Worker census can then retain only a shared run lock.
+        await write_session.execute(
+            sa.text(
+                "UPDATE conversation_runs SET extra_metadata=jsonb_set("
+                "extra_metadata, '{background_cancelled}', 'true'::jsonb) WHERE id=:id"
+            ),
+            {"id": saved.id},
+        )
+        previous = None
+        if "retained_stop" in metadata:
+            intent = metadata["retained_stop"]
+            prior = await _load_prior_retained_stop(
+                write_session, intent, actor, owner=owner, scope=scope, expected_config=expected_config
+            )
+            if prior is None:
+                raise RetainedStopSourceUnavailable
+            stop_job_id = intent["job_id"]
+            previous, stop_started_at = prior
+        else:
+            intent = {
+                "tenant_id": actor.tenant_name,
+                "requested_by": actor.user_id,
+                "authority": authority,
+                "scope_partition_key": scope.scope_partition_key,
+            }
+        stop_job_id, stop_started_at, dispatch = await _reserve_retained_stop(
+            write_session,
+            saved,
+            run,
+            actor,
+            intent=intent,
+            previous=previous,
+            stop_job_id=stop_job_id,
+            stop_started_at=stop_started_at,
+            owner=owner,
+            scope=scope,
+            source=source,
+            expected_config=expected_config,
+        )
+    assert stop_job_id is not None
+    assert stop_started_at is not None
+    return stop_job_id, stop_started_at, dispatch

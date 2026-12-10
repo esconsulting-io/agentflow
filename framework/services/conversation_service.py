@@ -105,6 +105,7 @@ from framework.services.execution_contract import (
 )
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import as_utc_aware, utc_now_aware
+from framework.utils.db_session import session_scope, write_scope
 from framework.utils.validation import is_exact_str
 
 logger = get_logger()
@@ -896,11 +897,11 @@ class ConversationService:
         return candidate_conversation_ids
 
     @staticmethod
-    async def delete_conversation(conversation_id: str) -> bool:
-        """Delete an experiment and its candidates in one transaction, with durable cache cleanup."""
+    async def delete_conversation(conversation_id: str, *, session: AsyncSession | None = None) -> bool:
+        """Delete an experiment and its candidates in one transaction; a joined caller schedules the cleanup."""
         db = await get_database()
-        async with db.async_session_factory() as session, session.begin():
-            conversation = await session.scalar(
+        async with write_scope(db, session) as write_session:
+            conversation = await write_session.scalar(
                 select(Conversation).where(Conversation.id == conversation_id).with_for_update()
             )
             if conversation is None:
@@ -910,7 +911,9 @@ class ConversationService:
             )
             if candidates:
                 children = (
-                    await session.scalars(select(Conversation).where(Conversation.id.in_(candidates)).with_for_update())
+                    await write_session.scalars(
+                        select(Conversation).where(Conversation.id.in_(candidates)).with_for_update()
+                    )
                 ).all()
                 if any(
                     child.owner_user_id != conversation.owner_user_id
@@ -920,10 +923,11 @@ class ConversationService:
                     raise ValueError("Agent Lab candidate does not belong to this experiment")
             ids = [*candidates, conversation_id]
             # Foreign keys own dependent-row cascades; a single DELETE avoids ORM per-row loading.
-            await session.execute(delete(Conversation).where(Conversation.id.in_(ids)))
+            await write_session.execute(delete(Conversation).where(Conversation.id.in_(ids)))
             payload = {"conversation_ids": ids}
-            outbox_id = await enqueue_outbox_in_session(session, HANDLER_CLEANUP_DELETED_CONVERSATIONS, payload)
-        await schedule_outbox_apply(outbox_id, HANDLER_CLEANUP_DELETED_CONVERSATIONS, payload)
+            outbox_id = await enqueue_outbox_in_session(write_session, HANDLER_CLEANUP_DELETED_CONVERSATIONS, payload)
+        if session is None:
+            await schedule_outbox_apply(outbox_id, HANDLER_CLEANUP_DELETED_CONVERSATIONS, payload)
         return True
 
     @staticmethod
@@ -1538,8 +1542,9 @@ class ConversationService:
         source_type: str | None = None,
         source_id: str | None = None,
         value: JsonObject | None = None,
+        session: AsyncSession | None = None,
     ) -> None:
-        """Project an interaction marker and run status in one database write."""
+        """Project an interaction marker and run status in one database write; a joined caller notifies."""
         ConversationService._validate_marker(
             kind=kind,
             state=marker_state,
@@ -1574,10 +1579,10 @@ class ConversationService:
             raise ValueError(f"Unsupported conversation marker state: {marker_state}")
 
         changed = True
-        async with db.async_session_factory() as session:
+        async with write_scope(db, session) as write_session:
             if kind == "needs_reply" and run_id is not None:
                 # Lock the run before its question marker, as cancellation does.
-                run_status = await session.scalar(
+                run_status = await write_session.scalar(
                     text(
                         """
                         SELECT status FROM conversation_runs
@@ -1589,12 +1594,11 @@ class ConversationService:
                 )
                 if run_status == "cancelled" and marker_state == "active":
                     return
-            result = await session.execute(stmt, params)
+            result = await write_session.execute(stmt, params)
             row = result.mappings().one_or_none()
             if row is not None:
                 changed = bool(row["marker_count"] or row["run_count"])
-            await session.commit()
-        if changed:
+        if changed and session is None:
             await notify_conversation_stream_changed(conversation_id)
 
     @staticmethod
@@ -1692,14 +1696,15 @@ class ConversationService:
         seq: int,
         enrichment_data: JsonObject | None,
         turn_input: JsonObject,
+        session: AsyncSession | None = None,
     ) -> None:
-        """Enrich admitted human input under its turn's root-turn ownership."""
+        """Enrich admitted human input under its turn's root-turn ownership; a joined caller notifies."""
         extract_turn_input_content(turn_input)
         metadata = dict(json_object_arg(enrichment_data, "enrichment_data")) if enrichment_data is not None else {}
         metadata[TURN_INPUT_ENRICHMENT_KEY] = turn_input
         db = await get_database()
-        async with db.async_session_factory() as session, session.begin():
-            part = await db.get_conversation_part(message_id, conversation_id=conversation_id, session=session)
+        async with write_scope(db, session) as write_session:
+            part = await db.get_conversation_part(message_id, conversation_id=conversation_id, session=write_session)
             if (
                 part is None
                 or part.part_type != "user"
@@ -1708,8 +1713,9 @@ class ConversationService:
                 or part.replaced_at is not None
             ):
                 raise ValueError("Admitted user message no longer matches its preparation")
-            await db.update_conversation_part(message_id, {"enrichment_data": metadata}, session=session)
-        await notify_conversation_stream_changed(conversation_id)
+            await db.update_conversation_part(message_id, {"enrichment_data": metadata}, session=write_session)
+        if session is None:
+            await notify_conversation_stream_changed(conversation_id)
 
     @staticmethod
     async def add_user_message_part(
@@ -2004,31 +2010,25 @@ class ConversationService:
         db = await get_database()
         return await db.count_visible_root_message_parts(conversation_id)
 
-    # Turns the rewriter consumes. The fetch pulls all parts for the
-    # conversation (ordered seq ASC by the backend) and the slice below
-    # takes the most-recent N after filtering out non-user/agent parts.
-    # Bounding the DB fetch by `limit` doesn't work — that returns the
-    # OLDEST N parts, not the newest.
+    # Most recent user/agent turns the conversation-aware KB query rewriter consumes.
     REWRITE_HISTORY_TURNS = 6
 
     @staticmethod
-    async def recent_history_for_rewrite(conversation_id: str | None) -> list[ConversationHistoryMessage]:
-        """Return the most recent user/agent turns as role/content dicts for
-        the conversation-aware KB query rewriter.
+    async def recent_history_for_rewrite(
+        conversation_id: str | None, *, session: AsyncSession | None = None
+    ) -> list[ConversationHistoryMessage]:
+        """Return the most recent user/agent turns as role/content dicts for the conversation-aware KB query rewriter.
 
         Empty list when there is no conversation; the rewrite runs only on a history with text.
         """
         if not conversation_id:
             return []
 
-        # Pull recent user/agent parts with a DB-side DESC + LIMIT. The
-        # buffer (4×) covers interleaved tool/system parts the filter
-        # drops. For pathological conversations with many consecutive
-        # non-user/non-agent parts the buffer can under-fill, but the
-        # rewriter handles short history gracefully.
+        # DB-side DESC + LIMIT. The 4x buffer covers parts dropped below for empty content; an under-filled
+        # history is fine for the rewriter.
         limit = ConversationService.REWRITE_HISTORY_TURNS * 4
         db = await get_database()
-        async with db.async_session_factory() as session:
+        async with session_scope(db, session) as read_session:
             stmt = (
                 sa.select(ConversationPart.part_type, ConversationPart.content)
                 .where(
@@ -2038,11 +2038,10 @@ class ConversationService:
                 .order_by(ConversationPart.seq.desc())
                 .limit(limit)
             )
-            rows = (await session.execute(stmt)).all()
+            rows = (await read_session.execute(stmt)).all()
 
-        # rows came back in DESC order; reverse for chronological output.
         messages: list[ConversationHistoryMessage] = []
-        for part_type, content in reversed(rows):
+        for part_type, content in reversed(rows):  # DESC rows, read back chronologically
             if content:
                 messages.append({"role": "user" if part_type == "user" else "assistant", "content": content})
         return messages[-ConversationService.REWRITE_HISTORY_TURNS :]

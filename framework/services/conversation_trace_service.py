@@ -11,7 +11,7 @@ import asyncio
 from dataclasses import asdict
 from datetime import datetime
 from decimal import Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 import sqlalchemy as sa
@@ -36,6 +36,10 @@ from framework.services.llm_request_snapshot_service import (
     get_request_snapshots,
     get_request_snapshots_by_usage_event_keys,
 )
+from framework.utils.db_session import session_scope
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 # The trace view renders, per LLM call, its phase timings and the execution
 # parts it produced (tool + sub-agent request/response and agent text/reasoning).
@@ -205,12 +209,14 @@ def _child_owner_call_id(part: ConversationPartData, call_ids: set[str]) -> str 
     return None
 
 
-async def _load_usage_events(conversation_id: str, *, call_ids: list[str] | None = None) -> list[dict[str, Any]]:
+async def _load_usage_events(
+    conversation_id: str, *, call_ids: list[str] | None = None, session: AsyncSession | None = None
+) -> list[dict[str, Any]]:
     db = await get_database()
-    async with db.async_session_factory() as session:
+    async with session_scope(db, session) as read_session:
         rows = (
             (
-                await session.execute(
+                await read_session.execute(
                     sa.text(
                         f"""
                         WITH conversation_events AS MATERIALIZED (
