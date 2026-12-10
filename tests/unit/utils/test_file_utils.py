@@ -1,5 +1,6 @@
 import asyncio
 from io import BytesIO
+import json
 from pathlib import Path
 import tempfile
 import zipfile
@@ -83,15 +84,17 @@ async def test_cancelled_source_zip_removes_partial_outputs_while_source_remains
     started = asyncio.Event()
     directories = []
 
-    async def pending_native(reader, path, *, extract_dir, **_kwargs):
-        assert reader == "source_zip" and path == str(archive_path)
-        directory = Path(extract_dir)
+    async def pending_worker(_process, payload, **_limits):
+        # The parser worker has started and is still extracting: it has written part of the archive.
+        request = json.loads(payload)
+        assert request["reader"] == "source_zip" and request["path"] == str(archive_path)
+        directory = Path(request["options"]["extract_dir"])
         directories.append(directory)
         (directory / "partial.md").write_text("Partial unpublished evidence")
         started.set()
         await asyncio.Event().wait()
 
-    monkeypatch.setattr("framework.document_parsing.native_parser._run_native_parser_admitted", pending_native)
+    monkeypatch.setattr("framework.document_parsing.native_parser.communicate_bounded", pending_worker)
     task = asyncio.create_task(source._extract_zip_files(source.paths))
     await asyncio.wait_for(started.wait(), timeout=2)
     task.cancel()

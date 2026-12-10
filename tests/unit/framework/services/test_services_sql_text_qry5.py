@@ -227,7 +227,9 @@ async def test_guard_owned_catalog_write_probes_the_kind_table(kind: str, table:
 
     session = _RecordingSession(result=Mock(first=Mock(return_value=None)))
     with (
-        patch.object(activation, "_locked_catalog_owner_write_state", AsyncMock(return_value="active")),
+        patch.object(
+            activation, "lock_catalog_ownership_state", AsyncMock(return_value=SimpleNamespace(state="active"))
+        ),
         patch.object(activation, "catalog_owners", AsyncMock(return_value={})),
     ):
         await activation.guard_owned_catalog_write(session, kind, "resource-1")

@@ -25,14 +25,21 @@ NOW = datetime(2026, 1, 2, tzinfo=timezone.utc)
 
 
 class _RecordingSession:
-    """Records each statement's SQL text and commit/rollback in call order."""
+    """Records each statement's SQL text and commit/rollback in call order.
 
-    def __init__(self) -> None:
+    The stale-job claim (``SELECT ... FROM batch_jobs ... FOR UPDATE SKIP LOCKED``) returns ``stale_rows``;
+    every other statement returns no rows.
+    """
+
+    def __init__(self, stale_rows: list[Any] | None = None) -> None:
         self.calls: list[str] = []
+        self.stale_rows = stale_rows or []
 
     async def execute(self, statement: Any, params: Any = None) -> Any:
-        self.calls.append(str(statement))
-        return SimpleNamespace(fetchall=lambda: [])
+        sql = str(statement)
+        self.calls.append(sql)
+        rows = self.stale_rows if "FROM batch_jobs" in sql and "SKIP LOCKED" in sql else []
+        return SimpleNamespace(fetchall=lambda: rows)
 
     async def commit(self) -> None:
         self.calls.append("commit")
@@ -135,24 +142,20 @@ async def test_quarantine_is_a_no_op_without_invalid_rows() -> None:
 
 
 async def test_invalid_only_batch_is_quarantined_and_committed(monkeypatch: pytest.MonkeyPatch) -> None:
-    session = _RecordingSession()
+    session = _RecordingSession(stale_rows=[_row("bad-1", None, invalid=True), _row("bad-2", None, invalid=True)])
     monkeypatch.setattr(async_job_recovery, "get_current_tenant", lambda: "t1")
     monkeypatch.setattr(
         async_job_recovery,
         "get_database",
         AsyncMock(return_value=SimpleNamespace(async_session_factory=lambda: _SessionContext(session))),
     )
-    monkeypatch.setattr(
-        async_job_recovery,
-        "_select_stale_async_jobs_in_session",
-        AsyncMock(return_value=[_row("bad-1", None, invalid=True), _row("bad-2", None, invalid=True)]),
-    )
 
     assert await recover_stale_async_jobs(tenant_id="t1") == 2
 
-    assert len(session.calls) == 2
-    assert "abandonment_reason='invalid_metadata'" in session.calls[0]
-    assert session.calls[1] == "commit"
+    assert len(session.calls) == 3
+    assert "FOR UPDATE SKIP LOCKED" in session.calls[0]
+    assert "abandonment_reason='invalid_metadata'" in session.calls[1]
+    assert session.calls[2] == "commit"
 
 
 async def test_empty_batch_commits_and_recovers_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -162,10 +165,11 @@ async def test_empty_batch_commits_and_recovers_nothing(monkeypatch: pytest.Monk
         "get_database",
         AsyncMock(return_value=SimpleNamespace(async_session_factory=lambda: _SessionContext(session))),
     )
-    monkeypatch.setattr(async_job_recovery, "_select_stale_async_jobs_in_session", AsyncMock(return_value=[]))
 
     assert await recover_stale_async_jobs() == 0
-    assert session.calls == ["commit"]
+    assert len(session.calls) == 2
+    assert "FOR UPDATE SKIP LOCKED" in session.calls[0]
+    assert session.calls[1] == "commit"
 
 
 async def test_recovery_rejects_a_non_positive_limit_and_a_foreign_tenant(monkeypatch: pytest.MonkeyPatch) -> None:

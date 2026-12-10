@@ -132,7 +132,7 @@ async def test_bedrock_predispatch_requires_complete_route_and_eligible_cache_tt
         _entry("cache_write_input_tokens", "3.75", cache_ttl="5m"),
     )
     get_rate_card = MagicMock(return_value=complete_card)
-    monkeypatch.setattr("framework.billing.provider_charge_plan._code_catalog_rate_card", get_rate_card)
+    monkeypatch.setattr("framework.billing.provider_charge_plan.code_catalog_rate_card", get_rate_card)
     credentials = SimpleNamespace(
         billing_scope_id="billing-scope-test",
         credential_version_id="credential-version-test",

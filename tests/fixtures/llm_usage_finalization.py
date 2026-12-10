@@ -1,0 +1,49 @@
+"""Capture the usage payload that ``record_llm_usage_event`` finalizes against an armed provider dispatch attempt."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from framework.billing import usage_recording
+from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
+
+
+@dataclass(frozen=True)
+class FinalizedUsage:
+    attempt: ProviderDispatchAttempt
+    payload: dict[str, Any]
+
+
+def capture_dispatch_finalization(
+    monkeypatch: pytest.MonkeyPatch, *, on_finalize: Callable[[], None] | None = None
+) -> list[FinalizedUsage]:
+    """Fake the accounting database at its public boundary and record each finalized usage payload.
+
+    The fake ``prepare_provider_dispatch_finalization_in_session`` reports the outcome as already prepared, so
+    ``record_llm_usage_event`` returns ``True`` without a projection insert or funder delivery. ``on_finalize``
+    runs at that moment, for tests that check the order of side effects.
+    """
+    finalized: list[FinalizedUsage] = []
+
+    async def prepare(_session: Any, attempt: ProviderDispatchAttempt, payload: dict[str, Any]) -> bool:
+        finalized.append(FinalizedUsage(attempt=attempt, payload=payload))
+        if on_finalize is not None:
+            on_finalize()
+        return False
+
+    @asynccontextmanager
+    async def session_factory():
+        yield SimpleNamespace()
+
+    async def get_database() -> Any:
+        return SimpleNamespace(async_session_factory=session_factory)
+
+    monkeypatch.setattr(usage_recording, "prepare_provider_dispatch_finalization_in_session", prepare)
+    monkeypatch.setattr(usage_recording.connection, "get_database", get_database)
+    return finalized

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections import OrderedDict
 import json
 from unittest.mock import Mock
 import uuid
@@ -137,22 +136,31 @@ def test_repeated_resolution_reuses_derivation_without_changing_billing_identity
 
 
 def test_version_derivation_cache_is_bounded_and_retains_no_credential_material(monkeypatch):
-    cache = OrderedDict()
-    monkeypatch.setattr(identities, "_credential_version_cache", cache, raising=False)
-    monkeypatch.setattr(identities, "_CREDENTIAL_VERSION_CACHE_SIZE", 2, raising=False)
+    # Read-only views of the process cache and its bound: the test fills the real cache past its limit.
+    cache = identities._credential_version_cache
+    bound = identities._CREDENTIAL_VERSION_CACHE_SIZE
     derive = Mock(wraps=credential_fingerprint)
     monkeypatch.setattr(identities, "credential_fingerprint", derive)
     tenant = str(uuid.uuid4())
-    secrets = [str(uuid.uuid4()) for _ in range(3)]
+    secrets = [str(uuid.uuid4()) for _ in range(bound + 1)]
     results = [
         platform_billing_identity(tenant_id=tenant, provider="openai", credential_components={"api_key": secret})
         for secret in secrets
     ]
-    assert len(cache) == 2
+    assert derive.call_count == bound + 1
+    assert len(cache) == bound
     assert all(isinstance(key, bytes) for key in cache)
-    assert all(secret not in repr(cache) for secret in secrets)
+    cached = repr(cache)
+    assert all(secret not in cached for secret in secrets)
+    # The oldest version was evicted: asking again derives it again, with the same result.
     repeated = platform_billing_identity(
         tenant_id=tenant, provider="openai", credential_components={"api_key": secrets[0]}
     )
     assert repeated == results[0]
-    assert derive.call_count == 4
+    assert derive.call_count == bound + 2
+    # The newest version is still cached.
+    newest = platform_billing_identity(
+        tenant_id=tenant, provider="openai", credential_components={"api_key": secrets[-1]}
+    )
+    assert newest == results[-1]
+    assert derive.call_count == bound + 2

@@ -12,6 +12,7 @@ from framework.budget.context import BudgetContext, BudgetSubject
 from framework.database.connection import get_async_session
 from framework.llm.providers import litellm_transport
 from framework.observability.usage_context import LLMUsageContext
+from tests.fixtures.llm_usage_finalization import capture_dispatch_finalization
 from tests.fixtures.provider_prices import captured_chat_price_snapshot
 
 
@@ -160,9 +161,8 @@ async def test_exact_charge_above_snapshot_ceiling_is_recorded_with_breach_evide
         lines=(line,),
         total=Decimal("0.5"),
     )
-    enqueue = AsyncMock(return_value=True)
+    finalized = capture_dispatch_finalization(monkeypatch)
     log_error = Mock()
-    monkeypatch.setattr(usage_recording, "_enqueue_llm_usage_event_payload", enqueue)
     monkeypatch.setattr(usage_recording.logger, "error", log_error)
 
     assert await usage_recording.record_llm_usage_event(
@@ -188,7 +188,8 @@ async def test_exact_charge_above_snapshot_ceiling_is_recorded_with_breach_evide
         served_model_name="openai/gpt-5.4-mini",
     )
 
-    queued = LlmUsageOutboxPayload.decode(enqueue.await_args.kwargs["payload"])
+    assert len(finalized) == 1
+    queued = LlmUsageOutboxPayload.decode(finalized[0].payload)
     assert queued.execution_charge == charge
     assert queued.price_snapshot == snapshot
     assert queued.total_cost_usd == Decimal("0.5")
@@ -199,5 +200,5 @@ async def test_exact_charge_above_snapshot_ceiling_is_recorded_with_breach_evide
         "price_snapshot_actual_usd": "0.5",
         "price_snapshot_ceiling_overage_usd": "0.25",
     }
-    assert enqueue.await_args.kwargs["provider_dispatch_attempt"] == attempt
+    assert finalized[0].attempt == attempt
     assert log_error.call_args.kwargs["event"] == "llm.cost_accounting.price_snapshot_ceiling_breached"

@@ -9,11 +9,12 @@ propagation through embedder/reranker, and budget gating.
 No database required -- all external dependencies are mocked.
 """
 
-from collections import OrderedDict
+from collections.abc import Callable
 import contextlib
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock, call, patch
+import uuid
 
 import pytest
 from sqlalchemy.exc import IntegrityError
@@ -40,6 +41,15 @@ async def _committing_begin(session):
     """Fake an owned write_scope transaction: it commits only when its block exits cleanly."""
     yield
     await session.commit()
+
+
+def _registry_supports_bedrock_models(monkeypatch: pytest.MonkeyPatch, supported: Callable[[str], bool]) -> None:
+    """Bedrock discovery keeps a model the registry has a spec for; make the registry know exactly ``supported``."""
+    monkeypatch.setattr(
+        "framework.llm.providers.bedrock_access.get_model_spec",
+        lambda model_id: SimpleNamespace(model_id=model_id) if supported(model_id) else None,
+    )
+    monkeypatch.setattr("framework.llm.providers.bedrock_access.get_model_category", lambda _model_id: "chat")
 
 
 class TestExtractProvider:
@@ -376,7 +386,7 @@ class TestResolveLiteLLMCredentials:
             ]
         )
         monkeypatch.setattr(
-            "framework.services.tenant_llm_service._platform_bedrock_default_chain_components",
+            "framework.services.tenant_llm_service.resolve_platform_bedrock_identity",
             payer_components,
         )
 
@@ -426,7 +436,7 @@ class TestResolveLiteLLMCredentials:
             ]
         )
         monkeypatch.setattr(
-            "framework.services.tenant_llm_service._platform_bedrock_default_chain_components",
+            "framework.services.tenant_llm_service.resolve_platform_bedrock_identity",
             payer_components,
         )
 
@@ -439,17 +449,20 @@ class TestResolveLiteLLMCredentials:
         for payer_fact in ("111111111111", "222222222222", "ASIAONE", "secret-two", "token-two"):
             assert payer_fact not in f"{first.credential_version_id}:{second.credential_version_id}"
 
-    def test_platform_bedrock_default_chain_components_come_from_frozen_credentials_and_sts(self, monkeypatch):
-        from framework.llm.providers import bedrock_identity
+    def test_platform_bedrock_default_chain_components_come_from_frozen_credentials_and_sts(
+        self, monkeypatch, tmp_path
+    ):
         from framework.services.tenant_llm_service import _platform_bedrock_default_chain_components
 
-        monkeypatch.setattr(bedrock_identity, "_sessions", OrderedDict())
-        monkeypatch.setattr(bedrock_identity, "_identities", OrderedDict())
+        # The process reuses SDK sessions per AWS environment and STS identities per frozen credential material.
+        # A unique AWS config path and session token give this test its own cold entries in both caches.
+        monkeypatch.setenv("AWS_CONFIG_FILE", str(tmp_path / "aws-config"))
+        session_token = f"token-observed-{uuid.uuid4()}"
         calls: list[tuple[str, str | None]] = []
 
         class Credentials:
             def get_frozen_credentials(self):
-                return SimpleNamespace(access_key="ASIAOBSERVED", secret_key="secret-observed", token="token-observed")
+                return SimpleNamespace(access_key="ASIAOBSERVED", secret_key="secret-observed", token=session_token)
 
         class StsClient:
             def close(self):
@@ -476,7 +489,7 @@ class TestResolveLiteLLMCredentials:
                 assert credentials == {
                     "aws_access_key_id": "ASIAOBSERVED",
                     "aws_secret_access_key": "secret-observed",
-                    "aws_session_token": "token-observed",
+                    "aws_session_token": session_token,
                 }
                 calls.append((service_name, region_name))
                 return StsClient()
@@ -494,7 +507,7 @@ class TestResolveLiteLLMCredentials:
             "aws_principal_user_id": "role-id:session",
             "aws_access_key_id": "ASIAOBSERVED",
             "aws_secret_access_key": "secret-observed",
-            "aws_session_token": "token-observed",
+            "aws_session_token": session_token,
         }
         assert calls == [
             ("session", "us-west-2"),
@@ -694,15 +707,9 @@ class TestResolveLiteLLMCredentials:
             "boto3.client",
             lambda *_args, **_kwargs: FakeBedrockClient(),
         )
-        monkeypatch.setattr(
-            "framework.llm.providers.bedrock_access._is_supported_bedrock_model",
-            lambda model_id: (
-                model_id
-                in {
-                    "bedrock/us.anthropic.claude-sonnet-4-6",
-                    "bedrock/us.amazon.nova-lite-v1:0",
-                }
-            ),
+        _registry_supports_bedrock_models(
+            monkeypatch,
+            lambda model_id: model_id in {"bedrock/us.anthropic.claude-sonnet-4-6", "bedrock/us.amazon.nova-lite-v1:0"},
         )
 
         models = tenant_llm_service._bedrock_discovery._discover_bedrock_foundation_models_sync(
@@ -768,10 +775,7 @@ class TestResolveLiteLLMCredentials:
             "bedrock/us.anthropic.not-visible",
             "bedrock/anthropic.claude-sonnet-5-5",
         ]
-        monkeypatch.setattr(
-            "framework.llm.providers.bedrock_access._is_supported_bedrock_model",
-            lambda model_id: model_id in target_ids,
-        )
+        _registry_supports_bedrock_models(monkeypatch, lambda model_id: model_id in target_ids)
 
         models = tenant_llm_service._bedrock_discovery._discover_bedrock_model_targets_sync(
             BedrockCredentialPayload(
@@ -823,9 +827,7 @@ class TestResolveLiteLLMCredentials:
             "boto3.client",
             lambda *_args, **_kwargs: Mock(),
         )
-        monkeypatch.setattr(
-            "framework.llm.providers.bedrock_access._is_supported_bedrock_model", lambda _model_id: True
-        )
+        _registry_supports_bedrock_models(monkeypatch, lambda _model_id: True)
         monkeypatch.setattr(
             tenant_llm_service._bedrock_discovery,
             "_bedrock_foundation_model_is_available",

@@ -9,7 +9,6 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from framework.artifacts import podcast_audio
-from framework.billing import usage_recording
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
 from framework.exceptions import ToolError
@@ -17,6 +16,7 @@ from framework.llm.litellm_service import LLMUsageAccountingError
 from framework.observability.usage_context import LLMUsageContext
 from framework.services import xai_tts_service
 from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
+from tests.fixtures.llm_usage_finalization import capture_dispatch_finalization
 
 
 def _tts_rate_card() -> ProviderRateCard:
@@ -168,16 +168,8 @@ async def test_xai_tts_uses_provider_character_meter_and_persists_exact_charge(m
         posted.update(kwargs)
         return _tts_response(audio=b"mp3-audio", graph_chars=["A", "🌊", "é"])
 
-    recorded: LlmUsageOutboxPayload | None = None
-
-    async def enqueue_usage(**kwargs):
-        nonlocal recorded
-        events.append("persist")
-        recorded = LlmUsageOutboxPayload.decode(kwargs["payload"])
-        return True
-
     monkeypatch.setattr(xai_tts_service, "price_provider_rate_card", price)
-    monkeypatch.setattr(usage_recording, "_enqueue_llm_usage_event_payload", enqueue_usage)
+    finalized = capture_dispatch_finalization(monkeypatch, on_finalize=lambda: events.append("persist"))
     usage_context = LLMUsageContext(
         agent_id="agent-a",
         conversation_id="conv-a",
@@ -200,7 +192,8 @@ async def test_xai_tts_uses_provider_character_meter_and_persists_exact_charge(m
     assert events == ["http", "price", "persist"]
     assert posted["json"]["text"] == text
     assert posted["json"]["with_timestamps"] is True
-    assert recorded is not None
+    assert [usage.attempt.usage_event_key for usage in finalized] == ["xai_tts:test:segment:0:dispatch-a"]
+    recorded = LlmUsageOutboxPayload.decode(finalized[0].payload)
     charge = recorded.execution_charge
     assert charge is not None
     assert len(text) == 4
@@ -478,7 +471,7 @@ def test_stitch_mp3_segments_adds_pause_between_segments_only(monkeypatch):
             return output
 
     monkeypatch.setitem(sys.modules, "pydub", SimpleNamespace(AudioSegment=FakeAudioSegment))
-    monkeypatch.setattr(podcast_audio, "_resolve_ffmpeg_command", lambda: "/usr/bin/ffmpeg")
+    monkeypatch.setattr(podcast_audio.shutil, "which", {"ffmpeg": "/usr/bin/ffmpeg"}.get)
 
     audio, duration_seconds = podcast_audio.stitch_mp3_segments([b"first", b"second"])
 

@@ -8,6 +8,7 @@ from typing import Any
 from unittest.mock import Mock
 
 import pytest
+from starlette.responses import StreamingResponse
 
 from app.endpoints.sse_event_shapes import conversation_stream_event
 from framework.agents.trace_phases import TracePhase
@@ -512,11 +513,8 @@ def test_create_sse_response_releases_lease_when_response_construction_fails(mon
     async def event_generator():
         yield {"type": "never"}
 
-    monkeypatch.setattr(
-        sse_response,
-        "_LeaseOwnedStreamingResponse",
-        Mock(side_effect=RuntimeError("response construction failed")),
-    )
+    # Fail inside Starlette's response constructor, the step after the stream is built and before ASGI owns it.
+    monkeypatch.setattr(StreamingResponse, "__init__", Mock(side_effect=RuntimeError("response construction failed")))
 
     with pytest.raises(RuntimeError, match="response construction failed"):
         sse_response.create_sse_response(event_generator(), cancel_on_disconnect=True, sse_lease=lease)

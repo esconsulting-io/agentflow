@@ -1,6 +1,7 @@
 """Protect replacement of image loading cards across durable delivery retries."""
 
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import uuid
 
@@ -26,7 +27,12 @@ async def test_image_delivery_replaces_same_placeholder_after_lost_update_ack(mo
         },
     )()
     monkeypatch.setattr(file_delivery, "tenant_context", tenant)
-    monkeypatch.setattr(file_delivery, "_delivery_client", AsyncMock(return_value=client))
+    integration = SimpleNamespace(
+        find_user_link_by_slack_user=AsyncMock(return_value=SimpleNamespace(principal_id="user")),
+        get_installation_tokens=AsyncMock(return_value=SimpleNamespace(bot_token="xoxb-test")),
+    )
+    monkeypatch.setattr(file_delivery, "get_slack_integration_service", lambda _bot_id: integration)
+    monkeypatch.setattr(file_delivery, "AsyncWebClient", lambda **_kwargs: client)
     delivery = file_delivery.SlackResponseDelivery(
         tenant_id="tenant",
         bot_id=uuid.uuid4(),
