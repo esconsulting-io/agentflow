@@ -856,7 +856,7 @@
       "app/endpoints/llm.py": 2287,
       "app/endpoints/shared.py": 2334,
       "app/endpoints/usage.py": 3287,
-      "framework/agents/agent.py": 7086,
+      "framework/agents/agent.py": 7071,
       "framework/agents/conversation_memory.py": 2147,
       "framework/agents/history_rebuilder.py": 2029,
       "framework/agents/tool_executor.py": 3987,
@@ -869,7 +869,7 @@
       "framework/services/conversation_service.py": 2441,
       "framework/services/evaluation_run_service.py": 2876,
       "framework/services/goal_service.py": 2423,
-      "framework/services/response_write_fences.py": 2376,
+      "framework/services/response_write_fences.py": 2367,
       "framework/services/tenant_llm_service.py": 3516,
       "framework/streaming/artifact_middleware.py": 2715,
       "framework/tools/tool.py": 2669

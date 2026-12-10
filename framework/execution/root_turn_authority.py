@@ -28,6 +28,21 @@ class RootTurnAuthorityLost(RuntimeError):
     """The supplied owner no longer has authority for this root turn."""
 
 
+class JobClaimStopped(RootTurnAuthorityLost):
+    """A cancellation, such as a Stop, ended the producer's job claim: the turn was stopped, not lost."""
+
+
+def stopped_by_claim_cancellation(exc: BaseException | None) -> bool:
+    """Whether ``exc`` or an exception it was raised from is a ``JobClaimStopped``."""
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:
+        if isinstance(exc, JobClaimStopped):
+            return True
+        seen.add(id(exc))
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
 class RootTurnAuthorityUnavailable(RuntimeError):
     """Database authority could not be established or its transaction terminated."""
 
@@ -187,6 +202,29 @@ def detached_root_turn() -> Iterator[None]:
         yield
     finally:
         _current_root_turn.reset(token)
+
+
+_recording_own_cancellation: ContextVar[bool] = ContextVar("recording_own_cancellation", default=False)
+
+
+@contextmanager
+def recording_own_cancellation() -> Iterator[None]:
+    """Let a producer whose job claim a Stop cancelled still record its own cancellation.
+
+    A Stop cancels a processing job and clears its claim token in the Stop's own transaction, so nothing the
+    producer writes afterwards lands. Its cancellation bookkeeping must still land: the partial segment it was
+    streaming settles as ``cancelled_partial`` and its run settles as ``cancelled``. Only those writes enter this
+    scope; inside it, a claim that a cancellation ended, with its generation and owner retained, stays current.
+    """
+    token = _recording_own_cancellation.set(True)
+    try:
+        yield
+    finally:
+        _recording_own_cancellation.reset(token)
+
+
+def is_recording_own_cancellation() -> bool:
+    return _recording_own_cancellation.get()
 
 
 async def fence_root_turn_transaction(session: AsyncSession, authority: RootTurnAuthority) -> None:

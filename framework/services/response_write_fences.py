@@ -33,6 +33,7 @@ from framework.database.migration_models import (
     ForegroundContinuation,
 )
 from framework.execution.background_turn_priority import BackgroundTurnDeferred
+from framework.execution.job_claim_fence import require_claim_row
 from framework.execution.root_turn_authority import (
     RootTurnAuthority,
     RootTurnAuthorityLost,
@@ -630,7 +631,7 @@ async def _job_row(session: Any, job_id: str) -> Any:
             await session.execute(
                 sa.text("""
         SELECT id, created_by_user_id, status, claim_token, claim_generation, claim_owner_id,
-               lease_expires_at, metadata,
+               lease_expires_at, metadata, abandonment_reason,
                lease_expires_at > clock_timestamp() AS live
         FROM batch_jobs WHERE id=:job_id FOR UPDATE
     """),
@@ -658,6 +659,7 @@ def _claim_matches(row: Any, issuer: WriterIssuer) -> bool:
 def _require_scheduling_claim(row: Any, claim: BatchJobOwnership, conversation_id: str) -> None:
     from framework.batch.job_store import is_internal_wake_operation  # noqa: PLC0415  # LAYER-1: cycle with job_store
 
+    message = "The scheduling job no longer owns this conversation operation"
     metadata = row["metadata"]
     config = metadata.get("config") if isinstance(metadata, dict) else None
     if (
@@ -665,13 +667,9 @@ def _require_scheduling_claim(row: Any, claim: BatchJobOwnership, conversation_i
         or not is_internal_wake_operation(metadata.get("operation"))
         or not isinstance(config, dict)
         or config.get("conversation_id") != conversation_id
-        or row["status"] != "processing"
-        or row["claim_token"] != claim.token
-        or row["claim_generation"] != claim.generation
-        or row["claim_owner_id"] != claim.owner_id
-        or row["live"] is not True
     ):
-        raise _lost("The scheduling job no longer owns this conversation operation")
+        raise _lost(message)
+    require_claim_row(row, claim, message)
 
 
 def _is_cancelled_terminal_intent(issuer: WriterIssuer) -> bool:
@@ -2304,14 +2302,7 @@ async def standalone_conversation_writer(
 
 async def fence_active_job_claim_in_session(session: Any, ownership: Any) -> None:
     row = await _job_row(session, ownership.job_id)
-    if (
-        row["status"] != "processing"
-        or row["claim_token"] != ownership.token
-        or row["claim_generation"] != ownership.generation
-        or row["claim_owner_id"] != ownership.owner_id
-        or row["live"] is not True
-    ):
-        raise _lost("The actual producer claim is expired or replaced")
+    require_claim_row(row, ownership, "The actual producer claim is expired or replaced")
 
 
 def require_non_replay_writer() -> None:

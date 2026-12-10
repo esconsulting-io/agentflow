@@ -45,6 +45,7 @@ from framework.agents.conversation_memory import (
     OutboundContextBudgetExceeded,
     SummaryRequest,
 )
+from framework.agents.durable_text_outcome import early_exit_terminal_state
 from framework.agents.history_rebuilder import (
     REASONING_ARTIFACT_KEY,
     build_sub_agent_scoped_history,
@@ -117,6 +118,7 @@ from framework.execution.root_turn_authority import (
     RootTurnAuthorityUnavailable,
     check_current_root_turn,
     detached_root_turn,
+    recording_own_cancellation,
 )
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
@@ -3561,39 +3563,22 @@ class Agent(PromptMixin, Executable):
         finally:
             # Single terminal checkpoint for every exit path. Inspect the live
             # exception (awaiting here during ``aclose()`` is legal — only
-            # ``yield`` is forbidden in a generator's finally). The normal-exit
-            # flush at the end of ``try`` already handled clean completion, so
-            # ``exc is None`` is a no-op. A non-cancel ``Exception`` becomes a
-            # ``failed_partial`` with the error's fields; ``OperationCancelled``
-            # and the ``aclose()`` signals (``CancelledError`` / ``GeneratorExit``)
-            # become a ``cancelled_partial``.
+            # ``yield`` is forbidden in a generator's finally); see
+            # ``early_exit_terminal_state``. A cancelled segment records the
+            # producer's own cancellation, even after a Stop ended its claim.
             exc = sys.exc_info()[1]
-            if exc is not None and not durable_finalized:
-                if isinstance(exc, OperationCancelled):
-                    await _checkpoint_durable_text(
-                        "cancelled_partial",
-                        {
-                            "error_message": "Operation cancelled by user request",
-                            "error_type": "OperationCancelled",
-                        },
-                        force=True,
-                        raise_on_failure=False,
-                    )
-                elif isinstance(exc, Exception):
-                    error_type, error_message = _exception_error_fields(exc)
-                    await _checkpoint_durable_text(
-                        "failed_partial",
-                        {"error_message": error_message, "error_type": error_type},
-                        force=True,
-                        raise_on_failure=False,
-                    )
-                elif durable_text_part_id and not normal_chat_done:
-                    await _checkpoint_durable_text(
-                        "cancelled_partial",
-                        {"error_message": "Stream closed before completion", "error_type": "StreamClosed"},
-                        force=True,
-                        raise_on_failure=False,
-                    )
+            terminal = (
+                None
+                if exc is None or durable_finalized
+                else early_exit_terminal_state(
+                    exc,
+                    segment_open=bool(durable_text_part_id) and not normal_chat_done,
+                    error_fields=_exception_error_fields,
+                )
+            )
+            if terminal is not None:
+                with recording_own_cancellation() if terminal[0] == "cancelled_partial" else contextlib.nullcontext():
+                    await _checkpoint_durable_text(*terminal, force=True, raise_on_failure=False)
 
         # Complete this provider round before another request can admit sources.
         if turn_citations is not None:

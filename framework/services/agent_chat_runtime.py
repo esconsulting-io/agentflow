@@ -23,7 +23,11 @@ from framework.database.connection import get_database
 from framework.database.errors import DatabaseBusyError
 from framework.database.migration_models import EXECUTION_KIND_KEY, EXECUTION_KINDS, ExecutionKind
 from framework.execution.request_lock import RequestLockLease
-from framework.execution.root_turn_authority import current_root_turn, detached_root_turn
+from framework.execution.root_turn_authority import (
+    current_root_turn,
+    detached_root_turn,
+    stopped_by_claim_cancellation,
+)
 from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.sleep_time import schedule_memory_creation
@@ -521,6 +525,24 @@ async def start_conversation_run(
     return run.id
 
 
+async def _settle_stopped_run(run_id: str) -> None:
+    """Record a run whose producer a Stop ended as cancelled, whatever the producer's last write raised.
+
+    The Stop ended the producer's job claim and with it the producer's authority over the run, so the
+    producer records the outcome as an independent writer, exactly as it records a failure it cannot fence.
+    """
+    try:
+        with detached_root_turn():
+            await await_cancellation_safe(ConversationService.finalize_run(run_id, status="cancelled"))
+    except Exception as exc:  # noqa: BLE001 - orphan recovery settles a run whose cancellation could not be written
+        logger.error(
+            f"Failed to settle stopped conversation run {run_id} as cancelled; orphan recovery will settle it",
+            event="conversation_run.settle_failed",
+            data={"run_id": run_id, "error_type": type(exc).__name__},
+            exc_info=True,
+        )
+
+
 async def settle_conversation_run(
     *,
     run_id: str | None,
@@ -582,6 +604,10 @@ async def settle_conversation_run(
             note_turn_receipts_consumed(receipts)
         return None
     except Exception as exc:  # noqa: BLE001 - a run must not stay open because its requested outcome failed to land
+        if run_id is not None and status in {"failed", "cancelled"} and stopped_by_claim_cancellation(exc):
+            # A Stop ended this producer's claim: whatever the turn raised, it was stopped.
+            await _settle_stopped_run(run_id)
+            return None
         failure = {
             **error_payload_from_exception(exc),
             "terminal_outcome": TERMINAL_OUTCOME_INCOMPLETE,

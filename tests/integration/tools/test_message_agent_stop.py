@@ -213,6 +213,21 @@ async def test_stopping_the_sender_cancels_its_update_at_every_point_of_delivery
                 )
             ).all()
         assert open_runs == []
+        # The attempt records its own cancellation even though the Stop ended its claim: any partial segment it
+        # was streaming is finalized, and its run settles cancelled, not failed.
+        streaming = [
+            p
+            for p in await harness.parts()
+            if p.status == "streaming" or (p.extra_metadata or {}).get("stream_state") == "streaming"
+        ]
+        assert streaming == []
+        async with get_async_session() as session:
+            attempt_runs = (
+                await session.execute(
+                    sa.text("SELECT status FROM conversation_runs WHERE root_call_id LIKE 'agent_message%'")
+                )
+            ).scalars()
+            assert set(attempt_runs) == {"cancelled"}
 
         loop = asyncio.get_running_loop()
         deadline = loop.time() + SETTLE_TIMEOUT_SECONDS
