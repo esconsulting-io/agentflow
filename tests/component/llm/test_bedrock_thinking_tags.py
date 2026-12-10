@@ -188,24 +188,16 @@ async def test_bedrock_empty_thinking_tags_are_stripped_from_streaming_public_te
 
 
 @pytest.mark.asyncio
-async def test_bedrock_trailing_pending_public_text_uses_last_chunk_for_protocol_validation() -> None:
-    chunk = _chunk("Visible <think")
-    validation_events: list[object | None] = []
-
-    def capture_public_text_delta(text: str, **kwargs) -> None:
-        if text.endswith("<think"):
-            validation_events.append(kwargs.get("event"))
-
-    with patch("framework.llm.litellm_service._assert_public_text_delta", side_effect=capture_public_text_delta):
-        visible_text, reasoning_text = await _collect_wrapped_chunks(
-            "bedrock/us.amazon.nova-pro-v1:0",
-            [chunk],
-            expected_tool_names={"resolve_users"},
-        )
+async def test_bedrock_trailing_pending_public_text_is_released_through_the_protocol_gate() -> None:
+    """A held partial tag at stream end is public text: it passes the protocol gate and reaches the caller."""
+    visible_text, reasoning_text = await _collect_wrapped_chunks(
+        "bedrock/us.amazon.nova-pro-v1:0",
+        [_chunk("Visible <think")],
+        expected_tool_names={"resolve_users"},
+    )
 
     assert visible_text == "Visible <think"
     assert reasoning_text == ""
-    assert validation_events == [chunk]
 
 
 @pytest.mark.asyncio

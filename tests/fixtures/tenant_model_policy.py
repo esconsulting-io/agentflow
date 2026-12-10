@@ -1,17 +1,20 @@
 """A persisted tenant model policy stand-in for tests that exercise the real model waterfall.
 
-Only the policy read and the provider-entitlement cache lookup are replaced; resolution,
+Only the policy read and the provider-access cache lookup are replaced; resolution,
 capability checks and the waterfall order run unchanged.
 """
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 
 from framework.context import tool_context
+from framework.llm import provider_model_access
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.model_registry import get_model_provider
 from framework.llm.providers import bedrock_identity
@@ -39,6 +42,20 @@ def helper_assignments(model: str | None) -> dict[str, str | None]:
     return {helper.value: model for helper in AgentFlowLLMHelper}
 
 
+def _no_cached_provider_verdicts(resolve: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+    """Answer dispatch-time (cache-only) provider access reads with "no verdict yet", as on a fresh install.
+
+    A model then counts as reachable. Live probes, such as the model picker's, still run unchanged.
+    """
+
+    async def resolve_provider_model_access(**kwargs: Any) -> Any:
+        if kwargs.get("cached_only"):
+            return {}
+        return await resolve(**kwargs)
+
+    return resolve_provider_model_access
+
+
 def use_tenant_model_policy(
     monkeypatch: pytest.MonkeyPatch, policy: TenantModelPolicy, *, tenant_id: str | None = None
 ) -> AsyncMock:
@@ -50,7 +67,11 @@ def use_tenant_model_policy(
         monkeypatch.setattr(tool_context, "current_tenant_id", ContextVar("tenant_id", default=tenant_id))
     get_policy = AsyncMock(return_value=policy)
     monkeypatch.setattr(TenantLLMService, "get_model_policy", get_policy)
-    monkeypatch.setattr(TenantLLMService, "_require_provider_model_entitlement", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        provider_model_access,
+        "resolve_provider_model_access",
+        _no_cached_provider_verdicts(provider_model_access.resolve_provider_model_access),
+    )
     return get_policy
 
 

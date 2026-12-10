@@ -21,6 +21,7 @@ from framework.budget.providers import tenant_budget_context
 from framework.llm import litellm_service as llm
 from framework.llm.providers import litellm_transport
 from framework.workers import funder_recovery_worker as worker
+from tests.fixtures.budget_contributions import restored_budget_contributions  # noqa: F401 - pytest fixture
 from tests.integration.test_durable_attempt_evidence import upgrade_opening_ledger
 from tests.integration.test_funder_enrollment import enrollment_stack, historical_event
 
@@ -67,6 +68,7 @@ async def test_incomplete_tenant_does_not_block_healthy_tenant(monkeypatch):
                     await authority.redis.delete(*keys)
 
 
+@pytest.mark.usefixtures("restored_budget_contributions")
 @pytest.mark.parametrize("historical_spend", ["0", "0.63000001"])
 async def test_worker_initializes_missing_registered_policy_before_enrollment(monkeypatch, historical_spend):
     from framework.budget.funder_authority import AuthorityUnavailable
@@ -77,14 +79,7 @@ async def test_worker_initializes_missing_registered_policy_before_enrollment(mo
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
     template = "extension-" + uuid.uuid4().hex
     context = tenant_budget_context("budget-disposable").model_copy(update={"policy_template_id": template})
-    monkeypatch.setattr(
-        registry,
-        "_state",
-        replace(
-            registry.snapshot_budget_contributions(),
-            policy_template_defaults={template: BudgetPolicyDocument(monthly_cap_usd="137")},
-        ),
-    )
+    registry.register_budget_policy_template_default(template, BudgetPolicyDocument(monthly_cap_usd="137"))
     from unittest.mock import AsyncMock
 
     from framework.budget import funder_enrollment

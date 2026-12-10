@@ -22,7 +22,11 @@ from framework.guardrails.constants import GPT_OSS_SAFEGUARD_MODEL, GUARDRAIL_PO
 from framework.guardrails.definitions import load_guardrail_definitions
 from framework.guardrails.parsing import build_policy_native_messages, build_structured_guardrail_messages
 from framework.observability.usage_context import LLMUsageContext
-from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
+from framework.services.tenant_llm_service import (
+    ResolvedLiteLLMCredentials,
+    TenantModelPolicy,
+    get_available_guardrail_model_ids,
+)
 
 TENANT = "probe-funding-tenant"
 MODEL = "openai/gpt-5.4-mini"
@@ -234,7 +238,18 @@ async def test_settings_save_only_resolves_probe_funding_for_changed_model_or_po
         async_session_factory=session,
     )
     monkeypatch.setattr(guardrail_catalog, "get_database", AsyncMock(return_value=db))
-    monkeypatch.setattr(guardrail_catalog, "_available_guardrail_models", AsyncMock(return_value=(MODEL,)))
+    platform_policy = TenantModelPolicy(
+        mode="platform",
+        configured_providers=frozenset({"openai"}),
+        allowed_models=frozenset(),
+        enabled_models=frozenset({MODEL}),
+    )
+    assert MODEL in get_available_guardrail_model_ids(platform_policy)
+    monkeypatch.setattr(
+        guardrail_catalog,
+        "get_tenant_llm_service",
+        lambda: SimpleNamespace(get_model_policy=AsyncMock(return_value=platform_policy)),
+    )
     resolver = AsyncMock(side_effect=RuntimeError("configured funding resolver unavailable"))
     contributions.register_budget_primary_context_provider(resolver)
     settings = guardrail_catalog.GuardrailInstanceSettings(

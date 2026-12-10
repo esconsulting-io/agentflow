@@ -74,40 +74,41 @@ async def initialize(sessions, defaults):
         return [item.status for item in result]
 
 
+# Other catalog owners are outside this policy test. The real bootstrap still runs every other step: the tenant
+# database check, budget policies, platform keys and the memory re-embed queue.
+_OTHER_CATALOG_STEPS = {
+    "code definitions": AsyncMock(),
+    "system agents": AsyncMock(return_value=0),
+    "relationships": AsyncMock(return_value=0),
+    "tools": AsyncMock(return_value=0),
+    "resource catalog": AsyncMock(return_value=(0, 0)),
+    "knowledge bases": AsyncMock(return_value={"kbs_upserted": 0, "skipped_locked": 0}),
+    "guardrails": AsyncMock(return_value=0),
+    "sub-agent counts": AsyncMock(return_value=0),
+    "prompt snapshots": AsyncMock(return_value=0),
+    "scheduled jobs": AsyncMock(return_value=0),
+    tenant_bootstrap.RESERVED_NAME_REPORT_STEP: AsyncMock(return_value=0),
+}
+
+
+async def bootstrap(name, sessions):
+    async with tenant_context(name):
+        return await tenant_bootstrap.bootstrap_tenant(
+            SimpleNamespace(async_session_factory=sessions), step_overrides=_OTHER_CATALOG_STEPS
+        )
+
+
 async def test_bootstrap_persists_extension_policies_without_redis(tenant_databases, monkeypatch):
     name, sessions = tenant_databases[0]
     policy_id = template()
     original = snapshot_budget_contributions()
     register_budget_policy_template_default(policy_id, BudgetPolicyDocument(monthly_cap_usd="47"))
-    # Other catalog owners are outside this policy test; leave the real bootstrap,
-    # policy step, session, transaction and provisioner seed entry point intact.
-    for method in (
-        "_upsert_system_agents",
-        "_report_reserved_attribution_name_collisions",
-        "_sync_relationships",
-        "_sync_guardrail_catalog",
-        "_sync_sub_agent_counts",
-        "_sync_prompt_defaults",
-        "_seed_scheduled_jobs",
-    ):
-        monkeypatch.setattr(tenant_bootstrap, method, AsyncMock(return_value=0))
-    monkeypatch.setattr(tenant_bootstrap, "_sync_resource_catalog", AsyncMock(return_value=(0, 0)))
-    monkeypatch.setattr(tenant_bootstrap.tool_registry, "sync_system_tools_to_db", AsyncMock(return_value=0))
-    monkeypatch.setattr(
-        tenant_bootstrap, "_sync_knowledge_bases", AsyncMock(return_value={"kbs_upserted": 0, "skipped_locked": 0})
-    )
-    monkeypatch.setattr(tenant_bootstrap, "_register_code_definitions", AsyncMock())
-    monkeypatch.setattr(
-        "framework.database.connection.get_database",
-        AsyncMock(return_value=SimpleNamespace(async_session_factory=sessions)),
-    )
     monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:1")
     try:
-        provisioner = TenantProvisioner()
-        await provisioner.seed_default_data(name)
+        await bootstrap(name, sessions)
         async with sessions() as session:
             before = await get_active_budget_policy_in_session(session, policy_id=policy_id)
-        await provisioner.seed_default_data(name)
+        await bootstrap(name, sessions)
         async with sessions() as session:
             after = await get_active_budget_policy_in_session(session, policy_id=policy_id)
         assert after == before
@@ -117,13 +118,9 @@ async def test_bootstrap_persists_extension_policies_without_redis(tenant_databa
             await session.execute(text("DELETE FROM budget_policy_active WHERE policy_id=:id"), {"id": policy_id})
             await session.commit()
         with pytest.raises(tenant_bootstrap.TenantBootstrapError, match="failed at step 'budget policies'"):
-            await provisioner.seed_default_data(name)
+            await bootstrap(name, sessions)
         other_name, other_sessions = tenant_databases[1]
-        monkeypatch.setattr(
-            "framework.database.connection.get_database",
-            AsyncMock(return_value=SimpleNamespace(async_session_factory=other_sessions)),
-        )
-        await provisioner.seed_default_data(other_name)
+        await bootstrap(other_name, other_sessions)
         async with other_sessions() as session:
             assert (await get_active_budget_policy_in_session(session, policy_id=policy_id)).version == 1
     finally:

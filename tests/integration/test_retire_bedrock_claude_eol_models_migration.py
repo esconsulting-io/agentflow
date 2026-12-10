@@ -257,14 +257,15 @@ async def _bedrock_converse_stream_stub(monkeypatch: pytest.MonkeyPatch, reply: 
     site = web.TCPSite(runner, "127.0.0.1", 0)
     await site.start()
     port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
-    monkeypatch.setattr("framework.llm.providers.bedrock._runtime_endpoint", lambda _region: f"http://127.0.0.1:{port}")
+    # botocore's service-specific endpoint override points the Bedrock runtime client at the local stub.
+    monkeypatch.setenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", f"http://127.0.0.1:{port}")
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIATESTRETIREDBEDROCK")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "retired-bedrock-test-secret")
     monkeypatch.setenv("AWS_REGION_NAME", "us-east-1")
     monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
     # The payer identity comes from AWS STS, which is not the provider under test.
     monkeypatch.setattr(
-        "framework.services.tenant_llm_service._platform_bedrock_default_chain_components",
+        "framework.services.tenant_llm_service.resolve_platform_bedrock_identity",
         lambda region: {
             "auth_mode": "aws_default_chain",
             "aws_region": region,

@@ -14,7 +14,7 @@ import app.endpoints.usage as usage_endpoint
 from framework.billing.usage_rows import usage_rows_cte
 from framework.database.base import DatabaseConfig
 from framework.database.postgresql import PostgreSQLDatabase
-from framework.extensions.budget_context import BudgetReportingEntitlement
+from framework.extensions.budget_context import BudgetReportingEntitlement, get_budget_reporting_entitlement_provider
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = pytest.mark.integration
@@ -32,16 +32,20 @@ async def test_ledger_reporting_keeps_exact_totals_and_index_only_reads_at_scale
     class Captured(Exception):
         pass
 
-    async def capture(_db, specs):
-        queries.update({name: statement for name, statement, _params, _mode in specs})
+    scope_queries = usage_endpoint.scope_usage_metrics_queries
+
+    def capture(specs, entitlement, context):
+        assert entitlement == BudgetReportingEntitlement.all_history()
+        queries.update(
+            {name: statement for name, statement, _params, _mode in scope_queries(specs, entitlement, context)}
+        )
         raise Captured
 
     monkeypatch.setattr(usage_endpoint, "require_tenant_admin_principal", AsyncMock())
-    monkeypatch.setattr(
-        usage_endpoint, "_reporting_entitlement", AsyncMock(return_value=BudgetReportingEntitlement.all_history())
-    )
+    # With no extension reporting-entitlement provider registered, reports see all history.
+    assert get_budget_reporting_entitlement_provider() is None
     monkeypatch.setattr(usage_endpoint, "get_database", AsyncMock(return_value=db))
-    monkeypatch.setattr(usage_endpoint, "_execute_usage_metric_query_batch", capture)
+    monkeypatch.setattr(usage_endpoint, "scope_usage_metrics_queries", capture)
     with pytest.raises(Captured):
         await usage_endpoint.get_usage_metrics(
             current_user=authenticated_principal_fixture(user_id="report-user", tenant_name="reporting"),

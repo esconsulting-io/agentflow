@@ -15,6 +15,7 @@ from framework.budget.funder_enrollment import enroll_funder
 from framework.budget.funder_reconciliation import reconcile_due_funders
 from framework.budget.identity import TenantShardIdentity, canonical_budget_subject_key
 from framework.database.migration_models import BudgetPolicyActive, BudgetPolicyVersion, LLMUsageEvent
+from tests.fixtures.funder_redis_scripts import around_redis_scripts
 from tests.integration.test_durable_attempt_evidence import isolated_attempts, scope, upgrade_opening_ledger
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -171,10 +172,9 @@ async def test_opening_adjustment_during_rebuild_cannot_certify_stale_headroom(m
     from framework.budget import funder_rebuild
 
     async with enrollment_stack(monkeypatch, opening_amounts=("10",)) as (sessions, _, context, fence, authority):
-        original = funder_rebuild._run_script
         applied = False
 
-        async def late_adjustment(authority_arg, script, keys, args):
+        async def late_adjustment(script, _keys, _args, run):
             nonlocal applied
             if script == funder_rebuild._BEGIN and not applied:
                 applied = True
@@ -187,9 +187,9 @@ async def test_opening_adjustment_during_rebuild_cannot_certify_stale_headroom(m
                     """)
                     )
                     await session.commit()
-            return await original(authority_arg, script, keys, args)
+            return await run()
 
-        monkeypatch.setattr(funder_rebuild, "_run_script", late_adjustment)
+        around_redis_scripts(monkeypatch, authority, late_adjustment)
         with pytest.raises(AuthorityUnavailable, match="certification"):
             await enroll_funder(sessions, authority, fence, context=context, actor="qa", reason="late correction")
         with pytest.raises(AuthorityUnavailable):

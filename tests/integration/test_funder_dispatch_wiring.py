@@ -86,7 +86,7 @@ async def test_chat_service_checks_real_admission_before_provider_sdk(
         )
         monkeypatch.setattr(
             llm,
-            "_resolve_dispatch_credentials",
+            "resolve_tenant_litellm_credentials",
             AsyncMock(
                 return_value=_resolved_credentials(
                     {"aws_region_name": "us-east-1", "api_key": "qa-local-fixture"}
@@ -245,7 +245,7 @@ async def test_budget_enforced_anthropic_prewarm_is_admitted_to_the_provider(mon
         )
         monkeypatch.setattr(
             llm,
-            "_resolve_dispatch_credentials",
+            "resolve_tenant_litellm_credentials",
             AsyncMock(return_value=_resolved_credentials({"api_key": "qa-local-fixture"})),
         )
 

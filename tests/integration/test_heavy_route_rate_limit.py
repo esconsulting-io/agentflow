@@ -11,10 +11,11 @@ from redis.asyncio import Redis
 
 from app.middleware import auth0_middleware as auth, rate_limit
 from tests.fixtures.prerequisites import require_env
+from tests.fixtures.signed_tokens import legacy_auth0  # noqa: F401 - pytest fixture
 
 
 @pytest.mark.integration
-async def test_principal_burst_preserves_shared_tenant_capacity(monkeypatch):
+async def test_principal_burst_preserves_shared_tenant_capacity(monkeypatch, legacy_auth0):  # noqa: F811
     url = os.getenv("BUDGET_TEST_REDIS_URL") or require_env(
         "REDIS_URL", "route rate limits are enforced in a real Redis"
     )
@@ -24,11 +25,9 @@ async def test_principal_burst_preserves_shared_tenant_capacity(monkeypatch):
     async def redis_client():
         return redis
 
-    async def verified_user(token):
-        return {"iss": "https://issuer.example", "sub": token, f"{auth.AUTH0_KEY_PREFIX}tenant": tenant}
+    def user_token(subject):
+        return legacy_auth0.token({"sub": subject, f"{auth.AUTH0_KEY_PREFIX}tenant": tenant})
 
-    monkeypatch.setattr(auth, "_verify_user_token", verified_user)
-    monkeypatch.setattr(auth, "_unverified_token_claims", lambda token: {"sub": token})
     monkeypatch.setattr(rate_limit, "get_shared_redis", redis_client)
     monkeypatch.setattr(rate_limit, "HEAVY_ROUTE_PRINCIPAL_RPM", 2)
     app = FastAPI()
@@ -42,7 +41,7 @@ async def test_principal_burst_preserves_shared_tenant_capacity(monkeypatch):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
 
             async def request(subject):
-                return await client.post("/api/v1/batches", headers={"Authorization": f"Bearer {subject}"})
+                return await client.post("/api/v1/batches", headers={"Authorization": f"Bearer {user_token(subject)}"})
 
             burst = await asyncio.gather(*(request("first") for _ in range(6)))
             assert sorted(response.status_code for response in burst) == [204, 204, 429, 429, 429, 429]

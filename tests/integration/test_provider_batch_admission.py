@@ -50,8 +50,11 @@ def _request() -> CompletionRequest:
 
 
 async def _admit(monkeypatch, context) -> tuple[llm.ProviderChargePlan, llm.ProviderDispatchAttempt]:
-    monkeypatch.setattr(processor, "_provider_batch_job_context", AsyncMock(return_value=(context, None)))
-    monkeypatch.setattr(processor, "_provider_batch_usage_context", AsyncMock(return_value=(context, None, False)))
+    # The queued job as the batch API stored it: the caller's funding and no runtime scope.
+    stored_job = {
+        "metadata": {"budget_context": context.model_dump(mode="json"), "runtime_scope_snapshot": None},
+    }
+    monkeypatch.setattr(processor, "get_status", AsyncMock(return_value=stored_job))
     charge_plan = await charge_plans.capture_provider_charge_plan(
         model=_MODEL,
         operation="chat_completion",

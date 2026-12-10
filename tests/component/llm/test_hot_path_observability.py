@@ -495,11 +495,10 @@ async def test_wrap_stream_serializes_streamed_tool_call_once():
 
     Re-serializing ``collected_tool_calls`` per delta turned a single large
     tool argument into O(n²) ``model_dump``/dict-copy work on the token hot
-    path. The accumulator must concatenate raw fragments by index and run
-    ``_serialize_tool_call`` a single time at stream end — and the final
+    path. The accumulator must concatenate raw fragments by index and build
+    the LLMObs output a single time at stream end — and the final
     serialized arguments must be the fully reassembled JSON.
     """
-    from framework.llm.litellm_service import _serialize_tool_call
     from framework.observability import llmobs as llmobs_mod
     from framework.observability.llmobs import start_llm_span
 
@@ -550,11 +549,12 @@ async def test_wrap_stream_serializes_streamed_tool_call_once():
             choices=[SimpleNamespace(delta=SimpleNamespace(content=None), finish_reason="tool_calls")]
         )
 
-    serialize_calls: list[Any] = []
+    built_tool_calls: list[Any] = []
+    build_output_data = llmobs_mod.build_output_data
 
-    def counting_serialize(tool_call: Any) -> dict[str, Any]:
-        serialize_calls.append(tool_call)
-        return _serialize_tool_call(tool_call)
+    def counting_build_output_data(**kwargs: Any) -> Any:
+        built_tool_calls.append(kwargs.get("tool_calls"))
+        return build_output_data(**kwargs)
 
     captured_output: list[Any] = []
 
@@ -565,7 +565,7 @@ async def test_wrap_stream_serializes_streamed_tool_call_once():
     llmobs_handle = start_llm_span(name="llm", model_name="openai/gpt-5.4")
 
     with (
-        patch.object(litellm_service, "_serialize_tool_call", side_effect=counting_serialize),
+        patch.object(llmobs_mod, "build_output_data", side_effect=counting_build_output_data),
         patch("framework.observability.llmobs.annotate_llmobs_span", side_effect=recording_annotate),
         patch.object(llmobs_mod, "llmobs_capture_content_enabled", return_value=True),
         patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
@@ -587,11 +587,12 @@ async def test_wrap_stream_serializes_streamed_tool_call_once():
     # terminal finish_reason chunk.
     assert chunk_count == len(arg_fragments) + 3
 
-    # The whole point: one serialization, not one-per-delta.
-    assert len(serialize_calls) == 1, f"expected exactly 1 _serialize_tool_call, got {len(serialize_calls)}"
+    # The whole point: tool calls are serialized once for the finished span, not once per delta.
+    assert len(built_tool_calls) == 1, f"expected exactly 1 output build, got {len(built_tool_calls)}"
 
-    # And the single serialization saw the fully reassembled tool call.
-    serialized = _serialize_tool_call(serialize_calls[0])
+    # And that single serialization saw the fully reassembled tool call.
+    assert len(built_tool_calls[0]) == 1
+    serialized = built_tool_calls[0][0]
     assert serialized["id"] == "call_abc"
     assert serialized["function"]["name"] == "get_weather"
     assert serialized["function"]["arguments"] == expected_arguments

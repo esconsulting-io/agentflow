@@ -19,6 +19,7 @@ import pytest
 from framework.agents._prompt_mixin import PromptMixin
 from framework.agents.sub_agent import SubAgent
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from framework.extensions.contributions import extension_contribution_registry
 from framework.goals.models import GoalRunData, GoalSnapshot
 from framework.goals.outbound_actions import GOAL_AUTONOMY_METADATA_KEY
 from framework.goals.turn_context import add_goal_prompt_blocks, build_goal_mode_prompt
@@ -114,7 +115,8 @@ def test_supports_anthropic_prompt_cache_surfaces_registry_errors(monkeypatch):
     def fail_lookup(_model: str):
         raise RuntimeError("registry lookup failed")
 
-    monkeypatch.setattr("framework.llm._prompt_cache.get_model_spec", fail_lookup)
+    # The registry consults extension-contributed specs first; a failure there must not read as "unsupported".
+    monkeypatch.setattr(extension_contribution_registry, "platform_model_spec", fail_lookup)
 
     with pytest.raises(RuntimeError, match="registry lookup failed"):
         _supports_anthropic_prompt_cache("bedrock/anthropic.claude-sonnet-5-5")

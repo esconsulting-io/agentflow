@@ -31,6 +31,7 @@ from framework.extensions.budget_context import (
 )
 from framework.plugins.contracts import ScopeRef
 from scripts import recover_funder_authority as cli
+from tests.fixtures.funder_redis_scripts import around_redis_scripts
 from tests.integration.test_funder_admission import prepared
 from tests.integration.test_funder_enrollment import enrollment_stack
 
@@ -608,14 +609,13 @@ async def test_lost_open_reply_reports_owned_resume_and_never_republishes(monkey
     from framework.budget import funder_rebuild
 
     async with operator_stack(monkeypatch) as (sessions, _, _, fence, authority, target):
-        original = funder_rebuild._run_script
 
-        async def lose_open(authority_arg, script, keys, args):
+        async def lose_open(script, _keys, _args, run):
             if script == funder_rebuild._OPEN:
                 raise AuthorityUnavailable("injected unavailable Redis OPEN")
-            await original(authority_arg, script, keys, args)
+            return await run()
 
-        monkeypatch.setattr(funder_rebuild, "_run_script", lose_open)
+        restore_redis_scripts = around_redis_scripts(monkeypatch, authority, lose_open)
         with pytest.raises(AuthorityUnavailable, match="OPEN"):
             await apply(sessions, authority, target, fence)
         inventory = await inventory_budget(sessions, authority, target)
@@ -623,7 +623,7 @@ async def test_lost_open_reply_reports_owned_resume_and_never_republishes(monkey
         assert item["diagnostic"]["authority_state"] == "active" and not item["diagnostic"]["ready"]
         run_id = uuid.UUID(item["resume_run_id"])
         before = await snapshot_state(sessions, authority, fence)
-        monkeypatch.setattr(funder_rebuild, "_run_script", original)
+        restore_redis_scripts()
         result = await apply(sessions, authority, target, fence, resume_run_id=run_id)
         assert result["status"] == "complete" and result["generation"] == item["generation"]
         after = await snapshot_state(sessions, authority, fence)

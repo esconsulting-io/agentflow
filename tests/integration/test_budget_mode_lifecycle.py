@@ -109,14 +109,21 @@ async def test_mode_save_refresh_and_chat_preserve_each_funders_money(monkeypatc
             async def budget_principal():
                 return principal.model_copy(update={"runtime_budget_context": await context()})
 
-            async def authorized_path(**_):
-                return (owner,)
+            async def resolve_scope_path(*, principal, scope):
+                assert scope == owner
+                return path
 
             async def revoke(*_args, **_kwargs):
                 return None
 
-            monkeypatch.setattr(admin_scopes, "_require_resolved_scope_leaf", authorized_path)
-            monkeypatch.setattr(admin_scopes, "_ensure_known_scope_provider", lambda value: value)
+            # The test provider is the configured scope resolver; tenant mapping stays built in.
+            monkeypatch.setattr(admin_scopes.config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", owner.provider)
+            monkeypatch.setattr(admin_scopes.config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "default")
+            monkeypatch.setattr(
+                admin_scopes.plugin_registry,
+                "get_scope_resolver",
+                lambda _provider_id: SimpleNamespace(resolve_scope_path=resolve_scope_path),
+            )
             monkeypatch.setattr(
                 "framework.services.scoped_config_override_service.revoke_runtime_snapshots_for_scope_in_session",
                 revoke,

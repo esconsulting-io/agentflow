@@ -16,6 +16,7 @@ from framework.budget.funder_delivery import deliver_funder_events, enroll_funde
 from framework.budget.funder_enrollment import enroll_funder
 from framework.budget.funder_rebuild import rebuild_funder
 from framework.budget.identity import TenantShardIdentity, canonical_budget_subject_key_for
+from tests.fixtures.funder_redis_scripts import around_redis_scripts
 from tests.integration.test_durable_attempt_evidence import (
     arm,
     isolated_attempts,
@@ -352,15 +353,14 @@ async def test_outcome_committing_after_rebuild_cutoff_delivers_to_new_generatio
     async with recovery_stack(monkeypatch) as (sessions, database, context, fence, authority):
         attempt = await enroll(sessions, authority, fence, context)
         await expire_operator_lease(sessions)
-        run_script = rebuild._run_script
 
-        async def commit_after_cutoff(authority_arg, script, keys, args):
+        async def commit_after_cutoff(script, _keys, _args, run):
             assert database.pool.checkedout() == 0
             if script == rebuild._BEGIN:
                 await record(attempt)
-            await run_script(authority_arg, script, keys, args)
+            return await run()
 
-        monkeypatch.setattr(rebuild, "_run_script", commit_after_cutoff)
+        around_redis_scripts(monkeypatch, authority, commit_after_cutoff)
         target = await rebuild_funder(sessions, authority, fence, actor="qa", reason="concurrent outcome")
         state = await authority.read(target)
         assert (state.settled_usd, state.reserved_usd) == (0, 1)
@@ -376,19 +376,19 @@ async def test_lost_rebuild_page_reply_replays_without_duplication(monkeypatch):
         attempt = await enroll(sessions, authority, fence, context)
         await record(attempt)
         await expire_operator_lease(sessions)
-        run_script = rebuild._run_script
 
-        async def lost_page_reply(authority_arg, script, keys, args):
-            await run_script(authority_arg, script, keys, args)
+        async def lost_page_reply(script, _keys, _args, run):
+            reply = await run()
             if script == rebuild._PAGE:
                 raise AuthorityUnavailable("lost page reply")
+            return reply
 
-        monkeypatch.setattr(rebuild, "_run_script", lost_page_reply)
+        restore_redis_scripts = around_redis_scripts(monkeypatch, authority, lost_page_reply)
         with pytest.raises(AuthorityUnavailable, match="lost page"):
             await rebuild_funder(sessions, authority, fence, actor="qa", reason="page reply loss")
         async with sessions() as session:
             run_id = await session.scalar(sa.text("SELECT run_id FROM funder_rebuild_runs ORDER BY epoch DESC LIMIT 1"))
-        monkeypatch.setattr(rebuild, "_run_script", run_script)
+        restore_redis_scripts()
         target = await rebuild_funder(sessions, authority, fence, actor="qa", reason="resume", resume_run_id=run_id)
         state = await authority.read(target)
         assert (state.settled_usd, state.reserved_usd) == (Decimal("0.25"), 0)

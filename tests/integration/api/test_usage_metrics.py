@@ -32,7 +32,11 @@ from framework.database.tenant_registry import (
     sessions_are_admission_leases,
 )
 from framework.execution.runtime_scope_keys import canonical_scope_partition
-from framework.extensions.budget_context import BudgetReportingEntitlement
+from framework.extensions.budget_context import (
+    BudgetReportingEntitlement,
+    register_budget_reporting_entitlement_provider,
+)
+from tests.fixtures.budget_contributions import restored_budget_contributions  # noqa: F401 - pytest fixture
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.api.canonical_usage_columns import (
     CANONICAL_USAGE_COLUMNS_SQL,
@@ -320,6 +324,7 @@ async def _insert_part(
         await session.commit()
 
 
+@pytest.mark.usefixtures("restored_budget_contributions")
 @pytest.mark.asyncio
 async def test_usage_metrics_isolates_hqs_accounts_and_empty_chats(
     app_dependency_overrides, authed_client, monkeypatch
@@ -421,10 +426,10 @@ async def test_usage_metrics_isolates_hqs_accounts_and_empty_chats(
     )
     selected = {"value": None}
 
-    async def entitlement(_principal, _context):
+    async def entitlement(**_request):
         return selected["value"]
 
-    monkeypatch.setattr(usage_endpoints, "_reporting_entitlement", entitlement)
+    register_budget_reporting_entitlement_provider(entitlement)
     app_dependency_overrides[usage_endpoints.resolve_scoped_budget_principal] = lambda: authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|tenant-admin"),
         tenant_name=TENANT,
@@ -1941,6 +1946,7 @@ async def test_skill_usage_separates_operations_files_outcomes_and_paginates(aut
         event.remove(db.engine.sync_engine, "before_cursor_execute", record_statement)
 
 
+@pytest.mark.usefixtures("restored_budget_contributions")
 @pytest.mark.asyncio
 async def test_skill_usage_preserves_reporting_scope_and_rejects_invalid_requests(
     app_dependency_overrides, authed_client, monkeypatch
@@ -1963,10 +1969,10 @@ async def test_skill_usage_preserves_reporting_scope_and_rejects_invalid_request
         conversation_scope_partition_keys=(selected_partition,),
     )
 
-    async def selected_entitlement(*_args):
+    async def selected_entitlement(**_request):
         return entitlement
 
-    monkeypatch.setattr(usage_endpoints, "_reporting_entitlement", selected_entitlement)
+    register_budget_reporting_entitlement_provider(selected_entitlement)
     app_dependency_overrides[usage_endpoints.resolve_scoped_budget_principal] = lambda: authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|tenant-admin"),
         tenant_name=TENANT,
