@@ -27,7 +27,7 @@ Fetch the document from the source catalog, then POST it to the destination coll
 | Authored definition | Source route | Destination route |
 | --- | --- | --- |
 | Skill and support files | `GET /api/v1/skills/{id}/export` | `POST /api/v1/skills` |
-| Deno tool | `GET /api/v1/tools/{id}/export` | `POST /api/v1/tools` |
+| JavaScript tool | `GET /api/v1/tools/{id}/export` | `POST /api/v1/tools` |
 | Tag or A2MDX artifact type | `GET /api/v1/artifact-types/{id}/export` | `POST /api/v1/artifact-types` |
 | Static prompt block or template | `GET /api/v1/prompt-blocks/{name}/export` | `POST /api/v1/prompt-blocks` |
 

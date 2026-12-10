@@ -415,7 +415,7 @@
     {
       "id": "tools-mcp",
       "name": "Tools, toolkits, skills and MCP",
-      "description": "Direct tool and sub-agent runs, tool catalog and assignment, customer toolkits in the Deno sandbox, skills and MCP server tools/resources against a local MCP server.",
+      "description": "Direct tool and sub-agent runs, tool catalog and assignment, customer toolkits in the SugarBun sandbox, skills and MCP server tools/resources against a local MCP server.",
       "workflowIds": [
         "24f7b0bf-9cc2-49d7-9a58-48032152f26e",
         "cae5b7df-d008-4fc2-a4ca-4fa61f8da6c5",
@@ -451,7 +451,7 @@
         "tests/integration/test_tool_selection_workflow.py",
         "tests/component/streaming/test_generated_tool_draft.py",
         "tests/integration/api/test_customer_toolkit_endpoints.py",
-        "tests/integration/tools/test_customer_toolkit_execution.py",
+        "tests/component/tools/test_sugarbun_toolkit_runtime.py",
         "tests/integration/test_toolkit_catalog_projection.py",
         "tests/component/tools/test_sandbox_scoped_integrations.py",
         "tests/integration/api/test_skill_frontmatter_import.py",
@@ -1010,7 +1010,7 @@
     {
       "id": "stack-tools",
       "name": "Tools, toolkits, skills and MCP on the live stack",
-      "description": "tests/stack_e2e/test_tools.py: direct tool runs (aggregated, streamed, in-flight idempotency, disabled rejection), direct sub-agent runs, tool catalog enable/approval and assignment incl. a custom Deno tool, customer toolkit validate/import/run/uninstall, skill import/create/update/assign, and MCP servers (discover/import/reconcile, tools and resources in chat, OAuth start/exchange/callback and re-auth on client change), all over HTTP against the booted API and worker.",
+      "description": "tests/stack_e2e/test_tools.py: direct tool runs (aggregated, streamed, in-flight idempotency, disabled rejection), direct sub-agent runs, tool catalog enable/approval and assignment incl. a custom JavaScript tool, customer toolkit validate/import/run/uninstall, skill import/create/update/assign, and MCP servers (discover/import/reconcile, tools and resources in chat, OAuth start/exchange/callback and re-auth on client change), all over HTTP against the booted API and worker.",
       "workflowIds": [
         "9d3dd7a5-b51a-47c6-b395-d16b7602dacc",
         "1993b597-d687-431a-93ab-85d696439a2b",

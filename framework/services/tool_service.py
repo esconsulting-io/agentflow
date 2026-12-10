@@ -113,13 +113,15 @@ class UnsupportedPythonToolError(ValueError):
         self.tool_name = tool_name
         super().__init__(
             f"Tool {tool_name!r} is a saved Python function-code tool. Python function-code tools are no longer "
-            "supported; recreate it as a JavaScript tool with sandbox_mode='deno'."
+            "supported; recreate it as a JavaScript tool with sandbox_mode='sugarbun'."
         )
 
 
 def _is_python_function_code_row(function_code: Any, configuration: dict[str, Any]) -> bool:
     return (
-        isinstance(function_code, str) and bool(function_code.strip()) and configuration.get("sandbox_mode") != "deno"
+        isinstance(function_code, str)
+        and bool(function_code.strip())
+        and configuration.get("sandbox_mode") != "sugarbun"
     )
 
 
@@ -433,12 +435,12 @@ def _validate_tool_runtime_contract(
     if source == TOOLKIT_TOOL_SOURCE and (function_code or "") == "":
         if not configuration.get("export_name"):
             raise ValueError("customer_toolkit tools require configuration.export_name")
-        if configuration.get("sandbox_mode") != "deno":
-            raise ValueError("customer_toolkit tools require sandbox_mode='deno'")
+        if configuration.get("sandbox_mode") != "sugarbun":
+            raise ValueError("customer_toolkit tools require sandbox_mode='sugarbun'")
         return
     if _is_python_function_code_row(function_code, configuration):
         raise UnsupportedPythonToolError(name)
-    if configuration.get("sandbox_mode") == "deno" and (function_code or "").strip():
+    if configuration.get("sandbox_mode") == "sugarbun" and (function_code or "").strip():
         if not configuration.get("export_name"):
             raise ValueError("JavaScript tools require configuration.export_name")
         execution_timeout = configuration.get("execution_timeout")
@@ -450,7 +452,7 @@ def _validate_tool_runtime_contract(
             args_schema=schema,
             param_descriptions=configuration.get("param_descriptions"),
             secure_execution=configuration.get("secure_execution", True),
-            sandbox_mode="deno",
+            sandbox_mode="sugarbun",
             execution_timeout=10.0 if execution_timeout is None else execution_timeout,
             auth=configuration.get("auth"),
             supports_async=configuration.get("supports_async", False),
@@ -458,7 +460,7 @@ def _validate_tool_runtime_contract(
         return
     if function_code is None:
         raise ValueError("Only remote-backed tools may persist function_code=NULL")
-    raise ValueError("Tools with function_code require JavaScript source and sandbox_mode='deno'")
+    raise ValueError("Tools with function_code require JavaScript source and sandbox_mode='sugarbun'")
 
 
 _REPLACE_ARCHIVED_TOOL_SQL = """
@@ -539,7 +541,7 @@ class ToolService:
         args_schema: JsonObject | None = None,
         param_descriptions: dict[str, str] | None = None,
         secure_execution: bool = True,
-        sandbox_mode: str = "deno",
+        sandbox_mode: str = "sugarbun",
         execution_timeout: float | None = None,
         llm_usage: JsonObject | None = None,
         client_dependencies: list[str] | None = None,
@@ -657,7 +659,7 @@ class ToolService:
         args_schema: JsonObject | None = None,
         param_descriptions: dict[str, str] | None = None,
         secure_execution: bool = True,
-        sandbox_mode: str = "deno",
+        sandbox_mode: str = "sugarbun",
         execution_timeout: float | None = None,
         llm_usage: JsonObject | None = None,
         client_dependencies: list[str] | None = None,

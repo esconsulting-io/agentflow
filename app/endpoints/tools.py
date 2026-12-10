@@ -132,8 +132,8 @@ from framework.tools.integration_dependencies import (
     normalize_tool_integration_dependencies,
 )
 from framework.tools.registry import tool_registry
-from framework.tools.sandbox.deno_discover import DenoValidationUnavailable
-from framework.tools.sandbox.registration import DenoToolRegistrationError, resolve_deno_tool_registration
+from framework.tools.sandbox.discovery_errors import SandboxValidationUnavailable
+from framework.tools.sandbox.registration import SandboxToolRegistrationError, resolve_sandbox_tool_registration
 from framework.tools.system_values import SYSTEM_VALUES, SystemValueJsonType, SystemValueName
 from framework.tools.tool import Tool
 from framework.utils.db_session import session_scope
@@ -323,14 +323,16 @@ class _ToolDefinitionValidators(BaseModel):
 
 
 class ToolDocument(_ToolDefinitionValidators):
-    """Portable Deno source and declared execution requirements."""
+    """Portable JavaScript/TypeScript source for the SugarBun sandbox and its declared execution requirements."""
 
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(..., max_length=128)
     description: str = Field(..., max_length=TOOL_TEXT_MAX_CHARS)
     function_code: str = Field(
-        ..., max_length=TOOL_FUNCTION_CODE_MAX_CHARS, description="JavaScript/TypeScript source for the Deno sandbox"
+        ...,
+        max_length=TOOL_FUNCTION_CODE_MAX_CHARS,
+        description="JavaScript/TypeScript source for the SugarBun sandbox",
     )
     parameters: dict[str, Any] = Field(default_factory=dict)
     tags: list[str] = Field(default_factory=list)
@@ -348,7 +350,6 @@ class ToolDocument(_ToolDefinitionValidators):
     supports_async: StrictBool = False
     args_schema: dict[str, Any] | None = None
     param_descriptions: dict[str, str] | None = None
-    sandbox_mode: Literal["deno"] = "deno"
     export_name: str | None = Field(default=None, max_length=128)
     param_names: list[str] | None = None
     network_allowlist: list[str] = Field(default_factory=list)
@@ -372,8 +373,7 @@ class ToolCreateRequest(ToolDocument):
 
 
 _DEFINITION_FIELDS = TOOL_DEFINITION_FIELDS
-_DENO_RUNTIME_FIELDS = (
-    "sandbox_mode",
+_SANDBOX_RUNTIME_FIELDS = (
     "export_name",
     "param_names",
     "args_schema",
@@ -421,7 +421,6 @@ class ToolUpdateRequest(_ToolDefinitionValidators):
     animation_type: str | None = Field(default=None, max_length=64)
     args_schema: dict[str, Any] | None = None
     param_descriptions: dict[str, str] | None = None
-    sandbox_mode: Literal["deno"] | None = None
     export_name: str | None = Field(default=None, max_length=128)
     param_names: list[str] | None = None
     network_allowlist: list[str] | None = None
@@ -990,8 +989,8 @@ def _integration_dependencies_payload(deps: list[dict[str, Any]] | None) -> list
     return [{"integration_id": entry.integration_id, "mode": entry.mode} for entry in validated]
 
 
-class DenoRuntimeConfiguration(TypedDict):
-    """The Deno runtime fields of a tool's stored configuration, as resolved from its code."""
+class SandboxRuntimeConfiguration(TypedDict):
+    """The sandbox runtime fields of a tool's stored configuration, as resolved from its code."""
 
     sandbox_mode: str
     export_name: str
@@ -1003,7 +1002,7 @@ class DenoRuntimeConfiguration(TypedDict):
     supports_async: bool
 
 
-def resolve_deno_runtime(
+def resolve_sandbox_runtime(
     *,
     name: str,
     description: str,
@@ -1017,11 +1016,11 @@ def resolve_deno_runtime(
     network_allowlist: list[str] | None,
     supports_async: bool,
     single_export: bool = False,
-) -> DenoRuntimeConfiguration:
-    """Discover and validate a Deno tool's export, schema, and sandbox settings without running it."""
+) -> SandboxRuntimeConfiguration:
+    """Discover and validate a JavaScript tool's export, schema, and sandbox settings without running it."""
 
     try:
-        resolved = resolve_deno_tool_registration(
+        resolved = resolve_sandbox_tool_registration(
             name=name,
             description=description,
             function_code=function_code,
@@ -1035,9 +1034,9 @@ def resolve_deno_runtime(
             supports_async=supports_async,
             single_export=single_export,
         )
-    except DenoValidationUnavailable as exc:
+    except SandboxValidationUnavailable as exc:
         raise ApiError(status.HTTP_503_SERVICE_UNAVAILABLE, ErrorCode.TOOL_SANDBOX_UNAVAILABLE, str(exc)) from exc
-    except DenoToolRegistrationError as exc:
+    except SandboxToolRegistrationError as exc:
         raise _tool_invalid(str(exc), field=exc.field) from exc
     return {
         "sandbox_mode": resolved.sandbox_mode,
@@ -1054,7 +1053,7 @@ def resolve_deno_runtime(
 def _definition_patch(tool: ToolData, request: ToolUpdateRequest) -> tuple[Any, Any, dict[str, Any]]:
     """``(description, function_code, configuration_patch)`` for ``ToolService.update_tool``.
 
-    ``description`` and ``function_code`` are the ``_UNSET`` sentinel when the request omits them; a Deno runtime
+    ``description`` and ``function_code`` are the ``_UNSET`` sentinel when the request omits them; a sandbox runtime
     change re-resolves the export and schema from the effective code.
     """
 
@@ -1067,24 +1066,25 @@ def _definition_patch(tool: ToolData, request: ToolUpdateRequest) -> tuple[Any, 
             del update[key]
 
     existing = dict(tool.configuration or {})
-    effective_sandbox_mode = update.get("sandbox_mode", existing.get("sandbox_mode"))
-    if effective_sandbox_mode != "deno" and (
-        function_code is not _UNSET or any(key in update for key in _DENO_RUNTIME_FIELDS)
+    # The runtime is server-owned: a tool is SugarBun unless it is a legacy Python row.
+    effective_sandbox_mode = existing.get("sandbox_mode")
+    if effective_sandbox_mode != "sugarbun" and (
+        function_code is not _UNSET or any(key in update for key in _SANDBOX_RUNTIME_FIELDS)
     ):
         raise _tool_invalid(
-            "Legacy Python tools must be recreated as JavaScript/Deno tools before runtime fields can be edited"
+            "Legacy Python tools must be recreated as JavaScript tools before runtime fields can be edited"
         )
     effective_code = tool.function_code or "" if function_code is _UNSET else function_code or ""
-    if effective_sandbox_mode == "deno" and effective_code.strip():
+    if effective_sandbox_mode == "sugarbun" and effective_code.strip():
         args_schema = update.get("args_schema")
         if "args_schema" not in update and function_code is _UNSET:
             args_schema = existing.get("args_schema")
         update.update(
-            resolve_deno_runtime(
+            resolve_sandbox_runtime(
                 name=tool.name,
                 description=(tool.description or "") if description is _UNSET else (description or ""),
                 function_code=effective_code,
-                sandbox_mode="deno",
+                sandbox_mode="sugarbun",
                 export_name=update.get("export_name", existing.get("export_name")),
                 param_names=update.get("param_names", existing.get("param_names")),
                 args_schema=args_schema,
@@ -1168,7 +1168,7 @@ async def validate_tool_draft(draft: dict[str, JsonValue], current_user: Current
             message=None,
         )
     try:
-        resolved = await asyncio.to_thread(resolve_deno_runtime, **_deno_runtime_arguments(request))
+        resolved = await asyncio.to_thread(resolve_sandbox_runtime, **_sandbox_runtime_arguments(request))
         await validate_custom_api_references(resolved["integration_dependencies"])
     except (CustomApiReferenceError, ApiError) as exc:
         error = (
@@ -1198,7 +1198,7 @@ async def validate_tool_draft(draft: dict[str, JsonValue], current_user: Current
     )
 
 
-def _permission_review(request: ToolCreateRequest, resolved: DenoRuntimeConfiguration) -> ToolPermissionReview:
+def _permission_review(request: ToolCreateRequest, resolved: SandboxRuntimeConfiguration) -> ToolPermissionReview:
     definition = request.model_dump(mode="json", exclude={"permission_review_fingerprint", "agent_ids"})
     approval_required = request.approval_required
     if "approval_required" not in request.model_fields_set and resolved["network_allowlist"]:
@@ -1220,7 +1220,7 @@ def _permission_review(request: ToolCreateRequest, resolved: DenoRuntimeConfigur
     )
 
 
-def _deno_runtime_arguments(request: ToolCreateRequest) -> dict[str, Any]:
+def _sandbox_runtime_arguments(request: ToolCreateRequest) -> dict[str, Any]:
     try:
         validate_tool_execution_policy(tool_name=request.name, auth=request.auth, supports_async=request.supports_async)
     except ValueError as exc:
@@ -1229,7 +1229,7 @@ def _deno_runtime_arguments(request: ToolCreateRequest) -> dict[str, Any]:
         "name": request.name,
         "description": request.description,
         "function_code": request.function_code,
-        "sandbox_mode": request.sandbox_mode,
+        "sandbox_mode": "sugarbun",
         "export_name": request.export_name,
         "param_names": request.param_names,
         "args_schema": request.args_schema,
@@ -1347,7 +1347,7 @@ async def _create_tool(
     """Create a custom tool and assign it to ``agent_ids`` atomically: an unknown agent writes nothing."""
     if not is_tool_exposed_in_catalog(request.name):
         raise ApiError(status.HTTP_409_CONFLICT, ErrorCode.TOOL_NAME_TAKEN, f"Tool name '{request.name}' is reserved.")
-    runtime_fields = await asyncio.to_thread(resolve_deno_runtime, **_deno_runtime_arguments(request))
+    runtime_fields = await asyncio.to_thread(resolve_sandbox_runtime, **_sandbox_runtime_arguments(request))
     permissions = _permission_review(request, runtime_fields)
     if (
         request.permission_review_fingerprint is not None

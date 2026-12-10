@@ -13,9 +13,9 @@ from framework.extensions.contributions import extension_contribution_registry
 from framework.integrations.tool_dependencies import IntegrationDependencyMode, IntegrationToolDependency
 from framework.services import customer_toolkit_service as module
 from framework.services.tool_service import ToolData, tool_runtime_from_data
-from tests.fixtures.prerequisites import deno_executable  # noqa: F401 - pytest fixture
+from tests.fixtures.prerequisites import sugarbun_runtime  # noqa: F401 - pytest fixture
 
-requires_deno = pytest.mark.usefixtures("deno_executable")
+requires_sugarbun = pytest.mark.usefixtures("sugarbun_runtime")
 
 _SAMPLE_SOURCE = """
 /**
@@ -23,7 +23,7 @@ _SAMPLE_SOURCE = """
  * @name customer_echo
  * @description Echo a value.
  * @param value - Input value
- * @allowNet {string[]} ["api.example.com"]
+ * @allowNet ["api.example.com"]
  * @integrationDependencies.perplexity required
  */
 export async function customer_echo(value) {
@@ -109,7 +109,7 @@ async def toolkit_tenant():
         yield
 
 
-@requires_deno
+@requires_sugarbun
 def test_preview_customer_toolkit_source_accepts_jsdoc_module() -> None:
     preview = module.preview_customer_toolkit_source(_SAMPLE_SOURCE, module_name="acme-tools")
 
@@ -158,9 +158,9 @@ async def test_toolkit_import_rejects_policy_hidden_name_before_archiving_or_per
 
 
 @pytest.mark.asyncio
-@requires_deno
+@requires_sugarbun
 @pytest.mark.parametrize("assign_to_agent", [True, False])
-async def test_import_customer_toolkit_persists_deno_tools(
+async def test_import_customer_toolkit_persists_sandbox_tools(
     monkeypatch: pytest.MonkeyPatch, assign_to_agent: bool
 ) -> None:
     created_kwargs: dict[str, Any] = {}
@@ -209,7 +209,7 @@ async def test_import_customer_toolkit_persists_deno_tools(
     assert assignments == ([("agent-1", "tool-1")] if assign_to_agent else [])
     s3_service.upload_bytes.assert_awaited_once()
     assert s3_service.upload_bytes.await_args.kwargs["metadata"]["module_name"] == "acme-tools"
-    assert created_kwargs["sandbox_mode"] == "deno"
+    assert created_kwargs["sandbox_mode"] == "sugarbun"
     assert created_kwargs["function_code"] == ""
     assert created_kwargs["export_name"] == "customer_echo"
     assert created_kwargs["network_allowlist"] == ["api.example.com"]
@@ -229,7 +229,7 @@ def test_tool_runtime_from_data_carries_customer_integration_dependencies() -> N
             function_code="",
             source="toolkit",
             configuration={
-                "sandbox_mode": "deno",
+                "sandbox_mode": "sugarbun",
                 "export_name": "customer_echo",
                 "integration_dependencies": [{"integration_id": "perplexity", "mode": "required"}],
                 "network_allowlist": ["api.example.com"],
@@ -238,7 +238,7 @@ def test_tool_runtime_from_data_carries_customer_integration_dependencies() -> N
         )
     )
 
-    assert tool.sandbox_mode == "deno"
+    assert tool.sandbox_mode == "sugarbun"
     assert tool.runtime_configuration["export_name"] == "customer_echo"
     assert tool.toolkit_integration_dependencies == (
         IntegrationToolDependency(
@@ -248,7 +248,7 @@ def test_tool_runtime_from_data_carries_customer_integration_dependencies() -> N
 
 
 @pytest.mark.asyncio
-@requires_deno
+@requires_sugarbun
 async def test_import_customer_toolkit_revives_uninstalled_tool(monkeypatch: pytest.MonkeyPatch) -> None:
     executed: list[tuple[str, dict[str, Any]]] = []
     update_called = False

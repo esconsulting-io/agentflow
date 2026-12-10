@@ -88,8 +88,8 @@ from tests.fixtures.data_views.sales import (
     sales_warehouse_summary,
 )
 from tests.fixtures.prerequisites import (
-    deno_sandbox_runtime,  # noqa: F401 - pytest fixture
     pyodide_assets,  # noqa: F401 - pytest fixture
+    sugarbun_runtime,  # noqa: F401 - pytest fixture
 )
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys
@@ -4622,7 +4622,7 @@ async def test_layered_map_shared_refs_snapshot_identity_and_bounded_source_read
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.usefixtures("deno_sandbox_runtime")
+@pytest.mark.usefixtures("sugarbun_runtime")
 @pytest.mark.usefixtures("pyodide_assets")
 async def test_python_analysis_reads_a_dataset_cached_by_an_earlier_tool_call(data_view_harness):
     conversation_id = await data_view_harness.new_conversation()

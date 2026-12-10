@@ -1,51 +1,29 @@
-import { integration } from "../sdk/integration.ts";
-import { setHostRpcSender } from "../sdk/host_rpc.ts";
+/**
+ * Scenarios for the shipped `@agentflow/sandbox` client, run as a SugarBun toolkit by
+ * tests/unit/framework/test_integration_client.py. The client never sees credentials: it sends
+ * `integration.request` to the host, whose handler in the test records the call and answers it.
+ */
+import { integration } from "@agentflow/sandbox";
 
 function assert(value: unknown, message = "Assertion failed"): asserts value {
   if (!value) throw new Error(message);
 }
 
-Deno.test("client delegates authentication to host and preserves the API response", async () => {
-  const calls: unknown[] = [];
-  setHostRpcSender(async (method, params) => {
-    assert(method === "integration.request");
-    calls.push(params);
-    return { status: 200, data: { name: "Customer" } };
-  });
-  try {
-    const result = await integration.client("customer_api").post<{ name: string }>("/customers", { name: "New" });
-    assert(result.name === "Customer");
-    assert(JSON.stringify(calls) === JSON.stringify([{
-      integration_id: "customer_api", path: "/customers", options: { method: "POST", body: { name: "New" } },
-    }]));
-  } finally {
-    setHostRpcSender(null);
-  }
-});
+export async function client_posts_through_the_host() {
+  const result = await integration.client("customer_api").post<{ name: string }>("/customers", { name: "New" });
+  assert(result.name === "Customer", "returns the host's response data");
+  return true;
+}
 
-Deno.test("client keeps empty paths and no-content semantics", async () => {
-  setHostRpcSender(async (_method, params) => {
-    assert(params.path === "");
-    return { status: 204, data: null };
-  });
-  try {
-    assert(await integration.client("customer_api").get("") === undefined);
-  } finally {
-    setHostRpcSender(null);
-  }
-});
+export async function empty_path_and_no_content() {
+  return (await integration.client("customer_api").get("")) === undefined;
+}
 
-Deno.test("client refuses non-relative paths before host dispatch", async () => {
-  let calls = 0;
-  setHostRpcSender(async () => { calls++; return {}; });
+export async function non_relative_path_is_refused(path: string) {
   try {
-    for (const path of ["https://api.example.com", "//api.example.com", "\\example", " /customers"]) {
-      let rejected = false;
-      try { await integration.client("customer_api").get(path); } catch { rejected = true; }
-      assert(rejected);
-    }
-    assert(calls === 0);
-  } finally {
-    setHostRpcSender(null);
+    await integration.client("customer_api").get(path);
+  } catch (error) {
+    return (error as Error).message;
   }
-});
+  throw new Error("request was not rejected");
+}

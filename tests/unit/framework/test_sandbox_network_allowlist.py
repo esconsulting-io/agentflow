@@ -14,8 +14,9 @@ from framework.tools.sandbox.network_allowlist import validate_sandbox_network_a
         "localhost",
         "169.254.169.254",
         "10.0.0.1",
-        "http://localhost",
         "internal",
+        "api.example.com.",
+        "-api.example.com",
     ],
 )
 def test_validate_sandbox_network_allowlist_rejects_ssrf_targets(host: str) -> None:
@@ -23,9 +24,22 @@ def test_validate_sandbox_network_allowlist_rejects_ssrf_targets(host: str) -> N
         validate_sandbox_network_allowlist([host])
 
 
-def test_validate_sandbox_network_allowlist_normalizes_public_hostnames() -> None:
-    assert validate_sandbox_network_allowlist(["https://API.Example.COM/path"]) == ["api.example.com"]
+@pytest.mark.parametrize(
+    "host", ["https://api.example.com", "http://localhost", "api.example.com/v1", "api.example.com:8443"]
+)
+def test_validate_sandbox_network_allowlist_rejects_urls_instead_of_normalizing_them(host: str) -> None:
+    with pytest.raises(ValueError, match="must be hostnames, not URLs"):
+        validate_sandbox_network_allowlist([host])
+
+
+def test_validate_sandbox_network_allowlist_accepts_digit_leading_punycode_and_internal_names() -> None:
+    hosts = ["1password.com", "example.xn--p1ai", "metadata.google.internal", "printer.local"]
+    assert validate_sandbox_network_allowlist(hosts) == hosts
+
+
+def test_validate_sandbox_network_allowlist_lowercases_and_counts_hosts_after_deduplication() -> None:
     assert validate_sandbox_network_allowlist(["api.example.com", "API.Example.COM"]) == ["api.example.com"]
+    assert validate_sandbox_network_allowlist(["api.example.com"] * 11) == ["api.example.com"]
 
 
 def test_validate_sandbox_network_allowlist_rejects_too_many_hosts() -> None:

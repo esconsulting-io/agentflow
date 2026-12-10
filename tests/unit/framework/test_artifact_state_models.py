@@ -54,7 +54,7 @@ def test_draft_tool_state_accepts_created_tool():
     assert normalized["assigned"] is True
 
 
-def test_draft_tool_content_requires_the_deno_javascript_contract():
+def test_draft_tool_content_requires_the_sugarbun_javascript_contract():
     content = {
         "name": "lookup_account",
         "description": "Return an account handoff.",
@@ -67,12 +67,11 @@ def test_draft_tool_content_requires_the_deno_javascript_contract():
         "tags": [],
         "group": None,
         "approval_required": False,
-        "sandbox_mode": "deno",
         "export_name": "lookup_account",
     }
 
     schema = get_content_schema("draft_tool")
     assert schema is not None
     normalized = schema.model_validate(content).model_dump()
-    assert normalized["sandbox_mode"] == "deno"
+    assert "sandbox_mode" not in normalized
     assert normalized["export_name"] == "lookup_account"

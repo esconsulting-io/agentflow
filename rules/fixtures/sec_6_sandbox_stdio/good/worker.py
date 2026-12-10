@@ -1,10 +1,8 @@
 # path: framework/tools/sandbox/example_worker.py
-import time
-
-from framework.tools.sandbox.channel import ChannelLimits, WorkerResourceLimits, spawn_channel_worker
+from framework.tools.sandbox.sugarbun_sdk import import_sugarbun
 
 
-def call(argv, env, request):
-    process, channel = spawn_channel_worker(argv, env=env, limits=ChannelLimits(), resources=WorkerResourceLimits())
-    channel.send(request)
-    return channel.receive(deadline=time.monotonic() + 10)
+async def call(bundle, export_name, args):
+    worker = await import_sugarbun().AsyncWorker.spawn(memory_mb=128, max_stdout_bytes=1 << 20, max_stderr_bytes=65536)
+    await worker.load(bundle)
+    return (await worker.call(export_name, args, timeout_s=10)).value

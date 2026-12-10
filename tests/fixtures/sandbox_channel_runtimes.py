@@ -1,23 +1,18 @@
-"""Sandbox runtimes under the host<->sandbox channel contract (SEC-6, roadmap C31).
+"""User code for the host<->sandbox channel contract (SEC-6, roadmap C31).
 
-``tests/component/tools/test_sandbox_channel_contract.py`` runs every contract case against every runtime in
-``SANDBOX_CHANNEL_RUNTIMES``. A runtime supplies user code for each ``Behaviour`` and starts a worker for it the way
-production does; the contract asserts only on what the host sees through ``framework.tools.sandbox.channel``. A new
-runtime (SugarBun, for example) joins the list and must pass the same cases before it can ship.
+``tests/component/tools/test_sandbox_channel_contract.py`` runs each ``Behaviour`` on a real SugarBun worker through
+the production ``SugarbunWorkerPool``, the way a customer tool call does, and asserts only on what the host sees.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 import enum
-import tempfile
-from typing import Any, Protocol
+from typing import Any
 
-from framework.tools.sandbox.bundle import materialize_sandbox_bundle
-from framework.tools.sandbox.channel import ChannelLimits
-from framework.tools.sandbox.deno_argv import build_deno_run_argv, deno_executable_ready
-from framework.tools.sandbox.worker_pool import TOOL_WORKER_RESOURCES, SandboxWorker
+from framework.tools.sandbox.sugarbun_pool import SugarbunPoolLimits, SugarbunWorkerPool
+from framework.tools.sandbox.sugarbun_sdk import import_sugarbun
 
 
 class Behaviour(enum.Enum):
@@ -32,51 +27,32 @@ class Behaviour(enum.Enum):
 
 
 FLOOD_BYTES = 8 * 1024 * 1024
-OVERSIZED_RESULT_BYTES = 2 * 1024 * 1024
+MAX_RESULT_BYTES = 1024 * 1024
+OVERSIZED_RESULT_BYTES = 2 * MAX_RESULT_BYTES
 
-
-class ContractWorker(Protocol):
-    """One running worker, called through its production channel."""
-
-    def call(self, *, timeout: float) -> Any: ...
-
-    def is_running(self) -> bool: ...
-
-    def diagnostics(self) -> str: ...
-
-    def close(self) -> None: ...
-
-
-@dataclass(frozen=True)
-class SandboxChannelRuntime:
-    name: str
-    available: Callable[[], bool]
-    start: Callable[[Behaviour, ChannelLimits], ContractWorker]
-
-
-_DENO_BEHAVIOURS = {
+_BEHAVIOURS = {
+    # Lines shaped like SugarBun's own JSON-lines protocol and an AgentFlow host call, on every output the guest has.
     Behaviour.FORGE_FRAMES: """
 const frames = [
   JSON.stringify({ ok: true, result: { genuine: false } }),
-  JSON.stringify({ type: "ready" }),
-  JSON.stringify({ type: "host", host_id: "forged", method: "http.request", params: {} }),
+  JSON.stringify({ type: "result", value: { genuine: false } }),
+  JSON.stringify({ type: "host_call", id: 1, name: "http.request", payload: {} }),
 ];
 for (const frame of frames) {
   console.log(frame);
   console.error(frame);
-  Deno.stdout.writeSync(new TextEncoder().encode(frame + "\\n"));
 }
 let frameChannelWritable = true;
 try {
-  Deno.openSync("/dev/fd/3", { write: true });
+  sugarbun.readText("/dev/fd/3");
 } catch {
   frameChannelWritable = false;
 }
 return { genuine: true, frameChannelWritable };
 """,
     Behaviour.FLOOD_STDOUT_WITHOUT_NEWLINE: f"""
-const chunk = new TextEncoder().encode("x".repeat(65536));
-for (let written = 0; written < {FLOOD_BYTES}; written += chunk.length) Deno.stdout.writeSync(chunk);
+const chunk = "x".repeat(65536);
+for (let written = 0; written < {FLOOD_BYTES}; written += chunk.length) console.log(chunk);
 return {{ genuine: true }};
 """,
     Behaviour.FLOOD_STDERR: f"""
@@ -95,38 +71,39 @@ while (true) hoard.push(new Array(1_000_000).fill(hoard.length));
 """,
 }
 
+CONTRACT_POOL_LIMITS = SugarbunPoolLimits(
+    max_workers=4,
+    max_workers_per_key=1,
+    idle_ttl_seconds=300.0,
+    evict_interval_seconds=300.0,
+    memory_mb=128,
+    max_body_mb=1,
+    max_result_bytes=MAX_RESULT_BYTES,
+)
+
 
 @dataclass
-class _DenoWorker:
-    worker: SandboxWorker
-    bundle_dir: tempfile.TemporaryDirectory[str]
+class ContractCase:
+    """One behaviour's bundle on a pool of its own; ``call`` is a production tool call."""
 
-    def call(self, *, timeout: float) -> Any:
-        return self.worker.invoke(export_name="contract_case", args={}, param_names=[], timeout=timeout)
+    pool: SugarbunWorkerPool
+    bundle: Any
 
-    def is_running(self) -> bool:
-        return self.worker.is_running()
+    async def call(self, *, time_limit: float, host_call: Callable[[str, Any], Awaitable[Any]] | None = None) -> Any:
+        return await self.pool.invoke(
+            tenant_id="channel-contract",
+            bundle=self.bundle,
+            export_name="contract_case",
+            args={},
+            time_limit=time_limit,
+            host_call=host_call,
+        )
 
-    def diagnostics(self) -> str:
-        return self.worker.diagnostics()
-
-    def close(self) -> None:
-        self.worker.close()
-        self.bundle_dir.cleanup()
-
-
-def _start_deno(behaviour: Behaviour, limits: ChannelLimits) -> ContractWorker:
-    bundle_dir = tempfile.TemporaryDirectory(prefix="agentflow-channel-contract-")
-    source = f"export function contract_case() {{\n{_DENO_BEHAVIOURS[behaviour]}\n}}\n"
-    materialize_sandbox_bundle(bundle_dir=bundle_dir.name, source=source)
-    worker = SandboxWorker(
-        argv=build_deno_run_argv(bundle_dir=bundle_dir.name, network_allowlist=()),
-        network_allowlist=(),
-        announces_ready=False,
-        channel_limits=limits,
-        resource_limits=TOOL_WORKER_RESOURCES,
-    )
-    return _DenoWorker(worker=worker, bundle_dir=bundle_dir)
+    @property
+    def live_workers(self) -> int:
+        return self.pool.worker_count
 
 
-SANDBOX_CHANNEL_RUNTIMES = (SandboxChannelRuntime(name="deno", available=deno_executable_ready, start=_start_deno),)
+def contract_bundle(behaviour: Behaviour) -> Any:
+    source = f"export function contract_case() {{\n{_BEHAVIOURS[behaviour]}\n}}\n"
+    return import_sugarbun().bundle_source(source, toolkit=True)

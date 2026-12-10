@@ -1,4 +1,4 @@
-"""SEC-6/sandbox-stdio: sandbox worker output is read only through the bounded frame channel."""
+"""SEC-6/sandbox-stdio: sandbox workers are started and read only through SugarBun's bounded worker protocol."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ def check(file: SourceFile):
         name = call_name(func)
         owner = receiver(func)
         if owner == "subprocess" and name == "Popen":
-            yield node.lineno, "subprocess.Popen(...) starts a worker outside spawn_channel_worker"
+            yield node.lineno, "subprocess.Popen(...) starts a worker outside SugarBun"
         elif owner == "os" and name == "read":
             yield node.lineno, "os.read(...) on a worker pipe"
         elif name in _READS or name == "read" and isinstance(func, ast.Attribute) and call_name(func.value) in _STDIO:
@@ -26,27 +26,27 @@ def check(file: SourceFile):
     for node in file.of(ast.Import, ast.ImportFrom):
         modules = [alias.name for alias in node.names] if isinstance(node, ast.Import) else [node.module or ""]
         if "selectors" in modules:
-            yield node.lineno, "selectors: worker pipes are multiplexed only by the frame channel"
+            yield node.lineno, "selectors: worker pipes are multiplexed only by SugarBun"
 
 
 RULE = Rule(
     id="SEC-6/sandbox-stdio",
-    title="sandbox worker output read outside the frame channel",
+    title="sandbox worker output read outside SugarBun",
     detector=Visitor(check),
     scope=Scope(
         include=("framework/tools/sandbox/**", "tools/data/**"),
-        exclude=("framework/tools/sandbox/channel.py", "framework/tools/sandbox/worker_launcher.py"),
     ),
     mode="block",
     fix=(
-        "Start sandbox workers with framework.tools.sandbox.channel.spawn_channel_worker and talk to them through "
-        "its SandboxChannel: frames arrive on a pipe user code cannot write, each frame is capped "
-        "(SandboxWorkerOutputLimitError), and stdout/stderr are drained into a bounded diagnostic tail."
+        "Start sandbox workers with the sugarbun binding (framework.tools.sandbox.sugarbun_pool for tools, "
+        "framework.tools.sandbox.worker_pool for Pyodide): SugarBun's supervisor owns the worker's pipes, caps the "
+        "result (max_stdout_bytes) and the captured console output (max_stderr_bytes), and kills the worker at its "
+        "limits."
     ),
-    example="framework/tools/sandbox/channel.py",
+    example="framework/tools/sandbox/sugarbun_pool.py",
     rationale=(
         "A worker runs untrusted code. Reading its stdout as the RPC channel lets console output break or forge "
         "calls, an unbounded read lets one tool exhaust host memory, and an undrained pipe blocks a valid result. "
-        "tests/component/tools/test_sandbox_channel_contract.py pins the channel's behaviour per runtime."
+        "tests/component/tools/test_sandbox_channel_contract.py pins the behaviour on SugarBun."
     ),
 )

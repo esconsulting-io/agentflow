@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Benchmark the real customer-toolkit Deno worker pool outside pytest.
+"""Benchmark the real customer-toolkit SugarBun warm worker pool outside pytest.
 
-Prerequisite: ``deno`` must be available on PATH. Profile sizes can be changed
+Prerequisite: the ``sugarbun`` package and CLI. Profile sizes can be changed
 with the CUSTOMER_TOOLKIT_PERF_* environment variables documented in
 ``scripts/manual/README.md``.
 """
@@ -14,11 +14,11 @@ from dataclasses import dataclass, field
 import os
 import statistics
 import time
-from unittest.mock import patch
 
-from framework.tools.sandbox import deno_executor as deno_module
-from framework.tools.sandbox.deno_executor import DenoSandboxExecutor
-from framework.tools.sandbox.worker_pool import SandboxWorkerPool, shutdown_sandbox_worker_pool
+from framework.tools.sandbox.host_bridge import SandboxHostBridge, SandboxHostContext
+from framework.tools.sandbox.sugarbun_executor import execute_sugarbun_export
+from framework.tools.sandbox.sugarbun_pool import shutdown_sugarbun_worker_pool
+from framework.tools.sandbox.sugarbun_sdk import sugarbun_runtime_ready
 
 _TENANT_ID = "tenant-manual-customer-toolkit-perf"
 
@@ -64,7 +64,6 @@ def _percentile(values: list[float], percentile: float) -> float:
 def _source(tool_name: str) -> str:
     return f"""
 /**
- * @tool
  * @name {tool_name}
  * @description Manual performance probe.
  * @param value - Input integer
@@ -77,20 +76,19 @@ export async function {tool_name}(value) {{
 """
 
 
-async def _invoke(executor: DenoSandboxExecutor, source: str, export_name: str, value: int) -> tuple[bool, float, str]:
-    def run() -> tuple[bool, float, str]:
-        started = time.monotonic()
-        result = executor.execute_export(
-            tenant_id=_TENANT_ID,
-            source=source,
-            export_name=export_name,
-            args={"value": value},
-            param_names=["value"],
-            network_allowlist=(),
-        )
-        return result.success, (time.monotonic() - started) * 1000.0, result.error or ""
-
-    return await asyncio.to_thread(run)
+async def _invoke(source: str, export_name: str, value: int, timeout: float) -> tuple[bool, float, str]:
+    started = time.monotonic()
+    result = await execute_sugarbun_export(
+        tenant_id=_TENANT_ID,
+        source=source,
+        source_name="toolkit.ts",
+        export_name=export_name,
+        args={"value": value},
+        param_names=["value"],
+        time_limit=timeout,
+        host_bridge=SandboxHostBridge(SandboxHostContext(tool_name=export_name, tenant_id=_TENANT_ID)),
+    )
+    return result.success, (time.monotonic() - started) * 1000.0, result.error or ""
 
 
 async def _run_profile(*, name: str, modules: int, calls: int, concurrency: int) -> ProfileResult:
@@ -98,7 +96,6 @@ async def _run_profile(*, name: str, modules: int, calls: int, concurrency: int)
     calls = calls_per_module * modules
     timeout = _float_env("CUSTOMER_TOOLKIT_PERF_TIMEOUT_SECONDS", 30.0)
     sources = [_source(f"manual_perf_{index}") for index in range(modules)]
-    executor = DenoSandboxExecutor(timeout=timeout)
     result = ProfileResult(name=name, calls=calls, concurrency=concurrency, modules=modules)
     semaphore = asyncio.Semaphore(concurrency)
 
@@ -106,10 +103,10 @@ async def _run_profile(*, name: str, modules: int, calls: int, concurrency: int)
         module_index = index % modules
         async with semaphore:
             success, latency_ms, error = await _invoke(
-                executor,
                 sources[module_index],
                 f"manual_perf_{module_index}",
                 index,
+                timeout,
             )
         result.latencies_ms.append(latency_ms)
         if success:
@@ -144,8 +141,8 @@ def _print_result(result: ProfileResult) -> None:
 
 
 async def main(profile: str) -> None:
-    if not deno_module.deno_runtime_available():
-        raise RuntimeError("Deno runtime is not available on PATH")
+    if not sugarbun_runtime_ready():
+        raise RuntimeError("The sugarbun package and CLI are not installed")
 
     configurations = {
         "small": (1, _int_env("CUSTOMER_TOOLKIT_PERF_SMALL_CALLS", 100), 1),
@@ -161,18 +158,13 @@ async def main(profile: str) -> None:
         ),
     }
     selected = configurations if profile == "all" else {profile: configurations[profile]}
-    pool = SandboxWorkerPool()
-    pool._stop_eviction.set()
-    pool._eviction_thread.join(timeout=2.0)
     try:
-        with patch.object(deno_module, "get_sandbox_worker_pool", return_value=pool):
-            results = [
-                await _run_profile(name=name, modules=modules, calls=calls, concurrency=concurrency)
-                for name, (modules, calls, concurrency) in selected.items()
-            ]
+        results = [
+            await _run_profile(name=name, modules=modules, calls=calls, concurrency=concurrency)
+            for name, (modules, calls, concurrency) in selected.items()
+        ]
     finally:
-        pool.shutdown()
-        await shutdown_sandbox_worker_pool()
+        await shutdown_sugarbun_worker_pool()
 
     for result in results:
         _print_result(result)

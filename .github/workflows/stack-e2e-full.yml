@@ -142,13 +142,10 @@ jobs:
           uv pip check --python "$RUNNER_TEMP/candidate-env/bin/python"
           echo "E2E_APP_PYTHON=$RUNNER_TEMP/candidate-env/bin/python" >> "$GITHUB_ENV"
 
-      - name: Set up Deno for the toolkit sandbox
-        uses: denoland/setup-deno@v2
+      - name: Install the SugarBun sandbox into the app environment
+        uses: ./.github/actions/install-sugarbun
         with:
-          deno-version: 2.8.3
-
-      - name: Export the Deno runtime path to the stack
-        run: echo "AGENTFLOW_DENO_PATH=$(command -v deno)" >> "$GITHUB_ENV"
+          python: ${{ env.E2E_APP_PYTHON || '.venv/bin/python' }}
 
       - name: Boot the stack
         timeout-minutes: 5

@@ -80,7 +80,7 @@ async def test_agent_restore_replaces_settings_but_preserves_live_policy_and_pro
         description="Retained user choice",
         function_code="export function choice() { return 0; }",
         auth="service",
-        sandbox_mode="deno",
+        sandbox_mode="sugarbun",
         export_name="choice",
         param_names=[],
         args_schema={"type": "object", "properties": {}, "additionalProperties": False},

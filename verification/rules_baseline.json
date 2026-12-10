@@ -353,7 +353,6 @@
       "framework/tools/result_summarizers.py": 2,
       "framework/tools/sandbox/credential_inventory.py": 1,
       "framework/tools/sandbox/credential_policy.py": 1,
-      "framework/tools/sandbox/deno_executor.py": 2,
       "framework/tools/sandbox/worker_pool.py": 2,
       "framework/tools/tool.py": 1,
       "framework/tools/tool_manager.py": 2,

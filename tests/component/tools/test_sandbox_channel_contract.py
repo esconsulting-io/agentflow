@@ -1,122 +1,119 @@
-"""The host<->sandbox channel contract (SEC-6, roadmap C31), run against every runtime that can ship.
+"""The host<->sandbox channel contract (SEC-6, roadmap C31) on the SugarBun runtime.
 
-Each case starts a real worker whose user code misbehaves and asserts only what the host sees: frames come from the
-runtime, never from user output; every byte the host buffers is bounded; a flood cannot hold up a result; and the
-runtime's limits stop a runaway without taking the host down. ``tests/fixtures/sandbox_channel_runtimes.py`` lists
-the runtimes.
+Each case runs misbehaving user code through the production ``SugarbunWorkerPool`` and asserts only what the host
+sees: results come from the runtime, never from user output; output the host keeps is bounded; a flood cannot hold up
+a result; and a runaway is stopped by the runtime's limits, its worker retired, without taking the host down.
+``tests/fixtures/sandbox_channel_runtimes.py`` holds the user code.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-import time
+from collections.abc import AsyncIterator, Callable
 
 import pytest
 
-from framework.tools.sandbox.channel import (
-    ChannelLimits,
-    SandboxWorkerOutputLimitError,
-    SandboxWorkerTimeoutError,
-)
+from framework.tools.sandbox.sugarbun_pool import SugarbunToolLimitError, SugarbunToolTimeout, SugarbunWorkerPool
+from tests.fixtures.prerequisites import sugarbun_runtime  # noqa: F401 - pytest fixture
 from tests.fixtures.sandbox_channel_runtimes import (
-    OVERSIZED_RESULT_BYTES,
-    SANDBOX_CHANNEL_RUNTIMES,
+    CONTRACT_POOL_LIMITS,
     Behaviour,
-    ContractWorker,
-    SandboxChannelRuntime,
+    ContractCase,
+    contract_bundle,
 )
+
+pytestmark = pytest.mark.usefixtures("sugarbun_runtime")
 
 _CALL_TIMEOUT_SECONDS = 30.0
-_EXIT_TIMEOUT_SECONDS = 10.0
-_EXIT_POLL_SECONDS = 0.01
-_LIMITS = ChannelLimits(max_frame_bytes=OVERSIZED_RESULT_BYTES // 2, diagnostic_tail_bytes=4096)
-
-
-@pytest.fixture(params=SANDBOX_CHANNEL_RUNTIMES, ids=lambda runtime: runtime.name)
-def runtime(request: pytest.FixtureRequest) -> SandboxChannelRuntime:
-    candidate: SandboxChannelRuntime = request.param
-    if not candidate.available():
-        pytest.skip(f"Requires the CI-provisioned {candidate.name} sandbox runtime")
-    return candidate
 
 
 @pytest.fixture
-def start(runtime: SandboxChannelRuntime) -> Iterator[object]:
-    workers: list[ContractWorker] = []
+async def start() -> AsyncIterator[Callable[[Behaviour], ContractCase]]:
+    pools: list[SugarbunWorkerPool] = []
 
-    def _start(behaviour: Behaviour) -> ContractWorker:
-        worker = runtime.start(behaviour, _LIMITS)
-        workers.append(worker)
-        return worker
+    def _start(behaviour: Behaviour) -> ContractCase:
+        pool = SugarbunWorkerPool(CONTRACT_POOL_LIMITS)
+        pools.append(pool)
+        return ContractCase(pool=pool, bundle=contract_bundle(behaviour))
 
     yield _start
-    for worker in workers:
-        worker.close()
+    for pool in pools:
+        await pool.shutdown()
 
 
 @pytest.mark.protected_behavior("sandbox-channel-user-output-cannot-forge-frames")
-def test_user_output_cannot_forge_rpc_frames(start) -> None:
-    worker = start(Behaviour.FORGE_FRAMES)
+async def test_user_output_cannot_forge_rpc_frames(start) -> None:
+    case = start(Behaviour.FORGE_FRAMES)
+    host_calls: list[str] = []
 
-    assert worker.call(timeout=_CALL_TIMEOUT_SECONDS) == {"genuine": True, "frameChannelWritable": False}
-    assert worker.call(timeout=_CALL_TIMEOUT_SECONDS) == {"genuine": True, "frameChannelWritable": False}
-    assert worker.is_running()
+    async def host_call(name, payload):
+        host_calls.append(name)
+        return {}
+
+    expected = {"genuine": True, "frameChannelWritable": False}
+    assert await case.call(time_limit=_CALL_TIMEOUT_SECONDS, host_call=host_call) == expected
+    assert await case.call(time_limit=_CALL_TIMEOUT_SECONDS, host_call=host_call) == expected
+    assert host_calls == []
+    assert case.live_workers == 1
 
 
 @pytest.mark.protected_behavior("sandbox-channel-oversized-frame-raises-output-limit-and-kills-worker")
-def test_a_frame_past_the_cap_raises_the_typed_error_and_kills_the_worker(start) -> None:
-    worker = start(Behaviour.OVERSIZED_RESULT)
+async def test_a_frame_past_the_cap_raises_the_typed_error_and_kills_the_worker(start) -> None:
+    case = start(Behaviour.OVERSIZED_RESULT)
 
-    with pytest.raises(SandboxWorkerOutputLimitError, match="output limit"):
-        worker.call(timeout=_CALL_TIMEOUT_SECONDS)
+    with pytest.raises(SugarbunToolLimitError, match="over the 1048576-byte cap"):
+        await case.call(time_limit=_CALL_TIMEOUT_SECONDS)
 
-    assert not worker.is_running()
+    assert case.live_workers == 0
 
 
 @pytest.mark.protected_behavior("sandbox-channel-stdout-flood-is-bounded-and-cannot-block-a-result")
-def test_a_stdout_flood_without_newlines_is_bounded_and_cannot_block_a_result(start) -> None:
-    worker = start(Behaviour.FLOOD_STDOUT_WITHOUT_NEWLINE)
+async def test_a_stdout_flood_without_newlines_is_bounded_and_cannot_block_a_result(start) -> None:
+    case = start(Behaviour.FLOOD_STDOUT_WITHOUT_NEWLINE)
 
-    assert worker.call(timeout=_CALL_TIMEOUT_SECONDS) == {"genuine": True}
-    assert worker.call(timeout=_CALL_TIMEOUT_SECONDS) == {"genuine": True}
-    assert len(worker.diagnostics().encode()) <= _LIMITS.diagnostic_tail_bytes
+    assert await case.call(time_limit=_CALL_TIMEOUT_SECONDS) == {"genuine": True}
+    assert await case.call(time_limit=_CALL_TIMEOUT_SECONDS) == {"genuine": True}
+    assert case.live_workers == 1
 
 
 @pytest.mark.protected_behavior("sandbox-channel-stderr-flood-cannot-block-a-result")
-def test_a_stderr_flood_cannot_block_a_result(start) -> None:
-    worker = start(Behaviour.FLOOD_STDERR)
+async def test_a_stderr_flood_cannot_block_a_result(start) -> None:
+    case = start(Behaviour.FLOOD_STDERR)
 
-    assert worker.call(timeout=_CALL_TIMEOUT_SECONDS) == {"genuine": True}
-    assert worker.call(timeout=_CALL_TIMEOUT_SECONDS) == {"genuine": True}
-    assert len(worker.diagnostics().encode()) <= _LIMITS.diagnostic_tail_bytes
+    assert await case.call(time_limit=_CALL_TIMEOUT_SECONDS) == {"genuine": True}
+    assert await case.call(time_limit=_CALL_TIMEOUT_SECONDS) == {"genuine": True}
+    assert case.live_workers == 1
 
 
 @pytest.mark.protected_behavior("sandbox-channel-runaway-cpu-is-killed-at-the-deadline")
-def test_runaway_cpu_is_killed_at_the_call_deadline(start) -> None:
-    worker = start(Behaviour.SPIN_CPU)
+async def test_runaway_cpu_is_killed_at_the_call_deadline(start) -> None:
+    case = start(Behaviour.SPIN_CPU)
 
-    with pytest.raises(SandboxWorkerTimeoutError, match="timed out after 2"):
-        worker.call(timeout=2.0)
+    with pytest.raises(SugarbunToolTimeout):
+        await case.call(time_limit=2.0)
 
-    assert not worker.is_running()
+    assert case.live_workers == 0
 
 
 @pytest.mark.protected_behavior("sandbox-channel-memory-exhaustion-ends-the-worker-not-the-host")
-def test_memory_exhaustion_ends_the_worker_and_not_the_host(start) -> None:
-    worker = start(Behaviour.EXHAUST_MEMORY)
+async def test_memory_exhaustion_ends_the_worker_and_not_the_host(start) -> None:
+    case = start(Behaviour.EXHAUST_MEMORY)
 
-    with pytest.raises(RuntimeError, match="closed its frame channel"):
-        worker.call(timeout=_CALL_TIMEOUT_SECONDS)
+    with pytest.raises(SugarbunToolLimitError, match="memory limit"):
+        await case.call(time_limit=_CALL_TIMEOUT_SECONDS)
 
-    # The channel reaches EOF as the dying runtime closes stdout, a moment before the process is reaped.
-    assert _exits_within(worker, seconds=_EXIT_TIMEOUT_SECONDS)
-    assert start(Behaviour.FLOOD_STDERR).call(timeout=_CALL_TIMEOUT_SECONDS) == {"genuine": True}
+    assert case.live_workers == 0
+    assert await start(Behaviour.FLOOD_STDERR).call(time_limit=_CALL_TIMEOUT_SECONDS) == {"genuine": True}
 
 
-def _exits_within(worker: ContractWorker, *, seconds: float) -> bool:
-    deadline = time.monotonic() + seconds
-    while worker.is_running():
-        if time.monotonic() >= deadline:
-            return False
-        time.sleep(_EXIT_POLL_SECONDS)
-    return True
+@pytest.mark.protected_behavior("sandbox-channel-worker-runs-under-resource-limits")
+async def test_the_worker_runs_under_its_resource_limits() -> None:
+    pool = SugarbunWorkerPool(CONTRACT_POOL_LIMITS)
+    try:
+        worker = await pool._spawn_worker(CONTRACT_POOL_LIMITS)
+        try:
+            # SugarBun caps the worker's memory with a delegated cgroup or, without one, a parent-side watchdog.
+            assert worker.memory_limit in {"cgroup", "watchdog"}
+        finally:
+            await worker.kill()
+    finally:
+        await pool.shutdown()

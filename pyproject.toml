@@ -219,7 +219,7 @@ framework = ["**/*.yaml", "**/*.json", "**/*.md", "**/*.j2", "llm/catalog/PI_LIC
 migrations = ["**/*.py", "reconciled_history_manifest.json"]
 prompts = ["**/*.md", "**/*.py"]
 skills = ["**/*.md", "**/*.j2", "**/*.html", "**/*.json", "**/*.js", "**/*.css", "**/*.gz"]
-sandbox = ["**/*.ts", "**/*.json"]
+sandbox = ["**/*.ts", "**/*.json", "sugarbun.ref"]
 
 [dependency-groups]
 dev = [

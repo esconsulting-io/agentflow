@@ -15,7 +15,7 @@ from framework.models.executable import EventType
 from framework.services.tool_service import ToolData, tool_runtime_from_data
 from framework.streaming.event_json import event_to_public_dict
 from framework.tools.runtime_context import build_tool_runtime_context
-from framework.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
+from framework.tools.sandbox.sugarbun_pool import shutdown_sugarbun_worker_pool
 
 # Deliberately fictional values, including URL and JSON escaping characters.
 
@@ -100,7 +100,7 @@ async def echo_tool(monkeypatch):
             configuration={
                 "secure_execution": True,
                 "network_allowlist": ["api.example.com"],
-                "sandbox_mode": "deno",
+                "sandbox_mode": "sugarbun",
                 "export_name": "echo_probe",
                 "param_names": ["mode"],
                 "args_schema": {"type": "object", "properties": {"mode": {"type": "string"}}},
@@ -113,7 +113,7 @@ async def echo_tool(monkeypatch):
         yield tool, definition, keys, tenant_id
     finally:
         current_tenant_id.reset(token)
-        await shutdown_sandbox_worker_pool()
+        await shutdown_sugarbun_worker_pool()
 
 
 @pytest.mark.parametrize("auth_type", ["bearer", "api_key_query", "api_key"])
@@ -170,7 +170,7 @@ async def test_redaction_does_not_cross_tenant_workers(echo_tool):
     tool, _definition, keys, tenant_id = echo_tool
     tool.function_code = """
 import { integration } from '@agentflow/sandbox';
-export async function echo_probe() {
+export async function echo_probe(mode) {
   const connection = await integration.credential('uat_api');
   return { echoed: connection.api_key, note: 'public-response-label' };
 }
@@ -183,14 +183,14 @@ export async function echo_probe() {
         token = current_tenant_id.set(current_tenant)
         try:
             runtime = build_tool_runtime_context(call_id=str(uuid4()), tenant_id=current_tenant)
-            events = [event async for event in tool.run(input={}, runtime=runtime)]
+            events = [event async for event in tool.run(input={"mode": "success"}, runtime=runtime)]
         finally:
             current_tenant_id.reset(token)
         assert events[-1].content["result"] == {"echoed": "[REDACTED]", "note": expected_note}
 
 
 @pytest.mark.parametrize("secret", [_SECRET, "result"])
-async def test_warm_worker_retained_credentials_stay_redacted_in_later_results_and_errors(echo_tool, secret):
+async def test_credentials_kept_in_module_state_are_redacted_and_do_not_outlive_the_call(echo_tool, secret):
     tool, _definition, keys, tenant_id = echo_tool
     keys.return_value = _workspace_key({"api_key": secret})
     tool.function_code = """
@@ -212,7 +212,8 @@ export async function echo_probe(mode) {
         else:
             errors = [event.content for event in events if event.type == EventType.ERROR]
             assert errors and "Provider echoed [REDACTED]" in errors[0]["error_message"]
-    keys.assert_awaited_once()
+    # SugarBun runs every call in a fresh JavaScript context, so module state never carries a credential over.
+    assert keys.await_count == 3
 
 
 async def test_no_auth_preserves_response_values_without_resolving_a_key(echo_tool):
@@ -220,13 +221,13 @@ async def test_no_auth_preserves_response_values_without_resolving_a_key(echo_to
     definition.auth_type = "none"
     tool.function_code = """
 import { integration } from '@agentflow/sandbox';
-export async function echo_probe() {
+export async function echo_probe(mode) {
   const connection = await integration.credential('uat_api');
   return { auth_type: connection.auth_type, token: 'public-response-label' };
 }
 """
     runtime = build_tool_runtime_context(call_id=str(uuid4()), tenant_id=tenant_id)
-    events = [event async for event in tool.run(input={}, runtime=runtime)]
+    events = [event async for event in tool.run(input={"mode": "success"}, runtime=runtime)]
     assert events[-1].content["result"] == {"auth_type": "none", "token": "public-response-label"}
     keys.assert_not_awaited()
 
@@ -248,13 +249,13 @@ async def test_direct_credential_echo_uses_manifest_secret_fields(echo_tool, mon
     tool.runtime_configuration["integration_dependencies"] = [{"integration_id": "reddit", "mode": "required"}]
     tool.function_code = """
 import { integration } from '@agentflow/sandbox';
-export async function echo_probe() {
+export async function echo_probe(mode) {
   const connection = await integration.credential('reddit');
   return { client: connection.client_id, echoed: connection.client_secret, label: connection.user_agent };
 }
 """
     runtime = build_tool_runtime_context(call_id=str(uuid4()), tenant_id=tenant_id)
-    events = [event async for event in tool.run(input={}, runtime=runtime)]
+    events = [event async for event in tool.run(input={"mode": "success"}, runtime=runtime)]
     assert events[-1].content["result"] == {
         "client": "[REDACTED]",
         "echoed": "[REDACTED]",

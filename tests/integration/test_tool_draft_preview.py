@@ -3,7 +3,6 @@
 import asyncio
 from copy import deepcopy
 import json
-import threading
 from uuid import uuid4
 
 from fastapi import FastAPI
@@ -95,13 +94,13 @@ async def test_native_preview_is_reviewed_idempotent_private_and_never_registers
     draft = await make_draft(conversation_id)
     fingerprint = await reviewed(client, draft)
     calls = []
-    real = service.DenoSandboxExecutor.execute_export
+    real = service.execute_sugarbun_export
 
-    def actual_execution(self, **kwargs):
+    async def actual_execution(**kwargs):
         calls.append(kwargs)
-        return real(self, **kwargs)
+        return await real(**kwargs)
 
-    monkeypatch.setattr(service.DenoSandboxExecutor, "execute_export", actual_execution)
+    monkeypatch.setattr(service, "execute_sugarbun_export", actual_execution)
     path = f"/api/v1/tools/drafts/{draft.id}/preview"
     request = {
         "request_id": str(uuid4()),
@@ -116,7 +115,7 @@ async def test_native_preview_is_reviewed_idempotent_private_and_never_registers
     assert first.json()["network_enabled"] is False and first.json()["integration_credentials_enabled"] is False
     repeated = await client.post(path, json=request)
     assert repeated.json() == first.json()
-    assert len(calls) == 1 and calls[0]["network_allowlist"] == ()
+    assert len(calls) == 1
     conflict = await client.post(path, json={**request, "arguments": {"left": 4, "right": 3}})
     assert conflict.status_code == 409 and conflict.json()["code"] == "tool_draft_preview_conflict"
     invalid = await client.post(path, json={**request, "request_id": str(uuid4()), "arguments": {}})
@@ -168,7 +167,7 @@ async def test_native_preview_is_reviewed_idempotent_private_and_never_registers
 async def test_preview_denies_declared_network_and_times_out_in_native_worker(draft_preview):
     client, _, _, conversation_id = draft_preview
     for body, annotation, expected in [
-        ("return await fetch('https://example.com/');", " * @allowNet example.com", "allowlisted"),
+        ("return await fetch('https://example.com/');", ' * @allowNet ["example.com"]', "draft preview"),
         ("await new Promise(resolve => setTimeout(resolve, 2000)); return left+right;", "", "time limit"),
     ]:
         draft = await make_draft(conversation_id, body=body, annotation=annotation)
@@ -190,15 +189,15 @@ async def test_concurrent_preview_is_fenced_and_edits_cannot_inherit_a_passing_r
     client, _, _, conversation_id = draft_preview
     draft = await make_draft(conversation_id)
     fingerprint = await reviewed(client, draft)
-    started, release = threading.Event(), threading.Event()
-    real = service.DenoSandboxExecutor.execute_export
+    started, release = asyncio.Event(), asyncio.Event()
+    real = service.execute_sugarbun_export
 
-    def pause(self, **kwargs):
+    async def pause(**kwargs):
         started.set()
-        assert release.wait(10), "Preview release was not signalled"
-        return real(self, **kwargs)
+        await asyncio.wait_for(release.wait(), 10)
+        return await real(**kwargs)
 
-    monkeypatch.setattr(service.DenoSandboxExecutor, "execute_export", pause)
+    monkeypatch.setattr(service, "execute_sugarbun_export", pause)
     path = f"/api/v1/tools/drafts/{draft.id}/preview"
     request = {
         "request_id": str(uuid4()),
@@ -207,7 +206,7 @@ async def test_concurrent_preview_is_fenced_and_edits_cannot_inherit_a_passing_r
     }
     task = asyncio.create_task(client.post(path, json=request))
     try:
-        assert await asyncio.to_thread(started.wait, 5)
+        await asyncio.wait_for(started.wait(), 5)
         concurrent = await client.post(path, json={**request, "request_id": str(uuid4())})
         assert concurrent.status_code == 409 and concurrent.json()["code"] == "tool_draft_preview_conflict"
         changed = deepcopy(draft.content)

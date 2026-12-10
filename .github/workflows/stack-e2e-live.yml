@@ -106,13 +106,8 @@ jobs:
       - name: Sync project environment
         run: uv sync --locked
 
-      - name: Set up Deno for the toolkit sandbox
-        uses: denoland/setup-deno@v2
-        with:
-          deno-version: 2.8.3
-
-      - name: Export the Deno runtime path to the stack
-        run: echo "AGENTFLOW_DENO_PATH=$(command -v deno)" >> "$GITHUB_ENV"
+      - name: Install the SugarBun sandbox
+        uses: ./.github/actions/install-sugarbun
 
       - name: Boot the stack against real providers
         timeout-minutes: 5

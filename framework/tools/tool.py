@@ -12,7 +12,7 @@ import contextvars
 import copy
 from dataclasses import replace
 from datetime import datetime
-from functools import cached_property, partial
+from functools import cached_property
 import inspect
 import json
 import math
@@ -120,9 +120,8 @@ from framework.tools.progress import (
     validate_live_stream_content_type,
 )
 from framework.tools.runtime_context import ToolRuntimeContext, tool_runtime_scope
-from framework.tools.tool_pool import get_sandbox_tool_executor, get_tool_executor
+from framework.tools.tool_pool import get_tool_executor
 from framework.utils.serialization import safe_json_serialize
-from framework.utils.timeout_utils import run_with_timeout
 
 logger = get_logger()
 ToolRuntimeVisibility = Literal["always", "goal_mode", "direct_only"]
@@ -402,7 +401,7 @@ class Tool(Executable):
     - Tool registration with agents
     - Parameter validation and parsing
     - Retry logic and error handling
-    - Secure execution of JavaScript function code in the Deno sandbox
+    - Secure execution of JavaScript function code in the SugarBun sandbox
 
     Return Type Contract:
         Tools may return any of these types:
@@ -514,7 +513,7 @@ class Tool(Executable):
             label: UI-friendly display label (defaults to name)
             description: Tool description
             func: Function to wrap (sync or async)
-            function_code: JavaScript module source executed in the Deno sandbox (optional)
+            function_code: JavaScript module source executed in the SugarBun sandbox (optional)
             tags: Tags for categorization
             group: Group for organization
             icon: Icon identifier for UI display
@@ -523,7 +522,8 @@ class Tool(Executable):
             animation_type: Optional animation type for the icon
             param_descriptions: Parameter descriptions for schema generation
             secure_execution: Whether to use secure sandboxed execution
-            sandbox_mode: "deno" for JavaScript function code run in the Deno sandbox; "auto" for in-process functions
+            sandbox_mode: "sugarbun" for JavaScript function code run in the SugarBun sandbox; "auto" for in-process
+                functions
             execution_timeout: Timeout for secure execution
             approval_config: Configuration for user approval requirements
             pre_approval_check: Async check called with the call's typed arguments and runtime after validation and
@@ -574,12 +574,11 @@ class Tool(Executable):
         self.param_descriptions = param_descriptions or {}
 
         # Security configuration
-        if sandbox_mode not in {"auto", "deno"}:
-            raise ValueError(f"Tool {name!r} sandbox_mode must be 'auto' or 'deno'")
+        if sandbox_mode not in {"auto", "sugarbun"}:
+            raise ValueError(f"Tool {name!r} sandbox_mode must be 'auto' or 'sugarbun'")
         self.secure_execution = secure_execution
         self.sandbox_mode = sandbox_mode
         self.execution_timeout = execution_timeout
-        self._deno_executor = None
         self.runtime_configuration: dict[str, Any] = {}
 
         # Approval configuration
@@ -648,15 +647,14 @@ class Tool(Executable):
         self.argument_validator = argument_validator
 
         # Validate function or code
-        if self.func is None and self.function_code is None and self.sandbox_mode != "deno":
+        if self.func is None and self.function_code is None and self.sandbox_mode != "sugarbun":
             raise ValueError("Tool requires either a function or function_code")
-        if self.function_code and self.sandbox_mode != "deno":
-            raise ValueError(f"Tool {name!r} function_code runs only in the Deno sandbox; set sandbox_mode='deno'")
+        if self.function_code and self.sandbox_mode != "sugarbun":
+            raise ValueError(
+                f"Tool {name!r} function_code runs only in the SugarBun sandbox; set sandbox_mode='sugarbun'"
+            )
 
-        if self.secure_execution and self.sandbox_mode == "deno":
-            from framework.tools.sandbox.deno_executor import DenoSandboxExecutor
-
-            self._deno_executor = DenoSandboxExecutor(timeout=self.execution_timeout)
+        if self.secure_execution and self.sandbox_mode == "sugarbun":
             # A sandboxed tool's call budget is its sandbox execution_timeout.
             self.timeout = float(self.execution_timeout)
 
@@ -688,7 +686,7 @@ class Tool(Executable):
 
         # Use provided schema or generate from function signature. Only a signature-derived schema declares the
         # function's own parameter types, so only then does the call receive typed values instead of plain data.
-        self._args_schema_from_signature = args_schema is None and self.sandbox_mode != "deno"
+        self._args_schema_from_signature = args_schema is None and self.sandbox_mode != "sugarbun"
         if args_schema is not None:
             if isinstance(args_schema, dict):
                 # UI-created tools may provide an OpenAI/JSON-schema-like args dict.
@@ -700,7 +698,7 @@ class Tool(Executable):
                 _validate_model_has_no_reserved_params(self.name, args_schema)
                 self.args_schema = args_schema
         else:
-            if self.sandbox_mode == "deno":
+            if self.sandbox_mode == "sugarbun":
                 self.args_schema = create_model_from_openai_schema(
                     {"type": "object", "properties": {}},
                     model_name=f"{name}ParametersFromSchema",
@@ -1287,7 +1285,7 @@ class Tool(Executable):
         async def execute_function():
             await self._initialize_client_dependencies()
             # Use secure execution if configured and function code is available
-            if self._deno_executor:
+            if self.secure_execution and self.sandbox_mode == "sugarbun":
                 return await self._execute_securely(
                     validated_args,
                     execution_timeout=call_timeout,
@@ -1363,12 +1361,12 @@ class Tool(Executable):
     async def _execute_securely(
         self, validated_args: dict[str, Any], *, execution_timeout: float, call_id: str | None = None
     ) -> Any:
-        """Execute the tool's JavaScript module in the Deno sandbox."""
+        """Execute the tool's JavaScript module in the SugarBun sandbox."""
         outer_start = time.monotonic()
-        if not self._deno_executor:
-            raise ValueError("No Deno sandbox executor available for secure execution")
-
+        from framework.tools.sandbox.credential_policy import SandboxSourceIdentity, record_successful_workflow
+        from framework.tools.sandbox.host_bridge import SandboxHostBridge
         from framework.tools.sandbox.module_source import load_module_source
+        from framework.tools.sandbox.sugarbun_executor import execute_sugarbun_export, sugarbun_source_name_for_tool
 
         configuration = self.runtime_configuration
         export_name = configuration.get("export_name")
@@ -1380,7 +1378,7 @@ class Tool(Executable):
             or not all(isinstance(param_name, str) for param_name in param_names)
         ):
             raise ToolExecutionError(
-                message="Deno tool configuration requires export_name (string) and param_names (list of strings)",
+                message="JavaScript tool configuration requires export_name (string) and param_names (list of strings)",
                 tool_name=self.name,
                 inputs=redact_value(validated_args),
                 execution_id=f"secure_execute_{self.name}",
@@ -1389,8 +1387,6 @@ class Tool(Executable):
             )
 
         source = self.function_code or await load_module_source(self.persistent_metadata)
-        network_allowlist = list(configuration.get("network_allowlist") or [])
-
         tenant_id = get_tenant_id()
         if not tenant_id:
             raise ToolExecutionError(
@@ -1402,46 +1398,38 @@ class Tool(Executable):
                 error_type="MISSING_TENANT_CONTEXT",
             )
 
-        from framework.tools.sandbox.credential_policy import SandboxSourceIdentity, record_successful_workflow
-        from framework.tools.sandbox.host_bridge import SandboxHostBridge
-
-        host_event_loop = asyncio.get_running_loop()
         source_identity = SandboxSourceIdentity.capture(self.id, source, configuration, self.persistent_metadata)
-        host_bridge = SandboxHostBridge.from_tool_configuration(
-            self.name, configuration, tenant_id=tenant_id, event_loop=host_event_loop, source_identity=source_identity
+        result = await execute_sugarbun_export(
+            tenant_id=tenant_id,
+            source=source,
+            source_name=sugarbun_source_name_for_tool(self.persistent_metadata),
+            export_name=export_name,
+            args=dict(validated_args),
+            param_names=param_names,
+            time_limit=execution_timeout,
+            host_bridge=SandboxHostBridge.from_tool_configuration(
+                self.name, configuration, tenant_id=tenant_id, source_identity=source_identity
+            ),
         )
-
-        def execute_sync():
-            assert self._deno_executor is not None
-            return self._deno_executor.execute_export(
-                timeout=execution_timeout,
-                tenant_id=tenant_id,
-                source=source,
-                export_name=export_name,
-                args=dict(validated_args),
-                param_names=param_names,
-                network_allowlist=network_allowlist,
-                host_bridge=host_bridge,
-            )
-
-        try:
-            # Host RPC returns from this worker to the request loop. Preserve
-            # its authenticated principal for scoped credential checks.
-            execution_context = contextvars.copy_context()
-            result = await run_with_timeout(
-                partial(execution_context.run, execute_sync),  # partial keeps the export result type
-                timeout=execution_timeout,
-                wrap_errors=False,
-                _executor=get_sandbox_tool_executor(),
-            )
-        except asyncio.TimeoutError as e:
+        duration = result.execution_time or (time.monotonic() - outer_start)
+        if result.success:
+            if call_id is not None:
+                await record_successful_workflow(
+                    source_identity, call_id=call_id, runtime="sugarbun", tenant_id=tenant_id
+                )
             self._observe_custom_secure_tool_execution(
-                execution_timeout=execution_timeout,
-                success=False,
-                duration_seconds=time.monotonic() - outer_start,
-                error_type="TIMEOUT",
-                error_message=str(e),
+                execution_timeout=execution_timeout, success=True, duration_seconds=duration
             )
+            return result.result
+
+        self._observe_custom_secure_tool_execution(
+            execution_timeout=execution_timeout,
+            success=False,
+            duration_seconds=duration,
+            error_type=result.error_type,
+            error_message=result.error,
+        )
+        if result.error_type == "TIMEOUT":
             raise ToolExecutionError(
                 message=f"Tool execution timed out after {execution_timeout} seconds",
                 tool_name=self.name,
@@ -1450,34 +1438,20 @@ class Tool(Executable):
                 is_retryable=False,
                 error_type="TIMEOUT",
                 details={"timeout_seconds": execution_timeout},
-            ) from e
-
-        if not result.success:
-            self._observe_custom_secure_tool_execution(
-                execution_timeout=execution_timeout,
-                success=False,
-                duration_seconds=result.execution_time or (time.monotonic() - outer_start),
-                error_type="SECURE_EXECUTION_ERROR",
-                error_message=result.error,
             )
-            raise ToolExecutionError(
-                message=f"Secure execution failed: {redact_text(str(result.error))}",
-                tool_name=self.name,
-                inputs=redact_value(validated_args),
-                execution_id=f"secure_execute_{self.name}",
-                is_retryable=False,
-                error_type="SECURE_EXECUTION_ERROR",
-            )
-
-        if call_id is not None:
-            await record_successful_workflow(source_identity, call_id=call_id, runtime="deno", tenant_id=tenant_id)
-
-        self._observe_custom_secure_tool_execution(
-            execution_timeout=execution_timeout,
-            success=True,
-            duration_seconds=result.execution_time or (time.monotonic() - outer_start),
+        message = (
+            redact_text(str(result.error))
+            if result.error_type == "CONFIGURATION_ERROR"
+            else f"Secure execution failed: {redact_text(str(result.error))}"
         )
-        return result.result
+        raise ToolExecutionError(
+            message=message,
+            tool_name=self.name,
+            inputs=redact_value(validated_args),
+            execution_id=f"secure_execute_{self.name}",
+            is_retryable=False,
+            error_type=result.error_type,
+        )
 
     def _observe_custom_secure_tool_execution(
         self,
@@ -1599,7 +1573,7 @@ class Tool(Executable):
     def returns_external_content(self) -> bool:
         """Whether every result comes from code or a service outside AgentFlow (a sandboxed toolkit here), so it
         marks the conversation as having read untrusted content even without a ``content_trust`` label."""
-        return self.sandbox_mode == "deno"
+        return self.sandbox_mode == "sugarbun"
 
     def untrusted_result_label(self, result: Any) -> str | None:
         """The content-trust label that makes this result untrusted content, or ``None``."""

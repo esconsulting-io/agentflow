@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, field_validator
 
@@ -10,10 +10,10 @@ from framework.artifacts.state_models import ArtifactStreamStatus
 from framework.icons.contracts import IconSelection
 from framework.security.redaction import redact_text
 from framework.tools.draft_preview import ToolDraftPreviewReceipt
-from framework.tools.sandbox.deno_discover import DenoValidationUnavailable
+from framework.tools.sandbox.discovery_errors import SandboxValidationUnavailable
 from framework.tools.sandbox.registration import (
-    DenoToolRegistrationError,
-    resolve_deno_tool_registration,
+    SandboxToolRegistrationError,
+    resolve_sandbox_tool_registration,
 )
 
 
@@ -30,7 +30,6 @@ class ToolDraftContent(BaseModel):
     group: str | None = Field(default=None, max_length=128)
     icon: IconSelection | None = Field(default=None, min_length=1, max_length=100)
     approval_required: StrictBool = True
-    sandbox_mode: Literal["deno"] = "deno"
     export_name: str = Field(min_length=1, max_length=128, pattern=r"^[a-z][a-z0-9_]*$")
 
     @field_validator("export_name")
@@ -83,7 +82,7 @@ class ToolDraftValidationUnavailableError(RuntimeError):
 def validate_generated_tool_draft(content: dict[str, Any]) -> None:
     """Check generated output without executing code or registering a tool.
 
-    Deno discovery is blocking; async callers must run this outside the event loop.
+    SugarBun discovery is blocking; async callers must run this outside the event loop.
     Editable draft persistence keeps its shape-only contract so users can still save
     intermediate edits. Generation must additionally satisfy registration.
     """
@@ -96,20 +95,25 @@ def validate_generated_tool_draft(content: dict[str, Any]) -> None:
         )
         raise ToolDraftGenerationError(f"Invalid tool draft: {issues}") from exc
     try:
-        resolve_deno_tool_registration(
+        resolve_sandbox_tool_registration(
             name=draft.name,
             description=draft.description,
             function_code=draft.function_code,
-            sandbox_mode=draft.sandbox_mode,
+            sandbox_mode="sugarbun",
             export_name=draft.export_name,
             args_schema=draft.args_schema,
             single_export=True,
         )
-    except DenoValidationUnavailable as exc:
+    except SandboxValidationUnavailable as exc:
         raise ToolDraftValidationUnavailableError(str(exc)) from exc
-    except DenoToolRegistrationError as exc:
-        # Never expose Deno diagnostics: they can include source code and local paths.
+    except SandboxToolRegistrationError as exc:
+        # Never expose discovery diagnostics: they can include source code and local paths.
         raise ToolDraftGenerationError(exc.safe_message, failure_code=exc.failure_code) from exc
 
 
-__all__ = ["ToolDraftContent", "ToolDraftState", "ToolDraftGenerationError", "validate_generated_tool_draft"]
+__all__ = [
+    "ToolDraftContent",
+    "ToolDraftState",
+    "ToolDraftGenerationError",
+    "validate_generated_tool_draft",
+]

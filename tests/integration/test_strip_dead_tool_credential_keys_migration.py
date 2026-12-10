@@ -26,7 +26,7 @@ def test_upgrade_strips_dead_credential_keys_keeps_other_values_and_reruns_safel
     url = parse_database_url(os.environ["DATABASE_URL"]).connection_string.replace("+asyncpg", "+psycopg")
     engine = sa.create_engine(url)
     tool_configurations = {
-        "encrypted": {"sandbox_mode": "deno", "credentials": _ENCRYPTED, "tags": ["crm"]},
+        "encrypted": {"sandbox_mode": "sugarbun", "credentials": _ENCRYPTED, "tags": ["crm"]},
         "plaintext_null": {"credentials": None, "export_name": "lookup"},
         "requirements": {"credential_requirements": [], "toolkit": {"id": "kit"}},
         "both": {"credentials": _ENCRYPTED, "credential_requirements": [], "icon": "bolt"},
@@ -103,7 +103,7 @@ def test_upgrade_strips_dead_credential_keys_keeps_other_values_and_reruns_safel
         tools
         == tools_once
         == {
-            "encrypted": {"sandbox_mode": "deno", "tags": ["crm"]},
+            "encrypted": {"sandbox_mode": "sugarbun", "tags": ["crm"]},
             "plaintext_null": {"export_name": "lookup"},
             "requirements": {"toolkit": {"id": "kit"}},
             "both": {"icon": "bolt"},

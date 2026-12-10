@@ -1,5 +1,4 @@
 import asyncio
-from threading import Barrier
 from types import SimpleNamespace
 
 import pytest
@@ -59,7 +58,7 @@ def test_persisted_tool_runtime_restores_integration_dependencies() -> None:
         function_code="export function persisted_integration_tool() {\n  return { ok: true };\n}\n",
         configuration={
             "secure_execution": False,
-            "sandbox_mode": "deno",
+            "sandbox_mode": "sugarbun",
             "export_name": "persisted_integration_tool",
             "integration_dependencies": [
                 {"provider_id": "perplexity", "capability": "web_search"},
@@ -90,7 +89,7 @@ def test_persisted_tool_runtime_rejects_malformed_integration_dependency() -> No
         function_code="export function persisted_invalid_integration_tool() {\n  return { ok: true };\n}\n",
         configuration={
             "secure_execution": False,
-            "sandbox_mode": "deno",
+            "sandbox_mode": "sugarbun",
             "export_name": "persisted_invalid_integration_tool",
             "integration_dependencies": [{"provider_id": "not/a/provider"}],
         },
@@ -100,15 +99,7 @@ def test_persisted_tool_runtime_rejects_malformed_integration_dependency() -> No
         tool_runtime_from_data(data)
 
 
-def test_persisted_tool_runtime_restores_sandbox_mode(monkeypatch):
-    captured: dict[str, object] = {}
-
-    class FakeDenoSandboxExecutor:
-        def __init__(self, timeout: float = 10.0) -> None:
-            captured["timeout"] = timeout
-
-    monkeypatch.setattr("framework.tools.sandbox.deno_executor.DenoSandboxExecutor", FakeDenoSandboxExecutor)
-
+def test_persisted_tool_runtime_restores_sandbox_mode():
     data = ToolData(
         id="tool-runtime-sandbox",
         name="persisted_sandbox_tool",
@@ -116,7 +107,7 @@ def test_persisted_tool_runtime_restores_sandbox_mode(monkeypatch):
         function_code="",
         configuration={
             "secure_execution": True,
-            "sandbox_mode": "deno",
+            "sandbox_mode": "sugarbun",
             "execution_timeout": 7.0,
             "export_name": "persisted_sandbox_tool",
         },
@@ -126,14 +117,14 @@ def test_persisted_tool_runtime_restores_sandbox_mode(monkeypatch):
 
     tool = tool_runtime_from_data(data)
 
-    assert tool.sandbox_mode == "deno"
+    assert tool.sandbox_mode == "sugarbun"
     assert tool.source == "toolkit"
     assert tool.persistent_metadata == {"module_name": "acme-tools", "version": 3}
-    assert captured == {"timeout": 7.0}
+    assert tool.execution_timeout == 7.0
 
 
 async def test_concurrent_sandbox_assignments_keep_their_own_execution_timeouts(monkeypatch):
-    from framework.tools.sandbox import deno_executor
+    from framework.tools.sandbox import sugarbun_executor
 
     tool = tool_runtime_from_data(
         ToolData(
@@ -143,7 +134,7 @@ async def test_concurrent_sandbox_assignments_keep_their_own_execution_timeouts(
             function_code="export function deadline_check() { return true; }",
             configuration={
                 "secure_execution": True,
-                "sandbox_mode": "deno",
+                "sandbox_mode": "sugarbun",
                 "execution_timeout": 10,
                 "export_name": "deadline_check",
                 "param_names": [],
@@ -151,23 +142,25 @@ async def test_concurrent_sandbox_assignments_keep_their_own_execution_timeouts(
             source="toolkit",
         )
     )
-    both_started = Barrier(2)
-    execute = deno_executor.DenoSandboxExecutor.execute_export
+    both_started = asyncio.Barrier(2)
+    bundle = SimpleNamespace(tools=[{"export_name": "deadline_check", "param_names": []}])
 
-    def concurrent_execute(self, **kwargs):
-        both_started.wait(timeout=5)
-        return execute(self, **kwargs)
+    async def bundle_source(source, *, name):
+        return bundle
+
+    async def invoke(**request):
+        await both_started.wait()
+        return round(request["time_limit"])
 
     monkeypatch.setattr(tool_module, "get_tenant_id", lambda: "tenant-a")
-    monkeypatch.setattr(deno_executor.DenoSandboxExecutor, "execute_export", concurrent_execute)
-    monkeypatch.setattr(
-        deno_executor, "get_sandbox_worker_pool", lambda: SimpleNamespace(invoke=lambda **request: request["timeout"])
-    )
+    monkeypatch.setattr(sugarbun_executor, "import_sugarbun", lambda: SimpleNamespace(SugarbunError=RuntimeError))
+    monkeypatch.setattr(sugarbun_executor, "get_sugarbun_bundle_cache", lambda: SimpleNamespace(bundle=bundle_source))
+    monkeypatch.setattr(sugarbun_executor, "get_sugarbun_worker_pool", lambda: SimpleNamespace(invoke=invoke))
 
     results = await asyncio.gather(
         tool._execute_securely({}, execution_timeout=7.0), tool._execute_securely({}, execution_timeout=21.0)
     )
-    assert results == [7.0, 21.0]
+    assert results == [7, 21]
 
 
 def test_persisted_function_code_tool_validates_provided_args_schema():
@@ -179,7 +172,7 @@ def test_persisted_function_code_tool_validates_provided_args_schema():
             function_code="export function customer_echo(value) {\n  return { value };\n}\n",
             configuration={
                 "secure_execution": False,
-                "sandbox_mode": "deno",
+                "sandbox_mode": "sugarbun",
                 "export_name": "customer_echo",
                 "args_schema": {
                     "type": "object",
@@ -207,7 +200,7 @@ def test_persisted_function_code_tool_preserves_primitive_union_validation() -> 
             function_code="export function customer_union_echo(value) {\n  return { value };\n}\n",
             configuration={
                 "secure_execution": False,
-                "sandbox_mode": "deno",
+                "sandbox_mode": "sugarbun",
                 "export_name": "customer_union_echo",
                 "args_schema": {
                     "type": "object",
@@ -266,7 +259,7 @@ def test_persisted_function_code_tool_rejects_nested_unsupported_union_schema(
                 function_code="export function customer_invalid_union_echo(value) {\n  return { value };\n}\n",
                 configuration={
                     "secure_execution": False,
-                    "sandbox_mode": "deno",
+                    "sandbox_mode": "sugarbun",
                     "export_name": "customer_invalid_union_echo",
                     "args_schema": {
                         "type": "object",

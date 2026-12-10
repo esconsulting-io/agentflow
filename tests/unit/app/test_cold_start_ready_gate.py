@@ -821,7 +821,7 @@ class TestReadinessGatedOnAppInit:
         monkeypatch.setattr(
             app.state,
             "customer_toolkit_sandbox",
-            {"ready": False, "mode": "deno", "error": "deno unavailable"},
+            {"ready": False, "mode": "sugarbun", "error": "sugarbun unavailable"},
             raising=False,
         )
 
@@ -831,7 +831,7 @@ class TestReadinessGatedOnAppInit:
         assert json.loads(resp.body) == {
             "ready": False,
             "reason": "customer toolkit sandbox unavailable",
-            "sandbox": {"ready": False, "mode": "deno", "error": "deno unavailable"},
+            "sandbox": {"ready": False, "mode": "sugarbun", "error": "sugarbun unavailable"},
         }
 
     @pytest.mark.asyncio

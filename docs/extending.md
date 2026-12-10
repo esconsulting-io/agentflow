@@ -523,7 +523,7 @@ independent attachment policies. New source tools need an explicit disposition b
 | Wiki | `load_wiki`, `write_wiki`, `edit_wiki`, `move_wiki`, `delete_wiki` | Optional; existence of wiki content does not grant write operations. |
 | Research/web | `search_web`, `get_url_context` | Optional; no automatic network capability from an input URL. |
 | Creation/models | `generate_image`, `model_council` | Optional, retaining artifact and delegation contracts. |
-| Data analysis | `python_analysis`, `python_stats`, `forecast_timeseries` | Optional; `python_analysis` and `python_stats` code runs on Pyodide in the Deno sandbox with no host file, network, environment or subprocess access. `forecast_timeseries` runs fixed in-process exponential smoothing over a cached dataset. |
+| Data analysis | `python_analysis`, `python_stats`, `forecast_timeseries` | Optional; `python_analysis` and `python_stats` code runs on Pyodide in the SugarBun sandbox with no host file, network, environment or subprocess access. `forecast_timeseries` runs fixed in-process exponential smoothing over a cached dataset. |
 | General utilities | `calculator`, `search_youtube_videos`, `list_youtube_videos`, `get_youtube_transcript`, `ask_question`, `read_settings`, `edit_settings`, `read_budget_status` | Optional; interactive/client/auth rules remain enforced. |
 
 `load_data` and `list_tables` are
@@ -633,49 +633,99 @@ the tenant external API key service. Customer toolkit tools always run through
 secure execution in the JavaScript sandbox; imports fail closed if the runtime
 contract cannot be prepared.
 
-The module contract is intentionally narrow: each exported function with a
-`@tool` JSDoc block becomes one tool, tool names must satisfy the sandbox
-naming rules, and args schemas are derived from the TypeScript signature plus
-`@param` descriptions. Network access requires an explicit `@allowNet` allowlist.
+The module contract is intentionally narrow: each exported function (or exported
+`const` function) becomes one tool, tool names must satisfy the sandbox naming
+rules, and args schemas are derived from the TypeScript signature plus `@param`
+descriptions. `export default`, overloaded exports, `export declare function`,
+and destructured or rest parameters are rejected, because calls map named
+arguments onto plain parameter names.
+
+AgentFlow interprets the JSDoc tags itself, whichever engine discovered them:
+
+- `@allowNet ["api.example.com", "files.example.com"]` is the only network
+  allowlist form: one tag per tool, a JSON array (it may span lines) of bare
+  hostnames. Spaces around a hostname are trimmed; schemes, ports, paths,
+  trailing dots, IP literals, and an empty list are errors. At most 10 distinct
+  hosts. Every allowlisted host must resolve to a public address: a name that
+  resolves to a private, loopback, link-local, or metadata address (including
+  `.internal` and `.local` names) is refused, because tool source is
+  tenant-authored. Without `@allowNet` a tool has no network.
+- `@requireApproval` alone (or exactly `true`) requires approval; exactly
+  `false` does not; any other value (`yes`, `TRUE`, ...) is an error.
+- `@tags read only, crm` splits on commas only, so a tag may contain spaces.
+- `@group` (or `@category`), `@icon`, `@timelineSource`, `@name`, `@description`,
+  and `@integrationDependencies.<integration_id> required|optional|runtime_only`.
 
 Operational checks:
 
 - Production should leave `CUSTOMER_TOOLKITS_ENABLED` enabled and set
   `CUSTOMER_TOOLKITS_REQUIRE_SANDBOX_RUNNER=true` or `ENVIRONMENT=production`;
-  either makes startup/readiness fail closed when the Deno sandbox runner is
+  either makes startup/readiness fail closed when the SugarBun sandbox is
   unavailable.
 - Toolkit policy flags are validated installation settings; malformed boolean values fail process startup. Unset sandbox requirements inherit the environment policy. Explicit false disables the readiness requirement, and configuration changes require a restart.
-- Customer toolkit JavaScript/TypeScript always uses the Deno sandbox runner.
+- Customer JavaScript/TypeScript is discovered and run only by SugarBun. The
+  image installs the `sugarbun` Python package (which carries its CLI) and the
+  distro `libjavascriptcoregtk-6.0-1`; `SUGARBUN_CLI` overrides the CLI path.
 - Tenant-created tools with `function_code` are JavaScript modules with
-  `sandbox_mode="deno"`; no runtime executes Python `function_code`. Migration
+  `sandbox_mode="sugarbun"`; migration `0501_sandbox_mode_sugarbun` renamed the
+  former `deno` value in tool configurations and draft-tool artifacts. No
+  runtime executes Python `function_code`. Migration
   `0337_archive_python_function_code_tools` archived every saved Python
   function-code tool (`available = false`, `archived_at` set,
   `configuration.disabled_reason = "python_function_code_retired"`) and deleted
   its agent assignments. Recreate such a tool as a JavaScript tool, or use
   `python_analysis` for Python analysis.
-- `AGENTFLOW_DENO_PATH` selects the Deno binary when it is not on `PATH`, and
-  `AGENTFLOW_SANDBOX_RUNNER_ENTRY` overrides the bundled runner entrypoint.
-  `SANDBOX_MAX_WORKERS`, `SANDBOX_WORKER_IDLE_TTL_SECONDS`, and
-  `SANDBOX_WORKER_EVICT_INTERVAL_SECONDS` control the warm worker pool per API
-  replica; their defaults are `20`, `300`, and `60` seconds.
 - Inline Path A tools do not require S3. Imported Path B modules do: configure
   `S3_ENDPOINT_URL` (or `AWS_ENDPOINT_URL_S3`) for S3rver, LocalStack, or MinIO
   during local development, then provision the tenant bucket with
   `make s3-create-bucket TENANT=<tenant> S3_ENDPOINT_URL=<endpoint>`.
-- `python_analysis` and `python_stats` run on Pyodide inside the same runner. Each
-  run uses a single-use Python worker that may read only the vendored assets in
+- `python_analysis` and `python_stats` run on Pyodide inside a stateful SugarBun
+  worker (`sandbox/pyodide/runner.ts`); no other runtime is involved. Each
+  run uses a single-use Python worker that has no network grant and may read only the vendored assets in
   `AGENTFLOW_PYODIDE_DIR` (default `/opt/agentflow/pyodide`, pinned with sha256 in
   `sandbox/pyodide/assets.json` and provisioned by `scripts/fetch_pyodide_assets.py`);
   the worker is discarded afterwards and one pre-warmed spare per tenant serves the
   next run. `SANDBOX_MAX_PYTHON_WORKERS` (default `2`) caps running workers plus spares
   per API replica, and `SANDBOX_PYTHON_MEMORY_LIMIT_MB` (default `1024`) caps each
-  worker's WebAssembly memory. A warm worker holds about 480 MB RSS and one at the
-  1024 MB WebAssembly cap about 1.5 GB, so budget about 3 GB per replica at the defaults.
+  worker's WebAssembly memory; SugarBun kills a worker whose process passes that cap plus
+  512 MB. A worker gets `SANDBOX_PYTHON_STARTUP_TIMEOUT_SECONDS` (default `60`) to load
+  Pyodide: about 3 seconds on Linux, and over a minute on macOS, where JavaScriptCore
+  interprets WebAssembly, so raise it for local macOS runs.
 - Validate the release image, not only a developer shell:
 
 ```bash
-uv run python scripts/check_deno_sandbox.py
+uv run python scripts/check_sandbox.py
 ```
+
+### SugarBun sandbox
+
+- Validation and import run `sugarbun inspect` for code facts (names,
+  descriptions, `param_names`, the input schema, and raw JSDoc tags) and then
+  `sugarbun bundle --toolkit` to prove the module bundles. Imports are checked on
+  the syntax tree: only `@agentflow/sandbox` is a bare import, and `require()`
+  is refused. `.tsx` modules are not supported.
+- `@agentflow/sandbox` is bundled into every module as a SugarBun virtual
+  module: `sandbox/agentflow-sandbox/sdk/integration.ts`, a single
+  self-contained file whose host transport is `sugarbun.hostCall`.
+  `SandboxHostBridge` answers `integration.credential` with the tenant,
+  declared-dependency, availability, and scope checks.
+- Execution bundles each distinct module once per replica and calls it on a warm
+  worker. Workers are keyed by tenant and bundle hash. `SANDBOX_MAX_WORKERS`
+  (20) caps the replica, `SANDBOX_MAX_WORKERS_PER_TOOLKIT` (4) caps one
+  tenant's toolkit, `SANDBOX_WORKER_IDLE_TTL_SECONDS` (300) reaps idle workers,
+  and a call waits for a free worker until its own execution timeout. Each call
+  runs in a fresh JavaScript context with no network, environment, file or
+  certificate grants. `fetch` is AgentFlow's: every request goes to the host as
+  `http.request`, which allows only the tool's `@allowNet` hosts, resolves them
+  to public addresses itself, refuses redirects, caps each request and response
+  body at 1 MiB, and applies the eval egress guard. `SANDBOX_WORKER_MEMORY_MB`
+  (128), `SANDBOX_MAX_BODY_MB` (1) and `SANDBOX_MAX_RESULT_BYTES` (1 MiB) set
+  the worker caps.
+- A timeout kills the worker and is reported as `TIMEOUT`; guest errors are
+  reported as `SECURE_EXECUTION_ERROR` with the error's first line and no stack.
+- Without a delegated cgroup (`SUGARBUN_CGROUP`), as on ECS Fargate, SugarBun
+  caps memory with a supervisor watchdog and applies no CPU share limit. The
+  readiness probe reports `memory_limit` as `cgroup` or `watchdog`.
 
 Every tenant-owned sandboxed tool execution emits redacted telemetry with the
 tenant, tool name, toolkit id/version, sandbox mode, success/failure, duration,

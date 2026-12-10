@@ -1,13 +1,18 @@
 /**
- * Pyodide-backed Python analysis runtime for the sandbox daemon.
+ * Pyodide-backed Python analysis runtime, run as a SugarBun default-export bundle on a stateful worker.
  *
- * The runtime loads the vendored Pyodide distribution from ``pyodideDir`` (the only path the Deno process may
- * read), installs numpy and pandas from the wheels next to it, and runs each request's code in a fresh globals
- * dict. WebAssembly linear memory is capped so an oversized allocation surfaces as a Python ``MemoryError``.
+ * The host sends one ``warm`` call, which loads the vendored Pyodide distribution from ``pyodide_dir`` (the only
+ * path the worker may read; it has no network grant), installs numpy and pandas from the wheels next to it, and
+ * caps WebAssembly linear memory so an oversized allocation surfaces as a Python ``MemoryError``. A ``run`` call
+ * then executes the request's code in a fresh globals dict. The host discards the worker after one run.
  */
+import { ASSET_BASE_URL } from "./shim.ts";
+import { loadPyodide } from "pyodide";
+import createPyodideModule from "pyodide/pyodide.asm.mjs";
 
 const WASM_PAGE_BYTES = 65536;
 const PYTHON_PACKAGES = ["numpy", "pandas"];
+const ASSET_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 const PYTHON_BOOTSTRAP = String.raw`
 import contextlib
@@ -125,27 +130,25 @@ type PyProxy = {
   destroy(): void;
 };
 
-type PyodideInterface = {
-  loadPackage(names: string[], options: { messageCallback: (message: string) => void }): Promise<unknown>;
-  runPythonAsync(code: string): Promise<unknown>;
-  globals: { get(name: string): PyProxy };
-  toPy(value: unknown): { destroy(): void };
+type WarmArgs = {
+  op: "warm";
+  pyodide_dir: string;
+  memory_limit_bytes: number;
 };
 
-type LoadPyodide = (options: {
-  indexURL: string;
-  stdout: (line: string) => void;
-  stderr: (line: string) => void;
-}) => Promise<PyodideInterface>;
-
-export type PythonRunParams = {
+type RunArgs = {
+  op: "run";
   code: string;
   table_csv: string | null;
   max_output_chars: number;
 };
 
+declare const sugarbun: { readBytes(path: string): Uint8Array | Promise<Uint8Array> };
+
+let run: PyProxy | undefined;
+
 /** Refuse WebAssembly memory growth past ``limitBytes``; installed before Pyodide instantiates its module. */
-export function capWasmMemory(limitBytes: number): void {
+function capWasmMemory(limitBytes: number): void {
   const prototype = WebAssembly.Memory.prototype;
   const grow = prototype.grow;
   Object.defineProperty(prototype, "grow", {
@@ -161,35 +164,78 @@ export function capWasmMemory(limitBytes: number): void {
   });
 }
 
-export class PythonRuntime {
-  private constructor(private readonly run: PyProxy) {}
+/** Serve Pyodide's asset requests from ``pyodideDir``; every other URL is refused, so nothing reaches the network. */
+function serveAssetsFrom(pyodideDir: string): void {
+  const base = pyodideDir.replace(/\/+$/, "");
+  Object.defineProperty(globalThis, "fetch", {
+    value: async (input: unknown): Promise<Response> => {
+      const url = typeof input === "string" ? input : String((input as { url?: string })?.url ?? input);
+      const name = url.startsWith(ASSET_BASE_URL) ? url.slice(ASSET_BASE_URL.length) : "";
+      if (!ASSET_NAME.test(name)) {
+        throw new TypeError(`The Python sandbox has no network access: ${url}`);
+      }
+      const bytes = await sugarbun.readBytes(`${base}/${name}`);
+      const contentType = name.endsWith(".wasm") ? "application/wasm" : "application/octet-stream";
+      return new Response(bytes, { status: 200, headers: { "content-type": contentType } });
+    },
+    writable: false,
+    configurable: false,
+  });
+}
 
-  static async load(pyodideDir: string, memoryLimitBytes: number): Promise<PythonRuntime> {
-    capWasmMemory(memoryLimitBytes);
-    const base = pyodideDir.replace(/\\/g, "/").replace(/\/+$/, "");
-    const module = await import(`file://${base}/pyodide.mjs`) as { loadPyodide: LoadPyodide };
-    const discard = (_line: string): void => {};
-    const pyodide = await module.loadPyodide({ indexURL: `${base}/`, stdout: discard, stderr: discard });
-    await pyodide.loadPackage(PYTHON_PACKAGES, { messageCallback: discard });
-    await pyodide.runPythonAsync(PYTHON_BOOTSTRAP);
-    return new PythonRuntime(pyodide.globals.get("_agentflow_run"));
+async function warm(args: WarmArgs): Promise<{ ready: true }> {
+  if (run) {
+    throw new Error("The Python runtime is already loaded");
   }
+  if (typeof args.pyodide_dir !== "string" || !args.pyodide_dir) {
+    throw new Error("pyodide_dir must be a path");
+  }
+  if (!Number.isSafeInteger(args.memory_limit_bytes) || args.memory_limit_bytes <= 0) {
+    throw new Error("memory_limit_bytes must be a positive integer");
+  }
+  capWasmMemory(args.memory_limit_bytes);
+  serveAssetsFrom(args.pyodide_dir);
+  const discard = (_line: string): void => {};
+  const pyodide = await loadPyodide({
+    indexURL: ASSET_BASE_URL,
+    // Pyodide would load its Emscripten module with import(url); hand over the bundled one instead.
+    createPyodideModule,
+    stdout: discard,
+    stderr: discard,
+  });
+  await pyodide.loadPackage(PYTHON_PACKAGES, { messageCallback: discard, errorCallback: discard });
+  await pyodide.runPythonAsync(PYTHON_BOOTSTRAP);
+  run = pyodide.globals.get("_agentflow_run") as PyProxy;
+  return { ready: true };
+}
 
-  async execute(params: PythonRunParams): Promise<unknown> {
-    if (typeof params.code !== "string") {
-      throw new Error("code must be a string");
-    }
-    if (params.table_csv !== null && typeof params.table_csv !== "string") {
-      throw new Error("table_csv must be a string or null");
-    }
-    if (!Number.isInteger(params.max_output_chars) || params.max_output_chars <= 0) {
-      throw new Error("max_output_chars must be a positive integer");
-    }
-    const tableCsv = params.table_csv === null ? undefined : params.table_csv;
-    const encoded = await this.run(params.code, tableCsv, params.max_output_chars);
-    if (typeof encoded !== "string") {
-      throw new Error("Python runtime returned a non-string payload");
-    }
-    return JSON.parse(encoded);
+async function execute(args: RunArgs): Promise<unknown> {
+  if (!run) {
+    throw new Error("The Python runtime is not loaded");
   }
+  if (typeof args.code !== "string") {
+    throw new Error("code must be a string");
+  }
+  if (args.table_csv !== null && typeof args.table_csv !== "string") {
+    throw new Error("table_csv must be a string or null");
+  }
+  if (!Number.isInteger(args.max_output_chars) || args.max_output_chars <= 0) {
+    throw new Error("max_output_chars must be a positive integer");
+  }
+  const tableCsv = args.table_csv === null ? undefined : args.table_csv;
+  const encoded = await run(args.code, tableCsv, args.max_output_chars);
+  if (typeof encoded !== "string") {
+    throw new Error("Python runtime returned a non-string payload");
+  }
+  return JSON.parse(encoded);
+}
+
+export default async function (args: WarmArgs | RunArgs): Promise<unknown> {
+  if (args.op === "warm") {
+    return await warm(args);
+  }
+  if (args.op === "run") {
+    return await execute(args);
+  }
+  throw new Error(`Unknown op ${(args as { op?: unknown }).op}`);
 }

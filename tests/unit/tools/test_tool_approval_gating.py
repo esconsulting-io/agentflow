@@ -120,7 +120,7 @@ async def test_persisted_custom_tool_uses_structured_approval_before_sandbox_exe
         configuration={
             "secure_execution": True,
             "require_approval": True,
-            "sandbox_mode": "deno",
+            "sandbox_mode": "sugarbun",
             "export_name": "custom_lookup",
         },
         source="custom",

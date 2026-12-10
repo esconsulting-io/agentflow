@@ -429,12 +429,12 @@ def _check_customer_toolkit_sandbox(app: FastAPI) -> None:
         return
 
     logger.warning(
-        "Customer toolkit Deno sandbox probe failed",
+        "Customer toolkit JavaScript sandbox probe failed",
         event="customer_toolkit.sandbox.unavailable",
         data=probe.to_dict(),
     )
     if customer_sandbox_required():
-        raise RuntimeError(f"Customer toolkit Deno sandbox unavailable: {probe.error or 'unknown error'}")
+        raise RuntimeError(f"Customer toolkit {probe.mode} sandbox unavailable: {probe.error or 'unknown error'}")
 
 
 async def _cleanup_knowledge_bases():

@@ -22,6 +22,7 @@ DYNAMIC = (
 
 # Hooks the test harness (tests/conftest.py) calls on Core modules. Vulture scans Core only, so it cannot see them.
 TEST_HARNESS = (
+    _.clear_platform_identity_cache,  # tests/unit/framework/test_bedrock_identity.py resets the identity cache
     _.CLOSED_VOCABULARY_COLUMNS,  # tests/unit/framework/test_closed_vocabularies.py holds every CHECK to it (CQ-035)
     _.recorded_sites,  # tests/conftest.py reads nested-lease sites after each test (QRY-2 detector)
     _.reset_recorded_sites,  # tests/unit/framework/test_nested_leases.py clears recorded sites around each test (QRY-2)

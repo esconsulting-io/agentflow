@@ -1,4 +1,4 @@
-"""Validate SDK/API Deno tool registration requests."""
+"""Validate SDK/API JavaScript tool registration requests."""
 
 from __future__ import annotations
 
@@ -16,8 +16,8 @@ from framework.tools.jsdoc_tool_parser import (
 )
 
 
-class DenoToolRegistrationError(ValueError):
-    """Raised when a Deno tool registration request is invalid."""
+class SandboxToolRegistrationError(ValueError):
+    """Raised when a JavaScript tool registration request is invalid."""
 
     def __init__(
         self,
@@ -33,8 +33,8 @@ class DenoToolRegistrationError(ValueError):
         self.safe_message = safe_message or "The generated code could not pass the JavaScript tool registration checks."
 
 
-class DenoToolInputMismatchError(DenoToolRegistrationError):
-    """Input-contract feedback constructed without source or Deno diagnostics."""
+class SandboxToolInputMismatchError(SandboxToolRegistrationError):
+    """Input-contract feedback constructed without source or discovery diagnostics."""
 
     def __init__(
         self,
@@ -79,7 +79,7 @@ def _diagnostic_input_names(names: list[str]) -> str:
 
 
 @dataclass(frozen=True)
-class ResolvedDenoToolRegistration:
+class ResolvedSandboxToolRegistration:
     sandbox_mode: str
     export_name: str
     param_names: list[str]
@@ -90,12 +90,12 @@ class ResolvedDenoToolRegistration:
     supports_async: bool
 
 
-def resolve_deno_tool_registration(
+def resolve_sandbox_tool_registration(
     *,
     name: str,
     description: str,
     function_code: str,
-    sandbox_mode: str = "deno",
+    sandbox_mode: str = "sugarbun",
     export_name: str | None = None,
     param_names: list[str] | None = None,
     args_schema: dict[str, Any] | None = None,
@@ -104,14 +104,14 @@ def resolve_deno_tool_registration(
     network_allowlist: list[str] | None = None,
     supports_async: bool = False,
     single_export: bool = False,
-) -> ResolvedDenoToolRegistration:
+) -> ResolvedSandboxToolRegistration:
     """Resolve explicit API fields against the exported JavaScript function."""
-    if sandbox_mode != "deno":
-        raise DenoToolRegistrationError(
-            f"Unsupported sandbox_mode {sandbox_mode!r}; use 'deno'",
+    if sandbox_mode != "sugarbun":
+        raise SandboxToolRegistrationError(
+            f"Unsupported sandbox_mode {sandbox_mode!r}; use 'sugarbun'",
             failure_code="unsupported_sandbox_mode",
             field="sandbox_mode",
-            safe_message="sandbox_mode must be deno.",
+            safe_message="sandbox_mode must be sugarbun.",
         )
 
     try:
@@ -119,7 +119,7 @@ def resolve_deno_tool_registration(
             function_code, tool_name=name, fallback_description=description, single_export=single_export
         )
     except JSDocToolParserError as exc:
-        raise DenoToolRegistrationError(
+        raise SandboxToolRegistrationError(
             f"function_code must be valid JavaScript/TypeScript: {exc}",
             failure_code=exc.failure_code,
             safe_message=(
@@ -133,14 +133,14 @@ def resolve_deno_tool_registration(
 
     resolved_export = export_name or inferred.export_name
     if export_name and export_name != inferred.export_name:
-        raise DenoToolRegistrationError(
+        raise SandboxToolRegistrationError(
             f"export_name {export_name!r} does not match exported function {inferred.export_name!r}",
             failure_code="export_name_mismatch",
             field="export_name",
             safe_message="export_name must match the exported function name.",
         )
     if name != inferred.name and name != inferred.export_name:
-        raise DenoToolRegistrationError(
+        raise SandboxToolRegistrationError(
             f"tool name {name!r} does not match exported function {inferred.export_name!r}",
             failure_code="tool_name_mismatch",
             field="name",
@@ -150,7 +150,7 @@ def resolve_deno_tool_registration(
     inferred_param_names = inferred.param_names()
     resolved_param_names = list(inferred_param_names if param_names is None else param_names)
     if resolved_param_names != list(inferred_param_names):
-        raise DenoToolRegistrationError(
+        raise SandboxToolRegistrationError(
             "param_names must match the JavaScript function parameters in declaration order",
             failure_code="parameter_order_mismatch",
             field="param_names",
@@ -168,7 +168,7 @@ def resolve_deno_tool_registration(
     api_integration_deps = list(integration_dependencies or [])
     inferred_integration_deps = inferred.integration_dependencies_payload()
     if api_integration_deps and inferred_integration_deps and api_integration_deps != inferred_integration_deps:
-        raise DenoToolRegistrationError(
+        raise SandboxToolRegistrationError(
             "integration_dependencies conflicts with JSDoc-derived dependencies",
             failure_code="integration_dependencies_mismatch",
             field="integration_dependencies",
@@ -179,7 +179,7 @@ def resolve_deno_tool_registration(
     api_network = list(network_allowlist or [])
     inferred_network = list(inferred.network_allowlist)
     if api_network and inferred_network and api_network != inferred_network:
-        raise DenoToolRegistrationError(
+        raise SandboxToolRegistrationError(
             "network_allowlist conflicts with JSDoc-derived @allowNet hosts",
             failure_code="network_allowlist_mismatch",
             field="network_allowlist",
@@ -187,8 +187,8 @@ def resolve_deno_tool_registration(
         )
     resolved_network = api_network or inferred_network
 
-    return ResolvedDenoToolRegistration(
-        sandbox_mode="deno",
+    return ResolvedSandboxToolRegistration(
+        sandbox_mode="sugarbun",
         export_name=resolved_export,
         param_names=resolved_param_names,
         args_schema=resolved_schema,
@@ -209,14 +209,14 @@ def _validate_args_schema_contract(
         Draft202012Validator.check_schema(args_schema)
     except SchemaError as exc:
         path = ".".join(str(part) for part in exc.path)
-        raise DenoToolRegistrationError(
+        raise SandboxToolRegistrationError(
             f"args_schema {path}: {exc.message}",
             failure_code="invalid_schema",
             field="args_schema",
             safe_message="args_schema must be valid JSON Schema. Check property types and constraint values.",
         ) from exc
     if args_schema.get("type") != "object":
-        raise DenoToolRegistrationError(
+        raise SandboxToolRegistrationError(
             "args_schema.type must be 'object'",
             failure_code="invalid_schema",
             field="args_schema",
@@ -224,7 +224,7 @@ def _validate_args_schema_contract(
         )
     properties = args_schema.get("properties")
     if not isinstance(properties, dict):
-        raise DenoToolRegistrationError(
+        raise SandboxToolRegistrationError(
             "args_schema must describe the exported function parameters",
             failure_code="invalid_schema",
             field="args_schema",
@@ -232,11 +232,11 @@ def _validate_args_schema_contract(
         )
 
     if set(properties) != set(parameter_names):
-        raise DenoToolInputMismatchError("parameter_names_mismatch", list(properties), list(parameter_names))
+        raise SandboxToolInputMismatchError("parameter_names_mismatch", list(properties), list(parameter_names))
 
     required = args_schema.get("required", [])
     if not isinstance(required, list) or any(not isinstance(name, str) for name in required):
-        raise DenoToolRegistrationError(
+        raise SandboxToolRegistrationError(
             "args_schema required must be a list of parameter names",
             failure_code="invalid_schema",
             field="args_schema",
@@ -244,12 +244,12 @@ def _validate_args_schema_contract(
         )
     inferred_required = inferred_schema.get("required", [])
     if set(required) != set(inferred_required):
-        raise DenoToolInputMismatchError("required_inputs_mismatch", required, inferred_required)
+        raise SandboxToolInputMismatchError("required_inputs_mismatch", required, inferred_required)
 
 
 __all__ = [
-    "DenoToolRegistrationError",
-    "DenoToolInputMismatchError",
-    "ResolvedDenoToolRegistration",
-    "resolve_deno_tool_registration",
+    "SandboxToolRegistrationError",
+    "SandboxToolInputMismatchError",
+    "ResolvedSandboxToolRegistration",
+    "resolve_sandbox_tool_registration",
 ]

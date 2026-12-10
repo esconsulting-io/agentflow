@@ -1,6 +1,6 @@
-"""python_analysis / python_stats run real Python on Pyodide inside the Deno sandbox worker pool.
+"""python_analysis / python_stats run real Python on Pyodide inside the SugarBun sandbox worker pool.
 
-Every test drives the registered tool functions through the real ``SandboxWorkerPool`` and a real Deno process
+Every test drives the registered tool functions through the real ``SandboxWorkerPool`` and a real SugarBun worker
 loading the vendored Pyodide assets, in a real tenant database where python_analysis saves each run as a
 ``python_execution_result`` artifact. Cached datasets are served by replacing only the dataset read
 (``resolve_dataset``) with in-memory ``ResolvedDataset`` values; ``tests/integration/test_data_bound_views.py``
@@ -41,8 +41,8 @@ from framework.tools.sandbox.pyodide_assets import (
 )
 from framework.tools.sandbox.worker_pool import get_sandbox_worker_pool, shutdown_sandbox_worker_pool
 from tests.fixtures.prerequisites import (
-    deno_sandbox_runtime,  # noqa: F401 - pytest fixture
     pyodide_assets,  # noqa: F401 - pytest fixture
+    sugarbun_runtime,  # noqa: F401 - pytest fixture
 )
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.process_settings import configure_process_settings
@@ -52,7 +52,7 @@ from tools.data.python_analysis import python_analysis, python_stats
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.database,
-    pytest.mark.usefixtures("deno_sandbox_runtime"),
+    pytest.mark.usefixtures("sugarbun_runtime"),
     pytest.mark.usefixtures("pyodide_assets"),
 ]
 
@@ -124,10 +124,9 @@ def _runtime(sandbox_tenant: SandboxTenant, *, worker_tenant_id: str | None = No
     )
 
 
-def _spare_process(tenant_id: str):
-    """The process of the tenant's pre-warmed spare, which serves its next run."""
-    spare = get_sandbox_worker_pool()._python_spares.get(tenant_id)
-    return None if spare is None else spare._process
+def _spare_worker(tenant_id: str):
+    """The tenant's pre-warmed spare, which serves its next run."""
+    return get_sandbox_worker_pool()._python_spares.get(tenant_id)
 
 
 async def test_pandas_numpy_analysis_over_a_cached_dataset_returns_correct_results(sandbox_tenant, cache):
@@ -226,40 +225,28 @@ async def test_python_stats_describes_the_dataset_and_rejects_unknown_columns(sa
     [
         (
             "read",
-            "import js\nresult = js.Deno.readTextFileSync({host_file!r})",
-            'NotCapable: Requires read access to "{host_file}"',
+            "import js\nresult = await js.sugarbun.readText({host_file!r})",
+            'PermissionDenied: read access to "{host_file}" denied',
         ),
         ("read", "result = open({host_file!r}).read()", "FileNotFoundError"),
-        (
-            "write",
-            "import js\njs.Deno.writeTextFileSync({written_file!r}, 'escaped')",
-            'NotCapable: Requires write access to "{written_file}"',
-        ),
+        ("write", "open({written_file!r}, 'w').write('escaped')", "FileNotFoundError"),
         (
             "net",
             "import js\nawait js.fetch('https://example.com/')",
-            'NotCapable: Requires net access to "example.com:443"',
+            "The Python sandbox has no network access: https://example.com/",
         ),
         (
-            "env",
-            "import js\nresult = js.Deno.env.get('PYODIDE_SANDBOX_TEST_SECRET')",
-            'NotCapable: Requires env access to "PYODIDE_SANDBOX_TEST_SECRET"',
-        ),
-        (
-            "run",
-            "import js\nresult = js.Deno.Command.new('/bin/echo').outputSync()",
-            'NotCapable: Requires run access to "/bin/echo"',
+            "host",
+            "import js\nawait js.sugarbun.hostCall('integration.credential', js.JSON.parse('{{}}'))",
+            "Host calls are not available to Python analysis",
         ),
         ("run", "import subprocess\nsubprocess.run(['/bin/echo', 'escaped'])", "OSError"),
     ],
 )
 async def test_sandbox_denies_host_capabilities(sandbox_tenant, tmp_path, monkeypatch, capability, code, expected):
-    host_file = tmp_path / "host-secret.txt"
+    host_file = tmp_path.resolve() / "host-secret.txt"
     host_file.write_text("host secret")
-    written_file = tmp_path / "written.txt"
-    monkeypatch.setenv("PYODIDE_SANDBOX_TEST_SECRET", "env secret")
-    # CI runners export loader variables; a worker that inherited one would be refused for it instead of for run.
-    monkeypatch.setenv("LD_LIBRARY_PATH", str(tmp_path))
+    written_file = tmp_path.resolve() / "written.txt"
     paths = {"host_file": str(host_file), "written_file": str(written_file)}
 
     with pytest.raises(ToolError) as exc_info:
@@ -276,19 +263,24 @@ async def test_sandbox_environment_does_not_expose_host_variables(sandbox_tenant
 
     assert "PYODIDE_SANDBOX_TEST_SECRET" not in response["result"]
     assert "env secret" not in str(response["result"])
+    granted = await python_analysis(
+        code="import js\nresult = str(js.sugarbun.env.get('PYODIDE_SANDBOX_TEST_SECRET'))",
+        runtime=_runtime(sandbox_tenant),
+    )
+    assert granted["result"] == "jsnull"
 
 
 async def test_hung_script_times_out_and_its_worker_is_killed(sandbox_tenant, monkeypatch):
     await python_analysis(code="result = 1", runtime=_runtime(sandbox_tenant))
-    hung_process = _spare_process(sandbox_tenant.id)
-    assert hung_process is not None and hung_process.poll() is None
+    hung_worker = _spare_worker(sandbox_tenant.id)
+    assert hung_worker is not None and hung_worker.is_running()
     monkeypatch.setattr(python_analysis_module, "EXECUTION_TIMEOUT_SECONDS", 2.0)
 
     with pytest.raises(ToolError, match="timed out after 2.0 seconds") as exc_info:
         await python_analysis(code="while True:\n    pass", runtime=_runtime(sandbox_tenant))
 
     assert exc_info.value.error_type == "PythonAnalysisTimeout"
-    assert hung_process.poll() is not None
+    assert not hung_worker.is_running()
     response = await python_analysis(code="result = 6 * 7", runtime=_runtime(sandbox_tenant))
     assert response["result"] == 42
 
@@ -298,8 +290,8 @@ async def test_every_run_gets_a_fresh_interpreter_and_a_new_spare_is_warmed(sand
         code="import pandas\npandas.DataFrame.sum = lambda self, *a, **k: 'patched'\nresult = 1",
         runtime=_runtime(sandbox_tenant),
     )
-    used_process = _spare_process(sandbox_tenant.id)
-    assert used_process is not None
+    used_worker = _spare_worker(sandbox_tenant.id)
+    assert used_worker is not None
 
     response = await python_analysis(
         code="import pandas\nresult = pandas.DataFrame({'a': [1, 2]}).sum().to_dict()",
@@ -307,9 +299,9 @@ async def test_every_run_gets_a_fresh_interpreter_and_a_new_spare_is_warmed(sand
     )
 
     assert response["result"] == {"a": 3}
-    assert used_process.poll() is not None
-    replacement = _spare_process(sandbox_tenant.id)
-    assert replacement is not None and replacement is not used_process and replacement.poll() is None
+    assert not used_worker.is_running()
+    replacement = _spare_worker(sandbox_tenant.id)
+    assert replacement is not None and replacement is not used_worker and replacement.is_running()
 
 
 async def test_memory_beyond_the_sandbox_limit_raises_memory_error(sandbox_tenant):
@@ -329,7 +321,7 @@ async def test_datasets_over_the_row_limit_are_rejected(sandbox_tenant, cache):
         await python_analysis(code="result = len(df)", dataset=dataset, runtime=_runtime(sandbox_tenant))
 
     assert exc_info.value.error_type == "PythonAnalysisInputTooLarge"
-    assert _spare_process(sandbox_tenant.id) is None
+    assert _spare_worker(sandbox_tenant.id) is None
 
 
 async def test_datasets_over_the_csv_byte_limit_are_rejected(sandbox_tenant, cache):
@@ -359,7 +351,7 @@ async def test_workers_are_not_shared_between_tenants(sandbox_tenant):
     )
 
     assert response["result"] is None
-    assert _spare_process(sandbox_tenant.id) is not _spare_process(other_tenant)
+    assert _spare_worker(sandbox_tenant.id) is not _spare_worker(other_tenant)
 
 
 async def test_altered_pyodide_assets_are_refused(sandbox_tenant, tmp_path, monkeypatch):

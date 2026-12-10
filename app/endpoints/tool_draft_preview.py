@@ -74,7 +74,9 @@ async def preview_tool_draft(
         saved = await require_catalog_draft(draft_id, "tool", current_user.user_id)
         draft = ToolDraftContent.model_validate(saved.content)
         definition = tools.ToolCreateRequest.model_validate(draft.model_dump(mode="json"))
-        resolved = await asyncio.to_thread(tools.resolve_deno_runtime, **tools._deno_runtime_arguments(definition))
+        resolved = await asyncio.to_thread(
+            tools.resolve_sandbox_runtime, **tools._sandbox_runtime_arguments(definition)
+        )
         review = tools._permission_review(definition, resolved)
         if review.fingerprint != request.permission_review_fingerprint:
             raise ApiError(

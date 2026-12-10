@@ -1,6 +1,5 @@
 """Run reviewed sample code without registering a tool or granting network/credential capabilities."""
 
-import asyncio
 from datetime import timedelta
 import json
 from typing import TYPE_CHECKING, Any, cast
@@ -18,9 +17,8 @@ from framework.security.redaction import is_sensitive_key, redact_known_secrets,
 from framework.services.catalog_draft_service import CatalogDraftError, lock_catalog_draft, require_catalog_draft
 from framework.services.conversation_service import ConversationService
 from framework.tools.draft_preview import ToolDraftPreviewReceipt
-from framework.tools.sandbox.channel import SandboxWorkerTimeoutError
-from framework.tools.sandbox.deno_executor import DenoSandboxExecutor
 from framework.tools.sandbox.host_bridge import SandboxHostBridge, SandboxHostContext
+from framework.tools.sandbox.sugarbun_executor import execute_sugarbun_export
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import write_scope
 
@@ -137,31 +135,27 @@ async def execute_preview(
     )
     if replayed:
         return receipt
-    bridge = _PreviewHostBridge(
-        SandboxHostContext(tool_name=content["name"], tenant_id=principal.tenant_name),
-        event_loop=asyncio.get_running_loop(),
-    )
+    bridge = _PreviewHostBridge(SandboxHostContext(tool_name=content["name"], tenant_id=principal.tenant_name))
     secrets = _argument_secrets(arguments)
-    try:
-        result = await asyncio.to_thread(
-            DenoSandboxExecutor(timeout=timeout_seconds).execute_export,
-            tenant_id=principal.tenant_name,
-            source=content["function_code"],
-            export_name=export_name,
-            args=arguments,
-            param_names=param_names,
-            network_allowlist=(),
-            host_bridge=bridge,
+    result = await execute_sugarbun_export(
+        tenant_id=principal.tenant_name,
+        source=content["function_code"],
+        source_name="toolkit.ts",
+        export_name=export_name,
+        args=arguments,
+        param_names=param_names,
+        time_limit=timeout_seconds,
+        host_bridge=bridge,
+    )
+    receipt.status = "succeeded" if result.success else "failed"
+    if result.success:
+        receipt.result_preview = _preview(redact_known_secrets(result.result, secrets), 8192)
+    elif result.error_type == "TIMEOUT":
+        receipt.error = "The preview exceeded its execution time limit"
+    else:
+        receipt.error = redact_text(
+            cast(str, redact_known_secrets(result.error or "Preview failed", secrets)), max_chars=2048
         )
-        receipt.status = "succeeded" if result.success else "failed"
-        if result.success:
-            receipt.result_preview = _preview(redact_known_secrets(result.result, secrets), 8192)
-        else:
-            receipt.error = redact_text(
-                cast(str, redact_known_secrets(result.error or "Preview failed", secrets)), max_chars=2048
-            )
-    except SandboxWorkerTimeoutError:
-        receipt.status, receipt.error = "failed", "The preview exceeded its execution time limit"
     receipt.completed_at = utc_now_aware()
     return await _complete_preview(draft_id=draft_id, request_id=request_id, content=content, receipt=receipt)
 

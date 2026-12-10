@@ -1,5 +1,5 @@
 name: AgentFlow test environment
-description: Provision the locked Python environment and pinned sandbox assets for a test shard.
+description: Provision the locked Python environment, the pinned SugarBun sandbox and Pyodide assets for a test job.
 inputs:
   semantic-model:
     description: Provision the semantic chunking model used by unit and database tests.
@@ -58,16 +58,14 @@ runs:
       shell: bash
       run: uv run python -c 'from framework.utils.token_count import fixed_tokenizer; fixed_tokenizer()'
 
-    - name: Setup Deno
-      uses: denoland/setup-deno@v2
-      with:
-        deno-version: 2.8.3
-        # Some shards never create a Deno dependency cache; saving it then fails the job.
-        cache: false
+    - uses: ./.github/actions/install-sugarbun
 
-    - name: Export Deno runtime path
+    - name: Declare the private-address sandbox probe
       shell: bash
-      run: echo "AGENTFLOW_DENO_PATH=$(command -v deno)" >> "$GITHUB_ENV"
+      # A declared host that resolves to a private address must be refused by the sandbox.
+      run: |
+        echo "10.0.0.1 sandbox-probe.internal" | sudo tee -a /etc/hosts
+        echo "AGENTFLOW_TEST_PRIVATE_PROBE_HOST=sandbox-probe.internal" >> "$GITHUB_ENV"
 
     - name: Cache Pyodide sandbox assets
       uses: actions/cache@v4

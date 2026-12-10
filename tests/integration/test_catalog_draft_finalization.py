@@ -62,7 +62,6 @@ async def test_finalize_rolls_back_all_writes_then_concurrent_retries_share_one_
             "args_schema": {"type": "object", "properties": {"value": {"type": "string"}}, "required": ["value"]},
             "approval_required": True,
             "export_name": name,
-            "sandbox_mode": "deno",
             "tags": [],
             "group": None,
         }
@@ -341,7 +340,6 @@ async def test_tool_integration_readiness_has_identical_preview_create_and_final
             "args_schema": {"type": "object", "properties": {}},
             "approval_required": True,
             "export_name": name,
-            "sandbox_mode": "deno",
         }
         definition_id = uuid4()
         async with db.async_session_factory() as session, session.begin():

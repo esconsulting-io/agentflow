@@ -38,7 +38,7 @@ the decorator or direct `Tool(...)`: no `**kwargs`/legacy hidden runtime
 parameters, and any runtime injection is a required keyword-only
 `ToolRuntimeContext`. Remove `strict_runtime_contract=True` from Python callers;
 there is no loose opt-out. Constructor `args_schema`, `verbose`, `timeout` and
-`enable_metrics` remain explicit options. Persisted Deno JSON schemas and queued
+`enable_metrics` remain explicit options. Persisted JavaScript tool JSON schemas and queued
 tool-call arguments retain their formats and validation. This is a source
 authoring change; consumer code using the removed flag must be updated before
 adopting this Core version.

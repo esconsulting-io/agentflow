@@ -1,6 +1,6 @@
 name: Docker sandbox smoke
 
-# Builds the sandbox-builder and production images and checks the bundled runner, Deno and Pyodide. Runs when
+# Builds the production image and checks that it runs the SugarBun sandbox and holds the Pyodide assets. Runs when
 # the image inputs change, and nightly to catch base-image and upstream drift.
 on:
   workflow_dispatch:
@@ -13,6 +13,8 @@ on:
       - ".dockerignore"
       - "docker/**"
       - "sandbox/**"
+      - ".github/actions/checkout-sugarbun/**"
+      - "scripts/check_sandbox.py"
       - "scripts/fetch_pyodide_assets.py"
       - "framework/tools/sandbox/**"
       - "pyproject.toml"
@@ -39,25 +41,23 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Check out SugarBun
+        uses: ./.github/actions/checkout-sugarbun
+        with:
+          token: ${{ github.token }}
+          path: .sugarbun-source
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Build production sandbox-builder stage
-        run: docker build --pull --no-cache --target sandbox-builder --tag agentflow-sandbox-builder:ci .
-
-      - name: Verify bundled sandbox runner artifacts
-        run: |
-          set -euo pipefail
-          docker run --rm --entrypoint "" agentflow-sandbox-builder:ci test -s /build/main.bundle.js
-          docker run --rm --entrypoint "" agentflow-sandbox-builder:ci test -x /build/agentflow-sandbox-smoke
-
       - name: Build production image
-        run: docker build --pull --no-cache --target production --tag agentflow-production:ci .
+        run: >-
+          docker build --pull --no-cache --target production
+          --build-context sugarbun-source=.sugarbun-source
+          --tag agentflow-production:ci .
 
-      - name: Verify production image includes sandbox runtime
-        run: |
-          set -euo pipefail
-          docker run --rm agentflow-production:ci test -s /opt/agentflow/runner/main.bundle.js
-          docker run --rm agentflow-production:ci test -x /opt/agentflow/bin/deno
-          docker run --rm agentflow-production:ci python -c "from framework.tools.sandbox.pyodide_assets import require_pyodide_dir; require_pyodide_dir()"
+      - name: Verify production image includes the Pyodide assets
+        run: docker run --rm agentflow-production:ci python -c "from framework.tools.sandbox.pyodide_assets import require_pyodide_dir; require_pyodide_dir()"
 
+      - name: Verify the production image runs the SugarBun sandbox
+        run: docker run --rm agentflow-production:ci python scripts/check_sandbox.py

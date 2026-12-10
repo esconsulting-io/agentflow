@@ -36,7 +36,7 @@ export async function run() {
 }"""
 HOST_ONLY_SOURCE = "export async function run() { return 42; }"
 CONFIG = {
-    "sandbox_mode": "deno",
+    "sandbox_mode": "sugarbun",
     "export_name": "run",
     "param_names": [],
     "auth": "service",
@@ -124,7 +124,7 @@ def runtime_receipt(tenant):
         "roles": [
             {
                 "role": "local-fixture-worker",
-                "runtime": "deno",
+                "runtime": "sugarbun",
                 "source_sha": "a" * 40,
                 "image_digest": "sha256:" + "b" * 64,
                 "reader_capability": "sandbox_raw_credentials_v1",
@@ -225,7 +225,7 @@ async def test_current_legacy_workflow_and_source_changes_gate_atomic_tenant_ret
             migrated = await ToolService.update_tool(legacy.id, function_code=HOST_ONLY_SOURCE, session=session)
         with pytest.raises(ToolError) as stale:
             async with policy.raw_credential_admission(
-                old_identity, tenant_id=tenant, tool_name=legacy.name, runtime="deno"
+                old_identity, tenant_id=tenant, tool_name=legacy.name, runtime="sugarbun"
             ):
                 pass
         assert stale.value.error_type == "SANDBOX_SOURCE_REVISION_CHANGED"
@@ -238,15 +238,16 @@ async def test_current_legacy_workflow_and_source_changes_gate_atomic_tenant_ret
         assert not errors and result == 42
         current = await reviewed_snapshot(sessions, tenant)
         # An attested additional serving runtime needs its own current successful workflow proof.
-        sugar_receipt = json.loads(current["runtime_rollout_raw"])
-        sugar_receipt["roles"][0]["runtime"] = "sugarbun"
-        sugar_raw = json.dumps(sugar_receipt).encode()
+        # Proofs so far ran on SugarBun; a receipt attesting a Deno worker still serving has none of its own.
+        deno_receipt = json.loads(current["runtime_rollout_raw"])
+        deno_receipt["roles"][0]["runtime"] = "deno"
+        deno_raw = json.dumps(deno_receipt).encode()
         with pytest.raises(ValueError, match="missing for a serving sandbox runtime"):
             await policy.retire_tenant_raw_credentials(
                 **{
                     **current,
-                    "runtime_rollout_raw": sugar_raw,
-                    "runtime_rollout_sha256": policy.sha256(sugar_raw.decode()),
+                    "runtime_rollout_raw": deno_raw,
+                    "runtime_rollout_sha256": policy.sha256(deno_raw.decode()),
                 }
             )
         with pytest.raises(ValueError, match="digest"):
@@ -383,7 +384,7 @@ async def test_assignment_change_invalidates_review_and_cutover_serializes_later
             )
             with pytest.raises(ToolError) as denied:
                 async with policy.raw_credential_admission(
-                    identity, tenant_id=tenant, tool_name=legacy.name, runtime="deno"
+                    identity, tenant_id=tenant, tool_name=legacy.name, runtime="sugarbun"
                 ):
                     pass
             assert denied.value.error_type == "INTEGRATION_RAW_CREDENTIALS_RETIRED"
@@ -406,7 +407,6 @@ async def test_retirement_during_lookup_denies_key_handoff_without_holding_the_o
             return {"api_key": "synthetic-fixture-key"}
 
         monkeypatch.setattr(SandboxHostBridge, "_integration_credential", lookup)
-        monkeypatch.setattr("framework.tools.sandbox.host_bridge._HOST_RPC_TIMEOUT_SECONDS", 5.0)
         running = asyncio.create_task(execute_saved(sessions, legacy.id, tenant))
         try:
             await asyncio.wait_for(entered.wait(), timeout=2)

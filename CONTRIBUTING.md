@@ -79,7 +79,7 @@ Add or change tests for any behavior you change.
 
 - **No services:** `make test` runs `tests/unit` and `tests/component`. They are hermetic: no PostgreSQL, Redis or
   network beyond loopback. CI runs the same tiers in its unit shards.
-- **Sandbox assets:** `make test-env` provisions what CI's test environment does: the pinned Deno, the Pyodide
+- **Sandbox assets:** `make test-env` provisions what CI's test environment does, checks SugarBun, and provisions the Pyodide
   assets (`scripts/fetch_pyodide_assets.py`) and the semantic chunking model, under `~/.cache`. Re-running it
   changes nothing once they are in place.
 - **Database tier:** every other test directory needs PostgreSQL (with pgvector) and Redis. `DATABASE_URL` only

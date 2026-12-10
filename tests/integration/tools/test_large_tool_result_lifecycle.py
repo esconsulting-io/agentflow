@@ -45,7 +45,7 @@ from framework.tools.result_bounding import (
 )
 from framework.tools.result_serialization import tool_result_to_json_string
 from framework.tools.runtime_context import build_tool_runtime_context
-from framework.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
+from framework.tools.sandbox.sugarbun_pool import shutdown_sugarbun_worker_pool
 from framework.tools.tool import MAX_TOOL_EVENT_CONTENT_CHARS
 from framework.tools.tool_manager import ToolManager
 from framework.utils.async_tasks import drain_background_tasks
@@ -90,7 +90,7 @@ async def _source_tool(kind, payload, monkeypatch, runtime, requests=None):
                 source="custom",
                 function_code=f"export function {name}() {{ return {result_source}; }}",
                 configuration={
-                    "sandbox_mode": "deno",
+                    "sandbox_mode": "sugarbun",
                     "export_name": name,
                     "param_names": [],
                     "secure_execution": True,
@@ -102,7 +102,7 @@ async def _source_tool(kind, payload, monkeypatch, runtime, requests=None):
         try:
             yield tool, path, expected, {}
         finally:
-            await shutdown_sandbox_worker_pool()
+            await shutdown_sugarbun_worker_pool()
         return
     if kind == "custom_api":
 

@@ -99,6 +99,9 @@ def test_core_pending_revisions_carry_each_declaration() -> None:
     assert [item for item in pending if item.revision == "0381_drop_reflection"] == [
         PendingRevision(revision="0381_drop_reflection", backward_compatible=False)
     ]
+    assert [item for item in pending if item.revision == "0501_sandbox_mode_sugarbun"] == [
+        PendingRevision(revision="0501_sandbox_mode_sugarbun", backward_compatible=False)
+    ]
     assert pending[-1].revision == core.head
     assert pending_revisions(core, [core.head]) == ()
 

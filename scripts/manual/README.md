@@ -22,7 +22,7 @@ Probe prerequisites:
 
 - `count_legacy_wiki_pages.py`: `DATABASE_URL` and the tenants to inspect (`TENANT`, `TENANT_NAMES`, or
   database discovery). Read-only; prints per-owner counts of personal Wiki pages in `wiki:unpartitioned:v1`.
-- `customer_toolkit_performance.py`: Deno on `PATH`. Optional profile sizing uses
+- `customer_toolkit_performance.py`: the `sugarbun` package and CLI. Optional profile sizing uses
   `CUSTOMER_TOOLKIT_PERF_SMALL_CALLS`, `CUSTOMER_TOOLKIT_PERF_BURST_CALLS`,
   `CUSTOMER_TOOLKIT_PERF_BURST_CONCURRENCY`, `CUSTOMER_TOOLKIT_PERF_SCALE_CALLS`,
   `CUSTOMER_TOOLKIT_PERF_SCALE_MODULES`, `CUSTOMER_TOOLKIT_PERF_SCALE_CONCURRENCY`, and

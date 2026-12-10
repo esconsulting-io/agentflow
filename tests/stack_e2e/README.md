@@ -18,8 +18,8 @@ scripts/stack_e2e.sh up    # boot only; then: set -a; source tests/stack_e2e/.st
 scripts/stack_e2e.sh down
 ```
 
-You need Postgres with pgvector at `E2E_POSTGRES_URL` (a server URL, no database), Redis at `E2E_REDIS_URL`, Deno
-(`AGENTFLOW_DENO_PATH`) and `uv sync --locked`. Logs, JUnit and the env file land in `tests/stack_e2e/.stack/`.
+You need Postgres with pgvector at `E2E_POSTGRES_URL` (a server URL, no database), Redis at `E2E_REDIS_URL`, the
+`sugarbun` package (built from the commit in `sandbox/sugarbun.ref`) and `uv sync --locked`. Logs, JUnit and the env file land in `tests/stack_e2e/.stack/`.
 
 ## The lanes and what each one proves
 

@@ -7,7 +7,6 @@ from logging.config import dictConfig
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 
 from alembic.config import Config
 from alembic.script import ScriptDirectory
@@ -19,8 +18,8 @@ from framework.evals.dispatcher import _load_environment
 from framework.extensions.eval_environment_registry import eval_environment_registry
 from framework.extensions.migrations import build_migration_plan
 from framework.skills.defaults import load_skill_defaults
-from framework.tools.sandbox.bundle import materialize_sandbox_bundle
-from framework.tools.sandbox.deno_argv import resolve_runner_entry
+from framework.tools.sandbox.python_runner import python_runner_sources
+from framework.tools.sandbox.sugarbun_sdk import agentflow_sandbox_sdk_module_source
 
 
 async def verify(*, source: bool) -> None:
@@ -51,10 +50,8 @@ async def verify(*, source: bool) -> None:
             scenarios = json.loads(dataset.scenario_file.read_text())
             assert isinstance(scenarios, list) and scenarios, f"The installed {dataset.id} must contain scenarios"
 
-    with tempfile.TemporaryDirectory() as directory:
-        materialize_sandbox_bundle(bundle_dir=directory, source="export function ping() { return 'ok'; }")
-        assert (Path(directory) / "agentflow_sandbox" / "mod.ts").is_file()
-    assert Path(resolve_runner_entry()).is_file(), "Sandbox runner must ship with the wheel"
+    assert "sugarbun.hostCall" in agentflow_sandbox_sdk_module_source(), "The sandbox SDK must ship with the wheel"
+    assert all(path.is_file() for path in python_runner_sources()), "The Python runner must ship with the wheel"
 
     await get_application()
     from agents import AgentFactory

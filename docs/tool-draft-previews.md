@@ -1,7 +1,7 @@
 # Tool draft previews
 
 Tenant administrators can review a draft's permissions and explicitly run sample JSON arguments from its Save
-panel. The preview executes the saved source in the existing Deno sandbox with a five-second default and a
+panel. The preview executes the saved source in the SugarBun sandbox with a five-second default and a
 ten-second maximum. Network access and integration credentials are unavailable, including capabilities declared
 by the draft. It neither registers the tool nor changes agent assignments.
 
@@ -20,7 +20,7 @@ Network opt-in is not implemented. Do not remove a required capability merely to
 
 ## Validation and saving
 
-Generated chat drafts use the reviewable artifact shape and the shared Deno declaration validator. That step does
+Generated chat drafts use the reviewable artifact shape and the shared SugarBun declaration validator. That step does
 not query tenant integrations, credentials or readiness. A draft therefore cannot reveal whether a private
 integration exists. Editable working artifacts are not proof that the current definition is registrable.
 

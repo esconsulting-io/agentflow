@@ -1385,14 +1385,14 @@ async def test_full_preview_renders_staged_resource_assignments(
             name="load_skill",
             description="Load a selected skill.",
             function_code="export function load_skill(skill_name) {\n  return skill_name;\n}\n",
-            configuration={"secure_execution": False, "sandbox_mode": "deno", "export_name": "load_skill"},
+            configuration={"secure_execution": False, "sandbox_mode": "sugarbun", "export_name": "load_skill"},
         ),
         ToolData(
             id=tool_ids[1],
             name="retrieval",
             description="Search selected knowledge bases.",
             function_code="export function retrieval(query) {\n  return query;\n}\n",
-            configuration={"secure_execution": False, "sandbox_mode": "deno", "export_name": "retrieval"},
+            configuration={"secure_execution": False, "sandbox_mode": "sugarbun", "export_name": "retrieval"},
         ),
     ]
     skills = [

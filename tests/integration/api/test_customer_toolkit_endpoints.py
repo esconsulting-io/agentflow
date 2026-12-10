@@ -51,12 +51,12 @@ from framework.agents.shared_registry import set_agent_registry
 from framework.database.connection import get_database
 from framework.services.tool_service import ToolService, tool_runtime_from_data
 from framework.tools.sandbox import module_source as module_source_module
-from tests.fixtures.prerequisites import deno_executable  # noqa: F401 - pytest fixture
+from tests.fixtures.prerequisites import sugarbun_runtime  # noqa: F401 - pytest fixture
 
 pytestmark = [
     pytest.mark.integration,
 ]
-requires_deno = pytest.mark.usefixtures("deno_executable")
+requires_sugarbun = pytest.mark.usefixtures("sugarbun_runtime")
 
 
 TENANT = os.getenv("TENANT", "contoso")
@@ -667,7 +667,7 @@ async def test_import_module_rejects_retired_target_agent_ids(
 # ---------------------------------------------------------------------------
 
 
-@requires_deno
+@requires_sugarbun
 async def test_create_tool_for_unknown_agent_returns_404_and_writes_nothing(admin_client: AsyncClient) -> None:
     bogus_agent_id = str(uuid.uuid4())
     response = await admin_client.post(
@@ -708,7 +708,7 @@ async def test_create_tool_for_unknown_agent_returns_404_and_writes_nothing(admi
 # ---------------------------------------------------------------------------
 
 
-@requires_deno
+@requires_sugarbun
 async def test_created_javascript_tool_is_assigned_and_executes_for_target_agent(
     admin_client: AsyncClient,
     test_agent: str,
@@ -725,7 +725,6 @@ async def test_created_javascript_tool_is_assigned_and_executes_for_target_agent
             "name": tool_name,
             "description": "Echo one value.",
             "function_code": source,
-            "sandbox_mode": "deno",
             "export_name": tool_name,
             "agent_ids": [test_agent],
         },
@@ -753,7 +752,7 @@ async def test_created_javascript_tool_is_assigned_and_executes_for_target_agent
             assignment = result.mappings().one()
 
         assert assignment["is_active"] is True
-        assert assignment["sandbox_mode"] == "deno"
+        assert assignment["sandbox_mode"] == "sugarbun"
         assert assignment["export_name"] == tool_name
 
         run_response = await admin_client.post(
@@ -775,7 +774,7 @@ async def test_created_javascript_tool_is_assigned_and_executes_for_target_agent
 # ---------------------------------------------------------------------------
 
 
-@requires_deno
+@requires_sugarbun
 async def test_imported_tool_refuses_tampered_archived_module(
     admin_client: AsyncClient,
     test_agent: str,
@@ -810,7 +809,7 @@ async def test_imported_tool_refuses_tampered_archived_module(
     assert end_event["content"]["result"] == {"value": "Acme"}
 
 
-@requires_deno
+@requires_sugarbun
 async def test_imported_tool_with_malformed_persisted_dependencies_fails_loudly(
     admin_client: AsyncClient,
     test_agent: str,
@@ -857,7 +856,7 @@ async def test_imported_tool_with_malformed_persisted_dependencies_fails_loudly(
     assert final_event["content"]["error_type"] == "CONFIGURATION_ERROR", final_event
 
 
-@requires_deno
+@requires_sugarbun
 async def test_imported_tool_without_persisted_param_names_fails_loudly(
     admin_client: AsyncClient,
     test_agent: str,
@@ -1088,7 +1087,7 @@ async def test_toolkit_declaring_reserved_blocking_parameter_is_refused_before_p
     assert await _tool_rows_for_module(module_name) == []
 
 
-@requires_deno
+@requires_sugarbun
 async def test_toolkit_parameters_named_like_framework_context_reach_agent_schema_and_function(
     admin_client: AsyncClient,
     test_agent: str,

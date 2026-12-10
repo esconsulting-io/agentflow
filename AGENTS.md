@@ -56,6 +56,14 @@ Both tools read the same canonical files — edit in `.cursor/rules/` to update 
 - **Bundled content packs**: any directory under `content_packs/` is a bundled pack with the same layout as a content root (`prompts/`, `mentions/`, `entity_resolvers/`, …). Their prompt blocks, mention definitions, and entity resolvers load generically when present unless `AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED=false`; a checkout with no packs loads nothing. Customer-owned content belongs in an `AgentFlowExtension`, not this directory. The framework hardcodes no pack name.
 - **Python**: CI/Docker use `.python-version` (currently Python 3.11); package metadata allows Python 3.11.5 through 3.12 (`>=3.11.5,<3.13`).
 - **Database**: Database-per-tenant architecture. Migrations start at `0001_baseline_schema.py`.
+- **Customer JS tool sandbox**: SugarBun is the only runtime and inspector for custom tools and toolkits
+ (`framework/tools/sandbox/sugarbun_*`); AgentFlow interprets JSDoc tags itself in `framework/tools/jsdoc_tool_parser.py`
+ and owns worker pooling. The `sugarbun` wheel is not on PyPI: CI and the Dockerfile build it from the private
+ `esconsulting-io/sugarbun` repo at the commit in `sandbox/sugarbun.ref` (`--build-context sugarbun-source=...`). JavaScript
+ tools use `sandbox_mode="sugarbun"`. `python_analysis` / `python_stats` run Pyodide on single-use stateful SugarBun
+ workers (`framework/tools/sandbox/worker_pool.py`, `sandbox/pyodide/runner.ts`) that read only the vendored Pyodide
+ assets. Loading Pyodide takes about 3 seconds on Linux and over a minute on macOS, where JavaScriptCore interprets
+ WebAssembly; set `SANDBOX_PYTHON_STARTUP_TIMEOUT_SECONDS` for local macOS runs.
 - **Test charter**: Use `.agents/skills/agentflow-test-charter/SKILL.md` whenever adding, changing, reviewing,
   auditing, consolidating, or deleting tests, or deciding whether a code change needs new coverage.
 - **Query efficiency**: Use `.agents/skills/agentflow-query-efficiency-review/SKILL.md` for endpoint, service,

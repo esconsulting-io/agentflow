@@ -163,6 +163,13 @@ results*.log
 
 docker-compose.override.yml
 
+# Raw experiment captures under docs/evidence/ are reproducible by re-running
+# the script that wrote them; only the .md write-ups are checked in.
+docs/evidence/*.json
+
+# SugarBun source checked out by CI and image publishing.
+.sugarbun-source/
+
 # Local logs and working notes
 *.log
 logs/

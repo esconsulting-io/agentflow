@@ -4,11 +4,11 @@ Load the `tool-authoring` skill before drafting. The JSON content must contain e
 
 - `name`: lowercase snake_case tool identifier
 - `description`: a concise sentence describing the tool and when to use it
-- `function_code`: exactly one exported JavaScript/TypeScript function for the Deno sandbox
+- `function_code`: exactly one exported JavaScript/TypeScript function for the sandbox
 - `args_schema`: the sole JSON Schema contract for the entry function arguments, including their descriptions and constraints
-- `tags`, `group`, `approval_required`, `sandbox_mode`, and `export_name`
+- `tags`, `group`, `approval_required`, and `export_name`
 
-`sandbox_mode` must be exactly `deno`. `export_name` must match `name`, and
+`export_name` must match `name`, and
 `function_code` must export that function and no other value. Keep the argument
 schema in `args_schema`; do not duplicate the argument contract in JSDoc or export schema constants, helper functions,
 or other variables from `function_code`. Do not use permission labels such as
@@ -16,7 +16,7 @@ or other variables from `function_code`. Do not use permission labels such as
 
 ## Runtime dependencies
 
-Drafts run in a restricted Deno sandbox. External bare-package, `npm:`, `jsr:`, `node:`, `http:`, and `https:` imports
+Drafts run in a restricted JavaScript sandbox with no `Deno`, `process`, or filesystem APIs. External bare-package, `npm:`, `jsr:`, `node:`, `http:`, and `https:` imports
 are prohibited, including dynamic imports. The only bundled SDK is `@agentflow/sandbox`, exporting `integration`
 for saved API integrations. A chat draft has no supporting files, so do not use relative imports or invent SDK
 exports/subpaths. Keep other helpers inline and unexported; do not assume Node, browser DOM/Canvas, or image packages
@@ -25,14 +25,15 @@ are available. Do not install packages or fetch/evaluate dependency code to bypa
 `integration` is an imported value, never a global. Every draft using it must include
 `import { integration } from "@agentflow/sandbox";` in `function_code` (not `import type`).
 Use the saved integration slug supplied by the user/catalog, declare it with
-`@integrationDependencies.<slug> required`, and declare its API host with `@allowNet`.
+`@integrationDependencies.<slug> required`, and declare its API host with one `@allowNet` tag whose value is a JSON
+array of bare hostnames (no scheme, port, or path).
 For example, a saved `qa_api` integration at `https://api.example.com` can be used as:
 
 ```typescript
 import { integration } from "@agentflow/sandbox";
 /**
  * @integrationDependencies.qa_api required
- * @allowNet {string[]} ["api.example.com"]
+ * @allowNet ["api.example.com"]
  */
 export async function lookup_record(record_id) {
   const api = integration.client("qa_api");
@@ -74,7 +75,6 @@ For example, this complete draft accepts two required numbers, rejects invalid v
   "tags": ["calculation"],
   "group": "Utilities",
   "approval_required": false,
-  "sandbox_mode": "deno",
   "export_name": "calculate_total"
 }
 </draft_tool>

@@ -251,7 +251,7 @@ make test                 # Core tests
 make test-quick           # Quick feedback
 make test-db SHARD=i/N    # One CI database-security shard (DATABASE_URL + REDIS_URL); no SHARD = whole tier
 make test-changed         # Tests related to files changed vs origin/main (TIER=unit: no services)
-make test-env             # Provision Deno, Pyodide assets and the semantic model as CI does
+make test-env             # Check SugarBun; provision Pyodide assets and the semantic model as CI does
 make test-ci              # CI-safe tests
 make test-ci-local        # CI test command without uv --locked wrapper
 make test-skip-policy     # No unconditional pytest skips (rule TEST-2/unconditional-skip)

@@ -1,7 +1,7 @@
-"""Python data-analysis tools that run model-written code on Pyodide inside the Deno sandbox.
+"""Python data-analysis tools that run model-written code on Pyodide inside the SugarBun sandbox.
 
-Each call runs on the tenant's warm sandbox worker (``SandboxWorkerPool.run_python``): a Deno process that may read
-only the vendored Pyodide assets and has no network, environment, subprocess, write, sys or FFI access. A cached
+Each call runs on the tenant's warm sandbox worker (``SandboxWorkerPool.run_python``): a SugarBun worker that may
+read only the vendored Pyodide assets and has no network, environment, subprocess or write access. A cached
 dataset named by ``dataset`` (a ``cr_`` id from the conversation) is sent to the sandbox as CSV, bounded by
 ``MAX_TABLE_ROWS`` and ``MAX_TABLE_CSV_BYTES``, and loaded as the pandas DataFrame ``df``. Every python_analysis
 run that reaches the sandbox is recorded as a ``python_execution_result`` artifact the user can open.
@@ -20,13 +20,13 @@ from pydantic import Field
 
 from artifacts.python_execution_result.content import PythonDatasetInput, PythonExecutionResult
 from framework import ToolRuntimeContext
+from framework.database.base import parse_env_int
 from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.security.redaction import redact_text
 from framework.services.artifact_service import ArtifactService
 from framework.services.dataset_service import DatasetUnavailableError, ResolvedDataset, resolve_dataset
-from framework.tools.sandbox.channel import SandboxWorkerTimeoutError
-from framework.tools.sandbox.worker_pool import get_sandbox_worker_pool
+from framework.tools.sandbox.worker_pool import SandboxWorkerTimeoutError, get_sandbox_worker_pool
 
 PYTHON_ANALYSIS_TOOL_NAME = "python_analysis"
 PYTHON_STATS_TOOL_NAME = "python_stats"
@@ -36,7 +36,7 @@ MAX_STDOUT_CHARS = 100_000
 MAX_TABLE_ROWS = 500_000
 MAX_TABLE_CSV_BYTES = 16 * 1024 * 1024
 EXECUTION_TIMEOUT_SECONDS = 60.0
-WORKER_STARTUP_TIMEOUT_SECONDS = 60.0
+WORKER_STARTUP_TIMEOUT_SECONDS = float(parse_env_int("SANDBOX_PYTHON_STARTUP_TIMEOUT_SECONDS", 60, minimum=1))
 
 CacheId = Annotated[str, Field(pattern=r"^cr_[a-f0-9]{12}$")]
 AnalysisCode = Annotated[str, Field(min_length=1, max_length=MAX_CODE_CHARS)]

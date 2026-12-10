@@ -1,4 +1,4 @@
-"""Tool endpoint contracts through real HTTP, PostgreSQL writes, and the Deno registration check.
+"""Tool endpoint contracts through real HTTP, PostgreSQL writes, and the SugarBun registration check.
 
 Covers the catalog wire shape, workspace availability (an unavailable tool leaves every run and cannot be assigned,
 while its assignments persist), assignment overrides set by the optional PUT body, availability-and-approval-only

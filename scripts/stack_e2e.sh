@@ -28,7 +28,7 @@
 # and tunnels every other host untouched, except api.openai.com and
 # api.anthropic.com, whose hardcoded model-discovery calls it forwards to the
 # scripted provider so fake keys never reach a real provider. Customer toolkit
-# and custom tool tests need Deno: export AGENTFLOW_DENO_PATH before `up`.
+# and custom tool tests need the sugarbun package installed in the app environment.
 # E2E_APP_DIR runs the API and worker from another checkout (after its own
 # `uv sync --locked`) while this checkout keeps the harness, fake provider and
 # tests: Bugspray dispatch tests a candidate SHA with the suite from main.

@@ -461,10 +461,10 @@ branch, which stage 0.3 follows). Stage 1 PRs update it as they land.
 ### Package consumption
 
 The `agentflow-backend` wheel includes the ASGI application, runtime content, Jinja skill templates, logging and
-search configuration, core/catalog/extension migration modules, operational Python scripts, and the Deno runner
-source and SDK. `agentflow-serve` starts the installed API with its packaged logging configuration.
+search configuration, core/catalog/extension migration modules, operational Python scripts, and the Python runner
+source and sandbox SDK. `agentflow-serve` starts the installed API with its packaged logging configuration.
 `agentflow-migrate-tenants` runs the existing tenant migration orchestrator, including configured extension lineages.
-Configure database, Redis, authentication, service credentials and a Deno 2.8.3 binary separately, as for the source
+Configure database, Redis, authentication, service credentials, the SugarBun wheel and the Pyodide assets separately, as for the source
 image. Database migrations are explicit operations, not an installation side effect.
 
 ```bash

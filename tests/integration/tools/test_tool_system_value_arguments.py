@@ -423,7 +423,7 @@ def _javascript_tool(name: str) -> ToolData:
         source="custom",
         function_code=f"export function {name}(user_id, note) {{ return {{ user_id, note }}; }}",
         configuration={
-            "sandbox_mode": "deno",
+            "sandbox_mode": "sugarbun",
             "export_name": name,
             "param_names": ["user_id", "note"],
             "secure_execution": True,

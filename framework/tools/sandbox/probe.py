@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import time
 
 from config.settings import settings
-from framework.tools.sandbox.deno_executor import DenoSandboxExecutor, deno_runtime_available
+from framework.tools.sandbox.sugarbun_sdk import SugarbunUnavailable, import_sugarbun
 
 DEVELOPMENT_ENVIRONMENTS = frozenset({"dev", "development", "test", "testing", "local"})
+_SUGARBUN_PROBE_SOURCE = "export function add_a_number(a, b) {\n  return a + b;\n}\n"
 
 
 @dataclass(frozen=True)
@@ -16,6 +18,7 @@ class SandboxProbeResult:
     mode: str
     execution_time: float = 0.0
     error: str | None = None
+    memory_limit: str | None = None
 
     def to_dict(self) -> dict[str, bool | float | str]:
         payload: dict[str, bool | float | str] = {
@@ -25,6 +28,8 @@ class SandboxProbeResult:
         }
         if self.error:
             payload["error"] = self.error
+        if self.memory_limit:
+            payload["memory_limit"] = self.memory_limit
         return payload
 
 
@@ -43,24 +48,29 @@ def customer_sandbox_required() -> bool:
 
 
 def probe_sandbox_runner() -> SandboxProbeResult:
-    if not deno_runtime_available():
-        return SandboxProbeResult(ready=False, mode="deno", error="Deno runtime or sandbox runner entry is unavailable")
-    result = DenoSandboxExecutor(timeout=5.0).probe_once()
-    if not result.success:
+    """Spawn one warm SugarBun worker, bind it to a one-tool bundle, and call it with no grants."""
+    start = time.monotonic()
+    try:
+        sugarbun = import_sugarbun()
+    except SugarbunUnavailable as exc:
+        return SandboxProbeResult(ready=False, mode="sugarbun", error=str(exc))
+    try:
+        with sugarbun.Worker.spawn(memory_mb=128) as worker:
+            worker.load_source(_SUGARBUN_PROBE_SOURCE, name="toolkit.js")
+            value = worker.call("add_a_number", {"a": 1, "b": 1}, allow_net=[], timeout_s=5).value
+            memory_limit = worker.memory_limit
+    except (sugarbun.SugarbunError, sugarbun.CliNotFoundError, OSError) as exc:
+        return SandboxProbeResult(ready=False, mode="sugarbun", execution_time=time.monotonic() - start, error=str(exc))
+    if value != 2:
         return SandboxProbeResult(
             ready=False,
-            mode="deno",
-            execution_time=result.execution_time,
-            error=result.error or "sandbox probe failed",
+            mode="sugarbun",
+            execution_time=time.monotonic() - start,
+            error=f"Unexpected probe result: {value!r}",
         )
-    if result.result != 2:
-        return SandboxProbeResult(
-            ready=False,
-            mode="deno",
-            execution_time=result.execution_time,
-            error=f"Unexpected probe result: {result.result!r}",
-        )
-    return SandboxProbeResult(ready=True, mode="deno", execution_time=result.execution_time)
+    return SandboxProbeResult(
+        ready=True, mode="sugarbun", execution_time=time.monotonic() - start, memory_limit=memory_limit
+    )
 
 
 __all__ = [

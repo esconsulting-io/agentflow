@@ -380,12 +380,6 @@ async def test_load_tool_catalog_approval_defaults_fails_closed_on_db_failure():
 async def test_create_from_db_registers_new_customer_tool_from_tenant_registry(monkeypatch: pytest.MonkeyPatch):
     """A freshly rebuilt chat agent must expose newly persisted tenant tools."""
 
-    class FakeDenoSandboxExecutor:
-        def __init__(self, timeout: float = 10.0) -> None:  # noqa: ARG002
-            pass
-
-    monkeypatch.setattr("framework.tools.sandbox.deno_executor.DenoSandboxExecutor", FakeDenoSandboxExecutor)
-
     customer_tool = tool_runtime_from_data(
         ToolData(
             id="tool-new-customer",
@@ -394,7 +388,7 @@ async def test_create_from_db_registers_new_customer_tool_from_tenant_registry(m
             function_code="export function customer_lookup(value) {\n  return { value };\n}\n",
             configuration={
                 "secure_execution": True,
-                "sandbox_mode": "deno",
+                "sandbox_mode": "sugarbun",
                 "export_name": "customer_lookup",
                 "args_schema": {
                     "type": "object",
@@ -450,7 +444,7 @@ async def test_create_from_db_registers_new_customer_tool_from_tenant_registry(m
         assert assignment_resolver.await_args.args[1] == ["customer_lookup"]
         assert agent.tool_manager.get_tool("customer_lookup") is customer_tool
         assert customer_tool.secure_execution is True
-        assert customer_tool.sandbox_mode == "deno"
+        assert customer_tool.sandbox_mode == "sugarbun"
         assert "customer_lookup" in agent.resolve_selected_tool_names(None)
         assert agent.resolve_selected_tool_names(["tool-new-customer"]) == {"customer_lookup"}
     finally:

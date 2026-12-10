@@ -9,14 +9,19 @@ import pytest
 
 from framework.streaming.artifact_middleware import ArtifactMiddleware, ArtifactService
 from framework.tools.draft import ToolDraftValidationUnavailableError
-from framework.tools.sandbox.bundle import materialize_sandbox_bundle
-from framework.tools.sandbox.deno_argv import build_deno_run_argv
-from framework.tools.sandbox.registration import resolve_deno_tool_registration
-from framework.tools.sandbox.worker_pool import SandboxWorker
-from tests.fixtures.prerequisites import deno_executable  # noqa: F401 - pytest fixture
+from framework.tools.sandbox.registration import resolve_sandbox_tool_registration
+from framework.tools.sandbox.sugarbun_sdk import agentflow_sandbox_virtual_modules, import_sugarbun
+from tests.fixtures.prerequisites import sugarbun_runtime  # noqa: F401 - pytest fixture
 from tests.fixtures.process_settings import configure_process_settings
 
-pytestmark = [pytest.mark.usefixtures("deno_executable")]
+pytestmark = [pytest.mark.usefixtures("sugarbun_runtime")]
+
+
+def _warm_worker(function_code: str):
+    sugarbun = import_sugarbun()
+    worker = sugarbun.Worker.spawn(memory_mb=128)
+    worker.load(sugarbun.bundle_source(function_code, toolkit=True, modules=agentflow_sandbox_virtual_modules()))
+    return worker
 
 
 @pytest.fixture
@@ -42,7 +47,6 @@ def calculator():
             "additionalProperties": False,
         },
         "export_name": "calculate_discount",
-        "sandbox_mode": "deno",
         "approval_required": False,
         "tags": [],
         "group": None,
@@ -169,7 +173,7 @@ async def test_generation_persists_one_draft_and_rejects_a_broken_one(calculator
 async def test_generation_explains_unavailable_validation_without_publishing(
     calculator, draft_artifact_storage, monkeypatch
 ):
-    configure_process_settings(monkeypatch, AGENTFLOW_DENO_PATH="/missing/deno")
+    configure_process_settings(monkeypatch, SUGARBUN_CLI="/missing/sugarbun")
     with pytest.raises(ToolDraftValidationUnavailableError):
         await emit(calculator)
     assert draft_artifact_storage[0] == {}
@@ -187,53 +191,43 @@ async def test_malformed_generated_json_does_not_escape_as_raw_code(draft_artifa
 
 
 @pytest.mark.asyncio
-async def test_reviewed_calculator_runs_with_registration_parameter_order(calculator, draft_artifact_storage, tmp_path):
+async def test_reviewed_calculator_runs_with_registration_parameter_order(calculator, draft_artifact_storage):
     await emit(calculator)
     draft = draft_artifact_storage[0]["art_discount"].content
-    resolved = resolve_deno_tool_registration(
+    resolved = resolve_sandbox_tool_registration(
         name=draft["name"],
         description=draft["description"],
         function_code=draft["function_code"],
         export_name=draft["export_name"],
         args_schema=draft["args_schema"],
     )
-    materialize_sandbox_bundle(bundle_dir=str(tmp_path), source=draft["function_code"])
-    worker = SandboxWorker(
-        argv=build_deno_run_argv(bundle_dir=str(tmp_path), network_allowlist=()),
-        network_allowlist=(),
-        announces_ready=False,
-    )
+    sugarbun = import_sugarbun()
+    worker = _warm_worker(draft["function_code"])
+    assert [tool["param_names"] for tool in worker.tools] == [resolved.param_names]
 
     def invoke(args):
-        return worker.invoke(
-            export_name=resolved.export_name,
-            args=args,
-            param_names=resolved.param_names,
-            timeout=5,
-        )
+        return worker.call(resolved.export_name, args, allow_net=[], timeout_s=5).value
 
     try:
         assert invoke({"price": 100, "discount_percent": 20}) == {"final_price": 80}
         assert invoke({"price": 19.99, "discount_percent": 15}) == {"final_price": 16.99}
         for args, message in [
-            ({"discount_percent": 20}, "price must"),
+            ({"discount_percent": 20}, 'needs the parameter "price"'),
             ({"price": "100", "discount_percent": 20}, "price must"),
             ({"price": -1, "discount_percent": 20}, "price must"),
-            ({"price": 100}, "discount_percent must"),
+            ({"price": 100}, 'needs the parameter "discount_percent"'),
             ({"price": 100, "discount_percent": "20"}, "discount_percent must"),
             ({"price": 100, "discount_percent": -1}, "discount_percent must"),
             ({"price": 100, "discount_percent": 101}, "discount_percent must"),
         ]:
-            with pytest.raises(RuntimeError, match=message):
+            with pytest.raises(sugarbun.SugarbunError, match=message):
                 invoke(args)
     finally:
         worker.close()
 
 
 @pytest.mark.asyncio
-async def test_defaulted_parameters_survive_draft_registration_and_invocation(
-    calculator, draft_artifact_storage, tmp_path
-):
+async def test_defaulted_parameters_survive_draft_registration_and_invocation(calculator, draft_artifact_storage):
     calculator["function_code"] = (
         "export function calculate_discount(price, discount_percent = 20) { "
         "return {final_price: price * (1 - discount_percent / 100)}; }"
@@ -242,31 +236,21 @@ async def test_defaulted_parameters_survive_draft_registration_and_invocation(
     output, _ = await emit(calculator)
     assert 'id="art_discount"' in output
     draft = draft_artifact_storage[0]["art_discount"].content
-    resolved = resolve_deno_tool_registration(
+    resolved = resolve_sandbox_tool_registration(
         name=draft["name"],
         description=draft["description"],
         function_code=draft["function_code"],
         args_schema=draft["args_schema"],
     )
     assert resolved.param_names == ["price", "discount_percent"]
-    materialize_sandbox_bundle(bundle_dir=str(tmp_path), source=draft["function_code"])
-    worker = SandboxWorker(
-        argv=build_deno_run_argv(bundle_dir=str(tmp_path), network_allowlist=()),
-        network_allowlist=(),
-        announces_ready=False,
-    )
+    worker = _warm_worker(draft["function_code"])
     try:
         for args, expected in [
             ({"price": 100}, 80),
             ({"price": 100, "discount_percent": 0}, 100),
             ({"price": 100, "discount_percent": 50}, 50),
         ]:
-            assert worker.invoke(
-                export_name=resolved.export_name,
-                args=args,
-                param_names=resolved.param_names,
-                timeout=5,
-            ) == {"final_price": expected}
+            assert worker.call(resolved.export_name, args, allow_net=[], timeout_s=5).value == {"final_price": expected}
     finally:
         worker.close()
 

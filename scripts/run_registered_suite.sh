@@ -180,7 +180,7 @@ suite_files() { # <suite-id>: sets files=(...)
         tests/integration/test_tool_selection_workflow.py \
         tests/component/streaming/test_generated_tool_draft.py \
         tests/integration/api/test_customer_toolkit_endpoints.py \
-        tests/integration/tools/test_customer_toolkit_execution.py \
+        tests/component/tools/test_sugarbun_toolkit_runtime.py \
         tests/integration/test_toolkit_catalog_projection.py \
         tests/component/tools/test_sandbox_scoped_integrations.py \
         tests/integration/api/test_skill_frontmatter_import.py \

@@ -95,7 +95,7 @@ async def test_lab_resources_preserve_hidden_assignments_and_only_offer_availabl
                     source="custom",
                     available=index != 1,
                     function_code="export function fixture_tool() {\n  return 'ok';\n}\n",
-                    configuration={"parameters": {}, "sandbox_mode": "deno", "export_name": "fixture_tool"},
+                    configuration={"parameters": {}, "sandbox_mode": "sugarbun", "export_name": "fixture_tool"},
                     created_at=now + timedelta(seconds=index),
                 )
                 for index, ident in enumerate(tools)

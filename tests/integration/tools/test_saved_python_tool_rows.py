@@ -23,6 +23,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 async def test_migration_archives_python_function_code_tools_and_the_catalog_loads(processing_tenant, monkeypatch):
     monkeypatch.setattr(registry_module, "AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED", False)
     migration = importlib.import_module("migrations.versions.0337_archive_python_function_code_tools")
+    sandbox_mode_rename = importlib.import_module("migrations.versions.0501_sandbox_mode_sugarbun")
     suffix = uuid.uuid4().hex[:8]
     agent_id = f"agent-{suffix}"
     python_id, javascript_id = uuid.uuid4(), uuid.uuid4()
@@ -67,8 +68,12 @@ async def test_migration_archives_python_function_code_tools_and_the_catalog_loa
     async with db.engine.begin() as connection:
 
         def upgrade(bind):
-            monkeypatch.setattr(migration, "op", Operations(MigrationContext.configure(bind)))
+            # 0337 keeps the JavaScript row because it says ``deno``; 0385 then renames that value.
+            operations = Operations(MigrationContext.configure(bind))
+            monkeypatch.setattr(migration, "op", operations)
             migration.upgrade()
+            monkeypatch.setattr(sandbox_mode_rename, "op", operations)
+            sandbox_mode_rename.upgrade()
 
         await connection.run_sync(upgrade)
 
@@ -95,4 +100,4 @@ async def test_migration_archives_python_function_code_tools_and_the_catalog_loa
     await state.ensure_loaded()
     assert state.get_user_tool(python_name) is None
     loaded = state.get_user_tool(javascript_name)
-    assert loaded is not None and loaded.sandbox_mode == "deno"
+    assert loaded is not None and loaded.sandbox_mode == "sugarbun"

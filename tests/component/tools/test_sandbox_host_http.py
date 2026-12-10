@@ -32,7 +32,7 @@ async def test_sandbox_fetch_uses_host_transport_and_preserves_json(monkeypatch)
             ),
             configuration={
                 "secure_execution": True,
-                "sandbox_mode": "deno",
+                "sandbox_mode": "sugarbun",
                 "export_name": "public_fetch",
                 "network_allowlist": ["api.example.com"],
                 "param_names": [],

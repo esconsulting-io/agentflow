@@ -1,4 +1,17 @@
-import { callHost } from "./host_rpc.ts";
+/**
+ * The `@agentflow/sandbox` SDK. AgentFlow bundles this file into every customer
+ * toolkit as a SugarBun virtual module, so it must stay one self-contained
+ * module. It reaches the host only through SugarBun's generic host call;
+ * AgentFlow's SandboxHostBridge answers `integration.request`, injecting the saved
+ * authentication there, and the deprecated `integration.credential`.
+ */
+declare const sugarbun: {
+  hostCall(name: string, payload: unknown): Promise<unknown>;
+};
+
+function callHost(method: string, params: Record<string, unknown>): Promise<unknown> {
+  return sugarbun.hostCall(method, params);
+}
 
 export type IntegrationRequestOptions = {
   method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -36,7 +49,7 @@ function client(integrationId: string) {
     path: string,
     options: IntegrationRequestOptions = {},
   ): Promise<T> {
-    // Reject absolute URLs before resolving credentials, including backslash and protocol-relative forms.
+    // Reject absolute URLs before any host call, including backslash and protocol-relative forms.
     if (
       typeof path !== "string" || path !== path.trim() ||
       /^[a-z][a-z0-9+.-]*:/i.test(path) || path.startsWith("//") ||

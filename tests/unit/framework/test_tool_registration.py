@@ -838,7 +838,7 @@ class TestGlobalToolRegistry:
                 name="invalid_blocking_schema",
                 description="schema",
                 function_code="export function invalid_blocking_schema(query) {\n  return query;\n}\n",
-                sandbox_mode="deno",
+                sandbox_mode="sugarbun",
                 args_schema={
                     "type": "object",
                     "properties": {"blocking": {"type": "boolean"}},
@@ -851,7 +851,7 @@ class TestGlobalToolRegistry:
                 name="invalid_blocking_model",
                 description="schema",
                 function_code="export function invalid_blocking_model(query) {\n  return query;\n}\n",
-                sandbox_mode="deno",
+                sandbox_mode="sugarbun",
                 args_schema=InvalidArgsSchema,
             )
 

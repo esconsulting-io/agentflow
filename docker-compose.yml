@@ -10,6 +10,8 @@ services:
       context: .
       dockerfile: Dockerfile
       target: production
+      additional_contexts:
+        sugarbun-source: ${SUGARBUN_SOURCE_DIR:-./.sugarbun-source}
     container_name: agentflow-server
     ports:
       # Loopback only: expose it through the proxy profile (--with-proxy) or your own reverse proxy.
@@ -98,6 +100,8 @@ services:
       context: .
       dockerfile: Dockerfile
       target: development
+      additional_contexts:
+        sugarbun-source: ${SUGARBUN_SOURCE_DIR:-./.sugarbun-source}
     container_name: agentflow-dev
     ports:
       - "8001:8000"
@@ -247,6 +251,8 @@ services:
       context: .
       dockerfile: Dockerfile
       target: production
+      additional_contexts:
+        sugarbun-source: ${SUGARBUN_SOURCE_DIR:-./.sugarbun-source}
     container_name: agentflow-db-migrate
     environment:
       - POSTGRES_DB=${POSTGRES_DB:-agentflow}

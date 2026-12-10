@@ -218,15 +218,13 @@ AGENTFLOW_EVALUATION_CHAT_TIMEOUT_SECONDS = _positive_int_env("AGENTFLOW_EVALUAT
 # threads on prod), which is also used by run_with_timeout and every other
 # run_in_executor(None, …): ~12 concurrent blocking sync tools (any tenant)
 # would starve all other offloaded work, causing unrelated requests to spend
-# timeout budget while queued behind tools. These pools are app-owned,
-# generously sized, and shut down with the application. Two separate pools so
-# a sandbox storm can't starve native tools and vice versa. Bounding them is
-# also the err#3 mitigation: sync tools run on uncancellable threads, so a
+# timeout budget while queued behind tools. The pool is app-owned, generously
+# sized, and shut down with the application. Bounding it is also the err#3
+# mitigation: sync tools run on uncancellable threads, so a
 # finite pool caps how many leaked/abandoned tool threads can accumulate
 # across cancel/timeout (a best-effort bound — threads are never forcibly
 # killed).
 TOOL_THREADPOOL_MAX_WORKERS = _positive_int_env("TOOL_THREADPOOL_MAX_WORKERS", "96")
-SANDBOX_TOOL_THREADPOOL_MAX_WORKERS = _positive_int_env("SANDBOX_TOOL_THREADPOOL_MAX_WORKERS", "32")
 # The asyncio default executor (asyncio.to_thread, run_in_executor(None, ...)), set at startup instead of the
 # implicit min(32, cpu + 4).
 DEFAULT_EXECUTOR_MAX_WORKERS = _positive_int_env("DEFAULT_EXECUTOR_MAX_WORKERS", "32")
@@ -731,7 +729,7 @@ class Settings(BaseSettings):
     CUSTOMER_TOOLKITS_REQUIRE_SANDBOX_RUNNER: StrictEnvBool | None = Field(
         default=None,
         description=(
-            "Require Deno sandbox runner readiness before customer toolkits run; None requires it whenever ENVIRONMENT "
+            "Require SugarBun sandbox readiness before customer toolkits run; None requires it whenever ENVIRONMENT "
             "is not a development environment."
         ),
     )
@@ -906,17 +904,11 @@ class Settings(BaseSettings):
         default=None,
         description="Directory holding the pinned Pyodide sandbox assets; None uses /opt/agentflow/pyodide.",
     )
-    AGENTFLOW_DENO_PATH: str | None = Field(
+    SUGARBUN_CLI: str | None = Field(
         default=None,
         description=(
-            "Path to the Deno binary for the sandbox runner; None uses deno on PATH, else /opt/agentflow/bin/deno."
-        ),
-    )
-    AGENTFLOW_SANDBOX_RUNNER_ENTRY: str | None = Field(
-        default=None,
-        description=(
-            "Entry script for the Deno sandbox runner; None uses the bundled runner from the image, else the "
-            "repository checkout."
+            "Path to the sugarbun CLI the sandbox runs; None uses the CLI bundled with the sugarbun package, else "
+            "sugarbun on PATH. The sugarbun binding reads the same variable."
         ),
     )
     AGENTFLOW_BILLING_RECONCILIATION_SCOPES_FILE: str | None = Field(
@@ -1542,9 +1534,7 @@ class Settings(BaseSettings):
     def _optional_service_tier(cls, value: object) -> object:
         return None if value == "" else value
 
-    @field_validator(
-        "AGENTFLOW_PYODIDE_DIR", "AGENTFLOW_DENO_PATH", "AGENTFLOW_SANDBOX_RUNNER_ENTRY", "BUCKET_PREFIX", mode="before"
-    )
+    @field_validator("AGENTFLOW_PYODIDE_DIR", "SUGARBUN_CLI", "BUCKET_PREFIX", mode="before")
     @classmethod
     def _optional_installation_path(cls, value: object) -> object:
         return value.strip() or None if isinstance(value, str) else value

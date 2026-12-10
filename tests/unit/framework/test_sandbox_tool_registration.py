@@ -7,16 +7,17 @@ from app.api_errors import ApiError
 from app.endpoints.shared import IntegrationDependencyRequest
 from app.endpoints.tools import (
     ToolCreateRequest,
-    _deno_runtime_arguments,
     _integration_dependencies_payload,
-    resolve_deno_runtime,
+    _sandbox_runtime_arguments,
+    resolve_sandbox_runtime,
 )
 from framework.tools.sandbox.registration import (
-    DenoToolRegistrationError,
-    resolve_deno_tool_registration,
+    SandboxToolRegistrationError,
+    resolve_sandbox_tool_registration,
 )
+from tests.fixtures.prerequisites import sugarbun_runtime  # noqa: F401 - pytest fixture
 
-requires_deno = pytest.mark.usefixtures("deno_executable")
+requires_sugarbun = pytest.mark.usefixtures("sugarbun_runtime")
 
 _ADD_SOURCE = """
 /**
@@ -30,23 +31,23 @@ export function add_a_number(a, b) {
 """
 
 
-@requires_deno
-def test_resolve_deno_tool_registration_infers_positional_contract() -> None:
-    resolved = resolve_deno_tool_registration(
+@requires_sugarbun
+def test_resolve_sandbox_tool_registration_infers_positional_contract() -> None:
+    resolved = resolve_sandbox_tool_registration(
         name="add_a_number",
         description="Add two numbers",
         function_code=_ADD_SOURCE,
     )
 
-    assert resolved.sandbox_mode == "deno"
+    assert resolved.sandbox_mode == "sugarbun"
     assert resolved.export_name == "add_a_number"
     assert resolved.param_names == ["a", "b"]
     assert resolved.args_schema["required"] == ["a", "b"]
     assert resolved.supports_async is False
 
 
-@requires_deno
-def test_resolve_deno_tool_registration_honors_explicit_args_schema() -> None:
+@requires_sugarbun
+def test_resolve_sandbox_tool_registration_honors_explicit_args_schema() -> None:
     explicit_schema = {
         "type": "object",
         "properties": {
@@ -56,7 +57,7 @@ def test_resolve_deno_tool_registration_honors_explicit_args_schema() -> None:
         "required": ["b", "a"],
         "additionalProperties": False,
     }
-    resolved = resolve_deno_tool_registration(
+    resolved = resolve_sandbox_tool_registration(
         name="add_a_number",
         description="Add two numbers",
         function_code=_ADD_SOURCE,
@@ -66,10 +67,10 @@ def test_resolve_deno_tool_registration_honors_explicit_args_schema() -> None:
     assert resolved.args_schema == explicit_schema
 
 
-@requires_deno
-def test_resolve_deno_tool_registration_rejects_schema_parameter_drift() -> None:
-    with pytest.raises(DenoToolRegistrationError, match="args_schema"):
-        resolve_deno_tool_registration(
+@requires_sugarbun
+def test_resolve_sandbox_tool_registration_rejects_schema_parameter_drift() -> None:
+    with pytest.raises(SandboxToolRegistrationError, match="args_schema"):
+        resolve_sandbox_tool_registration(
             name="add_a_number",
             description="Add two numbers",
             function_code=_ADD_SOURCE,
@@ -77,10 +78,10 @@ def test_resolve_deno_tool_registration_rejects_schema_parameter_drift() -> None
         )
 
 
-@requires_deno
-def test_resolve_deno_tool_registration_rejects_parameter_name_drift() -> None:
-    with pytest.raises(DenoToolRegistrationError, match="properties must match"):
-        resolve_deno_tool_registration(
+@requires_sugarbun
+def test_resolve_sandbox_tool_registration_rejects_parameter_name_drift() -> None:
+    with pytest.raises(SandboxToolRegistrationError, match="properties must match"):
+        resolve_sandbox_tool_registration(
             name="add_a_number",
             description="Add two numbers",
             function_code=_ADD_SOURCE,
@@ -95,10 +96,10 @@ def test_resolve_deno_tool_registration_rejects_parameter_name_drift() -> None:
         )
 
 
-@requires_deno
-def test_resolve_deno_tool_registration_rejects_param_order_drift() -> None:
-    with pytest.raises(DenoToolRegistrationError, match="declaration order"):
-        resolve_deno_tool_registration(
+@requires_sugarbun
+def test_resolve_sandbox_tool_registration_rejects_param_order_drift() -> None:
+    with pytest.raises(SandboxToolRegistrationError, match="declaration order"):
+        resolve_sandbox_tool_registration(
             name="add_a_number",
             description="Add two numbers",
             function_code=_ADD_SOURCE,
@@ -106,20 +107,20 @@ def test_resolve_deno_tool_registration_rejects_param_order_drift() -> None:
         )
 
 
-@requires_deno
-def test_resolve_deno_tool_registration_rejects_python_with_deno_mode() -> None:
-    with pytest.raises(DenoToolRegistrationError, match="JavaScript/TypeScript"):
-        resolve_deno_tool_registration(
+@requires_sugarbun
+def test_resolve_sandbox_tool_registration_rejects_python_with_sugarbun_mode() -> None:
+    with pytest.raises(SandboxToolRegistrationError, match="JavaScript/TypeScript"):
+        resolve_sandbox_tool_registration(
             name="legacy_tool",
             description="Legacy",
             function_code="def legacy_tool() -> dict:\n    return {'ok': True}\n",
-            sandbox_mode="deno",
+            sandbox_mode="sugarbun",
         )
 
 
-def test_resolve_deno_tool_registration_rejects_legacy_sandbox_modes() -> None:
-    with pytest.raises(DenoToolRegistrationError, match="use 'deno'"):
-        resolve_deno_tool_registration(
+def test_resolve_sandbox_tool_registration_rejects_legacy_sandbox_modes() -> None:
+    with pytest.raises(SandboxToolRegistrationError, match="use 'sugarbun'"):
+        resolve_sandbox_tool_registration(
             name="legacy_tool",
             description="Legacy",
             function_code=_ADD_SOURCE,
@@ -127,12 +128,11 @@ def test_resolve_deno_tool_registration_rejects_legacy_sandbox_modes() -> None:
         )
 
 
-def test_tool_create_request_accepts_deno_fields() -> None:
+def test_tool_create_request_accepts_sandbox_fields() -> None:
     request = ToolCreateRequest(
         name="add_a_number",
         description="Add two numbers",
         function_code=_ADD_SOURCE,
-        sandbox_mode="deno",
         export_name="add_a_number",
         param_names=["a", "b"],
         network_allowlist=["api.example.com"],
@@ -141,8 +141,13 @@ def test_tool_create_request_accepts_deno_fields() -> None:
         ],
     )
 
-    assert request.sandbox_mode == "deno"
     assert request.param_names == ["a", "b"]
+
+
+@pytest.mark.parametrize("sandbox_mode", ["sugarbun", "deno"])
+def test_the_sandbox_runtime_is_server_owned_not_a_request_field(sandbox_mode: str) -> None:
+    with pytest.raises(ValidationError, match="sandbox_mode"):
+        ToolCreateRequest(name="add_a_number", description="Add", function_code=_ADD_SOURCE, sandbox_mode=sandbox_mode)
 
 
 def test_tool_create_request_rejects_unknown_fields() -> None:
@@ -155,22 +160,22 @@ def test_tool_create_request_rejects_unknown_fields() -> None:
         )
 
 
-@requires_deno
-def test_resolve_deno_runtime_for_inline_js() -> None:
+@requires_sugarbun
+def test_resolve_sandbox_runtime_for_inline_js() -> None:
     request = ToolCreateRequest(
         name="add_a_number",
         description="Add two numbers",
         function_code="export function add_a_number(a, b) { return a + b; }",
     )
-    resolved = resolve_deno_runtime(**_deno_runtime_arguments(request))
+    resolved = resolve_sandbox_runtime(**_sandbox_runtime_arguments(request))
 
-    assert resolved["sandbox_mode"] == "deno"
+    assert resolved["sandbox_mode"] == "sugarbun"
     assert resolved["export_name"] == "add_a_number"
     assert resolved["param_names"] == ["a", "b"]
     assert resolved["args_schema"]["required"] == ["a", "b"]
 
 
-def test_resolve_deno_runtime_rejects_provider_shaped_integration_dependencies() -> None:
+def test_resolve_sandbox_runtime_rejects_provider_shaped_integration_dependencies() -> None:
     request = ToolCreateRequest(
         name="add_a_number",
         description="Add two numbers",
@@ -179,7 +184,7 @@ def test_resolve_deno_runtime_rejects_provider_shaped_integration_dependencies()
     )
 
     with pytest.raises(ApiError) as exc_info:
-        resolve_deno_runtime(**_deno_runtime_arguments(request))
+        resolve_sandbox_runtime(**_sandbox_runtime_arguments(request))
 
     assert (exc_info.value.status_code, exc_info.value.code) == (422, "tool_invalid")
     detail = exc_info.value.message
@@ -197,7 +202,7 @@ def test_integration_dependencies_payload_translates_validation_error_to_422() -
     assert "Invalid integration_dependencies for JavaScript tools" in exc_info.value.message
 
 
-@requires_deno
+@requires_sugarbun
 @pytest.mark.parametrize("reference", ["3612cdfe-9e6c-4396-97ef-499012fc1974", "customer_api"])
 def test_custom_api_example_preserves_declared_dependency_and_network(reference) -> None:
     source = """
@@ -207,7 +212,7 @@ import { integration } from "@agentflow/sandbox";
  * @name call_api
  * @description Call the saved API.
  * @integrationDependencies.3612cdfe-9e6c-4396-97ef-499012fc1974 required
- * @allowNet api.example.com
+ * @allowNet ["api.example.com"]
  */
 export async function call_api() {
   const connection = await integration.credential("3612cdfe-9e6c-4396-97ef-499012fc1974");
@@ -219,11 +224,11 @@ export async function call_api() {
 }
 """
     source = source.replace("3612cdfe-9e6c-4396-97ef-499012fc1974", reference)
-    resolved = resolve_deno_tool_registration(
+    resolved = resolve_sandbox_tool_registration(
         name="call_api",
         description="Call the saved API.",
         function_code=source,
-        sandbox_mode="deno",
+        sandbox_mode="sugarbun",
         args_schema={"type": "object", "properties": {}},
     )
     assert resolved.integration_dependencies == [{"integration_id": reference, "mode": "required"}]
@@ -231,9 +236,9 @@ export async function call_api() {
     assert resolved.supports_async is False
 
 
-@requires_deno
+@requires_sugarbun
 def test_background_execution_requires_explicit_registration_capability() -> None:
-    resolved = resolve_deno_tool_registration(
+    resolved = resolve_sandbox_tool_registration(
         name="add_a_number",
         description="Add two numbers",
         function_code=_ADD_SOURCE,

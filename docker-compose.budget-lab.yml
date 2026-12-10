@@ -73,6 +73,8 @@ services:
       context: .
       dockerfile: Dockerfile
       target: development
+      additional_contexts:
+        sugarbun-source: ${SUGARBUN_SOURCE_DIR:-./.sugarbun-source}
     command:
       - /opt/venv/bin/python
       - -m
@@ -101,6 +103,8 @@ services:
       context: .
       dockerfile: Dockerfile
       target: development
+      additional_contexts:
+        sugarbun-source: ${SUGARBUN_SOURCE_DIR:-./.sugarbun-source}
     environment:
       ENVIRONMENT: development
       LOCAL_DEVELOPMENT: "true"

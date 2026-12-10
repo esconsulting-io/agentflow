@@ -114,7 +114,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [QRY-5/S608](#qry_5_s608) | SQL text built from runtime values | block | ruff |
 | [SEC-5/principal-getattr](#sec_5_principal_getattr) | authenticated principal field read through getattr | block | visitor |
 | [SEC-5/principal-any](#sec_5_principal_any) | authenticated principal typed as Any or object | block | visitor |
-| [SEC-6/sandbox-stdio](#sec_6_sandbox_stdio) | sandbox worker output read outside the frame channel | block | visitor |
+| [SEC-6/sandbox-stdio](#sec_6_sandbox_stdio) | sandbox worker output read outside SugarBun | block | visitor |
 | [SEC-6/unbounded-pipe-read](#sec_6_unbounded_pipe_read) | subprocess output read without a bound | block | visitor |
 | [SEC-6/unsanitised-path-join](#sec_6_unsanitised_path_join) | caller-supplied file name joined into a path | block | visitor |
 | [STRM-1/streaming-response](#strm_1_streaming_response) | StreamingResponse built outside framework/streaming/response.py | ratchet | visitor |
@@ -5462,15 +5462,15 @@ class Context:
 
 <a id="sec_6_sandbox_stdio"></a>
 
-## SEC-6/sandbox-stdio: sandbox worker output read outside the frame channel
+## SEC-6/sandbox-stdio: sandbox worker output read outside SugarBun
 
 - Mode: block
 - Detector: visitor in `rules/sec_6_sandbox_stdio.py`
-- Scope: framework/tools/sandbox/**, tools/data/**; excluding framework/tools/sandbox/channel.py, framework/tools/sandbox/worker_launcher.py
+- Scope: framework/tools/sandbox/**, tools/data/**
 - Waiver: `# allow[SEC-6/sandbox-stdio:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
-- Why: A worker runs untrusted code. Reading its stdout as the RPC channel lets console output break or forge calls, an unbounded read lets one tool exhaust host memory, and an undrained pipe blocks a valid result. tests/component/tools/test_sandbox_channel_contract.py pins the channel's behaviour per runtime.
-- Fix: Start sandbox workers with framework.tools.sandbox.channel.spawn_channel_worker and talk to them through its SandboxChannel: frames arrive on a pipe user code cannot write, each frame is capped (SandboxWorkerOutputLimitError), and stdout/stderr are drained into a bounded diagnostic tail.
-- Good example in the tree: `framework/tools/sandbox/channel.py`
+- Why: A worker runs untrusted code. Reading its stdout as the RPC channel lets console output break or forge calls, an unbounded read lets one tool exhaust host memory, and an undrained pipe blocks a valid result. tests/component/tools/test_sandbox_channel_contract.py pins the behaviour on SugarBun.
+- Fix: Start sandbox workers with the sugarbun binding (framework.tools.sandbox.sugarbun_pool for tools, framework.tools.sandbox.worker_pool for Pyodide): SugarBun's supervisor owns the worker's pipes, caps the result (max_stdout_bytes) and the captured console output (max_stderr_bytes), and kills the worker at its limits.
+- Good example in the tree: `framework/tools/sandbox/sugarbun_pool.py`
 
 Violation (`framework/tools/sandbox/example_worker.py`):
 
@@ -5500,15 +5500,13 @@ def chunk(fd):
 Compliant (`framework/tools/sandbox/example_worker.py`):
 
 ```python
-import time
-
-from framework.tools.sandbox.channel import ChannelLimits, WorkerResourceLimits, spawn_channel_worker
+from framework.tools.sandbox.sugarbun_sdk import import_sugarbun
 
 
-def call(argv, env, request):
-    process, channel = spawn_channel_worker(argv, env=env, limits=ChannelLimits(), resources=WorkerResourceLimits())
-    channel.send(request)
-    return channel.receive(deadline=time.monotonic() + 10)
+async def call(bundle, export_name, args):
+    worker = await import_sugarbun().AsyncWorker.spawn(memory_mb=128, max_stdout_bytes=1 << 20, max_stderr_bytes=65536)
+    await worker.load(bundle)
+    return (await worker.call(export_name, args, timeout_s=10)).value
 ```
 
 <a id="sec_6_unbounded_pipe_read"></a>

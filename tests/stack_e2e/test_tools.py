@@ -249,7 +249,7 @@ export async function {tool_name}(value) {{
 
 
 def test_customer_toolkit_imports_runs_in_sandbox_and_uninstalls(api: httpx.Client) -> None:
-    """Fails if toolkit validation/import isn't atomic, its tool doesn't run in Deno, or uninstall leaves it active."""
+    """Fails if toolkit import isn't atomic, its tool doesn't run in SugarBun, or uninstall leaves it active."""
     module = unique("stack-e2e-kit-")
     tool_name = unique("stack_e2e_kit_")
     source = _toolkit_source(tool_name)

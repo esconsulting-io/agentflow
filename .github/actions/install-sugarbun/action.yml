@@ -1,0 +1,87 @@
+name: Install SugarBun
+description: >-
+  Install the SugarBun sandbox (the sugarbun wheel and its CLI) at the commit pinned in sandbox/sugarbun.ref into
+  the project's .venv, and the distro JavaScriptCore it links. The wheel is cached by that commit, so it is built
+  from source only when the pin changes. Run it after `uv sync`.
+inputs:
+  token:
+    description: Token with read access to esconsulting-io/sugarbun.
+    required: false
+    default: ${{ github.token }}
+  python:
+    description: Python interpreter to install the wheel into.
+    required: false
+    default: .venv/bin/python
+  ref-file:
+    description: File holding the pinned SugarBun commit (the candidate's, when it is checked out elsewhere).
+    required: false
+    default: sandbox/sugarbun.ref
+runs:
+  using: composite
+  steps:
+    - name: Read the pinned SugarBun ref
+      id: ref
+      shell: bash
+      env:
+        REF_FILE: ${{ inputs.ref-file }}
+      run: |
+        set -euo pipefail
+        ref="$(cat "$REF_FILE")"
+        if [[ ! "${ref}" =~ ^[0-9a-f]{40}$ ]]; then
+          echo "::error::${REF_FILE} must hold one 40-character commit SHA"
+          exit 1
+        fi
+        echo "ref=${ref}" >> "$GITHUB_OUTPUT"
+
+    - name: Restore the SugarBun wheel
+      id: cache
+      uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/sugarbun-wheels
+        key: sugarbun-wheel-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.ref.outputs.ref }}
+
+    - name: Check out SugarBun
+      if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/checkout@v6
+      with:
+        repository: esconsulting-io/sugarbun
+        ref: ${{ steps.ref.outputs.ref }}
+        token: ${{ inputs.token }}
+        path: .sugarbun-source
+        persist-credentials: false
+
+    - name: Build the SugarBun wheel
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        RUSTUP_VERSION: "1.28.2"
+        RUSTUP_INIT_SHA256: 20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0cdd43c
+        SUGARBUN_RUST_TOOLCHAIN: "1.99.1"
+      run: |
+        set -euo pipefail
+        test "$(uname -m)" = x86_64
+        timeout 120s sudo apt-get -o Acquire::Retries=2 update
+        timeout 300s sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libjavascriptcoregtk-6.0-dev
+        grep -qx "channel = \"${SUGARBUN_RUST_TOOLCHAIN}\"" .sugarbun-source/rust-toolchain.toml
+        curl -sSf -o "$RUNNER_TEMP/rustup-init" \
+          "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init"
+        echo "${RUSTUP_INIT_SHA256}  $RUNNER_TEMP/rustup-init" | sha256sum -c -
+        chmod +x "$RUNNER_TEMP/rustup-init"
+        "$RUNNER_TEMP/rustup-init" -y --no-modify-path --profile minimal --default-toolchain "${SUGARBUN_RUST_TOOLCHAIN}" \
+          --component clippy,rustfmt
+        python3 -m venv "$RUNNER_TEMP/maturin"
+        "$RUNNER_TEMP/maturin/bin/pip" install "maturin>=1.7,<2"
+        (cd .sugarbun-source && PATH="$RUNNER_TEMP/maturin/bin:$HOME/.cargo/bin:$PATH" \
+          scripts/build-wheel.sh --out "$RUNNER_TEMP/sugarbun-wheels")
+        rm -rf .sugarbun-source
+
+    - name: Install SugarBun
+      shell: bash
+      env:
+        TARGET_PYTHON: ${{ inputs.python }}
+      run: |
+        set -euo pipefail
+        timeout 120s sudo apt-get -o Acquire::Retries=2 update
+        timeout 180s sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libjavascriptcoregtk-6.0-1
+        uv pip install --python "$TARGET_PYTHON" --no-deps "$RUNNER_TEMP"/sugarbun-wheels/*.whl
+        "$TARGET_PYTHON" -c "import sugarbun; print(sugarbun.info())"

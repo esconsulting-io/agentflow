@@ -10,7 +10,6 @@ ENV PYTHONUNBUFFERED=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PIP_DEFAULT_TIMEOUT=100 \
     DEBIAN_FRONTEND=noninteractive \
-    DENO_TLS_CA_STORE=system \
     UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
     UV_PROJECT_ENVIRONMENT=/opt/venv \
@@ -34,6 +33,7 @@ RUN apt-get update && apt-get upgrade -y --no-install-recommends \
     fonts-crosextra-carlito \
     tesseract-ocr \
     tesseract-ocr-eng \
+    libjavascriptcoregtk-6.0-1 \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' ca-certificates)" ge 20250419+deb13u1 \
     && rm -rf /var/lib/apt/lists/* \
     && apt-get clean
@@ -60,17 +60,56 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY pyproject.toml uv.lock .python-version ./
 
-FROM denoland/deno:2.8.3 AS sandbox-builder
+# SugarBun runs customer JavaScript tools and the Pyodide runner behind
+# python_analysis / python_stats. It is a private repository with no wheel on
+# PyPI. Supply its source at the pinned commit as a named build context:
+#   docker build --build-context sugarbun-source=<sugarbun checkout at the commit in sandbox/sugarbun.ref> .
+FROM scratch AS sugarbun-source
 
-# Deno otherwise uses its independent, bundled Mozilla CA store.
-COPY --from=base /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-ENV DENO_TLS_CA_STORE=system
+FROM debian:trixie-slim AS sugarbun-builder
 
-WORKDIR /build
-COPY sandbox/agentflow-sandbox/ ./
-RUN deno cache main.ts \
-    && deno bundle -o main.bundle.js main.ts \
-    && deno compile --allow-read --deny-net --output /build/agentflow-sandbox-smoke main.ts
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    ca-certificates \
+    curl \
+    libjavascriptcoregtk-6.0-dev \
+    pkg-config \
+    python3 \
+    python3-venv \
+    && rm -rf /var/lib/apt/lists/*
+ENV RUSTUP_HOME=/opt/rustup \
+    CARGO_HOME=/opt/cargo \
+    PATH="/opt/cargo/bin:$PATH"
+# The Rust toolchain exists only in this builder stage; the runtime images copy the built wheel.
+# rustup-init is pinned and checked against its published SHA-256 before it runs.
+# The source's rust-toolchain.toml lists clippy and rustfmt. Installing them here keeps rustup from adding them on
+# first use, where concurrent cargo calls from maturin race on the same files.
+ARG TARGETARCH
+ARG RUSTUP_VERSION=1.28.2
+ARG SUGARBUN_RUST_TOOLCHAIN=1.99.1
+RUN set -eu; \
+    case "${TARGETARCH}" in \
+        amd64) target=x86_64-unknown-linux-gnu; sha256=20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0cdd43c ;; \
+        arm64) target=aarch64-unknown-linux-gnu; sha256=e3853c5a252fca15252d07cb23a1bdd9377a8c6f3efa01531109281ae47f841c ;; \
+        *) echo "Unsupported build architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    curl -sSf -o /tmp/rustup-init "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/${target}/rustup-init"; \
+    echo "${sha256}  /tmp/rustup-init" | sha256sum -c -; \
+    chmod +x /tmp/rustup-init; \
+    /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain "${SUGARBUN_RUST_TOOLCHAIN}" \
+        --component clippy,rustfmt; \
+    rm /tmp/rustup-init
+
+WORKDIR /build/sugarbun
+COPY --from=sugarbun-source / ./
+RUN test -f bindings/python/pyproject.toml \
+    || { echo "Missing SugarBun source: pass --build-context sugarbun-source=<checkout>" >&2; exit 1; }
+# The checkout's rust-toolchain.toml must name the toolchain installed above, so the build compiles with it.
+RUN grep -qx "channel = \"${SUGARBUN_RUST_TOOLCHAIN}\"" rust-toolchain.toml \
+    || { echo "SugarBun rust-toolchain.toml does not pin ${SUGARBUN_RUST_TOOLCHAIN}" >&2; exit 1; }
+RUN python3 -m venv /opt/maturin \
+    && /opt/maturin/bin/pip install --no-cache-dir "maturin>=1.7,<2" \
+    && PATH="/opt/maturin/bin:$PATH" scripts/build-wheel.sh --out /build/wheels
 
 # Pinned Pyodide runtime plus the numpy/pandas wheels for the Python analysis
 # sandbox; every file is checked against sandbox/pyodide/assets.json.
@@ -107,9 +146,11 @@ RUN groupadd --gid 1000 agentflow \
     && useradd --uid 1000 --gid agentflow --shell /bin/bash --create-home agentflow
 
 COPY --from=production-dependencies /opt/venv /opt/venv
-COPY --from=denoland/deno:bin-2.8.3 /deno /opt/agentflow/bin/deno
-COPY --from=sandbox-builder /build/main.bundle.js /opt/agentflow/runner/main.bundle.js
 COPY --from=pyodide-assets /build/pyodide /opt/agentflow/pyodide
+COPY --from=sugarbun-builder /build/wheels /tmp/sugarbun-wheels
+RUN uv pip install --python /opt/venv/bin/python --no-deps /tmp/sugarbun-wheels/*.whl \
+    && rm -rf /tmp/sugarbun-wheels \
+    && python -c "import sugarbun; print(sugarbun.info())"
 COPY --chown=agentflow:agentflow . .
 
 # Bake the pinned semantic-chunking boundary model into the image so runtime
@@ -148,6 +189,9 @@ RUN groupadd --gid 1000 agentflow \
     && useradd --uid 1000 --gid agentflow --shell /bin/bash --create-home agentflow
 
 COPY --from=development-dependencies /opt/venv /opt/venv
+COPY --from=sugarbun-builder /build/wheels /tmp/sugarbun-wheels
+RUN uv pip install --python /opt/venv/bin/python --no-deps /tmp/sugarbun-wheels/*.whl \
+    && rm -rf /tmp/sugarbun-wheels
 COPY --chown=agentflow:agentflow . .
 
 RUN python scripts/prefetch_semantic_model.py \

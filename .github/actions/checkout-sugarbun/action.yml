@@ -1,0 +1,34 @@
+name: Check out SugarBun
+description: >-
+  Check out esconsulting-io/sugarbun at the commit pinned in sandbox/sugarbun.ref, the one source of the
+  SugarBun ref for CI and image publishing. Run it after checking out this repository.
+inputs:
+  token:
+    description: Token with read access to esconsulting-io/sugarbun.
+    required: true
+  path:
+    description: Workspace-relative directory for the checkout.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Read the pinned SugarBun ref
+      id: ref
+      shell: bash
+      run: |
+        set -euo pipefail
+        ref="$(cat sandbox/sugarbun.ref)"
+        if [[ ! "${ref}" =~ ^[0-9a-f]{40}$ ]]; then
+          echo "::error::sandbox/sugarbun.ref must hold one 40-character commit SHA"
+          exit 1
+        fi
+        echo "ref=${ref}" >> "$GITHUB_OUTPUT"
+
+    - name: Check out SugarBun
+      uses: actions/checkout@v6
+      with:
+        repository: esconsulting-io/sugarbun
+        ref: ${{ steps.ref.outputs.ref }}
+        token: ${{ inputs.token }}
+        path: ${{ inputs.path }}
+        persist-credentials: false

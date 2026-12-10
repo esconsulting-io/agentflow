@@ -78,6 +78,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Check out SugarBun
+        uses: ./.github/actions/checkout-sugarbun
+        with:
+          token: ${{ secrets.SUGARBUN_REPO_TOKEN }}
+          path: .sugarbun-source
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
@@ -131,6 +137,7 @@ jobs:
           docker build \
             --pull --no-cache \
             --target production \
+            --build-context sugarbun-source=.sugarbun-source \
             --tag "${{ steps.image.outputs.image }}" \
             --tag "${{ steps.image.outputs.latest_image }}" \
             --build-arg BUILDKIT_INLINE_CACHE=1 \

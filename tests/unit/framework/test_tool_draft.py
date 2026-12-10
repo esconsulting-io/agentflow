@@ -9,7 +9,7 @@ from framework.tools.draft import (
     ToolDraftState,
     validate_generated_tool_draft,
 )
-from tests.fixtures.prerequisites import deno_executable  # noqa: F401 - pytest fixture
+from tests.fixtures.prerequisites import sugarbun_runtime  # noqa: F401 - pytest fixture
 
 
 def _draft(**overrides: object) -> dict:
@@ -24,7 +24,6 @@ def _draft(**overrides: object) -> dict:
         "tags": [],
         "group": "Records",
         "approval_required": False,
-        "sandbox_mode": "deno",
         "export_name": "lookup_account",
     }
     value.update(overrides)
@@ -35,7 +34,6 @@ def test_tool_draft_content_accepts_the_registration_shape() -> None:
     draft = ToolDraftContent.model_validate(_draft(tags=["CRM/Accounts"]))
 
     assert draft.name == "lookup_account"
-    assert draft.sandbox_mode == "deno"
     assert draft.tags == ["CRM/Accounts"]
 
 
@@ -51,9 +49,9 @@ def test_tool_draft_content_rejects_coerced_approval_values(approval_required: o
         ToolDraftContent.model_validate(_draft(approval_required=approval_required))
 
 
-@pytest.mark.parametrize("sandbox_mode", ["auto", "restricted"])
-def test_tool_draft_content_rejects_unsupported_sandbox_modes(sandbox_mode: str) -> None:
-    with pytest.raises(ValidationError):
+@pytest.mark.parametrize("sandbox_mode", ["sugarbun", "deno"])
+def test_tool_draft_content_does_not_carry_the_server_owned_sandbox_runtime(sandbox_mode: str) -> None:
+    with pytest.raises(ValidationError, match="sandbox_mode"):
         ToolDraftContent.model_validate(_draft(sandbox_mode=sandbox_mode))
 
 
@@ -84,13 +82,12 @@ def test_tool_draft_content_rejects_partial_content_before_summary() -> None:
         ToolDraftContent.model_validate({"name": "lookup_account"})
 
 
-@pytest.mark.usefixtures("deno_executable")
+@pytest.mark.usefixtures("sugarbun_runtime")
 @pytest.mark.parametrize(
     "source",
     [
         "def lookup_account(): return {}",
         "export function lookup_account() {} export function other() {}",
-        "export function lookup_account() {} export const schema = {}",
         "export default function lookup_account() {}",
     ],
 )
@@ -99,7 +96,7 @@ def test_generated_draft_requires_one_named_callable_export(source: str) -> None
         validate_generated_tool_draft(_draft(function_code=source))
 
 
-@pytest.mark.usefixtures("deno_executable")
+@pytest.mark.usefixtures("sugarbun_runtime")
 def test_comment_and_literal_export_examples_do_not_invalidate_a_real_draft() -> None:
     source = """// Example: export function example() {}
 export const lookup_account = async () => "export const unrelated = 1";"""

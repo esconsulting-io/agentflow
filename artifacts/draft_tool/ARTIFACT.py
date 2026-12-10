@@ -11,7 +11,7 @@ from framework.tools.draft import ToolDraftContent, ToolDraftState, validate_gen
 async def _prepare_authored(
     content: dict[str, Any], _previous: dict[str, Any] | None, _author: AuthoredArtifactContent
 ) -> dict[str, Any]:
-    """Check the generated tool without executing or registering it (Deno discovery blocks)."""
+    """Check the generated tool without executing or registering it (SugarBun discovery blocks)."""
     await asyncio.to_thread(validate_generated_tool_draft, content)
     return content
 

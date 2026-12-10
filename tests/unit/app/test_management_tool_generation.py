@@ -3,9 +3,9 @@ from __future__ import annotations
 import pytest
 
 from framework.tools.jsdoc_tool_parser import parse_sandbox_tools_from_source
-from tests.fixtures.prerequisites import deno_executable  # noqa: F401 - pytest fixture
+from tests.fixtures.prerequisites import sugarbun_runtime  # noqa: F401 - pytest fixture
 
-requires_deno = pytest.mark.usefixtures("deno_executable")
+requires_sugarbun = pytest.mark.usefixtures("sugarbun_runtime")
 
 
 _SOURCE = """
@@ -19,7 +19,7 @@ export function lookup_account(account_name) {
 """
 
 
-@requires_deno
+@requires_sugarbun
 def test_generated_javascript_contract_produces_runtime_schema() -> None:
     tool = parse_sandbox_tools_from_source(_SOURCE)[0]
 

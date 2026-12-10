@@ -1,294 +1,174 @@
-"""Long-lived Deno sandbox worker pool."""
+"""Single-use Pyodide workers for Python analysis, run on SugarBun.
+
+``python_analysis`` / ``python_stats`` run model-written Python on Pyodide (CPython compiled to WebAssembly). Each
+worker is a stateful SugarBun worker bound to the runner bundle (``sandbox/pyodide/runner.ts``): the stateful mode
+keeps the interpreter loaded by the ``warm`` call alive for the one ``run`` call that follows, and the worker is
+discarded after it. Customer JavaScript tools use the stateless pool in ``sugarbun_pool``.
+"""
 
 from __future__ import annotations
 
 import asyncio
-import contextlib
-from dataclasses import dataclass
-import os
-import shutil
-import subprocess
-import tempfile
 import threading
 import time
 from typing import Any
-import uuid
 
-from config import environment as envvars
 from framework.database.base import parse_env_int
 from framework.logging.enhanced_logger import get_logger
-from framework.security.redaction import exception_log_data, redact_known_secrets
-from framework.tools.sandbox.bundle import materialize_sandbox_bundle
-from framework.tools.sandbox.channel import (
-    ChannelLimits,
-    SandboxChannelClosedError,
-    SandboxWorkerProtocolError,
-    SandboxWorkerTimeoutError,
-    WorkerResourceLimits,
-    spawn_channel_worker,
-)
-from framework.tools.sandbox.deno_argv import build_deno_python_argv, build_deno_run_argv
-from framework.tools.sandbox.host_bridge import SandboxHostBridge
+from framework.security.redaction import exception_log_data
 from framework.tools.sandbox.pyodide_assets import require_pyodide_dir
+from framework.tools.sandbox.python_runner import python_runner_bundle_path
+from framework.tools.sandbox.sugarbun_sdk import import_sugarbun
 from framework.utils.validation import trimmed_str_or_none
 
 logger = get_logger()
 
 _POOL_LOCK = threading.Lock()
 _POOL: SandboxWorkerPool | None = None
-_TERMINATE_TIMEOUT_SECONDS = 2.0
-_SHUTDOWN_RPC_TIMEOUT_SECONDS = 1.0
 _WASM32_ADDRESS_SPACE_MB = 4096
-_MIB = 1024 * 1024
-# Kernel ceilings under the runtimes' own limits (V8 heap flag, Pyodide memory cap, per-call deadlines). A tool
-# worker is warm across many calls, so its CPU ceiling bounds a runaway, not a call. A Python worker serves one run.
-TOOL_WORKER_RESOURCES = WorkerResourceLimits(open_files=256, cpu_seconds=3600, data_bytes=1024 * _MIB)
-_PYTHON_WORKER_CPU_SECONDS = 300
-_PYTHON_WORKER_DATA_HEADROOM_BYTES = 1024 * _MIB
-# Host variables a worker process inherits: Deno's cache location, TLS trust and egress proxy settings, and locale.
-# Everything else (credentials, database URLs, loader variables such as LD_LIBRARY_PATH) stays out of the worker.
-_WORKER_ENVIRONMENT_KEYS = frozenset(
-    {
-        "PATH",
-        "HOME",
-        "TMPDIR",
-        "LANG",
-        "DENO_DIR",
-        "XDG_CACHE_HOME",
-        "DENO_TLS_CA_STORE",
-        "DENO_CERT",
-        "SSL_CERT_FILE",
-        "SSL_CERT_DIR",
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "NO_PROXY",
-        "http_proxy",
-        "https_proxy",
-        "no_proxy",
-    }
-)
+# SugarBun caps the whole worker process; the JavaScript heap and compiled code sit beside WebAssembly memory.
+_PROCESS_MEMORY_HEADROOM_MB = 512
+_MAX_RESULT_BYTES = 32 * 1024 * 1024
+_MAX_STDERR_BYTES = 65536
+# SugarBun kills the worker at the call deadline; this only bounds a supervisor that stops answering.
+_SUPERVISOR_GRACE_SECONDS = 5.0
 
 
-@dataclass(frozen=True)
-class WorkerPoolKey:
-    tenant_id: str
-    source_hash: str
-    network_allowlist: tuple[str, ...]
+class SandboxWorkerTimeoutError(TimeoutError):
+    """A sandbox worker call exceeded its deadline; the worker process was killed."""
 
 
-def worker_environment() -> dict[str, str]:
-    """The environment a sandbox worker process starts with: only ``_WORKER_ENVIRONMENT_KEYS`` from the host."""
-    return {key: value for key, value in envvars.process_environment().items() if key in _WORKER_ENVIRONMENT_KEYS}
+class SandboxWorkerProtocolError(RuntimeError):
+    """A sandbox worker answered the warm call with something other than its ready marker; it was killed."""
+
+
+def _first_line(error: BaseException) -> str:
+    message = str(error).strip()
+    line = message.splitlines()[0] if message else "Sandbox worker request failed"
+    return line.removeprefix("error: ")
+
+
+def _refuse_host_call(name: str, _payload: Any) -> Any:
+    """``sugarbun.hostCall`` is reachable from Python through ``js``; Python analysis has no host bridge."""
+    raise PermissionError(f"Host calls are not available to Python analysis: {name}")
 
 
 class SandboxWorker:
-    """One long-lived Deno runner subprocess, spoken to through a ``ProcessFrameChannel``."""
+    """One stateful SugarBun worker that loads Pyodide once and runs one request."""
 
     def __init__(
         self,
         *,
-        argv: list[str],
-        network_allowlist: tuple[str, ...],
-        announces_ready: bool,
-        channel_limits: ChannelLimits | None = None,
-        resource_limits: WorkerResourceLimits | None = None,
+        process_memory_mb: int,
+        bundle_path: str,
+        pyodide_dir: str,
+        memory_limit_bytes: int,
+        startup_timeout: float,
     ) -> None:
-        self.network_allowlist = network_allowlist
-        self._lock = threading.Lock()
-        self._ready = not announces_ready
-        # Warm modules can retain credentials between invocations. Keep coverage
-        # for this tenant/source worker's lifetime, under the same RPC lock.
-        self._resolved_secrets: set[str] = set()
+        self._sugarbun = import_sugarbun()
         self.last_used = time.monotonic()
-        process, channel = spawn_channel_worker(
-            argv,
-            env=worker_environment(),
-            limits=channel_limits or ChannelLimits(),
-            resources=resource_limits or WorkerResourceLimits(),
+        self._worker = self._sugarbun.Worker.spawn(
+            memory_mb=process_memory_mb,
+            cpu=1,
+            max_stdout_bytes=_MAX_RESULT_BYTES,
+            max_stderr_bytes=_MAX_STDERR_BYTES,
+            max_body_mb=1,
+            stateful=True,
         )
-        self._process: subprocess.Popen[bytes] | None = process
-        self._channel = channel
+        self._warm_error: BaseException | None = None
+        self._warmed = threading.Event()
+        # The worker warms on its own thread so it can load Pyodide while it waits as a spare.
+        threading.Thread(
+            target=self._warm,
+            args=(bundle_path, pyodide_dir, memory_limit_bytes, startup_timeout),
+            name="sandbox-worker-warm",
+            daemon=True,
+        ).start()
 
-    def close(self) -> None:
-        """Ask the worker to exit, then terminate (and finally kill) the process."""
-        with self._lock:
-            process = self._process
-            if process is not None and process.poll() is None:
-                with contextlib.suppress(OSError):
-                    self._write_message({"method": "shutdown", "id": str(uuid.uuid4())})
-            self._process = None
-            self._channel.close()
-        if process is None:
-            return
+    def _warm(self, bundle_path: str, pyodide_dir: str, memory_limit_bytes: int, startup_timeout: float) -> None:
         try:
-            process.wait(timeout=_SHUTDOWN_RPC_TIMEOUT_SECONDS)
-        except subprocess.TimeoutExpired:
-            process.terminate()
-            try:
-                process.wait(timeout=_TERMINATE_TIMEOUT_SECONDS)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
-
-    def _kill(self) -> None:
-        """Kill the worker process; the caller holds ``_lock``."""
-        process = self._process
-        self._process = None
-        self._channel.close()
-        if process is None:
-            return
-        process.kill()
-        process.wait()
+            # The worker may read only the asset directory and gets no network, environment or CA grant.
+            self._worker.load(
+                bundle_path,
+                toolkit=False,
+                allow_net=[],
+                allow_env=[],
+                allow_read=[pyodide_dir],
+                allow_private_net=False,
+                ca_certs=[],
+            )
+            warmed = self._worker.call(
+                None,
+                {"op": "warm", "pyodide_dir": pyodide_dir, "memory_limit_bytes": memory_limit_bytes},
+                timeout_s=startup_timeout,
+                host_call=_refuse_host_call,
+            ).value
+            if warmed != {"ready": True}:
+                raise SandboxWorkerProtocolError(f"Sandbox worker answered the warm call with {warmed!r}")
+        except BaseException as exc:  # noqa: BLE001 - reported to the caller by ensure_ready
+            self._warm_error = exc
+        finally:
+            self._warmed.set()
 
     def discard(self) -> None:
         """Kill the worker immediately; used for single-use workers that hold no state worth draining."""
-        with self._lock:
-            self._kill()
+        self._worker.kill()
 
     def is_running(self) -> bool:
-        return self._process is not None and self._process.poll() is None
+        return bool(self._worker.alive)
 
-    def _write_message(self, payload: dict[str, Any]) -> None:
-        if self._process is None:
-            raise RuntimeError("Sandbox worker stdio is unavailable")
-        self._channel.send(payload)
-
-    def diagnostics(self) -> str:
-        """The bounded tail of what the worker's code wrote to stdout and stderr."""
-        return self._channel.diagnostics()
-
-    def _handle_host_message(self, message: dict[str, Any], host_bridge: SandboxHostBridge) -> None:
-        host_id = message.get("host_id")
-        if not isinstance(host_id, str) or not host_id:
-            raise RuntimeError("Sandbox host message is missing host_id")
-        method = message.get("method")
-        params = message.get("params") if isinstance(message.get("params"), dict) else {}
-        try:
-            result = host_bridge.handle(str(method), params)
-            self._resolved_secrets.update(host_bridge.resolved_secrets)
-            self._write_message({"type": "host_response", "host_id": host_id, "ok": True, "result": result})
-        except Exception as exc:  # noqa: BLE001 - return host-call failures through the isolated worker protocol
-            self._resolved_secrets.update(host_bridge.resolved_secrets)
-            self._write_message(
-                {
-                    "type": "host_response",
-                    "host_id": host_id,
-                    "ok": False,
-                    "error": str(exc),
-                }
-            )
-
-    def _rpc(
-        self,
-        payload: dict[str, Any],
-        *,
-        timeout: float,
-        host_bridge: SandboxHostBridge | None = None,
-    ) -> dict[str, Any]:
-        """Send one request and wait for its response; a missed deadline kills the worker."""
-        request_id = str(uuid.uuid4())
-        message = {**payload, "id": request_id}
-        with self._lock:
-            deadline = time.monotonic() + timeout
-            process = self._process
-            if process is None or process.poll() is not None:
-                raise RuntimeError("Sandbox worker is not running")
-            try:
-                self._write_message(message)
-                while True:
-                    data = self._channel.receive(deadline=deadline)
-                    if data.get("type") == "host" and host_bridge is not None:
-                        self._handle_host_message(data, host_bridge)
-                        continue
-                    if data.get("id") != request_id:
-                        continue
-                    if not data.get("ok", False):
-                        error = data.get("error") or "Sandbox worker request failed"
-                        raise RuntimeError(str(error))
-                    data["result"] = redact_known_secrets(data.get("result"), self._resolved_secrets)
-                    return data
-            except SandboxWorkerTimeoutError:
-                self._kill()
-                raise SandboxWorkerTimeoutError(f"Sandbox worker RPC timed out after {timeout} seconds") from None
-            except SandboxWorkerProtocolError as exc:
-                self._kill()
-                raise type(exc)(redact_known_secrets(str(exc), self._resolved_secrets)) from None
-            except Exception as exc:  # noqa: BLE001 - worker diagnostics cross the public tool boundary
-                raise RuntimeError(redact_known_secrets(str(exc), self._resolved_secrets)) from None
+    def _timed_out(self, error: BaseException) -> bool:
+        return isinstance(error, self._sugarbun.LimitError) and "wall-clock" in str(error)
 
     def ensure_ready(self, *, timeout: float) -> None:
-        """Wait for the worker's ``ready`` announcement; a worker that misses ``timeout`` or exits is killed."""
-        with self._lock:
-            if self._ready:
-                return
-            process = self._process
-            if process is None or process.poll() is not None:
-                raise RuntimeError("Sandbox worker is not running")
-            try:
-                message = self._channel.receive(deadline=time.monotonic() + timeout)
-            except SandboxWorkerTimeoutError:
-                self._kill()
-                raise SandboxWorkerTimeoutError(
-                    f"Sandbox worker did not become ready within {timeout} seconds"
-                ) from None
-            except (SandboxChannelClosedError, SandboxWorkerProtocolError, OSError) as exc:
-                diagnostics = self._channel.diagnostics()
-                self._kill()
-                raise RuntimeError(f"Sandbox worker failed to start: {exc}; output: {diagnostics}") from exc
-            if message.get("type") != "ready":
-                self._kill()
-                raise SandboxWorkerProtocolError(f"Sandbox worker sent {message!r} before announcing ready")
-            self._ready = True
-
-    def invoke(
-        self,
-        *,
-        export_name: str,
-        args: dict[str, Any],
-        param_names: list[str],
-        timeout: float,
-        host_bridge: SandboxHostBridge | None = None,
-    ) -> Any:
-        self.last_used = time.monotonic()
-        response = self._rpc(
-            {
-                "method": "invoke",
-                "params": {
-                    "export_name": export_name,
-                    "args": args,
-                    "param_names": param_names,
-                    "network_allowlist": list(self.network_allowlist),
-                },
-            },
-            timeout=timeout,
-            host_bridge=host_bridge,
-        )
-        return response.get("result")
+        """Wait until the worker has loaded Pyodide; a worker that misses ``timeout`` or fails is killed."""
+        if not self._warmed.wait(timeout):
+            self.discard()
+            raise SandboxWorkerTimeoutError(f"Sandbox worker did not become ready within {timeout} seconds")
+        error = self._warm_error
+        if error is None:
+            return
+        self.discard()
+        if self._timed_out(error):
+            raise SandboxWorkerTimeoutError(f"Sandbox worker did not become ready within {timeout} seconds") from None
+        if isinstance(error, SandboxWorkerProtocolError):
+            raise error
+        raise RuntimeError(f"Sandbox worker failed to start: {_first_line(error)}") from error
 
     def run_python(self, *, params: dict[str, Any], timeout: float) -> Any:
+        """Run one request; SugarBun kills the worker at ``timeout``, and a silent supervisor is killed here."""
         self.last_used = time.monotonic()
-        response = self._rpc({"method": "run_python", "params": params}, timeout=timeout)
-        return response.get("result")
+        watchdog = threading.Timer(timeout + _SUPERVISOR_GRACE_SECONDS, self._worker.kill)
+        watchdog.daemon = True
+        watchdog.start()
+        try:
+            return self._worker.call(
+                None, {"op": "run", **params}, timeout_s=timeout, host_call=_refuse_host_call
+            ).value
+        except self._sugarbun.SugarbunError as exc:
+            if self._timed_out(exc) or watchdog.finished.is_set():
+                self.discard()
+                raise SandboxWorkerTimeoutError(f"Sandbox worker RPC timed out after {timeout} seconds") from None
+            raise RuntimeError(_first_line(exc)) from None
+        finally:
+            watchdog.cancel()
 
 
 class SandboxWorkerPool:
-    """Reuse warm Deno workers keyed by tenant + source hash + network permissions."""
+    """Single-use Pyodide workers, with one pre-warmed spare per tenant."""
 
     def __init__(self) -> None:
-        self._workers: dict[WorkerPoolKey, SandboxWorker] = {}
-        self._bundle_dirs: dict[str, str] = {}
-        self._active_workers: dict[WorkerPoolKey, int] = {}
         self._lock = threading.Lock()
         self._active_condition = threading.Condition(self._lock)
         self._shutting_down = False
-        self._max_workers = parse_env_int("SANDBOX_MAX_WORKERS", 20, minimum=1)
         self._max_python_workers = parse_env_int("SANDBOX_MAX_PYTHON_WORKERS", 2, minimum=1)
         self._python_spares: dict[str, SandboxWorker] = {}
         self._python_running = 0
         python_memory_limit_mb = parse_env_int("SANDBOX_PYTHON_MEMORY_LIMIT_MB", 1024, minimum=64)
         if python_memory_limit_mb >= _WASM32_ADDRESS_SPACE_MB:
             raise ValueError(f"SANDBOX_PYTHON_MEMORY_LIMIT_MB must be below {_WASM32_ADDRESS_SPACE_MB}")
-        self._python_memory_limit_bytes = python_memory_limit_mb * 1024 * 1024
+        self._python_memory_limit_mb = python_memory_limit_mb
+        self._python_startup_timeout = float(parse_env_int("SANDBOX_PYTHON_STARTUP_TIMEOUT_SECONDS", 60, minimum=1))
         self._idle_ttl = float(parse_env_int("SANDBOX_WORKER_IDLE_TTL_SECONDS", 300, minimum=1))
         self._evict_interval = float(parse_env_int("SANDBOX_WORKER_EVICT_INTERVAL_SECONDS", 60, minimum=1))
         self._stop_eviction = threading.Event()
@@ -304,21 +184,12 @@ class SandboxWorkerPool:
             try:
                 with self._lock:
                     self._evict_idle_workers()
-            except Exception as exc:  # noqa: BLE001 - log one eviction failure and keep the maintenance loop alive
+            except Exception as exc:  # noqa: BLE001 - the sweeper thread must outlive one failed sweep
                 logger.warning(
                     "Sandbox worker idle eviction sweep failed",
                     event="tool.sandbox.idle_sweep_failed",
                     data=exception_log_data(exc),
                 )
-
-    def _materialize_bundle(self, *, source: str, source_hash: str) -> str:
-        cached = self._bundle_dirs.get(source_hash)
-        if cached and os.path.isdir(cached):
-            return cached
-        bundle_dir = tempfile.mkdtemp(prefix=f"agentflow-sandbox-{source_hash[:8]}-")
-        materialize_sandbox_bundle(bundle_dir=bundle_dir, source=source)
-        self._bundle_dirs[source_hash] = bundle_dir
-        return bundle_dir
 
     def _evict_idle_workers(self) -> None:
         now = time.monotonic()
@@ -328,64 +199,16 @@ class SandboxWorkerPool:
             if not spare.is_running() or now - spare.last_used > self._idle_ttl
         ]:
             self._python_spares.pop(tenant_id).discard()
-        expired = [
-            key
-            for key, worker in self._workers.items()
-            if key not in self._active_workers and now - worker.last_used > self._idle_ttl
-        ]
-        for key in expired:
-            worker = self._workers.pop(key, None)
-            if worker is not None:
-                worker.close()
-        if expired:
-            logger.info(
-                f"Evicted {len(expired)} idle sandbox worker(s)",
-                event="sandbox_worker_idle_eviction",
-                data={"evicted": len(expired), "remaining": len(self._workers)},
-            )
-
-    def _acquire_worker(
-        self,
-        *,
-        key: WorkerPoolKey,
-        source: str,
-    ) -> SandboxWorker:
-        self._evict_idle_workers()
-        worker = self._workers.get(key)
-        if worker is not None and worker.is_running():
-            return worker
-        if len(self._workers) >= self._max_workers:
-            evictable = [item for item in self._workers if item not in self._active_workers]
-            if not evictable:
-                raise RuntimeError("Sandbox worker pool is at capacity")
-            oldest_key = min(evictable, key=lambda item: self._workers[item].last_used)
-            self._workers.pop(oldest_key).close()
-        bundle_dir = self._materialize_bundle(source=source, source_hash=key.source_hash)
-        argv = build_deno_run_argv(bundle_dir=bundle_dir, network_allowlist=key.network_allowlist)
-        worker = SandboxWorker(
-            argv=argv,
-            network_allowlist=key.network_allowlist,
-            announces_ready=False,
-            resource_limits=TOOL_WORKER_RESOURCES,
-        )
-        self._workers[key] = worker
-        return worker
 
     def _spawn_python_worker(self) -> SandboxWorker:
-        """Start a Python worker; it loads Pyodide in its own process and announces ready when warm."""
-        argv = build_deno_python_argv(
-            pyodide_dir=require_pyodide_dir(),
-            memory_limit_bytes=self._python_memory_limit_bytes,
-        )
+        """Start a Python worker; it loads Pyodide in its own process while it waits to be used."""
+        pyodide_dir = require_pyodide_dir()
         return SandboxWorker(
-            argv=argv,
-            network_allowlist=(),
-            announces_ready=True,
-            resource_limits=WorkerResourceLimits(
-                open_files=256,
-                cpu_seconds=_PYTHON_WORKER_CPU_SECONDS,
-                data_bytes=self._python_memory_limit_bytes + _PYTHON_WORKER_DATA_HEADROOM_BYTES,
-            ),
+            process_memory_mb=self._python_memory_limit_mb + _PROCESS_MEMORY_HEADROOM_MB,
+            bundle_path=python_runner_bundle_path(pyodide_dir),
+            pyodide_dir=pyodide_dir,
+            memory_limit_bytes=self._python_memory_limit_mb * 1024 * 1024,
+            startup_timeout=self._python_startup_timeout,
         )
 
     def _take_python_worker(self, tenant_id: str) -> SandboxWorker:
@@ -408,58 +231,6 @@ class SandboxWorkerPool:
         if len(self._python_spares) + self._python_running >= self._max_python_workers:
             return
         self._python_spares[tenant_id] = self._spawn_python_worker()
-
-    def _mark_active(self, key: WorkerPoolKey) -> None:
-        self._active_workers[key] = self._active_workers.get(key, 0) + 1
-
-    def _mark_inactive(self, key: WorkerPoolKey) -> None:
-        count = self._active_workers.get(key, 0)
-        if count <= 1:
-            self._active_workers.pop(key, None)
-        else:
-            self._active_workers[key] = count - 1
-        if not self._active_workers:
-            self._active_condition.notify_all()
-
-    def invoke(
-        self,
-        *,
-        tenant_id: str,
-        source: str,
-        source_hash: str,
-        export_name: str,
-        args: dict[str, Any],
-        param_names: list[str],
-        network_allowlist: list[str] | tuple[str, ...],
-        timeout: float,
-        host_bridge: SandboxHostBridge | None = None,
-    ) -> Any:
-        resolved_tenant_id = _require_tenant_id(tenant_id)
-        hosts = tuple(host.strip().lower() for host in network_allowlist if host.strip())
-        key = WorkerPoolKey(tenant_id=resolved_tenant_id, source_hash=source_hash, network_allowlist=hosts)
-        with self._active_condition:
-            if self._shutting_down:
-                raise RuntimeError("Sandbox worker pool is shutting down")
-            # Acquisition and active marking share the shutdown condition lock:
-            # shutdown() cannot close a just-acquired worker before it is counted.
-            worker = self._acquire_worker(
-                key=key,
-                source=source,
-            )
-            self._mark_active(key)
-        try:
-            return worker.invoke(
-                export_name=export_name,
-                args=args,
-                param_names=param_names,
-                timeout=timeout,
-                host_bridge=host_bridge,
-            )
-        finally:
-            with self._active_condition:
-                self._mark_inactive(key)
-                if self._workers.get(key) is worker and not worker.is_running():
-                    del self._workers[key]
 
     def run_python(
         self,
@@ -499,20 +270,12 @@ class SandboxWorkerPool:
         if self._eviction_thread.is_alive():
             self._eviction_thread.join(timeout=2.0)
         with self._active_condition:
-            while self._active_workers or self._python_running:
+            while self._python_running:
                 self._active_condition.wait(timeout=0.1)
-            workers = list(self._workers.values())
-            self._workers.clear()
             spares = list(self._python_spares.values())
             self._python_spares.clear()
-            bundle_dirs = list(self._bundle_dirs.values())
-            self._bundle_dirs.clear()
-        for worker in workers:
-            worker.close()
         for spare in spares:
             spare.discard()
-        for bundle_dir in bundle_dirs:
-            shutil.rmtree(bundle_dir, ignore_errors=True)
 
 
 def _require_tenant_id(tenant_id: str | None) -> str:
@@ -542,8 +305,9 @@ async def shutdown_sandbox_worker_pool() -> None:
 
 
 __all__ = [
-    "SandboxWorker",
     "SandboxWorkerPool",
+    "SandboxWorkerProtocolError",
+    "SandboxWorkerTimeoutError",
     "get_sandbox_worker_pool",
     "shutdown_sandbox_worker_pool",
 ]

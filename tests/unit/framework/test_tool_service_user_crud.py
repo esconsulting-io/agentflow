@@ -96,7 +96,7 @@ def _tool_data(*, source: str = "custom", version: int = 1) -> ToolData:
         function_code=_JS_FUNCTION,
         configuration={
             "secure_execution": True,
-            "sandbox_mode": "deno",
+            "sandbox_mode": "sugarbun",
             "export_name": "custom_lookup",
             "client_dependencies": ["example_crm"],
         },

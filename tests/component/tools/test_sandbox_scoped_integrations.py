@@ -1,4 +1,4 @@
-"""Exercise scoped integration authorization through the real Deno worker RPC."""
+"""Exercise scoped integration authorization through real SugarBun worker host calls."""
 
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -13,7 +13,7 @@ from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
 from framework.models.executable import EventType
 from framework.services.tool_service import ToolData, tool_runtime_from_data
 from framework.tools.runtime_context import build_tool_runtime_context
-from framework.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
+from framework.tools.sandbox.sugarbun_pool import shutdown_sugarbun_worker_pool
 
 
 def _workspace_key(fields: dict[str, str]) -> WorkspaceApiKey:
@@ -71,7 +71,7 @@ export async function scoped_read() {{
             source="toolkit",
             configuration={
                 "secure_execution": True,
-                "sandbox_mode": "deno",
+                "sandbox_mode": "sugarbun",
                 "export_name": "scoped_read",
                 "param_names": [],
                 "args_schema": {"type": "object", "properties": {}},
@@ -82,7 +82,7 @@ export async function scoped_read() {{
     previous_principal = get_auth_principal()
     tenant_token = current_tenant_id.set(tenant_id)
     try:
-        # Reuse the same tool and warm Deno worker across sibling scopes.
+        # Reuse the same tool and warm worker across sibling scopes.
         for scope_type, enabled in [("hq", False), ("account", True), ("account", False)]:
             scope_id = str(uuid4())
             principal = AuthenticatedPrincipal(
@@ -130,4 +130,4 @@ export async function scoped_read() {{
     finally:
         set_auth_principal(previous_principal)
         current_tenant_id.reset(tenant_token)
-        await shutdown_sandbox_worker_pool()
+        await shutdown_sugarbun_worker_pool()

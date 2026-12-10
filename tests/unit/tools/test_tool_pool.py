@@ -18,11 +18,9 @@ def reset_tool_pools():
 
 
 def _reset_pool_globals() -> None:
-    for executor in (tool_pool._tool_executor, tool_pool._sandbox_tool_executor):
-        if isinstance(executor, ThreadPoolExecutor):
-            executor.shutdown(wait=False, cancel_futures=True)
+    if isinstance(tool_pool._tool_executor, ThreadPoolExecutor):
+        tool_pool._tool_executor.shutdown(wait=False, cancel_futures=True)
     tool_pool._tool_executor = None
-    tool_pool._sandbox_tool_executor = None
 
 
 class _FakeExecutor:
@@ -39,33 +37,19 @@ class _FakeExecutor:
         self.shutdown_calls.append((wait, cancel_futures))
 
 
-@pytest.mark.parametrize(
-    ("accessor_name", "constant_name", "expected_workers", "thread_name_prefix"),
-    [
-        ("get_tool_executor", "TOOL_THREADPOOL_MAX_WORKERS", 7, "tool"),
-        ("get_sandbox_tool_executor", "SANDBOX_TOOL_THREADPOOL_MAX_WORKERS", 3, "sandbox-tool"),
-    ],
-)
-def test_tool_pool_singletons_use_configured_env_sizing(
-    monkeypatch,
-    accessor_name: str,
-    constant_name: str,
-    expected_workers: int,
-    thread_name_prefix: str,
-):
+def test_tool_pool_singleton_uses_configured_env_sizing(monkeypatch):
     _FakeExecutor.created = []
     monkeypatch.setattr(tool_pool, "ThreadPoolExecutor", _FakeExecutor)
-    monkeypatch.setattr(tool_pool, constant_name, expected_workers)
+    monkeypatch.setattr(tool_pool, "TOOL_THREADPOOL_MAX_WORKERS", 7)
 
-    executor = getattr(tool_pool, accessor_name)()
+    executor = tool_pool.get_tool_executor()
 
     assert executor is _FakeExecutor.created[0]
-    assert executor.max_workers == expected_workers
-    assert executor.thread_name_prefix == thread_name_prefix
+    assert executor.max_workers == 7
+    assert executor.thread_name_prefix == "tool"
 
 
-@pytest.mark.parametrize("accessor_name", ["get_tool_executor", "get_sandbox_tool_executor"])
-def test_lazy_tool_pool_singletons_are_threadsafe(monkeypatch, accessor_name: str):
+def test_lazy_tool_pool_singleton_is_threadsafe(monkeypatch):
     _FakeExecutor.created = []
     monkeypatch.setattr(tool_pool, "ThreadPoolExecutor", _FakeExecutor)
 
@@ -74,7 +58,7 @@ def test_lazy_tool_pool_singletons_are_threadsafe(monkeypatch, accessor_name: st
 
     def access_pool() -> None:
         barrier.wait()
-        results.append(getattr(tool_pool, accessor_name)())
+        results.append(tool_pool.get_tool_executor())
 
     threads = [threading.Thread(target=access_pool) for _ in range(16)]
     for thread in threads:
@@ -88,12 +72,10 @@ def test_lazy_tool_pool_singletons_are_threadsafe(monkeypatch, accessor_name: st
 
 async def test_shutdown_resets_tool_pool_singletons():
     native = tool_pool.get_tool_executor()
-    sandbox = tool_pool.get_sandbox_tool_executor()
 
     await tool_pool.shutdown_tool_pools(timeout=1.0)
 
     assert tool_pool.get_tool_executor() is not native
-    assert tool_pool.get_sandbox_tool_executor() is not sandbox
 
 
 async def test_shutdown_timeout_does_not_block_event_loop():

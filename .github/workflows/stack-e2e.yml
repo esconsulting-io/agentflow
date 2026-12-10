@@ -171,14 +171,11 @@ jobs:
           uv sync --locked
           (cd candidate && uv sync --locked)
 
-      - name: Set up Deno
-        uses: denoland/setup-deno@v2
+      - name: Install the candidate's SugarBun sandbox
+        uses: ./.github/actions/install-sugarbun
         with:
-          deno-version: 2.8.3
-          cache: false
-
-      - name: Export Deno runtime path
-        run: echo "AGENTFLOW_DENO_PATH=$(command -v deno)" >> "$GITHUB_ENV"
+          python: candidate/.venv/bin/python
+          ref-file: candidate/sandbox/sugarbun.ref
 
       - name: Use the candidate's harness and suite lists
         # The candidate's own runner, suite lists and stack harness, so a PR's new or changed e2e tests run on that

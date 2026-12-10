@@ -1,10 +1,8 @@
-"""Python host bridge handlers for Deno sandbox tools."""
+"""Python host bridge handlers for sandbox tool host calls."""
 
 from __future__ import annotations
 
-import asyncio
 import base64
-from concurrent import futures
 from dataclasses import dataclass
 import json
 from typing import Any, Literal
@@ -27,28 +25,24 @@ class SandboxHostContext:
     tool_name: str
     tenant_id: str
     source_identity: SandboxSourceIdentity | None = None
-    runtime: Literal["deno", "sugarbun"] = "deno"
+    runtime: Literal["deno", "sugarbun"] = "sugarbun"
 
 
 logger = get_logger()
 
-_HOST_RPC_TIMEOUT_SECONDS = 30.0
-
 
 class SandboxHostBridge:
-    """Resolve host RPC requests from a running Deno sandbox worker."""
+    """Answer host calls from a running sandbox worker."""
 
     def __init__(
         self,
         context: SandboxHostContext,
         *,
         integration_dependencies: tuple[IntegrationToolDependency, ...] = (),
-        event_loop: asyncio.AbstractEventLoop | None = None,
         network_allowlist: tuple[str, ...] = (),
     ) -> None:
         self._context = context
         self._dependencies = integration_dependencies
-        self._event_loop = event_loop
         self._network_allowlist = network_allowlist
         self._resolved_secrets: set[str] = set()
 
@@ -64,7 +58,6 @@ class SandboxHostBridge:
         configuration: dict[str, Any],
         *,
         tenant_id: str,
-        event_loop: asyncio.AbstractEventLoop | None = None,
         source_identity: SandboxSourceIdentity | None = None,
     ) -> SandboxHostBridge:
         """Build a bridge scoped to one tool's persisted sandbox configuration."""
@@ -75,34 +68,8 @@ class SandboxHostBridge:
                 source_identity=source_identity,
             ),
             integration_dependencies=integration_dependencies_from_configuration(tool_name, configuration),
-            event_loop=event_loop,
             network_allowlist=tuple(configuration.get("network_allowlist", ())),
         )
-
-    def handle(self, method: str, params: dict[str, Any] | None) -> Any:
-        """Run a host RPC from a sandbox worker thread.
-
-        Sandbox tools execute on a dedicated thread pool, but integration
-        credential resolution uses the tenant asyncpg pool bound to the
-        application's event loop, so ``handle_async`` is scheduled back onto
-        ``event_loop``. A bridge without a running application loop is a
-        wiring error: a fresh loop would use pool connections bound to
-        another loop.
-        """
-        loop = self._event_loop
-        if loop is None or not loop.is_running():
-            raise ToolError(
-                "Sandbox host RPC needs the application event loop",
-                tool_name=self._context.tool_name,
-                is_retryable=False,
-                error_type="SANDBOX_HOST_ERROR",
-            )
-        future = asyncio.run_coroutine_threadsafe(self.handle_async(method, params or {}), loop)
-        try:
-            return future.result(timeout=_HOST_RPC_TIMEOUT_SECONDS)
-        except futures.TimeoutError as exc:
-            future.cancel()
-            raise TimeoutError(f"Sandbox host RPC {method!r} timed out after {_HOST_RPC_TIMEOUT_SECONDS}s") from exc
 
     async def handle_async(self, method: str, params: dict[str, Any]) -> Any:
         if method == "http.request":

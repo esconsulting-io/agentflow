@@ -388,11 +388,35 @@ jobs:
       - name: Check extension, transport, streaming and tool type contracts
         run: uv run pyright --project pyright-contracts.json
 
+  # Builds the pinned SugarBun wheel once into the cache the test jobs restore (.github/actions/install-sugarbun).
+  sugarbun-wheel:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          version: "0.13.4"
+
+      - name: Create a throwaway interpreter for the install check
+        run: python3 -m venv "$RUNNER_TEMP/sugarbun-check"
+
+      - uses: ./.github/actions/install-sugarbun
+        with:
+          python: ${{ runner.temp }}/sugarbun-check/bin/python
+
   # tests/unit and tests/component in ONE job across pytest-xdist workers: one environment sync and one check
   # instead of a shard matrix. These tests use no services, so workers share nothing but the machine.
   test-unit:
     name: test / unit
-    needs: changes
+    needs: [changes, sugarbun-wheel]
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-8' || 'ubuntu-latest' }}
     timeout-minutes: 20
@@ -445,7 +469,7 @@ jobs:
   # its own redis-server (scripts/ci_worker_isolation.py), so workers share no state.
   test-integration:
     name: test / integration
-    needs: changes
+    needs: [changes, sugarbun-wheel]
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-30' || 'ubuntu-latest' }}
     timeout-minutes: 30
@@ -593,7 +617,7 @@ jobs:
         run: uv run python scripts/check_alembic_autogenerate.py
 
   test:
-    needs: [changes, test-unit, test-integration]
+    needs: [changes, sugarbun-wheel, test-unit, test-integration]
     if: ${{ always() && needs.changes.outputs.code != 'false' }}
     name: test
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}

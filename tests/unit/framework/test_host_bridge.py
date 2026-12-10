@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock
 
@@ -155,31 +154,6 @@ async def test_host_bridge_returns_declared_integration_credentials(monkeypatch:
     assert credentials == {"api_key_id": "key-id", "secret_key": "secret"}
 
 
-async def test_host_bridge_handle_dispatches_to_running_event_loop_from_worker_thread(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Sandbox worker threads must not call asyncio.run() against loop-bound DB pools."""
-    monkeypatch.setattr(
-        "framework.tools.sandbox.host_bridge.resolve_tenant_workspace_api_key",
-        AsyncMock(return_value=_workspace_key({"api_key_id": "key-id", "secret_key": "secret"})),
-    )
-
-    loop = asyncio.get_running_loop()
-    bridge = SandboxHostBridge.from_tool_configuration(
-        "customer_quote",
-        {"integration_dependencies": [{"integration_id": "alpaca", "mode": "required"}]},
-        tenant_id="tenant-1",
-        event_loop=loop,
-    )
-
-    credentials = await asyncio.to_thread(
-        bridge.handle,
-        "integration.credential",
-        {"integration_id": "alpaca"},
-    )
-    assert credentials == {"api_key_id": "key-id", "secret_key": "secret"}
-
-
 @pytest.mark.parametrize("reference", ["3612cdfe-9e6c-4396-97ef-499012fc1974", "customer_api"])
 async def test_declared_custom_api_resolves_only_its_tenant_credentials(
     monkeypatch: pytest.MonkeyPatch, reference
@@ -315,10 +289,3 @@ async def test_custom_api_bridge_fails_before_secret_lookup(monkeypatch: pytest.
     keys.assert_not_called()
     if not declared:
         service.get_runtime_definition.assert_not_called()
-
-
-def test_host_bridge_without_the_application_loop_refuses_instead_of_starting_one() -> None:
-    bridge = SandboxHostBridge(SandboxHostContext(tool_name="customer_quote", tenant_id="tenant-a"))
-
-    with pytest.raises(ToolError, match="application event loop"):
-        bridge.handle("http.request", {})

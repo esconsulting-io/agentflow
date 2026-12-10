@@ -8,8 +8,7 @@ without them still succeeds.
 
 Call the ``require_*`` helpers from a test, fixture, or helper body. Modules
 that gate every test on a binary declare it with
-``pytest.mark.usefixtures("deno_executable")`` (or ``deno_sandbox_runtime`` /
-``pyodide_assets``) after importing the fixture.
+``pytest.mark.usefixtures("sugarbun_runtime")`` (or ``pyodide_assets``) after importing the fixture.
 """
 
 from __future__ import annotations
@@ -62,33 +61,21 @@ def require_binary(name: str, purpose: str) -> str:
     return path
 
 
-def require_deno_executable() -> str:
-    """Return the Deno binary the sandbox resolves; fail the test when it is absent."""
-    from framework.tools.sandbox.deno_argv import deno_executable_ready, resolve_deno_path
+def require_sugarbun_runtime() -> None:
+    """Fail the test when the SugarBun binding or its CLI is not installed."""
+    from framework.tools.sandbox.sugarbun_sdk import sugarbun_runtime_ready
 
-    if not deno_executable_ready():
+    if not sugarbun_runtime_ready():
         _missing(
-            f"Deno executable not found at {resolve_deno_path()!r}. Set AGENTFLOW_DENO_PATH to a Deno binary "
-            "(CI installs one through .github/actions/test-environment)."
+            "the SugarBun sandbox is unavailable. Install the sugarbun wheel built from the commit in "
+            "sandbox/sugarbun.ref (CI builds it through .github/actions/checkout-sugarbun)."
         )
-    return resolve_deno_path()
 
 
 @pytest.fixture
-def deno_executable() -> str:
-    """The Deno binary sandbox tool discovery and parsing shell out to."""
-    return require_deno_executable()
-
-
-@pytest.fixture
-def deno_sandbox_runtime() -> None:
-    """Deno plus the sandbox runner entry point the Deno executor runs."""
-    from framework.tools.sandbox.deno_argv import resolve_runner_entry
-
-    require_deno_executable()
-    entry = resolve_runner_entry()
-    if not os.path.isfile(entry):
-        _missing(f"the Deno sandbox runner entry {entry!r} does not exist; set AGENTFLOW_SANDBOX_RUNNER_ENTRY.")
+def sugarbun_runtime() -> None:
+    """The SugarBun binding and CLI that tool discovery, bundling and execution use."""
+    require_sugarbun_runtime()
 
 
 @pytest.fixture

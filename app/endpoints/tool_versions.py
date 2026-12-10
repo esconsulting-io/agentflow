@@ -149,7 +149,7 @@ async def restore_tool_version(
     current_user: tools.CurrentUser,
 ) -> tools.ToolDetail:
     document = await get_tool_version(tool_id, revision, current_user)
-    if document.configuration.get("sandbox_mode") != "deno" or document.function_code is None:
+    if document.configuration.get("sandbox_mode") != "sugarbun" or document.function_code is None:
         raise ApiError(
             409,
             ErrorCode.TOOL_VERSION_RUNTIME_UNSUPPORTED,
@@ -158,7 +158,7 @@ async def restore_tool_version(
     try:
         patch = tools.ToolUpdateRequest.model_validate(
             {
-                **document.configuration,
+                **{key: value for key, value in document.configuration.items() if key != "sandbox_mode"},
                 "description": document.description,
                 "function_code": document.function_code,
                 "expected_revision": request.expected_revision,

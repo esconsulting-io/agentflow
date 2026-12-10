@@ -632,23 +632,21 @@ def test_zero_goal_job_retry_budget_refuses_startup_before_a_failed_wake_is_stra
     assert "GOAL_BACKGROUND_JOB_MAX_ATTEMPTS must be a positive integer" in result.stderr
 
 
-@pytest.mark.parametrize("setting", ["TOOL_THREADPOOL_MAX_WORKERS", "SANDBOX_TOOL_THREADPOOL_MAX_WORKERS"])
 @pytest.mark.parametrize("value", ["0", "-1"])
-def test_invalid_tool_pool_size_refuses_startup_before_first_tool_dispatch(setting, value):
-    result = _import_with_env("import config.settings", **{setting: value})
+def test_invalid_tool_pool_size_refuses_startup_before_first_tool_dispatch(value):
+    result = _import_with_env("import config.settings", TOOL_THREADPOOL_MAX_WORKERS=value)
     assert result.returncode != 0
-    assert f"{setting} must be a positive integer" in result.stderr
+    assert "TOOL_THREADPOOL_MAX_WORKERS must be a positive integer" in result.stderr
 
 
-def test_explicit_tool_pool_sizes_allow_native_and_sandbox_dispatch():
+def test_explicit_tool_pool_size_allows_native_dispatch():
+    # Sandboxed JavaScript runs on async SugarBun workers, so it takes no thread from this pool.
     result = _import_with_env(
-        "from config.settings import TOOL_THREADPOOL_MAX_WORKERS, SANDBOX_TOOL_THREADPOOL_MAX_WORKERS; "
-        "from framework.tools.tool_pool import get_tool_executor, get_sandbox_tool_executor; "
-        "assert (TOOL_THREADPOOL_MAX_WORKERS, SANDBOX_TOOL_THREADPOOL_MAX_WORKERS) == (7, 3); "
-        "assert get_tool_executor().submit(lambda: 'native').result(timeout=2) == 'native'; "
-        "assert get_sandbox_tool_executor().submit(lambda: 'sandbox').result(timeout=2) == 'sandbox'",
+        "from config.settings import TOOL_THREADPOOL_MAX_WORKERS; "
+        "from framework.tools.tool_pool import get_tool_executor; "
+        "assert TOOL_THREADPOOL_MAX_WORKERS == 7; "
+        "assert get_tool_executor().submit(lambda: 'native').result(timeout=2) == 'native'",
         TOOL_THREADPOOL_MAX_WORKERS="7",
-        SANDBOX_TOOL_THREADPOOL_MAX_WORKERS="3",
     )
     assert result.returncode == 0, result.stderr
 

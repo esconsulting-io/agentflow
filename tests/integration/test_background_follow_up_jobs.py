@@ -442,7 +442,7 @@ async def test_retry_after_pre_tool_text_finishes_the_interrupted_root_turn(comp
                 name=tool_name,
                 source="custom",
                 function_code=f"export function {tool_name}() {{\n  return {{ state: 'complete' }};\n}}\n",
-                configuration={"sandbox_mode": "deno", "export_name": tool_name},
+                configuration={"sandbox_mode": "sugarbun", "export_name": tool_name},
             )
         )
         await session.commit()

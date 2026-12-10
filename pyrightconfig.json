@@ -13,6 +13,7 @@
     "**/node_modules",
     "**/.venv",
     ".worktrees",
+    ".sugarbun-source",
     "build",
     "dist",
     "tests",
