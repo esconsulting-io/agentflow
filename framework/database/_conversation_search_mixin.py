@@ -308,7 +308,7 @@ class _ConversationSearchMixin(ConversationSearchHost):
         Exact current-conversation search returns several part-level anchors
         so separated matching turns can each be reconstructed.
 
-        Conversation-level filters (``c.is_active``, grant scope,
+        Conversation-level filters (``c.archived_at IS NULL``, grant scope,
         agent scope, origin-type exclude) are pushed into the FTS JOIN so PG can
         skip ranking parts from conversations the caller isn't allowed to
         see and so rows returned to the caller already match the visibility
@@ -364,7 +364,7 @@ class _ConversationSearchMixin(ConversationSearchHost):
                       AND (cp.status IS NULL OR cp.status != 'pending_reflection')
                       AND {search_vector_sql} @@ {FTS_QUERY_TSQUERY_SQL}
                       AND ts_rank({search_vector_sql}, {FTS_QUERY_TSQUERY_SQL}) >= CAST(:min_score AS double precision)
-                      AND c.is_active = TRUE
+                      AND c.archived_at IS NULL
                       AND (
                           CAST(:scope_partition_key AS TEXT) IS NULL
                           OR c.scope_partition_key = :scope_partition_key

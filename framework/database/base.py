@@ -417,7 +417,8 @@ class ConversationData(BaseModel):
     last_message_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
-    is_active: bool = True
+    # NULL = live; set when the owner archives the conversation.
+    archived_at: datetime | None = None
     replay_version: int = 0
     append_seq: int = 0
     structural_version: int = 0
@@ -431,6 +432,11 @@ class ConversationData(BaseModel):
     access_level: ConversationGrantAccessLevel | None = None
     access_grants: list["ConversationGrantData"] = Field(default_factory=list)
     context_refs: list["ConversationContextRefData"] = Field(default_factory=list)
+
+    @property
+    def is_active(self) -> bool:
+        """The conversation is live (not archived); the wire's ``is_active`` field."""
+        return self.archived_at is None
 
 
 class ConversationGrantData(BaseModel):

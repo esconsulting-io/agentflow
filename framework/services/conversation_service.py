@@ -372,7 +372,6 @@ class ConversationService:
             creation_scope=current_runtime_creation_scope(get_current_tenant(), partition),
             created_at=now,
             updated_at=now,
-            is_active=True,
             access_grants=ConversationService._build_access_grant_rows(conversation_id, access_grants),
             context_refs=ConversationService._build_context_ref_rows(conversation_id, context_refs),
         )
@@ -532,7 +531,7 @@ class ConversationService:
         conversation_id: str,
         title: str | None = None,
         metadata: JsonObject | None = None,
-        is_active: bool | None = None,
+        archived: bool | None = None,
         agent_id: str | None = None,
         return_updated: bool = True,
     ) -> ConversationData | None:
@@ -551,8 +550,8 @@ class ConversationService:
         scalar_updates: dict[str, Any] = {}
         if title is not None:
             scalar_updates["title"] = title
-        if is_active is not None:
-            scalar_updates["is_active"] = is_active
+        if archived is not None:
+            scalar_updates["archived_at"] = Conversation.archived_at_update(archived)
         if agent_id is not None:
             scalar_updates["agent_id"] = agent_id
 

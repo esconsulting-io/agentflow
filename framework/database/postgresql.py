@@ -480,7 +480,7 @@ class PostgreSQLDatabase(
         Evaluation conversations stay out of every list unless the query names them: by the evaluation owner (the
         evals route) or by exact conversation id (the running turn searching its own conversation).
         """
-        filters: list[Any] = [Conversation.is_active]
+        filters: list[Any] = [Conversation.live()]
         if created_from is not None:
             filters.append(Conversation.created_at >= created_from)
         if created_before is not None:
@@ -605,7 +605,7 @@ class PostgreSQLDatabase(
                     else None,
                     created_at=conversation.created_at,
                     updated_at=conversation.updated_at,
-                    is_active=conversation.is_active,
+                    archived_at=conversation.archived_at,
                     replay_version=conversation.replay_version,
                 )
                 session.add(db_conversation)
@@ -840,15 +840,10 @@ class PostgreSQLDatabase(
                 db_conversation.updated_at = utc_now_aware()
 
                 await session.commit()
+                await session.refresh(db_conversation)  # an archive writes archived_at as a SQL expression
                 await notify_conversation_stream_changed(conversation_id)
-                has_busy = await self._conversation_has_active_agent_run(
-                    session,
-                    conversation_id,
-                )
-                return self._conversation_to_data(
-                    db_conversation,
-                    has_active_generation=has_busy,
-                )
+                has_busy = await self._conversation_has_active_agent_run(session, conversation_id)
+                return self._conversation_to_data(db_conversation, has_active_generation=has_busy)
 
         except SQLAlchemyError as e:
             e.add_note(f"Failed to update conversation {conversation_id}")
@@ -1012,7 +1007,6 @@ class PostgreSQLDatabase(
                     creation_scope=parent.creation_scope,
                     created_at=now,
                     updated_at=now,
-                    is_active=True,
                 )
                 session.add(child)
                 session.add(
@@ -3407,7 +3401,7 @@ class PostgreSQLDatabase(
         scope_partition_key: str | None = None,
     ) -> list[Any]:
         filters: list[Any] = [
-            Conversation.is_active,
+            Conversation.live(),
             ArtifactInstance.conversation_id == Conversation.id,
             ArtifactInstance.draft_owner_call_id.is_(None),
             self._conversation_grant_exists(user_id=user_id, required_access_level="viewer"),
@@ -5397,7 +5391,7 @@ class PostgreSQLDatabase(
             last_message_at=db_conversation.last_message_at,
             created_at=db_conversation.created_at,
             updated_at=db_conversation.updated_at,
-            is_active=db_conversation.is_active,
+            archived_at=db_conversation.archived_at,
             replay_version=db_conversation.replay_version,
             append_seq=db_conversation.append_seq,
             structural_version=db_conversation.structural_version,

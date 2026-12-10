@@ -517,7 +517,7 @@ class _GrantsMixin(GrantsHost):
                 now = utc_now_aware()
                 access_stmt = select(Conversation.id).where(
                     Conversation.id == conversation_id,
-                    Conversation.is_active,
+                    Conversation.live(),
                     Conversation.scope_partition_key.is_not_distinct_from(scope_partition_key),
                     self._conversation_grant_exists(user_id=user_id, required_access_level="viewer"),
                 )

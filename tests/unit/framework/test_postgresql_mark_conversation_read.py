@@ -157,7 +157,7 @@ async def test_verify_conversation_access_ignores_soft_delete_filter():
     assert result is True
     sql = str(captured["access_stmt"])
     assert "conversation_grants" in sql
-    assert "conversations.is_active" not in sql
+    assert "conversations.archived_at" not in sql
 
 
 async def test_conversation_exists_ignores_soft_delete_filter():
@@ -170,7 +170,7 @@ async def test_conversation_exists_ignores_soft_delete_filter():
     assert result is True
     sql = str(captured["access_stmt"])
     assert "conversation_grants" not in sql
-    assert "conversations.is_active" not in sql
+    assert "conversations.archived_at" not in sql
 
 
 async def test_verify_conversation_access_requires_exact_runtime_partition_when_provided():

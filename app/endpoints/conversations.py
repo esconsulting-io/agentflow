@@ -4311,7 +4311,7 @@ async def update_conversation(
     await ConversationService.update_conversation(
         conversation_id,
         title=updates.title,
-        is_active=updates.is_active,
+        archived=None if updates.is_active is None else not updates.is_active,
         metadata=updates.metadata,
         return_updated=False,
     )

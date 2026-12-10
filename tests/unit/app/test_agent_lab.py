@@ -293,7 +293,6 @@ def test_agent_lab_experiment_and_candidate_classification_are_mutually_exclusiv
         title="Ambiguous Agent Lab row",
         origin_type=AGENT_LAB_ORIGIN_TYPE,
         metadata=_agent_lab_metadata(candidates=[]),
-        is_active=True,
         created_at=datetime.utcnow(),
         updated_at=datetime.utcnow(),
     )
@@ -504,7 +503,6 @@ def _mutation_conversation(
         metadata=payload,
         created_at=now,
         updated_at=now,
-        is_active=True,
     )
 
 
@@ -645,7 +643,6 @@ def test_conversation_to_session_reads_agent_lab_metadata():
             },
             created_at=now,
             updated_at=now,
-            is_active=True,
         ),
         _assignment_snapshots(**{"agent-main": 3, "agent-research": 4}),
         available_agent_ids={"agent-main", "agent-research"},
@@ -747,7 +744,6 @@ async def test_update_candidate_overrides_rejects_top_p_against_candidate_defaul
         ),
         created_at=now,
         updated_at=now,
-        is_active=True,
     )
     database = SimpleNamespace(
         get_agent=AsyncMock(return_value=SimpleNamespace(llm_config={"model": "openai/gpt-5.4-mini"}))
@@ -819,7 +815,6 @@ async def test_update_candidate_overrides_validates_top_p_against_effective_tena
         ),
         created_at=now,
         updated_at=now,
-        is_active=True,
     )
     database = SimpleNamespace(
         get_agent=AsyncMock(return_value=SimpleNamespace(llm_config={"model": "openai/gpt-5.4-mini"}))
@@ -893,7 +888,6 @@ async def test_update_candidate_overrides_rejects_candidate_outside_session(monk
         ),
         created_at=now,
         updated_at=now,
-        is_active=True,
     )
     serve_agent_lab_sessions(monkeypatch, conversation)
     update_conversation = AsyncMock()
@@ -930,7 +924,6 @@ def test_malformed_stored_lab_record_reports_a_conflict():
                 metadata={"agent_lab": "bad metadata shape"},
                 created_at=now,
                 updated_at=now,
-                is_active=True,
             ),
             {},
             available_agent_ids=set(),
@@ -949,7 +942,6 @@ def test_agent_lab_should_auto_title_stops_after_generated_title():
         metadata=_agent_lab_metadata(title_mode="auto", candidates=[]),
         created_at=now,
         updated_at=now,
-        is_active=True,
     )
 
     assert _agent_lab_should_auto_title(conversation) is False
@@ -1290,7 +1282,6 @@ async def test_get_session_exposes_terminal_lane_run_without_assistant_reply(
         ),
         created_at=now,
         updated_at=now,
-        is_active=True,
     )
     message_part = SimpleNamespace(
         id="part_one",
@@ -1451,7 +1442,6 @@ async def test_create_message_returns_timezone_aware_created_at(
         },
         created_at=now,
         updated_at=now,
-        is_active=True,
     )
     add_system_event_part = AsyncMock(return_value=SimpleNamespace(started_at=datetime(2026, 1, 1)))
 
@@ -1603,7 +1593,6 @@ async def test_create_message_schedules_title_generation_for_default_session(mon
         },
         created_at=now,
         updated_at=now,
-        is_active=True,
     )
     generated_titles = []
     scheduled = []
@@ -1696,7 +1685,6 @@ async def test_create_message_keeps_manual_title(monkeypatch):
         },
         created_at=now,
         updated_at=now,
-        is_active=True,
     )
 
     add_system_event_part = AsyncMock(return_value=SimpleNamespace(started_at=datetime(2026, 1, 1)))
@@ -1734,7 +1722,6 @@ async def test_create_message_rejects_invalid_lane_count_before_persisting(monke
         },
         created_at=now,
         updated_at=now,
-        is_active=True,
     )
     add_system_event_part = AsyncMock(return_value=SimpleNamespace(started_at=datetime(2026, 1, 1)))
 
@@ -1775,7 +1762,6 @@ async def test_require_agent_lab_session_rejects_non_agent_lab_origin(monkeypatc
             title="Regular Chat",
             origin_type="user_chat",
             metadata={},
-            is_active=True,
             created_at=datetime.utcnow(),
             updated_at=datetime.utcnow(),
         )
@@ -1805,7 +1791,6 @@ async def test_require_agent_lab_session_rejects_agent_lab_child_metadata(monkey
                     AGENT_LAB_CANDIDATE_ID_KEY: "agent-research",
                 }
             },
-            is_active=True,
             created_at=datetime.utcnow(),
             updated_at=datetime.utcnow(),
         )
@@ -2015,7 +2000,6 @@ async def test_update_candidate_overrides_validates_reasoning_and_preserves_type
         ),
         created_at=now,
         updated_at=now,
-        is_active=True,
     )
     database = SimpleNamespace(
         get_agent=AsyncMock(return_value=SimpleNamespace(llm_config={"model": "xai/grok-4-1-fast-non-reasoning"}))

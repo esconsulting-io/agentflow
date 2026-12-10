@@ -189,7 +189,6 @@ async def test_create_conversation_defaults_to_main_agent_db_id(monkeypatch) -> 
             owner_user_id="auth0|alice",
             created_at=datetime(2026, 1, 1, 0, 0, 0),
             updated_at=datetime(2026, 1, 1, 0, 0, 0),
-            is_active=True,
             metadata={},
         )
     )
@@ -237,7 +236,6 @@ async def test_create_conversation_accepts_explicit_agent_id_before_persisting(m
             owner_user_id="auth0|alice",
             created_at=datetime(2026, 1, 1, 0, 0, 0),
             updated_at=datetime(2026, 1, 1, 0, 0, 0),
-            is_active=True,
             metadata={},
         )
     )
@@ -285,7 +283,6 @@ async def test_create_conversation_uses_default_agent_id_for_origin_dedupe(monke
                 owner_user_id="auth0|alice",
                 created_at=datetime(2026, 1, 1, 0, 0, 0),
                 updated_at=datetime(2026, 1, 1, 0, 0, 0),
-                is_active=True,
                 metadata={},
             ),
             True,

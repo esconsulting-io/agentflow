@@ -88,7 +88,6 @@ async def test_title_llm_uses_resolved_funder_at_provider_boundary(
         metadata={},
         created_at=now,
         updated_at=now,
-        is_active=True,
     )
     original = tenant_budget_context("tenant-a")
     async with tenant_context("tenant-a"):

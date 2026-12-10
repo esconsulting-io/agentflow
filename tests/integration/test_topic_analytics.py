@@ -21,10 +21,10 @@ async def test_topic_analytics_matches_explorer_without_double_counting():
                    ('analytics-b','B','Archived topic','admin',false,'#8E24AA')""")
         )
         await session.execute(
-            text("""INSERT INTO conversations(id,created_at,is_active,origin_type)
-            VALUES ('a','2026-01-05',true,'user_chat'), ('b','2026-01-11 23:59:59',true,'user_chat'),
-                   ('c','2026-01-19',true,'user_chat'), ('end','2026-01-26',true,'user_chat'),
-                   ('lab','2026-01-06',true,'agent_lab'), ('deleted','2026-01-06',false,'user_chat')""")
+            text("""INSERT INTO conversations(id,created_at,archived_at,origin_type)
+            VALUES ('a','2026-01-05',NULL,'user_chat'), ('b','2026-01-11 23:59:59',NULL,'user_chat'),
+                   ('c','2026-01-19',NULL,'user_chat'), ('end','2026-01-26',NULL,'user_chat'),
+                   ('lab','2026-01-06',NULL,'agent_lab'), ('deleted','2026-01-06','2026-01-07','user_chat')""")
         )
         await session.execute(
             text("""INSERT INTO conversation_topic_assignments(conversation_id,topic_id)
@@ -79,8 +79,8 @@ async def test_feedback_counts_visible_rated_responses_and_explorer_matches():
         for cid in ("positive", "negative", "mixed", "unrated", "unclassified"):
             await session.execute(
                 text("""
-                INSERT INTO conversations(id,created_at,is_active,origin_type)
-                VALUES (:id,'2026-01-05',true,'user_chat')
+                INSERT INTO conversations(id,created_at,origin_type)
+                VALUES (:id,'2026-01-05','user_chat')
             """),
                 {"id": cid},
             )
@@ -116,8 +116,8 @@ async def test_feedback_counts_visible_rated_responses_and_explorer_matches():
         )
         await session.execute(
             text("""
-            INSERT INTO conversations(id,created_at,is_active,origin_type,owner_user_id)
-            VALUES ('outside','2026-01-12',true,'user_chat','analytics-owner')
+            INSERT INTO conversations(id,created_at,origin_type,owner_user_id)
+            VALUES ('outside','2026-01-12','user_chat','analytics-owner')
         """)
         )
         await session.execute(
@@ -176,10 +176,7 @@ async def test_analytics_aggregates_totals_and_topics_in_one_lease_without_count
             {"id": topic_id},
         )
         await session.execute(
-            text(
-                "INSERT INTO conversations(id,created_at,origin_type,is_active) "
-                "VALUES(:id,'2050-01-03','user_chat',true)"
-            ),
+            text("INSERT INTO conversations(id,created_at,origin_type) VALUES(:id,'2050-01-03','user_chat')"),
             [{"id": ident} for ident in ids],
         )
         await session.execute(

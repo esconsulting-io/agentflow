@@ -814,7 +814,11 @@ class Conversation(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
     )
-    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, server_default=sa.true())
+    # NULL = live; set = archived by the owner (PATCH is_active=false), cleared again on unarchive. Deleting a
+    # conversation is a hard delete, not an archive. Migration 0503 keeps the legacy is_active column derived from it
+    # until the contract revision drops it; nothing reads or writes it.
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    legacy_is_active: Mapped[bool] = mapped_column("is_active", Boolean, nullable=False, server_default=sa.true())
     replay_version: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
     append_seq: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
     structural_version: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
@@ -861,6 +865,16 @@ class Conversation(Base):
     execution_metrics = orm_relationship("ExecutionMetric", back_populates="conversation", passive_deletes=True)
     attachments = orm_relationship("Attachment", back_populates="conversation", cascade="all, delete-orphan")
 
+    @classmethod
+    def live(cls) -> sa.ColumnElement[bool]:
+        """The one liveness predicate: a conversation is live until its owner archives it."""
+        return cls.archived_at.is_(None)
+
+    @classmethod
+    def archived_at_update(cls, archived: bool) -> sa.ColumnElement[datetime] | None:
+        """The ``archived_at`` to write: archiving keeps the first archive time; restoring clears it."""
+        return sa.func.coalesce(cls.archived_at, sa.func.now()) if archived else None
+
     # Indexes
     __table_args__ = (
         CheckConstraint("jsonb_typeof(extra_metadata) = 'object'", name="check_conversations_extra_metadata_object"),
@@ -884,6 +898,29 @@ class Conversation(Base):
         Index("idx_conversations_agent_id", "agent_id"),
         Index("idx_conversations_created_at", "created_at"),
         Index(
+            "idx_conversations_live_cursor",
+            sa.text("updated_at DESC"),
+            sa.text("id DESC"),
+            postgresql_where=sa.text("archived_at IS NULL"),
+        ),
+        Index(
+            "idx_conversations_live_partition_cursor",
+            "scope_partition_key",
+            sa.text("updated_at DESC"),
+            sa.text("id DESC"),
+            postgresql_where=sa.text("archived_at IS NULL"),
+        ),
+        Index(
+            "conversation_topic_live_eligible_idx",
+            "last_message_at",
+            "id",
+            postgresql_where=sa.text(
+                "archived_at IS NULL AND owner_user_id IS NOT NULL AND scope_partition_key IS NULL"
+            ),
+        ),
+        # The previous release lists and pages conversations through these; the contract revision drops them with
+        # is_active.
+        Index(
             "idx_conversations_cursor",
             sa.text("updated_at DESC"),
             sa.text("id DESC"),
@@ -902,7 +939,6 @@ class Conversation(Base):
             "id",
             postgresql_where=sa.text("is_active AND owner_user_id IS NOT NULL AND scope_partition_key IS NULL"),
         ),
-        Index("idx_conversations_is_active", "is_active"),
         Index("idx_conversations_owner_user_id", "owner_user_id"),
         Index("idx_conversations_owner_updated", "owner_user_id", "updated_at"),
         Index("idx_conversations_origin_type", "origin_type"),

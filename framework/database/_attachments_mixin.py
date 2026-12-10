@@ -371,7 +371,7 @@ class _AttachmentsMixin(AttachmentsHost):
                 Attachment.conversation_id.is_not(None),
                 exists().where(
                     Conversation.id == Attachment.conversation_id,
-                    Conversation.is_active,
+                    Conversation.live(),
                     scope_filter,
                     self._conversation_grant_exists(user_id=viewer_user_id, required_access_level="viewer"),
                 ),

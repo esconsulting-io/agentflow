@@ -204,7 +204,12 @@ async def test_first_model_topic_is_available_to_next_conversation(topic_convers
 
 @pytest.mark.parametrize(
     "change",
-    ["last_message_at=now()", "is_active=false", "scope_partition_key='automation:test'", "origin_type='system_chat'"],
+    [
+        "last_message_at=now()",
+        "archived_at=now()",
+        "scope_partition_key='automation:test'",
+        "origin_type='system_chat'",
+    ],
 )
 async def test_selection_and_claim_reject_ineligible_conversations(topic_conversation, change):
     await sql(f"UPDATE conversations SET {change} WHERE id=:id", id=topic_conversation)

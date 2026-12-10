@@ -235,7 +235,7 @@ current_maintenance_claim: ContextVar[MaintenanceClaim | None] = ContextVar("mai
 # excluded: a claim and a wake-up bind one user, the scan accepts any owned
 # conversation, and that is the only axis on which the three legitimately differ.
 _CLAIMABLE_WORK = (
-    "c.is_active AND ("
+    "c.archived_at IS NULL AND ("
     ":scoped_maintenance_enabled OR (c.scope_partition_key IS NULL AND ("
     "p.runtime_scope_snapshot IS NULL OR p.runtime_scope_snapshot = 'null'::jsonb "
     "OR p.runtime_scope_snapshot->'runtime_scope_path' = '[]'::jsonb"
@@ -301,7 +301,7 @@ _ENROLL_MAINTENANCE_SQL = """
         FROM conversation_parts part WHERE part.conversation_id = c.id
     ), CAST(:runtime_scope_snapshot AS jsonb), true
     FROM conversations c CROSS JOIN conversation_maintenance_epoch e
-    WHERE c.id = :conversation AND c.owner_user_id = :user AND c.is_active
+    WHERE c.id = :conversation AND c.owner_user_id = :user AND c.archived_at IS NULL
       AND (:scoped_maintenance_enabled OR c.scope_partition_key IS NULL)
       AND (NOT :allow_fresh_owner_activity OR
            c.scope_partition_key IS NOT DISTINCT FROM :current_scope_partition_key)
@@ -469,7 +469,7 @@ async def prepare_maintenance(claim: MaintenanceClaim, *, reviewed_parts: list[A
             WHERE p.conversation_id = :conversation AND p.operation = :operation
               AND p.claim_token = :token AND p.review_digest IS NULL
               AND p.claim_scope_partition_key IS NOT DISTINCT FROM :scope_partition
-              AND c.id = p.conversation_id AND c.owner_user_id = :user AND c.is_active
+              AND c.id = p.conversation_id AND c.owner_user_id = :user AND c.archived_at IS NULL
               AND c.scope_partition_key IS NOT DISTINCT FROM :scope_partition
             RETURNING p.claim_token
         """),
@@ -598,7 +598,7 @@ async def finish_maintenance(claim: MaintenanceClaim, *, completed_seq: int | No
                 FROM conversations c
                 WHERE p.conversation_id = :conversation AND p.operation = :operation
                   AND p.claim_token = :token AND p.completed_seq = :after_seq
-                  AND c.id = p.conversation_id AND c.owner_user_id = :user AND c.is_active
+                  AND c.id = p.conversation_id AND c.owner_user_id = :user AND c.archived_at IS NULL
                   AND c.scope_partition_key IS NOT DISTINCT FROM :scope_partition
                   AND p.claim_scope_partition_key IS NOT DISTINCT FROM :scope_partition
                   AND p.review_digest IS NOT DISTINCT FROM :digest
@@ -635,7 +635,7 @@ async def _execute_application_record(session: Any, claim: MaintenanceClaim, *, 
         text("""
             WITH live_conversation AS (
                 SELECT id FROM conversations
-                WHERE id = :conversation AND owner_user_id = :user AND is_active
+                WHERE id = :conversation AND owner_user_id = :user AND archived_at IS NULL
                   AND scope_partition_key IS NOT DISTINCT FROM :scope_partition
                 FOR SHARE
             )

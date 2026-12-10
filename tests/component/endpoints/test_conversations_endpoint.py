@@ -236,7 +236,7 @@ def _make_conversation(
         title=title,
         agent_id=agent_id,
         owner_user_id=owner_user_id,
-        is_active=is_active,
+        archived_at=None if is_active else now,
         metadata=metadata or {},
         created_at=now,
         updated_at=now,
@@ -4089,7 +4089,7 @@ def test_update_conversation_changes_title():
     assert body["title"] == "New Title"
     assert body["agent_id"] == updated.agent_id
     update_mock.assert_awaited_once_with(
-        "conv_upd", title="New Title", is_active=None, metadata=None, return_updated=False
+        "conv_upd", title="New Title", archived=None, metadata=None, return_updated=False
     )
     assert get_mock.await_args_list[-1].kwargs == {"user_id": _test_user().user_id}
 
@@ -4629,7 +4629,7 @@ def test_update_conversation_strips_title_whitespace():
     assert response.status_code == 200
     assert response.json()["title"] == "Trimmed Title"
     update_mock.assert_awaited_once_with(
-        "conv_upd", title="Trimmed Title", is_active=None, metadata=None, return_updated=False
+        "conv_upd", title="Trimmed Title", archived=None, metadata=None, return_updated=False
     )
 
 
@@ -5510,7 +5510,6 @@ def test_get_conversation_exposes_last_read_at_and_origin_fields():
         title="Origin",
         agent_id="agent_1",
         owner_user_id=canonical_test_user_id("auth0|user_test"),
-        is_active=True,
         metadata={"surface": "playground"},
         created_at=datetime.now(timezone.utc),
         updated_at=datetime.now(timezone.utc),

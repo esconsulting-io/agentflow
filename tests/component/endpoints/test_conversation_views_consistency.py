@@ -187,7 +187,6 @@ def test_timeline_and_llm_format_preserve_same_turn_causality():
         agent_id="agent_test",
         created_at=base_ts,
         updated_at=base_ts,
-        is_active=True,
         metadata={},
     )
 
@@ -331,7 +330,6 @@ def test_timeline_keeps_raw_user_text_while_llm_format_uses_persisted_turn_input
         agent_id="agent_test",
         created_at=base_ts,
         updated_at=base_ts,
-        is_active=True,
         metadata={},
     )
 

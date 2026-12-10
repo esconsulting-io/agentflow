@@ -156,7 +156,7 @@ def test_attachment_search_visibility_is_scoped_inside_the_correlated_conversati
 
     assert "attachments.conversation_id IS NOT NULL" in sql
     assert "conversations.id = attachments.conversation_id" in sql
-    assert "conversations.is_active" in sql
+    assert "conversations.archived_at IS NULL" in sql
     assert "conversations.scope_partition_key = 'external:account:athens'" in sql
     assert "conversation_grants.conversation_id = conversations.id" in sql
     assert f"conversation_grants.grantee_id = '{viewer_user_id}'" in sql
@@ -639,7 +639,7 @@ async def test_search_conversations_filters_to_visible_flat_messages() -> None:
     # Conversation SELECT (SQLAlchemy ORM). Both must apply the same scope
     # and visibility filters so a sub-agent can't accidentally surface
     # another agent's history or hidden/injected parts. The FTS rank step
-    # also enforces ``c.is_active`` and the origin-type exclude list directly so
+    # also enforces ``c.archived_at IS NULL`` and the origin-type exclude list directly so
     # ranked rows never include conversations the wrapping SELECT would
     # filter out (defense-in-depth + correctness when ranked rows are
     # consumed without a wrapping SELECT, as the recall path does on miss).
@@ -656,7 +656,7 @@ async def test_search_conversations_filters_to_visible_flat_messages() -> None:
     for flag in ("ui_hidden", "hidden", "injected"):
         assert f"LOWER(TRIM(cp.extra_metadata->>'{flag}')) IN ('true', '1', 'yes')" in fts_sql
     assert "COALESCE(cp.extra_metadata->>'ui_hidden', 'false') <> 'true'" not in fts_sql
-    assert "c.is_active = TRUE" in fts_sql
+    assert "c.archived_at IS NULL" in fts_sql
     assert "c.origin_type" in fts_sql
     assert "cg.grantee_type = 'tenant' AND cg.grantee_id = '*'" in fts_sql
     assert fts_params["excluded_origin_types"] == ["system_chat"]
@@ -778,7 +778,7 @@ async def test_fts_rank_excludes_inactive_and_filtered_origin_types_at_rank_step
     fts_statement, fts_params = next((stmt, params) for stmt, params in session.statements if "ts_rank" in str(stmt))
     fts_sql = str(fts_statement)
 
-    assert "c.is_active = TRUE" in fts_sql
+    assert "c.archived_at IS NULL" in fts_sql
     assert "c.origin_type" in fts_sql
     assert ":excluded_origin_types" in fts_sql
     assert "c.scope_partition_key = :scope_partition_key" in fts_sql
@@ -883,7 +883,7 @@ def _conversation_row(conversation_id: str, *, updated_at: datetime, title: str 
         last_message_at=None,
         created_at=updated_at,
         updated_at=updated_at,
-        is_active=True,
+        archived_at=None,
         replay_version=0,
     )
 

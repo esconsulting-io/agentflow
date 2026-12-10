@@ -348,7 +348,7 @@ async def apply_result(
         )
         conversation = (
             await session.execute(
-                text("SELECT is_active FROM conversations WHERE id=:id FOR UPDATE"), {"id": conversation_id}
+                text("SELECT archived_at IS NULL FROM conversations WHERE id=:id FOR UPDATE"), {"id": conversation_id}
             )
         ).scalar_one_or_none()
         progress = (
