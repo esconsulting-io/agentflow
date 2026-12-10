@@ -219,13 +219,16 @@ class TestAvailableKnowledgeBasesConcurrency:
 
         observed_scopes: list[list[str] | None] = []
 
-        async def _list_knowledge_bases(*, db, agent_id, scope):
+        async def _readable_run_knowledge_bases(scope, *, agent_id):
             observed_scopes.append(list(scope) if scope is not None else None)
             return []
 
         barrier = asyncio.Barrier(2)
         with (
-            patch.object(block_module, "_list_readable_knowledge_bases", side_effect=_list_knowledge_bases),
+            patch(
+                "framework.knowledge.run_access.readable_run_knowledge_bases",
+                side_effect=_readable_run_knowledge_bases,
+            ),
             patch.object(catalog_block, "get_database", return_value=object()),
         ):
             await asyncio.gather(

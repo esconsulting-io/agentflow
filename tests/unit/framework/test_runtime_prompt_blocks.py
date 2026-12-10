@@ -557,7 +557,7 @@ async def test_sub_agent_prompt_block_build_has_bounded_timeout(monkeypatch):
         await asyncio.Event().wait()  # Never finishes; the build timeout cancels it.
         return {"slow_context": "<slow_context>late</slow_context>"}
 
-    monkeypatch.setattr(prompt_mixin_mod, "_SUB_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(prompt_mixin_mod, "SUB_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS", 0.01)
     monkeypatch.setattr("framework.prompts.block_registry.prompt_block_registry.build_blocks", _slow_build_blocks)
 
     sub_agent = SubAgent(name="MainAgent", llm_service=object())

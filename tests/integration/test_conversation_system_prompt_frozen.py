@@ -881,7 +881,7 @@ async def test_a_slow_block_within_the_build_budget_renders_the_first_prompt(
     whole build is still inside its budget."""
     conversation = _Conversation(monkeypatch)
     await conversation.start()
-    monkeypatch.setattr(block_registry_module, "_PROMPT_BLOCK_BUILDER_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(block_registry_module, "PROMPT_BLOCK_BUILDER_TIMEOUT_SECONDS", 0.05)
 
     async def slow_overview() -> dict[str, str | None]:
         await asyncio.sleep(0.3)

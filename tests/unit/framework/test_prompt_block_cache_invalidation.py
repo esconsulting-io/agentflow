@@ -532,34 +532,59 @@ def test_invalidate_block_cache_drops_only_named_block():
     assert _cache_key("tenant-b:alice:MainAgent:crm_context") in reg._cache
 
 
-def test_invalidate_block_cache_bumps_tenant_block_generation(monkeypatch):
-    calls: list[str] = []
-    reg = _fresh_registry()
+def _record_generation_bumps(monkeypatch: pytest.MonkeyPatch) -> tuple[list[str], asyncio.Event]:
+    """Fake shared Redis that records each generation key the registry bumps."""
+    bumped: list[str] = []
+    committed = asyncio.Event()
 
-    monkeypatch.setattr(
-        PromptBlockRegistry,
-        "_schedule_distributed_invalidation",
-        staticmethod(calls.append),
-    )
+    class Transaction:
+        async def __aenter__(self) -> Transaction:
+            return self
+
+        async def __aexit__(self, *exc: object) -> None:
+            return None
+
+        def incr(self, key: str) -> Transaction:
+            bumped.append(key)
+            return self
+
+        def expire(self, _key: str, _ttl: int) -> Transaction:
+            return self
+
+        async def execute(self) -> list[object]:
+            committed.set()
+            return [1, True]
+
+    class RedisBoundary:
+        def pipeline(self, *, transaction: bool) -> Transaction:
+            assert transaction, "INCR and EXPIRE must commit together"
+            return Transaction()
+
+    async def get_redis() -> RedisBoundary:
+        return RedisBoundary()
+
+    monkeypatch.setattr("framework.utils.redis_pool.get_shared_redis", get_redis)
+    return bumped, committed
+
+
+async def test_invalidate_block_cache_bumps_tenant_block_generation(monkeypatch):
+    bumped, committed = _record_generation_bumps(monkeypatch)
+    reg = _fresh_registry()
 
     reg.invalidate_block_cache("crm_context", tenant_id="tenant-a")
 
-    assert calls == ["agentflow:prompt_block_cache:block:tenant-a:crm_context"]
+    await asyncio.wait_for(committed.wait(), timeout=1.0)
+    assert bumped == ["agentflow:prompt_block_cache:block:tenant-a:crm_context"]
 
 
-def test_invalidate_block_cache_without_tenant_bumps_global_block_generation(monkeypatch):
-    calls: list[str] = []
+async def test_invalidate_block_cache_without_tenant_bumps_global_block_generation(monkeypatch):
+    bumped, committed = _record_generation_bumps(monkeypatch)
     reg = _fresh_registry()
-
-    monkeypatch.setattr(
-        PromptBlockRegistry,
-        "_schedule_distributed_invalidation",
-        staticmethod(calls.append),
-    )
 
     reg.invalidate_block_cache("crm_context")
 
-    assert calls == ["agentflow:prompt_block_cache:block_global:crm_context"]
+    await asyncio.wait_for(committed.wait(), timeout=1.0)
+    assert bumped == ["agentflow:prompt_block_cache:block_global:crm_context"]
 
 
 async def test_distributed_cache_keys_preserve_structured_fields(monkeypatch):
@@ -841,7 +866,7 @@ async def test_background_prompt_refresh_has_deadline_and_releases_its_task(monk
     import framework.prompts.block_registry as module
 
     reg = _fresh_registry()
-    monkeypatch.setattr(module, "_PROMPT_BLOCK_BUILDER_TIMEOUT_SECONDS", 0)
+    monkeypatch.setattr(module, "PROMPT_BLOCK_BUILDER_TIMEOUT_SECONDS", 0)
 
     async def blocked_builder():
         await asyncio.Event().wait()

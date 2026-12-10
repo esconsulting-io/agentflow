@@ -67,9 +67,9 @@ def isolated_prompt_block_registry():
     """Restore the process-wide prompt block registry after the test."""
     from framework.prompts.block_registry import prompt_block_registry
 
-    snapshot = dict(prompt_block_registry._blocks)
+    snapshot = prompt_block_registry.snapshot()
     yield
-    prompt_block_registry._blocks = snapshot
+    prompt_block_registry.restore(snapshot)
 
 
 @pytest.fixture

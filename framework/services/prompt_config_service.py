@@ -34,7 +34,7 @@ from framework.prompts.configuration import (
 from framework.prompts.user_templates import validate_user_prompt_template
 from framework.services.catalog_scope_policy import can_read_catalog_owner, catalog_creation_owner
 
-_PROMPT_CONFIG_READ_TIMEOUT_SECONDS = 10.0
+PROMPT_CONFIG_READ_TIMEOUT_SECONDS = 10.0
 _RUNTIME_CONFIGURATION_SOURCES: dict[str, Literal["system", "user"]] = {
     "system_default": "system",
     "tenant_custom": "user",
@@ -74,7 +74,7 @@ class PromptConfigService:
 
     async def list_effective_prompt_configs(self, *, user_id: str | None = None) -> dict[str, RuntimePromptConfig]:
         try:
-            async with asyncio.timeout(_PROMPT_CONFIG_READ_TIMEOUT_SECONDS):
+            async with asyncio.timeout(PROMPT_CONFIG_READ_TIMEOUT_SECONDS):
                 db = await get_database()
                 configs = await db.list_prompt_configs_with_defaults(user_id)
         except TimeoutError as exc:

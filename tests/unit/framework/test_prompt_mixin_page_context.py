@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import json
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -30,6 +31,7 @@ from config.settings import MAIN_AGENT_NAME
 from framework.agents import _prompt_mixin as prompt_mixin_module
 from framework.agents._prompt_mixin import PromptMixin
 from framework.context.tool_context import clear_context, get_memory_enabled, get_memory_policy, set_memory_policy
+from framework.database.base import PromptBlockDefinition
 from framework.execution.request_preparation import build_request_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext, StoredSystemPrompt
 from framework.models.enums import ExecutionType
@@ -63,6 +65,38 @@ class _MixinHost(PromptMixin):
 
     def list_sub_agents(self) -> list[str]:
         return []
+
+
+# How a sub-agent asks for its tenant prompt block rows: its own name and owner id, with unavailable rows (so a
+# tenant can switch a code block off) but without dynamic overrides that target other agents.
+_SUB_AGENT_ROW_LOAD = (
+    "PromptAgent",
+    {"owner_agent_id": "agent-db-id", "include_unavailable": True, "include_all_dynamic_overrides": False},
+)
+
+
+def _serve_tenant_prompt_block_rows(
+    monkeypatch: pytest.MonkeyPatch, rows: list[PromptBlockDefinition]
+) -> list[tuple[str | None, dict[str, object]]]:
+    """Serve ``rows`` from the tenant database and record each agent filter applied to them on load."""
+    from framework.prompts import db_blocks
+
+    loads: list[tuple[str | None, dict[str, object]]] = []
+    filter_rows = db_blocks.filter_db_prompt_blocks_for_agent
+
+    class _TenantDatabase:
+        async def list_prompt_blocks(self, **_kwargs: object) -> list[PromptBlockDefinition]:
+            return list(rows)
+
+    def _recording_filter(
+        blocks: list[PromptBlockDefinition], agent_name: str | None, **kwargs: Any
+    ) -> list[PromptBlockDefinition]:
+        loads.append((agent_name, kwargs))
+        return filter_rows(blocks, agent_name, **kwargs)
+
+    monkeypatch.setattr(db_blocks, "get_database", AsyncMock(return_value=_TenantDatabase()))
+    monkeypatch.setattr(db_blocks, "filter_db_prompt_blocks_for_agent", _recording_filter)
+    return loads
 
 
 @pytest.mark.asyncio
@@ -603,7 +637,7 @@ async def test_prepare_request_context_root_build_has_bounded_timeout(monkeypatc
         await asyncio.Event().wait()  # Never finishes; the build timeout cancels it.
         return {"slow_context": "<slow_context>late</slow_context>"}
 
-    monkeypatch.setattr(prompt_mixin_module, "_ROOT_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(prompt_mixin_module, "ROOT_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS", 0.01)
     monkeypatch.setattr("framework.prompts.block_registry.prompt_block_registry.build_blocks", _slow_build_blocks)
 
     host = _MixinHost()
@@ -954,8 +988,9 @@ async def test_prepare_request_context_lazily_loads_sub_agent_prompt_block_overr
                 builder=_child_builder,
             )
         )
-        load_db_prompt_blocks = AsyncMock(
-            return_value=[
+        loads = _serve_tenant_prompt_block_rows(
+            monkeypatch,
+            [
                 prompt_block_row(
                     "retargeted_context",
                     type="dynamic",
@@ -965,11 +1000,7 @@ async def test_prepare_request_context_lazily_loads_sub_agent_prompt_block_overr
                     mode="real_time",
                     tags=["reminder"],
                 )
-            ]
-        )
-        monkeypatch.setattr(
-            "framework.agents._prompt_mixin.load_db_prompt_blocks",
-            load_db_prompt_blocks,
+            ],
         )
 
         host = _MixinHost()
@@ -983,12 +1014,7 @@ async def test_prepare_request_context_lazily_loads_sub_agent_prompt_block_overr
     finally:
         prompt_block_registry._blocks = snapshot
 
-    load_db_prompt_blocks.assert_awaited_once_with(
-        "PromptAgent",
-        owner_agent_id="agent-db-id",
-        include_unavailable=True,
-        include_all_dynamic_overrides=False,
-    )
+    assert loads == [_SUB_AGENT_ROW_LOAD]
     assert prepared.runtime_prompt_blocks == {}
     assert prepared.user_prompt_reminder_blocks == [
         "<retargeted_context>\nchild context\n</retargeted_context>",
@@ -1008,11 +1034,7 @@ async def test_prepare_request_context_applies_sub_agent_static_prompt_overrides
         prompt_block_registry._blocks = {}
         static_block("child_role", "Code child role.", agents=["PromptAgent"])
         owned_row = prompt_block_row("child_role", owner_agent_id="agent-db-id", body="Tenant child role.")
-        load_db_prompt_blocks = AsyncMock(return_value=[owned_row])
-        monkeypatch.setattr(
-            "framework.agents._prompt_mixin.load_db_prompt_blocks",
-            load_db_prompt_blocks,
-        )
+        loads = _serve_tenant_prompt_block_rows(monkeypatch, [owned_row])
 
         host = _MixinHost()
         host.role = ExecutionType.SUB_AGENT
@@ -1042,15 +1064,7 @@ async def test_prepare_request_context_applies_sub_agent_static_prompt_overrides
     finally:
         prompt_block_registry._blocks = snapshot
 
-    if snapshot_loaded:
-        load_db_prompt_blocks.assert_not_awaited()
-    else:
-        load_db_prompt_blocks.assert_awaited_once_with(
-            "PromptAgent",
-            owner_agent_id="agent-db-id",
-            include_unavailable=True,
-            include_all_dynamic_overrides=False,
-        )
+    assert loads == ([] if snapshot_loaded else [_SUB_AGENT_ROW_LOAD])
     assert prepared.prompt_block_overrides["child_role"].body == "Tenant child role."
     assert "Tenant child role." in messages[0]["content"]
     assert "Code child role." not in messages[0]["content"]
@@ -1117,14 +1131,9 @@ async def test_prepare_request_context_applies_disabled_sub_agent_static_prompt_
     try:
         prompt_block_registry._blocks = {}
         static_block("child_role", "Code child role.", agents=["PromptAgent"])
-        load_db_prompt_blocks = AsyncMock(
-            return_value=[
-                prompt_block_row("child_role", available=False, agents=["PromptAgent"], body="Tenant child role.")
-            ]
-        )
-        monkeypatch.setattr(
-            "framework.agents._prompt_mixin.load_db_prompt_blocks",
-            load_db_prompt_blocks,
+        loads = _serve_tenant_prompt_block_rows(
+            monkeypatch,
+            [prompt_block_row("child_role", available=False, agents=["PromptAgent"], body="Tenant child role.")],
         )
 
         host = _MixinHost()
@@ -1148,12 +1157,7 @@ async def test_prepare_request_context_applies_disabled_sub_agent_static_prompt_
     finally:
         prompt_block_registry._blocks = snapshot
 
-    load_db_prompt_blocks.assert_awaited_once_with(
-        "PromptAgent",
-        owner_agent_id="agent-db-id",
-        include_unavailable=True,
-        include_all_dynamic_overrides=False,
-    )
+    assert loads == [_SUB_AGENT_ROW_LOAD]
     assert prepared.prompt_block_overrides["child_role"].available is False
     assert "Tenant child role." not in messages[0]["content"]
     assert "Code child role." not in messages[0]["content"]

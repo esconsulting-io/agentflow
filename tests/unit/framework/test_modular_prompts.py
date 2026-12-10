@@ -95,9 +95,9 @@ class TestBuildPrompt:
 class TestPromptBuilder:
     """Test the PromptBuilder class."""
 
-    def test_registration_order_does_not_change_the_rendered_prompt(self, monkeypatch):
+    def test_registration_order_does_not_change_the_rendered_prompt(self, isolated_prompt_block_registry):
         expected = PromptBuilder("MainAgent", role=ExecutionType.AGENT).build()
-        monkeypatch.setattr(prompt_block_registry, "_blocks", dict(reversed(prompt_block_registry._blocks.items())))
+        prompt_block_registry.restore(dict(reversed(prompt_block_registry.snapshot().items())))
         rendered = PromptBuilder("MainAgent", role=ExecutionType.AGENT).build()
         assert rendered == expected
 

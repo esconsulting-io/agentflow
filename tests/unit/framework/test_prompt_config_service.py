@@ -220,7 +220,7 @@ async def test_list_effective_prompt_configs_times_out_authoritative_database_re
         raise AssertionError("unreachable")
 
     monkeypatch.setattr(fake_prompt_config_db, "list_prompt_configs_with_defaults", stalled_database_read)
-    monkeypatch.setattr(prompt_config_service, "_PROMPT_CONFIG_READ_TIMEOUT_SECONDS", 0.001)
+    monkeypatch.setattr(prompt_config_service, "PROMPT_CONFIG_READ_TIMEOUT_SECONDS", 0.001)
 
     with pytest.raises(PromptConfigReadTimeout):
         await PromptConfigService().list_effective_prompt_configs()

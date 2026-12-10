@@ -60,7 +60,7 @@ async def test_prepare_request_context_binds_resource_scopes_before_dynamic_bloc
 
 
 async def test_catalog_updates_keep_custom_disabled_and_user_placed_blocks_and_unknown_legacy_receipts(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, isolated_prompt_block_registry
 ):
     from framework.content_sources import ContentSource
     from framework.database.base import PromptBlockDefinition
@@ -69,7 +69,7 @@ async def test_catalog_updates_keep_custom_disabled_and_user_placed_blocks_and_u
     from framework.prompts.catalog import managed_system_block_names
     from framework.prompts.resource_catalog_deltas import RESOURCE_CATALOG_NAMES, append_frozen_catalog_updates
 
-    monkeypatch.setattr(prompt_block_registry, "_blocks", {})
+    prompt_block_registry.restore({})
     names = ["available_artifacts", "available_skills", "available_knowledge_bases"]
 
     async def must_not_build():

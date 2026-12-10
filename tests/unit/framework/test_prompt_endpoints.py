@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 import uuid
@@ -18,9 +20,11 @@ from app.endpoints.shared import (
     SystemPromptPreviewRequest,
     SystemPromptPreviewResponse,
 )
+from framework.error_codes import ErrorCode
 from framework.execution.runtime_context import AgentInvocationMode
 from framework.knowledge.catalog import KnowledgeBaseCatalogEntry
 from framework.models.enums import ExecutionType
+from framework.models.memory_policy import MemoryPolicy
 from framework.services.prompt_config_service import PromptConfigRevisionConflict
 from tests.fixtures.settings import user_settings_fixture
 from tests.utils.principal_fakes import principal_namespace
@@ -78,6 +82,39 @@ def _request(**updates: object) -> AgentPromptBlocksUpdateRequest:
     }
     payload.update(updates)
     return AgentPromptBlocksUpdateRequest.model_validate(payload)
+
+
+class _TenantDatabase:
+    """Tenant database holding one active agent, its saved composition row and no agent-owned prompt block rows."""
+
+    def __init__(self, saved_row: object = None) -> None:
+        self.saved_row = saved_row
+        self.get_agent = AsyncMock(return_value=SimpleNamespace(name="PromptAgent", is_active=True))
+
+    async def get_prompt_config(self, _agent_id: str, _user_id: None, *, session: object = None) -> object:
+        return self.saved_row
+
+    async def list_prompt_blocks(self, *, owner_agent_id: str, session: object = None) -> list[object]:
+        return []
+
+
+def _use_tenant_database(monkeypatch: pytest.MonkeyPatch, database: _TenantDatabase, agent: SimpleNamespace) -> None:
+    """Serve ``database`` to the endpoint; its agent row is catalogued as ``agent``."""
+
+    @asynccontextmanager
+    async def read_session(_db: object, *, agent_id: str) -> AsyncIterator[object]:
+        yield object()
+
+    monkeypatch.setattr(prompts_endpoint, "get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr(prompts_endpoint, "agent_metadata_read_session", read_session)
+    monkeypatch.setattr(prompts_endpoint, "agent_catalog_entry", lambda _config: agent)
+
+
+def _forbid_prompt_rendering(monkeypatch: pytest.MonkeyPatch, reason: str) -> Mock:
+    """Fail the test if the preview starts rendering: binding the request's tool context is its first step."""
+    bind = Mock(side_effect=AssertionError(reason))
+    monkeypatch.setattr(prompts_endpoint, "set_resolved_request_tool_context", bind)
+    return bind
 
 
 def test_prompt_builder_routes_have_unique_method_path_signatures() -> None:
@@ -224,19 +261,12 @@ async def test_agent_prompt_blocks_fail_loudly_on_unusable_saved_composition(
             available=True,
         )
     ]
-    monkeypatch.setattr(
-        prompts_endpoint,
-        "_read_prompt_state",
-        AsyncMock(
-            return_value=(
-                _agent(),
-                "agent-1",
-                SimpleNamespace(custom_instructions=runtime.get("custom_instructions")),
-                [],
-            )
-        ),
+    _use_tenant_database(
+        monkeypatch,
+        _TenantDatabase(saved_row=SimpleNamespace(custom_instructions=runtime.get("custom_instructions"))),
+        _agent(),
     )
-    monkeypatch.setattr(prompts_endpoint, "_prompt_catalog", AsyncMock(return_value=catalog))
+    monkeypatch.setattr(prompts_endpoint, "load_agent_prompt_block_catalog", AsyncMock(return_value=catalog))
     monkeypatch.setattr(prompts_endpoint, "prompt_catalog_revision", lambda _catalog: CATALOG_REVISION)
     monkeypatch.setattr(prompts_endpoint, "get_prompt_config_service", AsyncMock(return_value=_saved_state(**runtime)))
 
@@ -253,7 +283,7 @@ async def test_save_rejects_stale_catalog_before_preview_or_write(monkeypatch: p
         get_tenant_prompt_config=AsyncMock(),
         publish_tenant_prompt_config=AsyncMock(),
     )
-    monkeypatch.setattr(prompts_endpoint, "_prompt_catalog", AsyncMock(return_value=[]))
+    monkeypatch.setattr(prompts_endpoint, "load_agent_prompt_block_catalog", AsyncMock(return_value=[]))
     monkeypatch.setattr(prompts_endpoint, "prompt_catalog_revision", lambda _catalog: "b" * 64)
     monkeypatch.setattr(prompts_endpoint, "get_prompt_config_service", AsyncMock(return_value=service))
 
@@ -278,7 +308,7 @@ async def test_save_maps_atomic_resource_cas_conflict_to_structured_409(monkeypa
         get_tenant_prompt_config=AsyncMock(return_value=None),
         publish_tenant_prompt_config=AsyncMock(side_effect=PromptConfigRevisionConflict(7, resource_id="role")),
     )
-    monkeypatch.setattr(prompts_endpoint, "_prompt_catalog", AsyncMock(return_value=[]))
+    monkeypatch.setattr(prompts_endpoint, "load_agent_prompt_block_catalog", AsyncMock(return_value=[]))
     monkeypatch.setattr(prompts_endpoint, "prompt_catalog_revision", lambda _catalog: CATALOG_REVISION)
     monkeypatch.setattr(prompts_endpoint, "project_prompt_block_ids", lambda *_args: [])
     monkeypatch.setattr(prompts_endpoint, "get_prompt_config_service", AsyncMock(return_value=service))
@@ -312,7 +342,7 @@ async def test_save_maps_reset_of_baseline_less_block_to_422(monkeypatch: pytest
         get_tenant_prompt_config=AsyncMock(return_value=None),
         publish_tenant_prompt_config=AsyncMock(),
     )
-    monkeypatch.setattr(prompts_endpoint, "_prompt_catalog", AsyncMock(return_value=[]))
+    monkeypatch.setattr(prompts_endpoint, "load_agent_prompt_block_catalog", AsyncMock(return_value=[]))
     monkeypatch.setattr(prompts_endpoint, "prompt_catalog_revision", lambda _catalog: CATALOG_REVISION)
     monkeypatch.setattr(prompts_endpoint, "get_prompt_config_service", AsyncMock(return_value=service))
 
@@ -334,34 +364,36 @@ async def test_save_maps_reset_of_baseline_less_block_to_422(monkeypatch: pytest
 
 
 async def test_root_full_preview_wrapper_uses_selected_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+    rendered = ApiError(418, ErrorCode.PROMPT_PREVIEW_FAILED, "Preview reached the selected agent.")
     agent = _agent()
-    expected = SystemPromptPreviewResponse(
-        system_prompt="System",
-        messages=[{"role": "system", "content": "System"}],
-        tokens_estimated=2,
-        assigned_blocks=[{"block_id": "role", "label": "Role"}],
-        rendered_blocks=[{"block_id": "role", "body": "Role"}],
-        invocation_mode="direct",
-        unavailable_sections=[],
-    )
-    preview = AsyncMock(return_value=expected)
-    monkeypatch.setattr(prompts_endpoint, "_load_agent", AsyncMock(return_value=agent))
-    monkeypatch.setattr(prompts_endpoint, "get_agent_by_id", AsyncMock(return_value=agent))
-    monkeypatch.setattr(prompts_endpoint, "_preview_system_prompt_for_agent", preview)
+    agent.config.memory_policy = MemoryPolicy()
+    agent.bind_runtime_artifact_types = AsyncMock(side_effect=rendered)
+    database = _TenantDatabase()
+    _use_tenant_database(monkeypatch, database, _agent(name="CatalogAgent"))
+    get_agent_by_id = AsyncMock(return_value=agent)
+    monkeypatch.setattr(prompts_endpoint, "get_agent_by_id", get_agent_by_id)
     monkeypatch.setattr(prompts_endpoint, "load_user_settings", AsyncMock(return_value=user_settings_fixture()))
-
-    result = await prompts_endpoint.preview_agent_prompt(
-        "route-agent",
-        SystemPromptPreviewRequest(message="Preview"),
-        http_request=Request({"type": "http", "method": "POST", "path": "/", "headers": []}),
-        current_user=_principal(),
-        credentials=None,
+    monkeypatch.setattr(prompts_endpoint, "bind_knowledge_base_scope_authority", AsyncMock())
+    monkeypatch.setattr(
+        prompts_endpoint,
+        "get_settings_service",
+        AsyncMock(return_value=SimpleNamespace(resolve_user_timezone=AsyncMock(return_value="UTC"))),
     )
 
-    assert result == expected
-    preview.assert_awaited_once()
-    assert preview.await_args.kwargs["agent"] is agent
-    assert preview.await_args.kwargs["id"] == "route-agent"
+    with pytest.raises(ApiError) as exc_info:
+        await prompts_endpoint.preview_agent_prompt(
+            "route-agent",
+            SystemPromptPreviewRequest(message="Preview"),
+            http_request=Request({"type": "http", "method": "POST", "path": "/", "headers": []}),
+            current_user=_principal(),
+            credentials=None,
+        )
+
+    # The route id authorizes and selects the agent, and the preview renders that agent's catalogs.
+    assert exc_info.value is rendered
+    database.get_agent.assert_awaited_once_with("route-agent", session=None)
+    get_agent_by_id.assert_awaited_once_with("route-agent")
+    agent.bind_runtime_artifact_types.assert_awaited_once()
 
 
 async def test_prospective_preview_rejects_kb_outside_signed_scope_before_render_or_search(
@@ -377,8 +409,7 @@ async def test_prospective_preview_rejects_kb_outside_signed_scope_before_render
         AsyncMock(return_value=[KnowledgeBaseCatalogEntry(id=kb_id, name="Denied", description=None)]),
     )
     monkeypatch.setattr(prompts_endpoint, "visible_knowledge_base_ids", AsyncMock(return_value=[]))
-    preview = AsyncMock(side_effect=AssertionError("denied KB must not reach prompt rendering or search"))
-    monkeypatch.setattr(prompts_endpoint, "_preview_system_prompt_for_agent", preview)
+    preview = _forbid_prompt_rendering(monkeypatch, "denied KB must not reach prompt rendering or search")
     request = ProspectiveSystemPromptPreviewRequest(
         name="Draft agent",
         description="Draft",
@@ -401,7 +432,7 @@ async def test_prospective_preview_rejects_kb_outside_signed_scope_before_render
     assert exc_info.value.status_code == 422
     assert exc_info.value.code == "prompt_preview_invalid"
     assert exc_info.value.message == f"Selected knowledge base ids are unavailable: {kb_id}."
-    preview.assert_not_awaited()
+    preview.assert_not_called()
 
 
 async def test_prospective_preview_rejects_kb_disabled_by_signed_runtime_decision(
@@ -418,8 +449,7 @@ async def test_prospective_preview_rejects_kb_disabled_by_signed_runtime_decisio
     )
     monkeypatch.setattr(prompts_endpoint, "visible_knowledge_base_ids", AsyncMock(return_value=[kb_id]))
     monkeypatch.setattr(prompts_endpoint, "runtime_resource_is_enabled", lambda *_args, **_kwargs: False)
-    preview = AsyncMock(side_effect=AssertionError("runtime-denied KB must not reach prompt rendering or search"))
-    monkeypatch.setattr(prompts_endpoint, "_preview_system_prompt_for_agent", preview)
+    preview = _forbid_prompt_rendering(monkeypatch, "runtime-denied KB must not reach prompt rendering or search")
 
     with pytest.raises(ApiError) as exc_info:
         await prompts_endpoint.preview_prospective_agent_prompt(
@@ -439,4 +469,4 @@ async def test_prospective_preview_rejects_kb_disabled_by_signed_runtime_decisio
         )
 
     assert exc_info.value.status_code == 422
-    preview.assert_not_awaited()
+    preview.assert_not_called()

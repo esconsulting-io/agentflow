@@ -132,8 +132,8 @@ def _joined_offset(parts: list[str], count: int) -> int:
     return len("\n\n".join(parts[:count]))
 
 
-_SUB_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS = 2.0
-_ROOT_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS = 2.0
+SUB_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS = 2.0
+ROOT_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS = 2.0
 
 
 async def _build_prompt_blocks_for_request(
@@ -795,12 +795,12 @@ class PromptMixin:
                     try:
                         registry_blocks = await asyncio.wait_for(
                             build_blocks_coro,
-                            timeout=_SUB_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS,
+                            timeout=SUB_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS,
                         )
                     except asyncio.TimeoutError:
                         logger.warning(
                             f"Prompt block registry timed out for sub-agent '{self.name}' after "
-                            f"{_SUB_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS:.1f}s",
+                            f"{SUB_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS:.1f}s",
                             event="agent.prompt_block_registry.sub_agent_timeout",
                         )
                         context.add_custom_metric("sub_agent_prompt_block_build_timeout", True)
@@ -816,12 +816,12 @@ class PromptMixin:
                     try:
                         registry_blocks = await asyncio.wait_for(
                             build_blocks_coro,
-                            timeout=_ROOT_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS,
+                            timeout=ROOT_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS,
                         )
                     except asyncio.TimeoutError:
                         logger.warning(
                             f"Prompt block registry timed out for root agent '{self.name}' after "
-                            f"{_ROOT_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS:.1f}s",
+                            f"{ROOT_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS:.1f}s",
                             event="agent.prompt_block_registry.root_agent_timeout",
                         )
                         context.add_custom_metric("root_agent_prompt_block_build_timeout", True)

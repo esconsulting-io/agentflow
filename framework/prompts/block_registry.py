@@ -94,7 +94,7 @@ _DISTRIBUTED_TENANT_INVALIDATION_PREFIX = "agentflow:prompt_block_cache:tenant:"
 _DISTRIBUTED_USER_INVALIDATION_PREFIX = "agentflow:prompt_block_cache:user:"
 _DISTRIBUTED_BLOCK_INVALIDATION_PREFIX = "agentflow:prompt_block_cache:block:"
 _DISTRIBUTED_GLOBAL_BLOCK_INVALIDATION_PREFIX = "agentflow:prompt_block_cache:block_global:"
-_PROMPT_BLOCK_BUILDER_TIMEOUT_SECONDS = 2.0
+PROMPT_BLOCK_BUILDER_TIMEOUT_SECONDS = 2.0
 # Budget for building one request's prompt blocks: the chat preparation budget, and the whole-build deadline for a
 # conversation scope's first, stored system prompt.
 CONTEXT_BLOCKS_TIMEOUT_SECONDS = 8.0
@@ -572,6 +572,14 @@ class PromptBlockRegistry:
             )
         self._blocks[registration.name] = registration
 
+    def snapshot(self) -> dict[str, PromptBlockRegistration]:
+        """Return a copy of the registered blocks, in registration order, for ``restore``."""
+        return dict(self._blocks)
+
+    def restore(self, blocks: Mapping[str, PromptBlockRegistration]) -> None:
+        """Make the registered blocks exactly ``blocks``, in their order, dropping any registered since."""
+        self._blocks = dict(blocks)
+
     def list(
         self,
         agent_name: str | None = None,
@@ -912,7 +920,7 @@ class PromptBlockRegistry:
             try:
                 try:
                     result = await self._run_builder_with_timeout(
-                        reg, agent_name, user_timezone, timeout=_PROMPT_BLOCK_BUILDER_TIMEOUT_SECONDS
+                        reg, agent_name, user_timezone, timeout=PROMPT_BLOCK_BUILDER_TIMEOUT_SECONDS
                     )
                 except SkipPromptBlockCache:
                     return
@@ -1011,7 +1019,7 @@ class PromptBlockRegistry:
                     user_timezone,
                     # A caller that raises on block errors bounds the whole build with its own deadline; a per-block
                     # cap would fail that build before its deadline.
-                    timeout=None if raise_on_error else _PROMPT_BLOCK_BUILDER_TIMEOUT_SECONDS,
+                    timeout=None if raise_on_error else PROMPT_BLOCK_BUILDER_TIMEOUT_SECONDS,
                 )
                 for reg, _override in to_build
             ),
@@ -1219,7 +1227,7 @@ class PromptBlockRegistry:
                 raise result
             if isinstance(result, TimeoutError):
                 logger.warning(
-                    f"Prompt block '{reg.name}' timed out after {_PROMPT_BLOCK_BUILDER_TIMEOUT_SECONDS:.1f}s",
+                    f"Prompt block '{reg.name}' timed out after {PROMPT_BLOCK_BUILDER_TIMEOUT_SECONDS:.1f}s",
                     event="prompt.block.timeout",
                 )
             else:
