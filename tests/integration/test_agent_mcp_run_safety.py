@@ -406,7 +406,8 @@ async def test_exposure_expansion_never_widens_existing_consent(
         )
     principal = authenticated_principal_fixture(user_id=grant.user_id, tenant_name=grant.tenant)
 
-    async def user_principal(_claims):
+    async def user_principal(_claims, *, raw_token, request):
+        del raw_token, request
         return principal
 
     async def get_agent(_id):
@@ -420,7 +421,7 @@ async def test_exposure_expansion_never_widens_existing_consent(
     async def is_admin(_principal):
         return False
 
-    monkeypatch.setattr(routes, "_user_principal", user_principal)
+    monkeypatch.setattr(routes, "build_user_principal", user_principal)
     monkeypatch.setattr("app.endpoints.shared.get_agent_by_id", get_agent)
     monkeypatch.setattr("app.mcp_server.tools.get_agent_by_id", get_agent)
     monkeypatch.setattr("app.mcp_server.oauth.routes.get_agent_by_id", get_agent)

@@ -15,6 +15,7 @@ from framework.agents.agent_factory import AgentFactory
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, MentionTypeAvailabilityModel, MentionTypeModel
 from framework.mentions import catalog
+from framework.mentions.models import MentionDefinition
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -55,13 +56,13 @@ async def test_autocomplete_has_bounded_fresh_snapshot_and_releases_lease(proces
     monkeypatch.setattr(AgentFactory, "create_from_db", forbidden_runtime)
     engine = db.engine.sync_engine
     queries, checkouts = [], []
-    original_projection = catalog._row_to_definition
 
-    def project(row):
+    def validate(**fields):
+        # Each custom mention row is validated into its model only after the read session is returned.
         assert engine.pool.checkedout() == 0, "Mention model validation retained the connection"
-        return original_projection(row)
+        return MentionDefinition(**fields)
 
-    monkeypatch.setattr(catalog, "_row_to_definition", project)
+    monkeypatch.setattr(catalog, "MentionDefinition", validate)
     original_search = mention_types.search_mentions
 
     async def search(definition, **kwargs):

@@ -22,6 +22,7 @@ from framework.connections.workspace_keys import (
     WorkspaceApiKeyUnavailable,
 )
 from framework.context.tool_context import get_auth_principal, get_bearer_token, get_tenant_id
+from framework.database.connection import get_current_tenant
 from framework.extensions import register_catalog_exposure_policy
 from framework.extensions.contributions import extension_contribution_registry
 from framework.integrations import probes
@@ -227,11 +228,12 @@ def _install_key_store(monkeypatch: pytest.MonkeyPatch, service) -> None:  # noq
     """Route the endpoint's workspace key store through ``service``'s recorded mocks."""
 
     @asynccontextmanager
-    async def tenant_session(_tenant_id: str):
+    async def session_factory():
         yield SimpleNamespace(commit=AsyncMock())
 
-    async def statuses(tenant_id: str):
-        return await service.list_integration_status(tenant_id)
+    async def statuses(_session):
+        # The endpoint opens the session inside the caller's tenant context.
+        return await service.list_integration_status(get_current_tenant())
 
     async def save(_session, *, provider_id: str, fields, saved_by: str, audit_principal):
         return await service.save_integration_credentials(
@@ -244,8 +246,10 @@ def _install_key_store(monkeypatch: pytest.MonkeyPatch, service) -> None:  # noq
     async def record(_session, *, provider_id: str, error: str | None):
         return await service.set_integration_probe_result(provider_id=provider_id, error=error)
 
-    monkeypatch.setattr(integrations, "_tenant_session", tenant_session)
-    monkeypatch.setattr(integrations, "_integration_statuses", statuses)
+    monkeypatch.setattr(
+        integrations, "get_database", AsyncMock(return_value=SimpleNamespace(async_session_factory=session_factory))
+    )
+    monkeypatch.setattr(integrations, "list_integration_statuses", statuses)
     monkeypatch.setattr(integrations, "save_workspace_api_key", save)
     monkeypatch.setattr(integrations, "delete_workspace_api_key", delete)
     monkeypatch.setattr(integrations, "record_stored_key_check", record)
@@ -590,7 +594,8 @@ def test_create_custom_api_keeps_secret_out_of_response_and_materializes_assignm
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     custom_service = get_custom_api_integration_service()
     monkeypatch.setattr(custom_service, "create_integration", AsyncMock(return_value=_custom_api_record()))
-    monkeypatch.setattr(integrations, "_invalidate_integration_caches", AsyncMock())
+    monkeypatch.setattr(integrations.tool_registry, "invalidate_tenant_state", MagicMock())
+    monkeypatch.setattr(integrations, "invalidate_agent_runtime_cache", AsyncMock())
 
     response = TestClient(app).post(
         "/api/v1/integrations",
@@ -2005,7 +2010,8 @@ def test_native_install_audit_errors_distinguish_unstarted_from_possibly_committ
         else NativeIntegrationInstallUnconfirmed(operation_id)
     )
     invalidation = AsyncMock()
-    monkeypatch.setattr(integrations, "_invalidate_integration_caches_best_effort", invalidation)
+    monkeypatch.setattr(integrations.tool_registry, "invalidate_tenant_state", MagicMock())
+    monkeypatch.setattr(integrations, "invalidate_agent_runtime_cache", invalidation)
     response = TestClient(app).post(f"/api/v1/integrations/{_NATIVE_PROVIDER_ID}/install")
     assert response.status_code == 503
     if intent_failed:

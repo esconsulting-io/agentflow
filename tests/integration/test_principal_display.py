@@ -11,7 +11,7 @@ import pytest
 import sqlalchemy as sa
 
 from app import agent_start_service as execution
-from app.endpoints import conversations, usage
+from app.endpoints import budget, conversations, usage
 from app.middleware.auth0_middleware import get_current_principal
 from framework.budget.context import BudgetContext, BudgetSubject
 from framework.context.tool_context import set_auth_principal
@@ -41,9 +41,10 @@ async def test_authenticated_execution_records_the_verified_profile_after_tenant
         runtime_scope_path=tuple(path),
     )
     monkeypatch.setattr(execution, "load_user_settings", AsyncMock(return_value={}))
-    agent = SimpleNamespace(name="Agent")
+    agent = SimpleNamespace(name="Agent", config=SimpleNamespace(available=True))
     agent.with_runtime_tool_catalog = AsyncMock(return_value=agent)
-    monkeypatch.setattr(execution, "_load_authenticated_agent", AsyncMock(return_value=(agent, False)))
+    monkeypatch.setattr(execution, "get_agent_by_id", AsyncMock(return_value=agent))
+    monkeypatch.setattr(execution, "resolve_request_tool_context_admin", AsyncMock(return_value=False))
     try:
         await execution.init_authenticated_request(current_user=principal, credentials=None, agent_id="agent")
         db = await get_database()
@@ -295,14 +296,14 @@ async def test_conversations_and_usage_show_the_record_owner_not_the_admin(proce
     async def visibility(*_args):
         return ConversationReadVisibility(tenant, (partition,))
 
-    async def entitlement(*_args):
+    async def entitlement(**_kwargs):
         return BudgetReportingEntitlement.for_attribution_subjects(
             (BudgetSubject(provider="fabrikam", subject_type="account", subject_id=path[0]["scopeId"]),),
             conversation_scope_partition_keys=(partition,),
         )
 
     monkeypatch.setattr(conversations, "resolve_conversation_read_visibility", visibility)
-    monkeypatch.setattr(usage, "_reporting_entitlement", entitlement)
+    monkeypatch.setattr(budget, "resolve_budget_reporting_entitlement", entitlement)
     app = FastAPI()
     app.include_router(conversations.router, prefix="/api/v1")
     app.include_router(usage.router, prefix="/api/v1")

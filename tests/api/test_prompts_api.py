@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
 import json
@@ -382,17 +384,29 @@ def prompt_api_harness(app_dependency_overrides, monkeypatch):
             return primary_agent
         raise ApiError(404, ErrorCode.AGENT_NOT_FOUND, f"Agent '{agent_id}' not found.")
 
-    async def _load_agent(agent_id: str, _principal: AuthenticatedPrincipal, **_kwargs: Any) -> FakeAgent:
-        return await _get_agent_by_id(agent_id)
+    class _PromptStateDatabase:
+        """The agent, prompt-config and prompt-block reads the endpoints make, served from the fakes above."""
 
-    async def _read_prompt_state(
-        agent_id: str, principal: AuthenticatedPrincipal
-    ) -> tuple[Any, str, Any, list[dict[str, Any]]]:
-        agent = await prompts_endpoints._load_agent(agent_id, principal)
-        config_key = agent._db_agent_id or agent_id
-        saved_row = await prompt_config_service.get_tenant_prompt_config(agent_id=config_key)
-        rows = await catalog_projection.load_db_prompt_blocks(None, include_unavailable=True)
-        return agent, config_key, saved_row, rows
+        async def get_agent(self, agent_id: str, *, session: Any = None) -> Any:
+            del session
+            try:
+                agent = await _get_agent_by_id(agent_id)
+            except ApiError:
+                return None
+            return SimpleNamespace(name=agent.name, is_active=True, catalog_entry=agent)
+
+        async def get_prompt_config(self, config_key: str, _user_id: str | None, *, session: Any = None) -> Any:
+            del session
+            return await prompt_config_service.get_tenant_prompt_config(agent_id=config_key)
+
+        async def list_prompt_blocks(self, *, owner_agent_id: str, session: Any = None) -> list[dict[str, Any]]:
+            del owner_agent_id, session
+            return await catalog_projection.load_db_prompt_blocks(None, include_unavailable=True)
+
+    @asynccontextmanager
+    async def _metadata_read_session(_db: Any, *, agent_id: str, session: Any = None) -> AsyncIterator[Any]:
+        del agent_id
+        yield session
 
     async def _get_settings_service() -> InMemorySettingsService:
         return settings_service
@@ -680,9 +694,9 @@ def prompt_api_harness(app_dependency_overrides, monkeypatch):
         return []
 
     monkeypatch.setattr(prompts_endpoints, "get_agent_by_id", _get_agent_by_id)
-    monkeypatch.setattr(prompts_endpoints, "_load_agent", _load_agent)
-    monkeypatch.setattr(prompts_endpoints, "_read_prompt_state", _read_prompt_state)
-    monkeypatch.setattr(prompts_endpoints, "get_database", AsyncMock(return_value=object()))
+    monkeypatch.setattr(prompts_endpoints, "get_database", AsyncMock(return_value=_PromptStateDatabase()))
+    monkeypatch.setattr(prompts_endpoints, "agent_metadata_read_session", _metadata_read_session)
+    monkeypatch.setattr(prompts_endpoints, "agent_catalog_entry", lambda config: config.catalog_entry)
     monkeypatch.setattr(
         agent_configuration_service,
         "get_database",
@@ -1343,10 +1357,10 @@ async def test_prospective_full_preview_renders_create_draft_in_requested_order(
 @pytest.mark.parametrize("invocation_mode", ["direct", "delegated"])
 @pytest.mark.parametrize("automatic", [False, True])
 async def test_full_preview_renders_staged_resource_assignments(
-    prompt_api_harness, monkeypatch, preview_kind, invocation_mode, automatic
+    prompt_api_harness, monkeypatch, request, preview_kind, invocation_mode, automatic
 ):
     from framework.context.tool_context import get_skills, get_tools
-    from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry
+    from framework.prompts.block_registry import PromptBlockRegistration, prompt_block_registry
     from framework.prompts.db_blocks import build_registered_prompt_blocks
 
     saved_resource_reads = []
@@ -1358,17 +1372,17 @@ async def test_full_preview_renders_staged_resource_assignments(
     async def _render_draft_scope():
         return json.dumps({"skill_ids": get_skills(), "tool_names": sorted(get_tools())})
 
-    registry = PromptBlockRegistry()
-    registry._register(
-        PromptBlockRegistration(name="catalog_context", builder=_render_draft_scope, configurable=True, no_cache=True)
-    )
-    for name in ("available_skills", "available_artifacts", "available_knowledge_bases"):
-        registry._register(
+    registrations = [
+        PromptBlockRegistration(name="catalog_context", builder=_render_draft_scope, configurable=True, no_cache=True),
+        *(
             PromptBlockRegistration(name=name, builder=_load_saved_resource_catalog, configurable=True, no_cache=True)
-        )
-    monkeypatch.setattr(prompts_endpoints, "prompt_block_registry", registry)
-    monkeypatch.setattr("framework.prompts.catalog.prompt_block_registry", registry)
-    monkeypatch.setattr("framework.agents._prompt_mixin.prompt_block_registry", registry)
+            for name in ("available_skills", "available_artifacts", "available_knowledge_bases")
+        ),
+    ]
+    # The endpoint, the catalog and the agent's prompt mixin all render from the one process registry.
+    saved_blocks = prompt_block_registry.snapshot()
+    prompt_block_registry.restore({registration.name: registration for registration in registrations})
+    request.addfinalizer(lambda: prompt_block_registry.restore(saved_blocks))
     monkeypatch.setattr(prompts_endpoints, "build_registered_prompt_blocks", build_registered_prompt_blocks)
     monkeypatch.setattr(
         prompts_endpoints,

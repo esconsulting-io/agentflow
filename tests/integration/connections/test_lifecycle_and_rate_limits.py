@@ -227,7 +227,7 @@ def waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     async def record(seconds: float) -> None:
         recorded.append(seconds)
 
-    monkeypatch.setattr("framework.connections.runtime._sleep", record)
+    monkeypatch.setattr("framework.connections.runtime.wait_out_rate_limit", record)
     return recorded
 
 

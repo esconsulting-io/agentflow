@@ -148,7 +148,7 @@ def oauth_provider(monkeypatch: pytest.MonkeyPatch) -> Provider:
 
     monkeypatch.setattr(oauth_flow, "assert_url_fetch_allowed", public_url)
     monkeypatch.setattr(token_refresh, "assert_url_fetch_allowed", public_url)
-    monkeypatch.setattr(oauth_flow, "_http_client", provider.client)
+    monkeypatch.setattr(oauth_flow, "oauth_http_client", lambda **_: provider.client())
     monkeypatch.setattr(token_refresh, "oauth_http_client", lambda **_: provider.client())
     return provider
 
@@ -478,12 +478,9 @@ async def test_disconnect_waits_for_rotation_and_revokes_latest_tokens(
     from app.endpoints import mcp_servers
     from tests.fixtures.principals import authenticated_principal_fixture
 
-    async def admin(_principal):
-        return True
-
-    monkeypatch.setattr(mcp_servers, "_is_mcp_admin", admin)
-    monkeypatch.setattr(mcp_servers, "_require_mcp_admin", admin)
-    principal = authenticated_principal_fixture(user_id="oauth-admin", tenant_name=session_tenant())
+    principal = authenticated_principal_fixture(
+        user_id="oauth-admin", tenant_name=session_tenant(), token_scopes=("agentflow:admin",)
+    )
     credential = await _grant(server)
     oauth_provider.refresh_started = asyncio.Event()
     oauth_provider.allow_refresh = asyncio.Event()

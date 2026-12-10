@@ -15,6 +15,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from config.settings import settings
+from framework.connections.workspace_keys import WorkspaceApiKey
 from framework.context.tool_context import current_tenant_id, get_auth_principal, set_auth_principal
 from framework.database.connection import get_current_tenant
 from framework.database.migration_models import AdminAuditEvent, AgentTools, ToolDefinitionVersion, ToolModel
@@ -22,7 +23,7 @@ from framework.exceptions import ToolError
 from framework.models.executable import EventType
 from framework.services.tool_service import ToolData, ToolService, tool_runtime_from_data
 from framework.tools.runtime_context import build_tool_runtime_context
-from framework.tools.sandbox import credential_policy as policy
+from framework.tools.sandbox import credential_policy as policy, host_bridge
 from framework.tools.sandbox.credential_inventory import TOOL_INVENTORY_QUERY, inventory_rows
 from framework.tools.sandbox.host_bridge import SandboxHostBridge
 from framework.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
@@ -162,6 +163,16 @@ async def reviewed_snapshot(sessions, tenant):
     return {"tenant": tenant, "inventory": inventory, "manifest": manifest, **runtime_receipt(tenant)}
 
 
+def _workspace_key() -> WorkspaceApiKey:
+    """The tenant's Perplexity key as the workspace key store resolves it."""
+    return WorkspaceApiKey(
+        provider_id="perplexity",
+        connection_id="00000000-0000-4000-8000-000000000001",
+        source="tenant",
+        fields={"api_key": "synthetic-fixture-key"},
+    )
+
+
 async def execute_saved(sessions, tool_id, tenant):
     async with sessions() as session:
         saved = await ToolService.get_tool(tool_id, session=session)
@@ -176,8 +187,8 @@ async def test_current_legacy_workflow_and_source_changes_gate_atomic_tenant_ret
     from unittest.mock import AsyncMock
 
     async with credential_stack(monkeypatch) as (sessions, tenant, legacy):
-        credentials = AsyncMock(return_value={"api_key": "synthetic-fixture-key"})
-        monkeypatch.setattr(SandboxHostBridge, "_integration_credential", credentials)
+        credentials = AsyncMock(return_value=_workspace_key())
+        monkeypatch.setattr(host_bridge, "resolve_tenant_workspace_api_key", credentials)
         wrong_tenant = SandboxHostBridge.from_tool_configuration(
             legacy.name,
             legacy.configuration,
@@ -397,16 +408,17 @@ async def test_retirement_during_lookup_denies_key_handoff_without_holding_the_o
     async with credential_stack(monkeypatch, pool_size=1) as (sessions, tenant, legacy):
         entered, release = asyncio.Event(), asyncio.Event()
 
-        async def lookup(_self, params):
-            assert get_current_tenant() == tenant
+        async def lookup(tenant_id, *, provider_id):
+            assert get_current_tenant() == tenant == tenant_id
+            assert provider_id == "perplexity"
             # The actual credential resolver also needs the tenant pool; no admission may monopolize it.
             async with sessions() as session:
                 assert await session.scalar(text("SELECT 1")) == 1
             entered.set()
             await release.wait()
-            return {"api_key": "synthetic-fixture-key"}
+            return _workspace_key()
 
-        monkeypatch.setattr(SandboxHostBridge, "_integration_credential", lookup)
+        monkeypatch.setattr(host_bridge, "resolve_tenant_workspace_api_key", lookup)
         running = asyncio.create_task(execute_saved(sessions, legacy.id, tenant))
         try:
             await asyncio.wait_for(entered.wait(), timeout=2)

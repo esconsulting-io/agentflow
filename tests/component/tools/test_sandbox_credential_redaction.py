@@ -1,6 +1,7 @@
 """Provider echoes must be safe before sandbox results become execution events."""
 
 import base64
+from contextlib import asynccontextmanager
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -11,10 +12,12 @@ import pytest
 
 from framework.connections.workspace_keys import WorkspaceApiKey
 from framework.context.tool_context import current_tenant_id
+from framework.database.connection import tenant_context
 from framework.models.executable import EventType
 from framework.services.tool_service import ToolData, tool_runtime_from_data
 from framework.streaming.event_json import event_to_public_dict
 from framework.tools.runtime_context import build_tool_runtime_context
+from framework.tools.sandbox import host_bridge
 from framework.tools.sandbox.sugarbun_pool import shutdown_sugarbun_worker_pool
 
 # Deliberately fictional values, including URL and JSON escaping characters.
@@ -44,10 +47,15 @@ export async function echo_probe(mode) {
 @pytest.fixture
 async def echo_tool(monkeypatch):
     tenant_id = f"qa-redaction-{uuid4()}"
+
     # Legacy-source eligibility is an external authority boundary; these cases prove redaction after admission.
-    monkeypatch.setattr(
-        "framework.tools.sandbox.credential_policy._check_raw_credential_source", AsyncMock(return_value=None)
-    )
+    @asynccontextmanager
+    async def admitted_legacy_source(_identity, *, tenant_id: str, tool_name: str, runtime: str):
+        del tool_name, runtime
+        async with tenant_context(tenant_id):
+            yield
+
+    monkeypatch.setattr(host_bridge, "raw_credential_admission", admitted_legacy_source)
     definition = SimpleNamespace(
         id=str(uuid4()),
         is_active=True,

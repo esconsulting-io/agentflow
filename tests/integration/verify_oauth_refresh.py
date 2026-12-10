@@ -1,6 +1,7 @@
 import asyncio
 from dataclasses import asdict
 from hashlib import sha256
+import inspect
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,7 @@ _TLC_SHA256 = json.loads((Path(__file__).resolve().parents[2] / "verification/tl
 
 @pytest.mark.parametrize("historical", [False, True])
 async def test_oauth_refresh_ownership_model(processing_tenant, monkeypatch, tmp_path, historical):
+    refresh = token_refresh.refresh_oauth_credential
     if historical:
         namespace = dict(vars(token_refresh))
         exec(
@@ -29,10 +31,23 @@ async def test_oauth_refresh_ownership_model(processing_tenant, monkeypatch, tmp
             ),
             namespace,
         )
-        monkeypatch.setattr(token_refresh, "_perform_refresh", namespace["_perform_refresh"])
-    observed = await observe_refresh_transaction_ownership(
-        monkeypatch, token_refresh.refresh_oauth_credential, tmp_path
-    )
+        historical_refresh = namespace["_perform_refresh"]
+        skew_seconds = inspect.signature(refresh).parameters["skew_seconds"].default
+
+        # The public entry point, running the counterexample core in place of the current one.
+        async def refresh_with_historical_core(*, server, credential, reason, session=None, http=None):
+            return await historical_refresh(
+                server=server,
+                credential=credential,
+                reason=reason,
+                skew_seconds=skew_seconds,
+                session=session,
+                http=http,
+            )
+
+        refresh = refresh_with_historical_core
+
+    observed = await observe_refresh_transaction_ownership(monkeypatch, refresh, tmp_path)
     directory = Path(os.environ.get("OAUTH_REFRESH_MODEL_OUTPUT", tmp_path)) / (
         "historical" if historical else "current"
     )

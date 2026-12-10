@@ -81,15 +81,14 @@ def oauth_provider(monkeypatch: pytest.MonkeyPatch) -> _Provider:
             server_name="binding", server_version=None, protocol_version="2025-06-18", tools=[], catalog_digest="0"
         )
 
-    async def guarded(url: str, *, field_name: str) -> str:
-        del field_name
+    async def public_url(url: str) -> str:
         return url
 
     monkeypatch.setattr("framework.mcp.oauth_flow.discover_authorization_server", discover)
-    monkeypatch.setattr("framework.mcp.oauth_flow._guarded_url", guarded)
+    monkeypatch.setattr("framework.mcp.oauth_flow.assert_url_fetch_allowed", public_url)
     monkeypatch.setattr(
-        "framework.mcp.oauth_flow._http_client",
-        lambda: httpx.AsyncClient(transport=httpx.MockTransport(provider.handle)),
+        "framework.mcp.oauth_flow.oauth_http_client",
+        lambda **_: httpx.AsyncClient(transport=httpx.MockTransport(provider.handle)),
     )
     monkeypatch.setattr(McpService, "discover_url", discover_mcp)
     monkeypatch.setattr(settings, "MCP_OAUTH_PUBLIC_CALLBACK_URL", CALLBACK_URL)
@@ -398,7 +397,9 @@ async def test_late_claim_gets_processing_window_without_allowing_a_second_code(
         await release.wait()
         return oauth_provider.handle(request)
 
-    monkeypatch.setattr(oauth_flow, "_http_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(exchange)))
+    monkeypatch.setattr(
+        oauth_flow, "oauth_http_client", lambda **_: httpx.AsyncClient(transport=httpx.MockTransport(exchange))
+    )
     task = asyncio.create_task(
         browser.client.post(f"/mcp-servers/{oauth_server.id}/oauth-flows/{flow}/complete", json={"code": "late-claim"})
     )

@@ -131,13 +131,15 @@ async def test_member_connects_through_the_callback_handoff(
     fake_provider: FakeProvider,
     browsers: dict[str, _Browser],
     historical_state,
-    monkeypatch,
 ) -> None:
     member = browsers["member"]
-    original_builder = oauth_broker._build_state
     if historical_state:
         # Frozen pre-extraction codec: the callback/consume path must still accept an outstanding old row.
-        def legacy_state(*, tenant, user_id, completion_url):
+        # It replaces the whole signed state the broker mints for this flow, keeping only its tenant.
+        def legacy_state(parts, *, key):
+            del key
+            tenant, user_id, completion_url = parts[0], member.user_id, COMPLETION_URL
+
             def encode(value):
                 return base64.urlsafe_b64encode(value).decode().rstrip("=")
 
@@ -150,9 +152,11 @@ async def test_member_connects_through_the_callback_handoff(
             ).digest()
             return unsigned + "." + encode(hmac.new(key, unsigned.encode(), hashlib.sha256).digest())
 
-        monkeypatch.setattr(oauth_broker, "_build_state", legacy_state)
-    flow_id = await _start(member, connection_provider, ["docs.read"])
-    monkeypatch.setattr(oauth_broker, "_build_state", original_builder)
+        with pytest.MonkeyPatch.context() as legacy_signing:
+            legacy_signing.setattr(oauth_broker, "sign_state", legacy_state)
+            flow_id = await _start(member, connection_provider, ["docs.read"])
+    else:
+        flow_id = await _start(member, connection_provider, ["docs.read"])
 
     # The provider's redirect carries no session, so the callback selects the tenant from the signed state alone.
     set_current_tenant(None)

@@ -68,8 +68,10 @@ CONNECTION_RATE_LIMITED_ERROR_TYPE = "CONNECTION_RATE_LIMITED"
 CONNECTION_PROVIDER_ERROR_TYPE = "CONNECTION_PROVIDER_ERROR"
 _MAX_PROVIDER_ERROR_CHARS = 300
 
-# Rate-limit waits go through this name so tests can observe them without sleeping.
-_sleep = asyncio.sleep
+
+async def wait_out_rate_limit(seconds: float) -> None:
+    """Wait before retrying a rate-limited provider request; the one place connection clients pause."""
+    await asyncio.sleep(seconds)
 
 
 def connection_http_transport() -> httpx.AsyncBaseTransport:
@@ -181,7 +183,7 @@ class ConnectionHttpClient:
                     "attempt": retries + 1,
                 },
             )
-            await _sleep(wait_seconds)
+            await wait_out_rate_limit(wait_seconds)
             retries += 1
 
     def _rate_limited(self, *, wait_seconds: float, status_code: int) -> ToolError:

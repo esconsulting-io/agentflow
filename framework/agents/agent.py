@@ -26,6 +26,7 @@ from config.settings import (
     LLM_STREAM_RETRY_MAX_TOTAL,
 )
 from framework.agent_request_options import validate_selected_tools
+from framework.agents import history_rebuilder
 from framework.agents._models import (
     LLM_CALL_OVERRIDES_ADAPTER,
     ChatTurnPayload,
@@ -50,7 +51,6 @@ from framework.agents.history_rebuilder import (
     REASONING_ARTIFACT_KEY,
     build_sub_agent_scoped_history,
     reasoning_artifact_for_message,
-    rebuild as _rebuild_conversation_history,
     resolve_user_turn_started_at,
     stamp_user_message,
 )
@@ -6799,7 +6799,7 @@ class Agent(PromptMixin, Executable):
         Rebuilt-history timestamp anchors are UTC-only so history cache entries
         do not vary by viewer timezone.
         """
-        return await _rebuild_conversation_history(
+        return await history_rebuilder.rebuild(
             conversation_id,
             parent_call_id,
             min_seq=min_seq,

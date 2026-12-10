@@ -52,6 +52,20 @@ def declared_shared_integration_requirements() -> tuple[SharedIntegrationGrantRe
         )
 
 
+def restore_declared_shared_integration_requirements(
+    requirements: tuple[SharedIntegrationGrantRequirement, ...],
+) -> None:
+    """Replace every declared requirement with ``requirements`` (a ``declared_shared_integration_requirements()``)."""
+    validated = [_validate_requirement(requirement) for requirement in requirements]
+    with _REQUIREMENTS_LOCK:
+        _DECLARED_REQUIREMENTS.clear()
+        for requirement in validated:
+            existing = _DECLARED_REQUIREMENTS.get(requirement.provider_id, ())
+            _DECLARED_REQUIREMENTS[requirement.provider_id] = tuple(
+                dict.fromkeys((*existing, *requirement.capabilities))
+            )
+
+
 async def resolve_shared_integration_grant(
     provider_id: str,
     *,

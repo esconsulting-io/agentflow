@@ -23,7 +23,7 @@ from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.context.entity_resolvers import ContextRefResolution, ResolvedMention
 from framework.database.base import ConversationData, ConversationOriginType, ConversationPartData
-from framework.execution import request_lock as request_dedup_module, request_preparation as request_preparation_module
+from framework.execution import request_preparation as request_preparation_module
 from framework.execution.request_lock import RequestLockUnavailable
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
@@ -33,12 +33,18 @@ from framework.memory.auto_recall import AutoRecallOutcome
 from framework.memory.recall import MemoryRecallMatch
 from framework.models.executable import Event, ExecutionContext, ExecutionMetrics
 from framework.models.memory_policy import MemoryPolicy
+from framework.services.execution_service import ExecutionService
 from framework.services.prompt_config_service import PromptConfigReadTimeout
 from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
 from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.nonpersistent_agent import nonpersistent_agent_admission
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
-from tests.fixtures.request_lock import TEST_LOCK_OWNER, grant_request_lock, request_lock_outcomes
+from tests.fixtures.request_lock import (
+    TEST_LOCK_OWNER,
+    grant_request_lock,
+    record_request_lock_releases,
+    request_lock_outcomes,
+)
 from tests.fixtures.root_turn import patch_root_turn_ownership
 from tests.fixtures.settings import user_settings_fixture
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
@@ -77,6 +83,24 @@ class InMemoryAgentRegistry:
 
     async def invalidate_cache(self, agent_id: str | None = None, global_invalidation: bool = False) -> None:
         _ = (agent_id, global_invalidation)
+
+
+_ROOT_ERROR_MESSAGE_TEXT = "**Error**: Agent run failed."
+
+
+def record_persisted_error_messages(monkeypatch: pytest.MonkeyPatch, record: AsyncMock) -> None:
+    """Report each persisted root error message to ``record`` instead of writing it.
+
+    Endpoint failures persist "**Error**: Agent run failed." through the public
+    execution service. Pair with a stubbed seq reservation so a stray write is
+    recorded rather than failing silently on the storage-free stack.
+    """
+
+    async def record_text_segment(**kwargs: Any) -> None:
+        if kwargs.get("content") == _ROOT_ERROR_MESSAGE_TEXT:
+            await record(**kwargs)
+
+    monkeypatch.setattr(ExecutionService, "record_agent_text_segment", record_text_segment)
 
 
 def _conversation_stub(
@@ -231,11 +255,7 @@ def test_registry(app_dependency_overrides, monkeypatch):
         "framework.services.runtime_resource_catalog.runtime_resource_catalog",
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
     )
-    monkeypatch.setattr(
-        Agent,
-        "_rebuild_llm_history_from_parts",
-        staticmethod(_mock_rebuild_llm_history_from_parts),
-    )
+    monkeypatch.setattr("framework.agents.history_rebuilder.rebuild", _mock_rebuild_llm_history_from_parts)
     monkeypatch.setattr(
         execution_endpoints,
         "prime_tenant_artifact_types_best_effort",
@@ -1433,10 +1453,10 @@ async def test_subagent_run_direct_finalizes_conversation_run_on_cancellation(te
         _mock_reserve_conversation_part_seq_block,
     )
     monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(side_effect=grant_request_lock))
-    monkeypatch.setattr(request_dedup_module, "_release_lock", release_lock)
+    record_request_lock_releases(monkeypatch, release_lock)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run", start_run)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "settle_conversation_run", finish_run)
-    monkeypatch.setattr(execution_endpoints, "_persist_error_assistant_message", persist_error)
+    record_persisted_error_messages(monkeypatch, persist_error)
     monkeypatch.setattr(
         execution_endpoints,
         "collect_events_to_json",
@@ -1504,7 +1524,10 @@ async def test_subagent_run_stream_response_failure_does_not_schedule_detached_c
     )
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run", start_run)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "settle_conversation_run", finish_run)
-    monkeypatch.setattr(execution_endpoints, "_persist_error_assistant_message", persist_error)
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService, "reserve_conversation_part_seq_block", AsyncMock(return_value=1)
+    )
+    record_persisted_error_messages(monkeypatch, persist_error)
     monkeypatch.setattr(
         chat_preparation_endpoints, "reserve_seq_and_persist_user_message", AsyncMock(return_value=(10, None))
     )
@@ -1567,7 +1590,7 @@ async def test_subagent_run_stream_requires_conversation_run_before_handoff(test
     release_lock_mock = AsyncMock(return_value=None)
     monkeypatch.setattr("framework.streaming.capacity.try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
     monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(side_effect=grant_request_lock))
-    monkeypatch.setattr(request_dedup_module, "_release_lock", release_lock_mock)
+    record_request_lock_releases(monkeypatch, release_lock_mock)
     monkeypatch.setattr(
         execution_endpoints.ConversationService,
         "get_conversation",
@@ -1575,7 +1598,10 @@ async def test_subagent_run_stream_requires_conversation_run_before_handoff(test
     )
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run", start_run)
     monkeypatch.setattr(execution_endpoints, "start_detached_agent_events", start_detached)
-    monkeypatch.setattr(execution_endpoints, "_persist_error_assistant_message", persist_error)
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService, "reserve_conversation_part_seq_block", AsyncMock(return_value=1)
+    )
+    record_persisted_error_messages(monkeypatch, persist_error)
     monkeypatch.setattr(
         chat_preparation_endpoints, "reserve_seq_and_persist_user_message", AsyncMock(return_value=(10, None))
     )
@@ -2624,7 +2650,7 @@ async def test_chat_second_lock_unavailability_releases_stream_capacity(test_reg
     release_lock_mock = AsyncMock(return_value=None)
     sse_lease = Mock()
     monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", lock_mock)
-    monkeypatch.setattr(request_dedup_module, "_release_lock", release_lock_mock)
+    record_request_lock_releases(monkeypatch, release_lock_mock)
     monkeypatch.setattr("framework.streaming.capacity.try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
 
     transport = ASGITransport(app=app)
@@ -2686,7 +2712,7 @@ async def test_direct_subagent_prompt_config_timeout_reaches_registered_asgi_con
     release_lock_mock = AsyncMock(return_value=None)
     sse_lease = Mock()
     monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(side_effect=grant_request_lock))
-    monkeypatch.setattr(request_dedup_module, "_release_lock", release_lock_mock)
+    record_request_lock_releases(monkeypatch, release_lock_mock)
     monkeypatch.setattr("framework.streaming.capacity.try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
 
     transport = ASGITransport(app=app)
@@ -3335,7 +3361,7 @@ async def test_tool_run_idempotency_key_releases_after_non_stream_completion(tes
 
     monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(side_effect=grant_request_lock))
     release_lock = AsyncMock(return_value=None)
-    monkeypatch.setattr(request_dedup_module, "_release_lock", release_lock)
+    record_request_lock_releases(monkeypatch, release_lock)
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", AsyncMock(return_value=None))
 
     async def _mock_get_conversation(conversation_id: str, **_kwargs):
@@ -3482,24 +3508,14 @@ async def test_chat_handles_conversation_create_race(test_registry, monkeypatch)
         user_parts.append(kwargs)
         return None
 
-    async def _mock_existing_chat_response(
-        conversation_id: str,
-        message_id: str,
-        *,
-        user_id: str | None = None,
-    ):
-        if not user_parts:
-            return None
-        return {
-            "success": True,
-            "events": [],
-            "conversation_id": conversation_id,
-            "message_id": message_id,
-            "already_processed": True,
-            "in_progress": True,
-            "run_status": "running",
-            "error": None,
-        }
+    async def _mock_get_conversation_part(part_id: str, **_kwargs):
+        # The winner's freshly persisted user message, with no run row yet: replay reports it as running.
+        for part in user_parts:
+            if part["part_id"] == part_id:
+                return types.SimpleNamespace(
+                    id=part_id, conversation_id=part["conversation_id"], started_at=utc_now_naive()
+                )
+        return None
 
     def _run_background(coro, *, description, on_error=None):  # noqa: ANN001, ARG001
         task = asyncio.create_task(coro)
@@ -3558,7 +3574,8 @@ async def test_chat_handles_conversation_create_race(test_registry, monkeypatch)
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
     monkeypatch.setattr(execution_endpoints, "generate_title_background", _mock_generate_title_background)
     monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)
-    monkeypatch.setattr(execution_endpoints, "existing_chat_response_payload", _mock_existing_chat_response)
+    monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation_part", _mock_get_conversation_part)
+    monkeypatch.setattr(execution_endpoints.ConversationService, "list_runs", AsyncMock(return_value=[]))
     monkeypatch.setattr(execution_endpoints, "fire_and_forget", _run_background)
     monkeypatch.setattr(
         "framework.agents.history_rebuilder.rebuild",

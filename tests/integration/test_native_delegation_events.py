@@ -801,19 +801,26 @@ async def test_retained_stop_drains_the_actual_producer_and_its_descendants_with
             runs = await ConversationService.list_runs(harness.conversation_id, statuses=("running",))
             (independent_run,) = [run for run in runs if run.root_call_id != original_root.root_call_id]
         if stop_mode == "legacy_failed":
+            from framework.batch.delegated_parent import ManagerDelivery
             from framework.services import background_follow_up_jobs
 
-            persist_receipt = background_follow_up_jobs._persist_completion_receipt
+            route_completion = background_follow_up_jobs.deliver_to_delegated_manager
 
-            async def hold_root_completion(ownership, request):
-                if request.conversation_id == harness.conversation_id and request.completion.job_id == target.task_id:
+            async def hold_root_completion(**kwargs):
+                # A root-owned completion is persisted as the root's receipt next: hold it at that point.
+                delivery = await route_completion(**kwargs)
+                if (
+                    delivery is ManagerDelivery.ROOT_OWNED
+                    and kwargs["conversation_id"] == harness.conversation_id
+                    and kwargs["source_job_id"] == target.task_id
+                ):
                     await asyncio.wait_for(scenario.completion_dispatch_may_start.wait(), SETTLE_TIMEOUT_SECONDS)
-                return await persist_receipt(ownership, request)
+                return delivery
 
             # Finish the leaf and deliver its input while Research is still working. This scenario
             # retries only after all delegated work has finished, not while a new turn is queued.
             # Hold Research's root delivery so it cannot supersede the failed human input.
-            monkeypatch.setattr(background_follow_up_jobs, "_persist_completion_receipt", hold_root_completion)
+            monkeypatch.setattr(background_follow_up_jobs, "deliver_to_delegated_manager", hold_root_completion)
             scenario.finish_owned_work = True
             scenario.descendant_may_finish.set()
             await harness.wait_for_status(before_children[0], {"completed"})

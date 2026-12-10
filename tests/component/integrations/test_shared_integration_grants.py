@@ -8,10 +8,11 @@ from collections.abc import Iterator
 import pytest
 
 from framework.context.tool_context import clear_context, ensure_request_cache, set_auth_principal
-from framework.integrations import shared_grants
 from framework.integrations.shared_grants import (
+    declared_shared_integration_requirements,
     register_shared_integration_requirement,
     resolve_shared_integration_grant,
+    restore_declared_shared_integration_requirements,
 )
 from framework.integrations.shared_provider import (
     SharedIntegrationActionRequest,
@@ -73,8 +74,9 @@ class _HostProvider:
 
 
 @pytest.fixture
-def host(monkeypatch: pytest.MonkeyPatch) -> Iterator[_HostProvider]:
-    monkeypatch.setattr(shared_grants, "_DECLARED_REQUIREMENTS", {})
+def host() -> Iterator[_HostProvider]:
+    declared = declared_shared_integration_requirements()
+    restore_declared_shared_integration_requirements(())
     register_shared_integration_requirement(_SLACK)
     register_shared_integration_requirement(_LINEAR)
     snapshot = shared_integration_provider_registry.snapshot()
@@ -86,6 +88,7 @@ def host(monkeypatch: pytest.MonkeyPatch) -> Iterator[_HostProvider]:
     finally:
         clear_context()
         shared_integration_provider_registry.restore(snapshot)
+        restore_declared_shared_integration_requirements(declared)
 
 
 def _start_request(user: str) -> None:
