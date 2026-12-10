@@ -764,6 +764,7 @@ async def _preview_system_prompt_for_agent(
                     "Context reference resolution failed for preview",
                     event="prompt_preview.context_refs.resolve_failed",
                     data=exception_log_data(exc),
+                    exc_info=True,
                 )
                 return ContextRefResolution([], [])
 

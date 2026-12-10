@@ -515,6 +515,7 @@ async def _execute_owned_run(
             f"Agent MCP ask_agent run failed: {redact_text(str(exc), max_chars=500)}",
             event="agent_mcp.ask_agent.failed",
             data={"run_id": run_id, "agent_id": context.agent_id, "tenant": context.tenant},
+            exc_info=True,
         )
         result = {"conversation_id": conversation_id, "error": "The agent run failed due to an internal error."}
     try:
@@ -537,6 +538,7 @@ async def _execute_owned_run(
             f"Agent MCP run {run_id} could not be recorded: {type(exc).__name__}",
             event="agent_mcp.ask_agent.record_failed",
             data={"run_id": run_id, "tenant": context.tenant},
+            exc_info=True,
         )
     return {"run_id": run_id, "status": status, **result}
 

@@ -31,6 +31,7 @@ from app.authorization import CALLER_OWNED, RESOURCE_ACCESS, TENANT_ADMIN, autho
 from app.conversation_access import require_conversation_access
 from app.endpoints.agent_assignment_routes import load_assignment_agent
 from app.endpoints.agent_lab_dispatch import stored_dispatch_fingerprint
+from app.endpoints.agent_lab_promotion_receipts import _promotion_receipt_fields
 from app.endpoints.attachment_access import gather_authorized_attachment_metadata_by_file_id
 from app.endpoints.attachments import AttachmentFileMetadataResponse, _attachment_file_metadata_response
 from app.endpoints.conversation_cursor import (
@@ -687,8 +688,13 @@ async def _schedule_agent_lab_title_generation(
         try:
             if not await conversation_title_store.reset_auto_title(conversation.id):
                 return
-        except Exception as exc:  # noqa: BLE001 - title setup must not fail the persisted chat turn.
-            on_error(exc)
+        except Exception:  # noqa: BLE001 - title setup must not fail the persisted chat turn.
+            logger.warning(
+                "Conversation title generation failed",
+                event="conversation_title_generation_failed",
+                data={"conversation_id": conversation.id, "surface": "agent_lab", "user_id": user_id},
+                exc_info=True,
+            )
             return
 
     fire_and_forget(
@@ -2828,23 +2834,6 @@ async def _source_change_result(
         validation_question_count=len(evidence.validated.questions),
         validation_trials_per_question=evidence.trials_per_question,
     )
-
-
-def _promotion_receipt_fields(metadata: dict[str, Any] | None) -> dict[str, Any]:
-    initial = metadata.get("initial_configuration") if metadata is not None else None
-    origin = metadata.get("agent_lab_origin") if metadata is not None else None
-    return {
-        "initial_configuration_fingerprint": initial.get("fingerprint") if isinstance(initial, dict) else None,
-        **{
-            field: origin.get(field) if isinstance(origin, dict) else None
-            for field in (
-                "validation_run_id",
-                "validation_candidate_position",
-                "validation_question_count",
-                "validation_trials_per_question",
-            )
-        },
-    }
 
 
 @router.get("/candidates", response_model=AgentLabCandidateListResponse)

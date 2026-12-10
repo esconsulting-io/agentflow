@@ -25,6 +25,7 @@ from pydantic import (
 
 from app.api_errors import ApiError, api_error_responses, default_error_code
 from app.endpoints.execution_principal import get_execution_principal
+from app.endpoints.llm_errors import _classified_llm_http_detail, sanitize_provider_error
 from app.endpoints.principal_guards import (
     MACHINE_AGENT_CHAT_SCOPE,
     MACHINE_LLM_KEY_RESOLVE_SCOPE,
@@ -186,26 +187,6 @@ _LLM_CHAT_SOURCE_UNSPECIFIED = "unspecified"
 _LLM_CHAT_COMPLETED_METRIC = "llm.chat.completed"
 _LLM_CHAT_DURATION_METRIC = "llm.chat.duration_ms"
 _LLM_CHAT_HANDLER_DURATION_METRIC = "llm.chat.handler_total_ms"
-
-
-def _classified_llm_http_detail(
-    error: BaseException,
-    default_message: str,
-    *,
-    model: str | None = None,
-) -> dict[str, Any]:
-    classification = classify_agent_chat_error(
-        error_type=type(error).__name__,
-        error_message=str(error),
-        exc=error,
-        model=model,
-    )
-    user_message = classification.pop("user_message", None)
-    return {
-        "message": user_message if isinstance(user_message, str) and user_message else default_message,
-        "error_type": type(error).__name__,
-        **classification,
-    }
 
 
 @internal_router.post("/config/validate", response_model=GenerationConfigValidationResponse)
@@ -401,7 +382,10 @@ def _emit_llm_chat_completion_observability(
     except Exception as exc:  # noqa: BLE001 - observability logging must not affect the request path
         with contextlib.suppress(Exception):
             logger.warning(
-                "llm.chat.completed log failed", event="llm.chat.log_failed", data={"error_type": type(exc).__name__}
+                "llm.chat.completed log failed",
+                event="llm.chat.log_failed",
+                data={"error_type": type(exc).__name__},
+                exc_info=True,
             )
 
 
@@ -1652,25 +1636,6 @@ async def _byo_model_options_for_bedrock_payload(
     ]
 
 
-def _sanitize_provider_error(error: Exception) -> str:
-    if isinstance(error, ProviderCredentialValidationError):
-        if error.code == "model_not_accessible" and error.model_id:
-            return f"This API key does not include access to {error.model_id}."
-        if error.code == "credential_rejected":
-            return "The provider rejected this API key."
-        if error.code == "provider_timeout":
-            return "The provider key test timed out."
-    provider_error = str(error).strip()
-    if not provider_error:
-        return "API key validation failed"
-    lowered = provider_error.lower()
-    if "invalid" in lowered or "unauthorized" in lowered or "authentication" in lowered:
-        return "The provider rejected this API key."
-    if "timeout" in lowered or "timed out" in lowered:
-        return "The provider key test timed out."
-    return "API key validation failed."
-
-
 def _model_test_plan(
     models: list[str] | None,
     provider: str,
@@ -2184,7 +2149,7 @@ async def test_api_key(
         logger.debug(f"API key test failed for {provider}: {type(e).__name__}")
         return {
             "valid": False,
-            "error": _sanitize_provider_error(e),
+            "error": sanitize_provider_error(e),
             "error_code": e.code,
             "provider": provider,
             "model": e.model_id,

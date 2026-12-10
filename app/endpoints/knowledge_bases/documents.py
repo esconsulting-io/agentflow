@@ -161,6 +161,7 @@ async def upload_kb_documents(
                         logger.warning(
                             f"Rejected source cleanup failed for KB {kb.id}: {type(exc).__name__}",
                             event="kb_documents.upload.rejected_cleanup_failed",
+                            exc_info=True,
                         )
 
                 await await_cancellation_safe(clean_rejected_objects())

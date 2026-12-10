@@ -317,6 +317,7 @@ async def _direct_tool_persisting_stream(
                     "record_completion failed during cancellation",
                     event="direct_run.record_completion.failed_on_cancel",
                     data=exception_log_data(record_exc),
+                    exc_info=True,
                 )
         raise
     except Exception as exc:  # noqa: BLE001 - preserve the original execution or cancellation failure during finalization
@@ -334,6 +335,7 @@ async def _direct_tool_persisting_stream(
                     "record_completion failed during error handling",
                     event="direct_run.record_completion.failed_on_error",
                     data=exception_log_data(record_exc),
+                    exc_info=True,
                 )
         raise
     else:

@@ -2334,4 +2334,6 @@ async def _persist_error_assistant_message(
             ),
         )
     except Exception as e:  # noqa: BLE001 — must not mask original endpoint failure
-        logger.error(f"Failed to persist error for conversation_id={conversation_id}: {redact_text(str(e))}")
+        logger.error(
+            f"Failed to persist error for conversation_id={conversation_id}: {redact_text(str(e))}", exc_info=True
+        )

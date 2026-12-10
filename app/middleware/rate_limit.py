@@ -186,6 +186,7 @@ class HeavyRouteRateLimitMiddleware:
                 "Heavy-route rate-limit Redis check failed",
                 event="request_rate_limit.redis_error",
                 data={"error_type": type(exc).__name__},
+                exc_info=True,
             )
             if production_like_environment():
                 await self._unavailable(scope, receive, send)

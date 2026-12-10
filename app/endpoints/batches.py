@@ -295,6 +295,7 @@ async def _active_background_markers_by_job_id(
             "Failed to load background sub-agent task markers",
             event="batch.list.task_markers_load_failed",
             data=exception_log_data(exc),
+            exc_info=True,
         )
         return {}
     priority = {"needs_approval": 0, "needs_reply": 1}

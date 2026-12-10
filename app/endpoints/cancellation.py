@@ -263,6 +263,7 @@ async def _record_user_cancellation_event(
             f"Failed to record user_cancellation system_event for {conversation_id}: {redact_value(str(exc))}",
             event="user_cancellation_event_write_failed",
             data={"conversation_id": conversation_id, "scope": scope, "error": redact_value(str(exc))},
+            exc_info=True,
         )
         return False
 
@@ -612,6 +613,7 @@ async def _mark_active_execution_children_cancelled(
             logger.warning(
                 f"Failed to cancel child execution part {part.id} under root {root_call_id}: {redact_value(str(exc))}",
                 event="cancellation.child.cancel_failed",
+                exc_info=True,
             )
             continue
 
@@ -701,6 +703,7 @@ async def _safe_mark_children_cancelled(
         logger.warning(
             f"Failed to mark cancelled child execution parts for {root_call_id}: {redact_value(str(exc))}",
             event="cancellation.child.mark_cancelled_failed",
+            exc_info=True,
         )
         return False
 
@@ -1190,6 +1193,7 @@ async def cancel_execution(
         logger.warning(
             f"Failed to resolve conversation run for call {call_id}: {redact_value(str(exc))}",
             event="cancellation.run.lookup_failed",
+            exc_info=True,
         )
     if run is not None:
         authority = await tenant_admin_cancellation_authority(current_user)
@@ -1235,6 +1239,7 @@ async def cancel_execution(
         logger.warning(
             f"Failed to resolve conversation for cancelled call {call_id}: {redact_value(str(exc))}",
             event="cancellation.conversation.lookup_failed",
+            exc_info=True,
         )
         parts = []
     if parts:

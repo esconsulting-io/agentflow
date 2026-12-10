@@ -58,6 +58,7 @@ async def _invalidate_mcp_catalog_caches(server_id: str) -> None:
             f"Auto-provision could not invalidate the agent cache: {redact_text(str(exc))}",
             event="mcp.auto_provision_agent_cache_invalidation_failed",
             data={"server_id": server_id},
+            exc_info=True,
         )
 
 
@@ -178,6 +179,7 @@ async def _import_existing_mcp_catalog_after_server_save(
             f"Best-effort MCP auto-provision after server save failed: {redact_text(str(exc))}",
             event="mcp.auto_provision_after_server_save_failed",
             data={"server_id": server.id, "credential_scope": credential_scope},
+            exc_info=True,
         )
         return []
 
@@ -247,6 +249,7 @@ async def _refresh_mcp_catalog_after_credential_change(
                 "credential_id": credential.id,
                 "credential_scope": credential.credential_scope,
             },
+            exc_info=True,
         )
 
 
@@ -272,6 +275,7 @@ async def _flag_credential_needs_reauth_best_effort(
                 "credential_id": credential.id,
                 "credential_scope": credential.credential_scope,
             },
+            exc_info=True,
         )
 
 

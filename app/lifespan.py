@@ -476,6 +476,7 @@ async def _close_shared_http_client() -> None:
             "Error closing shared model inventory HTTP client",
             event="lifespan.shutdown.model_inventory_client_close_failed",
             data=exception_log_data(e),
+            exc_info=True,
         )
     try:
         await close_shared_http_client()
@@ -484,6 +485,7 @@ async def _close_shared_http_client() -> None:
             "Error closing shared LiteLLM HTTP client",
             event="lifespan.shutdown.litellm_http_client_close_failed",
             data=exception_log_data(e),
+            exc_info=True,
         )
     try:
         if search_web_module := sys.modules.get("framework.integrations.web_search_client"):
@@ -493,6 +495,7 @@ async def _close_shared_http_client() -> None:
             "Error closing shared web search HTTP client",
             event="lifespan.shutdown.web_search_http_client_close_failed",
             data=exception_log_data(e),
+            exc_info=True,
         )
     try:
         if url_context_module := sys.modules.get("tools.research.url_context"):
@@ -502,6 +505,7 @@ async def _close_shared_http_client() -> None:
             "Error closing shared URL context sessions",
             event="lifespan.shutdown.url_context_sessions_close_failed",
             data=exception_log_data(e),
+            exc_info=True,
         )
 
 

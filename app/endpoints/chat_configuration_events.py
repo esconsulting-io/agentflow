@@ -219,7 +219,12 @@ async def persist_applied_chat_configuration_changes_best_effort(
                 extra_metadata=dict(regenerated_root_agent_event.extra_metadata),
             )
     except Exception as exc:  # noqa: BLE001 - each notice is independently best effort
-        _log_configuration_event_write_failure(conversation_id, message_id, "root_agent", exc)
+        logger.warning(
+            "Failed to persist chat configuration timeline event",
+            event="chat.configuration_event_write_failed",
+            data=_configuration_event_failure_data(conversation_id, message_id, "root_agent", exc),
+            exc_info=True,
+        )
 
     try:
         if not persist_model:
@@ -247,20 +252,20 @@ async def persist_applied_chat_configuration_changes_best_effort(
             to_reasoning=applied_reasoning,
         )
     except Exception as exc:  # noqa: BLE001 - timeline provenance must not break the chat turn
-        _log_configuration_event_write_failure(conversation_id, message_id, "model", exc)
+        logger.warning(
+            "Failed to persist chat configuration timeline event",
+            event="chat.configuration_event_write_failed",
+            data=_configuration_event_failure_data(conversation_id, message_id, "model", exc),
+            exc_info=True,
+        )
 
 
-def _log_configuration_event_write_failure(
+def _configuration_event_failure_data(
     conversation_id: str, message_id: str, change_kind: Literal["root_agent", "model"], exc: Exception
-) -> None:
-    logger.warning(
-        "Failed to persist chat configuration timeline event",
-        event="chat.configuration_event_write_failed",
-        data={
-            "conversation_id": conversation_id,
-            "message_id": message_id,
-            "change_kind": change_kind,
-            "error": redact_value(str(exc)),
-        },
-        exc_info=True,
-    )
+) -> dict[str, object]:
+    return {
+        "conversation_id": conversation_id,
+        "message_id": message_id,
+        "change_kind": change_kind,
+        "error": redact_value(str(exc)),
+    }

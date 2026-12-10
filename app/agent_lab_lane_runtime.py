@@ -135,7 +135,9 @@ class RequestOwnedLabResponse(JSONResponse):
                             )
                 except Exception as exc:  # noqa: BLE001 - expiry remains backed by the durable lease.
                     get_logger().warning(
-                        "Could not expire undispatched Lab claims", data={"error_type": type(exc).__name__}
+                        "Could not expire undispatched Lab claims",
+                        data={"error_type": type(exc).__name__},
+                        exc_info=True,
                     )
 
 
@@ -293,4 +295,10 @@ async def process_agent_lab_lane_job(
         except BatchJobClaimLost:
             return
         except Exception as exc:  # noqa: BLE001 - terminal job boundary persists safe failure.
+            get_logger().warning(
+                "Agent Lab lane job failed",
+                event="agent_lab.lane_job.failed",
+                data={"error_type": type(exc).__name__},
+                exc_info=True,
+            )
             await mark_failed(ownership, redact_text(str(exc), max_chars=512))

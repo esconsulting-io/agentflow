@@ -651,6 +651,7 @@ async def _safe_native_state(provider_id: str, tenant_id: str) -> NativeIntegrat
             f"{redact_text(str(exc), max_chars=500)}",
             event="native_integration.state_lookup_failed",
             data={"provider_id": provider_id, "error_type": type(exc).__name__},
+            exc_info=True,
         )
         return None
 
@@ -731,6 +732,7 @@ async def _test_managed_oauth_integration(
             f"Slack managed OAuth integration test failed for {tenant_id}: {error}",
             event="integration.test.slack_failed",
             data={"integration_id": spec.provider_id, "error_type": type(exc).__name__},
+            exc_info=True,
         )
         return IntegrationTestResponse(ok=False, error=error)
     return IntegrationTestResponse(ok=result.ok, error=result.error)

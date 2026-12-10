@@ -111,6 +111,7 @@ def build_agent_mcp_server() -> AgentMcpServer:
                 f"Agent MCP tool {name} failed: {redact_text(str(exc), max_chars=500)}",
                 event="agent_mcp.tool_call.failed",
                 data={"tool": name, "agent_id": request_context.agent_id, "tenant": request_context.tenant},
+                exc_info=True,
             )
             return _error_result(f"{name} failed due to an internal error.")
         finally:

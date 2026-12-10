@@ -1229,6 +1229,12 @@ async def preview_prompt_block(
     except asyncio.TimeoutError:
         return PromptBlockPreviewResponse(id=block_name, status="timeout", wrapped="")
     except Exception:  # noqa: BLE001 - preview should expose render status
+        logger.warning(
+            "Prompt block preview failed",
+            event="prompt_blocks.preview_failed",
+            data={"block_name": block_name},
+            exc_info=True,
+        )
         return PromptBlockPreviewResponse(
             id=block_name, status="error", error="Prompt block preview failed", wrapped=""
         )

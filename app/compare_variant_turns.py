@@ -479,6 +479,7 @@ async def _cancel_compare_variants_on_turn_cancel(
                 "Failed to cancel compare variant alongside its turn",
                 event="compare_variant.cancel.failed",
                 data={"root_call_id": sibling_root_call_id, "error": redact_text(str(exc))},
+                exc_info=True,
             )
 
 

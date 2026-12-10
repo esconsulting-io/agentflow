@@ -42,10 +42,10 @@ from app.endpoints.eval_question_sets import (
 )
 from app.endpoints.eval_run_again import run_again_configurations, run_again_questions
 from app.endpoints.eval_tool_behavior import validate_question_tool_mocks
+from app.endpoints.evals_question_set_access import require_question_set_editor
 from app.endpoints.evaluation_conversations import EvaluationConversationListResponse, list_evaluation_conversations
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.principal_guards import (
-    is_tenant_admin_principal,
     require_tenant_admin_principal,
     require_user_principal,
 )
@@ -133,7 +133,7 @@ from framework.evals.question_sets import (
 from framework.evals.reference import eval_environment_reference_datetime, eval_environment_timezone
 from framework.evals.regression import ProductRunReceipt, request_overrides_digest
 from framework.evals.repetitions import RepetitionSummary, repetition_summary
-from framework.evals.run_records import EvaluationQuestionSetRecord, EvaluationRunRecord
+from framework.evals.run_records import EvaluationRunRecord
 from framework.evals.run_requests import (
     EvaluationJudgeCreateRequest,
     EvaluationRunCreateRequest,
@@ -1079,20 +1079,6 @@ async def review_judge_attempt(
         raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
 
 
-async def _require_question_set_editor(
-    question_set_id: str, current_user: AuthenticatedPrincipal
-) -> EvaluationQuestionSetRecord:
-    """Allow a question set's creator or a tenant admin to edit or delete it; every user may read it."""
-    question_set = await EvaluationRunService.get_question_set(question_set_id=question_set_id)
-    if question_set is None:
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Evaluation question set '{question_set_id}' was not found")
-    if cast(str, question_set.owner_user_id) != current_user.user_id:
-        detail = "Only a question set's creator or a tenant admin may change it."
-        if not await is_tenant_admin_principal(current_user, detail=detail):
-            raise ApiError(403, ErrorCode.PERMISSION_DENIED, detail)
-    return question_set
-
-
 async def _validate_run_agent(agent_id: str) -> None:
     registry = get_agent_registry()
     result = await registry.get_agents_by_id([agent_id])
@@ -1414,6 +1400,7 @@ async def _cancel_evaluation_chat(conversation_id: str, *, tenant: str) -> bool:
                 "error_type": type(exc).__name__,
                 "error": redact_text(str(exc), max_chars=500),
             },
+            exc_info=True,
         )
         return False
 
@@ -1673,6 +1660,7 @@ async def _execute_evaluation_run(
         except BatchJobClaimLost:
             raise
         except Exception as exc:  # noqa: BLE001 - keep judge failures separate from candidate outcomes
+            logger.warning(f"Evaluation judge {judge.id} failed", event="evals.judge_failed", exc_info=True)
             if isinstance(exc, TimeoutError) and deadline.expired():
                 exc = await _expired_evaluation_chat("judge", judge_conversation_id, tenant=current_user.tenant_name)
             elif isinstance(exc, TimeoutError) and judge_conversation_id is not None:
@@ -1865,6 +1853,9 @@ async def _execute_evaluation_run(
             except BatchJobClaimLost:
                 raise
             except Exception as exc:  # noqa: BLE001 - fail only the judge work item
+                logger.warning(
+                    f"Judge input lookup failed for {attempt.id}", event="evals.judge_input_failed", exc_info=True
+                )
                 for judge in judge_attempts:
                     if judge.status in {"pending", "running"}:
                         await record_judge_failure(judge, exc)
@@ -1890,6 +1881,9 @@ async def _execute_evaluation_run(
             except BatchJobClaimLost:
                 raise
             except Exception as exc:  # noqa: BLE001 - keep candidate complete when judge input lookup fails
+                logger.warning(
+                    f"Judge input lookup failed for {attempt.id}", event="evals.judge_input_failed", exc_info=True
+                )
                 await record_judge_failure(judge, exc)
                 score = None
             else:
@@ -2179,7 +2173,7 @@ async def replace_evaluation_question_set(
     question_set_id: Annotated[str, Path(min_length=1, max_length=255)],
     current_user: Annotated[AuthenticatedPrincipal, _QUESTION_SET_USER],
 ) -> EvaluationQuestionSetResponse:
-    await _require_question_set_editor(question_set_id, current_user)
+    await require_question_set_editor(question_set_id, current_user)
     await validate_question_tool_mocks(request.questions)
     try:
         replaced = await EvaluationRunService.replace_question_set(
@@ -2201,7 +2195,7 @@ async def save_evaluation_question_set_item(
     item_id: Annotated[str, Path(pattern=r"^question_set_item_(?:[0-9a-f]{24}|[0-9a-f]{32})$")],
     current_user: Annotated[AuthenticatedPrincipal, _QUESTION_SET_USER],
 ) -> EvaluationQuestionSetResponse:
-    current = await _require_question_set_editor(question_set_id, current_user)
+    current = await require_question_set_editor(question_set_id, current_user)
     if request.source is not None:
         await require_tenant_admin_principal(
             current_user, detail="Tenant admin permission required to copy evaluation questions"
@@ -2247,7 +2241,7 @@ async def delete_evaluation_question_set(
     question_set_id: str = Path(..., min_length=1),
     current_user: AuthenticatedPrincipal = _QUESTION_SET_USER,
 ) -> Response:
-    await _require_question_set_editor(question_set_id, current_user)
+    await require_question_set_editor(question_set_id, current_user)
     deleted = await EvaluationRunService.delete_question_set(question_set_id=question_set_id)
     if not deleted:
         raise ApiError(404, ErrorCode.NOT_FOUND, f"Evaluation question set '{question_set_id}' was not found")

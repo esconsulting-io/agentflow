@@ -348,6 +348,7 @@ class _DetachedSseRelay:
                     "Run event replay interrupted",
                     event="run_event_replay_interrupted",
                     data={"root_call_id": self._root_call_id},
+                    exc_info=True,
                 )
                 self._journal = None
                 self._close(terminal_event=self._stream_detached_event("replay_unavailable"), discard_queued=True)
@@ -403,6 +404,7 @@ class _DetachedSseRelay:
                         "Detached SSE relay subscriber attach failed",
                         event="detached_stream.relay.subscriber_attach_failed",
                         data={"root_call_id": self._root_call_id, **exception_log_data(exc)},
+                        exc_info=True,
                     )
             while True:
                 if self._closed and self._queue.empty():
@@ -423,6 +425,7 @@ class _DetachedSseRelay:
                         "Detached SSE relay subscriber detach failed",
                         event="detached_stream.relay.subscriber_detach_failed",
                         data={"root_call_id": self._root_call_id, **exception_log_data(exc)},
+                        exc_info=True,
                     )
             self._close()
 
@@ -632,6 +635,7 @@ async def _finish_preflight_detached_stream(
                         "message_id": lock_lease.message_id,
                         **exception_log_data(exc),
                     },
+                    exc_info=True,
                 )
     finally:
         await relay.finish()
@@ -672,6 +676,7 @@ async def _fail_preflight_detached_stream(
                 "Failed to persist preflight stream error",
                 event="detached_stream.preflight.error_persist_failed",
                 data={"conversation_id": conversation_id, **exception_log_data(persist_exc)},
+                exc_info=True,
             )
 
     try:

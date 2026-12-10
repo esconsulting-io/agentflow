@@ -1307,8 +1307,8 @@ class _ExecutionLifecycle:
         self.conversation_turn_lock_lease = None
         try:
             await lease.release()
-        except Exception as exc:  # noqa: BLE001 — cleanup must never mask the turn outcome
-            logger.warning(f"Turn lock release failed for {lease.conversation_id}: {redact_text(str(exc))}")
+        except Exception:  # noqa: BLE001 — cleanup must never mask the turn outcome
+            logger.warning(f"Turn lock release failed for {lease.conversation_id}", exc_info=True)
 
     async def release_lock_if_unhanded(self) -> None:
         try:
@@ -2147,8 +2147,8 @@ async def _execute_non_stream_run(
             if lock_lease is not None:
                 try:
                     await lock_lease.release()
-                except Exception as release_exc:  # noqa: BLE001 — cleanup must not mask the run outcome
-                    logger.warning(f"Chat lock release failed for {conversation_id}: {redact_text(str(release_exc))}")
+                except Exception:  # noqa: BLE001 — cleanup must not mask the run outcome
+                    logger.warning(f"Chat lock release failed for {conversation_id}", exc_info=True)
 
 
 async def execute_prepared_run(

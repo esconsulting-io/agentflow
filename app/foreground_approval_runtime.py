@@ -45,6 +45,7 @@ from framework.execution.runtime_budget_snapshot import require_runtime_budget_c
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
 from framework.json_types import JsonObject
+from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalRequest
 from framework.models.executable import Event
 from framework.services.access_control_service import require_conversation_access
@@ -70,6 +71,8 @@ from framework.tools.argument_locks import FILLED_ARGUMENTS_KEY
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
 from framework.tools.tool import Tool
 from framework.utils.redis_pool import get_shared_redis
+
+logger = get_logger()
 
 
 async def process_foreground_approval_job(
@@ -301,6 +304,12 @@ async def process_foreground_approval_job(
                                         async for event in owned:
                                             yield event
                                 except Exception as exc:  # noqa: BLE001 - settle the admitted request without entering its body
+                                    logger.warning(
+                                        "Approved foreground execution could not continue",
+                                        event="foreground_approval.execution_failed",
+                                        data={"call_id": call_id, "error_type": type(exc).__name__},
+                                        exc_info=True,
+                                    )
                                     yield Event.error(
                                         call_id=call_id,
                                         parent_call_id=tool_parent_call_id,

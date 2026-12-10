@@ -865,7 +865,9 @@ async def _apply_tenant_service_tier_context() -> None:
         logger.debug(f"Skipping tenant service_tier context: {redact_text(str(exc), max_chars=500)}")
         service_tier = None
     except Exception as exc:  # noqa: BLE001 - service tier context must not block auth fallback paths
-        logger.warning(f"Failed to load tenant service_tier context, continuing without it: {redact_text(str(exc))}")
+        logger.warning(
+            f"Failed to load tenant service_tier context, continuing without it: {redact_text(str(exc))}", exc_info=True
+        )
         service_tier = None
     set_tenant_service_tier(service_tier)
 

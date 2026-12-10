@@ -48,6 +48,7 @@ from app.endpoints.conversation_cursor import (
     message_seq_cursor_context,
     scoped_keyset_cursor,
 )
+from app.endpoints.conversation_list_filters import validate_context_ref_filter_value, validate_owner_user_ids_filter
 from app.endpoints.conversation_principal import (
     ConversationWriter,
     _require_conversation_api_access,
@@ -268,7 +269,7 @@ from framework.utils.async_tasks import bounded_gather, fire_and_forget
 from framework.utils.datetime_utils import as_utc_aware, utc_now_aware
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.redis_pool import get_blocking_redis
-from framework.utils.validation import exact_str_or_none, is_exact_str, is_unpadded_str
+from framework.utils.validation import exact_str_or_none, is_exact_str
 
 logger = get_logger()
 _T = TypeVar("_T")
@@ -317,23 +318,6 @@ async def get_conversation_debug_principal(
     raise ApiError(403, ErrorCode.PERMISSION_DENIED, detail)
 
 
-def _validate_context_ref_filter_value(
-    *,
-    query_param_name: str,
-    value: str | None,
-    max_chars: int,
-) -> str | None:
-    if value is None:
-        return None
-    if not value:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, f"{query_param_name} cannot be empty.")
-    if not is_unpadded_str(value):
-        raise ApiError(400, ErrorCode.BAD_REQUEST, f"{query_param_name} cannot include leading or trailing whitespace.")
-    if len(value) > max_chars:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, f"{query_param_name} is too long.")
-    return value
-
-
 async def _reject_unknown_agent_filter_first(agent_id: str | None) -> None:
     """Keep the agent filter's error ahead of a later filter-validation error.
 
@@ -352,22 +336,22 @@ def _conversation_context_ref_filter(
     ref_id: str | None,
     relationship: str | None,
 ) -> dict[str, str] | None:
-    validated_ref_system = _validate_context_ref_filter_value(
+    validated_ref_system = validate_context_ref_filter_value(
         query_param_name="context_ref_system",
         value=ref_system,
         max_chars=CONTEXT_REF_FILTER_SHORT_MAX_CHARS,
     )
-    validated_ref_type = _validate_context_ref_filter_value(
+    validated_ref_type = validate_context_ref_filter_value(
         query_param_name="context_ref_type",
         value=ref_type,
         max_chars=CONTEXT_REF_FILTER_SHORT_MAX_CHARS,
     )
-    validated_ref_id = _validate_context_ref_filter_value(
+    validated_ref_id = validate_context_ref_filter_value(
         query_param_name="context_ref_id",
         value=ref_id,
         max_chars=CONTEXT_REF_FILTER_ID_MAX_CHARS,
     )
-    validated_relationship = _validate_context_ref_filter_value(
+    validated_relationship = validate_context_ref_filter_value(
         query_param_name="context_ref_relationship",
         value=relationship,
         max_chars=CONTEXT_REF_FILTER_SHORT_MAX_CHARS,
@@ -1122,20 +1106,6 @@ def _validate_owner_user_id_filter(owner_user_id: str | None) -> str | None:
         raise ApiError(400, ErrorCode.BAD_REQUEST, "owner_user_id must be a canonical principal ID") from exc
 
 
-def _validate_owner_user_ids_filter(owner_user_ids: str | None) -> list[str] | None:
-    if owner_user_ids is None:
-        return None
-    values = [value.strip() for value in owner_user_ids.split(",")]
-    if not values or any(not value for value in values):
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "owner_user_ids must contain canonical principal IDs")
-    try:
-        for value in values:
-            parse_canonical_principal_id(value)
-    except ValueError as exc:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "owner_user_ids must contain canonical principal IDs") from exc
-    return values
-
-
 def _conversation_grant_response(grant: ConversationGrantData) -> ConversationGrantResponse:
     return ConversationGrantResponse(
         id=grant.id or "",
@@ -1862,7 +1832,9 @@ async def _conversation_stream_events(
         try:
             subscriber_token = await detached_run_subscriber_attached(root_call_id)
         except Exception as exc:  # noqa: BLE001 - recovery should still stream the current snapshot.
-            logger.warning(f"Stream subscriber attach failed for root call {root_call_id}: {redact_text(str(exc))}")
+            logger.warning(
+                f"Stream subscriber attach failed for root call {root_call_id}: {redact_text(str(exc))}", exc_info=True
+            )
             failed_attach_root_call_ids.append(root_call_id)
             continue
         attached_subscribers.append((root_call_id, subscriber_token))
@@ -1878,7 +1850,9 @@ async def _conversation_stream_events(
                 try:
                     await detached_run_subscriber_refresh(root_call_id, subscriber_token)
                 except Exception as exc:  # noqa: BLE001 - presence refresh is best-effort.
-                    logger.warning(f"Stream subscriber refresh failed for {root_call_id}: {type(exc).__name__}")
+                    logger.warning(
+                        f"Stream subscriber refresh failed for {root_call_id}: {type(exc).__name__}", exc_info=True
+                    )
             wake_cursor = await capture_conversation_stream_wake_cursor(conversation_id, tenant_id=tenant_id)
             if snapshot is None:
                 if db is None:
@@ -2025,7 +1999,10 @@ async def _conversation_stream_events(
             try:
                 await detached_run_subscriber_detached(root_call_id, subscriber_token)
             except Exception as exc:  # noqa: BLE001 - cleanup must continue for sibling root calls.
-                logger.warning(f"Stream subscriber detach failed for root call {root_call_id}: {redact_text(str(exc))}")
+                logger.warning(
+                    f"Stream subscriber detach failed for root call {root_call_id}: {redact_text(str(exc))}",
+                    exc_info=True,
+                )
 
 
 async def _conversation_stream_wire_events(
@@ -2295,7 +2272,7 @@ async def list_all_conversations(
         raise ApiError(400, ErrorCode.BAD_REQUEST, "Topic filters require tenant scope")
     try:
         owner_user_id = _validate_owner_user_id_filter(owner_user_id)
-        validated_owner_user_ids = _validate_owner_user_ids_filter(owner_user_ids)
+        validated_owner_user_ids = validate_owner_user_ids_filter(owner_user_ids)
         if owner_user_id is not None and validated_owner_user_ids is not None:
             raise ApiError(400, ErrorCode.BAD_REQUEST, "Use either owner_user_id or owner_user_ids, not both")
         validate_conversation_origin_type_filter(origin_type)

@@ -640,6 +640,7 @@ async def _mcp_server_names(rows: Sequence[ToolCatalogRow], *, session: AsyncSes
             "Could not resolve MCP server names for tool catalog",
             event="tool_catalog.mcp_server_names.resolve_failed",
             data=exception_log_data(exc),
+            exc_info=True,
         )
         return {}
 
@@ -880,6 +881,7 @@ def _integration_availability(
             f"{redact_text(str(exc), max_chars=500)}",
             event="tool_catalog.integration_availability_lookup_failed",
             data={"tool_name": dependencies.name, "error_type": type(exc).__name__},
+            exc_info=True,
         )
         return None
     return availability.to_dict() if availability.dependencies else None
