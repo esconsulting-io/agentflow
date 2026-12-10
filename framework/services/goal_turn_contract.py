@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import timedelta
+from typing import TYPE_CHECKING
 
 from config.settings import GOAL_TIMED_CONTINUATION_STALE_GRACE_SECONDS, GOAL_UNDECLARED_TURN_DEFAULT_WAIT_SECONDS
 from framework.database import clock as database_clock
@@ -15,6 +16,12 @@ from framework.services.conversation_service import ConversationService
 from framework.services.goal_service import GoalNotFoundError, GoalService
 from framework.services.goal_timer_jobs import enqueue_goal_timer
 from framework.services.goal_wake_types import WakeReason
+from framework.utils.db_session import write_scope
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from framework.services.goal_service import _GoalCheckpointMutation, _GoalContinuationMutation
 
 logger = get_logger()
 
@@ -63,12 +70,33 @@ async def enforce_goal_turn_contract(goal_id: str, root_call_id: str) -> GoalSna
     snapshot = declaration.snapshot
     if declaration.declared:
         return snapshot
-    if snapshot.goal.created_by_user_id is None:
-        raise ValueError("System goal rechecks require a goal owner")
+    created, mutation, checkpoint = await _schedule_system_recheck(snapshot, root_call_id)
+    continuation = created.continuation
+    await GoalService._publish_continuation_creation(created)
+    await GoalService._publish_goal_checkpoint(mutation, checkpoint)
+    logger.info(
+        "Scheduled a recheck for a goal without a declared next step",
+        event="goal_turn_undeclared",
+        data={
+            "goal_id": goal_id,
+            "root_call_id": root_call_id,
+            "recheck_at": continuation.expected_fire_at.isoformat() if continuation.expected_fire_at else None,
+        },
+    )
+    return mutation.snapshot
 
+
+async def _schedule_system_recheck(
+    snapshot: GoalSnapshot, root_call_id: str, *, session: AsyncSession | None = None
+) -> tuple[_GoalContinuationMutation, _GoalCheckpointMutation, GoalCheckpoint]:
+    """Write the recheck wait in one transaction (the caller's when joined); the caller publishes after the commit."""
+    goal_id = snapshot.goal.id
+    owner_user_id = snapshot.goal.created_by_user_id
+    if owner_user_id is None:
+        raise ValueError("System goal rechecks require a goal owner")
     db = await get_database()
     idempotency_key = f"goal_system_recheck:{goal_id}:{root_call_id}"
-    async with db.async_session_factory() as session:
+    async with write_scope(db, session) as session:
         now = await database_clock.utc_now(session)
         recheck_at = now + timedelta(seconds=GOAL_UNDECLARED_TURN_DEFAULT_WAIT_SECONDS)
         created = await GoalService._create_continuation_in_session(
@@ -95,7 +123,7 @@ async def enforce_goal_turn_contract(goal_id: str, root_call_id: str) -> GoalSna
             branch_id="system_recheck",
             reason=WakeReason.SYSTEM_RECHECK.value,
             payload={"purpose": SYSTEM_RECHECK_SUMMARY, "root_call_id": root_call_id},
-            user_id=snapshot.goal.created_by_user_id,
+            user_id=owner_user_id,
             run_after=continuation.expected_fire_at,
             session=session,
         )
@@ -111,19 +139,7 @@ async def enforce_goal_turn_contract(goal_id: str, root_call_id: str) -> GoalSna
             metadata={"continuation_id": continuation.id},
         )
         mutation = await GoalService._record_checkpoint_in_session(session, goal_id, checkpoint)
-        await session.commit()
-    await GoalService._publish_continuation_creation(created)
-    await GoalService._publish_goal_checkpoint(mutation, checkpoint)
-    logger.info(
-        "Scheduled a recheck for a goal without a declared next step",
-        event="goal_turn_undeclared",
-        data={
-            "goal_id": goal_id,
-            "root_call_id": root_call_id,
-            "recheck_at": continuation.expected_fire_at.isoformat(),
-        },
-    )
-    return mutation.snapshot
+    return created, mutation, checkpoint
 
 
 __all__ = [

@@ -5,11 +5,7 @@ from __future__ import annotations
 import hashlib
 from typing import TYPE_CHECKING, Any
 
-from framework.batch.job_store import (
-    JobMetadata,
-    create_job,
-    create_job_in_session,
-)
+from framework.batch.job_store import JobMetadata, create_job
 from framework.database.connection import get_current_tenant
 from framework.execution.runtime_budget_snapshot import capture_current_runtime_budget_context_payload
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
@@ -60,12 +56,9 @@ async def enqueue_goal_continuation_follow_up(
         model_policy_overlay=capture_current_runtime_model_policy_overlay(),
         runtime_scope_snapshot=capture_current_runtime_scope_snapshot(),
     )
-    if session is None:
-        existing = await create_job(job_id=job_id, user_id=user_id, items=items, metadata=metadata, retry_failed=True)
-    else:
-        existing = await create_job_in_session(
-            session, job_id=job_id, user_id=user_id, items=items, metadata=metadata, retry_failed=True
-        )
+    existing = await create_job(
+        job_id=job_id, user_id=user_id, items=items, metadata=metadata, retry_failed=True, session=session
+    )
     if existing is not None:
         return job_id
     logger.info(

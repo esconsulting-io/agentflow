@@ -6,7 +6,7 @@ from datetime import datetime
 import hashlib
 from typing import Any
 
-from framework.batch.job_store import JobMetadata, create_job, create_job_in_session
+from framework.batch.job_store import JobMetadata, create_job
 from framework.execution.runtime_budget_snapshot import capture_current_runtime_budget_context_payload
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
 from framework.execution.scoped_runtime import capture_current_runtime_model_policy_overlay
@@ -60,18 +60,7 @@ async def enqueue_goal_timer(
         runtime_scope_snapshot=capture_current_runtime_scope_snapshot(),
     )
     run_after_utc = as_utc_aware(run_after)
-    if session is None:
-        await create_job(job_id, user_id, [], metadata, run_after=run_after_utc, retry_failed=True)
-    else:
-        await create_job_in_session(
-            session,
-            job_id=job_id,
-            user_id=user_id,
-            items=[],
-            metadata=metadata,
-            run_after=run_after_utc,
-            retry_failed=True,
-        )
+    await create_job(job_id, user_id, [], metadata, run_after=run_after_utc, retry_failed=True, session=session)
     return job_id
 
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from framework.database.connection import get_database
 from framework.extensions.workflow_events import (
@@ -34,7 +34,13 @@ from framework.services.goal_wait_setup import (
 from framework.services.goal_wake_types import WakeReason
 from framework.services.goal_workflow_cancellation import cancel_goal_external_wait
 from framework.utils.async_tasks import await_cancellation_safe
+from framework.utils.db_session import write_scope
 from framework.utils.validation import validate_exact_string
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from framework.services.goal_service import _GoalCheckpointMutation, _GoalContinuationMutation
 
 _FAILED_SETUP_CLEANUP_TIMEOUT_SECONDS = 5.0
 logger = get_logger()
@@ -182,8 +188,25 @@ async def _request_internal_timer_wait(
     user_id: str,
 ) -> GoalWorkflowPrimitiveResult:
     """Publish a continuation, all timer jobs and the waiting checkpoint in one transaction."""
+    created, mutation, checkpoint = await _persist_internal_timer_wait(
+        payload, primitive=primitive, config=config, user_id=user_id
+    )
+    await GoalService._publish_continuation_creation(created)
+    await GoalService._publish_goal_checkpoint(mutation, checkpoint)
+    return GoalWorkflowPrimitiveResult(continuation=created.continuation, snapshot=mutation.snapshot)
+
+
+async def _persist_internal_timer_wait(
+    payload: GoalContinuationCreate,
+    *,
+    primitive: GoalWorkflowPrimitiveType,
+    config: dict[str, Any],
+    user_id: str,
+    session: AsyncSession | None = None,
+) -> tuple[_GoalContinuationMutation, _GoalCheckpointMutation, GoalCheckpoint]:
+    """Write the wait in one transaction (the caller's when joined); the caller publishes after the commit."""
     db = await get_database()
-    async with db.async_session_factory() as session:
+    async with write_scope(db, session) as session:
         created = await GoalService._create_continuation_in_session(session, payload)
         continuation = created.continuation
         branches = _timer_branches(continuation, config=config)
@@ -216,10 +239,7 @@ async def _request_internal_timer_wait(
         mutation = await GoalService._record_checkpoint_in_session(session, continuation.goal_id, checkpoint)
         if mutation.snapshot.goal.status != "waiting":
             raise GoalServiceError("Goal wait checkpoint did not mark the goal as waiting")
-        await session.commit()
-    await GoalService._publish_continuation_creation(created)
-    await GoalService._publish_goal_checkpoint(mutation, checkpoint)
-    return GoalWorkflowPrimitiveResult(continuation=continuation, snapshot=mutation.snapshot)
+    return created, mutation, checkpoint
 
 
 async def start_goal_external_wait(

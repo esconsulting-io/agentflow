@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import json
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 from pydantic import ValidationError
 import pytest
@@ -440,6 +440,7 @@ async def test_service_boundaries_reject_reserved_autonomy_metadata_before_persi
 
     session = AsyncMock()
     session.__aenter__.return_value = session
+    session.begin = Mock(return_value=session)
     session.execute.side_effect = AssertionError("Rejected autonomy must not reach persistence")
     monkeypatch.setattr(
         "framework.services.goal_service.get_database",

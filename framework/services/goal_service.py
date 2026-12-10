@@ -3,11 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
 from datetime import datetime
-import json
-from typing import Any, cast
-import uuid
+from typing import TYPE_CHECKING, Any, cast
 
 import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -17,10 +14,15 @@ from framework.database import clock as database_clock
 from framework.database.connection import get_database
 from framework.goals.conversation_markers import (
     ATTENTION_REMINDER_ACTOR_ID,
-    ATTENTION_REMINDERS_METADATA_KEY,
     GOAL_MARKER_SOURCE_TYPE,
     goal_attention_marker_id,
     goal_user_attention_marker_kind,
+)
+from framework.goals.conversation_parts import (
+    goal_completed_part_id,
+    goal_duration_label,
+    goal_duration_seconds,
+    goal_transition_part_id,
 )
 from framework.goals.errors import (
     ActiveGoalConflictError,
@@ -38,7 +40,6 @@ from framework.goals.models import (
     GOAL_ACTIVE_CONTINUATION_STATUS_VALUES,
     GOAL_ACTIVE_STATUS_VALUES,
     GOAL_ACTIVE_STATUSES,
-    GOAL_ACTOR_TYPE_VALUES,
     GOAL_JOURNAL_MAX_CHARS,
     GOAL_OPEN_STATUS_VALUES,
     GOAL_TERMINAL_STATUSES,
@@ -64,10 +65,23 @@ from framework.goals.models import (
     validate_goal_transition,
 )
 from framework.goals.outbound_actions import reject_reserved_goal_autonomy_metadata
+from framework.goals.service_support import (
+    GoalCheckpointMutation as _GoalCheckpointMutation,
+    GoalContinuationMutation as _GoalContinuationMutation,
+    GoalContinuationRequestMutation as _GoalContinuationRequestMutation,
+    GoalContinuationRequestRecord,
+    canonical_json_dumps,
+    continuation_request_transition_event_type,
+    criterion_update_payload,
+    log_goal_state_change,
+    looks_like_open_goal_conflict,
+    new_goal_record_id,
+    reject_attention_reminder_metadata,
+    validate_continuation_actor,
+)
 from framework.goals.store import (
     GOAL_STATE_DIGEST_METADATA_KEY,
     GoalStore,
-    goal_transition_part_id_prefix,
 )
 from framework.goals.transition_events import GoalTransitionState, render_goal_transition
 from framework.logging.enhanced_logger import get_logger
@@ -84,7 +98,11 @@ from framework.services.system_events import (
 )
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import as_utc_aware
+from framework.utils.db_session import session_scope, write_scope
 from framework.utils.validation import is_exact_str
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = get_logger()
 
@@ -94,7 +112,6 @@ _ACTIVE_GOAL_WHERE_SQL = f"status IN {_ACTIVE_STATUS_SQL} AND archived_at IS NUL
 _OPEN_GOAL_WHERE_SQL = f"status IN {_OPEN_STATUS_SQL} AND archived_at IS NULL"
 _GOAL_ID_PREFIX = "goal"
 _CONTINUATION_ID_PREFIX = "gcont"
-_CONTINUATION_FOLLOW_UP_STATUSES = frozenset({"in_progress", "waiting"})
 _ACTIVE_CONTINUATION_STATUS_SQL = (
     "(" + ", ".join(f"'{status}'" for status in GOAL_ACTIVE_CONTINUATION_STATUS_VALUES) + ")"
 )
@@ -112,167 +129,34 @@ _ATTENTION_EPISODE_MARKER_SQL = """
                     """
 
 
-def _goal_completed_part_id(goal_id: str) -> str:
-    return f"goal_completed_{goal_id}"
-
-
-def _goal_transition_part_id(goal_id: str, event_sequence: int) -> str:
-    """Derive one durable part id per appended goal event.
-
-    ``goal_events.sequence`` is unique and monotonic per goal, so a replayed
-    transition rewrites its own row with identical bytes instead of appending a
-    duplicate. That is what keeps a rebuilt history byte-stable.
-    """
-    return f"{goal_transition_part_id_prefix(goal_id)}{event_sequence}"
-
-
-def _goal_duration_seconds(started_at: datetime, ended_at: datetime) -> int:
-    return max(0, int((ended_at - started_at).total_seconds()))
-
-
-def _pluralize_count(value: int, unit: str) -> str:
-    suffix = "" if value == 1 else "s"
-    return f"{value} {unit}{suffix}"
-
-
-def _goal_duration_label(duration_seconds: int) -> str:
-    if duration_seconds < 60:
-        return "under 1 minute"
-    minutes = duration_seconds // 60
-    if minutes < 60:
-        return _pluralize_count(minutes, "minute")
-    hours = minutes // 60
-    remaining_minutes = minutes % 60
-    if hours < 24:
-        if remaining_minutes:
-            return f"{_pluralize_count(hours, 'hour')} {_pluralize_count(remaining_minutes, 'minute')}"
-        return _pluralize_count(hours, "hour")
-    days = hours // 24
-    remaining_hours = hours % 24
-    if remaining_hours:
-        return f"{_pluralize_count(days, 'day')} {_pluralize_count(remaining_hours, 'hour')}"
-    return _pluralize_count(days, "day")
-
-
-def _log_goal_state_change(
-    message: str,
-    *,
-    event: str,
-    goal_id: str,
-    conversation_id: str,
-    status: str,
-    version: int,
-    event_sequence: int | None = None,
-    data: Mapping[str, Any] | None = None,
-) -> None:
-    log_data: dict[str, Any] = {
-        "goal_id": goal_id,
-        "conversation_id": conversation_id,
-        "status": status,
-        "version": version,
-    }
-    if event_sequence is not None:
-        log_data["event_sequence"] = event_sequence
-    if data:
-        log_data.update(data)
-    logger.info(message, event=event, data=log_data, conversation_id=conversation_id)
-
-
-@dataclass(frozen=True, slots=True)
-class GoalContinuationRequestRecord:
-    """Persisted continuation request plus the goal snapshot it should act on."""
-
-    snapshot: GoalSnapshot
-    continuation_id: str
-    idempotency_key: str
-    event_type: GoalEventType | None
-    actor_type: GoalActorType
-    actor_id: str
-    summary: str | None = None
-    source_event_id: str | None = None
-    metadata: dict[str, Any] | None = None
-    continuation_status: GoalContinuationStatus | None = None
-    duplicate: bool = False
-
-    @property
-    def should_run_follow_up(self) -> bool:
-        return (
-            self.event_type == "continuation_requested"
-            and self.snapshot.goal.status in _CONTINUATION_FOLLOW_UP_STATUSES
-            and self.continuation_status in {"active", "completed"}
-        )
-
-
-@dataclass(frozen=True, slots=True)
-class _GoalContinuationRequestMutation:
-    record: GoalContinuationRequestRecord
-    event_sequence: int | None = None
-    closed_continuation: GoalContinuationData | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class _GoalContinuationMutation:
-    continuation: GoalContinuationData
-    goal: GoalRunData
-    event_sequence: int | None
-
-
-@dataclass(frozen=True, slots=True)
-class _GoalCheckpointMutation:
-    snapshot: GoalSnapshot
-    before: GoalRunData
-    event_sequence: int | None
-    closed_continuations: tuple[GoalContinuationData, ...] = ()
-
-
-def _new_id(prefix: str) -> str:
-    return f"{prefix}_{uuid.uuid4().hex[:16]}"
-
-
-def _continuation_request_transition_event_type(
-    closed_continuation: GoalContinuationData | None,
-    event_type: GoalEventType | None,
-) -> GoalEventType | None:
-    """Which transition a continuation-request mutation renders.
-
-    Closing the continuation is the model-visible change when one was closed;
-    otherwise the request's own event type is, and on the idempotent-replay path
-    there is nothing new to render at all (``event_type`` is ``None`` there).
-    """
-    return "continuation_closed" if closed_continuation is not None else event_type
-
-
-def _validate_continuation_actor(actor_type: GoalActorType, actor_id: str | None) -> str:
-    if actor_type not in GOAL_ACTOR_TYPE_VALUES:
-        raise GoalServiceError(f"Unsupported goal actor type: {actor_type!r}")
-    if not is_exact_str(actor_id):
-        raise GoalServiceError("Goal continuation actor_id must be a non-empty exact string")
-    return actor_id
-
-
-def _json_dumps(value: Any) -> str:
-    return json.dumps(value, separators=(",", ":"), sort_keys=True)
-
-
-def _reject_attention_reminder_metadata(metadata: Mapping[str, Any]) -> None:
-    if ATTENTION_REMINDERS_METADATA_KEY in metadata:
-        raise GoalServiceError(f"{ATTENTION_REMINDERS_METADATA_KEY} is reserved for system reminders")
-
-
-def _criterion_update_payload(updates: Sequence[GoalCriterionUpdate]) -> list[dict[str, Any]]:
-    return [item.model_dump(mode="json", exclude_none=True) for item in updates]
-
-
 class GoalService:
     """Create, read, and checkpoint durable conversation goals."""
 
     @staticmethod
     async def create_goal(payload: GoalCreate) -> GoalSnapshot:
-        _reject_attention_reminder_metadata(payload.metadata)
-        goal_id = _new_id(_GOAL_ID_PREFIX)
+        snapshot, event_sequence = await GoalService._create_goal_transaction(payload)
+        log_goal_state_change(
+            "Created conversation goal",
+            event="goal_created",
+            goal_id=snapshot.goal.id,
+            conversation_id=payload.conversation_id,
+            status=snapshot.goal.status,
+            version=snapshot.goal.version,
+            event_sequence=event_sequence,
+            data={"criteria_count": len(snapshot.criteria)},
+        )
+        await notify_conversation_stream_changed(payload.conversation_id)
+        return snapshot
+
+    @staticmethod
+    async def _create_goal_transaction(
+        payload: GoalCreate, *, session: AsyncSession | None = None
+    ) -> tuple[GoalSnapshot, int]:
+        reject_attention_reminder_metadata(payload.metadata)
+        goal_id = new_goal_record_id(_GOAL_ID_PREFIX)
         db = await get_database()
         try:
-            async with db.async_session_factory() as session:
+            async with write_scope(db, session) as session:
                 now = await database_clock.utc_now(session)
                 if payload.deadline_at is not None and payload.deadline_at <= now:
                     raise GoalDeadlineNotFutureError()
@@ -331,7 +215,7 @@ class GoalService:
                         "created_by_user_id": payload.created_by_user_id,
                         "objective": payload.objective,
                         "deadline_at": payload.deadline_at,
-                        "extra_metadata": _json_dumps(payload.metadata),
+                        "extra_metadata": canonical_json_dumps(payload.metadata),
                         "created_at": now,
                         "updated_at": now,
                     },
@@ -379,21 +263,9 @@ class GoalService:
                     after=after_state,
                     event_sequence=event_sequence,
                 )
-                await session.commit()
-                _log_goal_state_change(
-                    "Created conversation goal",
-                    event="goal_created",
-                    goal_id=goal_id,
-                    conversation_id=payload.conversation_id,
-                    status=snapshot.goal.status,
-                    version=snapshot.goal.version,
-                    event_sequence=event_sequence,
-                    data={"criteria_count": len(snapshot.criteria)},
-                )
-                await notify_conversation_stream_changed(payload.conversation_id)
-                return snapshot
+                return snapshot, event_sequence
         except IntegrityError as exc:
-            if _looks_like_open_goal_conflict(exc):
+            if looks_like_open_goal_conflict(exc):
                 raise ActiveGoalConflictError(
                     f"Conversation {payload.conversation_id} already has an open goal"
                 ) from exc
@@ -406,16 +278,16 @@ class GoalService:
             raise
 
     @staticmethod
-    async def get_goal(goal_id: str) -> GoalSnapshot | None:
+    async def get_goal(goal_id: str, *, session: AsyncSession | None = None) -> GoalSnapshot | None:
         db = await get_database()
-        async with db.async_session_factory() as session:
-            return await GoalStore.fetch_optional_snapshot(session, goal_id)
+        async with session_scope(db, session) as read_session:
+            return await GoalStore.fetch_optional_snapshot(read_session, goal_id)
 
     @staticmethod
-    async def get_active_goal(conversation_id: str) -> GoalSnapshot | None:
+    async def get_active_goal(conversation_id: str, *, session: AsyncSession | None = None) -> GoalSnapshot | None:
         db = await get_database()
-        async with db.async_session_factory() as session:
-            result = await session.execute(
+        async with session_scope(db, session) as read_session:
+            result = await read_session.execute(
                 sa.text(
                     f"""
                     SELECT id
@@ -431,13 +303,15 @@ class GoalService:
             goal_id = result.scalar_one_or_none()
             if goal_id is None:
                 return None
-            return await GoalStore.fetch_snapshot(session, str(goal_id))
+            return await GoalStore.fetch_snapshot(read_session, str(goal_id))
 
     @staticmethod
-    async def get_latest_conversation_goal(conversation_id: str) -> GoalSnapshot | None:
+    async def get_latest_conversation_goal(
+        conversation_id: str, *, session: AsyncSession | None = None
+    ) -> GoalSnapshot | None:
         db = await get_database()
-        async with db.async_session_factory() as session:
-            result = await session.execute(
+        async with session_scope(db, session) as read_session:
+            result = await read_session.execute(
                 sa.text(
                     """
                     SELECT id
@@ -453,7 +327,7 @@ class GoalService:
             goal_id = result.scalar_one_or_none()
             if goal_id is None:
                 return None
-            return await GoalStore.fetch_snapshot(session, str(goal_id))
+            return await GoalStore.fetch_snapshot(read_session, str(goal_id))
 
     @staticmethod
     async def pause_conversation_goal(
@@ -527,10 +401,32 @@ class GoalService:
         status_message: str | None = None,
     ) -> GoalSnapshot:
         """Archive the latest visible goal without rewriting its lifecycle result."""
-        closed_continuations: list[GoalContinuationData] = []
+        snapshot, event_sequence, closed_continuations = await GoalService._archive_goal_transaction(
+            conversation_id, user_id=user_id, status_message=status_message
+        )
+        log_goal_state_change(
+            "Archived conversation goal",
+            event="goal_archived",
+            goal_id=snapshot.goal.id,
+            conversation_id=snapshot.goal.conversation_id,
+            status=snapshot.goal.status,
+            version=snapshot.goal.version,
+            event_sequence=event_sequence,
+            data={"actor_type": _USER_GOAL_ACTION_ACTOR_TYPE, "actor_id": user_id},
+        )
+        await notify_conversation_stream_changed(snapshot.goal.conversation_id)
+        await GoalService._cancel_transports_for_closed_continuations(
+            closed_continuations, reason="AgentFlow goal archived."
+        )
+        return snapshot
+
+    @staticmethod
+    async def _archive_goal_transaction(
+        conversation_id: str, *, user_id: str, status_message: str | None, session: AsyncSession | None = None
+    ) -> tuple[GoalSnapshot, int, list[GoalContinuationData]]:
         db = await get_database()
         try:
-            async with db.async_session_factory() as session:
+            async with write_scope(db, session) as session:
                 now = await database_clock.utc_now(session)
                 goal = await GoalStore.fetch_latest_unarchived_goal_for_update(session, conversation_id)
                 next_version = goal.version + 1
@@ -581,23 +477,7 @@ class GoalService:
                     after=after_state,
                     event_sequence=event_sequence,
                 )
-                await session.commit()
-                _log_goal_state_change(
-                    "Archived conversation goal",
-                    event="goal_archived",
-                    goal_id=goal.id,
-                    conversation_id=goal.conversation_id,
-                    status=snapshot.goal.status,
-                    version=snapshot.goal.version,
-                    event_sequence=event_sequence,
-                    data={"actor_type": _USER_GOAL_ACTION_ACTOR_TYPE, "actor_id": user_id},
-                )
-                await notify_conversation_stream_changed(goal.conversation_id)
-                await GoalService._cancel_transports_for_closed_continuations(
-                    closed_continuations,
-                    reason="AgentFlow goal archived.",
-                )
-                return snapshot
+                return snapshot, event_sequence, closed_continuations
         except (GoalNotFoundError, GoalServiceError):
             raise
         except SQLAlchemyError as exc:
@@ -615,9 +495,44 @@ class GoalService:
         triggered_by_type: str = _USER_GOAL_ACTION_ACTOR_TYPE,
     ) -> GoalSnapshot:
         """Reopen the latest terminal goal for a conversation."""
+        snapshot, event_sequence, from_status = await GoalService._reopen_goal_transaction(
+            conversation_id,
+            triggered_by_id=triggered_by_id,
+            status_message=status_message,
+            evidence=evidence,
+            triggered_by_type=triggered_by_type,
+        )
+        log_goal_state_change(
+            "Reopened conversation goal",
+            event="goal_reopened",
+            goal_id=snapshot.goal.id,
+            conversation_id=snapshot.goal.conversation_id,
+            status=snapshot.goal.status,
+            version=snapshot.goal.version,
+            event_sequence=event_sequence,
+            data={
+                "from_status": from_status,
+                "triggered_by_type": triggered_by_type,
+                "triggered_by_id": triggered_by_id,
+            },
+        )
+        await notify_conversation_stream_changed(snapshot.goal.conversation_id)
+        await enqueue_goal_progress_follow_up(snapshot=snapshot, reason_key="reopened", run_user_id=run_user_id)
+        return snapshot
+
+    @staticmethod
+    async def _reopen_goal_transaction(
+        conversation_id: str,
+        *,
+        triggered_by_id: str,
+        status_message: str,
+        evidence: Sequence[GoalEvidence],
+        triggered_by_type: str,
+        session: AsyncSession | None = None,
+    ) -> tuple[GoalSnapshot, int, str]:
         db = await get_database()
         try:
-            async with db.async_session_factory() as session:
+            async with write_scope(db, session) as session:
                 now = await database_clock.utc_now(session)
                 goal = await GoalStore.fetch_latest_unarchived_goal_for_update(session, conversation_id)
                 if goal.status not in GOAL_TERMINAL_STATUSES:
@@ -670,28 +585,7 @@ class GoalService:
                     after=after_state,
                     event_sequence=event_sequence,
                 )
-                await session.commit()
-                _log_goal_state_change(
-                    "Reopened conversation goal",
-                    event="goal_reopened",
-                    goal_id=goal.id,
-                    conversation_id=goal.conversation_id,
-                    status=snapshot.goal.status,
-                    version=snapshot.goal.version,
-                    event_sequence=event_sequence,
-                    data={
-                        "from_status": goal.status,
-                        "triggered_by_type": triggered_by_type,
-                        "triggered_by_id": triggered_by_id,
-                    },
-                )
-                await notify_conversation_stream_changed(goal.conversation_id)
-                await enqueue_goal_progress_follow_up(
-                    snapshot=snapshot,
-                    reason_key="reopened",
-                    run_user_id=run_user_id,
-                )
-                return snapshot
+                return snapshot, event_sequence, goal.status
         except (GoalNotFoundError, GoalServiceError):
             raise
         except SQLAlchemyError as exc:
@@ -713,9 +607,50 @@ class GoalService:
         """Add or update criteria without rewriting the goal lifecycle status."""
         if not added_criteria and not criterion_updates:
             raise GoalServiceError("criteria update must add or update at least one criterion")
+        snapshot, event_sequence, added_count = await GoalService._update_goal_criteria_transaction(
+            goal_id,
+            expected_version=expected_version,
+            triggered_by_id=triggered_by_id,
+            summary=summary,
+            added_criteria=added_criteria,
+            criterion_updates=criterion_updates,
+            evidence=evidence,
+            idempotency_key=idempotency_key,
+        )
+        if event_sequence is not None:
+            log_goal_state_change(
+                "Updated goal criteria",
+                event="goal_criteria_updated",
+                goal_id=goal_id,
+                conversation_id=snapshot.goal.conversation_id,
+                status=snapshot.goal.status,
+                version=snapshot.goal.version,
+                event_sequence=event_sequence,
+                data={
+                    "criteria_added_count": added_count,
+                    "criteria_update_count": len(criterion_updates),
+                    "triggered_by_id": triggered_by_id,
+                },
+            )
+            await notify_conversation_stream_changed(snapshot.goal.conversation_id)
+        return snapshot
+
+    @staticmethod
+    async def _update_goal_criteria_transaction(
+        goal_id: str,
+        *,
+        expected_version: int,
+        triggered_by_id: str | None,
+        summary: str,
+        added_criteria: Sequence[GoalCriterionDraft],
+        criterion_updates: Sequence[GoalCriterionUpdate],
+        evidence: Sequence[GoalEvidence],
+        idempotency_key: str | None,
+        session: AsyncSession | None = None,
+    ) -> tuple[GoalSnapshot, int | None, int]:
         db = await get_database()
         try:
-            async with db.async_session_factory() as session:
+            async with write_scope(db, session) as session:
                 now = await database_clock.utc_now(session)
                 goal = await GoalStore.fetch_goal_for_update(session, goal_id)
                 if goal.archived_at is not None:
@@ -727,9 +662,7 @@ class GoalService:
                     goal_id=goal_id,
                     idempotency_key=idempotency_key,
                 ):
-                    snapshot = await GoalStore.fetch_snapshot(session, goal_id)
-                    await session.commit()
-                    return snapshot
+                    return await GoalStore.fetch_snapshot(session, goal_id), None, 0
                 if goal.version != expected_version:
                     raise GoalVersionConflictError(goal_id, expected_version, goal.version)
 
@@ -776,9 +709,9 @@ class GoalService:
                 event_payload: dict[str, Any] = {"summary": summary}
                 if added_payload:
                     event_payload["criteria_added"] = added_payload
-                criterion_update_payload = _criterion_update_payload(criterion_updates)
-                if criterion_update_payload:
-                    event_payload["criterion_updates"] = criterion_update_payload
+                criterion_updates_json = criterion_update_payload(criterion_updates)
+                if criterion_updates_json:
+                    event_payload["criterion_updates"] = criterion_updates_json
                 event_sequence = await GoalStore.append_event(
                     session,
                     event_type="criteria_updated",
@@ -819,23 +752,7 @@ class GoalService:
                     after=after_state,
                     event_sequence=event_sequence,
                 )
-                await session.commit()
-                _log_goal_state_change(
-                    "Updated goal criteria",
-                    event="goal_criteria_updated",
-                    goal_id=goal_id,
-                    conversation_id=goal.conversation_id,
-                    status=snapshot.goal.status,
-                    version=snapshot.goal.version,
-                    event_sequence=event_sequence,
-                    data={
-                        "criteria_added_count": len(added_payload),
-                        "criteria_update_count": len(criterion_updates),
-                        "triggered_by_id": triggered_by_id,
-                    },
-                )
-                await notify_conversation_stream_changed(goal.conversation_id)
-                return snapshot
+                return snapshot, event_sequence, len(added_payload)
         except (GoalNotFoundError, GoalServiceError, GoalVersionConflictError):
             raise
         except SQLAlchemyError as exc:
@@ -847,10 +764,29 @@ class GoalService:
         """Update objective, deadline, or definition metadata without changing lifecycle status."""
         if payload.actor_type != "user":
             reject_reserved_goal_autonomy_metadata(payload.metadata)
-        _reject_attention_reminder_metadata(payload.metadata)
+        reject_attention_reminder_metadata(payload.metadata)
+        snapshot, event_sequence, updated_fields = await GoalService._update_goal_details_transaction(goal_id, payload)
+        if event_sequence is not None:
+            log_goal_state_change(
+                "Updated goal details",
+                event="goal_details_updated",
+                goal_id=goal_id,
+                conversation_id=snapshot.goal.conversation_id,
+                status=snapshot.goal.status,
+                version=snapshot.goal.version,
+                event_sequence=event_sequence,
+                data={"actor_type": payload.actor_type, "actor_id": payload.actor_id, "updated_fields": updated_fields},
+            )
+            await notify_conversation_stream_changed(snapshot.goal.conversation_id)
+        return snapshot
+
+    @staticmethod
+    async def _update_goal_details_transaction(
+        goal_id: str, payload: GoalDetailsUpdate, *, session: AsyncSession | None = None
+    ) -> tuple[GoalSnapshot, int | None, list[str]]:
         db = await get_database()
         try:
-            async with db.async_session_factory() as session:
+            async with write_scope(db, session) as session:
                 now = await database_clock.utc_now(session)
                 if payload.deadline_at is not None and payload.deadline_at <= now:
                     raise GoalDeadlineNotFutureError()
@@ -864,9 +800,7 @@ class GoalService:
                     goal_id=goal_id,
                     idempotency_key=payload.idempotency_key,
                 ):
-                    snapshot = await GoalStore.fetch_snapshot(session, goal_id)
-                    await session.commit()
-                    return snapshot
+                    return await GoalStore.fetch_snapshot(session, goal_id), None, []
                 if goal.version != payload.expected_version:
                     raise GoalVersionConflictError(goal_id, payload.expected_version, goal.version)
 
@@ -898,7 +832,7 @@ class GoalService:
                         "deadline_at": next_deadline_at,
                         "version": next_version,
                         "current_summary": payload.summary,
-                        "extra_metadata": _json_dumps(next_metadata),
+                        "extra_metadata": canonical_json_dumps(next_metadata),
                         "updated_at": now,
                     },
                 )
@@ -952,23 +886,7 @@ class GoalService:
                     after=after_state,
                     event_sequence=event_sequence,
                 )
-                await session.commit()
-                _log_goal_state_change(
-                    "Updated goal details",
-                    event="goal_details_updated",
-                    goal_id=goal_id,
-                    conversation_id=goal.conversation_id,
-                    status=snapshot.goal.status,
-                    version=snapshot.goal.version,
-                    event_sequence=event_sequence,
-                    data={
-                        "actor_type": payload.actor_type,
-                        "actor_id": payload.actor_id,
-                        "updated_fields": sorted(updates.keys()),
-                    },
-                )
-                await notify_conversation_stream_changed(goal.conversation_id)
-                return snapshot
+                return snapshot, event_sequence, sorted(updates.keys())
         except (GoalNotFoundError, GoalServiceError, GoalVersionConflictError):
             raise
         except SQLAlchemyError as exc:
@@ -992,9 +910,37 @@ class GoalService:
             raise GoalServiceError(f"journal cannot exceed {GOAL_JOURNAL_MAX_CHARS} characters")
         if not isinstance(summary, str) or not summary or summary != summary.strip():
             raise GoalServiceError("summary must be a non-empty exact string")
+        snapshot, event_sequence = await GoalService._update_goal_journal_transaction(
+            goal_id, expected_version, triggered_by_id, summary, journal, idempotency_key
+        )
+        if event_sequence is not None:
+            log_goal_state_change(
+                "Updated goal journal",
+                event="goal_journal_updated",
+                goal_id=goal_id,
+                conversation_id=snapshot.goal.conversation_id,
+                status=snapshot.goal.status,
+                version=snapshot.goal.version,
+                event_sequence=event_sequence,
+                data={"triggered_by_id": triggered_by_id, "journal_length": len(journal)},
+            )
+            await notify_conversation_stream_changed(snapshot.goal.conversation_id)
+        return snapshot
+
+    @staticmethod
+    async def _update_goal_journal_transaction(
+        goal_id: str,
+        expected_version: int,
+        triggered_by_id: str | None,
+        summary: str,
+        journal: str,
+        idempotency_key: str | None,
+        *,
+        session: AsyncSession | None = None,
+    ) -> tuple[GoalSnapshot, int | None]:
         db = await get_database()
         try:
-            async with db.async_session_factory() as session:
+            async with write_scope(db, session) as session:
                 now = await database_clock.utc_now(session)
                 goal = await GoalStore.fetch_goal_for_update(session, goal_id)
                 if goal.archived_at is not None:
@@ -1006,9 +952,7 @@ class GoalService:
                     goal_id=goal_id,
                     idempotency_key=idempotency_key,
                 ):
-                    snapshot = await GoalStore.fetch_snapshot(session, goal_id)
-                    await session.commit()
-                    return snapshot
+                    return await GoalStore.fetch_snapshot(session, goal_id), None
                 if goal.version != expected_version:
                     raise GoalVersionConflictError(goal_id, expected_version, goal.version)
 
@@ -1028,7 +972,7 @@ class GoalService:
                     {
                         "goal_id": goal_id,
                         "version": next_version,
-                        "extra_metadata": _json_dumps(metadata),
+                        "extra_metadata": canonical_json_dumps(metadata),
                         "updated_at": now,
                     },
                 )
@@ -1073,19 +1017,7 @@ class GoalService:
                     after=after_state,
                     event_sequence=event_sequence,
                 )
-                await session.commit()
-                _log_goal_state_change(
-                    "Updated goal journal",
-                    event="goal_journal_updated",
-                    goal_id=goal_id,
-                    conversation_id=goal.conversation_id,
-                    status=snapshot.goal.status,
-                    version=snapshot.goal.version,
-                    event_sequence=event_sequence,
-                    data={"triggered_by_id": triggered_by_id, "journal_length": len(journal)},
-                )
-                await notify_conversation_stream_changed(goal.conversation_id)
-                return snapshot
+                return snapshot, event_sequence
         except (GoalNotFoundError, GoalServiceError, GoalVersionConflictError):
             raise
         except SQLAlchemyError as exc:
@@ -1103,10 +1035,53 @@ class GoalService:
         status_message: str,
         close_active_continuations: bool,
     ) -> GoalSnapshot:
+        snapshot, event_sequence, from_status, closed_continuations = await GoalService._transition_goal_transaction(
+            conversation_id,
+            user_id=user_id,
+            event_type=event_type,
+            to_status=to_status,
+            allowed_statuses=allowed_statuses,
+            status_message=status_message,
+            close_active_continuations=close_active_continuations,
+        )
+        log_goal_state_change(
+            "Updated conversation goal lifecycle",
+            event=f"goal_{event_type}",
+            goal_id=snapshot.goal.id,
+            conversation_id=snapshot.goal.conversation_id,
+            status=snapshot.goal.status,
+            version=snapshot.goal.version,
+            event_sequence=event_sequence,
+            data={
+                "from_status": from_status,
+                "to_status": to_status,
+                "actor_type": _USER_GOAL_ACTION_ACTOR_TYPE,
+                "actor_id": user_id,
+            },
+        )
+        await notify_conversation_stream_changed(snapshot.goal.conversation_id)
+        await GoalService._cancel_transports_for_closed_continuations(
+            closed_continuations,
+            reason=f"AgentFlow goal {event_type}.",
+        )
+        return snapshot
+
+    @staticmethod
+    async def _transition_goal_transaction(
+        conversation_id: str,
+        *,
+        user_id: str,
+        event_type: GoalEventType,
+        to_status: GoalRunStatus,
+        allowed_statuses: frozenset[str],
+        status_message: str,
+        close_active_continuations: bool,
+        session: AsyncSession | None = None,
+    ) -> tuple[GoalSnapshot, int, str, list[GoalContinuationData]]:
         closed_continuations: list[GoalContinuationData] = []
         db = await get_database()
         try:
-            async with db.async_session_factory() as session:
+            async with write_scope(db, session) as session:
                 now = await database_clock.utc_now(session)
                 goal = await GoalStore.fetch_current_open_goal_for_update(session, conversation_id)
                 if goal.status not in allowed_statuses:
@@ -1164,28 +1139,7 @@ class GoalService:
                     after=after_state,
                     event_sequence=event_sequence,
                 )
-                await session.commit()
-                _log_goal_state_change(
-                    "Updated conversation goal lifecycle",
-                    event=f"goal_{event_type}",
-                    goal_id=goal.id,
-                    conversation_id=goal.conversation_id,
-                    status=snapshot.goal.status,
-                    version=snapshot.goal.version,
-                    event_sequence=event_sequence,
-                    data={
-                        "from_status": goal.status,
-                        "to_status": to_status,
-                        "actor_type": _USER_GOAL_ACTION_ACTOR_TYPE,
-                        "actor_id": user_id,
-                    },
-                )
-                await notify_conversation_stream_changed(goal.conversation_id)
-                await GoalService._cancel_transports_for_closed_continuations(
-                    closed_continuations,
-                    reason=f"AgentFlow goal {event_type}.",
-                )
-                return snapshot
+                return snapshot, event_sequence, goal.status, closed_continuations
         except (GoalNotFoundError, GoalServiceError):
             raise
         except SQLAlchemyError as exc:
@@ -1194,11 +1148,8 @@ class GoalService:
 
     @staticmethod
     async def create_continuation(payload: GoalContinuationCreate) -> GoalContinuationData:
-        db = await get_database()
         try:
-            async with db.async_session_factory() as session:
-                mutation = await GoalService._create_continuation_in_session(session, payload)
-                await session.commit()
+            mutation = await GoalService._create_continuation_transaction(payload)
             await GoalService._publish_continuation_creation(mutation)
             return mutation.continuation
         except (GoalNotFoundError, GoalServiceError):
@@ -1208,13 +1159,20 @@ class GoalService:
             raise
 
     @staticmethod
+    async def _create_continuation_transaction(
+        payload: GoalContinuationCreate, *, session: AsyncSession | None = None
+    ) -> _GoalContinuationMutation:
+        async with write_scope(await get_database(), session) as session:
+            return await GoalService._create_continuation_in_session(session, payload)
+
+    @staticmethod
     async def _create_continuation_in_session(
         session: Any, payload: GoalContinuationCreate
     ) -> _GoalContinuationMutation:
         """Apply the mutation in the caller's transaction; publish after its commit."""
         reject_reserved_goal_autonomy_metadata(payload.metadata)
         now = await database_clock.utc_now(session)
-        continuation_id = _new_id(_CONTINUATION_ID_PREFIX)
+        continuation_id = new_goal_record_id(_CONTINUATION_ID_PREFIX)
         goal = await GoalStore.fetch_goal_for_update(session, payload.goal_id)
         if goal.archived_at is not None or goal.status not in GOAL_ACTIVE_STATUSES:
             raise GoalServiceError(f"Cannot create a continuation while goal {goal.id} is {goal.status}")
@@ -1287,9 +1245,9 @@ class GoalService:
                 "health_check_at": as_utc_aware(payload.health_check_at)
                 if payload.health_check_at is not None
                 else None,
-                "expected_event": _json_dumps(payload.expected_event),
+                "expected_event": canonical_json_dumps(payload.expected_event),
                 "idempotency_key": payload.idempotency_key,
-                "extra_metadata": _json_dumps(payload.metadata),
+                "extra_metadata": canonical_json_dumps(payload.metadata),
                 "created_at": now,
                 "updated_at": now,
             },
@@ -1352,7 +1310,7 @@ class GoalService:
     async def _publish_continuation_creation(mutation: _GoalContinuationMutation) -> None:
         if mutation.event_sequence is None:
             return
-        _log_goal_state_change(
+        log_goal_state_change(
             "Started goal continuation",
             event="goal_continuation_started",
             goal_id=mutation.goal.id,
@@ -1369,10 +1327,10 @@ class GoalService:
         await notify_conversation_stream_changed(mutation.goal.conversation_id)
 
     @staticmethod
-    async def has_active_continuation(goal_id: str) -> bool:
+    async def has_active_continuation(goal_id: str, *, session: AsyncSession | None = None) -> bool:
         db = await get_database()
-        async with db.async_session_factory() as session:
-            result = await session.execute(
+        async with session_scope(db, session) as read_session:
+            result = await read_session.execute(
                 sa.text(
                     "SELECT EXISTS (SELECT FROM goal_continuations "  # noqa: S608  # QRY-5[module-constant]: _ACTIVE_CONTINUATION_STATUS_SQL is a module constant of GOAL_ACTIVE_CONTINUATION_STATUS_VALUES
                     f"WHERE goal_id = :goal_id AND status IN {_ACTIVE_CONTINUATION_STATUS_SQL})"
@@ -1382,12 +1340,14 @@ class GoalService:
             return result.scalar_one()
 
     @staticmethod
-    async def list_continuations(goal_id: str, *, limit: int = 20) -> list[GoalContinuationData]:
+    async def list_continuations(
+        goal_id: str, *, limit: int = 20, session: AsyncSession | None = None
+    ) -> list[GoalContinuationData]:
         if limit <= 0 or limit > 100:
             raise ValueError("limit must be between 1 and 100")
         db = await get_database()
-        async with db.async_session_factory() as session:
-            result = await session.execute(
+        async with session_scope(db, session) as read_session:
+            result = await read_session.execute(
                 sa.text(
                     """
                     SELECT *
@@ -1405,10 +1365,10 @@ class GoalService:
             return [GoalStore.continuation_from_row(row) for row in result.mappings().all()]
 
     @staticmethod
-    async def get_continuation(continuation_id: str) -> GoalContinuationData:
+    async def get_continuation(continuation_id: str, *, session: AsyncSession | None = None) -> GoalContinuationData:
         db = await get_database()
-        async with db.async_session_factory() as session:
-            result = await session.execute(
+        async with session_scope(db, session) as read_session:
+            result = await read_session.execute(
                 sa.text(
                     """
                     SELECT *
@@ -1432,12 +1392,48 @@ class GoalService:
         actor_id: str,
     ) -> GoalContinuationData | None:
         """Close one active continuation after its external owner fails or is cancelled."""
-        _validate_continuation_actor(actor_type, actor_id)
+        validate_continuation_actor(actor_type, actor_id)
         if status not in {"cancelled", "failed"}:
             raise GoalServiceError("continuation close status must be 'cancelled' or 'failed'")
+        closed = await GoalService._close_continuation_transaction(
+            continuation_id, status=status, actor_type=actor_type, actor_id=actor_id
+        )
+        if closed is None:
+            return None
+        continuation, goal, event_sequence, previous_status = closed
+        log_goal_state_change(
+            "Closed goal continuation",
+            event="goal_continuation_closed",
+            goal_id=continuation.goal_id,
+            conversation_id=continuation.conversation_id,
+            status=goal.status,
+            version=goal.version,
+            event_sequence=event_sequence,
+            data={
+                "continuation_id": continuation.id,
+                "previous_status": previous_status,
+                "continuation_status": continuation.status,
+            },
+        )
+        await notify_conversation_stream_changed(continuation.conversation_id)
+        await GoalService._cancel_transports_for_closed_continuations(
+            [continuation],
+            reason=f"AgentFlow goal continuation {status}.",
+        )
+        return continuation
+
+    @staticmethod
+    async def _close_continuation_transaction(
+        continuation_id: str,
+        *,
+        status: GoalContinuationStatus,
+        actor_type: GoalActorType,
+        actor_id: str,
+        session: AsyncSession | None = None,
+    ) -> tuple[GoalContinuationData, GoalRunData, int, str] | None:
         db = await get_database()
         try:
-            async with db.async_session_factory() as session:
+            async with write_scope(db, session) as session:
                 now = await database_clock.utc_now(session)
                 existing = await GoalStore.fetch_continuation_for_update(session, continuation_id)
                 after_state: GoalTransitionState | None = None
@@ -1474,28 +1470,8 @@ class GoalService:
                         after=after_state,
                         event_sequence=event_sequence,
                     )
-                await session.commit()
-                if continuation is not None:
-                    _log_goal_state_change(
-                        "Closed goal continuation",
-                        event="goal_continuation_closed",
-                        goal_id=continuation.goal_id,
-                        conversation_id=continuation.conversation_id,
-                        status=goal.status,
-                        version=goal.version,
-                        event_sequence=event_sequence,
-                        data={
-                            "continuation_id": continuation.id,
-                            "previous_status": existing.status,
-                            "continuation_status": continuation.status,
-                        },
-                    )
-                    await notify_conversation_stream_changed(continuation.conversation_id)
-                    await GoalService._cancel_transports_for_closed_continuations(
-                        [continuation],
-                        reason=f"AgentFlow goal continuation {status}.",
-                    )
-                return continuation
+                    return continuation, goal, event_sequence, existing.status
+                return None
         except GoalServiceError:
             raise
         except SQLAlchemyError as exc:
@@ -1545,12 +1521,10 @@ class GoalService:
             continuation = GoalStore.continuation_from_row(row)
             return continuation
         db = await get_database()
-        async with db.async_session_factory() as owned:
-            continuation = await GoalService.record_continuation_workflow_link(
+        async with write_scope(db, None) as owned:
+            return await GoalService.record_continuation_workflow_link(
                 continuation_id, workflow_id=workflow_id, workflow_run_id=workflow_run_id, session=owned
             )
-            await owned.commit()
-            return continuation
 
     @staticmethod
     async def record_continuation_request(
@@ -1560,25 +1534,9 @@ class GoalService:
         goal_id: str,
         wake_reason: WakeReason,
     ) -> GoalContinuationRequestRecord:
-        db = await get_database()
-        try:
-            async with db.async_session_factory() as session:
-                now = await database_clock.utc_now(session)
-                mutation = await GoalService.record_continuation_request_in_session(
-                    session,
-                    continuation_id=continuation_id,
-                    payload=payload,
-                    goal_id=goal_id,
-                    now=now,
-                    feature_enabled=True,
-                    wake_reason=wake_reason,
-                )
-                await session.commit()
-        except (GoalNotFoundError, GoalServiceError):
-            raise
-        except SQLAlchemyError as exc:
-            exc.add_note(f"Failed to record request for goal continuation {continuation_id}")
-            raise
+        mutation = await GoalService._record_continuation_request_transaction(
+            continuation_id, payload, goal_id=goal_id, feature_enabled=True, wake_reason=wake_reason
+        )
         await GoalService._publish_continuation_request_commit(mutation)
         if mutation.closed_continuation is not None:
             await GoalService._cancel_transports_for_closed_continuations(
@@ -1598,56 +1556,14 @@ class GoalService:
         winning_timer_job_id: str | None = None,
     ) -> GoalContinuationRequestRecord:
         """Record the callback and enqueue its follow-up in one database transaction."""
-        db = await get_database()
-        try:
-            async with db.async_session_factory() as session:
-                now = await database_clock.utc_now(session)
-                try:
-                    mutation = await GoalService.record_continuation_request_in_session(
-                        session,
-                        continuation_id=continuation_id,
-                        payload=payload,
-                        goal_id=goal_id,
-                        now=now,
-                        feature_enabled=feature_enabled,
-                        wake_reason=wake_reason,
-                    )
-                    if mutation.record.should_run_follow_up:
-                        owner_user_id = mutation.record.snapshot.goal.created_by_user_id
-                        if not owner_user_id:
-                            raise GoalServiceError("Goal continuation follow-up requires a goal owner.")
-                        try:
-                            await enqueue_goal_continuation_follow_up(
-                                mutation.record,
-                                session=session,
-                                user_id=owner_user_id,
-                            )
-                        except Exception as exc:  # noqa: BLE001 - rollback the callback with the queued follow-up.
-                            logger.error(
-                                "Goal continuation follow-up enqueue failed before callback commit",
-                                event="goal_continuation_follow_up_enqueue_failed",
-                                data={
-                                    "goal_id": mutation.record.snapshot.goal.id,
-                                    "conversation_id": mutation.record.snapshot.goal.conversation_id,
-                                    "continuation_id": mutation.record.continuation_id,
-                                    "event_type": mutation.record.event_type,
-                                    "source_event_id": mutation.record.source_event_id,
-                                },
-                                conversation_id=mutation.record.snapshot.goal.conversation_id,
-                                exc_info=True,
-                            )
-                            raise GoalContinuationFollowUpEnqueueError(
-                                "Goal continuation follow-up could not be queued."
-                            ) from exc
-                    await session.commit()
-                except Exception:
-                    await session.rollback()
-                    raise
-        except (GoalContinuationFollowUpEnqueueError, GoalNotFoundError, GoalServiceError):
-            raise
-        except SQLAlchemyError as exc:
-            exc.add_note(f"Failed to record request for goal continuation {continuation_id}")
-            raise
+        mutation = await GoalService._record_continuation_request_transaction(
+            continuation_id,
+            payload,
+            goal_id=goal_id,
+            feature_enabled=feature_enabled,
+            wake_reason=wake_reason,
+            enqueue_follow_up=True,
+        )
         await GoalService._publish_continuation_request_commit(mutation)
         if mutation.closed_continuation is not None:
             await GoalService._cancel_transports_for_closed_continuations(
@@ -1656,6 +1572,64 @@ class GoalService:
                 winning_timer_job_id=winning_timer_job_id,
             )
         return mutation.record
+
+    @staticmethod
+    async def _record_continuation_request_transaction(
+        continuation_id: str,
+        payload: GoalContinuationRequest,
+        *,
+        goal_id: str,
+        feature_enabled: bool,
+        wake_reason: WakeReason,
+        enqueue_follow_up: bool = False,
+        session: AsyncSession | None = None,
+    ) -> _GoalContinuationRequestMutation:
+        """Record the callback, and its follow-up job when asked, in one transaction (the caller's when joined)."""
+        try:
+            async with write_scope(await get_database(), session) as session:
+                now = await database_clock.utc_now(session)
+                mutation = await GoalService.record_continuation_request_in_session(
+                    session,
+                    continuation_id=continuation_id,
+                    payload=payload,
+                    goal_id=goal_id,
+                    now=now,
+                    feature_enabled=feature_enabled,
+                    wake_reason=wake_reason,
+                )
+                if enqueue_follow_up and mutation.record.should_run_follow_up:
+                    owner_user_id = mutation.record.snapshot.goal.created_by_user_id
+                    if not owner_user_id:
+                        raise GoalServiceError("Goal continuation follow-up requires a goal owner.")
+                    try:
+                        await enqueue_goal_continuation_follow_up(
+                            mutation.record,
+                            session=session,
+                            user_id=owner_user_id,
+                        )
+                    except Exception as exc:  # noqa: BLE001 - rollback the callback with the queued follow-up.
+                        logger.error(
+                            "Goal continuation follow-up enqueue failed before callback commit",
+                            event="goal_continuation_follow_up_enqueue_failed",
+                            data={
+                                "goal_id": mutation.record.snapshot.goal.id,
+                                "conversation_id": mutation.record.snapshot.goal.conversation_id,
+                                "continuation_id": mutation.record.continuation_id,
+                                "event_type": mutation.record.event_type,
+                                "source_event_id": mutation.record.source_event_id,
+                            },
+                            conversation_id=mutation.record.snapshot.goal.conversation_id,
+                            exc_info=True,
+                        )
+                        raise GoalContinuationFollowUpEnqueueError(
+                            "Goal continuation follow-up could not be queued."
+                        ) from exc
+                return mutation
+        except (GoalContinuationFollowUpEnqueueError, GoalNotFoundError, GoalServiceError):
+            raise
+        except SQLAlchemyError as exc:
+            exc.add_note(f"Failed to record request for goal continuation {continuation_id}")
+            raise
 
     @staticmethod
     async def record_continuation_request_in_session(
@@ -1695,7 +1669,7 @@ class GoalService:
         if event_type == "continuation_ignored":
             event_payload["reason"] = ignore_reason
 
-        actor_id = _validate_continuation_actor(
+        actor_id = validate_continuation_actor(
             payload.actor_type, payload.actor_id or continuation.workflow_run_id or continuation.workflow_id
         )
         event_sequence = await GoalStore.append_event(
@@ -1740,7 +1714,7 @@ class GoalService:
             session,
             after=after_state,
             event_sequence=event_sequence,
-            event_type=_continuation_request_transition_event_type(closed_continuation, event_type),
+            event_type=continuation_request_transition_event_type(closed_continuation, event_type),
         )
         return _GoalContinuationRequestMutation(
             record=GoalContinuationRequestRecord(
@@ -1770,7 +1744,7 @@ class GoalService:
         now: datetime,
     ) -> _GoalContinuationRequestMutation:
         """Answer a same-key retry from its recorded event, completing a still-open requested continuation."""
-        existing_actor_id = _validate_continuation_actor(existing_event.actor_type, existing_event.actor_id)
+        existing_actor_id = validate_continuation_actor(existing_event.actor_type, existing_event.actor_id)
         continuation_status = continuation.status
         event_sequence: int | None = None
         closed_continuation: GoalContinuationData | None = None
@@ -1796,7 +1770,7 @@ class GoalService:
             session,
             after=after_state,
             event_sequence=event_sequence,
-            event_type=_continuation_request_transition_event_type(closed_continuation, None),
+            event_type=continuation_request_transition_event_type(closed_continuation, None),
         )
         existing_payload = existing_event.payload
         existing_summary = existing_payload.get("summary")
@@ -1825,7 +1799,7 @@ class GoalService:
             return
         record = mutation.record
         snapshot = record.snapshot
-        _log_goal_state_change(
+        log_goal_state_change(
             "Recorded goal continuation callback",
             event="goal_continuation_callback_recorded",
             goal_id=snapshot.goal.id,
@@ -1846,10 +1820,11 @@ class GoalService:
         continuation_id: str,
         *,
         idempotency_key: str,
+        session: AsyncSession | None = None,
     ) -> GoalContinuationRequestRecord:
         db = await get_database()
         try:
-            async with db.async_session_factory() as session:
+            async with write_scope(db, session) as session:
                 continuation = await GoalStore.fetch_continuation_for_update(session, continuation_id)
                 goal = await GoalStore.fetch_goal_for_update(session, continuation.goal_id)
                 if goal.conversation_id != continuation.conversation_id:
@@ -1864,7 +1839,6 @@ class GoalService:
                         f"Continuation request {idempotency_key!r} for continuation {continuation_id!r} not found"
                     )
                 snapshot = await GoalStore.fetch_snapshot(session, goal.id)
-                await session.commit()
         except (GoalNotFoundError, GoalServiceError):
             raise
         except SQLAlchemyError as exc:
@@ -1872,7 +1846,7 @@ class GoalService:
             raise
 
         event_payload = event.payload
-        actor_id = _validate_continuation_actor(event.actor_type, event.actor_id)
+        actor_id = validate_continuation_actor(event.actor_type, event.actor_id)
         summary = event_payload.get("summary")
         metadata = event_payload.get("metadata")
         return GoalContinuationRequestRecord(
@@ -1896,10 +1870,37 @@ class GoalService:
         actor_id: str,
     ) -> GoalContinuationData | None:
         """Mark an active continuation handled after its follow-up run checkpoints the goal."""
-        _validate_continuation_actor(actor_type, actor_id)
+        validate_continuation_actor(actor_type, actor_id)
+        completed = await GoalService._complete_continuation_transaction(
+            continuation_id, actor_type=actor_type, actor_id=actor_id
+        )
+        if completed is None:
+            return None
+        continuation, goal, event_sequence, previous_status = completed
+        log_goal_state_change(
+            "Completed goal continuation",
+            event="goal_continuation_completed",
+            goal_id=continuation.goal_id,
+            conversation_id=continuation.conversation_id,
+            status=goal.status,
+            version=goal.version,
+            event_sequence=event_sequence,
+            data={
+                "continuation_id": continuation.id,
+                "previous_status": previous_status,
+                "continuation_status": continuation.status,
+            },
+        )
+        await notify_conversation_stream_changed(continuation.conversation_id)
+        return continuation
+
+    @staticmethod
+    async def _complete_continuation_transaction(
+        continuation_id: str, *, actor_type: GoalActorType, actor_id: str, session: AsyncSession | None = None
+    ) -> tuple[GoalContinuationData, GoalRunData, int, str] | None:
         db = await get_database()
         try:
-            async with db.async_session_factory() as session:
+            async with write_scope(db, session) as session:
                 now = await database_clock.utc_now(session)
                 existing = await GoalStore.fetch_continuation_for_update(session, continuation_id)
                 after_state: GoalTransitionState | None = None
@@ -1935,24 +1936,8 @@ class GoalService:
                         after=after_state,
                         event_sequence=event_sequence,
                     )
-                await session.commit()
-                if continuation is not None:
-                    _log_goal_state_change(
-                        "Completed goal continuation",
-                        event="goal_continuation_completed",
-                        goal_id=continuation.goal_id,
-                        conversation_id=continuation.conversation_id,
-                        status=goal.status,
-                        version=goal.version,
-                        event_sequence=event_sequence,
-                        data={
-                            "continuation_id": continuation.id,
-                            "previous_status": existing.status,
-                            "continuation_status": continuation.status,
-                        },
-                    )
-                    await notify_conversation_stream_changed(continuation.conversation_id)
-                return continuation
+                    return continuation, goal, event_sequence, existing.status
+                return None
         except SQLAlchemyError as exc:
             exc.add_note(f"Failed to complete goal continuation {continuation_id}")
             raise
@@ -1964,16 +1949,10 @@ class GoalService:
         *,
         expected_attention_episode_started_at: datetime | None = None,
     ) -> GoalSnapshot:
-        db = await get_database()
         try:
-            async with db.async_session_factory() as session:
-                mutation = await GoalService._record_checkpoint_in_session(
-                    session,
-                    goal_id,
-                    payload,
-                    expected_attention_episode_started_at=expected_attention_episode_started_at,
-                )
-                await session.commit()
+            mutation = await GoalService._record_checkpoint_transaction(
+                goal_id, payload, expected_attention_episode_started_at=expected_attention_episode_started_at
+            )
             await GoalService._publish_goal_checkpoint(mutation, payload)
             return mutation.snapshot
         except (GoalNotFoundError, GoalServiceError, GoalVersionConflictError):
@@ -1981,6 +1960,19 @@ class GoalService:
         except SQLAlchemyError as exc:
             exc.add_note(f"Failed to checkpoint goal {goal_id}")
             raise
+
+    @staticmethod
+    async def _record_checkpoint_transaction(
+        goal_id: str,
+        payload: GoalCheckpoint,
+        *,
+        expected_attention_episode_started_at: datetime | None = None,
+        session: AsyncSession | None = None,
+    ) -> _GoalCheckpointMutation:
+        async with write_scope(await get_database(), session) as session:
+            return await GoalService._record_checkpoint_in_session(
+                session, goal_id, payload, expected_attention_episode_started_at=expected_attention_episode_started_at
+            )
 
     @staticmethod
     async def _record_checkpoint_in_session(
@@ -1995,7 +1987,7 @@ class GoalService:
             reject_reserved_goal_autonomy_metadata(payload.metadata)
         is_attention_reminder = payload.actor_type == "system" and payload.actor_id == ATTENTION_REMINDER_ACTOR_ID
         if not is_attention_reminder:
-            _reject_attention_reminder_metadata(payload.metadata)
+            reject_attention_reminder_metadata(payload.metadata)
         if is_attention_reminder != (expected_attention_episode_started_at is not None):
             raise GoalServiceError("System reminders require an expected attention episode")
         now = await database_clock.utc_now(session)
@@ -2051,9 +2043,9 @@ class GoalService:
             event_payload["status_message"] = payload.status_message
         if payload.expected_fire_at is not None:
             event_payload["expected_fire_at"] = payload.expected_fire_at.isoformat()
-        criterion_update_payload = _criterion_update_payload(payload.criterion_updates)
-        if criterion_update_payload:
-            event_payload["criterion_updates"] = criterion_update_payload
+        criterion_updates_json = criterion_update_payload(payload.criterion_updates)
+        if criterion_updates_json:
+            event_payload["criterion_updates"] = criterion_updates_json
         if payload.attention_marker_kind is not None:
             event_payload["attention_marker_kind"] = payload.attention_marker_kind
         if payload.metadata:
@@ -2119,7 +2111,7 @@ class GoalService:
     async def _publish_goal_checkpoint(mutation: _GoalCheckpointMutation, payload: GoalCheckpoint) -> None:
         snapshot, goal = mutation.snapshot, mutation.before
         if mutation.event_sequence is not None:
-            _log_goal_state_change(
+            log_goal_state_change(
                 "Checkpointed conversation goal",
                 event="goal_checkpointed",
                 goal_id=goal.id,
@@ -2154,15 +2146,15 @@ class GoalService:
             await GoalService._repair_goal_transition_event(snapshot.goal.id)
 
     @staticmethod
-    async def repair_legacy_goal_transition_events(*, limit: int = 25) -> int:
-        """Repair a bounded oldest-first batch, including archived and terminal goals."""
+    async def repair_legacy_goal_transition_events(*, limit: int = 25, session: AsyncSession | None = None) -> int:
+        """Repair a bounded oldest-first batch; ``session`` serves only the batch read (each repair commits alone)."""
         if type(limit) is not int or limit <= 0:
             raise ValueError("limit must be a positive integer")
         db = await get_database()
-        async with db.async_session_factory() as session:
+        async with session_scope(db, session) as read_session:
             goal_ids = (
                 (
-                    await session.execute(
+                    await read_session.execute(
                         sa.text(
                             "SELECT id FROM goal_runs WHERE transition_event_part_id IS NULL "
                             "ORDER BY created_at,id LIMIT :limit"
@@ -2183,11 +2175,22 @@ class GoalService:
 
     @staticmethod
     async def _repair_goal_transition_event(goal_id: str) -> bool:
+        conversation_id = await GoalService._repair_goal_transition_event_transaction(goal_id)
+        if conversation_id is None:
+            return False
+        await notify_conversation_stream_changed(conversation_id)
+        return True
+
+    @staticmethod
+    async def _repair_goal_transition_event_transaction(
+        goal_id: str, *, session: AsyncSession | None = None
+    ) -> str | None:
+        """Write the missing transition part; return the conversation to notify, or None when nothing changed."""
         db = await get_database()
-        async with db.async_session_factory() as session:
+        async with write_scope(db, session) as session:
             goal = await GoalStore.fetch_goal_for_update(session, goal_id)
             if goal.transition_event_part_id is not None:
-                return False
+                return None
             state = await GoalStore.capture_transition_state(session, goal_id)
             latest = (
                 (
@@ -2208,9 +2211,7 @@ class GoalService:
                 after=state,
                 event_sequence=event.sequence,
             )
-            await session.commit()
-        await notify_conversation_stream_changed(goal.conversation_id)
-        return True
+        return goal.conversation_id
 
     @staticmethod
     async def _write_goal_transition_event(
@@ -2231,7 +2232,7 @@ class GoalService:
                 raise GoalServiceError(f"Goal {goal.id} has a state digest without a transcript event")
             part_id = previous_part_id
         else:
-            part_id = _goal_transition_part_id(goal.id, event_sequence)
+            part_id = goal_transition_part_id(goal.id, event_sequence)
             await write_system_event_in_session(
                 await get_database(),
                 session,
@@ -2255,8 +2256,8 @@ class GoalService:
     @staticmethod
     async def _add_goal_completed_system_event(goal: GoalRunData) -> None:
         completed_at = goal.completed_at or goal.updated_at
-        duration_seconds = _goal_duration_seconds(goal.created_at, completed_at)
-        duration_label = _goal_duration_label(duration_seconds)
+        duration_seconds = goal_duration_seconds(goal.created_at, completed_at)
+        duration_label = goal_duration_label(duration_seconds)
         trigger_display = f"Goal completed in {duration_label}"
         body_lines = [
             trigger_display,
@@ -2268,7 +2269,7 @@ class GoalService:
 
         await write_system_event(
             conversation_id=goal.conversation_id,
-            part_id=_goal_completed_part_id(goal.id),
+            part_id=goal_completed_part_id(goal.id),
             kind=SystemEventKind.GOAL_COMPLETED,
             trigger_display=trigger_display,
             body="\n".join(body_lines),
@@ -2304,14 +2305,15 @@ class GoalService:
         *,
         before_sequence: int | None = None,
         limit: int = 20,
+        session: AsyncSession | None = None,
     ) -> list[GoalEventData]:
         if limit <= 0 or limit > 500:
             raise ValueError("limit must be between 1 and 500")
         if before_sequence is not None and before_sequence <= 0:
             raise ValueError("before_sequence must be positive")
         db = await get_database()
-        async with db.async_session_factory() as session:
-            result = await session.execute(
+        async with session_scope(db, session) as read_session:
+            result = await read_session.execute(
                 sa.text(
                     """
                     SELECT *
@@ -2336,12 +2338,13 @@ class GoalService:
         goal_id: str,
         *,
         after_sequence: int,
+        session: AsyncSession | None = None,
     ) -> GoalEventData | None:
         if after_sequence <= 0:
             raise ValueError("after_sequence must be positive")
         db = await get_database()
-        async with db.async_session_factory() as session:
-            result = await session.execute(
+        async with session_scope(db, session) as read_session:
+            result = await read_session.execute(
                 sa.text(
                     """
                     SELECT *
@@ -2418,8 +2421,3 @@ class GoalService:
                 continue
             seen_workflow_runs.add(workflow_run_id)
             await cancel_goal_external_wait_best_effort(workflow_run_id=workflow_run_id, reason=reason)
-
-
-def _looks_like_open_goal_conflict(exc: IntegrityError) -> bool:
-    message = str(exc).lower()
-    return "uq_goal_runs_one_open_per_conversation" in message

@@ -6,12 +6,19 @@ from typing import Any
 
 from pydantic import TypeAdapter
 import sqlalchemy as sa
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.artifacts.json_contract import json_values_equal
 from framework.batch.internal_wake_jobs import run_internal_wake_job
-from framework.batch.job_store import JobMetadata, create_job_in_session, get_status, lock_processing_claim_in_session
+from framework.batch.job_store import (
+    BatchJobOwnership,
+    JobMetadata,
+    create_job_in_session,
+    get_status,
+    lock_processing_claim_in_session,
+)
 from framework.context.tool_context import build_internal_proxy_principal, build_service_principal, set_full_context
-from framework.database.connection import get_async_session, get_database, tenant_context
+from framework.database.connection import get_database, tenant_context, tenant_write_scope
 from framework.database.migration_models import BatchJob
 from framework.exceptions import ToolError
 from framework.execution.runtime_budget_snapshot import (
@@ -25,6 +32,7 @@ from framework.execution.runtime_scope_snapshot import (
 from framework.execution.scoped_runtime import capture_current_runtime_model_policy_overlay
 from framework.extensions.workflow_events import (
     GoalWorkflowPrimitiveType,
+    WorkflowEventWaitHandle,
     WorkflowEventWaitRequest,
     durable_workflow_event_provider,
 )
@@ -37,10 +45,16 @@ from framework.goals.models import (
 )
 from framework.goals.store import GoalStore
 from framework.json_types import JsonObject
-from framework.services.goal_service import GoalService, GoalServiceError
+from framework.services.goal_service import (
+    GoalService,
+    GoalServiceError,
+    _GoalCheckpointMutation,
+    _GoalContinuationMutation,
+)
 from framework.services.goal_timer_jobs import enqueue_goal_timer, timed_branch_configs
 from framework.services.goal_wake_types import WakeReason
 from framework.utils.datetime_utils import as_utc_aware
+from framework.utils.db_session import write_scope
 from framework.utils.validation import validate_exact_string
 
 GOAL_WAIT_SETUP_OPERATION = "goal_wait_setup"
@@ -60,8 +74,29 @@ def goal_wait_setup_job_id(continuation_id: str) -> str:
 
 
 async def request_durable_goal_wait(payload: GoalContinuationCreate, *, primitive, config: JsonObject, user_id: str):
+    persisted = await _persist_durable_goal_wait(payload, primitive=primitive, config=config, user_id=user_id)
+    if isinstance(persisted, GoalWorkflowPrimitiveResult):
+        return persisted
+    created, mutation, checkpoint = persisted
+    await GoalService._publish_continuation_creation(created)
+    await GoalService._publish_goal_checkpoint(mutation, checkpoint)
+    return GoalWorkflowPrimitiveResult(continuation=created.continuation, snapshot=mutation.snapshot)
+
+
+async def _persist_durable_goal_wait(
+    payload: GoalContinuationCreate,
+    *,
+    primitive,
+    config: JsonObject,
+    user_id: str,
+    session: AsyncSession | None = None,
+) -> GoalWorkflowPrimitiveResult | tuple[_GoalContinuationMutation, _GoalCheckpointMutation, GoalCheckpoint]:
+    """Write the wait and its setup journal in one transaction (the caller's when joined).
+
+    Returns the existing result for a replayed wait, else what the caller publishes after the commit.
+    """
     db = await get_database()
-    async with db.async_session_factory() as session:
+    async with write_scope(db, session) as session:
         created = await GoalService._create_continuation_in_session(session, payload)
         continuation = created.continuation
         transport = _event_transport(config)
@@ -132,10 +167,7 @@ async def request_durable_goal_wait(payload: GoalContinuationCreate, *, primitiv
             metadata={"continuation_id": continuation.id, "primitive": primitive, "setup_job_id": job_id},
         )
         mutation = await GoalService._record_checkpoint_in_session(session, continuation.goal_id, checkpoint)
-        await session.commit()
-    await GoalService._publish_continuation_creation(created)
-    await GoalService._publish_goal_checkpoint(mutation, checkpoint)
-    return GoalWorkflowPrimitiveResult(continuation=continuation, snapshot=mutation.snapshot)
+    return created, mutation, checkpoint
 
 
 _WORKFLOW_EVENT_WAIT_REQUEST_ADAPTER = TypeAdapter(WorkflowEventWaitRequest)
@@ -165,48 +197,14 @@ async def process_goal_wait_setup_job(
             provider = durable_workflow_event_provider()
             if provider is None:
                 raise GoalServiceError("The installed provider cannot safely recover this durable setup")
-            async with get_async_session() as session:
-                await lock_processing_claim_in_session(session, claim)
-                job: Any = await session.get(BatchJob, job_id)
-                config = job.job_metadata["config"]
-                if job.created_by_user_id != user_id:
-                    raise PermissionError("Goal setup changed actor")
-                request = _WORKFLOW_EVENT_WAIT_REQUEST_ADAPTER.validate_python(config["request"])
-                if request.user_id != user_id or job_id != goal_wait_setup_job_id(request.continuation_id):
-                    raise PermissionError("Goal setup lost its exact request identity")
-                continuation, active = await _read_setup_continuation(session, request, config)
-                job.job_metadata = {
-                    **job.job_metadata,
-                    "config": {**config, "setup_state": "dispatching" if active else "cancelling"},
-                }
-                await session.commit()
+            request, config, active = await _mark_setup_dispatching(job_id, claim=claim, user_id=user_id)
             # The capability must cover delayed requests after Stop. Neither this
             # RPC nor the arming RPC holds a database transaction or session.
             if not active:
                 await provider.cancel_external_wait_setup(request)
                 return {"status": "withdrawn", "continuation_id": request.continuation_id}
             handle = await provider.start_durable_external_wait(request)
-            async with get_async_session() as session:
-                await lock_processing_claim_in_session(session, claim)
-                continuation, active = await _read_setup_continuation(session, request, config)
-                if active:
-                    await GoalService.record_continuation_workflow_link(
-                        continuation.id,
-                        workflow_id=handle.workflow_id,
-                        workflow_run_id=handle.workflow_run_id,
-                        session=session,
-                    )
-                job = await session.get(BatchJob, job_id)
-                job.job_metadata = {
-                    **job.job_metadata,
-                    "config": {
-                        **job.job_metadata["config"],
-                        "setup_state": "armed" if active else "cancelling",
-                        "workflow_id": handle.workflow_id,
-                        "workflow_run_id": handle.workflow_run_id,
-                    },
-                }
-                await session.commit()
+            active = await _record_setup_armed(job_id, claim=claim, request=request, config=config, handle=handle)
             if not active:
                 await provider.cancel_external_wait_setup(request)
             return {"status": "armed" if active else "withdrawn", "continuation_id": request.continuation_id}
@@ -224,12 +222,75 @@ async def process_goal_wait_setup_job(
             await _record_setup_failure(job_id)
 
 
+async def _mark_setup_dispatching(
+    job_id: str, *, claim: BatchJobOwnership, user_id: str, session: AsyncSession | None = None
+) -> tuple[WorkflowEventWaitRequest, dict[str, Any], bool]:
+    """Fence the claim and journal the dispatch decision; it commits before the provider is called."""
+    async with tenant_write_scope(session) as session:
+        await lock_processing_claim_in_session(session, claim)
+        job: Any = await session.get(BatchJob, job_id)
+        config = job.job_metadata["config"]
+        if job.created_by_user_id != user_id:
+            raise PermissionError("Goal setup changed actor")
+        request = _WORKFLOW_EVENT_WAIT_REQUEST_ADAPTER.validate_python(config["request"])
+        if request.user_id != user_id or job_id != goal_wait_setup_job_id(request.continuation_id):
+            raise PermissionError("Goal setup lost its exact request identity")
+        _continuation, active = await _read_setup_continuation(session, request, config)
+        job.job_metadata = {
+            **job.job_metadata,
+            "config": {**config, "setup_state": "dispatching" if active else "cancelling"},
+        }
+    return request, config, active
+
+
+async def _record_setup_armed(
+    job_id: str,
+    *,
+    claim: BatchJobOwnership,
+    request: WorkflowEventWaitRequest,
+    config: dict[str, Any],
+    handle: WorkflowEventWaitHandle,
+    session: AsyncSession | None = None,
+) -> bool:
+    """Link the armed provider wait to a still-active continuation and journal the result."""
+    async with tenant_write_scope(session) as session:
+        await lock_processing_claim_in_session(session, claim)
+        continuation, active = await _read_setup_continuation(session, request, config)
+        if active:
+            await GoalService.record_continuation_workflow_link(
+                continuation.id,
+                workflow_id=handle.workflow_id,
+                workflow_run_id=handle.workflow_run_id,
+                session=session,
+            )
+        job: Any = await session.get(BatchJob, job_id)
+        job.job_metadata = {
+            **job.job_metadata,
+            "config": {
+                **job.job_metadata["config"],
+                "setup_state": "armed" if active else "cancelling",
+                "workflow_id": handle.workflow_id,
+                "workflow_run_id": handle.workflow_run_id,
+            },
+        }
+    return active
+
+
 async def _record_setup_failure(job_id: str) -> None:
     """Retain ambiguous provider evidence and surface a blocked goal, never pretend cleanup succeeded."""
-    async with get_async_session() as session:
+    recorded = await _record_setup_failure_checkpoint(job_id)
+    if recorded is not None:
+        await GoalService._publish_goal_checkpoint(*recorded)
+
+
+async def _record_setup_failure_checkpoint(
+    job_id: str, *, session: AsyncSession | None = None
+) -> tuple[_GoalCheckpointMutation, GoalCheckpoint] | None:
+    """Block the goal in one transaction (the caller's when joined); the caller publishes after the commit."""
+    async with tenant_write_scope(session) as session:
         job: Any = await session.get(BatchJob, job_id, with_for_update=True)
         if job is None or job.status != "failed":
-            return
+            return None
         goal = await GoalStore.fetch_goal_for_update(session, job.job_metadata["config"]["goal_id"])
         row = (
             (
@@ -243,7 +304,7 @@ async def _record_setup_failure(job_id: str) -> None:
         )
         continuation = GoalStore.continuation_from_row(dict(row))
         if continuation.status != "active" or goal.status != "waiting" or goal.archived_at is not None:
-            return
+            return None
         checkpoint = GoalCheckpoint(
             expected_version=goal.version,
             outcome="block",
@@ -255,8 +316,7 @@ async def _record_setup_failure(job_id: str) -> None:
             metadata={"continuation_id": continuation.id, "setup_job_id": job_id, "setup_outcome": "unknown"},
         )
         mutation = await GoalService._record_checkpoint_in_session(session, goal.id, checkpoint)
-        await session.commit()
-    await GoalService._publish_goal_checkpoint(mutation, checkpoint)
+    return mutation, checkpoint
 
 
 async def _read_setup_continuation(session, request: WorkflowEventWaitRequest, config: dict[str, Any]):

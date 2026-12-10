@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import sqlalchemy as sa
 
@@ -37,6 +37,10 @@ from framework.services.goal_service import (
 from framework.services.goal_wake import wake_goal
 from framework.services.goal_wake_types import WakeReason
 from framework.utils.datetime_utils import as_utc_aware
+from framework.utils.db_session import write_scope
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = get_logger()
 _MAX_ATTENTION_REMINDERS = 3
@@ -219,9 +223,11 @@ async def _run_wake(
     return result.record is None or result.record.event_type == "continuation_requested"
 
 
-async def list_stale_active_continuations(*, stale_after_seconds: int, limit: int) -> list[GoalContinuationData]:
+async def list_stale_active_continuations(
+    *, stale_after_seconds: int, limit: int, session: AsyncSession | None = None
+) -> list[GoalContinuationData]:
     db = await get_database()
-    async with db.async_session_factory() as session:
+    async with write_scope(db, session) as session:
         now = await database_clock.utc_now(session)
         legacy_cutoff = now - timedelta(seconds=stale_after_seconds)
         result = await session.execute(
@@ -244,16 +250,15 @@ async def list_stale_active_continuations(*, stale_after_seconds: int, limit: in
             {"now": now, "legacy_cutoff": legacy_cutoff, "limit": limit},
         )
         rows = result.mappings().all()
-        await session.commit()
     return [GoalStore.continuation_from_row(row) for row in rows]
 
 
-async def list_overdue_goal_ids(*, limit: int) -> list[str]:
+async def list_overdue_goal_ids(*, limit: int, session: AsyncSession | None = None) -> list[str]:
     """Find active goals whose deadline passed without a later goal update."""
     if limit <= 0:
         return []
     db = await get_database()
-    async with db.async_session_factory() as session:
+    async with write_scope(db, session) as session:
         now = await database_clock.utc_now(session)
         result = await session.execute(
             sa.text(
@@ -272,7 +277,6 @@ async def list_overdue_goal_ids(*, limit: int) -> list[str]:
             {"now": now, "limit": limit},
         )
         rows = result.mappings().all()
-        await session.commit()
     return [str(row["id"]) for row in rows]
 
 
@@ -280,12 +284,13 @@ async def list_waiting_goals_without_active_continuations(
     *,
     attention_nudge_after_seconds: int,
     limit: int,
+    session: AsyncSession | None = None,
 ) -> list[str]:
     """Find user-attention waits due for a nudge. Artifact waits are intentionally excluded for now."""
     if limit <= 0:
         return []
     db = await get_database()
-    async with db.async_session_factory() as session:
+    async with write_scope(db, session) as session:
         cutoff = await database_clock.utc_now(session) - timedelta(seconds=attention_nudge_after_seconds)
         result = await session.execute(
             sa.text(
@@ -323,7 +328,6 @@ async def list_waiting_goals_without_active_continuations(
             },
         )
         rows = result.mappings().all()
-        await session.commit()
     return [str(row["id"]) for row in rows]
 
 
@@ -331,11 +335,12 @@ async def list_attention_reminder_goal_ids(
     *,
     attention_reminder_after_seconds: int,
     limit: int,
+    session: AsyncSession | None = None,
 ) -> list[str]:
     if limit <= 0:
         return []
     db = await get_database()
-    async with db.async_session_factory() as session:
+    async with write_scope(db, session) as session:
         cutoff = await database_clock.utc_now(session) - timedelta(seconds=attention_reminder_after_seconds)
         result = await session.execute(
             sa.text(
@@ -373,7 +378,6 @@ async def list_attention_reminder_goal_ids(
             },
         )
         rows = result.mappings().all()
-        await session.commit()
     return [str(row["id"]) for row in rows]
 
 

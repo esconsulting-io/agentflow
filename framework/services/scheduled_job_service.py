@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import TypedDict
+from typing import TYPE_CHECKING, TypedDict
 
 from sqlalchemy import text
 
-from framework.database.connection import get_async_session, require_current_tenant
+from framework.database.connection import require_current_tenant, tenant_session_scope, tenant_write_scope
 from framework.utils.scheduled_job_time import calculate_next_run
 from framework.workers.scheduled_job_handlers import get_scheduled_job_specs
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 DEFAULT_EXECUTION_LIMIT = 10
 MAX_EXECUTION_LIMIT = 50
@@ -58,13 +61,15 @@ def _require_tenant() -> str:
     return require_current_tenant("Cannot inspect scheduled jobs without a current tenant")
 
 
-async def list_scheduled_jobs(*, execution_limit: int = DEFAULT_EXECUTION_LIMIT) -> list[ScheduledJob]:
+async def list_scheduled_jobs(
+    *, execution_limit: int = DEFAULT_EXECUTION_LIMIT, session: AsyncSession | None = None
+) -> list[ScheduledJob]:
     """Return every scheduled job row for the current tenant plus recent executions."""
     if execution_limit < 1 or execution_limit > MAX_EXECUTION_LIMIT:
         raise ValueError(f"execution_limit must be between 1 and {MAX_EXECUTION_LIMIT}")
 
     _require_tenant()
-    async with get_async_session() as session:
+    async with tenant_session_scope(session) as session:
         jobs_result = await session.execute(
             text(
                 """
@@ -131,7 +136,7 @@ async def list_scheduled_jobs(*, execution_limit: int = DEFAULT_EXECUTION_LIMIT)
     ]
 
 
-async def activate_scheduled_job(job_type: str) -> ScheduledJobState:
+async def activate_scheduled_job(job_type: str, *, session: AsyncSession | None = None) -> ScheduledJobState:
     """Upsert a catalog job to active with the next catalog occurrence.
 
     Idempotent: re-running with the same catalog defaults keeps the row active and
@@ -145,7 +150,7 @@ async def activate_scheduled_job(job_type: str) -> ScheduledJobState:
 
     next_run_at = calculate_next_run(spec["schedule"], spec["timezone"])
 
-    async with get_async_session() as session:
+    async with tenant_write_scope(session) as session:
         result = await session.execute(
             text(
                 """
@@ -174,7 +179,6 @@ async def activate_scheduled_job(job_type: str) -> ScheduledJobState:
             },
         )
         row = result.mappings().one()
-        await session.commit()
 
     return {
         "id": str(row["id"]),
@@ -191,13 +195,13 @@ async def activate_scheduled_job(job_type: str) -> ScheduledJobState:
     }
 
 
-async def find_catalog_drift(tenant_id: str) -> list[dict[str, str]]:
+async def find_catalog_drift(tenant_id: str, *, session: AsyncSession | None = None) -> list[dict[str, str]]:
     """Return catalog job types that are missing or inactive for ``tenant_id``.
 
     Cheap poll-cycle check: one SELECT of ``job_type, active`` vs the in-code catalog.
     """
     expected = catalog_job_types(tenant_id)
-    async with get_async_session() as session:
+    async with tenant_session_scope(session) as session:
         result = await session.execute(
             text(
                 """

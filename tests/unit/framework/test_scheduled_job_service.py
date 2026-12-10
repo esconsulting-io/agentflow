@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -49,6 +52,11 @@ class _FakeSession:
     async def commit(self):
         self.committed = True
 
+    @asynccontextmanager
+    async def begin(self):
+        yield
+        await self.commit()
+
 
 class _FakeSessionContext:
     def __init__(self, session: _FakeSession):
@@ -73,7 +81,7 @@ async def test_find_catalog_drift_reports_missing_and_inactive(monkeypatch):
         "get_scheduled_job_specs",
         lambda _tenant=None: DEFAULT_SCHEDULED_JOBS + (_EXTENSION_JOB,),
     )
-    monkeypatch.setattr(scheduled_job_service, "get_async_session", lambda: _FakeSessionContext(session))
+    _patch_tenant_database(monkeypatch, session)
 
     drift = await scheduled_job_service.find_catalog_drift("tenant-a")
 
@@ -100,7 +108,7 @@ async def test_activate_scheduled_job_upserts_catalog_defaults(monkeypatch):
         "updated_at": next_run,
     }
     session = _FakeSession([returned])
-    monkeypatch.setattr(scheduled_job_service, "get_async_session", lambda: _FakeSessionContext(session))
+    _patch_tenant_database(monkeypatch, session)
     monkeypatch.setattr(connection, "get_current_tenant", lambda: "tenant-a")
     monkeypatch.setattr(scheduled_job_service, "calculate_next_run", lambda _schedule, _tz: next_run)
 
@@ -138,7 +146,7 @@ async def test_activate_scheduled_job_accepts_extension_catalog_job(monkeypatch)
         "get_scheduled_job_specs",
         lambda _tenant=None: DEFAULT_SCHEDULED_JOBS + (_EXTENSION_JOB,),
     )
-    monkeypatch.setattr(scheduled_job_service, "get_async_session", lambda: _FakeSessionContext(session))
+    _patch_tenant_database(monkeypatch, session)
     monkeypatch.setattr(connection, "get_current_tenant", lambda: "tenant-a")
     monkeypatch.setattr(scheduled_job_service, "calculate_next_run", lambda _schedule, _tz: next_run)
 
@@ -218,3 +226,8 @@ async def test_poll_tenant_warns_once_on_catalog_drift(monkeypatch):
     assert len(warnings) == 1
     assert warnings[0]["event"] == "worker.scheduled.catalog_drift"
     assert increments == [("worker.scheduled.catalog_drift", ["tenant:tenant-a"])]
+
+
+def _patch_tenant_database(monkeypatch, session: _FakeSession) -> None:
+    database = SimpleNamespace(async_session_factory=lambda: _FakeSessionContext(session))
+    monkeypatch.setattr(connection, "get_database", AsyncMock(return_value=database))
