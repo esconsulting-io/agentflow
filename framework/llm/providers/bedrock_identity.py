@@ -55,7 +55,7 @@ def _session(session_key: str, region: str) -> Any:
     return entry[1]
 
 
-def clear_platform_identity_cache() -> None:
+def clear_platform_identity_cache_for_testing() -> None:
     """Forget every reused SDK session, confirmed identity and credential-presence verdict.
 
     The next lookup starts from the AWS default credential chain again. Background

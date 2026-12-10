@@ -15,7 +15,7 @@ from framework.services.tenant_llm_service import _platform_bedrock_default_chai
 
 @pytest.fixture
 def aws(monkeypatch):
-    identity.clear_platform_identity_cache()
+    identity.clear_platform_identity_cache_for_testing()
     assert not identity._identity_refreshes
     clock = [100.0]
     monkeypatch.setattr(identity.time, "monotonic", lambda: clock[0])
@@ -32,7 +32,7 @@ def aws(monkeypatch):
     factory = MagicMock(return_value=session)
     monkeypatch.setattr(identity.boto3, "Session", factory)
     yield clock, frozen, credentials, session, factory
-    identity.clear_platform_identity_cache()
+    identity.clear_platform_identity_cache_for_testing()
 
 
 def _join_identity_refreshes() -> None:

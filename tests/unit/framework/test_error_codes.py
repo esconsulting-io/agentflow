@@ -16,10 +16,10 @@ from framework.error_codes import (
 
 @pytest.fixture
 def isolated_extension_codes():
-    saved = error_codes.snapshot_extension_error_codes()
-    error_codes.restore_extension_error_codes({})
+    saved = error_codes.snapshot_extension_error_codes_for_testing()
+    error_codes.restore_extension_error_codes_for_testing({})
     yield
-    error_codes.restore_extension_error_codes(saved)
+    error_codes.restore_extension_error_codes_for_testing(saved)
 
 
 def test_every_core_code_has_one_owner_and_a_description():
