@@ -1027,6 +1027,246 @@ class ErrorCode(StrEnum):
         "Catalog ownership could not be resolved; retry shortly.",
     )
 
+    AGENT_LAB_CANDIDATE_CONVERSATION_NOT_FOUND = (
+        "agent_lab_candidate_conversation_not_found",
+        "conversations",
+        "The conversation is not an Agent Lab candidate conversation.",
+    )
+    ARTIFACT_PRIVATE_SNAPSHOT_WITHHELD = (
+        "artifact_private_snapshot_withheld",
+        "conversations",
+        "The request snapshot contains private artifact authoring payloads.",
+    )
+    CONVERSATION_CACHED_RESULT_ITEMS_NOT_FOUND = (
+        "conversation_cached_result_items_not_found",
+        "conversations",
+        "The cached tool result has no accessible item list.",
+    )
+    CONVERSATION_CACHED_RESULT_NOT_FOUND = (
+        "conversation_cached_result_not_found",
+        "conversations",
+        "The cached tool result does not exist or is not visible in this conversation.",
+    )
+    CONVERSATION_COMPARE_RESPONSE_UNAVAILABLE = (
+        "conversation_compare_response_unavailable",
+        "conversations",
+        "The selected comparison response is no longer available.",
+    )
+    CONVERSATION_COMPARE_VARIANT_NOT_FOUND = (
+        "conversation_compare_variant_not_found",
+        "conversations",
+        "The requested comparison variant does not exist in this conversation.",
+    )
+    CONVERSATION_CONTEXT_FILTER_INCOMPLETE = (
+        "conversation_context_filter_incomplete",
+        "conversations",
+        "Conversation context filters must include the system, type and identifier together.",
+    )
+    CONVERSATION_CONTEXT_USAGE_NOT_FOUND = (
+        "conversation_context_usage_not_found",
+        "conversations",
+        "Context usage was not captured for the requested call.",
+    )
+    CONVERSATION_CREATE_INVALID = (
+        "conversation_create_invalid",
+        "conversations",
+        "The conversation creation request violates a conversation constraint.",
+    )
+    CONVERSATION_DATASET_NOT_FOUND = (
+        "conversation_dataset_not_found",
+        "conversations",
+        "The requested dataset does not exist in this conversation.",
+    )
+    CONVERSATION_DATASET_UNAVAILABLE = (
+        "conversation_dataset_unavailable",
+        "conversations",
+        "The cached tool output cannot be used as a dataset with its declared schema.",
+    )
+    CONVERSATION_DATE_RANGE_INVALID = (
+        "conversation_date_range_invalid",
+        "conversations",
+        "The conversation date range must end after it starts.",
+    )
+    CONVERSATION_DEBUG_ACCESS_REQUIRED = (
+        "conversation_debug_access_required",
+        "conversations",
+        "Reading conversation debug output requires debug access.",
+    )
+    CONVERSATION_FEEDBACK_TARGET_INVALID = (
+        "conversation_feedback_target_invalid",
+        "conversations",
+        "Feedback requires a visible assistant message.",
+    )
+    CONVERSATION_FILTER_INVALID = (
+        "conversation_filter_invalid",
+        "conversations",
+        "The conversation query contains invalid filter values.",
+    )
+    CONVERSATION_GRANT_INVALID = (
+        "conversation_grant_invalid",
+        "conversations",
+        "The conversation grant has an invalid grantee or access level.",
+    )
+    CONVERSATION_GRANT_NOT_FOUND = (
+        "conversation_grant_not_found",
+        "conversations",
+        "The requested conversation grant does not exist.",
+    )
+    CONVERSATION_MARKER_FILTER_INVALID = (
+        "conversation_marker_filter_invalid",
+        "conversations",
+        "The conversation marker query contains invalid filter values.",
+    )
+    CONVERSATION_MARKER_NOT_FOUND = (
+        "conversation_marker_not_found",
+        "conversations",
+        "The requested conversation marker does not exist.",
+    )
+    CONVERSATION_MESSAGE_CREATE_FAILED = (
+        "conversation_message_create_failed",
+        "conversations",
+        "The conversation message could not be persisted.",
+    )
+    CONVERSATION_MESSAGE_REPLACED = (
+        "conversation_message_replaced",
+        "conversations",
+        "The conversation message was concurrently replaced.",
+    )
+    CONVERSATION_OFFSET_UNSUPPORTED = (
+        "conversation_offset_unsupported",
+        "conversations",
+        "Conversation listing requires cursor pagination instead of offset.",
+    )
+    CONVERSATION_ORIGIN_INVALID = (
+        "conversation_origin_invalid",
+        "conversations",
+        "The requested conversation origin is unsupported.",
+    )
+    CONVERSATION_OWNER_FILTER_CONFLICT = (
+        "conversation_owner_filter_conflict",
+        "conversations",
+        "A conversation query cannot specify both owner filter forms.",
+    )
+    CONVERSATION_OWNER_FILTER_INVALID = (
+        "conversation_owner_filter_invalid",
+        "conversations",
+        "The conversation owner filter must use canonical principal identifiers.",
+    )
+    CONVERSATION_OWNER_GRANT_REQUIRED = (
+        "conversation_owner_grant_required",
+        "conversations",
+        "The owner grant cannot be revoked through direct sharing.",
+    )
+    CONVERSATION_PART_NOT_FOUND = (
+        "conversation_part_not_found",
+        "conversations",
+        "The requested conversation message part does not exist.",
+    )
+    CONVERSATION_REQUEST_SNAPSHOT_NOT_FOUND = (
+        "conversation_request_snapshot_not_found",
+        "conversations",
+        "The provider request snapshot does not exist in this conversation.",
+    )
+    CONVERSATION_RUN_CURSOR_INVALID = (
+        "conversation_run_cursor_invalid",
+        "conversations",
+        "The conversation run event cursor is invalid or disagrees with another cursor.",
+    )
+    CONVERSATION_RUN_EVENTS_EXPIRED = (
+        "conversation_run_events_expired",
+        "conversations",
+        "The run event history has expired; read the conversation snapshot.",
+    )
+    CONVERSATION_RUN_EVENTS_UNAVAILABLE = (
+        "conversation_run_events_unavailable",
+        "conversations",
+        "The conversation run event store is unavailable.",
+    )
+    CONVERSATION_RUN_FILTER_INVALID = (
+        "conversation_run_filter_invalid",
+        "conversations",
+        "The conversation run query contains invalid filter values.",
+    )
+    CONVERSATION_RUN_NOT_FOUND = (
+        "conversation_run_not_found",
+        "conversations",
+        "The requested run does not exist in this conversation.",
+    )
+    CONVERSATION_SEARCH_QUERY_EMPTY = (
+        "conversation_search_query_empty",
+        "conversations",
+        "The conversation search query must not be blank.",
+    )
+    CONVERSATION_STREAM_CURSOR_INVALID = (
+        "conversation_stream_cursor_invalid",
+        "conversations",
+        "The conversation stream cursor is invalid or its sequence does not match.",
+    )
+    CONVERSATION_TENANT_ACCESS_REQUIRED = (
+        "conversation_tenant_access_required",
+        "conversations",
+        "Listing conversations across users requires tenant-wide conversation access.",
+    )
+    CONVERSATION_TENANT_MISMATCH = (
+        "conversation_tenant_mismatch",
+        "conversations",
+        "The conversation scope does not belong to the authenticated tenant.",
+    )
+    CONVERSATION_TIMELINE_OWNERSHIP_CHANGED = (
+        "conversation_timeline_ownership_changed",
+        "conversations",
+        "Conversation timeline ownership changed; reload before retrying.",
+    )
+    CONVERSATION_TIMELINE_UNAVAILABLE = (
+        "conversation_timeline_unavailable",
+        "conversations",
+        "Conversation timeline ownership cannot be established.",
+    )
+    CONVERSATION_TOPIC_SCOPE_REQUIRED = (
+        "conversation_topic_scope_required",
+        "conversations",
+        "Conversation topic filters require tenant scope.",
+    )
+    CONVERSATION_TRUNCATION_BLOCKED = (
+        "conversation_truncation_blocked",
+        "conversations",
+        "The conversation cannot be truncated in its current state.",
+    )
+    CONVERSATION_UNREAD_COUNT_UNSUPPORTED = (
+        "conversation_unread_count_unsupported",
+        "conversations",
+        "Aggregate conversation counts do not support unread filtering.",
+    )
+    GOAL_AGENT_REQUIRED = ("goal_agent_required", "conversations", "Starting a goal requires a conversation agent.")
+    GOAL_ALREADY_ACTIVE = ("goal_already_active", "conversations", "The conversation already has an active goal.")
+    GOAL_BLOCKED = ("goal_blocked", "conversations", "The goal needs a chat reply before it can be checked.")
+    GOAL_BUDGET_CONTEXT_UNAVAILABLE = (
+        "goal_budget_context_unavailable",
+        "conversations",
+        "The trusted budget context needed to run a goal is unavailable.",
+    )
+    GOAL_CHECK_ALREADY_QUEUED = (
+        "goal_check_already_queued",
+        "conversations",
+        "An immediate check of the goal is already queued.",
+    )
+    GOAL_FEATURE_DISABLED = ("goal_feature_disabled", "conversations", "Goals are disabled for the current tenant.")
+    GOAL_NOT_FOUND = ("goal_not_found", "conversations", "The requested conversation goal does not exist.")
+    GOAL_OPEN_NOT_FOUND = ("goal_open_not_found", "conversations", "The conversation has no open goal to check.")
+    GOAL_PAUSED = ("goal_paused", "conversations", "The goal must be resumed before it can be checked.")
+    GOAL_REQUEST_INVALID = (
+        "goal_request_invalid",
+        "conversations",
+        "The requested goal change violates a goal constraint.",
+    )
+    GOAL_RUN_IN_FLIGHT = ("goal_run_in_flight", "conversations", "An agent is already working on the goal.")
+    GOAL_STATE_CONFLICT = (
+        "goal_state_conflict",
+        "conversations",
+        "The requested action conflicts with the current goal state.",
+    )
+    GOAL_VERSION_CONFLICT = ("goal_version_conflict", "conversations", "The goal changed since it was read.")
+
 
 # Per-status codes that carry no meaning beyond the HTTP status. Mechanical HTTPException conversions use them so the
 # wire stays as it was; each raise site should move to a specific code, and the ERR-1/generic-code ratchet only lets

@@ -2,9 +2,9 @@
 
 from unittest.mock import AsyncMock
 
-from fastapi import HTTPException
 import pytest
 
+from app.api_errors import ApiError
 from app.endpoints import conversations
 from framework.services.dataset_service import DatasetNotDeclaredError, DatasetSourceMismatchError
 from tests.fixtures.principals import authenticated_principal_fixture
@@ -22,12 +22,13 @@ async def test_dataset_rejection_preserves_cause_and_redacts_diagnostics(monkeyp
     monkeypatch.setattr(conversations, "require_conversation_access", AsyncMock())
     monkeypatch.setattr(conversations, "resolve_dataset", AsyncMock(side_effect=error))
 
-    with pytest.raises(HTTPException) as caught:
+    with pytest.raises(ApiError) as caught:
         await conversations.get_conversation_dataset(
             "conv_dataset", CACHE_ID, authenticated_principal_fixture(user_id="dataset-reader", tenant_name="test")
         )
 
     assert caught.value.status_code == 422
+    assert caught.value.code == "conversation_dataset_unavailable"
     detail = caught.value.detail
     if mismatch:
         assert detail == (

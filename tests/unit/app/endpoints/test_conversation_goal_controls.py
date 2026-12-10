@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 from fastapi import HTTPException, Request
 import pytest
 
+from app.api_errors import ApiError
 from app.endpoints import cancellation, conversations
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from app.schemas.goals import GoalActionRequest
@@ -210,7 +211,7 @@ async def test_check_now_rejects_paused_goal(monkeypatch: pytest.MonkeyPatch) ->
     enqueue = AsyncMock()
     monkeypatch.setattr(conversations, "enqueue_goal_check_now", enqueue)
 
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApiError) as exc_info:
         await conversations.check_conversation_goal_now(
             _http_request(),
             conversation_id=CONVERSATION_ID,
@@ -218,6 +219,7 @@ async def test_check_now_rejects_paused_goal(monkeypatch: pytest.MonkeyPatch) ->
         )
 
     assert exc_info.value.status_code == 409
+    assert exc_info.value.code == "goal_paused"
     assert exc_info.value.detail == "Resume the goal first."
     enqueue.assert_not_awaited()
 
@@ -232,7 +234,7 @@ async def test_check_now_rejects_blocked_goal(monkeypatch: pytest.MonkeyPatch) -
     enqueue = AsyncMock()
     monkeypatch.setattr(conversations, "enqueue_goal_check_now", enqueue)
 
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApiError) as exc_info:
         await conversations.check_conversation_goal_now(
             _http_request(),
             conversation_id=CONVERSATION_ID,
@@ -240,6 +242,7 @@ async def test_check_now_rejects_blocked_goal(monkeypatch: pytest.MonkeyPatch) -
         )
 
     assert exc_info.value.status_code == 409
+    assert exc_info.value.code == "goal_blocked"
     assert exc_info.value.detail == "Reply in chat to unblock this goal."
     enqueue.assert_not_awaited()
 
