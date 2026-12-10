@@ -114,15 +114,15 @@ _CONFIGURATION_QUERY = text(
 )
 
 
-def _without_secrets(value: Any, *, redact_strings: bool = True) -> Any:
+def without_secrets(value: Any, *, redact_strings: bool = True) -> Any:
     if isinstance(value, dict):
         return {
-            key: _without_secrets(item, redact_strings=redact_strings)
+            key: without_secrets(item, redact_strings=redact_strings)
             for key, item in value.items()
             if not is_sensitive_key(key)
         }
     if isinstance(value, list):
-        return [_without_secrets(item, redact_strings=redact_strings) for item in value]
+        return [without_secrets(item, redact_strings=redact_strings) for item in value]
     if isinstance(value, str) and redact_strings:
         return redact_text(value, max_chars=max(len(value) * len("[REDACTED]"), 1))
     return value
@@ -183,7 +183,7 @@ async def _read_configuration(agent_id: str, user_id: str, session: AsyncSession
 
 def _project_configuration(agent_id: str, configuration: dict[str, Any]) -> tuple[EvaluationAgentConfiguration, str]:
     legacy_encoded = json.dumps(
-        _without_secrets(configuration, redact_strings=False), sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        without_secrets(configuration, redact_strings=False), sort_keys=True, separators=(",", ":"), ensure_ascii=False
     )
     legacy_fingerprint = hashlib.sha256(legacy_encoded.encode()).hexdigest()
     for tool in configuration["tools"] or []:
@@ -193,7 +193,7 @@ def _project_configuration(agent_id: str, configuration: dict[str, Any]) -> tupl
             tool["args_schema_fingerprint"] = hashlib.sha256(
                 json.dumps(schema, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
             ).hexdigest()
-    definition = _without_secrets(configuration)
+    definition = without_secrets(configuration)
     encoded = json.dumps(definition, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     agent = next(row for row in definition["agents"] if row["id"] == agent_id)
     prompt_rows = [

@@ -69,7 +69,7 @@ def openai_model_list(monkeypatch: pytest.MonkeyPatch) -> _OpenAIModelList:
 def fresh_provider_list_cache(monkeypatch: pytest.MonkeyPatch) -> None:
     """Start from an empty process cache and make every confirmed list stale on its next read."""
     monkeypatch.setattr(access._access_caches, "probes", OrderedDict())
-    monkeypatch.setattr(access, "_PROVIDER_MODEL_ACCESS_SUCCESS_TTL_SECONDS", 0.0)
+    monkeypatch.setattr(access, "PROVIDER_MODEL_ACCESS_SUCCESS_TTL_SECONDS", 0.0)
     assert not access._access_caches.inflight
 
 
@@ -179,7 +179,7 @@ async def test_list_past_max_age_blocks_on_a_fresh_probe(
     platform_openai_key: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(access, "_PROVIDER_MODEL_ACCESS_STALE_MAX_AGE_SECONDS", 0.0)
+    monkeypatch.setattr(access, "PROVIDER_MODEL_ACCESS_STALE_MAX_AGE_SECONDS", 0.0)
     listing = _catalog_openai_listing()
     openai_model_list.listings[platform_openai_key] = listing
     confirmed = await _openai_models(models_client)

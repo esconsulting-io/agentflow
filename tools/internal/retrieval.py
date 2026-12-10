@@ -70,7 +70,7 @@ _TRANSIENT_PROVIDER_ERRORS: tuple[type[BaseException], ...] = (
 )
 
 logger = get_logger()
-_TIMEOUT_CONFIG = TimeoutConfig()
+TIMEOUT_CONFIG = TimeoutConfig()
 
 
 @dataclass(frozen=True, slots=True)
@@ -279,7 +279,7 @@ async def retrieval(
     )
     start_time = time.monotonic()
     budget_start = asyncio.get_running_loop().time()
-    budget_seconds = _TIMEOUT_CONFIG.get_timeout(len(requested_ids) if requested_ids else None)
+    budget_seconds = TIMEOUT_CONFIG.get_timeout(len(requested_ids) if requested_ids else None)
     result: dict[str, Any] | None = None
 
     try:
@@ -325,7 +325,7 @@ async def retrieval(
                     is_retryable=False,
                 )
             if available_kbs:
-                budget_seconds = _TIMEOUT_CONFIG.get_timeout(len(available_kbs))
+                budget_seconds = TIMEOUT_CONFIG.get_timeout(len(available_kbs))
                 deadline.reschedule(budget_start + budget_seconds)
                 effective_filters = metadata_filters
                 if document_scope is not None:

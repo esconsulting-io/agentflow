@@ -39,7 +39,7 @@ async def test_configuration_redaction_releases_owned_lease_and_keeps_other_work
     await database.initialize()
     agent_id = f"integrity-{uuid4().hex}"
     entered, release, expired = threading.Event(), threading.Event(), threading.Event()
-    original = integrity._without_secrets
+    original = integrity.without_secrets
 
     def blocked_redaction(value, *, redact_strings=True):
         if redact_strings and isinstance(value, dict) and "registered_prompts" in value and not entered.is_set():
@@ -51,7 +51,7 @@ async def test_configuration_redaction_releases_owned_lease_and_keeps_other_work
         return original(value, redact_strings=redact_strings)
 
     monkeypatch.setattr(integrity, "get_async_session", database.async_session_factory)
-    monkeypatch.setattr(integrity, "_without_secrets", blocked_redaction)
+    monkeypatch.setattr(integrity, "without_secrets", blocked_redaction)
     capture = None
     try:
         async with database.async_session_factory() as session, session.begin():
@@ -144,7 +144,7 @@ async def test_descendant_resource_edits_stop_continuation_without_operational_c
             legacy_definition["registered_prompts"] = []
             legacy_hash = hashlib.sha256(
                 json.dumps(
-                    integrity._without_secrets(legacy_definition, redact_strings=False),
+                    integrity.without_secrets(legacy_definition, redact_strings=False),
                     sort_keys=True,
                     separators=(",", ":"),
                     ensure_ascii=False,

@@ -166,7 +166,7 @@ async def test_internal_eval_goal_turn_persists_real_wait_and_runs_continuation_
             return "I set a durable delay for the next renewal check.", None
 
     ServiceRegistry.register("llm_service", ScriptedGoalLLM())
-    monkeypatch.setattr(conversations, "_require_goal_feature_tenant", lambda _principal: None)
+    monkeypatch.setattr(conversations, "require_goal_feature_enabled", lambda _tenant_name: None)
 
     app = _build_goal_eval_app()
     transport = ASGITransport(app=app)
@@ -370,7 +370,7 @@ async def test_internal_eval_goal_turn_creates_review_artifact_before_arming_wai
 
     scripted_llm = ScriptedReviewLLM()
     ServiceRegistry.register("llm_service", scripted_llm)
-    monkeypatch.setattr(conversations, "_require_goal_feature_tenant", lambda _principal: None)
+    monkeypatch.setattr(conversations, "require_goal_feature_enabled", lambda _tenant_name: None)
 
     app = _build_goal_eval_app()
     transport = ASGITransport(app=app)

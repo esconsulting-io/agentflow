@@ -25,7 +25,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 @pytest.mark.parametrize("mode", ["legacy_default", "generic_v1", "custom"])
 async def test_persisted_fixture_mode_preserves_legacy_and_isolates_generic_simulation(
-    processing_tenant, tmp_path, monkeypatch, mode
+    processing_tenant, tmp_path, request: pytest.FixtureRequest, mode
 ):
     name = f"simulation_{mode}"
     root = tmp_path / name
@@ -76,8 +76,10 @@ async def test_persisted_fixture_mode_preserves_legacy_and_isolates_generic_simu
     options = {} if mode == "legacy_default" else {"interaction_mode": "generic_v1"}
     if mode == "custom":
         options["interaction_handler"] = custom
-    monkeypatch.setattr(eval_environment_registry, "_environments", dict(eval_environment_registry._environments))
-    monkeypatch.setattr(dispatcher, "_environment_cache", dispatcher.LruCache(max_weight=256))
+    saved_environments = eval_environment_registry.snapshot()
+    request.addfinalizer(dispatcher.reset_eval_environment_runtime_for_testing)
+    request.addfinalizer(lambda: eval_environment_registry.restore(saved_environments))
+    dispatcher.reset_eval_environment_runtime_for_testing()
     eval_environment_registry.register(EvalEnvironmentContribution(name=name, environment_root=root, **options))
     conversation = await ConversationService.create_conversation(
         owner_user_id=canonical_test_user_id("simulation-owner"), title="Simulation modes"

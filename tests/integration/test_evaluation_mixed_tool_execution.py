@@ -113,7 +113,7 @@ async def test_candidate_turn_persists_one_live_and_one_mocked_tool_call(
 
     monkeypatch.setattr(
         web_search_client,
-        "_get_http_client",
+        "get_web_search_http_client",
         lambda: httpx.AsyncClient(transport=httpx.MockTransport(record_web_search_request)),
     )
     ServiceRegistry.register("llm_service", _ScriptedEvaluationLLM())

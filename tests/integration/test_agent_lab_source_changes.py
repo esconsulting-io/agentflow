@@ -403,7 +403,7 @@ async def test_reviewed_source_apply_compares_and_rolls_back_one_version_with_re
         monkeypatch.setattr(checks.evals, "require_runnable_evaluation_models", AsyncMock())
         monkeypatch.setattr(
             checks.evals,
-            "_evaluation_judge_config",
+            "evaluation_judge_config",
             AsyncMock(
                 return_value=(
                     "EvaluationJudgeAgent",

@@ -10,9 +10,9 @@ from redis.exceptions import RedisError
 from starlette.responses import JSONResponse, StreamingResponse
 
 from app.endpoints.shared import (
-    _existing_chat_response_payload,
     _existing_chat_stream_event,
     _persist_error_assistant_message,
+    existing_chat_response_payload,
     logger,
 )
 from app.endpoints.sse_event_shapes import (
@@ -757,7 +757,7 @@ async def _recover_duplicate_detached_stream(
     user_id: str | None,
     lock_lease: RequestLockLease | None,
 ) -> bool:
-    existing_response = await _existing_chat_response_payload(conversation_id, message_id, user_id=user_id)
+    existing_response = await existing_chat_response_payload(conversation_id, message_id, user_id=user_id)
     if existing_response is None:
         return False
     try:

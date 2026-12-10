@@ -1244,7 +1244,7 @@ async def test_kb_resolution_that_outlasts_the_budget_is_a_retrieval_timeout(
     """Fails when resolving KBs (here blocked on a real table lock held by another session) is not bounded by the
     retrieval budget, or when running out of budget is not reported as a retryable RETRIEVAL_TIMEOUT."""
     budget = 1.0
-    monkeypatch.setattr("tools.internal.retrieval._TIMEOUT_CONFIG", TimeoutConfig(search_timeout=budget))
+    monkeypatch.setattr("tools.internal.retrieval.TIMEOUT_CONFIG", TimeoutConfig(search_timeout=budget))
     blocker = await asyncpg.connect(_build_tenant_database_url(seeded.tenant).replace("+asyncpg", "", 1))
     transaction = blocker.transaction()
     await transaction.start()
@@ -1397,7 +1397,7 @@ async def test_delegated_search_warns_when_an_authorized_kb_cannot_be_loaded(
         set_full_context_fixture(None, seeded.tenant, _U1, agent_id=seeded.agent_w)
         try:
             for timeout_seconds in (10.0, 0.0):
-                monkeypatch.setattr(delegated_retrieval, "_DELEGATED_SEARCH_TIMEOUT_SECONDS", timeout_seconds)
+                monkeypatch.setattr(delegated_retrieval, "DELEGATED_SEARCH_TIMEOUT_SECONDS", timeout_seconds)
                 context = RuntimeContext(
                     memory_enabled=True, retrieval_mode="automatic", knowledge_bases=[seeded.kb_a.id, str(broken.id)]
                 )

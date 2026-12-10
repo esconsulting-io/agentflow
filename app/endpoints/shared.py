@@ -2212,12 +2212,12 @@ def _public_agent_text_response_payload(assistant_payload: dict[str, Any]) -> di
     }
 
 
-async def _existing_chat_response_payload(
+async def existing_chat_response_payload(
     conversation_id: str,
     message_id: str,
     *,
     user_id: str | None = None,
-) -> dict[str, Any] | None:
+) -> JsonObject | None:
     existing_part = await ConversationService.get_conversation_part(message_id)
     if existing_part is None or existing_part.conversation_id != conversation_id:
         return None

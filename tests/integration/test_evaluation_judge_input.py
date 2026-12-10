@@ -50,6 +50,7 @@ pytestmark = [
 
 async def test_judge_sees_the_candidates_artifacts_and_the_eval_user_reference_time_and_entity_aliases(
     monkeypatch,
+    request: pytest.FixtureRequest,
     tmp_path,
 ) -> None:
     """Defects: a candidate that answered with a draft-email artifact was failed for "no subject or body", because
@@ -72,7 +73,8 @@ async def test_judge_sees_the_candidates_artifacts_and_the_eval_user_reference_t
         ),
         encoding="utf-8",
     )
-    monkeypatch.setattr(eval_environment_registry, "_environments", dict(eval_environment_registry._environments))
+    saved_environments = eval_environment_registry.snapshot()
+    request.addfinalizer(lambda: eval_environment_registry.restore(saved_environments))
     eval_environment_registry.register(
         EvalEnvironmentContribution(
             name="judge_aliases",
@@ -193,7 +195,7 @@ async def test_judge_sees_the_candidates_artifacts_and_the_eval_user_reference_t
             assert run is not None and run.active_job_id
             ownership = await mark_processing(run.active_job_id)
             assert ownership is not None
-            await evals_endpoint._execute_evaluation_run(
+            await evals_endpoint.execute_evaluation_run(
                 run_id=run_id,
                 current_user=principal,
                 pending_items=await job_store.get_pending_items(run.active_job_id, limit=10),

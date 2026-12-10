@@ -265,7 +265,7 @@ async def evaluate_saved_agent(
     selected = evidence.validated.questions[0]
     if saved.model_id != selected.model_id or saved.reasoning != selected.reasoning:
         raise ApiError(409, ErrorCode.CONFLICT, "The persisted agent does not retain the validated model and reasoning")
-    judge_id, judge = await evals._evaluation_judge_config(
+    judge_id, judge = await evals.evaluation_judge_config(
         EvaluationJudgeCreateRequest(model_id=selected.judge_model_id, reasoning=selected.judge_reasoning),
         principal=principal,
     )

@@ -94,7 +94,7 @@ async def start_skill_preview(
         if skill_definition_sha256(body.reviewed_definition) != source_sha:
             raise CatalogDraftError("The draft changed. Save and review the current definition first")
         current_user = await get_execution_principal(http_request, current_user)
-        await evals._validate_run_agent(body.agent_id)
+        await evals.validate_run_agent(body.agent_id)
         saved = await capture_configuration(body.agent_id, current_user.user_id)
         model_id = saved.model_id
         if model_id is None:
@@ -107,7 +107,7 @@ async def start_skill_preview(
                 )
             ).model
             saved = saved.model_copy(update={"model_id": model_id})
-        judge_id, judge = await evals._evaluation_judge_config(None, principal=current_user)
+        judge_id, judge = await evals.evaluation_judge_config(None, principal=current_user)
         await evals.require_runnable_evaluation_models(
             current_user.tenant_name,
             principal=current_user,

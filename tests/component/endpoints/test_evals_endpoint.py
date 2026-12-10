@@ -774,7 +774,7 @@ def test_eval_run_requires_existing_question_set_before_queueing(monkeypatch) ->
     create_mock = AsyncMock(side_effect=evals.EvaluationQuestionSetNotFoundError("question-set-missing"))
     monkeypatch.setattr(evals.EvaluationRunService, "create_run", create_mock)
     _use_tenant_model_policy(monkeypatch)
-    monkeypatch.setattr(evals, "_evaluation_judge_config", AsyncMock(return_value=("judge-agent", _JUDGE)))
+    monkeypatch.setattr(evals, "evaluation_judge_config", AsyncMock(return_value=("judge-agent", _JUDGE)))
     monkeypatch.setattr(evals, "get_agent_registry", lambda: registry)
 
     response = client.post(
@@ -819,7 +819,7 @@ def test_eval_run_returns_queued_run_without_running_paid_calls(monkeypatch, sou
     chat_mock = AsyncMock()
     monkeypatch.setattr(evals, "get_agent_registry", lambda: registry)
     _use_tenant_model_policy(monkeypatch)
-    monkeypatch.setattr(evals, "_evaluation_judge_config", AsyncMock(return_value=("judge-agent", _JUDGE)))
+    monkeypatch.setattr(evals, "evaluation_judge_config", AsyncMock(return_value=("judge-agent", _JUDGE)))
     monkeypatch.setattr(evals.EvaluationRunService, "create_run", create_mock)
     monkeypatch.setattr(evals.EvaluationRunService, "get_run", get_run_mock)
     monkeypatch.setattr(evals, "execute_agent_chat", chat_mock)
@@ -909,8 +909,8 @@ def test_inactive_saved_environment_returns_actionable_conflict(monkeypatch, pat
     principal = _user_principal()
     client = TestClient(_build_test_app(principal))
     monkeypatch.setattr(evals, "get_execution_principal", AsyncMock(return_value=principal))
-    monkeypatch.setattr(evals, "_validate_run_agent", AsyncMock())
-    monkeypatch.setattr(evals, "_evaluation_judge_config", AsyncMock(return_value=("judge-a", _JUDGE)))
+    monkeypatch.setattr(evals, "validate_run_agent", AsyncMock())
+    monkeypatch.setattr(evals, "evaluation_judge_config", AsyncMock(return_value=("judge-a", _JUDGE)))
     monkeypatch.setattr(evals, "require_runnable_evaluation_models", AsyncMock())
     error = evals.EvalEnvironmentError("Unknown eval environment 'inactive_test'")
     monkeypatch.setattr(evals.EvaluationRunService, "create_run", AsyncMock(side_effect=error))
@@ -1072,9 +1072,9 @@ async def test_candidate_is_persisted_before_judge_and_judge_failure_stays_separ
 
     chat_mock = AsyncMock(side_effect=paid_chat)
     monkeypatch.setattr(evals, "execute_agent_chat", chat_mock)
-    monkeypatch.setattr(evals, "_await_evaluation_chat_response", wait_for_response)
+    monkeypatch.setattr(evals, "await_evaluation_chat_response", wait_for_response)
 
-    await evals._execute_evaluation_run(
+    await evals.execute_evaluation_run(
         run_id="eval-1",
         current_user=principal,
         pending_items=[PendingJobItem(index=0, data={"candidate_attempt_id": attempt.id})],
@@ -1144,7 +1144,7 @@ async def test_candidate_staging_retains_one_lease_across_turns_and_terminal_wai
     monkeypatch.setattr(evals.EvaluationRunService, "record_candidate_attempt", candidate_record)
     monkeypatch.setattr(evals, "save_results", AsyncMock())
     cancel_chat = AsyncMock(return_value=True)
-    monkeypatch.setattr(evals, "_cancel_evaluation_chat", cancel_chat)
+    monkeypatch.setattr(evals, "cancel_evaluation_chat", cancel_chat)
 
     async def chat(**kwargs):
         assert events == ["enter"]
@@ -1173,9 +1173,9 @@ async def test_candidate_staging_retains_one_lease_across_turns_and_terminal_wai
 
     chat_mock = AsyncMock(side_effect=chat)
     monkeypatch.setattr(evals, "execute_agent_chat", chat_mock)
-    monkeypatch.setattr(evals, "_await_evaluation_chat_response", terminal)
+    monkeypatch.setattr(evals, "await_evaluation_chat_response", terminal)
     try:
-        work = evals._execute_evaluation_run(
+        work = evals.execute_evaluation_run(
             run_id=run.id,
             current_user=principal,
             pending_items=[PendingJobItem(index=0, data={"candidate_attempt_id": attempt.id})],
@@ -1280,7 +1280,7 @@ async def test_worker_replay_skips_completed_candidate_and_resumes_pending_judge
     candidate_answer_mock = AsyncMock(
         return_value={"assistant_message": "The completed answer.", "run_status": "completed"}
     )
-    monkeypatch.setattr(evals, "_existing_chat_response_payload", candidate_answer_mock)
+    monkeypatch.setattr(evals, "existing_chat_response_payload", candidate_answer_mock)
     monkeypatch.setattr(
         evals,
         "get_conversation_trace",
@@ -1328,7 +1328,7 @@ async def test_worker_replay_skips_completed_candidate_and_resumes_pending_judge
     chat_mock.side_effect = submit
     monkeypatch.setattr(evals, "execute_agent_chat", chat_mock)
 
-    await evals._execute_evaluation_run(
+    await evals.execute_evaluation_run(
         run_id="eval-1",
         current_user=principal,
         pending_items=[PendingJobItem(index=0, data={"candidate_attempt_id": attempt.id})],
@@ -1446,7 +1446,7 @@ async def test_judge_receives_complete_blinded_evidence_or_refuses_scoring(monke
     monkeypatch.setattr(evals, "save_results", AsyncMock())
     monkeypatch.setattr(
         evals,
-        "_existing_chat_response_payload",
+        "existing_chat_response_payload",
         AsyncMock(return_value={"assistant_message": "The release added evaluations.", "run_status": "completed"}),
     )
     live_output = "y" * (evals.AGENT_REQUEST_MESSAGE_MAX_CHARS + 1 if oversized else 100)
@@ -1530,7 +1530,7 @@ async def test_judge_receives_complete_blinded_evidence_or_refuses_scoring(monke
     )
     monkeypatch.setattr(evals, "execute_agent_chat", chat_mock)
 
-    await evals._execute_evaluation_run(
+    await evals.execute_evaluation_run(
         run_id="eval-1",
         current_user=principal,
         pending_items=[PendingJobItem(index=0, data={"judge_attempt_id": "judge-1"})],
@@ -1616,7 +1616,7 @@ async def test_worker_does_not_judge_a_failed_persisted_candidate(monkeypatch, i
     monkeypatch.setattr(evals.ConversationService, "get_conversation_parts", _conversation_parts())
     monkeypatch.setattr(
         evals,
-        "_existing_chat_response_payload",
+        "existing_chat_response_payload",
         AsyncMock(
             return_value={
                 "assistant_message": "Partial answer from a failed candidate.",
@@ -1629,7 +1629,7 @@ async def test_worker_does_not_judge_a_failed_persisted_candidate(monkeypatch, i
     monkeypatch.setattr(evals, "execute_agent_chat", chat_mock)
 
     attempt_id = attempt.id if item_type == "candidate_attempt_id" else attempt.judge_attempts[0].id
-    await evals._execute_evaluation_run(
+    await evals.execute_evaluation_run(
         run_id="eval-1",
         current_user=principal,
         pending_items=[PendingJobItem(index=0, data={item_type: attempt_id})],
@@ -1681,7 +1681,7 @@ async def test_configuration_drift_stops_dispatch_and_resume_before_paid_calls(m
     )
     monkeypatch.setattr(evaluation_config_integrity, "require_configuration_fingerprint", guard)
     monkeypatch.setattr("app.endpoints.evals.require_configuration_fingerprint", guard)
-    await evals._execute_evaluation_run(
+    await evals.execute_evaluation_run(
         run_id="eval-1",
         current_user=_user_principal(),
         pending_items=[PendingJobItem(index=0, data={"candidate_attempt_id": attempt.id})],
@@ -1760,9 +1760,9 @@ async def test_candidate_timeout_is_unknown_and_does_not_stop_sibling_attempt(mo
 
     chat_mock = AsyncMock(side_effect=chat)
     monkeypatch.setattr(evals, "execute_agent_chat", chat_mock)
-    monkeypatch.setattr(evals, "_await_evaluation_chat_response", await_response)
+    monkeypatch.setattr(evals, "await_evaluation_chat_response", await_response)
 
-    await evals._execute_evaluation_run(
+    await evals.execute_evaluation_run(
         run_id="eval-1",
         current_user=principal,
         pending_items=[
@@ -1821,7 +1821,7 @@ async def test_judge_timeout_cleanup_failure_does_not_stop_sibling_judge(monkeyp
     monkeypatch.setattr(evals.ConversationService, "get_conversation_parts", _conversation_parts())
     monkeypatch.setattr(
         evals,
-        "_existing_chat_response_payload",
+        "existing_chat_response_payload",
         AsyncMock(return_value={"assistant_message": "The saved answer.", "run_status": "completed"}),
     )
 
@@ -1843,9 +1843,9 @@ async def test_judge_timeout_cleanup_failure_does_not_stop_sibling_judge(monkeyp
         return response
 
     monkeypatch.setattr(evals, "execute_agent_chat", AsyncMock(side_effect=chat))
-    monkeypatch.setattr(evals, "_await_evaluation_chat_response", await_response)
+    monkeypatch.setattr(evals, "await_evaluation_chat_response", await_response)
 
-    await evals._execute_evaluation_run(
+    await evals.execute_evaluation_run(
         run_id="eval-1",
         current_user=principal,
         pending_items=[
@@ -1907,11 +1907,11 @@ async def test_terminal_candidate_chat_outcome_is_not_recorded_as_success(
     monkeypatch.setattr(evals, "execute_agent_chat", chat_mock)
     monkeypatch.setattr(
         evals,
-        "_await_evaluation_chat_response",
+        "await_evaluation_chat_response",
         AsyncMock(return_value={"assistant_message": "partial answer", "run_status": run_status, "error": error}),
     )
 
-    await evals._execute_evaluation_run(
+    await evals.execute_evaluation_run(
         run_id="eval-1",
         current_user=principal,
         pending_items=[PendingJobItem(index=0, data={"candidate_attempt_id": attempt.id})],
@@ -1934,7 +1934,7 @@ async def test_eval_worker_surfaces_lost_claim_when_mark_completed_fails(monkeyp
         "framework.evals.work.get_pending_items",
         AsyncMock(return_value=[PendingJobItem(index=0, data={"candidate_attempt_id": "attempt-1"})]),
     )
-    monkeypatch.setattr(evals, "_execute_evaluation_run", AsyncMock())
+    monkeypatch.setattr(evals, "execute_evaluation_run", AsyncMock())
     monkeypatch.setattr(evals.EvaluationRunService, "get_work_item_contexts", AsyncMock(return_value=({}, {})))
     monkeypatch.setattr(evals.EvaluationRunService, "get_run_budget", AsyncMock(return_value=None))
     monkeypatch.setattr(evals, "save_results", AsyncMock())
@@ -2032,7 +2032,7 @@ async def test_candidate_coordination_recovery_preserves_attempt_and_never_repla
         return {"conversation_id": "candidate-conversation", "assistant_message": "42", "run_status": "completed"}
 
     monkeypatch.setattr(evals, "execute_agent_chat", submit)
-    await evals._execute_evaluation_run(
+    await evals.execute_evaluation_run(
         run_id=run.id,
         current_user=principal,
         pending_items=[PendingJobItem(index=0, data={"candidate_attempt_id": attempt.id})],
@@ -2076,7 +2076,7 @@ async def test_saved_agent_check_refuses_changed_judge_contract_before_any_provi
     provider_work = AsyncMock()
     monkeypatch.setattr(evals, "execute_agent_chat", provider_work)
     with pytest.raises(ValueError, match="scoring contract changed after"):
-        await evals._execute_evaluation_run(
+        await evals.execute_evaluation_run(
             run_id="saved-agent-evaluation",
             current_user=_user_principal(),
             pending_items=[PendingJobItem(index=0, data={"candidate_attempt_id": "candidate"})],

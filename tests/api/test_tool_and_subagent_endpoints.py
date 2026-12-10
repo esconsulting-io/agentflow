@@ -3558,7 +3558,7 @@ async def test_chat_handles_conversation_create_race(test_registry, monkeypatch)
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
     monkeypatch.setattr(execution_endpoints, "generate_title_background", _mock_generate_title_background)
     monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)
-    monkeypatch.setattr(execution_endpoints, "_existing_chat_response_payload", _mock_existing_chat_response)
+    monkeypatch.setattr(execution_endpoints, "existing_chat_response_payload", _mock_existing_chat_response)
     monkeypatch.setattr(execution_endpoints, "fire_and_forget", _run_background)
     monkeypatch.setattr(
         "framework.agents.history_rebuilder.rebuild",

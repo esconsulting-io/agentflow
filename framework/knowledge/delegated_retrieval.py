@@ -11,7 +11,7 @@ from framework.models.kb_retrieval_options import KBRetrievalOptions, resolve_ag
 from framework.prompts.context_aggregation import build_llm_input_with_context_tags
 from framework.prompts.system_context import named_context_block
 
-_DELEGATED_SEARCH_TIMEOUT_SECONDS = 10.0
+DELEGATED_SEARCH_TIMEOUT_SECONDS = 10.0
 
 
 async def prepare_delegated_knowledge(
@@ -49,7 +49,7 @@ async def prepare_delegated_knowledge(
     try:
         results = await asyncio.wait_for(
             search_loaded_knowledge_bases(knowledge_bases, query=query, options=options, conversation_history=None),
-            timeout=_DELEGATED_SEARCH_TIMEOUT_SECONDS,
+            timeout=DELEGATED_SEARCH_TIMEOUT_SECONDS,
         )
     except Exception:  # noqa: BLE001 - Match chat preparation: authorized search is best effort.
         get_logger().warning(

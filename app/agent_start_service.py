@@ -90,7 +90,6 @@ from app.endpoints.shared import (
     ConversationAccessShare,
     ToolCallRequest,
     _agent_text_response_payload,
-    _existing_chat_response_payload,
     _existing_chat_stream_event,
     _persist_error_assistant_message,
     _presented_artifacts_payload,
@@ -100,6 +99,7 @@ from app.endpoints.shared import (
     _workflow_updated_context_from_events,
     conflict_error,
     conversation_access_policy_to_grants,
+    existing_chat_response_payload,
     get_agent_by_id,
     logger,
     require_conversation_agent_scope,
@@ -2674,7 +2674,7 @@ async def _replay_or_serialize_chat_turn(
         and not request.retry_failed_turn
     ):
         step_at = time.perf_counter()
-        existing_response = await _existing_chat_response_payload(
+        existing_response = await existing_chat_response_payload(
             conversation_id,
             message_id,
             user_id=current_user.user_id,
@@ -3405,7 +3405,7 @@ async def execute_agent_chat(
                 and _is_duplicate_user_message_error(exc)
             )
             existing_response = (
-                await _existing_chat_response_payload(
+                await existing_chat_response_payload(
                     conversation_id,
                     message_id,
                     user_id=current_user.user_id,
@@ -3510,7 +3510,7 @@ async def execute_agent_chat(
             )
 
         async def _build_in_progress_response() -> dict[str, Any]:
-            response = await _existing_chat_response_payload(
+            response = await existing_chat_response_payload(
                 conversation_id,
                 message_id,
                 user_id=current_user.user_id,

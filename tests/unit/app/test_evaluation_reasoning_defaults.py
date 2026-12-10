@@ -35,7 +35,7 @@ async def test_default_judge_resolves_catalog_effort_and_preserves_explicit_inte
     registry = SimpleNamespace(get_agent_by_name=AsyncMock(return_value=judge))
     monkeypatch.setattr(evals, "get_agent_registry", lambda: registry)
     principal = authenticated_principal_fixture(user_id="eval-default", tenant_name="test")
-    judge_id, config = await evals._evaluation_judge_config(None, principal=principal)
+    judge_id, config = await evals.evaluation_judge_config(None, principal=principal)
     assert judge_id == "judge"
     assert config.model_id == model
     assert config.reasoning == expected

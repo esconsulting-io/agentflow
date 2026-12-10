@@ -55,9 +55,9 @@ from app.endpoints.shared import (
     ERROR_CODE_DUPLICATE_IN_FLIGHT,
     ERROR_CODE_ROOT_TURN_BUSY,
     SubAgentCallRequest,
-    _existing_chat_response_payload,
     _resolve_agent_db_id,
     conflict_error,
+    existing_chat_response_payload,
     logger,
     require_sub_agent,
 )
@@ -280,7 +280,7 @@ async def start_sub_agent(
         tag_span("conversation_id", conversation_id)
 
         if not is_new_conversation and not request.regenerate_after_user_part_id:
-            existing_response = await _existing_chat_response_payload(
+            existing_response = await existing_chat_response_payload(
                 conversation_id,
                 message_id,
                 user_id=current_user.user_id,
@@ -431,7 +431,7 @@ async def start_sub_agent(
             # instead of surfacing a raw 409.
             if request.regenerate_after_user_part_id or not _is_duplicate_user_message_error(exc):
                 raise
-            existing_response = await _existing_chat_response_payload(
+            existing_response = await existing_chat_response_payload(
                 conversation_id,
                 message_id,
                 user_id=current_user.user_id,

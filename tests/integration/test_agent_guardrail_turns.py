@@ -624,9 +624,9 @@ async def test_an_empty_forced_final_remains_incomplete_with_a_response_guardrai
     response = await harness.respond(main.id, _QUESTION, max_turns=1)
 
     assert await root_answers(response["conversation_id"]) == []
-    from app.endpoints.shared import _existing_chat_response_payload
+    from app.endpoints.shared import existing_chat_response_payload
 
-    replay = await _existing_chat_response_payload(response["conversation_id"], response["message_id"])
+    replay = await existing_chat_response_payload(response["conversation_id"], response["message_id"])
     assert replay["assistant_message"] == response["assistant_message"]
     assert "three at-risk deals" not in response["assistant_message"]
     assert replay["truncated"] is response["truncated"] is True

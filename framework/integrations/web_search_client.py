@@ -89,7 +89,7 @@ _http_clients: ClientRegistry[asyncio.AbstractEventLoop, httpx.AsyncClient] = Cl
 )
 
 
-def _get_http_client() -> httpx.AsyncClient:
+def get_web_search_http_client() -> httpx.AsyncClient:
     return _http_clients.get(asyncio.get_running_loop())
 
 
@@ -380,7 +380,7 @@ async def _post_search(
     provider: WebSearchProvider, *, headers: dict[str, str], payload: dict[str, Any]
 ) -> httpx.Response:
     """POST the search, retrying once after a connect/protocol failure or HTTP 502/503/504."""
-    client = _get_http_client()
+    client = get_web_search_http_client()
     try:
         response = await client.post(provider.endpoint, headers=headers, json=payload)
     except (httpx.ConnectError, httpx.RemoteProtocolError) as exc:

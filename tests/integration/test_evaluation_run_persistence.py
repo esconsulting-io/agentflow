@@ -1439,12 +1439,12 @@ async def test_recovered_run_marks_interrupted_judge_unknown_without_redispatch(
         provider_chat = AsyncMock()
         monkeypatch.setattr(
             evals_endpoint,
-            "_existing_chat_response_payload",
+            "existing_chat_response_payload",
             AsyncMock(return_value={"assistant_message": "42", "run_status": "completed"}),
         )
         monkeypatch.setattr(evals_endpoint, "execute_agent_chat", provider_chat)
 
-        await evals_endpoint._execute_evaluation_run(
+        await evals_endpoint.execute_evaluation_run(
             run_id=run_id,
             current_user=principal,
             pending_items=await job_store.get_pending_items(job_id, limit=4),
@@ -1515,8 +1515,8 @@ async def test_controlled_failures_stay_distinct_through_api_worker_report_and_r
         runtime_budget_context=budget_context,
     )
     monkeypatch.setattr(evals_endpoint, "get_execution_principal", AsyncMock(return_value=principal))
-    monkeypatch.setattr(evals_endpoint, "_validate_run_agent", AsyncMock())
-    monkeypatch.setattr(evals_endpoint, "_evaluation_judge_config", AsyncMock(return_value=("judge-agent", _JUDGE)))
+    monkeypatch.setattr(evals_endpoint, "validate_run_agent", AsyncMock())
+    monkeypatch.setattr(evals_endpoint, "evaluation_judge_config", AsyncMock(return_value=("judge-agent", _JUDGE)))
     app = FastAPI()
     app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(evals_endpoint.router, prefix="/api/v1")
@@ -2473,8 +2473,8 @@ async def test_capped_run_admits_every_candidate_judge_recovery_and_rerun_call_a
     monkeypatch.setattr(evals_endpoint, "EVALUATION_CANDIDATE_CONCURRENCY_LIMIT", 1)
     monkeypatch.setattr(evals_endpoint, "set_request_tool_context", AsyncMock())
     monkeypatch.setattr(evals_endpoint, "get_conversation_trace", AsyncMock(return_value={"calls": []}))
-    monkeypatch.setattr(evals_endpoint, "_validate_run_agent", AsyncMock())
-    monkeypatch.setattr(evals_endpoint, "_evaluation_judge_config", AsyncMock(return_value=("judge-agent", _JUDGE)))
+    monkeypatch.setattr(evals_endpoint, "validate_run_agent", AsyncMock())
+    monkeypatch.setattr(evals_endpoint, "evaluation_judge_config", AsyncMock(return_value=("judge-agent", _JUDGE)))
     monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)
     owner_user_id = canonical_test_user_id(f"eval-run-cap-{uuid4().hex}")
     principal = authenticated_principal_fixture(
@@ -2647,7 +2647,7 @@ async def test_capped_run_admits_every_candidate_judge_recovery_and_rerun_call_a
         # A judge rerun reads the candidate's persisted answer rather than calling the candidate again.
         monkeypatch.setattr(
             evals_endpoint,
-            "_existing_chat_response_payload",
+            "existing_chat_response_payload",
             AsyncMock(return_value={"assistant_message": "42", "run_status": "completed"}),
         )
         await run_job(run_id)
@@ -2772,8 +2772,8 @@ async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_
         updated_by=principal.user_id,
     )
     monkeypatch.setattr(evals_endpoint, "get_execution_principal", AsyncMock(return_value=principal))
-    monkeypatch.setattr(evals_endpoint, "_validate_run_agent", AsyncMock())
-    monkeypatch.setattr(evals_endpoint, "_evaluation_judge_config", AsyncMock(return_value=("judge-agent", _JUDGE)))
+    monkeypatch.setattr(evals_endpoint, "validate_run_agent", AsyncMock())
+    monkeypatch.setattr(evals_endpoint, "evaluation_judge_config", AsyncMock(return_value=("judge-agent", _JUDGE)))
     app = FastAPI()
     app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(evals_endpoint.router, prefix="/api/v1")
@@ -3207,7 +3207,7 @@ async def test_one_model_compares_reasoning_shapes_and_unrunnable_models_are_ref
             assert run is not None and run.active_job_id
             ownership = await mark_processing(run.active_job_id)
             assert ownership is not None
-            await evals_endpoint._execute_evaluation_run(
+            await evals_endpoint.execute_evaluation_run(
                 run_id=run_id,
                 current_user=principal,
                 pending_items=await job_store.get_pending_items(run.active_job_id, limit=10),
@@ -3253,7 +3253,7 @@ async def test_one_model_compares_reasoning_shapes_and_unrunnable_models_are_ref
             rerun_job_id = (await EvaluationRunService.get_run(run_id=run_id)).active_job_id
             rerun_ownership = await mark_processing(rerun_job_id)
             assert rerun_ownership is not None
-            await evals_endpoint._execute_evaluation_run(
+            await evals_endpoint.execute_evaluation_run(
                 run_id=run_id,
                 current_user=principal,
                 pending_items=await job_store.get_pending_items(rerun_job_id, limit=10),
@@ -3275,7 +3275,7 @@ async def test_one_model_compares_reasoning_shapes_and_unrunnable_models_are_ref
             question_job_id = (await EvaluationRunService.get_run(run_id=run_id)).active_job_id
             question_ownership = await mark_processing(question_job_id)
             assert question_ownership is not None
-            await evals_endpoint._execute_evaluation_run(
+            await evals_endpoint.execute_evaluation_run(
                 run_id=run_id,
                 current_user=principal,
                 pending_items=await job_store.get_pending_items(question_job_id, limit=10),

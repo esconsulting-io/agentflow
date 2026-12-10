@@ -40,14 +40,14 @@ _OPENROUTER_KEY_URL = "https://openrouter.ai/api/v1/key"
 # Provider entitlement changes should reach a warm process quickly without
 # making every dropdown request fan out to provider APIs. Unknown results get a
 # much shorter TTL so a transient auth/network failure cannot suppress probing.
-_PROVIDER_MODEL_ACCESS_SUCCESS_TTL_SECONDS = 30.0
+PROVIDER_MODEL_ACCESS_SUCCESS_TTL_SECONDS = 30.0
 _PROVIDER_MODEL_ACCESS_FAILURE_TTL_SECONDS = 1.0
 # Past the success TTL, a non-empty list confirmed for the same credential
 # version is served while one background probe refreshes it. Five minutes
 # matches the exact Bedrock inventory TTL, so every provider in the picker
 # shares one staleness bound. Older lists, empty lists and unknown results are
 # never served stale; those callers wait on a fresh probe.
-_PROVIDER_MODEL_ACCESS_STALE_MAX_AGE_SECONDS = 300.0
+PROVIDER_MODEL_ACCESS_STALE_MAX_AGE_SECONDS = 300.0
 _PROVIDER_MODEL_ACCESS_CACHE_MAX_ENTRIES = 512
 # Cold provider probes run concurrently. Three seconds bounds the whole picker
 # request while allowing ordinary TLS/model-list calls to establish access.
@@ -368,8 +368,8 @@ def _store_provider_model_access_cache(key: _ProviderProbeKey, provider_model_id
     if provider_model_ids is None:
         fresh_until = servable_until = now + _PROVIDER_MODEL_ACCESS_FAILURE_TTL_SECONDS
     else:
-        fresh_until = now + _PROVIDER_MODEL_ACCESS_SUCCESS_TTL_SECONDS
-        servable_until = now + _PROVIDER_MODEL_ACCESS_STALE_MAX_AGE_SECONDS if provider_model_ids else fresh_until
+        fresh_until = now + PROVIDER_MODEL_ACCESS_SUCCESS_TTL_SECONDS
+        servable_until = now + PROVIDER_MODEL_ACCESS_STALE_MAX_AGE_SECONDS if provider_model_ids else fresh_until
     _access_caches.probes[key] = _ProviderModelAccessCacheEntry(
         provider_model_ids=frozenset(provider_model_ids) if provider_model_ids is not None else None,
         confirmed_at=now,
@@ -703,7 +703,7 @@ async def resolve_provider_model_access(
     caller that gives up still warms the cache for the next one. A timed-out
     provider degrades to ``None`` -- unknown -- and never to ``False``. A
     non-empty list confirmed for the same credential version within
-    ``_PROVIDER_MODEL_ACCESS_STALE_MAX_AGE_SECONDS`` answers immediately while
+    ``PROVIDER_MODEL_ACCESS_STALE_MAX_AGE_SECONDS`` answers immediately while
     one background probe refreshes it.
     """
     if not model_ids:

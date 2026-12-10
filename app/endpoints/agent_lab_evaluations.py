@@ -444,7 +444,7 @@ async def evaluate_lab_configurations(
             ):
                 raise ApiError(409, ErrorCode.CONFLICT, "The original repeated-question layout is inconsistent")
             questions = questions[::previous_trials]
-    judge_id, judge_config = await evals._evaluation_judge_config(
+    judge_id, judge_config = await evals.evaluation_judge_config(
         EvaluationJudgeCreateRequest(
             model_id=source.judge_model_id,
             reasoning=source.judge_reasoning,

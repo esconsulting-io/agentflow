@@ -265,7 +265,7 @@ async def test_trusted_preview_chat_loads_changed_draft_in_private_isolated_conv
         await drain_background_tasks(timeout=10)
         runs = await ConversationService.list_runs(conversation_id, message_id=response["message_id"])
         assert len(runs) == 1 and runs[0].status == "completed", runs
-        completed = await shared._existing_chat_response_payload(
+        completed = await shared.existing_chat_response_payload(
             conversation_id, response["message_id"], user_id=state.owner
         )
         assert completed["assistant_message"] == "Preview answered."

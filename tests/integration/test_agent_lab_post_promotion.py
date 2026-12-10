@@ -156,7 +156,7 @@ async def test_saved_agent_check_is_explicit_idempotent_and_keeps_original_valid
     monkeypatch.setattr(checks.evals, "require_runnable_evaluation_models", AsyncMock())
     monkeypatch.setattr(
         checks.evals,
-        "_evaluation_judge_config",
+        "evaluation_judge_config",
         AsyncMock(
             return_value=(
                 "EvaluationJudgeAgent",

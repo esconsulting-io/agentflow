@@ -2228,7 +2228,7 @@ async def test_existing_chat_response_payload_terminal_and_running_shapes(monkey
     )
     monkeypatch.setattr(exec_mod.ConversationService, "list_runs", AsyncMock(return_value=[failed_run]))
 
-    payload = await exec_mod._existing_chat_response_payload("conv-1", "msg-1")
+    payload = await exec_mod.existing_chat_response_payload("conv-1", "msg-1")
     assert payload == {
         "success": True,
         "events": [],
@@ -2252,7 +2252,7 @@ async def test_existing_chat_response_payload_terminal_and_running_shapes(monkey
     )
     monkeypatch.setattr(exec_mod.ConversationService, "list_runs", AsyncMock(return_value=[running_run]))
 
-    payload = await exec_mod._existing_chat_response_payload("conv-1", "msg-1")
+    payload = await exec_mod.existing_chat_response_payload("conv-1", "msg-1")
     assert payload["in_progress"] is True
     assert payload["run_status"] == "running"
     assert payload["error"] is None
@@ -2305,7 +2305,7 @@ async def test_existing_chat_response_payload_recovers_abandoned_run(monkeypatch
     monkeypatch.setattr(exec_mod.ConversationService, "list_runs", AsyncMock(return_value=[abandoned]))
     monkeypatch.setattr(exec_mod.ConversationService, "reap_orphaned_run", reap_orphaned_run)
 
-    payload = await exec_mod._existing_chat_response_payload("conv-1", "msg-1")
+    payload = await exec_mod.existing_chat_response_payload("conv-1", "msg-1")
 
     reap_orphaned_run.assert_awaited_once_with(abandoned)
     assert payload["in_progress"] is False
@@ -2330,7 +2330,7 @@ async def test_existing_chat_response_payload_leaves_heartbeating_run_in_flight(
     monkeypatch.setattr(exec_mod.ConversationService, "list_runs", AsyncMock(return_value=[long_but_alive]))
     monkeypatch.setattr(exec_mod.ConversationService, "reap_orphaned_run", reap_orphaned_run)
 
-    payload = await exec_mod._existing_chat_response_payload("conv-1", "msg-1")
+    payload = await exec_mod.existing_chat_response_payload("conv-1", "msg-1")
 
     reap_orphaned_run.assert_not_awaited()
     assert payload["in_progress"] is True
@@ -2353,7 +2353,7 @@ async def test_existing_chat_response_payload_yields_to_concurrent_terminal_outc
     monkeypatch.setattr(exec_mod.ConversationService, "list_runs", list_runs)
     monkeypatch.setattr(exec_mod.ConversationService, "reap_orphaned_run", AsyncMock(return_value=None))
 
-    payload = await exec_mod._existing_chat_response_payload("conv-1", "msg-1")
+    payload = await exec_mod.existing_chat_response_payload("conv-1", "msg-1")
 
     assert list_runs.await_count == 2
     assert payload["in_progress"] is False
@@ -2381,7 +2381,7 @@ async def test_existing_chat_response_payload_replays_workflow_updated_context(m
         AsyncMock(return_value=[SimpleNamespace(status="completed", root_call_id="rc-1", error_info=None)]),
     )
 
-    payload = await exec_mod._existing_chat_response_payload("conv-1", "msg-1")
+    payload = await exec_mod.existing_chat_response_payload("conv-1", "msg-1")
 
     assert payload["updatedContext"] == {"steps": {"n_3_agentflow_chat": {"output": {"type": "a"}}}}
     assert "_workflow_output" not in payload
@@ -2498,7 +2498,7 @@ async def test_existing_chat_response_payload_replays_max_turns_truncation_flags
         AsyncMock(return_value=[SimpleNamespace(status="failed", root_call_id="root-1", error_info=error_info)]),
     )
 
-    payload = await exec_mod._existing_chat_response_payload("conv-1", "msg-1")
+    payload = await exec_mod.existing_chat_response_payload("conv-1", "msg-1")
 
     assert payload["run_status"] == "failed"
     assert payload["error"] == error_info
@@ -2532,7 +2532,7 @@ async def test_existing_chat_response_payload_no_run_row_within_grace_reports_ru
     )
     monkeypatch.setattr(exec_mod.ConversationService, "list_runs", AsyncMock(return_value=[]))
 
-    payload = await exec_mod._existing_chat_response_payload("conv-1", "msg-1")
+    payload = await exec_mod.existing_chat_response_payload("conv-1", "msg-1")
     assert payload["run_status"] == "running"
     assert payload["in_progress"] is True
     assert payload["error"] is None
@@ -2564,7 +2564,7 @@ async def test_existing_chat_response_payload_stale_partless_message_reports_unk
     )
     monkeypatch.setattr(exec_mod.ConversationService, "list_runs", AsyncMock(return_value=[]))
 
-    payload = await exec_mod._existing_chat_response_payload("conv-1", "msg-1")
+    payload = await exec_mod.existing_chat_response_payload("conv-1", "msg-1")
     assert payload["run_status"] == "unknown"
     assert payload["in_progress"] is False
     assert payload["error"] is None
