@@ -450,8 +450,7 @@ async def test_malformed_rows_under_an_integration_gated_child_do_not_fail_the_r
             await session.commit()
 
 
-@pytest.mark.parametrize("marker", [None, "previous-image-revision"])
-async def test_cold_registry_build_ignores_catalog_revision_markers(owned_tenant, monkeypatch, marker):
+async def test_cold_registry_build_needs_no_catalog_revision_marker(owned_tenant, monkeypatch):
     from httpx import ASGITransport, AsyncClient
 
     from app.asgi import app
@@ -464,17 +463,6 @@ async def test_cold_registry_build_ignores_catalog_revision_markers(owned_tenant
     agent_id = str(uuid4())
     async with db.async_session_factory() as session:
         session.add(Agent(id=agent_id, name=f"ColdBuild{uuid4().hex[:6]}", is_system_agent=False, voice="friendly"))
-        await session.commit()
-    async with db.async_session_factory() as session:
-        await session.execute(text("DELETE FROM system_catalog_state"))
-        if marker is not None:
-            await session.execute(
-                text(
-                    "INSERT INTO system_catalog_state (id, desired_revision, completed_revision) "
-                    "VALUES (1, :revision, :revision)"
-                ),
-                {"revision": marker},
-            )
         await session.commit()
     registry = DatabaseBackedRegistry()
     monkeypatch.delenv("TENANT", raising=False)
@@ -511,18 +499,12 @@ async def test_cold_registry_build_ignores_catalog_revision_markers(owned_tenant
         cached = await registry.get_agent_by_id(agent_id)
         assert await registry.get_agent_by_id(agent_id) is cached
         assert not any("system_catalog_state" in statement for statement in statements)
-        async with db.async_session_factory() as session:
-            rows = (
-                await session.execute(text("SELECT desired_revision, completed_revision FROM system_catalog_state"))
-            ).all()
-        assert rows == ([] if marker is None else [(marker, marker)])
         assert engine.pool.checkedout() == 0
     finally:
         event.remove(engine, "before_cursor_execute", query)
         event.remove(engine, "checkout", checkout)
         async with db.async_session_factory() as session:
             await session.execute(text("DELETE FROM agents WHERE id = :id"), {"id": agent_id})
-            await session.execute(text("DELETE FROM system_catalog_state"))
             await session.commit()
 
 
@@ -577,9 +559,6 @@ async def test_all_build_callers_work_without_catalog_revision_selection(owned_t
         checkouts.append(1)
 
     try:
-        async with db.async_session_factory() as session:
-            await session.execute(text("UPDATE system_catalog_state SET completed_revision = NULL WHERE id = 1"))
-            await session.commit()
         loaded = await registry.get_agent_by_id(agent_id, use_cache=False)
         assert loaded is not None and loaded.id == agent_id
 

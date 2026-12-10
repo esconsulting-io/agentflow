@@ -39,17 +39,6 @@ SCOPED_RESOURCE_TYPE_VALUES: tuple[str, ...] = (
 
 # framework.plugins.contracts.PrincipalType: who acted, in the installation-plugin vocabulary.
 AUDIT_ACTOR_PRINCIPAL_TYPE_VALUES: tuple[str, ...] = ("user", "machine", "service", "admin")
-# framework.budget.policy.CounterKind.
-BUDGET_COUNTER_KIND_VALUES: tuple[str, ...] = (
-    "team",
-    "requested_model",
-    "resolved_model",
-    "model_family",
-    "provider",
-    "operation",
-    "service_tier",
-    "agent",
-)
 # The catalog resources whose ``<kind>.create`` mutations write an origin receipt.
 CATALOG_ORIGIN_RESOURCE_KIND_VALUES: tuple[str, ...] = (
     "agent",
@@ -91,7 +80,6 @@ CLOSED_VOCABULARY_COLUMNS: dict[tuple[str, str], tuple[str, ...]] = {
     ("usage_summary_hourly", "principal_type"): USAGE_PRINCIPAL_TYPE_VALUES,
     ("scoped_resource_bindings", "resource_type"): SCOPED_RESOURCE_TYPE_VALUES,
     ("admin_audit_events", "actor_principal_type"): AUDIT_ACTOR_PRINCIPAL_TYPE_VALUES,
-    ("budget_monthly_balances", "counter_kind"): BUDGET_COUNTER_KIND_VALUES,
     ("catalog_origin_receipts", "resource_kind"): CATALOG_ORIGIN_RESOURCE_KIND_VALUES,
     ("connections", "owner_kind"): CONNECTION_OWNER_KIND_VALUES,
     ("execution_metrics", "execution_type"): EXECUTION_TYPE_VALUES,

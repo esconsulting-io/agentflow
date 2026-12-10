@@ -5415,11 +5415,6 @@ class LLMUsageEvent(Base):
                 "principal_type",
             ],
         ),
-        ForeignKeyConstraint(
-            ["budget_period_start", "budget_operation_id"],
-            ["budget_operations.period_start", "budget_operations.operation_id"],
-            name="llm_usage_events_budget_operation_fkey",
-        ),
         CheckConstraint(
             "budget_operation_id IS NULL OR budget_period_start IS NOT NULL",
             name="llm_usage_events_budget_operation_period_check",

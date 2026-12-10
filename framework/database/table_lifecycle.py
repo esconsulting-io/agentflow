@@ -112,22 +112,10 @@ TABLE_LIFECYCLE: dict[str, Lifecycle] = {
         follow_up="reap terminal jobs older than 30 days, batched, skipping jobs pinned by receipts/deletion fences",
     ),
     "brand_profile": Bounded(by="singleton brand profile per tenant"),  # migration_models.py:4328
-    # No writer in framework/, app/ or migrations: stays empty. Dropping it is a follow-up.
-    "budget_capacity_grants": Bounded(by="no runtime writer: dormant 0195 provider-extensible budget schema"),
     # framework/budget/audit.py:82
     "budget_change_audit": Keep(reason="Budget/cap change audit: one row per admin budget change, kept for audit."),
-    # No writer in framework/, app/ or migrations: stays empty. Dropping it is a follow-up.
-    "budget_counter_events": Bounded(by="no runtime writer: dormant 0195 provider-extensible budget schema"),
     "budget_cutover_rebuild_receipts": Bounded(by="one row per funder cutover rebuild run (one-time operator cutover)"),
-    # No writer in framework/, app/ or migrations: stays empty. Dropping it is a follow-up.
-    "budget_dimension_set_members": Bounded(by="no runtime writer: dormant 0195 provider-extensible budget schema"),
-    # No writer in framework/, app/ or migrations: stays empty. Dropping it is a follow-up.
-    "budget_dimension_sets": Bounded(by="no runtime writer: dormant 0195 provider-extensible budget schema"),
     "budget_funding_provider": Bounded(by="one row per tenant"),  # framework/budget/funder_runtime.py:69
-    # Written once by migration 0195; nothing at runtime references it.
-    "budget_legacy_capture": Bounded(by="one-time capture written by migration 0195; no runtime writer"),
-    # No writer in framework/, app/ or migrations: stays empty. Dropping it is a follow-up.
-    "budget_monthly_balances": Bounded(by="no runtime writer: dormant 0195 provider-extensible budget schema"),
     # migrations/versions/0388_budget_opening_ledger.py:1,102
     "budget_opening_attempts": Keep(
         reason="Opening ledger captured once by migration 0388; immutable financial evidence.",
@@ -136,21 +124,9 @@ TABLE_LIFECYCLE: dict[str, Lifecycle] = {
     "budget_opening_receipts": Keep(
         reason="Opening ledger captured once by migration 0388; immutable financial evidence.",
     ),
-    # No writer in framework/, app/ or migrations: stays empty. Dropping it is a follow-up.
-    "budget_operation_counters": Bounded(by="no runtime writer: dormant 0195 provider-extensible budget schema"),
-    # No writer in framework/, app/ or migrations: stays empty. Dropping it is a follow-up.
-    "budget_operations": Bounded(by="no runtime writer: dormant 0195 provider-extensible budget schema"),
     "budget_policy_active": Bounded(by="one row per budget policy"),  # framework/budget/policy_store.py:128
     # framework/budget/policy_store.py:111
     "budget_policy_versions": Keep(reason="Budget policy history: one row per saved policy version, kept for audit."),
-    # No writer in framework/, app/ or migrations: stays empty. Dropping it is a follow-up.
-    "budget_projection_cursors": Bounded(by="no runtime writer: dormant 0195 provider-extensible budget schema"),
-    "budget_redis_state": Bounded(by="singleton row seeded by migration 0195; no runtime writer"),
-    "budget_reporting_lineage_members": Cascade(parent="budget_reporting_lineages"),
-    "budget_reporting_lineages": Bounded(by="single legacy lineage seeded by migration 0212; no runtime writer"),
-    "budget_schema_state": Bounded(by="singleton row seeded by migration 0195; no runtime writer"),
-    # Seeded by migration; no runtime writer (framework/budget/reporting.py only reads it).
-    "budget_subjects": Bounded(by="distinct budget subjects; seeded by migration 0212, no runtime writer"),
     "budget_warning_deliveries": Cascade(parent="conversations"),  # at most one per warning threshold per conversation
     # worker loop, not a job type: app/lifespan.py:643 -> framework/tools/result_cache.py:299
     "cached_results": Retention(
@@ -257,8 +233,6 @@ TABLE_LIFECYCLE: dict[str, Lifecycle] = {
     "goal_criteria": Cascade(parent="goal_runs"),
     "goal_events": Cascade(parent="goal_runs"),  # journal of one goal; ends with the goal
     "goal_runs": Cascade(parent="conversations"),
-    "guardrail_assignment_runtime_backfill": Bounded(by="one-time backfill state from migration 0158"),
-    "guardrail_runtime_catalog_backfill": Bounded(by="one-time backfill state from migration 0158"),
     "guardrails": Bounded(by="guardrail catalog entries (system seeded + workspace authored)"),
     # framework/database/sql_managed_schema.py (no runtime writer)
     "historical_exposure_exclusions": Keep(reason="Operator-approved exposure exclusions; financial audit evidence."),
@@ -282,8 +256,6 @@ TABLE_LIFECYCLE: dict[str, Lifecycle] = {
     "knowledge_base_storage_writes": Bounded(by="in-flight KB object write intents; deleted when the write settles"),
     # framework/knowledge/kb_lifecycle.py:118
     "knowledge_bases": Keep(reason="User/system knowledge bases; deleted explicitly, chunks and sources cascade."),
-    # framework/database/sql_managed_schema.py:529
-    "legacy_attempt_cutoff": Keep(reason="Legacy attempt cutoff captured once by migration 0231; retained evidence."),
     "legacy_estimate_conflict_archive": Keep(
         reason="One-time archive from migration 0235; retained financial evidence.",
     ),
@@ -383,8 +355,6 @@ TABLE_LIFECYCLE: dict[str, Lifecycle] = {
     "slack_thread_bindings": Cascade(parent="conversations"),
     "slack_user_links": Bounded(by="one row per linked Slack user"),
     "slack_workspace_access": Bounded(by="one row per Slack workspace"),
-    # migrations/versions/0252_tenant_catalog_readiness.py:27
-    "system_catalog_state": Bounded(by="singleton (CHECK id = 1)"),
     "teams_bots": Bounded(by="one row per Teams bot binding"),
     # insert framework/teams/jobs.py:92; no delete
     "teams_threads": Unbounded(
@@ -400,10 +370,6 @@ TABLE_LIFECYCLE: dict[str, Lifecycle] = {
         reason="Replay-safety tombstone per side-effecting tool operation; must not be TTL'd.",
     ),
     "tools": Bounded(by="tool catalog entries; archived or deleted explicitly"),
-    # No writer in framework/, app/ or migrations: stays empty. Dropping it is a follow-up.
-    "usage_daily_rollups": Bounded(by="no runtime writer: dormant 0195 provider-extensible budget schema"),
-    # No writer in framework/, app/ or migrations: stays empty. Dropping it is a follow-up.
-    "usage_rollup_events": Bounded(by="no runtime writer: dormant 0195 provider-extensible budget schema"),
     # framework/billing/usage_summary.py:236
     "usage_summary_daily": Keep(
         reason="Daily usage report rows per dimension; rebuildable from the ledger, kept for history.",

@@ -207,6 +207,74 @@ def test_compatible_after_a_revision_that_predates_the_unmapping_fails(tree: Git
     assert "compatible_after revision 0499_previous" in found[0][3]
 
 
+_SQL_MANAGED_SHAPES = """
+import sqlalchemy as sa
+
+RETIRED_TABLES: dict[str, str] = {RETIRED}
+
+
+def declare(metadata):
+    sa.Table("old_rollups", metadata, sa.Column("id", sa.Integer, primary_key=True))
+"""
+_DROP_OLD_ROLLUPS = 'op.drop_table("old_rollups")'
+
+
+def _sql_managed(*, retired: bool) -> str:
+    entries = '{"old_rollups": "retired: no reader or writer"}' if retired else "{}"
+    return _SQL_MANAGED_SHAPES.replace("{RETIRED}", entries)
+
+
+def test_a_drop_of_a_retired_table_shape_passes(tree: GitTree) -> None:
+    tree.write(mig6.SQL_MANAGED, _sql_managed(retired=True))
+    tree.commit("retire old_rollups")
+    tree.write(_PARENT, _PARENT_SOURCE)
+    tree.commit("a later revision")
+    tree.branch()
+    tree.add_revision("0500", _DROP_OLD_ROLLUPS, extra='compatible_after = "0499_previous"')
+
+    assert tree.findings() == []
+
+
+def test_a_drop_of_a_table_shape_that_is_not_retired_fails(tree: GitTree) -> None:
+    tree.write(mig6.SQL_MANAGED, _sql_managed(retired=False))
+    tree.commit("declare old_rollups with sa.Table")
+    tree.write(_PARENT, _PARENT_SOURCE)
+    tree.commit("a later revision")
+    tree.branch()
+    path = tree.add_revision("0500", _DROP_OLD_ROLLUPS, extra='compatible_after = "0499_previous"')
+
+    found = tree.findings()
+
+    assert [(rule, p) for rule, p, _, _ in found] == [(mig6.DROP, path)]
+    assert "table old_rollups" in found[0][3]
+    assert "its ORM models" in found[0][3]
+
+
+def test_a_retired_table_an_orm_class_still_names_fails(tree: GitTree) -> None:
+    tree.write(mig6.SQL_MANAGED, _sql_managed(retired=True).replace("old_rollups", "gadgets"))
+    tree.commit("list gadgets as retired while Gadget still maps it")
+    tree.write(_PARENT, _PARENT_SOURCE)
+    tree.commit("a later revision")
+    tree.branch()
+    path = tree.add_revision("0500", 'op.drop_table("gadgets")', extra='compatible_after = "0499_previous"')
+
+    assert [(rule, p) for rule, p, _, _ in tree.findings()] == [(mig6.DROP, path)]
+
+
+def test_a_retired_table_the_schema_contract_lists_fails(tree: GitTree) -> None:
+    tree.write(mig6.SQL_MANAGED, _sql_managed(retired=True).replace("old_rollups", "raw_events"))
+    tree.commit("list raw_events as retired while the contract registers it")
+    tree.write(_PARENT, _PARENT_SOURCE)
+    tree.commit("a later revision")
+    tree.branch()
+    path = tree.add_revision("0500", 'op.drop_table("raw_events")', extra='compatible_after = "0499_previous"')
+
+    found = tree.findings()
+
+    assert [(rule, p) for rule, p, _, _ in found] == [(mig6.DROP, path)]
+    assert mig6.CONTRACT in found[0][3]
+
+
 @pytest.mark.parametrize(
     ("declaration", "on_branch", "message"),
     [

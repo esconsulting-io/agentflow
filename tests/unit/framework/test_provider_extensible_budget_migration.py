@@ -165,56 +165,11 @@ def test_budget_migration_installs_staged_activation_without_rewriting_history()
     assert "budget_subject_type = 'hq'" not in sql
 
 
-def test_budget_orm_contract_matches_partition_and_tenant_local_keys() -> None:
+def test_budget_orm_contract_matches_tenant_local_keys() -> None:
     from framework.database.migration_models import Base, LLMUsageEvent, PersistenceOutboxLlmUsage
 
-    # The 0195 tables are retired (no ORM class); their physical metadata stays until the DROP migration.
-    tables = Base.metadata.tables
-    balance = tables["budget_monthly_balances"]
-    assert set(balance.primary_key.columns) == {balance.c.period_start, balance.c.counter_key}
-    assert "tenant_id" not in balance.c
-    assert {
-        "counter_generation",
-        "redis_recovery_generation",
-        "published_redis_epoch",
-        "settlement_watermark",
-        "unsettled_reserved_usd",
-        "outstanding_granted_usd",
-        "retained_recovery_usd",
-        "over_limit",
-    } <= set(balance.c.keys())
-
-    for table in (
-        tables["budget_capacity_grants"],
-        tables["budget_operations"],
-        tables["budget_operation_counters"],
-        tables["budget_counter_events"],
-    ):
-        assert table.dialect_options["postgresql"]["partition_by"] == "RANGE (period_start)"
-        assert "tenant_id" not in table.c
-    assert tables["usage_daily_rollups"].dialect_options["postgresql"]["partition_by"] == "RANGE (usage_day)"
-
-    operation = tables["budget_operations"]
-    assert {"tenant_shard_key", "policy_digest", "redis_epoch", "outcome_certainty"} <= set(operation.c.keys())
-    recovery_index = next(index for index in operation.indexes if index.name == "budget_operations_recovery_idx")
-    assert "planned" in str(recovery_index.dialect_options["postgresql"]["where"])
-
-    grant = tables["budget_capacity_grants"]
-    grant_recovery_index = next(index for index in grant.indexes if index.name == "budget_capacity_grants_recovery_idx")
-    assert tuple(column.name for column in grant_recovery_index.columns) == (
-        "period_start",
-        "state",
-        "expires_at",
-        "grant_id",
-    )
-    assert "redis_capacity_returned" in tables["budget_counter_events"].c
-    assert set(tables["budget_projection_cursors"].c.keys()) == {
-        "projection_name",
-        "cursor_created_at",
-        "cursor_event_id",
-        "version",
-        "updated_at",
-    }
+    # Migration 0505 dropped the 0195 tables (CQ-011); the ledger keeps only the nullable operation columns.
+    assert not {"budget_monthly_balances", "budget_operations", "usage_daily_rollups"} & set(Base.metadata.tables)
 
     usage_indexes = {
         index.name: tuple(column.name for column in index.columns) for index in LLMUsageEvent.__table__.indexes
@@ -229,7 +184,7 @@ def test_budget_orm_contract_matches_partition_and_tenant_local_keys() -> None:
         "budget_period_start",
         "budget_operation_id",
     )
-    assert any(
+    assert not any(
         constraint.name == "llm_usage_events_budget_operation_fkey"
         for constraint in LLMUsageEvent.__table__.foreign_key_constraints
     )

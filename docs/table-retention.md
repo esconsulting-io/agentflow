@@ -11,7 +11,7 @@ How each table in a tenant database stops growing, for sizing storage on a self-
 - **kept**: rows grow with use and are kept on purpose; the note says why.
 - **unbounded**: rows grow with traffic and nothing deletes them yet. Plan storage for these.
 
-Totals: bounded 63, cascade 63, kept 33, retention 15, unbounded 6.
+Totals: bounded 45, cascade 62, kept 32, retention 15, unbounded 6.
 
 | Table | Lifecycle | Notes |
 | --- | --- | --- |
@@ -39,27 +39,13 @@ Totals: bounded 63, cascade 63, kept 33, retention 15, unbounded 6.
 | `batch_job_items` | cascade | Deleted with its `batch_jobs` row. |
 | `batch_jobs` | unbounded | Grows with one row per background job (KB ingestion, evals, approvals, Teams turns, weekly system_kb_reindex). Nothing deletes it yet; planned: reap terminal jobs older than 30 days, batched, skipping jobs pinned by receipts/deletion fences |
 | `brand_profile` | bounded | singleton brand profile per tenant |
-| `budget_capacity_grants` | bounded | no runtime writer: dormant 0195 provider-extensible budget schema |
 | `budget_change_audit` | kept | Budget/cap change audit: one row per admin budget change, kept for audit. |
-| `budget_counter_events` | bounded | no runtime writer: dormant 0195 provider-extensible budget schema |
 | `budget_cutover_rebuild_receipts` | bounded | one row per funder cutover rebuild run (one-time operator cutover) |
-| `budget_dimension_set_members` | bounded | no runtime writer: dormant 0195 provider-extensible budget schema |
-| `budget_dimension_sets` | bounded | no runtime writer: dormant 0195 provider-extensible budget schema |
 | `budget_funding_provider` | bounded | one row per tenant |
-| `budget_legacy_capture` | bounded | one-time capture written by migration 0195; no runtime writer |
-| `budget_monthly_balances` | bounded | no runtime writer: dormant 0195 provider-extensible budget schema |
 | `budget_opening_attempts` | kept | Opening ledger captured once by migration 0388; immutable financial evidence. |
 | `budget_opening_receipts` | kept | Opening ledger captured once by migration 0388; immutable financial evidence. |
-| `budget_operation_counters` | bounded | no runtime writer: dormant 0195 provider-extensible budget schema |
-| `budget_operations` | bounded | no runtime writer: dormant 0195 provider-extensible budget schema |
 | `budget_policy_active` | bounded | one row per budget policy |
 | `budget_policy_versions` | kept | Budget policy history: one row per saved policy version, kept for audit. |
-| `budget_projection_cursors` | bounded | no runtime writer: dormant 0195 provider-extensible budget schema |
-| `budget_redis_state` | bounded | singleton row seeded by migration 0195; no runtime writer |
-| `budget_reporting_lineage_members` | cascade | Deleted with its `budget_reporting_lineages` row. |
-| `budget_reporting_lineages` | bounded | single legacy lineage seeded by migration 0212; no runtime writer |
-| `budget_schema_state` | bounded | singleton row seeded by migration 0195; no runtime writer |
-| `budget_subjects` | bounded | distinct budget subjects; seeded by migration 0212, no runtime writer |
 | `budget_warning_deliveries` | cascade | Deleted with its `conversations` row. |
 | `cached_results` | retention | The `_run_expired_cache_cleanup` worker loop deletes rows by `expires_at` after row TTL (expires_at), swept hourly in batches of 1000. |
 | `catalog_origin_receipts` | kept | Append-only, content-free creation receipt per audited catalog create. |
@@ -114,8 +100,6 @@ Totals: bounded 63, cascade 63, kept 33, retention 15, unbounded 6.
 | `goal_criteria` | cascade | Deleted with its `goal_runs` row. |
 | `goal_events` | cascade | Deleted with its `goal_runs` row. |
 | `goal_runs` | cascade | Deleted with its `conversations` row. |
-| `guardrail_assignment_runtime_backfill` | bounded | one-time backfill state from migration 0158 |
-| `guardrail_runtime_catalog_backfill` | bounded | one-time backfill state from migration 0158 |
 | `guardrails` | bounded | guardrail catalog entries (system seeded + workspace authored) |
 | `historical_exposure_exclusions` | kept | Operator-approved exposure exclusions; financial audit evidence. |
 | `historical_exposure_holds` | kept | Operator-approved exposure holds; financial audit evidence. |
@@ -129,7 +113,6 @@ Totals: bounded 63, cascade 63, kept 33, retention 15, unbounded 6.
 | `knowledge_base_object_deletions` | kept | Physical KB object purge receipt, one per purge; retained by design. |
 | `knowledge_base_storage_writes` | bounded | in-flight KB object write intents; deleted when the write settles |
 | `knowledge_bases` | kept | User/system knowledge bases; deleted explicitly, chunks and sources cascade. |
-| `legacy_attempt_cutoff` | kept | Legacy attempt cutoff captured once by migration 0231; retained evidence. |
 | `legacy_estimate_conflict_archive` | kept | One-time archive from migration 0235; retained financial evidence. |
 | `legacy_usage_outbox_archive` | kept | One-time archive from migration 0230; retained financial evidence. |
 | `llm_configurations` | bounded | one row per provider configuration; archived rows (archived_at) are kept |
@@ -175,7 +158,6 @@ Totals: bounded 63, cascade 63, kept 33, retention 15, unbounded 6.
 | `slack_thread_bindings` | cascade | Deleted with its `conversations` row. |
 | `slack_user_links` | bounded | one row per linked Slack user |
 | `slack_workspace_access` | bounded | one row per Slack workspace |
-| `system_catalog_state` | bounded | singleton (CHECK id = 1) |
 | `teams_bots` | bounded | one row per Teams bot binding |
 | `teams_threads` | unbounded | Grows with one row per Microsoft Teams thread the bot is addressed in. Nothing deletes it yet; planned: delete threads idle > 30 days with no active job |
 | `teams_user_links` | cascade | Deleted with its `teams_bots` row. |
@@ -184,8 +166,6 @@ Totals: bounded 63, cascade 63, kept 33, retention 15, unbounded 6.
 | `tool_definition_versions` | cascade | Deleted with its `tools` row. |
 | `tool_operation_receipts` | kept | Replay-safety tombstone per side-effecting tool operation; must not be TTL'd. |
 | `tools` | bounded | tool catalog entries; archived or deleted explicitly |
-| `usage_daily_rollups` | bounded | no runtime writer: dormant 0195 provider-extensible budget schema |
-| `usage_rollup_events` | bounded | no runtime writer: dormant 0195 provider-extensible budget schema |
 | `usage_summary_daily` | kept | Daily usage report rows per dimension; rebuildable from the ledger, kept for history. |
 | `usage_summary_dirty` | bounded | dirty-day/hour markers; deleted when the summary refreshes |
 | `usage_summary_hour_state` | bounded | one row per tenant |

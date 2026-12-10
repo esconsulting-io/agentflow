@@ -84,30 +84,25 @@ async def _insert_exact_usage(session, tenant_name: str) -> uuid.UUID:
     return event_id
 
 
-@pytest.mark.parametrize("schema_state", ["active", "capture_ready"])
-async def test_exact_usage_writes_ignore_retired_budget_activation_state(
-    schema_state: str,
-) -> None:
-    """0195 marks a database with no usage ``active`` immediately.
+async def test_exact_usage_writes_land_once_the_budget_activation_fence_is_gone() -> None:
+    """0195 could mark a tenant ``active`` and fence every exact write behind its capture trigger.
 
-    Such a tenant was fenced from creation, so if 0199 left the capture triggers
-    in place the current exact writer would be rejected on its first request.
-    ``capture_ready`` covers tenants that carried history before retirement.
+    0505 removes the fence itself: the activation state table and the capture
+    function are gone, and a current exact-charge event still records.
     """
 
     engine = create_async_engine(_database_url())
     sessions = async_sessionmaker(engine, expire_on_commit=False)
-    suffix = uuid.uuid4().hex
-    tenant_name = f"revert-{schema_state}-{suffix}"
+    tenant_name = f"revert-{uuid.uuid4().hex}"
     event_id: uuid.UUID | None = None
-    prior_state: str | None = None
     try:
-        async with sessions() as session, session.begin():
-            prior_state = await session.scalar(sa.text("SELECT state FROM budget_schema_state WHERE singleton_id = 1"))
-            await session.execute(
-                sa.text("UPDATE budget_schema_state SET state = :state WHERE singleton_id = 1"),
-                {"state": schema_state},
+        async with sessions() as session:
+            fence_table = await session.scalar(sa.text("SELECT to_regclass('public.budget_schema_state')"))
+            capture_function = await session.scalar(
+                sa.text("SELECT count(*) FROM pg_proc WHERE proname = 'capture_legacy_budget_write'")
             )
+        assert fence_table is None, "the budget activation state table is still in public"
+        assert int(capture_function or 0) == 0, "the legacy budget capture function still exists"
 
         async with sessions() as session, session.begin():
             event_id = await _insert_exact_usage(session, tenant_name)
@@ -120,14 +115,9 @@ async def test_exact_usage_writes_ignore_retired_budget_activation_state(
         assert recorded == Decimal("0.25"), "the exact usage writer was fenced"
     finally:
         try:
-            async with sessions() as session, session.begin():
-                if event_id is not None:
+            if event_id is not None:
+                async with sessions() as session, session.begin():
                     await truncate_exact_usage_events(session)
-                if prior_state is not None:
-                    await session.execute(
-                        sa.text("UPDATE budget_schema_state SET state = :state WHERE singleton_id = 1"),
-                        {"state": prior_state},
-                    )
         finally:
             await engine.dispose()
 

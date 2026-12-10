@@ -7,7 +7,6 @@ from typing import get_args
 
 import sqlalchemy as sa
 
-from framework.budget.policy import CounterKind
 from framework.connections.store import ConnectionOwnerKind
 from framework.database import closed_vocabularies as vocab
 from framework.database.migration_models import Base
@@ -39,7 +38,6 @@ def test_every_closed_vocabulary_column_is_checked_against_exactly_its_values() 
 def test_vocabularies_match_the_code_that_writes_them() -> None:
     assert get_args(PrincipalKind) == vocab.USAGE_PRINCIPAL_TYPE_VALUES
     assert get_args(PrincipalType) == vocab.AUDIT_ACTOR_PRINCIPAL_TYPE_VALUES
-    assert get_args(CounterKind) == vocab.BUDGET_COUNTER_KIND_VALUES
     assert get_args(ConnectionOwnerKind) == vocab.CONNECTION_OWNER_KIND_VALUES
     assert tuple(member.value for member in ExecutionType) == vocab.EXECUTION_TYPE_VALUES
     assert set(vocab.SCOPED_RESOURCE_TYPE_VALUES) == set(SCOPED_RESOURCE_STRATEGIES)

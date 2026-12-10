@@ -17,6 +17,9 @@ merged history is exempt.
   classes, their mixins, ``Table(...)`` declarations) or its ``migrations/schema_contract.py`` list it. The tag's files
   are read with ``git show <tag>:<path>``; a clone without the tag fetches it, and a drop the rule cannot resolve or a
   tag it cannot read fails rather than passing.
+  A table that release lists in ``RETIRED_TABLES`` (``framework/database/sql_managed_schema.py``) is not mapped unless
+  an ORM class names it or the schema contract lists it: its ``Table(...)`` shape is kept only so the schema-drift
+  check matches the database, and DATA-6/unreferenced-table already holds that no application code names it.
   A revision may instead declare ``compatible_after = "<revision>"``: an already merged core revision that is an
   ancestor of it. The drops are then checked against the commit that added that revision's file rather than the
   stable tag, and at deploy ``pending_revisions`` reports the revision as backward compatible only on a database that
@@ -47,6 +50,8 @@ REASON = "MIG-6/incompatible-reason"
 VERSIONS = "migrations/versions"
 SCOPE = Scope(include=(f"{VERSIONS}/*.py",))
 CONTRACT = "migrations/schema_contract.py"
+SQL_MANAGED = "framework/database/sql_managed_schema.py"
+RETIRED_TABLES = "RETIRED_TABLES"
 STABLE_TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 WHEN = "after a stable release that no longer maps it"
 COMPATIBLE_AFTER = "compatible_after"
@@ -354,9 +359,13 @@ class StableSchema:
     tables: dict[str, set[str]] = field(default_factory=dict)  # ORM table -> mapped column names
     contract_tables: set[str] = field(default_factory=set)
     contract_columns: set[tuple[str, str]] = field(default_factory=set)
+    # RETIRED_TABLES entries with no ORM class: physical shapes kept only for the schema-drift check.
+    retired: set[str] = field(default_factory=set)
 
     def maps(self, drop: Drop) -> str | None:
         """Where this release maps the dropped object, or None."""
+        if drop.table in self.retired:
+            return CONTRACT if self._in_contract(drop) else None
         if drop.column is None:
             if drop.table in self.tables:
                 return "its ORM models"
@@ -368,6 +377,11 @@ class StableSchema:
         if (drop.table, drop.column) in self.contract_columns:
             return CONTRACT
         return None
+
+    def _in_contract(self, drop: Drop) -> bool:
+        if drop.column is None:
+            return drop.table in self.contract_tables or any(t == drop.table for t, _ in self.contract_columns)
+        return (drop.table, drop.column) in self.contract_columns
 
 
 _COLUMN_CALLS = frozenset({"Column", "mapped_column"})
@@ -452,6 +466,19 @@ def _tables(tree: ast.Module) -> Iterator[tuple[str, set[str]]]:
                 if isinstance(column, str):
                     columns.add(column)
         yield name, columns
+
+
+def class_tables(trees: Iterable[ast.Module]) -> set[str]:
+    """Tables an ORM class names with ``__tablename__``."""
+    return {cls.table for tree in trees for cls in _classes(tree).values() if cls.table is not None}
+
+
+def retired_tables(tree: ast.Module) -> set[str]:
+    """The keys of a module-level ``RETIRED_TABLES`` dict literal."""
+    node = module_assignments(tree).get(RETIRED_TABLES)
+    if not isinstance(node, ast.Dict):
+        return set()
+    return {key for key in (_literal(k) for k in node.keys if k is not None) if isinstance(key, str)}
 
 
 def orm_tables(trees: Iterable[ast.Module]) -> dict[str, set[str]]:
@@ -544,7 +571,9 @@ def latest_stable_tag(root: Path) -> str:
 def stable_schema(root: Path, tag: str) -> StableSchema:
     """Read ``tag``'s ORM models and schema contract with ``git show``; never imports the old code."""
     try:
-        listed = _git(root, "grep", "-l", "-E", r"__tablename__|\bTable\(", tag, "--", "*.py")
+        # No ``\b``: BSD regex (macOS git) does not support it and would skip ``sa.Table(`` files. The AST parse
+        # below decides what is mapped.
+        listed = _git(root, "grep", "-l", "-E", r"__tablename__|Table\(", tag, "--", "*.py")
     except subprocess.CalledProcessError as error:
         if error.returncode != 1:  # 1 means no match
             raise StableTagError(f"cannot read {tag}: {error.stderr.strip()}") from error
@@ -564,7 +593,14 @@ def stable_schema(root: Path, tag: str) -> StableSchema:
     if not trees:
         raise StableTagError(f"{tag} has no ORM model files; refusing to treat every drop as safe")
     contract_tables, contract_columns = contract_objects(contract)
-    return StableSchema(tag, orm_tables(trees), contract_tables, contract_columns)
+    retired: set[str] = set()
+    try:
+        source = _git(root, "show", f"{tag}:{SQL_MANAGED}")
+    except subprocess.CalledProcessError:
+        source = ""  # a release without the file retires nothing
+    if source:
+        retired = retired_tables(ast.parse(source, filename=f"{tag}:{SQL_MANAGED}")) - class_tables(trees)
+    return StableSchema(tag, orm_tables(trees), contract_tables, contract_columns, retired)
 
 
 # -------------------------------------------------------------------------------------------- the findings
