@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.api_errors import ApiError, api_error_responses
+from app.authorization import CALLER_OWNED, authorize
 from app.endpoints.personal_scope import PersonalResourceContext, get_personal_resource_context
 from framework.database.base import (
     WikiDirectoryTreeEntryData,
@@ -348,7 +349,12 @@ async def get_wiki_page_endpoint(
     return _page_response(page)
 
 
-@router.put("/page", response_model=WikiPageResponse, responses=api_error_responses(403, 404, 409, 422))
+@router.put(
+    "/page",
+    response_model=WikiPageResponse,
+    responses=api_error_responses(403, 404, 409, 422),
+    dependencies=[authorize(CALLER_OWNED)],
+)
 async def save_wiki_page_endpoint(
     request: WikiPageSaveRequest,
     context: PersonalResourceContext = Depends(get_personal_resource_context),
@@ -372,7 +378,12 @@ async def save_wiki_page_endpoint(
     return _page_response(page)
 
 
-@router.post("/page/move", response_model=WikiPageResponse, responses=api_error_responses(403, 404, 409, 422))
+@router.post(
+    "/page/move",
+    response_model=WikiPageResponse,
+    responses=api_error_responses(403, 404, 409, 422),
+    dependencies=[authorize(CALLER_OWNED)],
+)
 async def move_wiki_page_endpoint(
     request: WikiPageMoveRequest,
     context: PersonalResourceContext = Depends(get_personal_resource_context),
@@ -407,6 +418,7 @@ async def move_wiki_page_endpoint(
     status_code=status.HTTP_204_NO_CONTENT,
     response_class=Response,
     responses=api_error_responses(403, 404, 409, 422),
+    dependencies=[authorize(CALLER_OWNED)],
 )
 async def delete_wiki_page_endpoint(
     path: Annotated[WikiPagePath, Query()],
@@ -491,6 +503,7 @@ async def get_wiki_page_version_endpoint(
     "/versions/{version_id}/restore",
     response_model=WikiPageResponse,
     responses=api_error_responses(403, 404, 409, 422),
+    dependencies=[authorize(CALLER_OWNED)],
 )
 async def restore_wiki_page_version_endpoint(
     version_id: uuid.UUID,

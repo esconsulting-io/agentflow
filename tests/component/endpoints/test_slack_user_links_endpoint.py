@@ -7,6 +7,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
+from app.api_errors import ApiError, api_error_handler
 from app.endpoints import slack_user_links
 from app.middleware.auth0_middleware import get_current_principal
 from framework.slack.user_links import SlackUserLinkConflictError
@@ -15,6 +16,7 @@ from tests.fixtures.principals import authenticated_principal_fixture
 
 def _app(principal):
     app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(slack_user_links.router, prefix="/api/v1")
 
     async def current_principal():
@@ -49,7 +51,8 @@ def test_machine_principal_cannot_access_self_linking() -> None:
     with TestClient(_app(principal)) as client:
         response = client.get("/api/v1/slack/user-link")
     assert response.status_code == 403
-    assert response.json()["detail"] == "Slack user linking requires an authenticated human principal."
+    assert response.json()["code"] == "permission_denied"
+    assert response.json()["message"] == "Slack user linking requires an authenticated human principal."
 
 
 def test_start_rejects_caller_supplied_principal_and_slack_user_targets() -> None:

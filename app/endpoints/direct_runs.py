@@ -21,6 +21,7 @@ from app.agent_start_service import (
     resolve_or_create_conversation,
 )
 from app.api_errors import ApiError, legacy_detail_message
+from app.authorization import authorize, user_or_machine_scope
 from app.endpoints.agent_lab_dispatch import require_agent_lab_dispatch
 from app.endpoints.chat_preparation import (
     _resolve_automated_turn,
@@ -29,10 +30,7 @@ from app.endpoints.detached_stream import agent_turn_http_response
 from app.endpoints.execution import router
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.knowledge_base_scope import resolve_requested_agent_knowledge_base_scope
-from app.endpoints.principal_guards import (
-    MACHINE_AGENT_CHAT_SCOPE,
-    require_user_or_scoped_machine_principal,
-)
+from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE
 from app.endpoints.request_context import set_request_tool_context as _set_request_tool_context
 from app.endpoints.shared import (
     ERROR_CODE_DUPLICATE_IN_FLIGHT,
@@ -354,9 +352,10 @@ async def run_tool_directly(
     agent_id: str = Path(..., description="The agent ID"),
     tool_id: str = Path(..., description="The tool ID or name"),
     idempotency_key_header: str | None = Header(None, alias="Idempotency-Key"),
-    current_user: AuthenticatedPrincipal = Security(
-        get_current_principal,
-        scopes=[MACHINE_AGENT_CHAT_SCOPE],
+    current_user: AuthenticatedPrincipal = authorize(
+        user_or_machine_scope(MACHINE_AGENT_CHAT_SCOPE),
+        detail="Machine token is missing required scope for direct tool execution.",
+        principal=Security(get_current_principal, scopes=[MACHINE_AGENT_CHAT_SCOPE]),
     ),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
@@ -368,11 +367,6 @@ async def run_tool_directly(
     current_user = await get_execution_principal(http_request, current_user)
     lifecycle = _ExecutionLifecycle(tenant_name=current_user.tenant_name)
     try:
-        require_user_or_scoped_machine_principal(
-            current_user,
-            required_scope=MACHINE_AGENT_CHAT_SCOPE,
-            detail="Machine token is missing required scope for direct tool execution.",
-        )
         await _set_request_tool_context(
             current_user=current_user,
             credentials=credentials,
@@ -747,9 +741,11 @@ async def run_sub_agent_directly(
     http_request: Request = None,  # type: ignore[assignment]
     id: str = Path(..., alias="agent_id", description="The parent agent id"),
     subagent_id: str = Path(..., alias="sub_agent_id", description="The sub-agent id"),
-    current_user: AuthenticatedPrincipal = Security(
-        get_current_principal,
-        scopes=[MACHINE_AGENT_CHAT_SCOPE],
+    # start_sub_agent re-checks the same rule for its other (in-process) callers.
+    current_user: AuthenticatedPrincipal = authorize(
+        user_or_machine_scope(MACHINE_AGENT_CHAT_SCOPE),
+        detail="Machine token is missing required scope for direct sub-agent execution.",
+        principal=Security(get_current_principal, scopes=[MACHINE_AGENT_CHAT_SCOPE]),
     ),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):

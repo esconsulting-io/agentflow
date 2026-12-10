@@ -2,23 +2,26 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictStr, ValidationError
 
 from app.api_errors import ApiError, api_error_responses
+from app.authorization import AGENT_RESOURCE_ADMIN, authorize
 from app.endpoints import agents, guardrails
 from app.knowledge_base_authoring import create_knowledge_base_definition
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.error_codes import ErrorCode
-from framework.identity.authorization import principal_can_administer_agent_resources
 from framework.knowledge.authoring import KnowledgeBaseCreateDefinition
 from framework.security.redaction import redact_text
 from framework.services.catalog_draft_service import CatalogDraftError, require_catalog_draft
 from framework.services.resource_drafts import ResourceDraftAlreadyCreated, ResourceDraftCreation, ResourceDraftKind
 
 router = APIRouter(tags=["resource-drafts"])
-CurrentUser = Annotated[AuthenticatedPrincipal, Depends(get_current_user)]
+ResourceAdmin = Annotated[
+    AuthenticatedPrincipal,
+    authorize(AGENT_RESOURCE_ADMIN, detail="Tenant admin permission required for resource creation."),
+]
 
 
 class ResourceFromDraftRequest(BaseModel):
@@ -37,8 +40,6 @@ class ResourceDraftReceipt(BaseModel):
 async def _create_from_draft(
     kind: ResourceDraftKind, body: ResourceFromDraftRequest, request: Request, principal: AuthenticatedPrincipal
 ) -> ResourceDraftReceipt:
-    if not principal_can_administer_agent_resources(principal):
-        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Tenant admin permission required for resource creation.")
     try:
         draft = await require_catalog_draft(body.draft_id, kind, principal.user_id)
         if canonical_json_hash(draft.content) != body.expected_content_hash:
@@ -89,7 +90,7 @@ async def _create_from_draft(
     responses=api_error_responses(403, 404, 409, 422, 503),
 )
 async def create_agent_from_draft(
-    body: ResourceFromDraftRequest, request: Request, principal: CurrentUser
+    body: ResourceFromDraftRequest, request: Request, principal: ResourceAdmin
 ) -> ResourceDraftReceipt:
     return await _create_from_draft("agent", body, request, principal)
 
@@ -101,7 +102,7 @@ async def create_agent_from_draft(
     responses=api_error_responses(403, 404, 409, 422, 503),
 )
 async def create_guardrail_from_draft(
-    body: ResourceFromDraftRequest, request: Request, principal: CurrentUser
+    body: ResourceFromDraftRequest, request: Request, principal: ResourceAdmin
 ) -> ResourceDraftReceipt:
     return await _create_from_draft("guardrail", body, request, principal)
 
@@ -114,6 +115,6 @@ async def create_guardrail_from_draft(
     openapi_extra={"x-agentflow-heavy-route": True},
 )
 async def create_knowledge_base_from_draft(
-    body: ResourceFromDraftRequest, request: Request, principal: CurrentUser
+    body: ResourceFromDraftRequest, request: Request, principal: ResourceAdmin
 ) -> ResourceDraftReceipt:
     return await _create_from_draft("knowledge_base", body, request, principal)

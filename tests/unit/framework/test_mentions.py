@@ -5,10 +5,12 @@ from types import SimpleNamespace
 from typing import get_args
 from uuid import UUID
 
-from fastapi import HTTPException, Request
+from fastapi import Request
+from fastapi.routing import APIRoute
 import pytest
 
 from app.api_errors import ApiError
+from app.authorization import POLICY_MARKER, declared_policies
 from app.endpoints import mention_types as mention_types_endpoint
 from app.endpoints.mention_types import (
     MentionDataObjectPreviewRequest,
@@ -49,6 +51,14 @@ from framework.mentions.providers import (
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.utils.principal_fakes import human_principal
 from tests.utils.real_data_factory import RealTestDataFactory
+
+
+def _policy_gates(dependant):
+    """Every registry policy gate in a route's dependant tree, outermost first."""
+    gates = [dependant.call] if getattr(dependant.call, POLICY_MARKER, None) is not None else []
+    for child in dependant.dependencies:
+        gates.extend(_policy_gates(child))
+    return gates
 
 
 async def test_mention_provider_completion_preserves_the_concrete_adapter_on_conflicting_registration(monkeypatch):
@@ -1055,37 +1065,25 @@ async def test_preview_data_object_mention_returns_structured_client_error(monke
 
 
 @pytest.mark.asyncio
-async def test_preview_data_object_mention_requires_tenant_admin(monkeypatch):
-    current_user = SimpleNamespace(tenant_name="acme", user_id="auth0|member")
+async def test_preview_data_object_mention_requires_tenant_admin():
+    # The tenant-admin check is the route's registry policy gate; FastAPI runs it
+    # before the handler, so a non-admin never reaches request-context setup.
+    route = next(
+        r
+        for r in mention_types_endpoint.router.routes
+        if isinstance(r, APIRoute) and r.endpoint is preview_mention_data_object
+    )
+    assert [policy.id for policy in declared_policies(route.dependant)] == ["tenant_admin"]
+    gates = _policy_gates(route.dependant)
+    member = authenticated_principal_fixture(user_id="auth0|member", tenant_name="acme")
 
-    async def reject_non_admin(principal, *, detail):
-        _ = detail
-        assert principal is current_user
-        return False
-
-    async def unexpected_context_setup(**kwargs):
-        raise AssertionError(f"request context should not be set for a non-admin: {kwargs}")
-
-    monkeypatch.setattr("app.endpoints.mention_types.is_tenant_admin_principal", reject_non_admin)
-    monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", unexpected_context_setup)
-
-    with pytest.raises(HTTPException) as exc_info:
-        await preview_mention_data_object(
-            MentionDataObjectPreviewRequest(
-                mention_key="support_case",
-                source_config={
-                    "schema_slug": "cases",
-                    "label_field": "subject",
-                    "search_fields": ["subject"],
-                    "context_fields": ["subject"],
-                },
-            ),
-            current_user,
-            None,
-        )
+    with pytest.raises(ApiError) as exc_info:
+        for gate in gates:
+            await gate(member)
 
     assert exc_info.value.status_code == 403
-    assert exc_info.value.detail == "Tenant admin permission required for mention type changes."
+    assert exc_info.value.code == "permission_denied"
+    assert exc_info.value.message == "Tenant admin permission required for mention type changes."
 
 
 def test_mention_type_validation_rejects_unknown_provider():

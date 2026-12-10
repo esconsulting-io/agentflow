@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
 
 from app import agent_lab_sessions
 from app.api_errors import ApiError
+from app.authorization import TENANT_ADMIN, authorize
 from app.endpoints import agent_lab as lab, evals
 from app.endpoints.agent_assignment_routes import load_assignment_agent
 from app.endpoints.agent_lab_evaluations import LabEvaluationRequest
@@ -218,12 +219,16 @@ async def evaluate_saved_agent(
     request: SavedAgentEvaluationRequest,
     http_request: Request,
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=128)],
-    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    current_user: Annotated[
+        AuthenticatedPrincipal,
+        authorize(
+            TENANT_ADMIN,
+            detail="Tenant admin permission required to evaluate a saved agent",
+            principal=Depends(get_current_principal),
+        ),
+    ],
     source_change_id: Annotated[str | None, Query(min_length=1, max_length=255)] = None,
 ) -> SavedAgentEvaluationResult:
-    await require_tenant_admin_principal(
-        current_user, detail="Tenant admin permission required to evaluate a saved agent"
-    )
     principal = await get_execution_principal(http_request, current_user)
     _, fingerprint, origin, evidence, _ = await _target(
         session_id, agent_id, principal, write=True, source_change_id=source_change_id

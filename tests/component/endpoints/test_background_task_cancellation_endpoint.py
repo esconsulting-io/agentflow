@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, patch
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from app.api_errors import ApiError, api_error_handler
 from app.endpoints import cancellation
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -38,6 +39,7 @@ def _test_machine_with_cancellation_scope() -> AuthenticatedPrincipal:
 
 def _build_test_app(current_user_dependency=_test_user) -> FastAPI:
     app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(cancellation.router)
     app.dependency_overrides[cancellation.get_current_principal] = current_user_dependency
     return app
@@ -50,7 +52,8 @@ def test_cancel_background_task_rejects_unscoped_machine_principal():
     response = client.post("/cancel/background-task/tool_call_123")
 
     assert response.status_code == 403
-    assert "agentflow:cancellations" in response.json()["detail"]
+    assert response.json()["code"] == "permission_denied"
+    assert "agentflow:cancellations" in response.json()["message"]
 
 
 def test_cancel_background_task_allows_scoped_machine_principal():

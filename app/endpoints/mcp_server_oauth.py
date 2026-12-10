@@ -11,6 +11,7 @@ from mcp.shared.auth import OAuthClientInformationFull
 
 from app.api_errors import ApiError, api_error_responses
 from app.auth_failures import is_infrastructure_failure
+from app.authorization import HUMAN_MEMBER, authorize
 from app.endpoints.mcp_server_contracts import (
     CurrentUser,
     McpOauthFlow,
@@ -28,6 +29,7 @@ from app.endpoints.mcp_server_provisioning import (
     _invalidate_mcp_catalog_caches,
     _invalidate_tool_registry_after_committed_mcp_mutation,
 )
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from config.settings import local_development_features_enabled
 from framework.database.connection import get_database, tenant_context
 from framework.database.session import DbSession
@@ -160,14 +162,17 @@ def _oauth_completion_url(completion_url: str, *, tenant_id: str | None = None) 
     responses=api_error_responses(403, 404, 409, 422, 503),
 )
 async def start_mcp_oauth_flow(
-    mcp_server_id: McpServerIdPath, body: McpOauthFlowStart, current_user: CurrentUser
+    mcp_server_id: McpServerIdPath,
+    body: McpOauthFlowStart,
+    current_user: Annotated[
+        AuthenticatedPrincipal, authorize(HUMAN_MEMBER, detail="User MCP OAuth flows require a user principal.")
+    ],
 ) -> McpOauthFlow:
     """Start a user-owned OAuth flow.
 
     The provider redirects to AgentFlow's callback (``/mcp/oauth/callback``), which hands the code to
     ``completion_url``; the app then completes the flow as the signed-in user.
     """
-    _require_user_principal(current_user, "User MCP OAuth flows require a user principal.")
     server = await _load_server(mcp_server_id)
     if not runtime_resource_is_enabled(
         current_user, resource_type="mcp_server", resource_id=server.id, resource_name=server.name
@@ -327,10 +332,11 @@ async def complete_mcp_oauth_flow(
     mcp_server_id: McpServerIdPath,
     flow_id: Annotated[str, Path(description="The flow id returned when the flow started")],
     body: McpOauthFlowCompletion,
-    current_user: CurrentUser,
+    current_user: Annotated[
+        AuthenticatedPrincipal, authorize(HUMAN_MEMBER, detail="MCP OAuth completion requires a user principal.")
+    ],
 ) -> McpOauthFlowStatus:
     """Accept the grant only when the authenticated caller is the user who started the flow."""
-    _require_user_principal(current_user, "MCP OAuth completion requires a user principal.")
     server = await _load_server(mcp_server_id)
     binding = await get_oauth_flow_status(state=flow_id)
     if binding is None or binding.server_id != str(mcp_server_id):

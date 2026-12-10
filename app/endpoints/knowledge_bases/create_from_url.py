@@ -11,6 +11,7 @@ from fastapi import Depends, Form, Request
 from pydantic import ValidationError
 
 from app.api_errors import ApiError, api_error_responses
+from app.authorization import RESOURCE_ACCESS, authorize
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.api_errors import knowledge_base_scope_write_errors
 from app.endpoints.knowledge_bases.authorization import selected_knowledge_base_operation_scope
@@ -44,6 +45,7 @@ from framework.services.catalog_scope_policy import catalog_owner_path
     response_model=KnowledgeBaseCreateJobResponse,
     responses=api_error_responses(400, 422, 503),
     openapi_extra={"x-agentflow-heavy-route": True},
+    dependencies=[authorize(RESOURCE_ACCESS)],
 )
 async def create_kb_from_url(
     request: Request,

@@ -113,6 +113,11 @@ router = APIRouter(
 _SKILL_ADMIN_MESSAGE = "Tenant admin permission required for skill changes."
 
 CurrentUser = Annotated[AuthenticatedPrincipal, Depends(get_current_user)]
+# Skill definition writes: an agent-resource admin; a machine token also needs skills:write or a skills admin scope.
+SkillWriter = Annotated[
+    AuthenticatedPrincipal,
+    authorize(resource_writer("skills:write", "skills:admin", "skills:*"), detail=_SKILL_ADMIN_MESSAGE),
+]
 SkillIdPath = Annotated[UUID, Path(description="The skill id")]
 SkillFilePath = Annotated[
     str, Path(description="Relative path of a support file"), AfterValidator(validate_skill_file_path)
@@ -453,8 +458,7 @@ async def list_catalog_skills(
 
 
 @router.post("/skills/review", summary="Review authored skill text", responses=api_error_responses(403))
-async def review_skill(request: SkillDraftContent, current_user: CurrentUser) -> list[SkillReviewFlag]:
-    await _require_skill_write(current_user)
+async def review_skill(request: SkillDraftContent, current_user: SkillWriter) -> list[SkillReviewFlag]:
     return skill_review_flags((request.description, request.body, *request.files.values()))
 
 
@@ -464,12 +468,11 @@ async def review_skill(request: SkillDraftContent, current_user: CurrentUser) ->
     response_model=SkillDraftContent,
     responses=api_error_responses(403),
 )
-async def preview_skill(request: SkillPreviewRequest, current_user: CurrentUser) -> SkillDraftContent:
+async def preview_skill(request: SkillPreviewRequest, current_user: SkillWriter) -> SkillDraftContent:
     """Parse one uploaded skill directory or Markdown file without persisting it.
 
     An upload that does not parse returns 422 ``skill_import_invalid``; malformed request bodies keep FastAPI's 422.
     """
-    await _require_skill_write(current_user)
     try:
         return parse_skill_import(request.files)
     except ValueError as exc:
@@ -623,7 +626,7 @@ async def compare_skill_version(
 
 @router.post("/skills/{skill_id}/versions/{revision}/restore", responses=api_error_responses(403, 404, 409, 422))
 async def restore_skill_version(
-    skill_id: SkillIdPath, revision: SkillVersionPath, request: RestoreSkillVersionRequest, current_user: CurrentUser
+    skill_id: SkillIdPath, revision: SkillVersionPath, request: RestoreSkillVersionRequest, current_user: SkillWriter
 ) -> SkillDetail:
     document = await get_skill_version(skill_id, revision, current_user)
     patch = SkillUpdateRequest.model_validate(
@@ -667,7 +670,7 @@ async def get_skill_file(skill_id: SkillIdPath, file_path: SkillFilePath, curren
 )
 async def create_skill(
     request: SkillCreateRequest,
-    current_user: CurrentUser,
+    current_user: SkillWriter,
     http_request: Request,
 ) -> SkillDetail:
     return await _create_skill(request, current_user, http_request)
@@ -688,10 +691,9 @@ class SkillFromDraftRequest(BaseModel):
 )
 async def create_skill_from_draft(
     request: SkillFromDraftRequest,
-    current_user: CurrentUser,
+    current_user: SkillWriter,
     http_request: Request,
 ) -> SkillDetail:
-    await _require_skill_write(current_user)
     try:
         draft = await require_catalog_draft(request.draft_id, "skill", current_user.user_id)
         if not draft.state.get("created") and canonical_json_hash(draft.content) != request.expected_content_hash:
@@ -725,8 +727,10 @@ async def _create_skill(
     draft_id: str | None = None,
     draft_content: dict[str, Any] | None = None,
 ) -> SkillDetail:
-    """Create a custom skill and assign it to ``agent_ids`` atomically: an unknown agent writes nothing."""
-    await _require_skill_write(current_user)
+    """Create a custom skill and assign it to ``agent_ids`` atomically: an unknown agent writes nothing.
+
+    Callers are routes gated by ``SkillWriter``.
+    """
     selection = cached_catalog_scope_selection(http_request, current_user)
     if selection is None and selected_scope_headers_present(http_request):
         selection = await resolve_admin_scope_selection(http_request, current_user, scope_label="Skill creation")
@@ -821,9 +825,8 @@ class SkillAgentToolGrant(BaseModel):
     responses=api_error_responses(403, 404, 409),
 )
 async def preview_skill_grants(
-    request: SkillToolGrantPreviewRequest, skill_id: SkillIdPath, current_user: CurrentUser
+    request: SkillToolGrantPreviewRequest, skill_id: SkillIdPath, current_user: SkillWriter
 ) -> list[SkillAgentToolGrant]:
-    await _require_skill_write(current_user)
     db = await get_database()
     async with db.async_session_factory() as session, session.begin():
         await set_read_only_snapshot(session)
@@ -846,7 +849,7 @@ async def preview_skill_grants(
     response_model=SkillDetail,
     responses=api_error_responses(403, 404, 409),
 )
-async def update_skill(request: SkillUpdateRequest, skill_id: SkillIdPath, current_user: CurrentUser) -> SkillDetail:
+async def update_skill(request: SkillUpdateRequest, skill_id: SkillIdPath, current_user: SkillWriter) -> SkillDetail:
     """Atomically update a skill's definition, files, and catalog availability, converging consumers' tools."""
     return await _update_skill(request, skill_id, current_user)
 
@@ -858,7 +861,7 @@ async def _update_skill(
     *,
     restored_from_revision: int | None = None,
 ) -> SkillDetail:
-    await _require_skill_write(current_user)
+    """Callers are routes gated by ``SkillWriter``."""
     db = await get_database()
     skill = await _require_any_skill(db, skill_id)
     if request.changes_definition:
@@ -936,8 +939,7 @@ def _revision_conflict(current_revision: int) -> ApiError:
     response_class=Response,
     responses=api_error_responses(403, 404, 409),
 )
-async def delete_skill(skill_id: SkillIdPath, current_user: CurrentUser) -> Response:
-    await _require_skill_write(current_user)
+async def delete_skill(skill_id: SkillIdPath, current_user: SkillWriter) -> Response:
     db = await get_database()
     skill = await _require_any_skill(db, skill_id)
     _guard_editable_definition(skill)

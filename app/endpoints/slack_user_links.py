@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, Path
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.api_errors import ApiError
+from app.authorization import HUMAN_USER, authorize
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.error_codes import ErrorCode
 from framework.services.admin_audit_log_service import record_audit_event
@@ -28,14 +29,14 @@ from framework.utils.validation import is_unpadded_str
 router = APIRouter(prefix="/slack/user-link", tags=["slack-user-link"])
 
 
-async def _require_human_principal(
-    current_principal: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
-) -> AuthenticatedPrincipal:
-    if current_principal.principal_kind != "human":
-        raise ApiError(
-            403, ErrorCode.PERMISSION_DENIED, "Slack user linking requires an authenticated human principal."
-        )
-    return current_principal
+HumanPrincipal = Annotated[
+    AuthenticatedPrincipal,
+    authorize(
+        HUMAN_USER,
+        detail="Slack user linking requires an authenticated human principal.",
+        principal=Depends(get_current_principal),
+    ),
+]
 
 
 class _StrictModel(BaseModel):
@@ -100,7 +101,7 @@ def _link_item(link: SlackUserLinkRecord) -> SlackUserLinkItem:
 
 @router.get("", response_model=SlackCurrentUserLinksResponse)
 async def get_current_slack_user_links(
-    current_principal: Annotated[AuthenticatedPrincipal, Depends(_require_human_principal)],
+    current_principal: HumanPrincipal,
 ) -> SlackCurrentUserLinksResponse:
     links = await get_slack_user_link_service().list_current(
         tenant_id=current_principal.tenant_name,
@@ -112,7 +113,7 @@ async def get_current_slack_user_links(
 @router.post("/oauth/start", response_model=SlackUserLinkStartResponse)
 async def start_slack_user_link(
     request: SlackUserLinkStartRequest,
-    current_principal: Annotated[AuthenticatedPrincipal, Depends(_require_human_principal)],
+    current_principal: HumanPrincipal,
 ) -> SlackUserLinkStartResponse:
     try:
         result = await get_slack_user_link_service().start(
@@ -133,7 +134,7 @@ async def start_slack_user_link(
 @router.post("/oauth/complete", response_model=SlackUserLinkItem)
 async def complete_slack_user_link(
     request: SlackUserLinkCompleteRequest,
-    current_principal: Annotated[AuthenticatedPrincipal, Depends(_require_human_principal)],
+    current_principal: HumanPrincipal,
 ) -> SlackUserLinkItem:
     try:
         link = await get_slack_user_link_service().complete(
@@ -171,7 +172,7 @@ async def complete_slack_user_link(
 @router.delete("/{slack_team_id}", response_model=SlackUserUnlinkResponse)
 async def unlink_current_slack_user(
     slack_team_id: Annotated[str, Path(min_length=1, max_length=64)],
-    current_principal: Annotated[AuthenticatedPrincipal, Depends(_require_human_principal)],
+    current_principal: HumanPrincipal,
 ) -> SlackUserUnlinkResponse:
     try:
         link = await get_slack_user_link_service().unlink_current(

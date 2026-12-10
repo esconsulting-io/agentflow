@@ -14,6 +14,7 @@ from starlette.responses import Response
 
 from app.api_errors import ApiError, default_error_code
 from app.auth_failures import auth_rejection
+from app.authorization import CALLER_OWNED, authorize
 from app.endpoints.principal_guards import AGENT_IDENTITY_WRITE_SCOPE, BRANDING_WRITE_SCOPE, MACHINE_TENANT_ADMIN_SCOPE
 from app.middleware.auth0_middleware import (
     AuthenticatedPrincipal,
@@ -313,6 +314,8 @@ async def exchange_runtime_auth(
     "/auth/runtime/refresh",
     response_model=RuntimeAuthExchangeResponse,
     responses={403: {"description": "Machine runtime sessions require external re-exchange."}},
+    # _refresh_principal keeps its 401 (no live runtime session) / 403 (machine session) checks in the handler.
+    dependencies=[authorize(CALLER_OWNED)],
 )
 async def refresh_runtime_auth(
     current_principal: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],

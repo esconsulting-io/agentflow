@@ -16,6 +16,15 @@ from app.middleware.auth0_middleware import get_current_principal, get_current_u
 from tests.fixtures.principals import authenticated_principal_fixture
 
 
+def _walk_dependants(dependant) -> list:
+    """Every dependant below ``dependant``, looking through authorize() gates to the principal they wrap."""
+    found = []
+    for child in dependant.dependencies:
+        found.append(child)
+        found.extend(_walk_dependants(child))
+    return found
+
+
 def _get_route(router, path: str, method: str | None = None) -> APIRoute:
     for route in router.routes:
         if isinstance(route, APIRoute) and route.path == path and (method is None or method in route.methods):
@@ -47,11 +56,14 @@ def test_llm_chat_route_uses_current_principal_dependency() -> None:
     # /llm/chat is a plain ephemeral completion; service backends (journey
     # orchestration, eval runners) call it with client-credentials machine
     # tokens, so it accepts machine principals like /agents/{agent_id}/chat does.
-    # Endpoint code still gates machines through
-    # require_user_or_scoped_machine_principal(agentflow:agent:chat).
+    # The route's user_or_machine_scope(agentflow:agent:chat) policy gates
+    # machines; it authenticates through get_current_principal.
     route = _get_route(llm_router, "/llm/chat")
-    dependency_calls = {dependency.call for dependency in route.dependant.dependencies}
+    dependency_calls = {dependency.call for dependency in _walk_dependants(route.dependant)}
 
+    assert [policy.id for policy in declared_policies(route.dependant)] == [
+        f"user_or_machine_scope:{MACHINE_AGENT_CHAT_SCOPE}"
+    ]
     assert get_current_principal in dependency_calls
     assert get_current_user not in dependency_calls
 
@@ -62,10 +74,9 @@ def test_direct_run_routes_declare_agent_chat_scope() -> None:
         "/agents/{agent_id}/sub-agents/{sub_agent_id}/run",
     ):
         route = _get_route(execution_router, path, "POST")
-        principal_dependencies = [
-            dependency for dependency in route.dependant.dependencies if dependency.call is get_current_principal
-        ]
-        dependency_calls = {dependency.call for dependency in route.dependant.dependencies}
+        dependants = _walk_dependants(route.dependant)
+        principal_dependencies = [dependency for dependency in dependants if dependency.call is get_current_principal]
+        dependency_calls = {dependency.call for dependency in dependants}
 
         assert len(principal_dependencies) == 1
         assert principal_dependencies[0].oauth_scopes == [MACHINE_AGENT_CHAT_SCOPE]

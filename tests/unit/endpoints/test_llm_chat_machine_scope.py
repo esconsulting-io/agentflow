@@ -1,19 +1,21 @@
 """Endpoint-scope enforcement for machine callers of /llm/chat.
 
 ``get_current_principal`` verifies machine tokens and captures scopes, but peer
-LLM-burning routes still call ``require_user_or_scoped_machine_principal*`` so
+LLM-burning routes still gate on ``user_or_machine_scope`` (or the older helpers) so
 narrowly scoped M2M clients cannot spend tenant LLM budget. /llm/chat must do
 the same.
 """
 
 from __future__ import annotations
 
+import inspect
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 from fastapi import HTTPException, Request
 import pytest
 
+from app.api_errors import ApiError
 from app.endpoints import llm
 from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE, MACHINE_LLM_KEY_RESOLVE_SCOPE
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
@@ -124,17 +126,31 @@ async def test_llm_chat_rejects_top_p_after_effective_model_resolution():
     service.create_chat_completion.assert_not_awaited()
 
 
+async def _route_gate(principal: AuthenticatedPrincipal):
+    """Run /llm/chat's declared ``authorize`` gate (the handler's principal dependency) on ``principal``."""
+    gate = inspect.signature(llm.llm_chat).parameters["current_user"].default.dependency
+    return await gate(current=principal)
+
+
+async def test_llm_chat_gate_allows_users_and_scoped_machines():
+    user = _user()
+    machine = _machine(scopes=[MACHINE_AGENT_CHAT_SCOPE])
+    assert await _route_gate(user) is user
+    assert await _route_gate(machine) is machine
+
+
 async def test_llm_chat_rejects_machine_with_unrelated_scope():
-    with pytest.raises(HTTPException) as exc_info:
-        await _invoke(_machine(scopes=[MACHINE_LLM_KEY_RESOLVE_SCOPE]))
+    with pytest.raises(ApiError) as exc_info:
+        await _route_gate(_machine(scopes=[MACHINE_LLM_KEY_RESOLVE_SCOPE]))
 
     assert exc_info.value.status_code == 403
-    assert exc_info.value.detail == "Machine token is missing required scope for LLM chat execution."
+    assert exc_info.value.code == "permission_denied"
+    assert exc_info.value.message == "Machine token is missing required scope for LLM chat execution."
 
 
 async def test_llm_chat_rejects_machine_without_scopes():
-    with pytest.raises(HTTPException) as exc_info:
-        await _invoke(_machine(scopes=[]))
+    with pytest.raises(ApiError) as exc_info:
+        await _route_gate(_machine(scopes=[]))
 
     assert exc_info.value.status_code == 403
-    assert exc_info.value.detail == "Machine token is missing required scope for LLM chat execution."
+    assert exc_info.value.message == "Machine token is missing required scope for LLM chat execution."

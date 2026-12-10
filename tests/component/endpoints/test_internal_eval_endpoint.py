@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app import agent_start_service as execution
+from app.api_errors import ApiError, api_error_handler
 from app.endpoints import execution as execution_routes, internal_evals
 from app.endpoints.principal_guards import (
     MACHINE_AGENT_CHAT_SCOPE,
@@ -31,8 +32,14 @@ from tests.utils.real_data_factory import RealTestDataFactory
 
 def _build_test_app() -> FastAPI:
     app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(execution_routes.internal_router)
     return app
+
+
+def _error_body(code: str, message: str) -> dict[str, object]:
+    """The body production's ApiError handler renders: the code, the message and its deprecated detail mirror."""
+    return {"code": code, "message": message, "request_id": "unknown", "details": None, "detail": message}
 
 
 async def _machine_principal() -> AuthenticatedPrincipal:
@@ -199,7 +206,8 @@ def test_internal_eval_chat_rejects_user_principal(monkeypatch):
     )
 
     assert response.status_code == 403
-    assert response.json() == {"detail": "Internal eval chat endpoint requires a machine principal."}
+    assert response.json()["code"] == "permission_denied"
+    assert response.json()["message"] == "Internal eval chat endpoint requires a machine principal."
     chat_mock.assert_not_awaited()
 
 
@@ -488,7 +496,9 @@ def test_internal_eval_agents_rejects_user_principal(monkeypatch):
     response = client.get("/internal/evals/agents")
 
     assert response.status_code == 403
-    assert response.json() == {"detail": "Internal eval agents endpoint requires a machine principal."}
+    assert response.json() == _error_body(
+        "permission_denied", "Internal eval agents endpoint requires a machine principal."
+    )
 
 
 def test_internal_eval_models_allows_machine_principal(monkeypatch):
@@ -523,7 +533,9 @@ def test_internal_eval_models_rejects_user_principal(monkeypatch):
     response = client.get("/internal/evals/models")
 
     assert response.status_code == 403
-    assert response.json() == {"detail": "Internal eval models endpoint requires a machine principal."}
+    assert response.json() == _error_body(
+        "permission_denied", "Internal eval models endpoint requires a machine principal."
+    )
 
 
 def test_internal_eval_run_context_returns_guardrails(monkeypatch):

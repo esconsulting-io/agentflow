@@ -65,9 +65,15 @@ def _stub_provider_model_access(monkeypatch):
 
 def _build_test_app() -> FastAPI:
     app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(llm.internal_router)
     app.include_router(llm.router)
     return app
+
+
+def _error_body(code: str, message: str) -> dict[str, object]:
+    """The body production's ApiError handler renders: the code, the message and its deprecated detail mirror."""
+    return {"code": code, "message": message, "request_id": "unknown", "details": None, "detail": message}
 
 
 def _allow_all_scoped_pricing(tenant_service: MagicMock) -> None:
@@ -268,13 +274,8 @@ def test_validate_generation_configs_requires_scoped_machine(principal):
     response = TestClient(app).post("/internal/llm/config/validate", json={"configs": [{}]})
 
     assert response.status_code == 403
-    assert response.json() == {
-        "detail": (
-            f"Machine token is missing required scope: {MACHINE_AGENT_CHAT_SCOPE}"
-            if principal is _machine_principal
-            else "This endpoint requires a machine principal."
-        )
-    }
+    assert response.json()["code"] == "permission_denied"
+    assert response.json()["message"] == "This endpoint requires a machine principal."
 
 
 def test_validate_generation_configs_requires_authentication(monkeypatch):
@@ -282,7 +283,7 @@ def test_validate_generation_configs_requires_authentication(monkeypatch):
     response = TestClient(_build_test_app()).post("/internal/llm/config/validate", json={"configs": [{}]})
 
     assert response.status_code == 401
-    assert response.json() == {"detail": "Authentication required"}
+    assert response.json() == _error_body("authentication_required", "Authentication required")
 
 
 async def _non_admin_user_principal() -> AuthenticatedPrincipal:
@@ -302,7 +303,7 @@ def test_resolve_llm_api_key_requires_authentication(monkeypatch):
     response = client.get("/internal/llm/config/resolve-key/openai")
 
     assert response.status_code == 401
-    assert response.json() == {"detail": "Authentication required"}
+    assert response.json() == _error_body("authentication_required", "Authentication required")
 
 
 def test_resolve_llm_api_key_uses_principal_tenant_scope(monkeypatch):
@@ -347,7 +348,7 @@ def test_resolve_llm_api_key_rejects_user_principal():
     response = client.get("/internal/llm/config/resolve-key/openai")
 
     assert response.status_code == 403
-    assert response.json() == {"detail": "This endpoint requires a machine principal."}
+    assert response.json() == _error_body("permission_denied", "This endpoint requires a machine principal.")
 
 
 def test_save_llm_configuration_allows_machine_principal(monkeypatch):
@@ -707,7 +708,8 @@ def test_save_llm_configuration_rejects_non_admin_user_principal():
     )
 
     assert response.status_code == 403
-    assert response.json() == {"detail": "This endpoint requires a tenant admin principal."}
+    assert response.json()["code"] == "permission_denied"
+    assert response.json()["message"] == "This endpoint requires a tenant admin principal."
 
 
 def test_save_llm_configuration_rejects_default_models(monkeypatch):
@@ -898,7 +900,7 @@ def test_save_llm_configuration_rejects_bedrock_region_update_without_credential
     )
 
     assert response.status_code == 400
-    assert response.json() == {"detail": "Bedrock api_key is required."}
+    assert response.json() == _error_body("bad_request", "Bedrock api_key is required.")
     tenant_service.save_bedrock_credentials.assert_awaited_once()
     tenant_service.update_model_preferences.assert_not_awaited()
 
@@ -992,7 +994,7 @@ def test_save_llm_configuration_rejects_external_provider(monkeypatch):
     )
 
     assert response.status_code == 400
-    assert response.json() == {"detail": "External providers are configured via /api/v1/integrations"}
+    assert response.json() == _error_body("bad_request", "External providers are configured via /api/v1/integrations")
     tenant_service.get_tenant_configurations.assert_not_called()
 
 
@@ -1016,7 +1018,7 @@ def test_save_llm_configuration_rejects_external_provider_before_model_preferenc
     )
 
     assert response.status_code == 400
-    assert response.json() == {"detail": "External providers are configured via /api/v1/integrations"}
+    assert response.json() == _error_body("bad_request", "External providers are configured via /api/v1/integrations")
 
 
 def test_set_llm_key_mode_for_admin_user(monkeypatch):
@@ -1051,7 +1053,7 @@ def test_set_llm_key_mode_returns_validation_error(monkeypatch):
     response = client.put("/llm/config/mode", json={"mode": "byo"})
 
     assert response.status_code == 400
-    assert response.json() == {"detail": "Save at least one tenant LLM provider key."}
+    assert response.json() == _error_body("bad_request", "Save at least one tenant LLM provider key.")
 
 
 def test_set_llm_model_availability_for_admin_user(monkeypatch):
@@ -1211,7 +1213,8 @@ def test_set_llm_embedding_model_availability_requires_tenant_admin():
     )
 
     assert response.status_code == 403
-    assert response.json() == {"detail": "This endpoint requires a tenant admin principal."}
+    assert response.json()["code"] == "permission_denied"
+    assert response.json()["message"] == "This endpoint requires a tenant admin principal."
 
 
 def test_set_llm_embedding_model_availability_rejects_unknown_model(monkeypatch):
@@ -1230,7 +1233,9 @@ def test_set_llm_embedding_model_availability_rejects_unknown_model(monkeypatch)
     )
 
     assert response.status_code == 400
-    assert response.json() == {"detail": "Unsupported enabled embedding model id: 'openai/not-an-embedding'"}
+    assert response.json() == _error_body(
+        "bad_request", "Unsupported enabled embedding model id: 'openai/not-an-embedding'"
+    )
 
 
 def test_set_llm_embedding_model_availability_rejects_extra_fields():
@@ -1294,7 +1299,7 @@ def test_set_llm_model_availability_returns_unavailable_model_validation_error(m
     )
 
     assert response.status_code == 400
-    assert response.json() == {"detail": f"Unavailable enabled model id: {unavailable_model!r}"}
+    assert response.json() == _error_body("bad_request", f"Unavailable enabled model id: {unavailable_model!r}")
 
 
 @pytest.mark.parametrize("operation", ["availability", "delete", "save", "mode"])
@@ -1399,12 +1404,13 @@ def test_delete_llm_configuration_returns_validation_error(monkeypatch):
     response = client.delete("/llm/config/config-123")
 
     assert response.status_code == 400
-    assert response.json() == {
-        "detail": (
+    assert response.json() == _error_body(
+        "bad_request",
+        (
             "BYO mode requires at least one supported embedding model so knowledge base ingestion and search "
             "continue to work."
-        )
-    }
+        ),
+    )
 
 
 @pytest.fixture
@@ -1942,7 +1948,7 @@ def test_model_options_refresh_surfaces_saved_bedrock_discovery_failure(monkeypa
     response = client.get("/llm/config/model-options?refresh=true")
 
     assert response.status_code == 400
-    assert response.json() == {"detail": "Bedrock model discovery failed for AWS credentials."}
+    assert response.json() == _error_body("bad_request", "Bedrock model discovery failed for AWS credentials.")
     tenant_service.discover_tenant_bedrock_models.assert_awaited_once_with(
         "tenant-a", refresh=True, provider_snapshot=ANY
     )

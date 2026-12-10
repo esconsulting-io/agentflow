@@ -20,6 +20,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
 from app.api_errors import ApiError, api_error_content
+from app.authorization import authorize, user_or_machine_scope
 from app.conversation_access import require_conversation_access
 from app.endpoints.execution_principal import bind_selected_scope_partition
 from app.endpoints.principal_guards import (
@@ -268,16 +269,34 @@ async def _record_user_cancellation_event(
         return False
 
 
-async def get_cancellation_principal(
+_CANCELLATION_SCOPE_DENIED = "Machine principals require the 'agentflow:cancellations' scope for cancellation APIs."
+
+
+async def authenticate_cancellation_principal(
     current_principal: Annotated[
         AuthenticatedPrincipal, Security(get_current_principal, scopes=[MACHINE_CANCELLATIONS_SCOPE])
     ],
 ) -> AuthenticatedPrincipal:
-    """Authenticate cancellation APIs, including scoped M2M delegated-user calls."""
+    """Authenticate cancellation APIs, including scoped M2M delegated-user calls (no authorization decision)."""
+    return current_principal
+
+
+# Cancellation routes: any user, or a machine token carrying agentflow:cancellations.
+CancellationPrincipal = authorize(
+    user_or_machine_scope(MACHINE_CANCELLATIONS_SCOPE),
+    detail=_CANCELLATION_SCOPE_DENIED,
+    principal=Depends(authenticate_cancellation_principal),
+)
+
+
+async def get_cancellation_principal(
+    current_principal: Annotated[AuthenticatedPrincipal, Depends(authenticate_cancellation_principal)],
+) -> AuthenticatedPrincipal:
+    """Authenticate and authorize a cancellation caller imperatively (routes not yet on ``CancellationPrincipal``)."""
     require_user_or_scoped_machine_principal(
         current_principal,
         required_scope=MACHINE_CANCELLATIONS_SCOPE,
-        detail="Machine principals require the 'agentflow:cancellations' scope for cancellation APIs.",
+        detail=_CANCELLATION_SCOPE_DENIED,
     )
     return current_principal
 
@@ -841,7 +860,7 @@ class CallCancellationResponse(BaseModel):
 
 @router.post("/all", response_model=CancelAllResponse)
 async def cancel_all_executions(
-    current_user: AuthenticatedPrincipal = Depends(get_cancellation_principal),
+    current_user: AuthenticatedPrincipal = CancellationPrincipal,
 ):
     """
     Cancel all active executions.
@@ -929,7 +948,7 @@ async def get_active_executions(
 @router.post("/run/{run_id}", response_model=RunCancellationResponse, response_model_exclude_unset=True)
 async def cancel_conversation_run(
     run_id: str = Path(..., description="The server-side conversation run ID", min_length=1, max_length=128),
-    current_user: AuthenticatedPrincipal = Depends(get_cancellation_principal),
+    current_user: AuthenticatedPrincipal = CancellationPrincipal,
 ):
     """Cancel an active conversation run by run ID (owner, conversation editor, or tenant admin)."""
     authority = await tenant_admin_cancellation_authority(current_user)
@@ -939,7 +958,7 @@ async def cancel_conversation_run(
 @router.post("/conversation-message", response_model=RunCancellationResponse, response_model_exclude_unset=True)
 async def cancel_conversation_message(
     request: CancelConversationMessageRequest,
-    current_user: AuthenticatedPrincipal = Depends(get_cancellation_principal),
+    current_user: AuthenticatedPrincipal = CancellationPrincipal,
 ):
     """Cancel the newest run, retaining its identity for terminal retries.
 
@@ -1000,7 +1019,7 @@ async def cancel_background_task(
         min_length=1,
         max_length=128,
     ),
-    current_user: AuthenticatedPrincipal = Depends(get_cancellation_principal),
+    current_user: AuthenticatedPrincipal = CancellationPrincipal,
 ):
     """Cancel a queued or running background async task."""
     job = await get_status(task_id)
@@ -1129,14 +1148,16 @@ async def cancel_background_task(
 @router.post("/client-request/prepare", response_model=PreparedClientRequestScope)
 async def prepare_durable_client_request(
     request: PrepareClientRequest,
-    current_user: Annotated[AuthenticatedPrincipal, Security(get_current_principal, scopes=[MACHINE_AGENT_CHAT_SCOPE])],
+    current_user: Annotated[
+        AuthenticatedPrincipal,
+        authorize(
+            user_or_machine_scope(MACHINE_AGENT_CHAT_SCOPE),
+            detail="Machine principals require agentflow:agent:chat for durable client-request preparation.",
+            principal=Security(get_current_principal, scopes=[MACHINE_AGENT_CHAT_SCOPE]),
+        ),
+    ],
 ) -> PreparedClientRequestScope:
     """Inspect the real execution namespace without starting or stopping a root."""
-    require_user_or_scoped_machine_principal(
-        current_user,
-        required_scope=MACHINE_AGENT_CHAT_SCOPE,
-        detail="Machine principals require agentflow:agent:chat for durable client-request preparation.",
-    )
     try:
         return await prepare_client_request_scope(request.client_call_id)
     except PermissionError as exc:
@@ -1148,7 +1169,7 @@ async def prepare_durable_client_request(
 @router.post("/client-request", response_model=ClientRequestCancellationReceipt)
 async def cancel_durable_client_request(
     request: CancelClientRequest,
-    current_user: Annotated[AuthenticatedPrincipal, Depends(get_cancellation_principal)],
+    current_user: Annotated[AuthenticatedPrincipal, CancellationPrincipal],
 ) -> ClientRequestCancellationReceipt:
     """Commit durable suppression and advance one finite producer-drain page."""
     authority = await tenant_admin_cancellation_authority(current_user)
@@ -1173,7 +1194,7 @@ async def cancel_durable_client_request(
 )
 async def cancel_execution(
     call_id: str = Path(..., description="The call ID of the execution to cancel", min_length=1, max_length=128),
-    current_user: AuthenticatedPrincipal = Depends(get_cancellation_principal),
+    current_user: AuthenticatedPrincipal = CancellationPrincipal,
 ):
     """
     Cancel a specific execution by call ID.

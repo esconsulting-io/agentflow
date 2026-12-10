@@ -3,7 +3,6 @@ from unittest.mock import AsyncMock
 
 from fastapi import HTTPException
 import pytest
-from starlette.requests import Request
 
 from app.endpoints import agents, shared
 from framework.context.tool_context import set_auth_principal
@@ -77,18 +76,33 @@ def test_core_customer_can_use_assigned_authoring_resources(resource_type, name)
 
 
 async def test_customer_skill_creation_is_denied_before_database_access(monkeypatch):
+    from fastapi.routing import APIRoute
+
     from app.api_errors import ApiError
+    from app.authorization import POLICY_MARKER
     from app.endpoints import skills
+
+    def policy_gates(dependant):
+        gates = [dependant.call] if getattr(dependant.call, POLICY_MARKER, None) is not None else []
+        for child in dependant.dependencies:
+            gates.extend(policy_gates(child))
+        return gates
 
     database = AsyncMock()
     monkeypatch.setattr(skills, "get_database", database)
     principal = authenticated_principal_fixture(user_id="auth0|customer", tenant_name="tenant")
+    # The skill-writer check is the route's registry policy gate, which FastAPI
+    # runs before the handler body (and so before any database access).
+    route = next(
+        r
+        for r in skills.router.routes
+        if isinstance(r, APIRoute) and r.endpoint is skills.create_skill and "POST" in r.methods
+    )
+    gates = policy_gates(route.dependant)
+    assert gates
     with pytest.raises(ApiError) as denied:
-        await skills.create_skill(
-            skills.SkillCreateRequest(name="customer-skill", description="A skill"),
-            principal,
-            http_request=Request({"type": "http", "headers": []}),
-        )
+        for gate in gates:
+            await gate(principal)
     assert (denied.value.status_code, denied.value.code) == (403, "permission_denied")
     database.assert_not_awaited()
 

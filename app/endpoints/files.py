@@ -10,6 +10,7 @@ from pathlib import PurePath
 from fastapi import APIRouter, Depends, File, Form, UploadFile
 
 from app.api_errors import ApiError
+from app.authorization import CALLER_OWNED, authorize
 from app.endpoints.batch_helpers import submit_async_operation
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.batch.models import CompletionRequest, OperationItemModel, OperationJobResponse
@@ -168,7 +169,12 @@ async def submit_uploaded_batch_file(
     return await submit_async_operation(request, current_user)
 
 
-@router.post("", response_model=OperationJobResponse, description=UPLOAD_FORMATS_DESCRIPTION)
+@router.post(
+    "",
+    response_model=OperationJobResponse,
+    description=UPLOAD_FORMATS_DESCRIPTION,
+    dependencies=[authorize(CALLER_OWNED)],
+)
 async def upload_file(
     file: UploadFile = File(...),
     operation: str | None = Form(default=None),

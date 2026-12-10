@@ -7,6 +7,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
+from app.api_errors import ApiError, api_error_handler
 from app.endpoints import llm
 from app.middleware import auth0_middleware
 from framework.identity.principal import AuthenticatedPrincipal, DelegatedActor, PrincipalRef
@@ -24,11 +25,17 @@ def viewer_principal(**changes) -> AuthenticatedPrincipal:
     )
 
 
+def _error_body(code: str, message: str) -> dict[str, object]:
+    """The body production's ApiError handler renders: the code, the message and its deprecated detail mirror."""
+    return {"code": code, "message": message, "request_id": "unknown", "details": None, "detail": message}
+
+
 @pytest.fixture
 def viewer_app(monkeypatch):
     service_factory = MagicMock(side_effect=AssertionError("Forbidden caller reached tenant data"))
     monkeypatch.setattr(llm, "get_tenant_llm_service", service_factory)
     app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(llm.router, prefix="/api/v1")
     return app, service_factory
 
@@ -48,7 +55,9 @@ def test_unscoped_local_load_actor_remains_forbidden_even_with_dev_bypass(dev_au
     app.dependency_overrides[llm.get_current_principal] = lambda: principal
     response = TestClient(app).get("/api/v1/llm/model-access")
     assert response.status_code == 403
-    assert response.json() == {"detail": "This endpoint requires a non-delegated user with model access permission."}
+    assert response.json() == _error_body(
+        "permission_denied", "This endpoint requires a non-delegated user with model access permission."
+    )
     factory.assert_not_called()
 
 
@@ -61,7 +70,7 @@ def test_unavailable_saved_policy_is_a_generic_service_error(viewer_app):
     app.dependency_overrides[llm.get_current_principal] = lambda: viewer_principal()
     response = TestClient(app).get("/api/v1/llm/model-access")
     assert response.status_code == 503
-    assert response.json() == {"detail": "Saved model access settings are unavailable."}
+    assert response.json() == _error_body("service_unavailable", "Saved model access settings are unavailable.")
     service.get_model_access_settings.assert_awaited_once_with("viewer-test")
 
 
@@ -87,7 +96,9 @@ def test_saved_model_access_rejects_ineligible_credentials_before_data(viewer_ap
     app.dependency_overrides[llm.get_current_principal] = lambda: principal
     response = TestClient(app).get("/api/v1/llm/model-access")
     assert response.status_code == 403
-    assert response.json() == {"detail": "This endpoint requires a non-delegated user with model access permission."}
+    assert response.json() == _error_body(
+        "permission_denied", "This endpoint requires a non-delegated user with model access permission."
+    )
     factory.assert_not_called()
 
 

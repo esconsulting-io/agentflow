@@ -24,6 +24,13 @@ from pydantic import (
 )
 
 from app.api_errors import ApiError, api_error_responses, default_error_code, legacy_detail_message
+from app.authorization import (
+    CALLER_OWNED,
+    TENANT_ADMIN,
+    authorize,
+    machine_scope,
+    user_or_machine_scope,
+)
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.llm_errors import _classified_llm_http_detail, sanitize_provider_error
 from app.endpoints.principal_guards import (
@@ -33,7 +40,6 @@ from app.endpoints.principal_guards import (
     principal_has_scope,
     require_scoped_machine_principal,
     require_tenant_admin_principal,
-    require_user_or_scoped_machine_principal,
 )
 from app.endpoints.shared import SuccessResponse
 from app.middleware.auth0_middleware import (
@@ -149,6 +155,13 @@ internal_router = APIRouter(
     tags=["llm"],
 )
 
+# Tenant LLM configuration writes: the caller must be a tenant admin (signed agentflow:admin or the local dev user).
+_TENANT_ADMIN_PRINCIPAL = authorize(
+    TENANT_ADMIN,
+    detail="This endpoint requires a tenant admin principal.",
+    principal=Depends(get_current_principal),
+)
+
 
 class GenerationConfigValidationRequest(BaseModel):
     """A bounded batch of generation configurations to validate."""
@@ -197,18 +210,21 @@ def _classified_llm_api_error(
     return ApiError(500, ErrorCode.SERVER_ERROR, legacy_detail_message(detail), detail, legacy_detail=detail)
 
 
-@internal_router.post("/config/validate", response_model=GenerationConfigValidationResponse)
+@internal_router.post(
+    "/config/validate",
+    response_model=GenerationConfigValidationResponse,
+    dependencies=[
+        authorize(
+            machine_scope(MACHINE_AGENT_CHAT_SCOPE),
+            detail="This endpoint requires a machine principal.",
+            principal=Depends(get_current_principal),
+        )
+    ],
+)
 async def validate_generation_configs(
     request: GenerationConfigValidationRequest,
-    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
 ) -> GenerationConfigValidationResponse:
     """Validate generation settings without provider calls or tenant credential resolution."""
-    require_scoped_machine_principal(
-        current_user,
-        required_scope=MACHINE_AGENT_CHAT_SCOPE,
-        detail="This endpoint requires a machine principal.",
-    )
-
     errors: list[GenerationConfigValidationError] = []
     for index, config in enumerate(request.configs):
         try:
@@ -483,18 +499,14 @@ class LLMChatResponse(BaseModel):
 async def llm_chat(
     request: LLMChatRequest,
     http_request: Request,
-    current_user: AuthenticatedPrincipal = Security(
-        get_current_principal,
-        scopes=[MACHINE_AGENT_CHAT_SCOPE],
+    # Keep the explicit machine-token gate because the scoped dependency also
+    # accepts normal user principals after constraining delegated user exchange.
+    current_user: AuthenticatedPrincipal = authorize(
+        user_or_machine_scope(MACHINE_AGENT_CHAT_SCOPE),
+        detail="Machine token is missing required scope for LLM chat execution.",
+        principal=Security(get_current_principal, scopes=[MACHINE_AGENT_CHAT_SCOPE]),
     ),
 ):
-    # Keep the explicit machine-token guard because the scoped dependency also
-    # accepts normal user principals after constraining delegated user exchange.
-    require_user_or_scoped_machine_principal(
-        current_user,
-        required_scope=MACHINE_AGENT_CHAT_SCOPE,
-        detail="Machine token is missing required scope for LLM chat execution.",
-    )
     current_user = await get_execution_principal(http_request, current_user)
     handler_start = time.perf_counter()
     agent_id = _request_agent_id_or_422(request.agent_id)
@@ -817,7 +829,7 @@ class LLMRecommendationResponse(RecommendationChoice):
     model: str
 
 
-@router.post("/recommend", response_model=LLMRecommendationResponse)
+@router.post("/recommend", response_model=LLMRecommendationResponse, dependencies=[authorize(CALLER_OWNED)])
 async def llm_recommend(
     request: LLMRecommendRequest,
     http_request: Request,
@@ -930,7 +942,7 @@ async def llm_recommend(
     return LLMRecommendationResponse(index=choice.index, reason=choice.reason, model=model)
 
 
-@router.post("/autocomplete", response_model=AutocompleteResponse)
+@router.post("/autocomplete", response_model=AutocompleteResponse, dependencies=[authorize(CALLER_OWNED)])
 async def autocomplete_prompt(
     request: AutocompleteRequest,
     http_request: Request,
@@ -1754,7 +1766,7 @@ async def _resolve_request_model(
 
 @router.post("/config", response_model=LLMConfigResponse)
 async def save_llm_configuration(
-    request: SaveLLMConfigRequest, current_user: AuthenticatedPrincipal = Depends(get_current_principal)
+    request: SaveLLMConfigRequest, current_user: AuthenticatedPrincipal = _TENANT_ADMIN_PRINCIPAL
 ):
     """
     Save or update a tenant API key configuration.
@@ -1770,7 +1782,6 @@ async def save_llm_configuration(
     Returns:
         LLMConfigResponse with configuration details
     """
-    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
 
     try:
         request_provider = request.provider.strip().lower()
@@ -1905,11 +1916,8 @@ async def get_llm_configurations(current_user: AuthenticatedPrincipal = Depends(
 
 
 @router.put("/config/mode", response_model=LLMKeyModeResponse)
-async def set_llm_key_mode(
-    request: LLMKeyModeRequest, current_user: AuthenticatedPrincipal = Depends(get_current_principal)
-):
+async def set_llm_key_mode(request: LLMKeyModeRequest, current_user: AuthenticatedPrincipal = _TENANT_ADMIN_PRINCIPAL):
     """Switch the tenant between platform keys and encrypted BYO keys."""
-    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
     try:
         mode = await get_tenant_llm_service().set_llm_key_mode(
             current_user.tenant_name,
@@ -1926,10 +1934,9 @@ async def set_llm_key_mode(
 @router.put("/config/availability", response_model=LLMConfigListResponse)
 async def set_llm_model_availability(
     request: LLMModelAvailabilityRequest,
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = _TENANT_ADMIN_PRINCIPAL,
 ):
     """Set tenant-wide provider gates and the explicit chat-model selection."""
-    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
     try:
         await get_tenant_llm_service().set_model_availability(
             current_user.tenant_name,
@@ -1947,10 +1954,9 @@ async def set_llm_model_availability(
 @router.put("/config/embedding-availability", response_model=LLMConfigListResponse)
 async def set_llm_embedding_model_availability(
     request: LLMEmbeddingModelAvailabilityRequest,
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = _TENANT_ADMIN_PRINCIPAL,
 ):
     """Set tenant-wide embedding-model availability independently of chat models."""
-    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
     try:
         await get_tenant_llm_service().set_embedding_model_availability(
             current_user.tenant_name,
@@ -1965,10 +1971,9 @@ async def set_llm_embedding_model_availability(
 @router.put("/config/helper-models", response_model=LLMConfigListResponse)
 async def set_llm_helper_models(
     request: LLMHelperModelsRequest,
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = _TENANT_ADMIN_PRINCIPAL,
 ):
     """Replace the tenant-wide model assignments for AgentFlow-owned helpers."""
-    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
     try:
         await get_tenant_llm_service().set_helper_models(
             current_user.tenant_name,
@@ -1987,10 +1992,9 @@ async def set_llm_helper_models(
 )
 async def set_llm_default_model(
     request: LLMDefaultModelRequest,
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = _TENANT_ADMIN_PRINCIPAL,
 ):
     """Set the tenant Default model (or clear it); calls without an explicit model run on it."""
-    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
     try:
         await get_tenant_llm_service().set_default_model(
             current_user.tenant_name,
@@ -2007,10 +2011,9 @@ async def set_llm_default_model(
 @router.put("/config/image-generation-default", response_model=LLMConfigListResponse)
 async def set_llm_image_generation_default(
     request: LLMImageGenerationDefaultRequest,
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = _TENANT_ADMIN_PRINCIPAL,
 ):
     """Choose the tenant image model; null leaves image calls without an explicit model unavailable."""
-    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
     try:
         await get_tenant_llm_service().set_default_image_generation_model(
             current_user.tenant_name,
@@ -2025,10 +2028,9 @@ async def set_llm_image_generation_default(
 @router.put("/config/council-default", response_model=LLMConfigListResponse)
 async def set_llm_council_default(
     request: LLMCouncilDefaultRequest,
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = _TENANT_ADMIN_PRINCIPAL,
 ):
     """Replace the workspace default council models."""
-    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
     try:
         await get_tenant_llm_service().set_default_council_models(
             current_user.tenant_name,
@@ -2070,10 +2072,9 @@ async def get_llm_model_options(
 @router.post("/config/model-options/discover", response_model=LLMModelOptionsResponse)
 async def discover_llm_model_options(
     request: SaveLLMConfigRequest,
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = _TENANT_ADMIN_PRINCIPAL,
 ):
     """Discover provider model ids from unsaved credentials."""
-    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
 
     provider = request.provider.strip().lower()
     if provider != BEDROCK_PROVIDER_ID:
@@ -2106,11 +2107,8 @@ class CredentialTestResponse(BaseModel):
     response_model_exclude_unset=True,
     openapi_extra={"x-agentflow-heavy-route": True},
 )
-async def test_api_key(
-    request: TestAPIKeyRequest, current_user: AuthenticatedPrincipal = Depends(get_current_principal)
-):
+async def test_api_key(request: TestAPIKeyRequest, current_user: AuthenticatedPrincipal = _TENANT_ADMIN_PRINCIPAL):
     """Validate candidate credentials through provider-owned, non-billable APIs."""
-    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
 
     provider = request.provider.strip().lower()
     additional_supported_model_ids: set[str] | None = None
@@ -2158,9 +2156,7 @@ async def test_api_key(
 
 
 @router.delete("/config/{config_uuid}", response_model=SuccessResponse)
-async def delete_llm_configuration(
-    config_uuid: str, current_user: AuthenticatedPrincipal = Depends(get_current_principal)
-):
+async def delete_llm_configuration(config_uuid: str, current_user: AuthenticatedPrincipal = _TENANT_ADMIN_PRINCIPAL):
     """
     Delete (soft delete) a tenant API key configuration.
 
@@ -2171,7 +2167,6 @@ async def delete_llm_configuration(
     Returns:
         {"success": bool}
     """
-    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
     tenant_service = get_tenant_llm_service()
 
     try:
@@ -2243,9 +2238,8 @@ class DecisionDefaultRequest(BaseModel):
 @router.put("/config/decision-default", response_model=LLMConfigListResponse)
 async def set_decision_default(
     request: DecisionDefaultRequest,
-    principal: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    principal: Annotated[AuthenticatedPrincipal, _TENANT_ADMIN_PRINCIPAL],
 ):
-    await require_tenant_admin_principal(principal, detail="This endpoint requires a tenant admin principal.")
     try:
         await get_tenant_llm_service().set_default_decision_model(
             principal.tenant_name, request.default_decision_model, updated_by=principal.user_id
@@ -2271,7 +2265,9 @@ class FollowUpSuggestionsResponse(BaseModel):
     suggestions: list[FollowUpSuggestion]
 
 
-@router.post("/follow-up-suggestions", response_model=FollowUpSuggestionsResponse)
+@router.post(
+    "/follow-up-suggestions", response_model=FollowUpSuggestionsResponse, dependencies=[authorize(CALLER_OWNED)]
+)
 async def follow_up_suggestions(
     request: FollowUpSuggestionsRequest,
     http_request: Request,

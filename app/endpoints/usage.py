@@ -51,17 +51,9 @@ import sqlalchemy as sa
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.api_errors import ApiError
-from app.endpoints.budget import (
-    BudgetSubjectResponse,
-    _enabled_guardrails,
-    _reporting_entitlement,
-)
-from app.endpoints.decimal_response import (
-    DecimalCompatibilityResponse,
-    ExactDecimal,
-    LegacyDecimal,
-    canonical_decimal,
-)
+from app.authorization import TENANT_ADMIN, authorize
+from app.endpoints.budget import BudgetSubjectResponse, _enabled_guardrails, _reporting_entitlement
+from app.endpoints.decimal_response import DecimalCompatibilityResponse, ExactDecimal, LegacyDecimal, canonical_decimal
 from app.endpoints.download_headers import download_responses
 from app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
 from app.endpoints.principal_guards import require_tenant_admin_principal
@@ -1702,7 +1694,12 @@ async def get_usage_enforcement_reconciliation(
 @_bounded_reporting_read
 async def query_usage_enforcement_reconciliation(
     request: UsageEnforcementQuery,
-    current_user: AuthenticatedPrincipal = Depends(resolve_scoped_budget_principal),
+    # resolve_scoped_budget_principal applies the same check before binding the selected scope.
+    current_user: AuthenticatedPrincipal = authorize(
+        TENANT_ADMIN,
+        detail="Tenant admin permission required for budget settings.",
+        principal=Depends(resolve_scoped_budget_principal),
+    ),
 ) -> UsageEnforcementDiagnosticsResponse:
     """Read a bounded visible-user batch without putting hundreds of IDs in a URL."""
     return await _admission_diagnostics_response(current_user, user_ids=request.user_ids)

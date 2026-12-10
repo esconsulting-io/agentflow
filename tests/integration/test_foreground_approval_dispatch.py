@@ -393,9 +393,9 @@ async def test_foreground_tool_resumes_the_same_approved_call_after_redis_restar
                 assert not sink.exists() and len(model_requests) == 1
                 return
             if stop_after_crash:
-                from app.endpoints.cancellation import get_cancellation_principal
+                from app.endpoints.cancellation import authenticate_cancellation_principal
 
-                app.dependency_overrides[get_cancellation_principal] = lambda: principal
+                app.dependency_overrides[authenticate_cancellation_principal] = lambda: principal
                 stopped = await client.post(f"/api/v1/runs/{run.id}/cancel")
                 assert stopped.status_code == 200, stopped.text
                 assert stopped.json()["status"] == "cancellation_requested"

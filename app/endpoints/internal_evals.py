@@ -10,6 +10,7 @@ from starlette.requests import Request as StarletteRequest
 
 from app.agent_start_service import execute_agent_chat
 from app.api_errors import ApiError
+from app.authorization import authorize, machine_scope
 from app.endpoints.conversations import get_conversation_principal, start_authorized_conversation_goal
 from app.endpoints.detached_stream import agent_turn_http_response
 from app.endpoints.execution import internal_router
@@ -116,10 +117,14 @@ async def seed_eval_goal(
     conversation_id: str,
     payload: GoalStartRequest,
     eval_environment: str = Header(alias="X-AgentFlow-Eval-Environment"),
-    current_principal: AuthenticatedPrincipal = Depends(get_conversation_principal),
+    current_principal: AuthenticatedPrincipal = authorize(
+        machine_scope(MACHINE_EVAL_CHAT_SCOPE),
+        detail="Eval-backed goal seed requires a machine eval principal.",
+        principal=Depends(get_conversation_principal),
+    ),
 ) -> GoalOverviewResponse:
     """Seed a durable goal for the internal unattended driver."""
-    require_goal_seed_environment(current_principal, eval_environment)
+    validate_eval_environment_header(eval_environment)
     return await start_authorized_conversation_goal(
         http_request, payload, conversation_id, current_principal, eval_environment
     )
@@ -144,17 +149,16 @@ async def chat_with_agent_internal(
     request: BaseAgentRequest,
     http_request: StarletteRequest,
     agent_id: str = Path(..., description="The agent ID"),
-    current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
+    current_principal: AuthenticatedPrincipal = authorize(
+        machine_scope(MACHINE_EVAL_CHAT_SCOPE),
+        detail="Internal eval chat endpoint requires a machine principal.",
+        principal=Depends(get_current_principal),
+    ),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
     eval_environment: str | None = Header(default=None, alias="X-AgentFlow-Eval-Environment"),
     eval_guardrails: str | None = Header(default=None, alias="X-AgentFlow-Eval-Guardrails"),
 ):
     """Execute an agent chat turn for internal evaluators using machine auth."""
-    require_scoped_machine_principal(
-        current_principal,
-        required_scope=MACHINE_EVAL_CHAT_SCOPE,
-        detail="Internal eval chat endpoint requires a machine principal.",
-    )
     eval_environment = validate_eval_environment_header(eval_environment)
     eval_principal = principal_for_eval_environment(current_principal, eval_environment=eval_environment)
     return await execute_agent_chat(
@@ -178,15 +182,14 @@ async def chat_with_agent_internal(
 async def run_goal_turn_internal(
     request: EvalGoalTurnRequest,
     agent_id: str = Path(..., description="The root agent ID"),
-    current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
+    current_principal: AuthenticatedPrincipal = authorize(
+        machine_scope(MACHINE_EVAL_CHAT_SCOPE),
+        detail="Internal eval goal turn endpoint requires a machine principal.",
+        principal=Depends(get_current_principal),
+    ),
     eval_environment: str | None = Header(default=None, alias="X-AgentFlow-Eval-Environment"),
 ) -> EvalGoalTurnResponse:
     """Run one eval-environment-backed unattended goal turn through its production driver."""
-    require_scoped_machine_principal(
-        current_principal,
-        required_scope=MACHINE_EVAL_CHAT_SCOPE,
-        detail="Internal eval goal turn endpoint requires a machine principal.",
-    )
     eval_environment = validate_eval_environment_header(eval_environment)
     if eval_environment is None:
         raise ApiError(400, ErrorCode.BAD_REQUEST, "Internal eval goal turns require an eval environment.")

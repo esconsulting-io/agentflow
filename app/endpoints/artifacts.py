@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, Validat
 from pydantic.alias_generators import to_camel
 
 from app.api_errors import ApiError, legacy_detail_message
+from app.authorization import RESOURCE_ACCESS, authorize
 from app.conversation_access import require_conversation_access
 from app.endpoints.artifact_action_helpers import (
     queue_goal_progress_for_artifact_state_actions as _queue_goal_progress_for_artifact_state_actions,
@@ -305,7 +306,7 @@ async def get_artifact(
     return await _artifact_to_response(artifact)
 
 
-@router.delete("/{artifact_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/{artifact_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[authorize(RESOURCE_ACCESS)])
 async def delete_artifact(
     artifact_id: str = Path(..., description="Artifact ID"),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
@@ -325,7 +326,9 @@ async def delete_artifact(
     return None
 
 
-@router.patch("/{artifact_id}/state", response_model=ArtifactStateUpdateResponse)
+@router.patch(
+    "/{artifact_id}/state", response_model=ArtifactStateUpdateResponse, dependencies=[authorize(RESOURCE_ACCESS)]
+)
 async def update_artifact_state(
     http_request: Request,
     artifact_id: str = Path(..., description="Artifact ID"),
@@ -405,7 +408,12 @@ async def update_artifact_state(
     )
 
 
-@router.post("/{artifact_id}/call-agent", response_model=ArtifactActionResponse, response_model_exclude_none=True)
+@router.post(
+    "/{artifact_id}/call-agent",
+    response_model=ArtifactActionResponse,
+    response_model_exclude_none=True,
+    dependencies=[authorize(RESOURCE_ACCESS)],
+)
 async def call_agent_from_artifact(
     http_request: Request,
     artifact_id: Annotated[str, Path(description="Artifact ID")],
@@ -427,7 +435,12 @@ async def call_agent_from_artifact(
     )
 
 
-@router.post("/{artifact_id}/action", response_model=ArtifactActionResponse, response_model_exclude_none=True)
+@router.post(
+    "/{artifact_id}/action",
+    response_model=ArtifactActionResponse,
+    response_model_exclude_none=True,
+    dependencies=[authorize(RESOURCE_ACCESS)],
+)
 async def record_artifact_action(
     http_request: Request,
     artifact_id: str = Path(..., description="Artifact ID"),
@@ -647,7 +660,7 @@ async def _apply_plan_ops(
     return await _artifact_to_response(updated)
 
 
-@router.patch("/{artifact_id}/content", response_model=ArtifactResponse)
+@router.patch("/{artifact_id}/content", response_model=ArtifactResponse, dependencies=[authorize(RESOURCE_ACCESS)])
 async def update_artifact_content(
     artifact_id: str = Path(..., description="Artifact ID"),
     body: ArtifactContentUpdate = Body(...),

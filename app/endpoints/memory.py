@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Path, Query, Response, status
 from pydantic import AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
 from app.api_errors import ApiError, api_error_responses
+from app.authorization import CALLER_OWNED, authorize
 from app.endpoints.personal_scope import PersonalResourceContext, get_personal_resource_context
 from framework.database.base import MemoryContentConflict, MemoryData
 from framework.error_codes import ErrorCode
@@ -198,6 +199,7 @@ async def list_memories(
     response_model=MemoryResponse,
     status_code=status.HTTP_201_CREATED,
     responses={status.HTTP_200_OK: {"model": MemoryResponse}, **api_error_responses(422)},
+    dependencies=[authorize(CALLER_OWNED)],
 )
 async def create_memory_endpoint(
     request: MemoryCreateRequest,
@@ -237,7 +239,12 @@ async def get_memory_endpoint(memory_id: MemoryIdPath, context: PersonalContext)
     )
 
 
-@router.patch("/{memory_id}", response_model=MemoryResponse, responses=api_error_responses(404, 409, 422))
+@router.patch(
+    "/{memory_id}",
+    response_model=MemoryResponse,
+    responses=api_error_responses(404, 409, 422),
+    dependencies=[authorize(CALLER_OWNED)],
+)
 async def update_memory_endpoint(
     request: MemoryUpdateRequest,
     memory_id: MemoryIdPath,
@@ -279,6 +286,7 @@ async def update_memory_endpoint(
     status_code=status.HTTP_204_NO_CONTENT,
     response_class=Response,
     responses=api_error_responses(404),
+    dependencies=[authorize(CALLER_OWNED)],
 )
 async def delete_memory_endpoint(memory_id: MemoryIdPath, context: PersonalContext) -> Response:
     """Delete a memory and its embedding permanently."""

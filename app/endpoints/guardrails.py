@@ -19,7 +19,7 @@ from fastapi import APIRouter, Depends, Path, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, model_validator
 
 from app.api_errors import ApiError, api_error_responses
-from app.authorization import TENANT_ADMIN, authorize
+from app.authorization import RESOURCE_ACCESS, TENANT_ADMIN, authorize
 from app.endpoints.agent_assignment_routes import AgentAssignmentSpec, agent_assignment_router, allow_assignment_read
 from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.endpoints.resource_models import CatalogResourceBase, ResourceAgentRef
@@ -63,6 +63,7 @@ router = APIRouter(tags=["guardrails"])
 _GUARDRAIL_ADMIN_MESSAGE = "Tenant admin permission required for guardrail changes."
 
 CurrentUser = Annotated[AuthenticatedPrincipal, Depends(get_current_user)]
+GuardrailAdmin = Annotated[AuthenticatedPrincipal, authorize(TENANT_ADMIN, detail=_GUARDRAIL_ADMIN_MESSAGE)]
 
 
 def _guardrail_not_found(guardrail_id: str) -> ApiError:
@@ -340,7 +341,7 @@ async def get_guardrail_models(
     response_model=GuardrailDetail,
     responses=api_error_responses(403, 422),
 )
-async def post_guardrail(request: GuardrailCreateRequest, current_user: CurrentUser) -> GuardrailDetail:
+async def post_guardrail(request: GuardrailCreateRequest, current_user: GuardrailAdmin) -> GuardrailDetail:
     return await _create_guardrail(request, current_user)
 
 
@@ -377,10 +378,9 @@ async def get_guardrail(guardrail_id: GuardrailIdPath, current_user: CurrentUser
     responses=api_error_responses(403, 404, 409, 422),
 )
 async def update_guardrail(
-    request: GuardrailUpdateRequest, guardrail_id: GuardrailIdPath, current_user: CurrentUser
+    request: GuardrailUpdateRequest, guardrail_id: GuardrailIdPath, current_user: GuardrailAdmin
 ) -> GuardrailDetail:
     """Update the tenant's settings, including availability, in one write."""
-    await _require_guardrail_admin(current_user)
     try:
         current = await get_guardrail_setting(guardrail_id)
     except GuardrailNotFoundError:
@@ -418,6 +418,7 @@ async def update_guardrail(
     status_code=status.HTTP_204_NO_CONTENT,
     response_class=Response,
     responses=api_error_responses(403, 404, 409),
+    dependencies=[authorize(RESOURCE_ACCESS)],
 )
 async def remove_guardrail(guardrail_id: GuardrailIdPath, current_user: CurrentUser) -> Response:
     """Archive a workspace guardrail and deactivate every agent instance of it.

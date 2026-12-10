@@ -19,6 +19,7 @@ from pydantic import ValidationError
 from starlette.datastructures import Headers
 
 from app.api_errors import ApiError, api_error_responses, default_error_code
+from app.authorization import RESOURCE_ACCESS, authorize
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.api_errors import knowledge_base_scope_write_error
 from app.endpoints.knowledge_bases.authorization import selected_knowledge_base_operation_scope
@@ -194,6 +195,7 @@ def _cleanup_archive_temps(temp_paths: list[str], temp_dirs: list[str]) -> None:
     response_model=KnowledgeBaseCreateJobResponse,
     responses=api_error_responses(400, 422, 503),
     openapi_extra={"x-agentflow-heavy-route": True},
+    dependencies=[authorize(RESOURCE_ACCESS)],
 )
 async def create_kb_from_files(
     request: Request,

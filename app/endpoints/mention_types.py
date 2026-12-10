@@ -28,7 +28,7 @@ from pydantic import (
 )
 
 from app.api_errors import ApiError, api_error_responses
-from app.authorization import TENANT_ADMIN, authorize
+from app.authorization import READ_ONLY, TENANT_ADMIN, authorize
 from app.endpoints.agent_assignment_routes import (
     AgentAssignmentSpec,
     AgentIdPath,
@@ -102,6 +102,7 @@ _UUID_PATTERN = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 _MENTION_NAME_BODY = MENTION_KEY_PATTERN.removeprefix("^").removesuffix("$")
 
 CurrentUser = Annotated[AuthenticatedPrincipal, Depends(get_current_user)]
+MentionTypeAdmin = Annotated[AuthenticatedPrincipal, authorize(TENANT_ADMIN, detail=_MENTION_TYPE_ADMIN_MESSAGE)]
 Credentials = Annotated[HTTPAuthorizationCredentials | None, Depends(security)]
 # ``system:<name>`` for system types, the lowercase row UUID for custom types.
 MentionTypeId = Annotated[
@@ -554,10 +555,9 @@ async def list_mention_data_objects(
 )
 async def preview_mention_data_object(
     request: Annotated[MentionDataObjectPreviewRequest, Body()],
-    current_user: CurrentUser,
+    current_user: MentionTypeAdmin,
     credentials: Credentials,
 ) -> MentionDataObjectPreviewResponse:
-    await _require_mention_type_admin(current_user)
     await set_request_tool_context(current_user=current_user, credentials=credentials)
     try:
         provider = _get_data_object_provider()
@@ -616,9 +616,8 @@ async def get_mention_type_detail(mention_type_id: MentionTypeIdPath, current_us
     response_model=MentionTypeDetail,
     responses=api_error_responses(403, 404, 409, 422),
 )
-async def create_mention_type(request: MentionTypeCreateRequest, current_user: CurrentUser) -> MentionTypeDetail:
+async def create_mention_type(request: MentionTypeCreateRequest, current_user: MentionTypeAdmin) -> MentionTypeDetail:
     """Create a custom mention type and assign it to ``agent_ids`` atomically: an unknown agent writes nothing."""
-    await _require_mention_type_admin(current_user)
     db = await get_database()
     if await get_mention_type(db, request.name) is not None:
         raise _name_taken(request.name)
@@ -665,10 +664,9 @@ async def create_mention_type(request: MentionTypeCreateRequest, current_user: C
     responses=api_error_responses(403, 404, 409, 422),
 )
 async def update_mention_type(
-    request: MentionTypeUpdateRequest, mention_type_id: MentionTypeIdPath, current_user: CurrentUser
+    request: MentionTypeUpdateRequest, mention_type_id: MentionTypeIdPath, current_user: MentionTypeAdmin
 ) -> MentionTypeDetail:
     """Update a type's definition and catalog availability."""
-    await _require_mention_type_admin(current_user)
     db = await get_database()
     definition = await _require_mention_type(db, mention_type_id)
     if request.definition_fields:
@@ -694,9 +692,8 @@ async def update_mention_type(
     response_class=Response,
     responses=api_error_responses(403, 404, 409),
 )
-async def delete_mention_type(mention_type_id: MentionTypeIdPath, current_user: CurrentUser) -> Response:
+async def delete_mention_type(mention_type_id: MentionTypeIdPath, current_user: MentionTypeAdmin) -> Response:
     """Delete a custom mention type and unassign it from every agent. Saved mentions of it still render."""
-    await _require_mention_type_admin(current_user)
     db = await get_database()
     definition = await _require_mention_type(db, mention_type_id)
     if not _is_custom(definition):
@@ -970,6 +967,7 @@ class MentionHoverResponse(BaseModel):
     "/mentions/hover",
     summary="Mention Hover Detail",
     response_model=MentionHoverResponse,
+    dependencies=[authorize(READ_ONLY)],
 )
 async def mention_hover(
     request: Request,
@@ -1009,6 +1007,7 @@ async def mention_hover(
     "/mentions/resolve",
     summary="Resolve Mention Badges",
     response_model=MentionResolveResponse,
+    dependencies=[authorize(READ_ONLY)],
 )
 async def resolve_mentions(
     request: Request,
