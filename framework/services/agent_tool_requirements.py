@@ -408,7 +408,7 @@ async def sync_agent_tool_requirements(
     disabled before a capability required them; targeted writes reject them.
     """
     if session is None:
-        async with db.async_session_factory() as owned:
+        async with session_scope(db, None) as owned:
             changed = await sync_agent_tool_requirements(db, agent_ids=agent_ids, session=owned)
             await owned.commit()
             return changed
