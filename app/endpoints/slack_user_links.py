@@ -5,10 +5,12 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Any, cast
 
-from fastapi import APIRouter, Depends, HTTPException, Path, status
+from fastapi import APIRouter, Depends, Path
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.api_errors import ApiError
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
+from framework.error_codes import ErrorCode
 from framework.services.admin_audit_log_service import record_audit_event
 from framework.slack.records import SlackUserLinkRecord
 from framework.slack.user_links import (
@@ -30,9 +32,8 @@ async def _require_human_principal(
     current_principal: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
 ) -> AuthenticatedPrincipal:
     if current_principal.principal_kind != "human":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Slack user linking requires an authenticated human principal.",
+        raise ApiError(
+            403, ErrorCode.PERMISSION_DENIED, "Slack user linking requires an authenticated human principal."
         )
     return current_principal
 
@@ -121,11 +122,11 @@ async def start_slack_user_link(
             redirect_uri=request.redirect_uri,
         )
     except SlackUserLinkRedirectUriError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
     except SlackUserLinkConfigurationError as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, str(exc)) from exc
     except (SlackUserLinkError, ValueError) as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
     return SlackUserLinkStartResponse(authorization_url=result.authorization_url, expires_at=result.expires_at)
 
 
@@ -143,15 +144,15 @@ async def complete_slack_user_link(
             redirect_uri=request.redirect_uri,
         )
     except (SlackUserLinkRedirectUriError, SlackUserLinkStateError, ValueError) as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
     except SlackUserLinkConflictError as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
     except SlackUserLinkConfigurationError as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, str(exc)) from exc
     except SlackUserLinkVerificationError as exc:
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+        raise ApiError(502, ErrorCode.SERVER_ERROR, str(exc)) from exc
     except SlackUserLinkError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
 
     item = _link_item(link)
     await record_audit_event(
@@ -179,9 +180,9 @@ async def unlink_current_slack_user(
             slack_team_id=slack_team_id,
         )
     except SlackUserLinkNotFoundError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        raise ApiError(404, ErrorCode.NOT_FOUND, str(exc)) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
 
     row = cast(Any, link)
     await record_audit_event(

@@ -5,14 +5,16 @@ from __future__ import annotations
 from dataclasses import asdict
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, ConfigDict, StrictBool, model_validator
 
+from app.api_errors import ApiError
 from app.authorization import authorize, resource_writer
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.shared import invalidate_tenant_runtime_caches
 from app.endpoints.tool_permissions import require_tool_scope_for_machine
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.error_codes import ErrorCode
 from framework.services.customer_toolkit_service import (
     CustomerToolkitError,
     export_customer_toolkit,
@@ -121,7 +123,7 @@ _TOOLKIT_WRITE_GATE = authorize(resource_writer("tools:write", "tools:admin", "t
 
 def _require_customer_toolkits_enabled() -> None:
     if not customer_toolkits_enabled():
-        raise HTTPException(status_code=403, detail="Customer toolkits are disabled for this deployment.")
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Customer toolkits are disabled for this deployment.")
 
 
 async def _require_toolkit_admin(current_user: AuthenticatedPrincipal) -> None:
@@ -147,7 +149,7 @@ async def validate_toolkit(
             filename=request.filename,
         )
     except CustomerToolkitError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise ApiError(422, ErrorCode.REQUEST_INVALID, str(exc)) from exc
     return preview
 
 
@@ -168,7 +170,7 @@ async def import_toolkit(
             filename=request.filename,
         )
     except CustomerToolkitError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise ApiError(422, ErrorCode.REQUEST_INVALID, str(exc)) from exc
 
     await invalidate_tenant_runtime_caches(tools=True, operation="toolkit import")
 
@@ -202,7 +204,7 @@ async def export_toolkit(
     try:
         payload = await export_customer_toolkit(module_name)
     except CustomerToolkitError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise ApiError(404, ErrorCode.NOT_FOUND, str(exc)) from exc
     return ToolkitExportResponse.model_validate(payload)
 
 
@@ -216,7 +218,7 @@ async def uninstall_toolkit(
     try:
         result = await uninstall_customer_toolkit(module_name, principal=current_user)
     except CustomerToolkitError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise ApiError(404, ErrorCode.NOT_FOUND, str(exc)) from exc
 
     await invalidate_tenant_runtime_caches(tools=True, operation="toolkit uninstall")
     return ToolkitUninstallResponse(module_name=result.module_name, removed_tools=result.removed_tools)

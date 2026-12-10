@@ -6,11 +6,13 @@ import asyncio
 from typing import Literal
 import uuid
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
+from app.api_errors import ApiError, default_error_code
 from config.settings import settings
 from framework.database.connection import validate_tenant_name
+from framework.error_codes import ErrorCode
 from framework.logging.enhanced_logger import get_logger
 from framework.services.slack_integration_service import (
     DEFAULT_SLACK_BOT_ID,
@@ -44,17 +46,17 @@ async def receive_tenant_slack_command(
             secret = await service.get_app_signing_secret(tenant_id=tenant)
             body = await _verified_slack_body(request, signing_secret=secret, tenant_id=tenant)
             if len(body) > 65536:
-                raise HTTPException(413, detail="Slack command body is too large.")
+                raise ApiError(413, ErrorCode.REQUEST_TOO_LARGE, "Slack command body is too large.")
             try:
                 command = parse_slack_command(body)
             except SlackHttpRequestError as exc:
-                raise HTTPException(400, detail=str(exc)) from exc
+                raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
             bot = await service.require_bot(tenant_id=tenant)
             if command.command not in bot.commands:
-                raise HTTPException(400, detail="This command is not configured for this bot.")
+                raise ApiError(400, ErrorCode.BAD_REQUEST, "This command is not configured for this bot.")
             installation = await service.require_enabled_installation(tenant_id=tenant, slack_team_id=command.team_id)
             if str(installation.app_id) != command.api_app_id:
-                raise HTTPException(403, detail="Slack app identity does not match this bot.")
+                raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Slack app identity does not match this bot.")
             if not command.text.strip():
                 return {"response_type": "ephemeral", "text": "Add a message after the command."}
             await queue_slack_turn(
@@ -63,9 +65,9 @@ async def receive_tenant_slack_command(
                 delivery_id=str(command.invocation_id),
             )
     except SlackIntegrationError as exc:
-        raise HTTPException(403, detail="Slack bot is not available for this workspace.") from exc
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Slack bot is not available for this workspace.") from exc
     except TimeoutError as exc:
-        raise HTTPException(503, detail="The Slack request could not be accepted in time.") from exc
+        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "The Slack request could not be accepted in time.") from exc
     return {"response_type": "ephemeral", "text": "Your request has been queued."}
 
 
@@ -86,7 +88,7 @@ async def receive_slack_event(request: Request) -> SlackChallengeResponse | Slac
     if callback_type == "url_verification":
         challenge = payload.get("challenge")
         if not isinstance(challenge, str) or not challenge:
-            raise HTTPException(status_code=400, detail="Slack URL verification challenge is missing.")
+            raise ApiError(400, ErrorCode.BAD_REQUEST, "Slack URL verification challenge is missing.")
         return SlackChallengeResponse(challenge=challenge)
     if callback_type != "event_callback":
         return SlackEventAcknowledgement(ok=True)
@@ -122,7 +124,7 @@ async def receive_tenant_slack_event(
     if callback_type == "url_verification":
         challenge = payload.get("challenge")
         if not isinstance(challenge, str) or not challenge:
-            raise HTTPException(status_code=400, detail="Slack URL verification challenge is missing.")
+            raise ApiError(400, ErrorCode.BAD_REQUEST, "Slack URL verification challenge is missing.")
         return SlackChallengeResponse(challenge=challenge)
     if callback_type != "event_callback":
         return SlackEventAcknowledgement(ok=True)
@@ -154,7 +156,7 @@ def _validated_tenant_path(tenant_id: str) -> str:
     try:
         return validate_tenant_name(tenant_id)
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail="Slack tenant callback route not found.") from exc
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Slack tenant callback route not found.") from exc
 
 
 async def _verified_slack_body(request: Request, *, signing_secret: str | None, tenant_id: str | None = None) -> bytes:
@@ -177,5 +179,5 @@ async def _verified_slack_body(request: Request, *, signing_secret: str | None, 
             event="slack_http_rejected",
             data={"reason": detail, "tenant_id": tenant_id},
         )
-        raise HTTPException(status_code=status_code, detail=response_detail) from exc
+        raise ApiError(status_code, default_error_code(status_code), response_detail) from exc
     return body

@@ -1,8 +1,9 @@
 """Resolve the same verified admin funder for execution and budget management."""
 
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, SecurityScopes
 
+from app.api_errors import ApiError
 from app.endpoints.scope_selection import (
     principal_with_verified_scope,
     resolve_admin_scope_selection,
@@ -13,6 +14,7 @@ from app.middleware.auth0_middleware import get_current_principal, security
 from app.scope_headers import selected_scope_headers_present
 from config import settings as config_settings
 from framework.database.connection import tenant_context
+from framework.error_codes import ErrorCode
 from framework.execution.runtime_partition import bind_request_selected_scope
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.plugins.contracts import ScopeRef
@@ -30,7 +32,9 @@ async def get_execution_principal(
     if not _has_scope_selection(request):
         return current_user
     if current_user.is_runtime_session:
-        raise HTTPException(status_code=403, detail="Runtime session scope cannot be overridden by request headers.")
+        raise ApiError(
+            403, ErrorCode.PERMISSION_DENIED, "Runtime session scope cannot be overridden by request headers."
+        )
     if request is None:
         raise RuntimeError("scope selection headers require a request")
     selected = await resolve_scoped_budget_principal(request, current_user)
@@ -50,7 +54,7 @@ async def get_execution_principal(
         if detail is None:
             raise ValueError("Selected runtime policy is missing")
     except Exception as exc:
-        raise HTTPException(status_code=503, detail="Selected runtime policy could not be resolved.") from exc
+        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Selected runtime policy could not be resolved.") from exc
     return selected.model_copy(
         update={
             "runtime_effective_config": detail["config"],
@@ -67,7 +71,9 @@ async def get_scoped_personal_principal(
     if not _has_scope_selection(request):
         return current_user
     if current_user.is_runtime_session:
-        raise HTTPException(status_code=403, detail="Runtime session scope cannot be overridden by request headers.")
+        raise ApiError(
+            403, ErrorCode.PERMISSION_DENIED, "Runtime session scope cannot be overridden by request headers."
+        )
     if request is None:
         raise RuntimeError("scope selection headers require a request")
     return await resolve_scoped_personal_principal(request, current_user)

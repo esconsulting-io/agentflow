@@ -3,8 +3,9 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Request, Security
+from fastapi import APIRouter, Request, Security
 
+from app.api_errors import ApiError
 from app.authorization import authorize, user_or_machine_scope
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE
@@ -21,6 +22,7 @@ from framework.decisions.jobs import (
     submit_decisions,
 )
 from framework.decisions.models import DecisionResponse, DecisionRetry, DecisionSubmission
+from framework.error_codes import ErrorCode
 
 router = APIRouter(prefix="/llm/decisions", tags=["Decisions"])
 Principal = Annotated[
@@ -40,9 +42,9 @@ async def evaluate_decisions(submission: DecisionSubmission, request: Request, c
     try:
         return await submit_decisions(submission, principal)
     except DecisionConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
     except (ValueError, LookupError) as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise ApiError(422, ErrorCode.REQUEST_INVALID, str(exc)) from exc
     finally:
         current_auth_principal.reset(token)
 
@@ -53,7 +55,7 @@ async def get_decisions(job_id: UUID, request: Request, current_user: Principal)
     try:
         return await decision_status(str(job_id), principal)
     except LookupError as exc:
-        raise HTTPException(status_code=404, detail="Decision operation not found") from exc
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Decision operation not found") from exc
 
 
 @router.get("/requests/{request_id}", response_model=DecisionResponse)
@@ -62,7 +64,7 @@ async def get_decision_request(request_id: UUID, request: Request, current_user:
     try:
         return await decision_status(decision_job_id(str(request_id), principal), principal)
     except LookupError as exc:
-        raise HTTPException(status_code=404, detail="Decision operation not found") from exc
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Decision operation not found") from exc
 
 
 @router.post("/{job_id}/cancel", response_model=DecisionResponse)
@@ -75,7 +77,7 @@ async def cancel_decisions(job_id: UUID, request: Request, current_user: Princip
             await job_store.mark_cancelled(str(job_id), "Decision operation cancelled by its owner")
         return await decision_status(str(job_id), principal)
     except LookupError as exc:
-        raise HTTPException(status_code=404, detail="Decision operation not found") from exc
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Decision operation not found") from exc
 
 
 @router.post("/{job_id}/retry", response_model=DecisionResponse)
@@ -85,11 +87,11 @@ async def retry_decision_items(job_id: UUID, retry: DecisionRetry, request: Requ
     try:
         return await retry_decisions(str(job_id), retry, principal)
     except LookupError as exc:
-        raise HTTPException(status_code=404, detail="Decision operation not found") from exc
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Decision operation not found") from exc
     except DecisionConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise ApiError(422, ErrorCode.REQUEST_INVALID, str(exc)) from exc
     finally:
         current_auth_principal.reset(token)
 
@@ -101,6 +103,6 @@ async def stop_decision_request(request_id: UUID, request: Request, current_user
     try:
         return await cancel_decision_request(str(request_id), principal)
     except LookupError as exc:
-        raise HTTPException(status_code=404, detail="Decision operation not found") from exc
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Decision operation not found") from exc
     finally:
         current_auth_principal.reset(token)

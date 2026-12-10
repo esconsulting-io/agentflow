@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import asyncio
 
-from fastapi import APIRouter, Depends, HTTPException, Path
+from fastapi import APIRouter, Depends, Path
 
+from app.api_errors import ApiError
 from app.authorization import authorize, machine_scope
 from app.endpoints.principal_guards import (
     MACHINE_GOAL_CONTINUATIONS_REQUEST_SCOPE,
@@ -13,6 +14,7 @@ from app.endpoints.principal_guards import (
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from app.schemas.goals import GoalContinuationCallbackRequest, GoalOverviewResponse, goal_overview_response
 from framework.database import clock as database_clock
+from framework.error_codes import ErrorCode
 from framework.goals.conversation_markers import goal_attention_marker_id, visible_goal_attention_marker
 from framework.logging.enhanced_logger import get_logger
 from framework.services.conversation_service import ConversationService
@@ -54,9 +56,9 @@ async def request_goal_continuation(
             raise GoalServiceError("Event wake did not record a continuation request")
         callback_record = wake.record
     except GoalNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise ApiError(404, ErrorCode.NOT_FOUND, str(exc)) from exc
     except GoalServiceError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
     except GoalContinuationFollowUpEnqueueError as exc:
         logger.error(
             "Goal continuation callback could not be queued",
@@ -68,10 +70,7 @@ async def request_goal_continuation(
             },
             exc_info=True,
         )
-        raise HTTPException(
-            status_code=503,
-            detail="Goal continuation callback could not be queued.",
-        ) from exc
+        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Goal continuation callback could not be queued.") from exc
 
     snapshot = callback_record.snapshot
     events, continuations = await asyncio.gather(

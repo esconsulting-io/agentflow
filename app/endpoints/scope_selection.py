@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import json
 
-from fastapi import Depends, HTTPException, Request, status
+from fastapi import Depends, Request
 
+from app.api_errors import ApiError
 from app.endpoints.principal_guards import is_tenant_admin_principal, require_tenant_admin_principal
 from app.endpoints.scope_payload import scope_path_payload
 from app.endpoints.scope_tenant_authorization import require_scope_tenant_mapping
@@ -18,6 +19,7 @@ from app.scope_headers import (
 )
 from config import settings as config_settings
 from framework.budget.contributed_context import resolve_budget_context
+from framework.error_codes import ErrorCode
 from framework.plugins.contracts import (
     PluginProviderUnavailableError,
     ScopePath,
@@ -90,35 +92,26 @@ async def resolve_verified_scope_selection(
     try:
         scope = selected_scope_ref_from_headers(request)
     except IncompleteSelectedScopeHeaders as exc:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"{scope_label} scope headers must identify one complete selected scope.",
+        raise ApiError(
+            403, ErrorCode.PERMISSION_DENIED, f"{scope_label} scope headers must identify one complete selected scope."
         ) from exc
     except InvalidSelectedScopeHeaders as exc:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"{scope_label} scope headers are invalid.",
-        ) from exc
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, f"{scope_label} scope headers are invalid.") from exc
     if scope is None:
         return None
     provider_id = scope.provider
     scope_type = scope.scope_type
     scope_id = scope.scope_id
     if allowed_scope_types is not None and scope_type not in allowed_scope_types:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"{scope_label} scope type is not supported for personal resources.",
+        raise ApiError(
+            403, ErrorCode.PERMISSION_DENIED, f"{scope_label} scope type is not supported for personal resources."
         )
     if expected_scope_id is not None and scope_id != expected_scope_id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Selected scope does not match the authenticated account.",
-        )
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Selected scope does not match the authenticated account.")
     configured_provider = config_settings.AGENTFLOW_SCOPE_RESOLVER_PROVIDER.strip()
     if provider_id != configured_provider:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"{scope_label} scope provider is not configured for this tenant.",
+        raise ApiError(
+            403, ErrorCode.PERMISSION_DENIED, f"{scope_label} scope provider is not configured for this tenant."
         )
 
     plugin_principal = to_plugin_auth_principal(current_user)
@@ -148,14 +141,12 @@ async def resolve_verified_scope_selection(
             path=tuple(segment.ref for segment in scope_path.segments),
         )
     except (PluginProviderNotFoundError, PluginProviderUnavailableError) as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"{scope_label} scope resolution is temporarily unavailable.",
+        raise ApiError(
+            503, ErrorCode.SERVICE_UNAVAILABLE, f"{scope_label} scope resolution is temporarily unavailable."
         ) from exc
     except (TypeError, ValueError) as exc:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"{scope_label} scope is invalid or no longer authorized.",
+        raise ApiError(
+            403, ErrorCode.PERMISSION_DENIED, f"{scope_label} scope is invalid or no longer authorized."
         ) from exc
 
     return provider_id, scope_path
@@ -192,10 +183,7 @@ async def resolve_scoped_personal_principal(
         allowed_scope_types = _PERSONAL_MEMBER_SCOPE_TYPES
         expected_scope_id = current_user.account_id
         if expected_scope_id is None:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Selected scope requires a signed account claim.",
-            )
+            raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Selected scope requires a signed account claim.")
     selection = await resolve_verified_scope_selection(
         request,
         current_user,
@@ -231,15 +219,11 @@ async def resolve_scoped_budget_principal(
             scope_path=scope_path,
         )
     except (PluginProviderNotFoundError, PluginProviderUnavailableError) as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Budget scope resolution is temporarily unavailable.",
+        raise ApiError(
+            503, ErrorCode.SERVICE_UNAVAILABLE, "Budget scope resolution is temporarily unavailable."
         ) from exc
     except (TypeError, ValueError) as exc:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Budget scope is invalid or no longer authorized.",
-        ) from exc
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Budget scope is invalid or no longer authorized.") from exc
 
     return principal_with_verified_scope(
         current_user,

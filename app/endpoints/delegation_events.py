@@ -2,9 +2,10 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Security
+from fastapi import APIRouter, Depends, Security
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
 
+from app.api_errors import ApiError
 from app.authorization import authorize, user_or_machine_scope
 from app.endpoints.cancellation import tenant_admin_cancellation_authority
 from app.endpoints.execution_principal import bind_selected_scope_partition
@@ -12,6 +13,7 @@ from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE, MACHINE_CAN
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.cancellation import OperationCancelled
 from framework.database.errors import DatabaseError
+from framework.error_codes import ErrorCode
 from framework.extensions.delegation_events import (
     DelegatedExecutionTarget,
     DelegationCancellationReceipt,
@@ -73,9 +75,9 @@ async def inspect_event_binding(
     try:
         return await inspect_delegation_event_target(target)
     except PermissionError as exc:
-        raise HTTPException(status_code=404, detail="Delegation event binding was not found.") from exc
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Delegation event binding was not found.") from exc
     except (DelegationEventConflict, OperationCancelled) as exc:
-        raise HTTPException(status_code=409, detail="Delegation event binding is no longer available.") from exc
+        raise ApiError(409, ErrorCode.CONFLICT, "Delegation event binding is no longer available.") from exc
     except (
         DatabaseError,
         ConnectionError,
@@ -84,7 +86,7 @@ async def inspect_event_binding(
         PluginProviderUnavailableError,
         PluginProviderNotFoundError,
     ) as exc:
-        raise HTTPException(status_code=503, detail="Delegation event state is unavailable.") from exc
+        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Delegation event state is unavailable.") from exc
 
 
 @router.post("/deliver", response_model=DelegationEventReceipt)
@@ -98,11 +100,11 @@ async def deliver_event(
             target=request.target, delivery_id=request.delivery_id, event=request.event
         )
     except PermissionError as exc:
-        raise HTTPException(status_code=404, detail="Delegation event binding was not found.") from exc
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Delegation event binding was not found.") from exc
     except DelegationEventConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
     except OperationCancelled as exc:
-        raise HTTPException(status_code=409, detail="Cancellation was requested for this execution.") from exc
+        raise ApiError(409, ErrorCode.CONFLICT, "Cancellation was requested for this execution.") from exc
     except (
         DatabaseError,
         ConnectionError,
@@ -111,7 +113,7 @@ async def deliver_event(
         PluginProviderUnavailableError,
         PluginProviderNotFoundError,
     ) as exc:
-        raise HTTPException(status_code=503, detail="Delegation event delivery is unavailable.") from exc
+        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Delegation event delivery is unavailable.") from exc
 
 
 @router.post("/cancel", response_model=DelegationCancellationReceipt)
@@ -124,8 +126,8 @@ async def cancel_event_binding(
     try:
         return await cancel_delegation_event_target(target, authority=authority)
     except PermissionError as exc:
-        raise HTTPException(status_code=404, detail="Delegation event binding was not found.") from exc
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Delegation event binding was not found.") from exc
     except DelegationEventConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
     except (DatabaseError, ConnectionError, TimeoutError, ValueError) as exc:
-        raise HTTPException(status_code=503, detail="Delegation event cancellation is unavailable.") from exc
+        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Delegation event cancellation is unavailable.") from exc

@@ -12,6 +12,7 @@ import pytest
 
 from app import agent_lab_sessions
 from app.endpoints import agent_lab_evaluations as improvements
+from app.endpoints.eval_run_again import run_again_configurations
 from app.endpoints.shared import AgentRuntimeOverrides
 from framework.database.base import AGENT_LAB_ORIGIN_TYPE, ConversationData
 from framework.evals.judge_contract import capture_judge_contract
@@ -963,7 +964,7 @@ async def test_model_sweep_preserves_draft_identity_and_exact_non_model_settings
             for i, effort in ((1, "low"), (0, "low"), (1, "high"))
         ],
     )
-    configurations, judge, lineage, saved_configuration = await evals._run_again_configurations(request)
+    configurations, judge, lineage, saved_configuration = await run_again_configurations(request)
     assert saved_configuration is None
     assert [c.label for c in configurations] == ["Candidate 2", "Candidate 1", "Candidate 2"]
     assert [c.request_overrides["prompt_blocks"][0]["name"] for c in configurations] == [
@@ -976,10 +977,10 @@ async def test_model_sweep_preserves_draft_identity_and_exact_non_model_settings
     assert judge == {"max_tokens": 4096}
     original.questions[0].candidate_attempts[1].request_overrides["temperature"] = 0
     with pytest.raises(HTTPException, match="Inherited settings cannot run") as incompatible:
-        await evals._run_again_configurations(request)
+        await run_again_configurations(request)
     assert incompatible.value.status_code == 422
     original.questions[0].candidate_attempts[1].request_overrides.pop("temperature")
     request.candidates[0].source_candidate_position = None
     with pytest.raises(HTTPException, match="source draft") as failure:
-        await evals._run_again_configurations(request)
+        await run_again_configurations(request)
     assert failure.value.status_code == 422

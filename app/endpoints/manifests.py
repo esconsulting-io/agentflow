@@ -25,9 +25,10 @@ from __future__ import annotations
 
 from typing import Any, Literal, TypedDict
 
-from fastapi import APIRouter, HTTPException, Path, Security
+from fastapi import APIRouter, Path, Security
 from pydantic import BaseModel, Field
 
+from app.api_errors import ApiError
 from app.endpoints.catalog_scope import get_catalog_inspection_principal
 from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE
 from app.endpoints.shared import get_agent_by_id
@@ -36,6 +37,7 @@ from framework.artifacts import list_artifacts
 from framework.artifacts.action_metadata import resolve_artifact_action_surface
 from framework.artifacts.defaults import ArtifactAutoOpen, get_artifact_runtime_config
 from framework.database.connection import get_database
+from framework.error_codes import ErrorCode
 from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
 from framework.models.approval_models import ApprovalConfig
 from framework.models.enums import ExecutionType
@@ -182,7 +184,7 @@ async def get_agent_manifest(agent_id: str = Path(..., description="The agent id
 def _require_db_agent_id(agent: Agent, name: str) -> str:
     agent_id = getattr(agent, "_db_agent_id", None)
     if not agent_id:
-        raise HTTPException(status_code=404, detail=f"Agent '{name}' not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Agent '{name}' not found")
     return agent_id
 
 

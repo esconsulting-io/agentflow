@@ -11,7 +11,8 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy import delete, func, select, text
 
-from app.endpoints.evals import EvaluationRunCreateRequest, _run_again_configurations
+from app.endpoints.eval_run_again import run_again_configurations
+from app.endpoints.evals import EvaluationRunCreateRequest
 from framework.database.connection import get_database, parse_database_url
 from framework.database.migration_models import Agent, BatchJob, EvaluationRun
 from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn
@@ -117,7 +118,7 @@ async def test_saved_configuration_survives_idempotency_and_rejects_drift_and_re
                 }
             ],
         )
-        configurations, _, _, replay = await _run_again_configurations(request)
+        configurations, _, _, replay = await run_again_configurations(request)
         assert replay["fingerprint"] == saved.fingerprint
         assert replay["captured_at"] == saved.model_dump(mode="json")["captured_at"]
         assert replay["baseline_run_id"] == baseline_id

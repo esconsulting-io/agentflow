@@ -308,8 +308,8 @@ async def test_usage_metrics_slow_overlapping_reports_fail_only_with_a_configure
         assert results == [{name: {"name": name} for name, *_ in specs}] * 5
         assert fake_db.sessions_opened == _USAGE_METRICS_QUERY_CONCURRENCY * 5
     else:
-        assert [(type(result), getattr(result, "status_code", None)) for result in results] == [
-            (HTTPException, 504)
+        assert [(isinstance(result, HTTPException), getattr(result, "status_code", None)) for result in results] == [
+            (True, 504)
         ] * 5
         assert all(result.headers == {"Retry-After": "30"} for result in results)
     assert fake_db.active == 0

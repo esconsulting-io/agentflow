@@ -19,7 +19,6 @@ from pydantic import (
     ConfigDict,
     Field,
     StrictBool,
-    ValidationError,
     computed_field,
 )
 from starlette.requests import Request as StarletteRequest
@@ -41,6 +40,7 @@ from app.endpoints.eval_question_sets import (
     evaluation_question_set_response,
     question_set_input,
 )
+from app.endpoints.eval_run_again import run_again_configurations, run_again_questions
 from app.endpoints.eval_tool_behavior import validate_question_tool_mocks
 from app.endpoints.evaluation_conversations import EvaluationConversationListResponse, list_evaluation_conversations
 from app.endpoints.execution_principal import get_execution_principal
@@ -51,7 +51,6 @@ from app.endpoints.principal_guards import (
 )
 from app.endpoints.request_context import set_request_tool_context
 from app.endpoints.shared import (
-    AgentRuntimeOverrides,
     BaseAgentRequest,
     _existing_chat_response_payload,
     get_agent_registry,
@@ -161,7 +160,6 @@ from framework.extensions.eval_environments import (
     EvalEnvironmentError,
 )
 from framework.listing_cursor import decode_timestamptz_cursor, encode_timestamp_cursor
-from framework.llm.llm_config import LLMGenerationConfig
 from framework.llm.model_registry import (
     is_supported_model,
 )
@@ -190,7 +188,6 @@ from framework.services.evaluation_run_service import (
     EvaluationCandidateAttemptUpdate,
     EvaluationJudgeAttemptUpdate,
     EvaluationModelConfig,
-    EvaluationQuestionInput,
     EvaluationQuestionSetConflictError,
     EvaluationQuestionSetNotFoundError,
     EvaluationReportMetric,
@@ -958,10 +955,10 @@ async def require_tenant_evaluation_run(
     require_user_principal(current_user, detail="Evaluation runs require a user principal.")
     private_preview = await _require_private_preview_access(run_id, current_user)
     if private_preview and not allow_skill_preview:
-        raise HTTPException(409, "Start or recover skill previews from their draft Save panel")
+        raise ApiError(409, ErrorCode.CONFLICT, "Start or recover skill previews from their draft Save panel")
     run = await EvaluationRunService.get_run(run_id=run_id)
     if run is None:
-        raise HTTPException(status_code=404, detail=f"Evaluation run '{run_id}' was not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Evaluation run '{run_id}' was not found")
     return run
 
 
@@ -988,11 +985,13 @@ async def _evaluation_request_lookup(
 ) -> EvaluationRequestLookup:
     require_user_principal(current_user, detail="Evaluation request recovery requires a user principal.")
     if idempotency_key != idempotency_key.strip():
-        raise HTTPException(422, "Use the exact evaluation request key without surrounding whitespace")
+        raise ApiError(
+            422, ErrorCode.REQUEST_INVALID, "Use the exact evaluation request key without surrounding whitespace"
+        )
     retained = await EvaluationRunService.get_request_receipt(caller=current_user, idempotency_key=idempotency_key)
     run_id = retained.run_id if retained is not None else None
     if retained is not None and run_id is None and not retained.cancel_requested:
-        raise HTTPException(409, "The accepted evaluation was removed; its request key cannot be reused")
+        raise ApiError(409, ErrorCode.CONFLICT, "The accepted evaluation was removed; its request key cannot be reused")
     if run_id is not None:
         await _require_private_preview_access(run_id, current_user)
 
@@ -1037,7 +1036,7 @@ async def _require_private_preview_access(run_id: str, principal: AuthenticatedP
     try:
         return await require_private_preview_access(run_id, principal.user_id)
     except (ConversationAccessDenied, CatalogDraftError) as exc:
-        raise HTTPException(404, "Evaluation run was not found") from exc
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Evaluation run was not found") from exc
 
 
 @router.get("/runs/{run_id}/judge-calibration", response_model=RunJudgeCalibration)
@@ -1049,7 +1048,7 @@ async def show_judge_calibration(
     try:
         return await get_run_judge_calibration(run_id)
     except JudgeReviewNotFound as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise ApiError(404, ErrorCode.NOT_FOUND, str(exc)) from exc
 
 
 @router.get("/runs/{run_id}/judge-reviews", response_model=RunJudgeReviews)
@@ -1061,7 +1060,7 @@ async def list_judge_reviews(
     try:
         return await get_run_judge_reviews(run_id)
     except JudgeReviewNotFound as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise ApiError(404, ErrorCode.NOT_FOUND, str(exc)) from exc
 
 
 @router.put("/runs/{run_id}/judge-attempts/{attempt_id}/review", response_model=JudgeReview)
@@ -1075,9 +1074,9 @@ async def review_judge_attempt(
     try:
         return await record_judge_review(run_id, attempt_id, current_user.user_id, body)
     except JudgeReviewNotFound as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise ApiError(404, ErrorCode.NOT_FOUND, str(exc)) from exc
     except JudgeReviewConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
 
 
 async def _require_question_set_editor(
@@ -1086,11 +1085,11 @@ async def _require_question_set_editor(
     """Allow a question set's creator or a tenant admin to edit or delete it; every user may read it."""
     question_set = await EvaluationRunService.get_question_set(question_set_id=question_set_id)
     if question_set is None:
-        raise HTTPException(status_code=404, detail=f"Evaluation question set '{question_set_id}' was not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Evaluation question set '{question_set_id}' was not found")
     if cast(str, question_set.owner_user_id) != current_user.user_id:
         detail = "Only a question set's creator or a tenant admin may change it."
         if not await is_tenant_admin_principal(current_user, detail=detail):
-            raise HTTPException(status_code=403, detail=detail)
+            raise ApiError(403, ErrorCode.PERMISSION_DENIED, detail)
     return question_set
 
 
@@ -1098,12 +1097,11 @@ async def _validate_run_agent(agent_id: str) -> None:
     registry = get_agent_registry()
     result = await registry.get_agents_by_id([agent_id])
     if result.errors_by_id:
-        raise HTTPException(
-            status_code=503,
-            detail="The agent catalog could not validate the requested evaluation agent.",
+        raise ApiError(
+            503, ErrorCode.SERVICE_UNAVAILABLE, "The agent catalog could not validate the requested evaluation agent."
         )
     if result.agents_by_id.get(agent_id) is None:
-        raise HTTPException(status_code=404, detail=f"Evaluation agent was not found: {agent_id}")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Evaluation agent was not found: {agent_id}")
 
 
 async def _evaluation_judge_config(
@@ -1115,16 +1113,13 @@ async def _evaluation_judge_config(
     """
     judge = await get_agent_registry().get_agent_by_name(EVALUATION_JUDGE_AGENT_NAME)
     if judge is None:
-        raise HTTPException(
-            status_code=503,
-            detail="The evaluation judge agent is not available.",
-        )
+        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "The evaluation judge agent is not available.")
     judge_agent_id = getattr(judge, "_db_agent_id", None)
     judge_config = getattr(judge, "config", None)
     judge_llm_config = getattr(judge_config, "llm_config", None)
     judge_model_id = judge_llm_config.get("model") if isinstance(judge_llm_config, dict) else None
     if not isinstance(judge_agent_id, str) or not judge_agent_id or judge_agent_id != judge_agent_id.strip():
-        raise HTTPException(status_code=503, detail="The evaluation judge agent has invalid persisted identity.")
+        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "The evaluation judge agent has invalid persisted identity.")
     if requested is not None:
         return judge_agent_id, EvaluationModelConfig(model_id=requested.model_id, reasoning=requested.reasoning)
     if judge_model_id is None:
@@ -1139,9 +1134,11 @@ async def _evaluation_judge_config(
                 )
             ).model
         except TenantModelPolicyError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            raise ApiError(422, ErrorCode.REQUEST_INVALID, str(exc)) from exc
     if not isinstance(judge_model_id, str) or not judge_model_id or judge_model_id != judge_model_id.strip():
-        raise HTTPException(status_code=503, detail="The evaluation judge agent has an invalid configured model.")
+        raise ApiError(
+            503, ErrorCode.SERVICE_UNAVAILABLE, "The evaluation judge agent has an invalid configured model."
+        )
     configured_reasoning = agent_turn_reasoning(
         judge_llm_config if isinstance(judge_llm_config, dict) else {}, judge_model_id
     )
@@ -1195,9 +1192,10 @@ async def _require_runnable_evaluation_models(
         )
     for model_id in dict.fromkeys(judge_model_ids):
         if (reason := await unavailable_reason(model_id, judge=True)) is not None:
-            raise HTTPException(
-                status_code=422,
-                detail=f"The evaluation judge model '{model_id}' cannot run for this tenant: {reason}",
+            raise ApiError(
+                422,
+                ErrorCode.REQUEST_INVALID,
+                f"The evaluation judge model '{model_id}' cannot run for this tenant: {reason}",
             )
 
 
@@ -2171,7 +2169,7 @@ async def get_evaluation_question_set(
         return evaluation_question_set_response(packaged_question_set)
     question_set = await EvaluationRunService.get_question_set(question_set_id=question_set_id)
     if question_set is None:
-        raise HTTPException(status_code=404, detail=f"Evaluation question set '{question_set_id}' was not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Evaluation question set '{question_set_id}' was not found")
     return evaluation_question_set_response(question_set)
 
 
@@ -2190,9 +2188,9 @@ async def replace_evaluation_question_set(
             expected_updated_at=request.expected_updated_at,
         )
     except EvaluationQuestionSetConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
     if replaced is None:
-        raise HTTPException(status_code=404, detail=f"Evaluation question set '{question_set_id}' was not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Evaluation question set '{question_set_id}' was not found")
     return evaluation_question_set_response(replaced)
 
 
@@ -2209,17 +2207,17 @@ async def save_evaluation_question_set_item(
             current_user, detail="Tenant admin permission required to copy evaluation questions"
         )
     if cast(datetime, current.updated_at) != request.expected_updated_at:
-        raise HTTPException(status_code=409, detail="The question set changed. Reload it before saving.")
+        raise ApiError(409, ErrorCode.CONFLICT, "The question set changed. Reload it before saving.")
     saved = next((item for item in current.questions if item.id == item_id), None)
     if (saved is None) != request.create:
-        raise HTTPException(status_code=409, detail="The question is no longer at the expected saved version.")
+        raise ApiError(409, ErrorCode.CONFLICT, "The question is no longer at the expected saved version.")
     environment = request.question.eval_environment
     if (
         environment is not None
         and (saved is None or environment != saved.eval_environment)
         and eval_environment_registry.get(environment) is None
     ):
-        raise HTTPException(status_code=422, detail="Choose a registered evaluation environment.")
+        raise ApiError(422, ErrorCode.REQUEST_INVALID, "Choose a registered evaluation environment.")
     if saved is None or saved.tool_mocks != [mock.model_dump(mode="json") for mock in request.question.tool_mocks]:
         await validate_question_tool_mocks([request.question])
     try:
@@ -2234,13 +2232,13 @@ async def save_evaluation_question_set_item(
             ),
         )
     except ConversationAccessDenied as exc:
-        raise HTTPException(status_code=404, detail="Source conversation not found") from exc
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Source conversation not found") from exc
     except DatasetSourceChanged as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
     except EvaluationQuestionSetConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
     if result is None:
-        raise HTTPException(status_code=404, detail=f"Evaluation question set '{question_set_id}' was not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Evaluation question set '{question_set_id}' was not found")
     return evaluation_question_set_response(result)
 
 
@@ -2252,120 +2250,8 @@ async def delete_evaluation_question_set(
     await _require_question_set_editor(question_set_id, current_user)
     deleted = await EvaluationRunService.delete_question_set(question_set_id=question_set_id)
     if not deleted:
-        raise HTTPException(status_code=404, detail=f"Evaluation question set '{question_set_id}' was not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Evaluation question set '{question_set_id}' was not found")
     return Response(status_code=204)
-
-
-async def _run_again_questions(request: EvaluationRunCreateRequest) -> list[EvaluationQuestionInput] | None:
-    if request.source_run_id is None:
-        return None
-    source = await EvaluationRunService.get_run(run_id=request.source_run_id)
-    if source is None:
-        raise HTTPException(404, "Original evaluation run was not found")
-    if source.agent_configuration is not None and source.agent_configuration.get("skill_preview") is not None:
-        raise HTTPException(409, "Start or recover skill previews from their draft Save panel")
-    if request.use_current_question_sets:
-        return None
-    if request.question_set_ids != source.question_set_ids:
-        raise HTTPException(422, "Choose the original question sets or omit source_run_id to use different sets")
-    try:
-        return [
-            EvaluationQuestionInput(
-                turns=q.turns,
-                scenario_id=q.scenario_id,
-                eval_environment=q.eval_environment,
-                tool_mocks=q.tool_mocks,
-                tool_effects_mode=q.tool_effects_mode,
-            )
-            for q in source.questions[:: source.trials_per_question]
-        ]
-    except ValidationError as exc:
-        raise HTTPException(
-            409, "Historical questions do not meet the current evaluation contract; create a new question set."
-        ) from exc
-
-
-async def _run_again_configurations(
-    request: EvaluationRunCreateRequest,
-) -> tuple[list[EvaluationModelConfig], dict[str, Any] | None, dict[str, Any] | None, dict[str, Any] | None]:
-    source = await EvaluationRunService.get_run(run_id=request.source_run_id) if request.source_run_id else None
-    if request.source_run_id and source is None:
-        raise HTTPException(404, "Original evaluation run was not found")
-    originals = (
-        {
-            attempt.candidate_position: attempt
-            for question in source.questions
-            for attempt in question.candidate_attempts
-        }
-        if source is not None
-        else {}
-    )
-    configurations = []
-    source_link = (
-        EvaluationLabRunLink.model_validate(source.source_evaluation)
-        if source is not None and getattr(source, "source_evaluation", None)
-        else None
-    )
-    linked_candidates = []
-    for candidate in request.candidates:
-        original = originals.get(candidate.source_candidate_position)
-        if candidate.source_candidate_position is not None and (
-            original is None or original.agent_id != request.agent_id
-        ):
-            raise HTTPException(422, "The source configuration must belong to this run and agent")
-        if original is not None:
-            inherited = {
-                **(original.request_overrides if original.request_overrides is not None else {}),
-                "model": candidate.model_id,
-                "reasoning": candidate.reasoning,
-            }
-            try:
-                AgentRuntimeOverrides.model_validate(
-                    {key: value for key, value in inherited.items() if key in AgentRuntimeOverrides.model_fields}
-                )
-                LLMGenerationConfig.model_validate(
-                    {key: value for key, value in inherited.items() if key in LLMGenerationConfig.model_fields}
-                )
-            except ValueError as exc:
-                raise HTTPException(422, f"Inherited settings cannot run with {candidate.model_id}: {exc}") from exc
-        configurations.append(
-            EvaluationModelConfig(
-                model_id=candidate.model_id,
-                reasoning=candidate.reasoning,
-                request_overrides=original.request_overrides if original is not None else None,
-                label=original.label if original is not None else None,
-            )
-        )
-        if source_link is not None:
-            if candidate.source_candidate_position is None or candidate.source_candidate_position >= len(
-                source_link.candidate_ids
-            ):
-                raise HTTPException(422, "Select the source draft configuration for every model comparison")
-            linked_candidates.append(source_link.candidate_ids[candidate.source_candidate_position])
-    judge_overrides = await EvaluationRunService.get_judge_request_overrides(run_id=source.id) if source else None
-    lineage = None
-    if source_link is not None and source is not None:  # a source link only exists for a loaded source
-        if request.use_current_question_sets or request.question_set_ids != source.question_set_ids:
-            raise HTTPException(422, "Keep the tested question snapshots when comparing Lab models")
-        lineage = source_link.model_copy(
-            update={
-                "candidate_ids": linked_candidates,
-                "baseline_candidate_position": None,
-                "trials_per_question": request.trials_per_question,
-            }
-        ).model_dump(mode="json", exclude_none=True)
-    saved_configuration = None
-    if source is not None and getattr(source, "agent_configuration", None) is not None:
-        saved = EvaluationAgentConfiguration.model_validate(source.agent_configuration)
-        saved_configuration = saved.model_copy(
-            update={
-                "baseline_run_id": saved.baseline_run_id or source.id,
-                "purpose": "comparison",
-                "source_run_id": source.id,
-                "source_candidate_position": None,
-            }
-        ).model_dump(mode="json")
-    return configurations, judge_overrides, lineage, saved_configuration
 
 
 @router.post("/runs", response_model=EvaluationRunResponse, status_code=202)
@@ -2377,11 +2263,11 @@ async def create_evaluation_run(
 ) -> EvaluationRunResponse:
     """Queue every question against the selected agent with each model override."""
     if idempotency_key != idempotency_key.strip():
-        raise HTTPException(status_code=400, detail="Idempotency-Key must not include surrounding whitespace")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "Idempotency-Key must not include surrounding whitespace")
     current_user = await get_execution_principal(http_request, current_user)
     await _validate_run_agent(request.agent_id)
-    snapshot_questions = await _run_again_questions(request)
-    configurations, judge_overrides, lineage, saved_configuration = await _run_again_configurations(request)
+    snapshot_questions = await run_again_questions(request)
+    configurations, judge_overrides, lineage, saved_configuration = await run_again_configurations(request)
     judge_agent_id, judge = await _evaluation_judge_config(request.judge, principal=current_user)
     await _require_runnable_evaluation_models(
         current_user.tenant_name,
@@ -2409,16 +2295,13 @@ async def create_evaluation_run(
             idempotency_key=idempotency_key,
         )
     except EvaluationQuestionSetNotFoundError as exc:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Evaluation question set '{exc.args[0]}' was not found",
-        ) from exc
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Evaluation question set '{exc.args[0]}' was not found") from exc
     except EvalEnvironmentError as exc:
         raise HTTPException(
             status_code=409, detail={"code": "eval_environment_unavailable", "message": str(exc)}
         ) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
     run = await EvaluationRunService.get_run(run_id=run_id)
     if run is None:
         raise RuntimeError(f"Evaluation run '{run_id}' disappeared after queueing")
@@ -2441,8 +2324,8 @@ async def preflight_evaluation_run(
         judge_model_ids=[judge.model_id],
     )
     try:
-        snapshot_questions = await _run_again_questions(request)
-        _, _, lineage, saved_configuration = await _run_again_configurations(request)
+        snapshot_questions = await run_again_questions(request)
+        _, _, lineage, saved_configuration = await run_again_configurations(request)
         expected = (
             saved_configuration["fingerprint"]
             if saved_configuration is not None
@@ -2458,16 +2341,13 @@ async def preflight_evaluation_run(
             else await EvaluationRunService.count_questions(question_set_ids=request.question_set_ids)
         )
     except EvaluationQuestionSetNotFoundError as exc:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Evaluation question set '{exc.args[0]}' was not found",
-        ) from exc
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Evaluation question set '{exc.args[0]}' was not found") from exc
     except EvalEnvironmentError as exc:
         raise HTTPException(
             status_code=409, detail={"code": "eval_environment_unavailable", "message": str(exc)}
         ) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
     slots = question_count * len(request.candidates) * request.trials_per_question
     return EvaluationRunPreflightResponse(
         candidate_slots=slots,
@@ -2558,7 +2438,7 @@ async def _cancel_evaluation_run_for_user(run_id: str, current_user: Authenticat
     try:
         conversation_ids = await EvaluationRunService.cancel_run(run_id=run_id)
     except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
     await bounded_gather(
         *(
             _cancel_evaluation_chat(conversation_id, tenant=current_user.tenant_name)
@@ -2604,7 +2484,7 @@ async def rerun_failed_evaluation_attempts(
     """
     run = await require_tenant_evaluation_run(run_id, current_user, allow_skill_preview=False)
     if idempotency_key != idempotency_key.strip():
-        raise HTTPException(status_code=400, detail="Idempotency-Key must not include surrounding whitespace")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "Idempotency-Key must not include surrounding whitespace")
     current_user = await get_execution_principal(http_request, current_user)
 
     async def admit(sources: list[Any]) -> None:
@@ -2624,7 +2504,7 @@ async def rerun_failed_evaluation_attempts(
             idempotency_key=idempotency_key,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
     return EvaluationBulkActionResponse(
         run_id=run_id, kind="rerun_failed", count=len(attempt_ids), attempt_ids=attempt_ids
     )
@@ -2660,7 +2540,7 @@ async def rejudge_evaluation_attempts(
     """
     run = await require_tenant_evaluation_run(run_id, current_user, allow_skill_preview=False)
     if idempotency_key != idempotency_key.strip():
-        raise HTTPException(status_code=400, detail="Idempotency-Key must not include surrounding whitespace")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "Idempotency-Key must not include surrounding whitespace")
     current_user = await get_execution_principal(http_request, current_user)
     judge = _rejudge_config(run, request)
 
@@ -2685,7 +2565,7 @@ async def rejudge_evaluation_attempts(
             idempotency_key=idempotency_key,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
     return EvaluationBulkActionResponse(
         run_id=run_id, kind="rejudge", count=len(judge_attempt_ids), attempt_ids=judge_attempt_ids
     )
@@ -2703,14 +2583,14 @@ async def rerun_evaluation_candidate_attempt(
 ) -> EvaluationRunResponse:
     run = await require_tenant_evaluation_run(run_id, current_user, allow_skill_preview=False)
     if idempotency_key != idempotency_key.strip():
-        raise HTTPException(status_code=400, detail="Idempotency-Key must not include surrounding whitespace")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "Idempotency-Key must not include surrounding whitespace")
     current_user = await get_execution_principal(http_request, current_user)
     source = next(
         (attempt for question in run.questions for attempt in question.candidate_attempts if attempt.id == attempt_id),
         None,
     )
     if source is None:
-        raise HTTPException(status_code=404, detail=f"Evaluation candidate attempt '{attempt_id}' was not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Evaluation candidate attempt '{attempt_id}' was not found")
     await _require_runnable_candidate_reruns(current_user.tenant_name, run, [source], principal=current_user)
     try:
         await EvaluationRunService.rerun_candidate_attempt(
@@ -2720,7 +2600,7 @@ async def rerun_evaluation_candidate_attempt(
             idempotency_key=idempotency_key,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
     return await _evaluation_run_response(await require_tenant_evaluation_run(run_id, current_user))
 
 
@@ -2734,11 +2614,11 @@ async def rerun_evaluation_question(
 ) -> EvaluationRunResponse:
     run = await require_tenant_evaluation_run(run_id, current_user, allow_skill_preview=False)
     if idempotency_key != idempotency_key.strip():
-        raise HTTPException(status_code=400, detail="Idempotency-Key must not include surrounding whitespace")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "Idempotency-Key must not include surrounding whitespace")
     current_user = await get_execution_principal(http_request, current_user)
     question = next((item for item in run.questions if item.id == question_id), None)
     if question is None:
-        raise HTTPException(status_code=404, detail=f"Evaluation question '{question_id}' was not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Evaluation question '{question_id}' was not found")
     await _require_runnable_candidate_reruns(
         current_user.tenant_name,
         run,
@@ -2753,7 +2633,7 @@ async def rerun_evaluation_question(
             idempotency_key=idempotency_key,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
     return await _evaluation_run_response(await require_tenant_evaluation_run(run_id, current_user))
 
 
@@ -2769,7 +2649,7 @@ async def rerun_evaluation_judge_attempt(
 ) -> EvaluationRunResponse:
     run = await require_tenant_evaluation_run(run_id, current_user, allow_skill_preview=False)
     if idempotency_key != idempotency_key.strip():
-        raise HTTPException(status_code=400, detail="Idempotency-Key must not include surrounding whitespace")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "Idempotency-Key must not include surrounding whitespace")
     current_user = await get_execution_principal(http_request, current_user)
     judge = next(
         (
@@ -2782,7 +2662,7 @@ async def rerun_evaluation_judge_attempt(
         None,
     )
     if judge is None:
-        raise HTTPException(status_code=404, detail=f"Evaluation judge attempt '{judge_attempt_id}' was not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Evaluation judge attempt '{judge_attempt_id}' was not found")
     await _require_runnable_evaluation_models(
         current_user.tenant_name,
         principal=current_user,
@@ -2797,7 +2677,7 @@ async def rerun_evaluation_judge_attempt(
             idempotency_key=idempotency_key,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
     return await _evaluation_run_response(await require_tenant_evaluation_run(run_id, current_user))
 
 

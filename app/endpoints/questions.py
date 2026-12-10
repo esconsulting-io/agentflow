@@ -6,10 +6,12 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Path
+from fastapi import APIRouter, Depends, Path
 from pydantic import BaseModel, Field
 
+from app.api_errors import ApiError
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.error_codes import ErrorCode
 from framework.models.question_models import QuestionPermissionError
 from framework.services.nonblocking_questions import answer_nonblocking_question
 from framework.services.question_manager import get_question_manager
@@ -67,12 +69,12 @@ async def respond_to_question(
                 principal=current_user,
             )
     except QuestionPermissionError:
-        raise HTTPException(status_code=403, detail="Not authorized to respond to this question") from None
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Not authorized to respond to this question") from None
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
+        raise ApiError(400, ErrorCode.BAD_REQUEST, str(e)) from e
 
     if not success:
-        raise HTTPException(status_code=404, detail="Question request not found, expired, or already processed")
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Question request not found, expired, or already processed")
 
     return QuestionAnswerReceipt(
         success=True,

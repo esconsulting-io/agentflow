@@ -10,13 +10,15 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, field_validator
 
+from app.api_errors import ApiError
 from app.authorization import TENANT_ADMIN, authorize, scope_or_tenant_admin
 from app.endpoints.principal_guards import BRANDING_WRITE_SCOPE
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
 from framework.database.connection import get_current_tenant
+from framework.error_codes import ErrorCode
 from framework.integrations.web_search import (
     WebSearchProviderUnresolved,
     resolve_web_search_provider,
@@ -149,7 +151,7 @@ async def put_tenant_brand_assets(
     try:
         result = await update_brand_assets(fields, updated_by=current_user.user_id)
     except UnsafeUrlError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from None
+        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from None
 
     return TenantBrandAssetsResponse(**result)
 

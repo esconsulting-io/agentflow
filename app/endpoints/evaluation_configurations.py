@@ -8,10 +8,12 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Path
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
 from starlette.requests import Request
 
+from app.api_errors import ApiError
 from app.authorization import HUMAN_USER, TENANT_ADMIN, authorize
 from app.endpoints import agent_lab as lab, evals
 from app.endpoints.execution_principal import get_execution_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
+from framework.error_codes import ErrorCode
 from framework.evals.run_requests import EvaluationRunCreateRequest
 from framework.extensions.eval_environments import EvalEnvironmentError
 from framework.llm.reasoning import ReasoningConfig
@@ -67,14 +69,16 @@ async def _selected_configuration(
 ) -> tuple[Any, Any, dict[str, Any]]:
     run = await evals.require_tenant_evaluation_run(run_id, current_user)
     if run.agent_configuration is not None and run.agent_configuration.get("skill_preview") is not None:
-        raise HTTPException(409, "Save the skill from its draft before adopting an agent configuration")
+        raise ApiError(409, ErrorCode.CONFLICT, "Save the skill from its draft before adopting an agent configuration")
     if run.source_evaluation is not None:
-        raise HTTPException(409, "Review this agent draft in Lab before creating an improved agent")
+        raise ApiError(409, ErrorCode.CONFLICT, "Review this agent draft in Lab before creating an improved agent")
     if cast(str, run.status) != "completed" or not run.questions:
-        raise HTTPException(409, "Wait for the comparison to finish before selecting a configuration")
+        raise ApiError(409, ErrorCode.CONFLICT, "Wait for the comparison to finish before selecting a configuration")
     configuration = await EvaluationRunService.get_agent_configuration(run_id=run_id)
     if configuration is None:
-        raise HTTPException(409, "This run has no saved agent setup. Run a new baseline before continuing")
+        raise ApiError(
+            409, ErrorCode.CONFLICT, "This run has no saved agent setup. Run a new baseline before continuing"
+        )
     selected = None
     signature = None
     for question in run.questions:
@@ -84,26 +88,30 @@ async def _selected_configuration(
             default=None,
         )
         if attempt is None or attempt.status != "completed":
-            raise HTTPException(409, "The selected configuration must complete every question")
+            raise ApiError(409, ErrorCode.CONFLICT, "The selected configuration must complete every question")
         judge = max(attempt.judge_attempts, key=lambda item: item.attempt_number, default=None)
         if judge is None or judge.status != "completed" or judge.verdict is None:
-            raise HTTPException(409, "Every selected answer must have a verdict before continuing")
+            raise ApiError(409, ErrorCode.CONFLICT, "Every selected answer must have a verdict before continuing")
         if judge.model_id != run.judge_model_id or judge.reasoning != run.judge_reasoning:
-            raise HTTPException(409, "Judge settings changed. Run a new comparison under consistent judging settings")
+            raise ApiError(
+                409,
+                ErrorCode.CONFLICT,
+                "Judge settings changed. Run a new comparison under consistent judging settings",
+            )
         current_signature = (attempt.agent_id, attempt.model_id, attempt.reasoning, attempt.request_overrides)
         if signature is not None and signature != current_signature:
-            raise HTTPException(409, "The selected answers have inconsistent configurations")
+            raise ApiError(409, ErrorCode.CONFLICT, "The selected answers have inconsistent configurations")
         selected, signature = attempt, current_signature
     assert selected is not None
     if selected.model_id is None or selected.agent_id != configuration["agent_id"]:
-        raise HTTPException(409, "The selected answers do not match the saved agent setup")
+        raise ApiError(409, ErrorCode.CONFLICT, "The selected answers do not match the saved agent setup")
     if verify_current:
         try:
             await require_configuration_fingerprint(
                 selected.agent_id, current_user.user_id, configuration["fingerprint"], snapshot=True
             )
         except ValueError as exc:
-            raise HTTPException(409, str(exc)) from exc
+            raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
     return run, selected, configuration
 
 
@@ -170,13 +178,13 @@ async def validate_evaluation_configuration(
     ],
 ) -> evals.EvaluationRunResponse:
     if idempotency_key != idempotency_key.strip():
-        raise HTTPException(400, "Idempotency-Key must not include surrounding whitespace")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "Idempotency-Key must not include surrounding whitespace")
     current_user = await get_execution_principal(http_request, current_user)
     source, attempt, configuration = await _selected_configuration(
         run_id, candidate_position, current_user, verify_current=False
     )
     if set(request.question_set_ids) & set(source.question_set_ids):
-        raise HTTPException(422, "Choose different question sets for this check")
+        raise ApiError(422, ErrorCode.REQUEST_INVALID, "Choose different question sets for this check")
     await evals._require_runnable_evaluation_models(
         current_user.tenant_name,
         principal=current_user,
@@ -215,13 +223,13 @@ async def validate_evaluation_configuration(
             agent_configuration=configuration,
         )
     except EvaluationQuestionSetNotFoundError as exc:
-        raise HTTPException(404, f"Evaluation question set '{exc.args[0]}' was not found") from exc
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Evaluation question set '{exc.args[0]}' was not found") from exc
     except EvalEnvironmentError as exc:
         raise HTTPException(409, detail={"code": "eval_environment_unavailable", "message": str(exc)}) from exc
     except EvaluationConfigurationConflict as exc:
-        raise HTTPException(409, str(exc)) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
     except ValueError as exc:
-        raise HTTPException(422, str(exc)) from exc
+        raise ApiError(422, ErrorCode.REQUEST_INVALID, str(exc)) from exc
     result = await EvaluationRunService.get_run(run_id=result_id)
     if result is None:
         raise RuntimeError("The queued validation run is unavailable")

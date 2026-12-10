@@ -547,7 +547,7 @@ def test_unlink_has_empty_success_and_bot_scoped_not_found_response(monkeypatch,
     if found:
         assert response.content == b""
     else:
-        assert response.json() == {"detail": "Slack user link not found for this bot."}
+        assert _denied_body(response) == ("not_found", "Slack user link not found for this bot.")
 
 
 def test_member_cannot_remove_account_links(monkeypatch):
@@ -627,7 +627,7 @@ def test_slack_provisioning_surfaces_actionable_provider_or_setup_failure(monkey
         json={"redirect_uri": "https://app.example.com/slack/oauth/callback", "bot_username": "assistant"},
     )
     assert response.status_code == status
-    assert response.json() == {"detail": str(error)}
+    assert _denied_body(response)[1] == str(error)
 
 
 @pytest.mark.parametrize("operation", ["read", "authorize", "create"])
@@ -645,10 +645,7 @@ def test_members_cannot_manage_slack_creation_authority_or_create_apps(monkeypat
             json={"redirect_uri": "https://app.example.com/slack/oauth/callback", "bot_username": "assistant"},
         )
     assert response.status_code == 403
-    if operation == "read":
-        assert response.json() == {"detail": _SLACK_ADMIN_DENIED}
-    else:
-        assert _denied_body(response) == ("permission_denied", _SLACK_ADMIN_DENIED)
+    assert _denied_body(response) == ("permission_denied", _SLACK_ADMIN_DENIED)
     factory.assert_not_called()
 
 
@@ -804,8 +801,5 @@ def test_members_cannot_read_or_change_slack_bot_appearance(monkeypatch, operati
     else:
         response = client.put(path + "/icon", files={"image": ("pic.png", b"image", "image/png")})
     assert response.status_code == 403
-    if operation == "appearance_read":
-        assert response.json() == {"detail": _SLACK_ADMIN_DENIED}
-    else:
-        assert _denied_body(response) == ("permission_denied", _SLACK_ADMIN_DENIED)
+    assert _denied_body(response) == ("permission_denied", _SLACK_ADMIN_DENIED)
     factory.assert_not_called()

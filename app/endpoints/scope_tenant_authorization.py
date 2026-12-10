@@ -1,7 +1,7 @@
 """Bind validated external scope ancestry to the authenticated tenant."""
 
-from fastapi import HTTPException
-
+from app.api_errors import ApiError
+from framework.error_codes import ErrorCode
 from framework.plugins.contracts import AuthPrincipal, PluginProviderUnavailableError, ScopeRef
 from framework.plugins.registry import (
     PluginProviderNotFoundError,
@@ -14,8 +14,8 @@ async def require_scope_tenant_mapping(*, principal: AuthPrincipal, path: tuple[
     try:
         await require_tenant_mapping(principal=principal, path=path)
     except (PluginProviderNotFoundError, PluginProviderUnavailableError) as exc:
-        raise HTTPException(status_code=503, detail="Scope tenant mapping is temporarily unavailable.") from exc
+        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Scope tenant mapping is temporarily unavailable.") from exc
     except PermissionError as exc:
-        raise HTTPException(
-            status_code=403, detail="Selected scope is not mapped to the authenticated tenant."
+        raise ApiError(
+            403, ErrorCode.PERMISSION_DENIED, "Selected scope is not mapped to the authenticated tenant."
         ) from exc

@@ -12,6 +12,7 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.responses import Response
 
+from app.api_errors import ApiError, default_error_code
 from app.auth_failures import auth_rejection
 from app.endpoints.principal_guards import AGENT_IDENTITY_WRITE_SCOPE, BRANDING_WRITE_SCOPE, MACHINE_TENANT_ADMIN_SCOPE
 from app.middleware.auth0_middleware import (
@@ -20,6 +21,7 @@ from app.middleware.auth0_middleware import (
 )
 import config.settings as config_settings
 from framework.budget import BudgetContext
+from framework.error_codes import ErrorCode
 from framework.execution.runtime_session_tokens import RuntimeSessionError
 from framework.identity.authorization import scope_values_include_scope
 from framework.json_types import JsonObject
@@ -45,7 +47,7 @@ class RuntimeAuthRoute(APIRoute):
             try:
                 return await handler(request)
             except RuntimeSessionError as exc:
-                raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+                raise ApiError(exc.status_code, default_error_code(exc.status_code), exc.detail) from exc
 
         return handle
 
@@ -139,10 +141,7 @@ def _http_unavailable_from_provider_error(exc: Exception) -> HTTPException:
     logger.error(
         f"Runtime auth provider configuration failed: {exc}", event="runtime_auth.provider.config_failed", exc_info=exc
     )
-    return HTTPException(
-        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-        detail="Runtime authentication provider is not available.",
-    )
+    return ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Runtime authentication provider is not available.")
 
 
 def _looks_like_provider_configuration_error(exc: Exception) -> bool:
@@ -163,10 +162,7 @@ async def _authenticate_runtime_principal(
     try:
         provider = plugin_registry.get_runtime_auth_provider(provider_id)
     except PluginProviderNotFoundError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(exc),
-        ) from exc
+        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, str(exc)) from exc
 
     token = (body.token or _bearer_token(request) or "").strip() or None
     try:
@@ -197,10 +193,7 @@ async def _authenticate_runtime_principal(
         ) from exc
 
     if principal is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Runtime authentication failed.",
-        )
+        raise ApiError(401, ErrorCode.AUTHENTICATION_REQUIRED, "Runtime authentication failed.")
     return principal
 
 
@@ -217,27 +210,18 @@ def _refresh_principal(
     """Recover refresh authority from a verified, live runtime snapshot."""
 
     if not current_principal.is_runtime_session:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="A live runtime session is required.",
-        )
+        raise ApiError(401, ErrorCode.AUTHENTICATION_REQUIRED, "A live runtime session is required.")
     if current_principal.is_machine:
-        raise HTTPException(status_code=403, detail="Machine runtime sessions require external re-exchange.")
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Machine runtime sessions require external re-exchange.")
     scoped_context = runtime_scoped_context_from_principal(current_principal)
     raw_principal = scoped_context.get("principal")
     if not isinstance(raw_principal, dict):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Runtime session identity is unavailable.",
-        )
+        raise ApiError(401, ErrorCode.AUTHENTICATION_REQUIRED, "Runtime session identity is unavailable.")
     raw_metadata = raw_principal.get("metadata")
     metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
     raw_scopes = raw_principal.get("scopes")
     if not isinstance(raw_scopes, list) or not all(isinstance(scope, str) for scope in raw_scopes):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Runtime session identity is invalid.",
-        )
+        raise ApiError(401, ErrorCode.AUTHENTICATION_REQUIRED, "Runtime session identity is invalid.")
     try:
         principal = AuthPrincipal.model_validate(
             {
@@ -258,16 +242,10 @@ def _refresh_principal(
         )
         session_family = uuid.UUID(str(current_principal.token_claims["session_family"]))
     except (KeyError, TypeError, ValueError) as exc:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Runtime session identity is invalid.",
-        ) from exc
+        raise ApiError(401, ErrorCode.AUTHENTICATION_REQUIRED, "Runtime session identity is invalid.") from exc
     budget_context = current_principal.runtime_budget_context
     if budget_context is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Runtime session budget authority is unavailable.",
-        )
+        raise ApiError(401, ErrorCode.AUTHENTICATION_REQUIRED, "Runtime session budget authority is unavailable.")
     return principal, scoped_context, budget_context, session_family
 
 
@@ -285,9 +263,10 @@ async def exchange_runtime_auth(
             body.scope.to_scope_ref(default_provider=principal.provider) if body.scope is not None else None
         )
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Scope reference values must be non-empty without leading or trailing whitespace.",
+        raise ApiError(
+            400,
+            ErrorCode.BAD_REQUEST,
+            "Scope reference values must be non-empty without leading or trailing whitespace.",
         ) from exc
     (
         tenant_name,
@@ -340,10 +319,7 @@ async def refresh_runtime_auth(
     principal, prior_scoped_context, _prior_budget_context, session_family = _refresh_principal(current_principal)
     raw_scope_path = prior_scoped_context.get("scopePath")
     if not isinstance(raw_scope_path, list):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Runtime session scope authority is unavailable.",
-        )
+        raise ApiError(401, ErrorCode.AUTHENTICATION_REQUIRED, "Runtime session scope authority is unavailable.")
     requested_scope: ScopeRef | None = None
     if raw_scope_path:
         try:
@@ -358,9 +334,8 @@ async def refresh_runtime_auth(
                 }
             ).to_scope_ref(default_provider=principal.provider)
         except (TypeError, ValueError) as exc:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Runtime session scope authority is invalid.",
+            raise ApiError(
+                401, ErrorCode.AUTHENTICATION_REQUIRED, "Runtime session scope authority is invalid."
             ) from exc
 
     (
@@ -378,10 +353,7 @@ async def refresh_runtime_auth(
         require_tenant_mapping=prior_scoped_context.get("tenantMapping") is not None,
     )
     if tenant_name != current_principal.tenant_name:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Runtime session tenant authority changed.",
-        )
+        raise ApiError(401, ErrorCode.AUTHENTICATION_REQUIRED, "Runtime session tenant authority changed.")
     scoped_context = runtime_sessions.build_runtime_scoped_context(
         principal=principal,
         tenant_name=tenant_name,

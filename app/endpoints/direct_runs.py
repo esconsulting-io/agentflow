@@ -58,6 +58,7 @@ from framework.context.tool_context import (
     set_knowledge_bases,
 )
 from framework.database.connection import get_database
+from framework.error_codes import ErrorCode
 from framework.exceptions import ToolExecutionError
 from framework.execution.request_lock import RequestLockUnavailable
 from framework.execution.request_preparation import load_run_memory_capabilities
@@ -107,18 +108,19 @@ def _direct_tool_idempotency_key(request: ToolCallRequest, idempotency_key_heade
     if idempotency_key_header is None:
         return None
     if not idempotency_key_header:
-        raise HTTPException(status_code=422, detail="Idempotency-Key must be a non-empty string")
+        raise ApiError(422, ErrorCode.REQUEST_INVALID, "Idempotency-Key must be a non-empty string")
     if not is_unpadded_str(idempotency_key_header):
-        raise HTTPException(status_code=422, detail="Idempotency-Key cannot include leading or trailing whitespace")
+        raise ApiError(422, ErrorCode.REQUEST_INVALID, "Idempotency-Key cannot include leading or trailing whitespace")
     return idempotency_key_header
 
 
 def _reject_direct_tool_non_blocking(request: ToolCallRequest) -> None:
     """Direct tool execution is synchronous; background dispatch belongs to agent tool calls."""
     if "blocking" in request.arguments and request.arguments["blocking"] is not True:
-        raise HTTPException(
-            status_code=400,
-            detail="Direct tool execution only supports blocking=true; omit blocking or set it to true.",
+        raise ApiError(
+            400,
+            ErrorCode.BAD_REQUEST,
+            "Direct tool execution only supports blocking=true; omit blocking or set it to true.",
         )
 
 
@@ -378,7 +380,7 @@ async def run_tool_directly(
             executable=agent,
             resource_name=agent.name,
         ):
-            raise HTTPException(status_code=404, detail=f"Agent with ID '{agent_id}' not found")
+            raise ApiError(404, ErrorCode.NOT_FOUND, f"Agent with ID '{agent_id}' not found")
         tool_owner = agent
         if tool_owner._db_agent_id:
             set_agent_id(tool_owner._db_agent_id)
@@ -418,28 +420,27 @@ async def run_tool_directly(
                     break
 
         if not tool:
-            raise HTTPException(status_code=404, detail=f"Tool '{tool_id}' not found")
+            raise ApiError(404, ErrorCode.NOT_FOUND, f"Tool '{tool_id}' not found")
         if tool_owner is not agent and not resource_is_enabled_by_runtime_decisions(
             resource_decisions,
             resource_type="sub_agent",
             resource_name=tool_owner.name,
             resource_id=str(getattr(tool_owner, "id", None) or tool_owner.name),
         ):
-            raise HTTPException(status_code=404, detail=f"Tool '{tool_id}' not found")
+            raise ApiError(404, ErrorCode.NOT_FOUND, f"Tool '{tool_id}' not found")
         if isinstance(tool, SubAgent):  # The only executable whose role is SUB_AGENT.
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    f"'{tool.name}' is a sub-agent. Use "
-                    f"/api/v1/agents/{agent_id}/sub-agents/{tool.id}/run for direct sub-agent execution."
-                ),
+            raise ApiError(
+                400,
+                ErrorCode.BAD_REQUEST,
+                f"'{tool.name}' is a sub-agent. Use "
+                f"/api/v1/agents/{agent_id}/sub-agents/{tool.id}/run for direct sub-agent execution.",
             )
         if not executable_is_enabled_by_runtime_decisions(
             resource_decisions,
             executable=tool,
             resource_name=tool.name,
         ):
-            raise HTTPException(status_code=404, detail=f"Tool '{tool_id}' not found")
+            raise ApiError(404, ErrorCode.NOT_FOUND, f"Tool '{tool_id}' not found")
 
         try:
             require_tool_runtime_enabled(tool.name)
@@ -457,11 +458,11 @@ async def run_tool_directly(
                 blocking=True,
             )
         except (TypeError, ValueError) as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
         memory_capabilities = await load_run_memory_capabilities(current_user.user_id, current_user)
         # With memory off the memory tools are hidden, here as in agent runs.
         if not memory_capabilities["memory_enabled"] and tool.name in MEMORY_TOOL_NAMES:
-            raise HTTPException(status_code=404, detail=f"Tool '{tool_id}' not found")
+            raise ApiError(404, ErrorCode.NOT_FOUND, f"Tool '{tool_id}' not found")
         memory_policy = effective_memory_policy(
             tool_owner.config.memory_policy,
             None,
@@ -587,7 +588,7 @@ async def run_tool_directly(
                     expected_fingerprints,
                 )
             except AgentToolAuthorityError as exc:
-                raise HTTPException(status_code=409, detail=str(exc)) from exc
+                raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
 
             async def _revalidate_tool_assignment() -> None:
                 # Post-approval recheck: a tool disabled or policy-changed during
@@ -724,7 +725,7 @@ async def run_tool_directly(
             error_info=internal_error_info,
         )
         logger.exception("Error running tool", event="direct_run.tool.failed")
-        raise HTTPException(status_code=500, detail="Internal error") from e
+        raise ApiError(500, ErrorCode.SERVER_ERROR, "Internal error") from e
 
 
 @router.post(

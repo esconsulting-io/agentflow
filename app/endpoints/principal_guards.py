@@ -2,7 +2,9 @@
 
 from fastapi import HTTPException, status
 
+from app.api_errors import ApiError
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.error_codes import ErrorCode
 from framework.identity.authorization import (
     TENANT_ADMIN_SCOPE,
     is_dev_bypass_principal,
@@ -34,10 +36,7 @@ def _machine_has_scope(current_principal: AuthenticatedPrincipal, required_scope
 def require_machine_principal(current_principal: AuthenticatedPrincipal, *, detail: str) -> None:
     """Fail closed unless the authenticated principal is a machine token principal."""
     if not current_principal.is_machine:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=detail,
-        )
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, detail)
 
 
 def require_scoped_machine_principal(
@@ -51,10 +50,7 @@ def require_scoped_machine_principal(
         return
     require_machine_principal(current_principal, detail=detail)
     if not _machine_has_scope(current_principal, required_scope):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Machine token is missing required scope: {required_scope}",
-        )
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, f"Machine token is missing required scope: {required_scope}")
 
 
 def require_user_or_scoped_machine_principal(
@@ -68,10 +64,7 @@ def require_user_or_scoped_machine_principal(
         return
     if current_principal.is_machine and _machine_has_scope(current_principal, required_scope):
         return
-    raise HTTPException(
-        status_code=status.HTTP_403_FORBIDDEN,
-        detail=detail,
-    )
+    raise ApiError(403, ErrorCode.PERMISSION_DENIED, detail)
 
 
 def require_user_or_scoped_machine_principal_any(
@@ -87,19 +80,13 @@ def require_user_or_scoped_machine_principal_any(
         return
     if current_principal.is_machine and any(_machine_has_scope(current_principal, scope) for scope in required_scopes):
         return
-    raise HTTPException(
-        status_code=status.HTTP_403_FORBIDDEN,
-        detail=detail,
-    )
+    raise ApiError(403, ErrorCode.PERMISSION_DENIED, detail)
 
 
 def require_user_principal(current_principal: AuthenticatedPrincipal, *, detail: str) -> None:
     """Fail closed unless the authenticated principal is a user token principal."""
     if current_principal.principal_kind != "human":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=detail,
-        )
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, detail)
 
 
 async def require_tenant_admin_principal(current_principal: AuthenticatedPrincipal, *, detail: str) -> None:
@@ -116,7 +103,7 @@ async def require_tenant_admin_principal(current_principal: AuthenticatedPrincip
     """
     if principal_is_tenant_admin(current_principal):
         return
-    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
+    raise ApiError(403, ErrorCode.PERMISSION_DENIED, detail)
 
 
 async def is_tenant_admin_principal(current_principal: AuthenticatedPrincipal, *, detail: str) -> bool:

@@ -9,11 +9,13 @@ import uuid
 from fastapi import APIRouter, Depends, File, HTTPException, Path, Query, Request, Response, UploadFile
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr, StrictStr, field_validator
 
+from app.api_errors import ApiError, default_error_code
 from app.authorization import TENANT_ADMIN, authorize
 from app.endpoints.principal_guards import require_tenant_admin_principal, require_user_principal
 from app.endpoints.shared import invalidate_agent_runtime_cache
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from config.settings import MAIN_AGENT_NAME, settings
+from framework.error_codes import ErrorCode
 from framework.security.redaction import redact_text
 from framework.services.slack_integration_service import (
     DEFAULT_SLACK_BOT_ID,
@@ -71,9 +73,9 @@ async def _require_link_installation(service: SlackIntegrationService, tenant_id
     try:
         await service.require_enabled_installation(tenant_id=tenant_id, slack_team_id=slack_team_id)
     except SlackInstallationNotFoundError as exc:
-        raise HTTPException(404, detail="Slack workspace installation not found for this bot.") from exc
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Slack workspace installation not found for this bot.") from exc
     except SlackInstallationDisabledError as exc:
-        raise HTTPException(409, detail="Slack workspace installation is disabled.") from exc
+        raise ApiError(409, ErrorCode.CONFLICT, "Slack workspace installation is disabled.") from exc
 
 
 class SlackSettingsResponse(BaseModel):
@@ -168,7 +170,7 @@ async def _save_bot(bot_id: uuid.UUID, body: SlackBotRequest, user: Authenticate
             tenant_id=user.tenant_name, updated_by_user_id=user.user_id, **body.model_dump()
         )
     except ValueError as exc:
-        raise HTTPException(400, detail=str(exc)) from exc
+        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
     appearance = await SlackAppProvisioningService().get_bot_appearance(tenant_id=user.tenant_name, bot_id=bot_id)
     return _bot_response(bot, appearance.display_name)
 
@@ -426,7 +428,7 @@ async def save_slack_settings(
             **updates,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
     await invalidate_agent_runtime_cache("Slack app settings update", raise_on_failure=False)
     return await _settings_response(request, current_user.tenant_name, app_settings, bot_id)
 
@@ -435,7 +437,7 @@ async def _settings_response(
     request: Request, tenant_id: str, app_settings: SlackAppSettings, bot_id: uuid.UUID
 ) -> SlackSettingsResponse:
     if app_settings.agent_id is None and bot_id != DEFAULT_SLACK_BOT_ID:
-        raise HTTPException(404, detail="Slack bot not found.")
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Slack bot not found.")
     return SlackSettingsResponse(
         client_id=app_settings.client_id,
         client_id_configured=app_settings.client_id_configured,
@@ -491,7 +493,7 @@ async def get_slack_health(
         and app_settings.signing_secret_configured
     )
     if app_settings.agent_id is None and bot_id != DEFAULT_SLACK_BOT_ID:
-        raise HTTPException(404, detail="Slack bot not found.")
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Slack bot not found.")
     status = "ok" if configured and enabled_count > 0 and user_links and app_settings.is_active else "misconfigured"
     return SlackHealthResponse(
         status=status,
@@ -537,9 +539,9 @@ async def get_slack_oauth_install_url(
             redirect_uri=redirect_uri,
         )
     except SlackOAuthRedirectUriError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, str(exc)) from exc
     return SlackOAuthInstallUrlResponse(install_url=install_url, state=resolved_state)
 
 
@@ -558,7 +560,7 @@ async def exchange_slack_oauth_code(
             redirect_uri=request.redirect_uri,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
 
     try:
         installation = await service.exchange_oauth_code(
@@ -568,9 +570,9 @@ async def exchange_slack_oauth_code(
             installed_by_user_id=current_user.user_id,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, str(exc)) from exc
     except RuntimeError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise ApiError(502, ErrorCode.SERVER_ERROR, str(exc)) from exc
     await invalidate_agent_runtime_cache("Slack OAuth installation", raise_on_failure=False)
     return _installation_response(installation)
 
@@ -614,7 +616,7 @@ async def save_slack_installation(
             response_metadata={"source": "admin_api"},
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
     await invalidate_agent_runtime_cache("Slack installation update", raise_on_failure=False)
     return _installation_response(installation)
 
@@ -633,7 +635,7 @@ async def set_slack_installation_status(
             is_enabled=request.is_enabled,
         )
     except SlackInstallationNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise ApiError(404, ErrorCode.NOT_FOUND, str(exc)) from exc
     await invalidate_agent_runtime_cache("Slack installation status update", raise_on_failure=False)
     return _installation_response(installation)
 
@@ -650,7 +652,7 @@ async def revoke_slack_installation(
             slack_team_id=slack_team_id,
         )
     except SlackInstallationNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise ApiError(404, ErrorCode.NOT_FOUND, str(exc)) from exc
     await invalidate_agent_runtime_cache("Slack installation revoke", raise_on_failure=False)
 
 
@@ -667,9 +669,9 @@ async def get_slack_installation(
         include_disabled=include_disabled,
     )
     if installation is None:
-        raise HTTPException(status_code=404, detail=f"Slack workspace {slack_team_id!r} is not installed.")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Slack workspace {slack_team_id!r} is not installed.")
     if installation.archived_at is not None and not include_disabled:
-        raise HTTPException(status_code=404, detail=f"Slack workspace {slack_team_id!r} is not installed.")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Slack workspace {slack_team_id!r} is not installed.")
     return _installation_response(installation)
 
 
@@ -685,11 +687,11 @@ async def test_slack_installation(
             slack_team_id=slack_team_id,
         )
     except SlackInstallationNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise ApiError(404, ErrorCode.NOT_FOUND, str(exc)) from exc
     except SlackInstallationDisabledError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
     except SlackIntegrationError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise ApiError(502, ErrorCode.SERVER_ERROR, str(exc)) from exc
     return SlackInstallationTestResponse(
         slack_team_id=result.slack_team_id,
         ok=result.ok,
@@ -734,9 +736,9 @@ async def upsert_slack_user_link(
             linked_by_user_id=current_user.user_id,
         )
     except SlackUserLinkAssignmentConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
     return _user_link_response(link)
 
 
@@ -752,7 +754,7 @@ async def link_current_slack_user(
             tenant_id=current_user.tenant_name, slack_team_id=request.slack_team_id
         )
     except SlackInstallationNotFoundError as exc:
-        raise HTTPException(404, detail=str(exc)) from exc
+        raise ApiError(404, ErrorCode.NOT_FOUND, str(exc)) from exc
     try:
         link = await get_slack_integration_service(bot_id).upsert_user_link(
             tenant_id=current_user.tenant_name,
@@ -764,7 +766,7 @@ async def link_current_slack_user(
             linked_by_user_id=principal_id,
         )
     except SlackUserLinkAssignmentConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
     return _user_link_response(link)
 
 
@@ -778,7 +780,7 @@ async def unlink_slack_user(
         tenant_id=current_user.tenant_name, link_id=link_id, updated_by_user_id=current_user.user_id
     )
     if not changed:
-        raise HTTPException(404, detail="Slack user link not found for this bot.")
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Slack user link not found for this bot.")
     return Response(status_code=204)
 
 
@@ -811,7 +813,7 @@ def _provisioning_http_error(exc: ValueError | SlackProvisioningError) -> HTTPEx
         status_code = 409
     else:
         status_code = 400 if isinstance(exc, ValueError) else 502
-    return HTTPException(status_code, detail=redact_text(str(exc)))
+    return ApiError(status_code, default_error_code(status_code), redact_text(str(exc)))
 
 
 class SlackBotAppearanceRequest(BaseModel):
@@ -828,7 +830,7 @@ async def get_slack_bot_appearance(
     try:
         return await SlackAppProvisioningService().get_bot_appearance(tenant_id=current_user.tenant_name, bot_id=bot_id)
     except ValueError as exc:
-        raise HTTPException(404, detail=str(exc)) from exc
+        raise ApiError(404, ErrorCode.NOT_FOUND, str(exc)) from exc
 
 
 @router.put("/bots/{bot_id}/appearance", response_model=SlackBotAppearance)
@@ -856,7 +858,7 @@ async def set_slack_bot_icon(
 ) -> SlackBotAppearance:
     content = await image.read(MAX_SLACK_ICON_BYTES + 1)
     if len(content) > MAX_SLACK_ICON_BYTES:
-        raise HTTPException(413, detail="Choose an image no larger than 5 MB.")
+        raise ApiError(413, ErrorCode.REQUEST_TOO_LARGE, "Choose an image no larger than 5 MB.")
     try:
         return await SlackAppProvisioningService().set_bot_icon(
             tenant_id=current_user.tenant_name, bot_id=bot_id, user_id=current_user.user_id, content=content
@@ -952,7 +954,7 @@ async def get_workspace_access(
     await _require_link_installation(service, current_user.tenant_name, slack_team_id)
     installation = await service.get_installation(tenant_id=current_user.tenant_name, slack_team_id=slack_team_id)
     if installation is None:
-        raise HTTPException(404, "Slack installation not found.")
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Slack installation not found.")
     return SlackWorkspaceAccessResponse(
         enabled=await SlackWorkspaceAccessService().enabled(tenant_id=current_user.tenant_name, team_id=slack_team_id),
         slack_team_id=slack_team_id,
@@ -970,7 +972,9 @@ async def set_workspace_access(
 ) -> SlackWorkspaceAccessResponse:
     access = await get_workspace_access(slack_team_id, current_user, bot_id)
     if body.enabled and access.missing_scopes:
-        raise HTTPException(409, "Reconnect this Slack bot to verify workspace members and enable workspace access.")
+        raise ApiError(
+            409, ErrorCode.CONFLICT, "Reconnect this Slack bot to verify workspace members and enable workspace access."
+        )
     await SlackWorkspaceAccessService().set_enabled(
         tenant_id=current_user.tenant_name,
         team_id=slack_team_id,

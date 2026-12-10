@@ -9,7 +9,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
-from app.api_errors import ApiError, api_error_handler
+from app.api_errors import ApiError, api_error_handler, default_error_code
 from app.endpoints import integrations
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.connections.key_provider import ConnectionSecretDecryptionError
@@ -103,6 +103,14 @@ def _empty_custom_api_catalog(monkeypatch):
     """Existing first-party endpoint tests do not require a tenant database."""
     service = get_custom_api_integration_service()
     monkeypatch.setattr(service, "list_integrations", AsyncMock(return_value=[]))
+
+
+def _error_message(response) -> str:
+    """The coded body production sends: the status's generic code, the message, and ``detail`` mirroring it."""
+    body = response.json()
+    assert body["code"] == default_error_code(response.status_code)
+    assert body["detail"] == body["message"]
+    return body["message"]
 
 
 def _build_test_app() -> FastAPI:
@@ -367,7 +375,7 @@ def test_list_integrations_rejects_non_admin_user():
     response = client.get("/api/v1/integrations")
 
     assert response.status_code == 403
-    assert response.json() == {"detail": "This endpoint requires a tenant admin principal."}
+    assert _error_message(response) == "This endpoint requires a tenant admin principal."
 
 
 # ---------------------------------------------------------------------------
@@ -633,7 +641,7 @@ def test_create_custom_api_requires_header_for_api_key_auth(monkeypatch):
 
     assert response.status_code == 400
     assert "top-secret" not in response.text
-    assert response.json() == {"detail": "auth.header_name must be a string"}
+    assert _error_message(response) == "auth.header_name must be a string"
 
 
 def test_list_integrations_reports_a_key_split_across_sources_as_unconfigured(monkeypatch):
@@ -1013,7 +1021,7 @@ def test_save_rejects_top_level_non_object_json_without_echoing_secret(monkeypat
     )
 
     assert response.status_code == 400
-    assert response.json() == {"detail": "Request body must be a JSON object."}
+    assert _error_message(response) == "Request body must be a JSON object."
     assert "plaintext-secret" not in response.text
     service.save_integration_credentials.assert_not_called()
 
@@ -1032,7 +1040,7 @@ def test_save_rejects_non_object_credentials_without_echoing_secret(monkeypatch)
     )
 
     assert response.status_code == 400
-    assert response.json() == {"detail": "credentials must be an object mapping field ids to string values."}
+    assert _error_message(response) == "credentials must be an object mapping field ids to string values."
     assert "plaintext-secret" not in response.text
     service.save_integration_credentials.assert_not_called()
 
@@ -1051,7 +1059,7 @@ def test_save_rejects_non_string_credential_without_echoing_secret(monkeypatch):
     )
 
     assert response.status_code == 400
-    assert response.json() == {"detail": "Credential field 'api_key' must be a string."}
+    assert _error_message(response) == "Credential field 'api_key' must be a string."
     assert "plaintext-secret" not in response.text
     service.save_integration_credentials.assert_not_called()
 
@@ -1070,7 +1078,7 @@ def test_save_rejects_unknown_top_level_field_without_echoing_secret(monkeypatch
     )
 
     assert response.status_code == 400
-    assert response.json() == {"detail": "Unsupported request field(s): api_key"}
+    assert _error_message(response) == "Unsupported request field(s): api_key"
     assert "plaintext-secret" not in response.text
     service.save_integration_credentials.assert_not_called()
 
@@ -1089,7 +1097,7 @@ def test_save_redacts_service_error(monkeypatch):
     response = client.put("/api/v1/integrations/perplexity", json={"credentials": {"api_key": "tenant-pplx"}})
 
     assert response.status_code == 400
-    assert response.json() == {"detail": "provider rejected api_key=[REDACTED]"}
+    assert _error_message(response) == "provider rejected api_key=[REDACTED]"
     assert "plaintext-secret" not in response.text
 
 
@@ -1118,9 +1126,9 @@ def test_save_native_integration_rejects_external_key_storage(monkeypatch):
     response = client.put(f"/api/v1/integrations/{_NATIVE_PROVIDER_ID}", json={"credentials": {}})
 
     assert response.status_code == 400
-    assert response.json() == {
-        "detail": f"Integration '{_NATIVE_PROVIDER_ID}' does not support credential updates through this endpoint."
-    }
+    assert _error_message(response) == (
+        f"Integration '{_NATIVE_PROVIDER_ID}' does not support credential updates through this endpoint."
+    )
     service.save_integration_credentials.assert_not_called()
 
 
@@ -1222,7 +1230,7 @@ def test_test_integration_rejects_unsaved_credentials_it_cannot_use(monkeypatch,
     response = client.post(f"/api/v1/integrations/{integration_id}/test", json={"credentials": credentials})
 
     assert response.status_code == 422
-    assert response.json() == {"detail": detail}
+    assert _error_message(response) == detail
     assert "unsaved-secret-value" not in response.text
     probe.assert_not_called()
 
@@ -1637,9 +1645,9 @@ def test_test_managed_oauth_uses_only_declared_requester_probe(monkeypatch, mode
         assert response.json() == {"ok": False, "error": "Slack app credentials are not configured."}
     elif mode == "undeclared_managed":
         assert response.status_code == 400
-        assert response.json() == {
-            "detail": "Managed OAuth integration 'requester_managed' does not support connection tests."
-        }
+        assert _error_message(response) == (
+            "Managed OAuth integration 'requester_managed' does not support connection tests."
+        )
     else:
         assert response.status_code == 200
         assert response.json() == {"ok": True, "error": None}
@@ -1790,9 +1798,9 @@ def test_install_native_integration_unexpected_failure_returns_safe_500(
     response = client.post(f"/api/v1/integrations/{_NATIVE_PROVIDER_ID}/install")
 
     assert response.status_code == 500
-    assert response.json() == {
-        "detail": "Installation could not be confirmed. Refresh integration status before starting another install."
-    }
+    assert _error_message(response) == (
+        "Installation could not be confirmed. Refresh integration status before starting another install."
+    )
     assert secret not in response.text
     integrations.tool_registry.invalidate_tenant_state.assert_called_once()
     invalidate_registry.assert_awaited_once()
@@ -1814,9 +1822,9 @@ def test_install_native_integration_failure_keeps_safe_response_when_cache_inval
     response = client.post(f"/api/v1/integrations/{_NATIVE_PROVIDER_ID}/install")
 
     assert response.status_code == 500
-    assert response.json() == {
-        "detail": "Installation could not be confirmed. Refresh integration status before starting another install."
-    }
+    assert _error_message(response) == (
+        "Installation could not be confirmed. Refresh integration status before starting another install."
+    )
     integrations.tool_registry.invalidate_tenant_state.assert_called_once()
     invalidate_registry.assert_awaited_once()
 
@@ -1829,9 +1837,9 @@ def test_install_external_key_integration_rejects_catalog_install(monkeypatch):
     response = client.post("/api/v1/integrations/perplexity/install")
 
     assert response.status_code == 400
-    assert response.json() == {
-        "detail": "Integration 'perplexity' is configured by saving credentials, not catalog install."
-    }
+    assert _error_message(response) == (
+        "Integration 'perplexity' is configured by saving credentials, not catalog install."
+    )
 
 
 def test_install_slack_rejects_catalog_install(monkeypatch):
@@ -1842,7 +1850,7 @@ def test_install_slack_rejects_catalog_install(monkeypatch):
     response = client.post("/api/v1/integrations/slack_agent/install")
 
     assert response.status_code == 400
-    assert response.json() == {"detail": "Integration 'slack_agent' is managed through its dedicated OAuth endpoints."}
+    assert _error_message(response) == "Integration 'slack_agent' is managed through its dedicated OAuth endpoints."
 
 
 def test_install_unknown_integration_returns_404(monkeypatch):
@@ -1853,7 +1861,7 @@ def test_install_unknown_integration_returns_404(monkeypatch):
     response = client.post("/api/v1/integrations/not_an_integration/install")
 
     assert response.status_code == 404
-    assert response.json() == {"detail": "Unknown integration id 'not_an_integration'."}
+    assert _error_message(response) == "Unknown integration id 'not_an_integration'."
 
 
 # ---------------------------------------------------------------------------
@@ -1891,7 +1899,7 @@ def test_delete_unknown_integration_returns_404(monkeypatch):
     response = client.delete("/api/v1/integrations/nope")
 
     assert response.status_code == 404
-    assert response.json() == {"detail": "Unknown integration id 'nope'."}
+    assert _error_message(response) == "Unknown integration id 'nope'."
     service.delete_integration.assert_not_called()
 
 
@@ -1906,9 +1914,9 @@ def test_delete_native_integration_rejects_external_key_storage(monkeypatch):
     response = client.delete(f"/api/v1/integrations/{_NATIVE_PROVIDER_ID}")
 
     assert response.status_code == 400
-    assert response.json() == {
-        "detail": f"Integration '{_NATIVE_PROVIDER_ID}' does not support credential updates through this endpoint."
-    }
+    assert _error_message(response) == (
+        f"Integration '{_NATIVE_PROVIDER_ID}' does not support credential updates through this endpoint."
+    )
     service.delete_integration.assert_not_called()
 
 
@@ -1951,7 +1959,7 @@ def test_only_true_custom_api_revision_conflicts_return_409(
     assert response.status_code == (409 if revision_conflict else 500)
     assert "never-expose-this-secret" not in response.text
     if revision_conflict:
-        assert response.json() == {"detail": "Integration revision conflict: expected 1, found 2"}
+        assert _error_message(response) == "Integration revision conflict: expected 1, found 2"
     call = getattr(service, service_method).await_args.kwargs
     assert call["actor_principal_kind"] == "human"
 

@@ -3,18 +3,20 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials
 import jwt
 from microsoft_teams.api import MessageActivity
 from pydantic import ValidationError
 
+from app.api_errors import ApiError
 from app.authorization import HUMAN_USER, TENANT_ADMIN, authorize
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
 from app.teams_operations import current_user_email, enroll_current_user, get_bot, save_bot
 from framework.database.connection import tenant_context, validate_tenant_name
 from framework.database.errors import ConstraintViolation
+from framework.error_codes import ErrorCode
 from framework.teams.client import require_connector_url, validate_activity_token
 from framework.teams.events import normalize_teams_channel_message
 from framework.teams.jobs import TeamsTurnJob, queue_teams_turn
@@ -71,7 +73,7 @@ async def put_bot(
     try:
         bot_id = await save_bot(payload)
     except ConstraintViolation as exc:
-        raise HTTPException(409, "This Microsoft app is already assigned to another agent.") from exc
+        raise ApiError(409, ErrorCode.CONFLICT, "This Microsoft app is already assigned to another agent.") from exc
     bots = await list_bots(agent_id=payload.agent_id, principal_id=current_user.user_id)
     bot = next(bot for bot in bots if bot.id == bot_id)
     bot.account_email = bot.account_email or current_user.email
@@ -104,7 +106,7 @@ async def connect_account(
     try:
         await enroll_current_user(bot_id=bot_id, principal_id=current_user.user_id, email=email)
     except ConstraintViolation as exc:
-        raise HTTPException(409, "This email is already connected to another account.") from exc
+        raise ApiError(409, ErrorCode.CONFLICT, "This email is already connected to another account.") from exc
     return Response(status_code=204)
 
 
@@ -113,39 +115,39 @@ async def receive_activity(tenant_id: str, bot_id: UUID, request: Request) -> Re
     try:
         tenant = validate_tenant_name(tenant_id)
     except ValueError as exc:
-        raise HTTPException(400, "Invalid tenant") from exc
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "Invalid tenant") from exc
     body = await request.body()
     if len(body) > 256_000:
-        raise HTTPException(413, "Teams activity is too large")
+        raise ApiError(413, ErrorCode.REQUEST_TOO_LARGE, "Teams activity is too large")
     try:
         payload = await request.json()
     except ValueError as exc:
-        raise HTTPException(400, "Expected a Teams activity object") from exc
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "Expected a Teams activity object") from exc
     if not isinstance(payload, dict):
-        raise HTTPException(400, "Expected a Teams activity object")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "Expected a Teams activity object")
     scheme, _, bearer = request.headers.get("authorization", "").partition(" ")
     if scheme.lower() != "bearer" or not bearer:
-        raise HTTPException(401, "Microsoft authentication is required")
+        raise ApiError(401, ErrorCode.AUTHENTICATION_REQUIRED, "Microsoft authentication is required")
     async with tenant_context(tenant):
         bot = await get_bot(bot_id)
         try:
             service_url = require_connector_url(payload.get("serviceUrl", ""))
             await validate_activity_token(bot.client_id, bearer, payload["serviceUrl"])
         except (jwt.InvalidTokenError, ValueError, TypeError) as exc:
-            raise HTTPException(401, "Microsoft activity authentication failed") from exc
+            raise ApiError(401, ErrorCode.AUTHENTICATION_REQUIRED, "Microsoft activity authentication failed") from exc
         if payload.get("type") != "message":
             return Response(status_code=202)
         try:
             activity = MessageActivity.model_validate(payload).model_dump(mode="json", by_alias=True, exclude_none=True)
         except ValidationError as exc:
-            raise HTTPException(400, "Invalid Teams message activity") from exc
+            raise ApiError(400, ErrorCode.BAD_REQUEST, "Invalid Teams message activity") from exc
         message = normalize_teams_channel_message(
             activity,
             tenant_id=bot.microsoft_tenant_id,
             bot_account_id=f"28:{bot.client_id}",
         )
         if message is None:
-            raise HTTPException(403, "The message does not belong to this Teams bot and tenant")
+            raise ApiError(403, ErrorCode.PERMISSION_DENIED, "The message does not belong to this Teams bot and tenant")
         if not message.mentions_bot and not bot.thread_replies_enabled:
             return Response(status_code=202)
         activity["serviceUrl"] = service_url

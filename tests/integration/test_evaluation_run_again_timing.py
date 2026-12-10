@@ -9,7 +9,7 @@ from fastapi import HTTPException
 import pytest
 from sqlalchemy import delete, update
 
-from app.endpoints.evals import EvaluationRunCreateRequest, _run_again_configurations, _run_again_questions
+from app.endpoints.eval_run_again import run_again_configurations, run_again_questions
 from framework.database.connection import get_async_session
 from framework.database.migration_models import (
     BatchJob,
@@ -22,6 +22,7 @@ from framework.database.migration_models import (
 )
 from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn
 from framework.evals.question_set_persistence import EvaluationQuestionSetInput
+from framework.evals.run_requests import EvaluationRunCreateRequest
 from framework.evals.tool_behavior import EvaluationToolMock
 from framework.llm.reasoning import ReasoningConfig
 from framework.services.evaluation_run_service import EvaluationModelConfig, EvaluationRunService
@@ -77,17 +78,17 @@ async def test_run_again_preserves_frozen_inputs_and_reports_union_of_approval_w
             ],
             max_cost_usd="1.50",
         )
-        frozen = await _run_again_questions(request)
+        frozen = await run_again_questions(request)
         assert frozen == [question]
-        configurations, judge_overrides, lineage, saved_configuration = await _run_again_configurations(request)
+        configurations, judge_overrides, lineage, saved_configuration = await run_again_configurations(request)
         assert lineage is None
         assert saved_configuration is None
         assert configurations[0].request_overrides == config.request_overrides
         assert configurations[0].reasoning.effort == "high"
         assert judge_overrides == config.request_overrides
-        assert await _run_again_questions(request.model_copy(update={"use_current_question_sets": True})) is None
+        assert await run_again_questions(request.model_copy(update={"use_current_question_sets": True})) is None
         with pytest.raises(HTTPException, match="source configuration"):
-            await _run_again_configurations(request.model_copy(update={"agent_id": "another-agent"}))
+            await run_again_configurations(request.model_copy(update={"agent_id": "another-agent"}))
 
         new_id = await EvaluationRunService.create_run(
             **{**args, "candidates": configurations},
@@ -104,7 +105,7 @@ async def test_run_again_preserves_frozen_inputs_and_reports_union_of_approval_w
         unchanged = await EvaluationRunService.get_run(run_id=source_id)
         assert unchanged.max_cost_usd is None and unchanged.status == "queued"
         with pytest.raises(HTTPException, match="Choose the original"):
-            await _run_again_questions(request.model_copy(update={"question_set_ids": ["different-set"]}))
+            await run_again_questions(request.model_copy(update={"question_set_ids": ["different-set"]}))
 
         # Two overlapping gates [0,200s] and [100,240s] wait 240s, not 340s.
         start = datetime(2026, 10, 17, 12, tzinfo=timezone.utc)

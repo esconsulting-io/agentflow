@@ -4,12 +4,14 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
 
+from app.api_errors import ApiError
 from app.authorization import authorize, machine_only_scope
 from app.endpoints.principal_guards import require_scoped_machine_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
+from framework.error_codes import ErrorCode
 from framework.services.outbox_recovery import (
     OutboxRecoveryConflict,
     OutboxRecoveryNotFound,
@@ -23,7 +25,7 @@ OUTBOX_OPERATIONS_SCOPE = "agentflow:outbox:operate"
 
 def _require_operator(principal: AuthenticatedPrincipal) -> None:
     if not principal.is_machine:
-        raise HTTPException(status_code=403, detail="Outbox operations require a machine principal.")
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Outbox operations require a machine principal.")
     require_scoped_machine_principal(
         principal,
         required_scope=OUTBOX_OPERATIONS_SCOPE,
@@ -84,9 +86,9 @@ async def retry_outbox_entry(
             reason=request.reason,
         )
     except OutboxRecoveryNotFound as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise ApiError(404, ErrorCode.NOT_FOUND, str(exc)) from exc
     except OutboxRecoveryConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise ApiError(422, ErrorCode.REQUEST_INVALID, str(exc)) from exc
     return RetryOutboxResponse(id=entry_id)

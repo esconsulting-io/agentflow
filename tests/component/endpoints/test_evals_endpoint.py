@@ -42,6 +42,7 @@ from framework.services.evaluation_run_service import (
     EvaluationAttemptTokens,
     EvaluationJudgeAttemptUpdate,
     EvaluationModelConfig,
+    EvaluationQuestionInput,
     EvaluationReportMetric,
 )
 from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS, TenantLLMService, TenantModelPolicy
@@ -532,7 +533,7 @@ def test_eval_question_set_list_paginates_shared_defaults_before_private_sets(mo
             name=f"Shared {index}",
             eval_environment="demo",
             questions=(
-                evals.EvaluationQuestionInput(
+                EvaluationQuestionInput(
                     turns=[QuestionTurn(question=f"Question {index}", expected_answer=f"Answer {index}")]
                 ),
             ),

@@ -48,6 +48,14 @@ from framework.services.scoped_resource_binding_service import ScopedResourceBin
 from tests.fixtures.settings import user_settings_fixture
 
 
+def _error_message(response) -> str:
+    """The error text of a plain or coded (``ApiError``) body; a coded body's ``detail`` mirrors its ``message``."""
+    body = response.json()
+    if "message" in body:
+        assert body["detail"] == body["message"]
+    return body["detail"]
+
+
 def _replace_provider(kind: ProviderKind, provider_id: str, provider: object) -> None:
     providers = plugin_registry.snapshot()
     plugin_registry.restore({**providers, kind: {**providers[kind], provider_id: provider}})
@@ -110,7 +118,7 @@ async def test_signed_customer_session_cannot_discover_or_execute_admin_only_age
             },
         )
         assert denied.status_code == 403, denied.text
-        assert denied.json() == {"detail": "Tenant admin permission required for this agent."}
+        assert _error_message(denied) == "Tenant admin permission required for this agent."
     execute.assert_not_called()
 
 
@@ -1815,7 +1823,7 @@ async def test_inherited_agent_policy_reaches_runtime_catalog_and_direct_chat(
                     headers=headers,
                 )
                 assert denied.status_code == 404, (route, denied.text)
-                assert denied.json() == {"detail": f"Agent with ID '{agent_id}' not found"}
+                assert _error_message(denied) == f"Agent with ID '{agent_id}' not found"
             denied_child = await client.post(
                 f"/api/v1/agents/{parent_id}/sub-agents/{agent_id}/run",
                 json={"message": "test", "message_id": str(uuid.uuid4()), "stream": False},

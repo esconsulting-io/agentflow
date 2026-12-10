@@ -7,6 +7,7 @@ from uuid import uuid4
 import pytest
 
 from app.endpoints import agent_lab_post_promotion, evals
+from app.endpoints.eval_run_again import run_again_questions
 from framework.agents.configuration_service import AgentConfigurationService
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_database
@@ -118,7 +119,7 @@ async def test_repeated_trials_persist_fresh_slots_replay_and_retain_every_promo
         ],
         max_cost_usd="0.50",
     )
-    frozen = await evals._run_again_questions(request)
+    frozen = await run_again_questions(request)
     assert frozen == questions
     contract = capture_judge_contract(
         instructions=evals.JUDGE_INSTRUCTIONS,

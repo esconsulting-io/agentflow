@@ -10,17 +10,22 @@ from __future__ import annotations
 import asyncio
 from typing import Literal
 
-from fastapi import APIRouter, Body, Depends, Header, HTTPException, status
+from fastapi import APIRouter, Body, Depends, Header, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from app.api_errors import ApiError
 from app.authorization import authorize, machine_only_scope, machine_scope
-from app.endpoints.principal_guards import require_scoped_machine_principal, require_tenant_admin_principal
+from app.endpoints.principal_guards import (
+    require_scoped_machine_principal,
+    require_tenant_admin_principal,
+)
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from config.settings import settings
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.database.tenant_provisioning_jobs import enqueue_provisioning, provisioning_operation_status
 from framework.database.tenant_provisioning_state import ProvisioningBusy
+from framework.error_codes import ErrorCode
 
 router = APIRouter(tags=["tenant"])
 internal_router = APIRouter(prefix="/internal", tags=["tenant"])
@@ -96,9 +101,8 @@ async def provision_tenant(
     """Create, migrate, and bootstrap the authenticated tenant database."""
 
     if tenant != current_principal.tenant_name:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Tenant provisioning target must match the authenticated tenant.",
+        raise ApiError(
+            403, ErrorCode.PERMISSION_DENIED, "Tenant provisioning target must match the authenticated tenant."
         )
 
     provisioner = TenantProvisioner()
@@ -124,8 +128,8 @@ async def provision_tenant(
                 if receipt["status"] == "completed":
                     return TenantProvisionResponse.model_validate(receipt["result"])
                 if receipt["status"] == "failed":
-                    raise HTTPException(
-                        status_code=503, detail="Tenant provisioning failed", headers={"Location": location}
+                    raise ApiError(
+                        503, ErrorCode.SERVICE_UNAVAILABLE, "Tenant provisioning failed", headers={"Location": location}
                     )
                 await asyncio.sleep(1)
         result = await provisioner.provision_tenant(
@@ -135,9 +139,9 @@ async def provision_tenant(
             provision_s3_bucket=request.provision_s3_bucket,
         )
     except ProvisioningBusy as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from None
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from None
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
+        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from None
 
     return TenantProvisionResponse(**result)
 
@@ -166,17 +170,16 @@ async def get_tenant_provisioning_status(
         )
 
     if tenant != current_principal.tenant_name:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Tenant provisioning status target must match the authenticated tenant.",
+        raise ApiError(
+            403, ErrorCode.PERMISSION_DENIED, "Tenant provisioning status target must match the authenticated tenant."
         )
 
     try:
         database_exists, provisioned = await TenantProvisioner().provisioning_status(tenant)
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
+        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from None
     except RuntimeError as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from None
+        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, str(exc)) from None
 
     return TenantProvisionStatusResponse(
         tenant=tenant,
@@ -196,13 +199,13 @@ async def get_provisioning_operation(
         detail="Provisioning operations require scoped machine authority.",
     )
     if tenant != current_principal.tenant_name:
-        raise HTTPException(
-            status_code=403, detail="Provisioning operation target must match the authenticated tenant."
+        raise ApiError(
+            403, ErrorCode.PERMISSION_DENIED, "Provisioning operation target must match the authenticated tenant."
         )
     try:
         return TenantProvisionOperationResponse(**await provisioning_operation_status(TenantProvisioner(), tenant))
     except LookupError:
-        raise HTTPException(status_code=404, detail="No asynchronous provisioning operation exists.") from None
+        raise ApiError(404, ErrorCode.NOT_FOUND, "No asynchronous provisioning operation exists.") from None
 
 
 @internal_router.delete(
@@ -220,26 +223,22 @@ async def deprovision_tenant(
     """Delete the authenticated tenant bucket and database after an exact confirmation."""
 
     if tenant != current_principal.tenant_name:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Tenant deprovisioning target must match the authenticated tenant.",
+        raise ApiError(
+            403, ErrorCode.PERMISSION_DENIED, "Tenant deprovisioning target must match the authenticated tenant."
         )
     if request.confirm_tenant != tenant:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="confirm_tenant must exactly match the tenant path parameter.",
-        )
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "confirm_tenant must exactly match the tenant path parameter.")
 
     provisioner = TenantProvisioner()
     try:
         result = await provisioner.deprovision_tenant(tenant=tenant, force=request.force)
     except ProvisioningBusy as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from None
+        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from None
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
+        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from None
 
     if not result.resources_deleted:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenant database not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Tenant database not found")
     return TenantDeprovisionResponse(
         tenant=result.tenant,
         database_dropped=result.database_dropped,

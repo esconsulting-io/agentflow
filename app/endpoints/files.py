@@ -9,10 +9,12 @@ from pathlib import PurePath
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 
+from app.api_errors import ApiError
 from app.endpoints.batch_helpers import submit_async_operation
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.batch.models import CompletionRequest, OperationItemModel, OperationJobResponse
 from framework.batch.upload_parser import UploadFileFormat, parse_upload_file
+from framework.error_codes import ErrorCode
 from framework.logging.enhanced_logger import get_logger
 
 router = APIRouter(
@@ -88,23 +90,23 @@ async def submit_uploaded_batch_file(
 
     # Check file size
     if len(content_bytes) > MAX_FILE_SIZE:
-        raise HTTPException(
-            status_code=413, detail=f"File too large. Maximum size: {MAX_FILE_SIZE / 1024 / 1024:.0f}MB"
+        raise ApiError(
+            413, ErrorCode.REQUEST_TOO_LARGE, f"File too large. Maximum size: {MAX_FILE_SIZE / 1024 / 1024:.0f}MB"
         )
 
     try:
         items_raw = parse_upload_file(content_bytes.decode("utf-8-sig"), file_format=file_format)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
     except RecursionError as exc:  # json nesting deeper than the interpreter's recursion limit: the file is at fault
-        raise HTTPException(status_code=400, detail=f"Failed to parse file: {exc}") from exc
+        raise ApiError(400, ErrorCode.BAD_REQUEST, f"Failed to parse file: {exc}") from exc
 
     if not items_raw:
-        raise HTTPException(status_code=400, detail="No items detected in uploaded file")
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "No items detected in uploaded file")
 
     # Check item count
     if len(items_raw) > MAX_ITEMS_PER_FILE:
-        raise HTTPException(status_code=413, detail=f"Too many items. Maximum: {MAX_ITEMS_PER_FILE:,}")
+        raise ApiError(413, ErrorCode.REQUEST_TOO_LARGE, f"Too many items. Maximum: {MAX_ITEMS_PER_FILE:,}")
 
     # Convert to item models
     items = [OperationItemModel.model_validate(item) for item in items_raw]
@@ -114,16 +116,16 @@ async def submit_uploaded_batch_file(
         try:
             response_format_dict = json.loads(response_format)
         except json.JSONDecodeError as exc:
-            raise HTTPException(status_code=400, detail=f"Invalid response_format JSON: {exc}") from exc
+            raise ApiError(400, ErrorCode.BAD_REQUEST, f"Invalid response_format JSON: {exc}") from exc
 
     fields_list = None
     if fields:
         try:
             parsed_fields = json.loads(fields)
         except json.JSONDecodeError as exc:
-            raise HTTPException(status_code=400, detail=f"Invalid fields JSON: {exc}") from exc
+            raise ApiError(400, ErrorCode.BAD_REQUEST, f"Invalid fields JSON: {exc}") from exc
         if not isinstance(parsed_fields, list):
-            raise HTTPException(status_code=400, detail="fields must be a JSON array")
+            raise ApiError(400, ErrorCode.BAD_REQUEST, "fields must be a JSON array")
         fields_list = parsed_fields
 
     runtime_categories_dict = None
@@ -131,9 +133,9 @@ async def submit_uploaded_batch_file(
         try:
             parsed_runtime_categories = json.loads(runtime_categories)
         except json.JSONDecodeError as exc:
-            raise HTTPException(status_code=400, detail=f"Invalid runtime_categories JSON: {exc}") from exc
+            raise ApiError(400, ErrorCode.BAD_REQUEST, f"Invalid runtime_categories JSON: {exc}") from exc
         if not isinstance(parsed_runtime_categories, dict):
-            raise HTTPException(status_code=400, detail="runtime_categories must be a JSON object")
+            raise ApiError(400, ErrorCode.BAD_REQUEST, "runtime_categories must be a JSON object")
         runtime_categories_dict = parsed_runtime_categories
 
     category_list = None

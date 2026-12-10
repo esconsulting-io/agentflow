@@ -45,11 +45,12 @@ from typing import Annotated, Any, Literal, ParamSpec, TypeVar
 import uuid
 from weakref import WeakKeyDictionary
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, Query, Response
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, PositiveInt, field_validator
 import sqlalchemy as sa
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.api_errors import ApiError
 from app.endpoints.budget import (
     BudgetSubjectResponse,
     _enabled_guardrails,
@@ -107,6 +108,7 @@ from framework.database import PostgreSQLDatabase
 from framework.database.connection import get_database
 from framework.database.errors import DatabaseBusyError
 from framework.database.tenant_registry import sessions_are_admission_leases
+from framework.error_codes import ErrorCode
 from framework.identity.channel_reporting import load_channel_principal_displays
 from framework.identity.display import PrincipalDisplay, load_principal_displays
 from framework.listing_cursor import listing_context
@@ -193,11 +195,8 @@ def _bounded_reporting_read(
             logger.warning(
                 "Cost reporting read timed out", event="usage.reporting.timeout", data={"read": read.__name__}
             )
-            raise HTTPException(
-                status_code=504,
-                detail="Cost reporting is taking too long. Please retry.",
-                headers={"Retry-After": "30"},
-            ) from exc
+            message = "Cost reporting is taking too long. Please retry."
+            raise ApiError(504, ErrorCode.SERVER_ERROR, message, headers={"Retry-After": "30"}) from exc
 
     return bounded
 
@@ -250,11 +249,8 @@ async def _usage_metric_deadline() -> AsyncIterator[None]:
         if not deadline.expired():
             raise
         logger.warning("Usage metrics read timed out", event="usage.metrics.timeout")
-        raise HTTPException(
-            status_code=504,
-            detail="Usage reporting is taking too long. Please retry.",
-            headers={"Retry-After": "30"},
-        ) from exc
+        message = "Usage reporting is taking too long. Please retry."
+        raise ApiError(504, ErrorCode.SERVER_ERROR, message, headers={"Retry-After": "30"}) from exc
 
 
 def _bounded_usage_metric_read(
@@ -1229,7 +1225,7 @@ def _decode_usage_events_cursor(
         if since.tzinfo is None or created_at.tzinfo is None:
             raise ValueError
     except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
-        raise HTTPException(status_code=400, detail="Invalid or mismatched usage-events cursor.") from exc
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "Invalid or mismatched usage-events cursor.") from exc
     return since.astimezone(timezone.utc), created_at.astimezone(timezone.utc), event_id
 
 
@@ -1643,13 +1639,13 @@ async def _admission_diagnostics_response(
             user_ids=user_ids,
         )
     except AuthorityNotEnrolled as exc:
-        raise HTTPException(
-            status_code=503, detail=str(exc), headers={"X-Budget-Authority-Status": "not_enrolled"}
+        raise ApiError(
+            503, ErrorCode.SERVICE_UNAVAILABLE, str(exc), headers={"X-Budget-Authority-Status": "not_enrolled"}
         ) from exc
     except (AuthorityUnavailable, BudgetPolicyNotProvisionedError) as exc:
-        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "30"}) from exc
+        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, str(exc), headers={"Retry-After": "30"}) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
     state, fence = page.funder, page.funder.fence
     can_update_user = "user" in _enabled_guardrails(current_user)
     async with _usage_metric_query_gate(db), db.async_session_factory() as session:
@@ -1899,11 +1895,8 @@ async def get_usage_summary(
     # Cast JSON to text in SQL so the driver cannot round NUMERIC through
     # binary floats before exact money reaches the response serializer.
     if not row["ready"]:
-        raise HTTPException(
-            status_code=503,
-            detail="Historical cost summaries are refreshing. Please retry.",
-            headers={"Retry-After": "30"},
-        )
+        message = "Historical cost summaries are refreshing. Please retry."
+        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, message, headers={"Retry-After": "30"})
     sections = {name: json.loads(value, parse_float=Decimal) for name, value in row.items() if name != "ready"}
     totals_row = sections["totals"][0]
     by_day_rows = sections["by_day"]
@@ -1999,7 +1992,7 @@ async def get_usage_summary(
         try:
             policy = await get_active_budget_policy_in_session(session, policy_id=context.policy_template_id)
         except BudgetPolicyNotProvisionedError as exc:
-            raise HTTPException(503, "Budget policy is not provisioned.") from exc
+            raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Budget policy is not provisioned.") from exc
         user_caps = await user_caps_in_session(session, policy=policy, user_ids=budget_ids)
         cap = resolve_effective_budget_policy(budget_context=context, active_template=policy).document.monthly_cap_usd
     durable_user_spends = {user_id: _money(row["cost_usd"]) for user_id, row in monthly_user_spend_by_id.items()}
@@ -2399,7 +2392,7 @@ async def get_usage_metrics_comparison(
     now = datetime.now(timezone.utc)
     current_since = _resolve_since(range_, now)
     if since != current_since:
-        raise HTTPException(status_code=422, detail="The Usage window does not match the selected range.")
+        raise ApiError(422, ErrorCode.REQUEST_INVALID, "The Usage window does not match the selected range.")
     if range_ == "all":
         return UsageMetricsComparisonResponse(range=range_, since=since, comparison=None)
 
@@ -2424,7 +2417,7 @@ async def get_usage_metrics_comparison(
         raise
     except RuntimeError as exc:
         logger.error("Failed to load usage comparisons", event="usage.metrics.comparison_failed")
-        raise HTTPException(status_code=500, detail="Failed to load usage comparisons") from exc
+        raise ApiError(500, ErrorCode.SERVER_ERROR, "Failed to load usage comparisons") from exc
 
     current = _usage_comparison_values(rows, "current")
     previous = _usage_comparison_values(rows, "previous")
@@ -2502,7 +2495,7 @@ async def get_skill_usage(
         raise
     except RuntimeError as exc:
         logger.error("Failed to load skill usage", event="skill_usage_query_failed")
-        raise HTTPException(status_code=500, detail="Failed to load skill usage") from exc
+        raise ApiError(500, ErrorCode.SERVER_ERROR, "Failed to load skill usage") from exc
     return skill_usage_page(
         results["skill_usage"], range_=range_, since=since, limit=limit, cursor_context=cursor_context
     )
@@ -2772,7 +2765,7 @@ async def get_usage_metrics(
             event="usage_metrics_query_batch_failed",
             data={"error": str(exc)},
         )
-        raise HTTPException(status_code=500, detail="Failed to load usage metrics") from exc
+        raise ApiError(500, ErrorCode.SERVER_ERROR, "Failed to load usage metrics") from exc
     usage_totals_row, *by_model_rows = metric_rows["request_metrics"]
     conversation_activity_row = metric_rows["conversation_activity"]
     tool_totals_row = metric_rows["tool_totals"]
@@ -3224,7 +3217,7 @@ async def get_usage_latency_stages(
             event="usage_latency_stages_query_failed",
             data={"range": range_},
         )
-        raise HTTPException(status_code=500, detail="Failed to load usage latency stages") from exc
+        raise ApiError(500, ErrorCode.SERVER_ERROR, "Failed to load usage latency stages") from exc
 
     return UsageLatencyStagesResponse(
         range=range_,

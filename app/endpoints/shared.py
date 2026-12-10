@@ -25,7 +25,7 @@ from pydantic import (
 from pydantic.json_schema import SkipJsonSchema
 from pydantic_core import InitErrorDetails
 
-from app.api_errors import AGENTFLOW_ERROR_CODE_HEADER
+from app.api_errors import AGENTFLOW_ERROR_CODE_HEADER, ApiError
 from app.endpoints.principal_guards import (
     MACHINE_PROMPT_BLOCK_SYSTEM_SCOPE,
     is_tenant_admin_principal,
@@ -72,6 +72,7 @@ from framework.database.base import (
     ConversationRunData,
     validate_conversation_grant_values,
 )
+from framework.error_codes import ErrorCode
 from framework.execution.completion_callback import validate_callback_url as _validate_callback_url
 from framework.execution.runtime_context import AgentInvocationMode
 from framework.json_types import JsonObject
@@ -664,10 +665,7 @@ def _resolve_agent_db_id(agent: Any, fallback_id: str) -> str:
     if db_agent_id is None:
         return fallback_id
     if not isinstance(db_agent_id, str) or not db_agent_id or db_agent_id != db_agent_id.strip():
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Agent database id must be a non-empty canonical string.",
-        )
+        raise ApiError(500, ErrorCode.SERVER_ERROR, "Agent database id must be a non-empty canonical string.")
     return db_agent_id
 
 
@@ -1816,9 +1814,8 @@ async def invalidate_agent_runtime_cache(
         )
         if not raise_on_failure:
             return
-        raise HTTPException(
-            status_code=500,
-            detail="Integration mutation committed but agent cache invalidation failed",
+        raise ApiError(
+            500, ErrorCode.SERVER_ERROR, "Integration mutation committed but agent cache invalidation failed"
         ) from exc
 
 
@@ -1827,17 +1824,17 @@ async def get_agent_by_id(agent_id: str) -> Agent:
     try:
         validated_agent_id = validate_exact_non_empty_string(agent_id, "agent_id", required=True)
     except ValueError:
-        raise HTTPException(status_code=400, detail="Agent ID is required") from None
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "Agent ID is required") from None
     assert validated_agent_id is not None
 
     registry = get_agent_registry()
 
     agent = await registry.get_agent_by_id(validated_agent_id)
     if not agent:
-        raise HTTPException(status_code=404, detail=f"Agent with ID '{validated_agent_id}' not found")
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Agent with ID '{validated_agent_id}' not found")
 
     if not agent_is_accessible(agent.name, get_auth_principal()):
-        raise HTTPException(status_code=403, detail="Tenant admin permission required for this agent.")
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Tenant admin permission required for this agent.")
     return agent
 
 
@@ -1859,7 +1856,7 @@ async def get_sub_agent_by_id(agent: Agent, subagent_id: str):
     try:
         validated_subagent_id = validate_exact_non_empty_string(subagent_id, "subagent_id", required=True)
     except ValueError:
-        raise HTTPException(status_code=400, detail="Sub-agent ID is required") from None
+        raise ApiError(400, ErrorCode.BAD_REQUEST, "Sub-agent ID is required") from None
     assert validated_subagent_id is not None
 
     # Database-driven architecture: use async lazy loading
@@ -1886,10 +1883,7 @@ async def require_sub_agent(agent: Agent, subagent_id: str) -> SubAgent:
     """
     sub_agent = await get_sub_agent_by_id(agent, subagent_id)
     if sub_agent is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Sub-agent '{subagent_id}' not found",
-        )
+        raise ApiError(404, ErrorCode.NOT_FOUND, f"Sub-agent '{subagent_id}' not found")
     return cast(SubAgent, sub_agent)
 
 
