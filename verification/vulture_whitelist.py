@@ -25,7 +25,9 @@ TEST_HARNESS = (
     _.CLOSED_VOCABULARY_COLUMNS,  # tests/unit/framework/test_closed_vocabularies.py holds every CHECK to it (CQ-035)
     _.recorded_sites,  # tests/conftest.py reads nested-lease sites after each test (QRY-2 detector)
     _.reset_recorded_sites,  # tests/unit/framework/test_nested_leases.py clears recorded sites around each test (QRY-2)
+    _.restore_extension_error_codes,  # tests/unit/framework/test_error_codes.py isolates extension codes per test
     _.set_nested_lease_policy,  # tests/conftest.py sets the nested-lease policy for the session (QRY-2 detector)
+    _.snapshot_extension_error_codes,  # tests/unit/framework/test_error_codes.py isolates extension codes per test
     _.site_key,  # tests/conftest.py keys nested-lease sites without line numbers (QRY-2 detector)
 )
 
