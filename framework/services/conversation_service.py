@@ -524,7 +524,7 @@ class ConversationService:
             conversation_id,
             user_id=user_id,
             scope_partition_key=None if visibility is not None else current_runtime_scope_partition(),
-            **({"scope_partition_keys": visibility.scope_partition_keys} if visibility is not None else {}),
+            scope_partition_keys=visibility.scope_partition_keys if visibility is not None else None,
         )
 
     @staticmethod

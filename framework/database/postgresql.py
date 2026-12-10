@@ -713,6 +713,7 @@ class PostgreSQLDatabase(
         conversation_id: str,
         *,
         scope_partition_key: str | None = None,
+        session: AsyncSession | None = None,
     ) -> ConversationHistoryCursor | None:
         """Read replay freshness with one scoped point query and no UI summaries."""
         statement = select(Conversation.structural_version, Conversation.append_seq).where(
@@ -720,8 +721,8 @@ class PostgreSQLDatabase(
         )
         if scope_partition_key is not None:
             statement = statement.where(Conversation.scope_partition_key == scope_partition_key)
-        async with self.async_session_factory() as session:
-            row = (await session.execute(statement)).one_or_none()
+        async with session_scope(self, session) as scoped:
+            row = (await scoped.execute(statement)).one_or_none()
             return ConversationHistoryCursor(row.structural_version, row.append_seq) if row is not None else None
 
     async def get_conversation(
@@ -731,11 +732,12 @@ class PostgreSQLDatabase(
         *,
         scope_partition_key: str | None = None,
         scope_partition_keys: tuple[str, ...] | None = None,
+        session: AsyncSession | None = None,
     ) -> ConversationData | None:
         """Get a conversation by ID."""
         try:
-            async with self.async_session_factory() as session:
-                db_conversation = await session.get(Conversation, conversation_id)
+            async with session_scope(self, session) as scoped:
+                db_conversation = await scoped.get(Conversation, conversation_id)
                 if db_conversation is None:
                     return None
                 conversation_scope_partition = typing_cast(Any, db_conversation).scope_partition_key
@@ -743,7 +745,7 @@ class PostgreSQLDatabase(
                     return None
                 if scope_partition_keys is not None and conversation_scope_partition not in scope_partition_keys:
                     return None
-                summary = (await self._conversation_page_summaries(session, [conversation_id])).get(conversation_id)
+                summary = (await self._conversation_page_summaries(scoped, [conversation_id])).get(conversation_id)
                 if summary is None:
                     return None
                 latest_status, positive, negative, has_busy = summary
@@ -753,11 +755,11 @@ class PostgreSQLDatabase(
                     latest_run_status=latest_status,
                     has_positive_feedback=positive,
                     has_negative_feedback=negative,
-                    last_read_at=(
-                        await self._conversation_read_states(session, [conversation_id], user_id=user_id)
-                    ).get(conversation_id),
+                    last_read_at=(await self._conversation_read_states(scoped, [conversation_id], user_id=user_id)).get(
+                        conversation_id
+                    ),
                     access_level=(
-                        await self._conversation_access_levels(session, [conversation_id], user_id=user_id)
+                        await self._conversation_access_levels(scoped, [conversation_id], user_id=user_id)
                     ).get(conversation_id),
                 )
 
@@ -772,6 +774,7 @@ class PostgreSQLDatabase(
         origin_type: str,
         origin_id: str,
         scope_partition_key: str | None = None,
+        session: AsyncSession | None = None,
     ) -> ConversationData | None:
         """Return the conversation that matches ``(owner_user_id, origin_type, origin_id)``.
 
@@ -781,7 +784,7 @@ class PostgreSQLDatabase(
         opaque server-generated value instead of leaking the origin key.
         """
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped:
                 stmt = (
                     select(Conversation)
                     .where(
@@ -796,11 +799,11 @@ class PostgreSQLDatabase(
                     )
                     .limit(1)
                 )
-                db_conversation = (await session.execute(stmt)).scalar_one_or_none()
+                db_conversation = (await scoped.execute(stmt)).scalar_one_or_none()
                 if not db_conversation:
                     return None
                 has_busy = await self._conversation_has_active_agent_run(
-                    session,
+                    scoped,
                     db_conversation.id,
                 )
                 return self._conversation_to_data(
@@ -1508,15 +1511,17 @@ class PostgreSQLDatabase(
             e.add_note(f"Failed to advance tool-result eviction watermark conversation_id={conversation_id}")
             raise
 
-    async def seconds_since_last_model_dispatch(self, conversation_id: str, model_name: str) -> float | None:
+    async def seconds_since_last_model_dispatch(
+        self, conversation_id: str, model_name: str, *, session: AsyncSession | None = None
+    ) -> float | None:
         """Seconds, on the database clock, since this conversation last dispatched a request to ``model_name``.
 
         Preparation is not dispatch permission. Retain admitted requests and
         uncertain/settled outcomes; a proven no-spend rejection cannot keep a
         provider cache warm, even if its HTTP request reached the provider.
         """
-        async with self.async_session_factory() as session:
-            return await session.scalar(
+        async with session_scope(self, session) as scoped:
+            return await scoped.scalar(
                 text(
                     """
                     SELECT EXTRACT(EPOCH FROM now() - max(created_at))::float8
@@ -1757,13 +1762,14 @@ class PostgreSQLDatabase(
         conversation_ids: Sequence[str],
         *,
         user_id: str | None = None,
+        session: AsyncSession | None = None,
     ) -> dict[str, str]:
         """Return priority active attention statuses for conversations."""
         if not conversation_ids:
             return {}
-        async with self.async_session_factory() as session:
+        async with session_scope(self, session) as scoped:
             return await self._conversation_attention_statuses(
-                session,
+                scoped,
                 list(dict.fromkeys(conversation_ids)),
                 user_id=user_id,
             )
@@ -1957,21 +1963,25 @@ class PostgreSQLDatabase(
             root_turn_generation=_bound_root_turn_generation(run.conversation_id),
         )
 
-    async def get_conversation_run(self, run_id: str) -> ConversationRunData | None:
+    async def get_conversation_run(
+        self, run_id: str, *, session: AsyncSession | None = None
+    ) -> ConversationRunData | None:
         """Get a conversation run by ID."""
         try:
-            async with self.async_session_factory() as session:
-                db_run = await session.get(ConversationRun, run_id)
+            async with session_scope(self, session) as scoped:
+                db_run = await scoped.get(ConversationRun, run_id)
                 return self._conversation_run_to_data(db_run) if db_run else None
         except SQLAlchemyError as e:
             e.add_note(f"Failed to get conversation run {run_id}")
             raise
 
-    async def has_active_foreground_conversation_run(self, conversation_id: str) -> bool:
+    async def has_active_foreground_conversation_run(
+        self, conversation_id: str, *, session: AsyncSession | None = None
+    ) -> bool:
         """Whether a human-requested root run is admitted for this conversation."""
-        async with self.async_session_factory() as session:
+        async with session_scope(self, session) as scoped:
             return bool(
-                await session.scalar(
+                await scoped.scalar(
                     select(exists().where(ConversationRun.conversation_id == conversation_id, foreground_run_filter()))
                 )
             )
@@ -2376,6 +2386,7 @@ class PostgreSQLDatabase(
         limit: int | None = 50,
         after: ConversationPagePosition | None = None,
         legacy_offset: int = 0,
+        session: AsyncSession | None = None,
     ) -> list[ConversationRunData]:
         """List runs for a conversation, newest first."""
         try:
@@ -2385,7 +2396,7 @@ class PostgreSQLDatabase(
                 return []
             if message_ids_tuple == ():
                 return []
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped:
                 stmt = self._conversation_runs_query(
                     conversation_id,
                     status=status,
@@ -2397,23 +2408,25 @@ class PostgreSQLDatabase(
                     limit=limit,
                     after=after,
                 )
-                result = await session.execute(with_legacy_offset(stmt, legacy_offset))
+                result = await scoped.execute(with_legacy_offset(stmt, legacy_offset))
                 return [self._conversation_run_to_data(run) for run in result.scalars().all()]
         except SQLAlchemyError as e:
             e.add_note(f"Failed to list conversation runs for {conversation_id}")
             raise
 
-    async def get_conversation_run_by_root_call_id(self, root_call_id: str) -> ConversationRunData | None:
+    async def get_conversation_run_by_root_call_id(
+        self, root_call_id: str, *, session: AsyncSession | None = None
+    ) -> ConversationRunData | None:
         """Lookup a conversation run by its ``root_call_id``."""
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped:
                 stmt = (
                     select(ConversationRun)
                     .where(ConversationRun.root_call_id == root_call_id)
                     .order_by(desc(ConversationRun.started_at))
                     .limit(1)
                 )
-                result = await session.execute(stmt)
+                result = await scoped.execute(stmt)
                 db_run = result.scalar_one_or_none()
                 return self._conversation_run_to_data(db_run) if db_run else None
         except SQLAlchemyError as e:
@@ -2425,6 +2438,7 @@ class PostgreSQLDatabase(
         conversation_id: str,
         *,
         status: str | None = None,
+        session: AsyncSession | None = None,
     ) -> int:
         """Count runs matching the same filters as ``list_conversation_runs``.
 
@@ -2432,7 +2446,7 @@ class PostgreSQLDatabase(
         without paying for a full row read.
         """
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped:
                 stmt = (
                     select(func.count())
                     .select_from(ConversationRun)
@@ -2440,7 +2454,7 @@ class PostgreSQLDatabase(
                 )
                 if status:
                     stmt = stmt.where(ConversationRun.status == status)
-                return int((await session.execute(stmt)).scalar_one())
+                return int((await scoped.execute(stmt)).scalar_one())
         except SQLAlchemyError as e:
             e.add_note(f"Failed to count conversation runs for {conversation_id}")
             raise
@@ -2452,6 +2466,7 @@ class PostgreSQLDatabase(
         since: datetime,
         exclude_root_call_id: str,
         exclude_seed_part_id: str | None = None,
+        session: AsyncSession | None = None,
     ) -> GoalBackgroundTurnCountsData:
         """Count prior hidden goal runs for both budget windows in one query."""
         goal_root_call = or_(
@@ -2461,7 +2476,7 @@ class PostgreSQLDatabase(
         )
         logical_turn = func.coalesce(ConversationRun.message_id, ConversationRun.root_call_id)
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped:
                 stmt = (
                     select(
                         func.count(func.distinct(logical_turn))
@@ -2478,7 +2493,7 @@ class PostgreSQLDatabase(
                 )
                 if exclude_seed_part_id is not None:
                     stmt = stmt.where(ConversationRun.message_id.is_distinct_from(exclude_seed_part_id))
-                row = (await session.execute(stmt)).one()
+                row = (await scoped.execute(stmt)).one()
                 return GoalBackgroundTurnCountsData(
                     daily_count=int(row.daily_count),
                     total_count=int(row.total_count),
@@ -2513,11 +2528,13 @@ class PostgreSQLDatabase(
             e.add_note(f"Failed to create conversation marker {marker.id}")
             raise
 
-    async def get_conversation_marker(self, marker_id: str) -> ConversationMarkerData | None:
+    async def get_conversation_marker(
+        self, marker_id: str, *, session: AsyncSession | None = None
+    ) -> ConversationMarkerData | None:
         """Get a conversation marker by ID."""
         try:
-            async with self.async_session_factory() as session:
-                db_marker = await session.get(ConversationMarker, marker_id)
+            async with session_scope(self, session) as scoped:
+                db_marker = await scoped.get(ConversationMarker, marker_id)
                 return self._conversation_marker_to_data(db_marker) if db_marker else None
         except SQLAlchemyError as e:
             e.add_note(f"Failed to get conversation marker {marker_id}")
@@ -2949,10 +2966,11 @@ class PostgreSQLDatabase(
         limit: int | None = 100,
         after: ConversationPagePosition | None = None,
         legacy_offset: int = 0,
+        session: AsyncSession | None = None,
     ) -> list[ConversationMarkerData]:
         """List markers for a conversation."""
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped:
                 stmt = self._conversation_markers_query(
                     conversation_id,
                     user_id=user_id,
@@ -2961,7 +2979,7 @@ class PostgreSQLDatabase(
                     limit=limit,
                     after=after,
                 )
-                result = await session.execute(with_legacy_offset(stmt, legacy_offset))
+                result = await scoped.execute(with_legacy_offset(stmt, legacy_offset))
                 return [self._conversation_marker_to_data(marker) for marker in result.scalars().all()]
         except SQLAlchemyError as e:
             e.add_note(f"Failed to list conversation markers for {conversation_id}")
@@ -2975,6 +2993,7 @@ class PostgreSQLDatabase(
         kind: str | None = None,
         state: str | None = None,
         limit_per_conversation: int | None = 100,
+        session: AsyncSession | None = None,
     ) -> list[ConversationMarkerData]:
         """List markers for multiple conversations with one query.
 
@@ -2986,7 +3005,7 @@ class PostgreSQLDatabase(
         if not conversation_scope:
             return []
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped:
                 clauses = [
                     ConversationMarker.conversation_id.in_(conversation_scope),
                     *self._marker_attribute_filter_clauses(user_id=user_id, kind=kind, state=state),
@@ -3017,7 +3036,7 @@ class PostgreSQLDatabase(
                         .where(ranked_markers.c.marker_rank <= limit_per_conversation)
                         .order_by(ConversationMarker.conversation_id, desc(ConversationMarker.updated_at))
                     )
-                result = await session.execute(stmt)
+                result = await scoped.execute(stmt)
                 return [self._conversation_marker_to_data(marker) for marker in result.scalars().all()]
         except SQLAlchemyError as e:
             e.add_note(f"Failed to list conversation markers for {len(conversation_scope)} conversations")
@@ -3030,10 +3049,11 @@ class PostgreSQLDatabase(
         user_id: str | None = None,
         kind: str | None = None,
         state: str | None = None,
+        session: AsyncSession | None = None,
     ) -> int:
         """Count markers matching the same filters as ``list_conversation_markers``."""
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped:
                 clauses = self._marker_filter_clauses(
                     conversation_id=conversation_id,
                     user_id=user_id,
@@ -3041,7 +3061,7 @@ class PostgreSQLDatabase(
                     state=state,
                 )
                 stmt = select(func.count()).select_from(ConversationMarker).where(*clauses)
-                return int((await session.execute(stmt)).scalar_one())
+                return int((await scoped.execute(stmt)).scalar_one())
         except SQLAlchemyError as e:
             e.add_note(f"Failed to count conversation markers for {conversation_id}")
             raise
@@ -3079,17 +3099,19 @@ class PostgreSQLDatabase(
             e.add_note(f"Failed to create execution metric {metric.id}")
             raise
 
-    async def get_execution_metrics(self, call_id: str) -> list[ExecutionMetricData]:
+    async def get_execution_metrics(
+        self, call_id: str, *, session: AsyncSession | None = None
+    ) -> list[ExecutionMetricData]:
         """Get execution metrics for a call."""
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped:
                 stmt = (
                     select(ExecutionMetric)
                     .where(ExecutionMetric.call_id == call_id)
                     .order_by(ExecutionMetric.timestamp)
                 )
 
-                result = await session.execute(stmt)
+                result = await scoped.execute(stmt)
                 metrics = result.scalars().all()
 
                 return [self._execution_metric_to_data(m) for m in metrics]
@@ -3109,15 +3131,15 @@ class PostgreSQLDatabase(
         return stmt
 
     async def get_conversation_metrics(
-        self, conversation_id: str, *, call_ids: list[str] | None = None
+        self, conversation_id: str, *, call_ids: list[str] | None = None, session: AsyncSession | None = None
     ) -> list[ExecutionMetricData]:
         """Get all execution metrics for a conversation."""
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped:
                 stmt = self._conversation_metrics_query(conversation_id)
                 if call_ids is not None:
                     stmt = stmt.where(ExecutionMetric.call_id.in_(call_ids))
-                result = await session.execute(stmt)
+                result = await scoped.execute(stmt)
                 metrics = result.scalars().all()
 
                 return [self._execution_metric_to_data(m) for m in metrics]
@@ -3126,10 +3148,12 @@ class PostgreSQLDatabase(
             e.add_note(f"Failed to get conversation metrics for {conversation_id}")
             raise
 
-    async def get_metrics_summary(self, conversation_id: str) -> ConversationMetricsSummaryData:
+    async def get_metrics_summary(
+        self, conversation_id: str, *, session: AsyncSession | None = None
+    ) -> ConversationMetricsSummaryData:
         """Get aggregated metrics summary for a conversation."""
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped:
                 stmt = select(
                     func.sum(ExecutionMetric.total_tokens).label("total_tokens"),
                     func.sum(ExecutionMetric.input_tokens).label("input_tokens"),
@@ -3142,7 +3166,7 @@ class PostgreSQLDatabase(
                 ).where(ExecutionMetric.conversation_id == conversation_id)
 
                 # An aggregate without GROUP BY always returns exactly one row.
-                row = (await session.execute(stmt)).one()
+                row = (await scoped.execute(stmt)).one()
                 return {
                     "total_tokens": row.total_tokens or 0,
                     "input_tokens": row.input_tokens or 0,
@@ -3432,44 +3456,6 @@ class PostgreSQLDatabase(
             e.add_note(f"Failed to create artifact and system events {artifact.id}")
             raise
 
-    async def get_artifact(self, artifact_id: str) -> ArtifactData | None:
-        """Get an artifact by ID."""
-        try:
-            async with self.async_session_factory() as session:
-                db_artifact = await session.get(ArtifactInstance, artifact_id)
-                return self._artifact_to_data(db_artifact) if db_artifact else None
-
-        except SQLAlchemyError as e:
-            e.add_note(f"Failed to get artifact {artifact_id}")
-            raise
-
-    async def get_artifacts_by_type(
-        self,
-        artifact_type: str,
-        conversation_id: str | None = None,
-    ) -> list[ArtifactData]:
-        """Get artifacts filtered by type, optionally scoped to a conversation.
-
-        Ordered by ``(created_at, id)`` ascending.
-        """
-        try:
-            async with self.async_session_factory() as session:
-                stmt = select(ArtifactInstance).where(
-                    ArtifactInstance.artifact_type == artifact_type,
-                    ArtifactInstance.draft_owner_call_id.is_(None),
-                )
-                if conversation_id is not None:
-                    stmt = stmt.where(ArtifactInstance.conversation_id == conversation_id)
-                stmt = stmt.order_by(ArtifactInstance.created_at, ArtifactInstance.id)
-                result = await session.execute(stmt)
-                artifacts = result.scalars().all()
-
-                return [self._artifact_to_data(a) for a in artifacts]
-
-        except SQLAlchemyError as e:
-            e.add_note(f"Failed to get artifacts for type {artifact_type} conversation {conversation_id}")
-            raise
-
     def _artifact_list_filters(
         self,
         *,
@@ -3506,10 +3492,11 @@ class PostgreSQLDatabase(
         after: tuple[datetime, str] | None = None,
         scope_partition_key: str | None = None,
         legacy_offset: int = 0,
+        session: AsyncSession | None = None,
     ) -> list[ArtifactData]:
         """Artifacts in conversations visible to a user, newest first, after the ``(created_at, id)`` position."""
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped:
                 stmt = (
                     select(ArtifactInstance)
                     .join(Conversation, ArtifactInstance.conversation_id == Conversation.id)
@@ -3527,7 +3514,7 @@ class PostgreSQLDatabase(
                 )
                 if after is not None:
                     stmt = stmt.where(tuple_(ArtifactInstance.created_at, ArtifactInstance.id) < after)
-                result = await session.execute(with_legacy_offset(stmt, legacy_offset))
+                result = await scoped.execute(with_legacy_offset(stmt, legacy_offset))
                 return [self._artifact_to_data(artifact) for artifact in result.scalars().all()]
         except SQLAlchemyError as e:
             e.add_note(f"Failed to list artifacts for user {user_id}")
@@ -3541,10 +3528,11 @@ class PostgreSQLDatabase(
         state: str | None = None,
         exclude_artifact_types: Sequence[str] = (),
         scope_partition_key: str | None = None,
+        session: AsyncSession | None = None,
     ) -> int:
         """Count artifacts matching ``list_artifacts_for_user`` filters."""
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped:
                 stmt = (
                     select(func.count())
                     .select_from(ArtifactInstance)
@@ -3559,7 +3547,7 @@ class PostgreSQLDatabase(
                         )
                     )
                 )
-                return int((await session.scalar(stmt)) or 0)
+                return int((await scoped.scalar(stmt)) or 0)
         except SQLAlchemyError as e:
             e.add_note(f"Failed to count artifacts for user {user_id}")
             raise
@@ -4203,17 +4191,6 @@ class PostgreSQLDatabase(
             e.add_note(f"Failed to update artifact content/state and system events {artifact_id}")
             raise
 
-    async def get_artifact_draft_revision(self, artifact_id: str, owner_call_id: str) -> ArtifactData | None:
-        """The draft revision of a published artifact held by one delegated execution."""
-        async with self.async_session_factory() as session:
-            db_artifact = await session.scalar(
-                select(ArtifactInstance).where(
-                    ArtifactInstance.draft_of_artifact_id == artifact_id,
-                    ArtifactInstance.draft_owner_call_id == owner_call_id,
-                )
-            )
-            return self._artifact_to_data(db_artifact) if db_artifact is not None else None
-
     async def fork_artifact_draft_revision(
         self,
         artifact_id: str,
@@ -4343,18 +4320,6 @@ class PostgreSQLDatabase(
             raise ArtifactContentConflict(
                 f"Draft {artifact_id!r} revises an artifact this agent already holds its own draft of"
             ) from exc
-
-    async def get_artifact_draft_states(self, artifact_ids: Sequence[str]) -> dict[str, bool]:
-        """For each existing artifact among ``artifact_ids``: whether it is an unpublished draft."""
-        if not artifact_ids:
-            return {}
-        async with self.async_session_factory() as session:
-            rows = await session.execute(
-                select(ArtifactInstance.id, ArtifactInstance.draft_owner_call_id.is_not(None)).where(
-                    ArtifactInstance.id.in_(list(artifact_ids))
-                )
-            )
-            return {typing_cast(str, artifact_id): bool(is_draft) for artifact_id, is_draft in rows.all()}
 
     async def _upsert_system_event_parts(
         self,
@@ -4684,17 +4649,19 @@ class PostgreSQLDatabase(
             e.add_note(f"Failed to get prompt config for agent_id={agent_id} user_id={user_id}")
             raise
 
-    async def list_prompt_configs_with_defaults(self, user_id: str | None) -> list[PromptConfigData]:
+    async def list_prompt_configs_with_defaults(
+        self, user_id: str | None, *, session: AsyncSession | None = None
+    ) -> list[PromptConfigData]:
         """List tenant defaults and, when requested, one user's overrides."""
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped:
                 scope = (
                     PromptConfig.user_id.is_(None)
                     if user_id is None
                     else or_(PromptConfig.user_id.is_(None), PromptConfig.user_id == user_id)
                 )
                 stmt = select(PromptConfig).where(scope)
-                result = await session.execute(stmt)
+                result = await scoped.execute(stmt)
                 return [self._prompt_config_to_data(row) for row in result.scalars().all()]
         except SQLAlchemyError as e:
             e.add_note(f"Failed to list prompt configs with defaults for user_id={user_id}")
@@ -5170,10 +5137,11 @@ class PostgreSQLDatabase(
         *,
         owner_agent_id: str | None = None,
         authorize: Callable[[PromptBlockData | None], None],
+        session: AsyncSession | None = None,
     ) -> tuple[PromptBlockData | None, list[PromptBlockUsageData]]:
         """Authorize the definition, then enumerate references with one checkout."""
-        async with self.async_session_factory() as session:
-            result = await session.execute(
+        async with session_scope(self, session) as scoped:
+            result = await scoped.execute(
                 select(PromptBlock).where(
                     PromptBlock.name == name,
                     PromptBlock.live(),
@@ -5183,7 +5151,7 @@ class PostgreSQLDatabase(
             db_block = result.scalar_one_or_none()
             block = self._prompt_block_to_data(db_block) if db_block is not None else None
             authorize(block)
-            return block, await self._prompt_block_usage_rows(session, name, owner_agent_id=owner_agent_id)
+            return block, await self._prompt_block_usage_rows(scoped, name, owner_agent_id=owner_agent_id)
 
     async def _prompt_block_usage_rows(
         self, session: AsyncSession, name: str, *, owner_agent_id: str | None
