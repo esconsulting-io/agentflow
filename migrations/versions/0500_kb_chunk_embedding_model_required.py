@@ -13,13 +13,17 @@ rolling deploy or on a self-hosted tenant upgrading from it, inserted rows witho
    while writes continue, and ``SET NOT NULL`` then uses the validated check instead of a second scan under an
    exclusive lock.
 
+Rows written before ``0133_require_kb_source_object_keys`` without a valid ``s3_key`` fail its ``NOT VALID`` check on
+any ``UPDATE``, so the batched refill skips them and ``kb_unkeyed_chunks_v1.rewrite_unkeyed`` fills them in one
+statement that suspends the check. The rows are kept.
+
 The downgrade drops NOT NULL; the filled values are the ones ``0489`` defines, and its own downgrade clears them.
 """
 
 from alembic import op
 import sqlalchemy as sa
 
-from migrations import backfill_v1
+from migrations import backfill_v1, kb_unkeyed_chunks_v1
 
 revision = "0500_kb_chunk_embedding_model_required"
 down_revision = "0499_kb_chunk_embedding_model_fill_trigger"
@@ -45,6 +49,11 @@ def _nulls_left() -> bool:
 
 
 def upgrade() -> None:
+    kb_unkeyed_chunks_v1.rewrite_unkeyed(
+        "0500_kb_chunk_embedding_model_refill",
+        set_sql="embedding_model = k.config->>'embedding_model'",
+        needs_sql="d.embedding_model IS NULL AND k.config->>'embedding_model' IS NOT NULL",
+    )
     for _ in range(_MAX_PASSES):
         backfill_v1.run_batched(
             "0500_kb_chunk_embedding_model_refill",
@@ -52,6 +61,7 @@ def upgrade() -> None:
             WITH batch AS (
                 SELECT id FROM kb_documents
                 WHERE id > :after AND embedding_model IS NULL
+                  AND (s3_key IS NOT NULL AND s3_key <> '' AND btrim(s3_key) = s3_key)
                 ORDER BY id
                 LIMIT :batch_size
             )
