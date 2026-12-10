@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from framework.agents.agent import Agent
+from framework.agents import history_rebuilder
 from framework.agents.message_seq import SEQ_KEY
 from framework.database.base import ConversationData, ConversationRecallMatch
 from framework.memory.conversation_records import RECALL_RECORDS_PREFACE, render_conversation_recall
@@ -15,7 +15,7 @@ async def test_small_recall_budget_retains_the_source_id_and_quoted_fact(monkeyp
     async def rebuild(**_kwargs):
         return [{"role": "user", "content": "renewal is due Friday. Acknowledge only.", SEQ_KEY: 1}]
 
-    monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", staticmethod(rebuild))
+    monkeypatch.setattr(history_rebuilder, "rebuild", rebuild)
     now = datetime.now(timezone.utc)
     match = ConversationRecallMatch(
         conversation=ConversationData(
@@ -38,7 +38,7 @@ async def test_recall_omits_a_final_excerpt_instead_of_truncating_its_source_id(
     async def rebuild(**_kwargs):
         return [{"role": "user", "content": "renewal is due Friday" + " More context." * 20, SEQ_KEY: 1}]
 
-    monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", staticmethod(rebuild))
+    monkeypatch.setattr(history_rebuilder, "rebuild", rebuild)
     now = datetime.now(timezone.utc)
     matches = [
         ConversationRecallMatch(

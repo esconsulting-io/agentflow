@@ -3,11 +3,38 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-pytestmark = [pytest.mark.asyncio]
+from framework.agents._models import ChatTurnResult
+from framework.models.executable import ExecutionContext
+from tests.fixtures.nonpersistent_agent import no_prompt_block_sources  # noqa: F401
+from tests.fixtures.turn_steps import ScriptedTurnSteps
+
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("no_prompt_block_sources")]
+
+
+def _scripted_loop(model_turn) -> dict[str, Any]:  # noqa: ANN001
+    """Constructor overrides that run the real agent loop with one scripted model turn and no LLM."""
+    return {
+        "llm_service": SimpleNamespace(),
+        "llm_config": {"model": "openai/gpt-5.4"},
+        "max_turns": 1,
+        "turn_steps": ScriptedTurnSteps(model_turn=model_turn),
+    }
+
+
+def _final_answer(context: ExecutionContext, content: str) -> ChatTurnResult:
+    return ChatTurnResult(
+        content=content,
+        tool_calls=[],
+        reasoning="",
+        content_start_seq=context.next_seq(),
+        reasoning_start_seq=None,
+        finish_reason="stop",
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -72,7 +99,7 @@ async def test_sub_agent_decorator_normalizes_tuple_form() -> None:
     assert phrases[0].status == "Stepping..."
 
 
-async def test_sub_agent_do_wraps_inner_events_with_progress(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_sub_agent_do_wraps_inner_events_with_progress() -> None:
     """``SubAgent._do`` emits ToolProgress deltas alongside the inner ``Agent._do`` event stream."""
     from framework.agents.sub_agent import SubAgent
     from framework.artifacts import ProgressPhrase
@@ -82,28 +109,12 @@ async def test_sub_agent_do_wraps_inner_events_with_progress(monkeypatch: pytest
     inner_started = asyncio.Event()
     allow_finish = asyncio.Event()
 
-    async def _fake_inner_do(self: SubAgent, message: str, context: ExecutionContext, **kwargs: Any):
+    async def _model_turn(request):  # noqa: ANN001, ANN202
+        context = request.context
         inner_started.set()
-        yield Event.delta(
-            call_id=context.call_id,
-            content="hello",
-            parent_call_id=context.parent_call_id,
-            root_call_id=context.root_call_id,
-            metadata=context.metadata,
-            seq=context.next_seq(),
-        )
+        yield Event.delta(call_id=context.call_id, content="hello", seq=context.next_seq()), None
         await allow_finish.wait()
-        yield Event.end(
-            call_id=context.call_id,
-            result="done",
-            parent_call_id=context.parent_call_id,
-            root_call_id=context.root_call_id,
-            metadata=context.metadata,
-            seq=context.next_seq(),
-        )
-
-    # Patch ``Agent._do`` (the super() target) on the SubAgent class.
-    monkeypatch.setattr("framework.agents.agent.Agent._do", _fake_inner_do)
+        yield None, _final_answer(context, "hello")
 
     @sub_agent(
         name="ProgressDoTestSubAgent",
@@ -116,7 +127,7 @@ async def test_sub_agent_do_wraps_inner_events_with_progress(monkeypatch: pytest
     class ProgressDoTestSubAgent(SubAgent):
         """Test sub-agent."""
 
-    agent = ProgressDoTestSubAgent()
+    agent = ProgressDoTestSubAgent(**_scripted_loop(_model_turn))
     context = ExecutionContext(
         call_id="call-sub-1",
         parent_call_id="parent-1",
@@ -203,14 +214,11 @@ async def test_sub_agent_drains_pending_progress_on_completion(monkeypatch: pyte
 
     monkeypatch.setattr("framework.agents.sub_agent.DeclarativeProgressEmitter", _StubEmitter)
 
-    async def _fake_inner_do(self: SubAgent, message: str, context: ExecutionContext, **kwargs: Any):
-        # Inner finishes immediately — every queued payload still has to reach
+    async def _model_turn(request):  # noqa: ANN001, ANN202
+        # The inner loop answers at once: every queued payload still has to reach
         # the consumer via the drain step, since the normal queue/inner race
-        # would otherwise stop on the first ``StopAsyncIteration``.
-        if False:
-            yield  # pragma: no cover — keeps this function an async generator
-
-    monkeypatch.setattr("framework.agents.agent.Agent._do", _fake_inner_do)
+        # would otherwise stop when the inner stream ends.
+        yield None, _final_answer(request.context, "done")
 
     @sub_agent(
         name="DrainTestSubAgent",
@@ -220,7 +228,7 @@ async def test_sub_agent_drains_pending_progress_on_completion(monkeypatch: pyte
     class DrainTestSubAgent(SubAgent):
         """Test sub-agent."""
 
-    agent = DrainTestSubAgent()
+    agent = DrainTestSubAgent(**_scripted_loop(_model_turn))
     context = ExecutionContext(
         call_id="call-sub-drain",
         parent_call_id="parent-drain",
@@ -249,29 +257,20 @@ async def test_sub_agent_drains_pending_progress_on_completion(monkeypatch: pyte
     )
 
 
-async def test_sub_agent_do_no_progress_when_phrases_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_sub_agent_do_no_progress_when_phrases_empty() -> None:
     """Without declared ``progress_updates`` the wrapper is a pure pass-through."""
     from framework.agents.sub_agent import SubAgent
     from framework.decorators import sub_agent
-    from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
+    from framework.models.executable import EventMetadata, EventType, ExecutionContext
 
-    async def _fake_inner_do(self: SubAgent, message: str, context: ExecutionContext, **kwargs: Any):
-        yield Event.end(
-            call_id=context.call_id,
-            result="quick",
-            parent_call_id=context.parent_call_id,
-            root_call_id=context.root_call_id,
-            metadata=context.metadata,
-            seq=context.next_seq(),
-        )
-
-    monkeypatch.setattr("framework.agents.agent.Agent._do", _fake_inner_do)
+    async def _model_turn(request):  # noqa: ANN001, ANN202
+        yield None, _final_answer(request.context, "quick")
 
     @sub_agent(name="NoProgressSubAgent", icon="cpu_chip")
     class NoProgressSubAgent(SubAgent):
         """Test sub-agent."""
 
-    agent = NoProgressSubAgent()
+    agent = NoProgressSubAgent(**_scripted_loop(_model_turn))
     context = ExecutionContext(
         call_id="call-sub-2",
         parent_call_id="parent-2",
@@ -292,31 +291,30 @@ async def test_sub_agent_do_no_progress_when_phrases_empty(monkeypatch: pytest.M
     assert progress_events == []
 
 
-async def test_paused_sub_agent_backpressures_its_producer_and_closes_in_the_owner_task(monkeypatch):
+async def test_paused_sub_agent_backpressures_its_producer_and_closes_in_the_owner_task():
     from contextvars import ContextVar
 
-    from framework.agents.agent import Agent
     from framework.agents.sub_agent import SubAgent
     from framework.artifacts import ProgressPhrase
     from framework.decorators import sub_agent
-    from framework.models.executable import Event, ExecutionContext
+    from framework.models.executable import Event
 
     owner = ContextVar("sub_agent_progress_owner", default="caller")
     closed = asyncio.Event()
     produced = []
 
-    async def inner(_self, _message, context, **_kwargs):
+    async def _model_turn(request):  # noqa: ANN001, ANN202
+        context = request.context
         token = owner.set("producer")
         try:
             for index in range(2000):
                 produced.append(index)
-                yield Event.delta(call_id=context.call_id, content=f"chunk-{index}", seq=context.next_seq())
+                yield Event.delta(call_id=context.call_id, content=f"chunk-{index}", seq=context.next_seq()), None
+            yield None, _final_answer(context, "done")
         finally:
             # Reset must happen in the task that entered the actual agent loop.
             owner.reset(token)
             closed.set()
-
-    monkeypatch.setattr(Agent, "_do", inner)
 
     @sub_agent(
         name="BackpressuredChild",
@@ -326,7 +324,7 @@ async def test_paused_sub_agent_backpressures_its_producer_and_closes_in_the_own
     class BackpressuredChild(SubAgent):
         pass
 
-    stream = BackpressuredChild()._do("work", ExecutionContext(call_id="paused-child"))
+    stream = BackpressuredChild(**_scripted_loop(_model_turn))._do("work", ExecutionContext(call_id="paused-child"))
     try:
         await asyncio.wait_for(anext(stream), timeout=2)
         assert 1 <= len(produced) <= 202, "a paused consumer allowed unbounded child generation"

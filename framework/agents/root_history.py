@@ -4,6 +4,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from framework.agents import history_rebuilder
 from framework.agents.conversation_memory import (
     MemoryCheckpoint,
     conversation_summary_message,
@@ -36,9 +37,7 @@ def root_history_checkpoint(conversation: ConversationData) -> MemoryCheckpoint 
 async def rebuild_root_history(
     conversation_id: str, *, conversation: ConversationData | None, checkpoint: MemoryCheckpoint | None
 ) -> list[dict[str, Any]]:
-    from framework.agents.agent import Agent
-
-    history = await Agent._rebuild_llm_history_from_parts(
+    history = await history_rebuilder.rebuild(
         conversation_id,
         parent_call_id=None,
         min_seq=checkpoint.covered_until_seq if checkpoint else None,

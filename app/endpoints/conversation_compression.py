@@ -25,7 +25,7 @@ from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.shared import get_agent_by_id, logger
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from app.sse_admission import acquire_sse_slot_or_503
-from framework.agents.agent import Agent
+from framework.agents import history_rebuilder
 from framework.agents.conversation_memory import SummaryRequest
 from framework.batch.job_store import BatchJobOwnership, run_with_processing_lease
 from framework.execution.model_policy_snapshot import runtime_model_policy_overlay_scope
@@ -101,7 +101,7 @@ async def compress_conversation_history(
                 seq=ctx.next_seq(),
             )
 
-            message_dicts = await Agent._rebuild_llm_history_from_parts(
+            message_dicts = await history_rebuilder.rebuild(
                 conversation_id,
                 parent_call_id=None,
             )

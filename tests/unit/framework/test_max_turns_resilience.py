@@ -1798,21 +1798,26 @@ async def test_exhausted_child_remains_incomplete_through_background_consumer(mo
         turn_steps=turn_steps,
     )
 
+    forced_turns: list[str] = []
+
     async def _partial_turn(request):  # noqa: ANN001, ANN202
         context = request.context
-        assert request.params.tool_choice == "none"
+        if request.params.tool_choice != "none":
+            # The only budgeted turn asks for a tool, so the run ends in its forced wrap-up.
+            lookup = {"id": "c1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}
+            yield None, _chat_turn_result(context, "", tool_calls=[lookup])
+            return
+        forced_turns.append(answer)
         if answer:
             yield Event.delta(call_id=context.call_id, content=answer), None
         yield None, _chat_turn_result(context, answer)
 
-    async def _exhausted_run(self, input, context, **kwargs):
-        state = _run_state(max_turns=1)
-        state.turn_state.turn = 1
-        async for event in self._run_turn_loop(context=context, run_state=state):
-            yield event
+    async def _noop_dispatch(request):  # noqa: ANN001, ANN202
+        if False:
+            yield None
 
     turn_steps.model_turn_script = _partial_turn
-    monkeypatch.setattr(SubAgent, "_do", _exhausted_run)
+    turn_steps.tool_calls_script = _noop_dispatch
     result, status, _run_metadata = await _consume_background_runner_events(
         runner=child.run(input="Continue counting", call_id="child", parent_call_id="parent", root_call_id="parent"),
         conversation_id=None,
@@ -1821,6 +1826,8 @@ async def test_exhausted_child_remains_incomplete_through_background_consumer(mo
         role="sub-agent",
         tool_call_id="child",
     )
+    # The wrap-up ran; an empty wrap-up is retried once before the run gives up.
+    assert forced_turns == ([answer] if answer else ["", ""])
     assert status == "failed"
     assert result.get("result") == (answer or None), result
     assert background_result_extra_metadata(result) == {

@@ -25,7 +25,7 @@ import json
 import re
 from typing import Any
 
-from framework.agents.agent import Agent
+from framework.agents import history_rebuilder
 from framework.agents.message_seq import message_seq
 from framework.citations.egress import expand_owned_citation_messages, expand_visible_citation_parts
 from framework.citations.source_slots import without_source_handles
@@ -417,7 +417,7 @@ async def render_conversation_recall(
         match: ConversationRecallMatch,
     ) -> tuple[list[dict[str, Any]], ConversationRecallMatch] | None:
         try:
-            history = await Agent._rebuild_llm_history_from_parts(
+            history = await history_rebuilder.rebuild(
                 conversation_id=match.conversation.id,
                 parent_call_id=None,
             )
@@ -712,7 +712,7 @@ async def format_conversation_recall_best_effort(
     """Time-bounded, fail-soft wrapper around ``format_conversation_recall``.
 
     The rendering step re-hydrates each match via
-    ``Agent._rebuild_llm_history_from_parts`` (DB read per match). A stalled
+    ``history_rebuilder.rebuild`` (DB read per match). A stalled
     connection there would otherwise hang the per-turn pre-LLM phase
     indefinitely — the recall search itself is already bounded, but the
     format step wasn't.

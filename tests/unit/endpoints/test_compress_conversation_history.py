@@ -6,7 +6,7 @@ from fastapi import HTTPException, Request
 import pytest
 
 from app.endpoints import conversation_compression as exec_mod, conversation_compression_jobs as jobs_mod
-from framework.agents.agent import Agent
+from framework.agents import history_rebuilder
 from framework.agents.message_seq import SEQ_KEY
 from framework.batch.job_store import BatchJobOwnership
 from framework.models.executable import EventType
@@ -18,8 +18,8 @@ from tests.fixtures.principals import authenticated_principal_fixture, canonical
 
 
 def _serve_history(monkeypatch: pytest.MonkeyPatch, rebuild_history) -> None:  # noqa: ANN001
-    """Serve the conversation's stored history; the endpoint reads it through the agent's history rebuild."""
-    monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", staticmethod(rebuild_history))
+    """Serve the conversation's stored history; the endpoint reads it through the history rebuilder."""
+    monkeypatch.setattr(history_rebuilder, "rebuild", rebuild_history)
 
 
 def _request() -> Request:

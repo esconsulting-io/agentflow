@@ -29,10 +29,8 @@ from app.asgi import app
 from app.endpoints import cancellation, chat_configuration_events, chat_preparation as prep_mod
 from app.endpoints.shared import BaseAgentRequest
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
-from framework import cancellation as cancellation_registry
 from framework.agents.conversation_memory import build_memory_checkpoint_fingerprint
 from framework.database.base import ConversationData, ConversationPartData
-from framework.execution import request_lock as request_dedup_module
 from framework.execution.request_lock import RequestLockLease
 from framework.execution.runtime_context import RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
@@ -266,9 +264,6 @@ def regenerate_client(app_dependency_overrides, monkeypatch: pytest.MonkeyPatch)
     async def _stub_try_acquire_request_lock(**kwargs: Any) -> RequestLockLease:
         return await grant_request_lock(**kwargs)
 
-    async def _stub_release_request_lock(*_args: Any, **_kwargs: Any) -> None:
-        return None
-
     async def _stub_start_conversation_run(**_kwargs: Any) -> str:
         return "run-regenerate-test"
 
@@ -295,9 +290,6 @@ def regenerate_client(app_dependency_overrides, monkeypatch: pytest.MonkeyPatch)
     async def _stub_reserve_conversation_part_seq_block(_conversation_id: str, *_args: Any, **_kwargs: Any) -> int:
         return 0
 
-    async def _stub_active_conversation_run(_conversation_id: str) -> Any | None:
-        return None
-
     def _capturing_agent_run(self, **run_kwargs: Any):
         captured["agent_run_calls"].append(run_kwargs)
 
@@ -313,7 +305,7 @@ def regenerate_client(app_dependency_overrides, monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(execution_module, "prime_tenant_artifact_types_best_effort", _stub_prime_artifact_cache)
     monkeypatch.setattr(execution_module, "resolve_or_create_conversation", _stub_resolve_or_create_conversation)
     # Non-regenerate continuations run the turn-serialization guard; no run is in flight.
-    monkeypatch.setattr(execution_module, "_active_conversation_run", _stub_active_conversation_run)
+    monkeypatch.setattr(ConversationService, "list_runs", AsyncMock(return_value=[]))
     monkeypatch.setattr(prep_mod, "resolve_entities", _stub_resolve_entities)
     monkeypatch.setattr(prep_mod, "automatic_knowledge_search", _stub_automatic_knowledge_search)
     monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", _stub_load_db_prompt_blocks)
@@ -330,7 +322,6 @@ def regenerate_client(app_dependency_overrides, monkeypatch: pytest.MonkeyPatch)
         _stub_gather_authorized_attachment_contents,
     )
     monkeypatch.setattr(execution_module, "try_acquire_request_lock", _stub_try_acquire_request_lock)
-    monkeypatch.setattr(request_dedup_module, "_release_lock", _stub_release_request_lock)
     monkeypatch.setattr(execution_module.agent_chat_runtime, "start_conversation_run", _stub_start_conversation_run)
     patch_root_turn_ownership(monkeypatch, execution_module)
     from tests.fixtures.root_turn import owned_root_turn
@@ -359,7 +350,6 @@ def regenerate_client(app_dependency_overrides, monkeypatch: pytest.MonkeyPatch)
     )
     monkeypatch.setattr(prep_mod, "build_request_context", _stub_build_request_context)
     monkeypatch.setattr(execution_module, "schedule_memory_creation", _stub_schedule_memory_creation)
-    monkeypatch.setattr(execution_module, "_conversation_needs_auto_title", lambda _conversation: False)
     monkeypatch.setattr(execution_module, "fire_and_forget", _stub_fire_and_forget)
     monkeypatch.setattr(prep_mod, "cancel_active_runs_for_conversation", _stub_cancel_active_runs)
     monkeypatch.setattr(execution_module, "cancel_active_runs_for_conversation", _stub_cancel_active_runs)
@@ -376,11 +366,9 @@ def regenerate_client(app_dependency_overrides, monkeypatch: pytest.MonkeyPatch)
         staticmethod(_stub_reserve_conversation_part_seq_block),
     )
 
-    # Short-circuit Agent._rebuild_llm_history_from_parts so the happy
-    # path doesn't try to hit the database after the validator passes.
-    from framework.agents.agent import Agent
-
-    monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", staticmethod(_stub_rebuild_history))
+    # Short-circuit the history rebuild so the happy path doesn't try to hit
+    # the database after the validator passes.
+    monkeypatch.setattr("framework.agents.history_rebuilder.rebuild", _stub_rebuild_history)
 
     app_dependency_overrides[get_current_principal] = _override_principal
     app_dependency_overrides[get_current_user] = _override_principal
@@ -534,7 +522,8 @@ def test_regenerate_retains_the_applied_agent_switch_notice(
         conversation.agent_id = "previous-agent" if switch_during_regeneration else _AGENT_ID
         return execution_module.ConversationResolveResult(False, conversation)
 
-    async def switch_agent(conversation, *, agent_id, **_kwargs):
+    async def switch_agent(conversation_id, *, agent_id, **_kwargs):
+        conversation = _make_conversation()
         conversation.agent_id = agent_id
         return conversation
 
@@ -557,7 +546,7 @@ def test_regenerate_retains_the_applied_agent_switch_notice(
         return part
 
     monkeypatch.setattr(execution_module, "resolve_or_create_conversation", resolve_previous_agent_conversation)
-    monkeypatch.setattr(execution_module, "_switch_conversation_agent_for_turn", switch_agent)
+    monkeypatch.setattr(ConversationService, "update_conversation", staticmethod(switch_agent))
     monkeypatch.setattr(_StubAgent, "icon", "agent", raising=False)
     monkeypatch.setattr(_StubAgent.config, "label", "New Agent", raising=False)
     monkeypatch.setattr(_StubAgent.config, "icon_color", None, raising=False)
@@ -735,7 +724,6 @@ def test_regenerate_preserves_history_for_unregistered_queued_run(
         ),
     )
     # A queued root is absent from both registries, but can still register later.
-    monkeypatch.setattr(cancellation_registry, "_read_distributed_active_call", AsyncMock(return_value=None))
 
     response = client.post(f"/api/v1/agents/{_AGENT_ID}/chat", json=_chat_payload())
 
@@ -769,7 +757,8 @@ def test_root_notice_failure_does_not_discard_model_notice(regenerate_client, mo
         conversation.agent_id = "previous-agent"
         return execution_module.ConversationResolveResult(False, conversation)
 
-    async def switch(conversation, *, agent_id, **_kwargs):
+    async def switch(conversation_id, *, agent_id, **_kwargs):
+        conversation = _make_conversation()
         conversation.agent_id = agent_id
         return conversation
 
@@ -780,7 +769,7 @@ def test_root_notice_failure_does_not_discard_model_notice(regenerate_client, mo
         return None
 
     monkeypatch.setattr(execution_module, "resolve_or_create_conversation", resolve)
-    monkeypatch.setattr(execution_module, "_switch_conversation_agent_for_turn", switch)
+    monkeypatch.setattr(ConversationService, "update_conversation", staticmethod(switch))
     monkeypatch.setattr(_StubAgent, "icon", "agent", raising=False)
     monkeypatch.setattr(_StubAgent.config, "label", "New Agent", raising=False)
     monkeypatch.setattr(_StubAgent.config, "icon_color", None, raising=False)

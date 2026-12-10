@@ -107,7 +107,7 @@ async def test_trigger_agent_follow_up_persists_hidden_seed_and_runs_agent(
             ),
         ),
         patch(
-            "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
+            "framework.agents.history_rebuilder.rebuild",
             new=AsyncMock(return_value=[{"role": "assistant", "content": "Pick one.", SEQ_KEY: 7}]),
         ) as history_mock,
         patch(
@@ -209,7 +209,7 @@ async def test_trigger_agent_follow_up_uses_explicit_user_id_for_worker_runs():
             ),
         ),
         patch(
-            "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
+            "framework.agents.history_rebuilder.rebuild",
             new=AsyncMock(return_value=[]),
         ),
         patch(
@@ -268,7 +268,7 @@ async def test_trigger_agent_follow_up_marks_empty_history_as_preloaded():
             ),
         ),
         patch(
-            "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
+            "framework.agents.history_rebuilder.rebuild",
             new=AsyncMock(return_value=[]),
         ),
         patch(
@@ -321,7 +321,7 @@ async def test_trigger_agent_follow_up_projects_interaction_markers_for_hidden_r
             ),
         ),
         patch(
-            "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
+            "framework.agents.history_rebuilder.rebuild",
             new=AsyncMock(return_value=[]),
         ),
         patch(
@@ -387,7 +387,7 @@ async def test_trigger_agent_follow_up_ignores_nested_non_root_error_event():
             ),
         ),
         patch(
-            "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
+            "framework.agents.history_rebuilder.rebuild",
             new=AsyncMock(return_value=[]),
         ),
         patch(
@@ -447,7 +447,7 @@ async def test_trigger_agent_follow_up_skips_existing_seed_before_history_rebuil
         AsyncMock(return_value=existing_seed),
     )
     monkeypatch.setattr(
-        "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
+        "framework.agents.history_rebuilder.rebuild",
         rebuild_history,
     )
     monkeypatch.setattr(
@@ -498,7 +498,7 @@ async def test_trigger_agent_follow_up_skips_duplicate_seed_by_default():
             ),
         ),
         patch(
-            "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
+            "framework.agents.history_rebuilder.rebuild",
             new=AsyncMock(return_value=[{"role": "user", "content": "Background job finished", SEQ_KEY: 7}]),
         ),
         patch(
@@ -541,7 +541,7 @@ async def test_trigger_agent_follow_up_can_continue_after_duplicate_seed():
             ),
         ),
         patch(
-            "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
+            "framework.agents.history_rebuilder.rebuild",
             new=AsyncMock(
                 return_value=[
                     {
@@ -652,7 +652,7 @@ async def _serialization_patches(events: list[str]):
             ),
         ),
         patch(
-            "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
+            "framework.agents.history_rebuilder.rebuild",
             new=_rebuild,
         ),
         patch(
@@ -731,7 +731,7 @@ async def test_trigger_agent_follow_up_runs_in_the_conversation_partition(monkey
                 )
             ),
         ),
-        patch("framework.agents.agent.Agent._rebuild_llm_history_from_parts", new=AsyncMock(return_value=[])),
+        patch("framework.agents.history_rebuilder.rebuild", new=AsyncMock(return_value=[])),
         patch(
             "framework.services.root_agent_follow_up_service.ConversationService.reserve_conversation_part_seq_block",
             new=AsyncMock(return_value=10),
@@ -786,26 +786,34 @@ async def test_seed_removal_reads_only_the_addressed_part(monkeypatch):
     lookup.assert_awaited_once_with("msg_seed", conversation_id="conv_123")
 
 
-def _background_follow_up_stubs(monkeypatch: pytest.MonkeyPatch, *, existing_run, active_attempts=()):
-    """Stub storage around a background follow-up and capture the turn and settlement it reaches."""
+def _background_follow_up_stubs(monkeypatch: pytest.MonkeyPatch, *, existing_run, active_attempts=()) -> _FakeAgent:
+    """Stub storage around a background follow-up and return the root agent whose run it reaches."""
     service = root_agent_follow_up_service.ConversationService
     monkeypatch.setattr(
         service,
         "get_conversation",
-        AsyncMock(return_value=SimpleNamespace(agent_id="agent_123", scope_partition_key=None, creation_scope=None)),
+        AsyncMock(
+            return_value=SimpleNamespace(
+                agent_id="agent_123", scope_partition_key=None, creation_scope=None, metadata={}
+            )
+        ),
     )
     monkeypatch.setattr(service, "has_active_foreground_run", AsyncMock(return_value=False))
     monkeypatch.setattr(service, "get_run", AsyncMock(return_value=existing_run))
     monkeypatch.setattr(service, "get_run_by_root_call_id", AsyncMock(return_value=existing_run))
     monkeypatch.setattr(service, "list_runs", AsyncMock(return_value=list(active_attempts)))
     monkeypatch.setattr(root_agent_follow_up_service, "build_call_id", lambda prefix: f"{prefix}_built")
-    turn = AsyncMock(
-        side_effect=lambda **kwargs: root_agent_follow_up_service.AgentFollowUpResult(
-            seed_part_id=kwargs["seed_part_id"], skipped=False, root_call_id=kwargs["run_call_id"]
-        )
+    monkeypatch.setattr(service, "reserve_conversation_part_seq_block", AsyncMock(return_value=10))
+    monkeypatch.setattr(
+        service,
+        "add_user_message_part",
+        AsyncMock(return_value=SimpleNamespace(id="msg_seed", started_at=_SEED_STARTED_AT)),
     )
-    monkeypatch.setattr(root_agent_follow_up_service, "_run_follow_up_turn", turn)
-    return turn
+    monkeypatch.setattr("framework.agents.history_rebuilder.rebuild", AsyncMock(return_value=[]))
+    monkeypatch.setattr(root_agent_follow_up_service, "record_conversation_run_event_markers", AsyncMock())
+    agent = _FakeAgent()
+    monkeypatch.setattr("framework.agents.agent_factory.AgentFactory.create_from_db", AsyncMock(return_value=agent))
+    return agent
 
 
 async def _trigger_background(**kwargs):
@@ -829,8 +837,8 @@ async def test_background_follow_up_adopts_its_open_run(monkeypatch: pytest.Monk
     result = await _trigger_background(conversation_run_id="run_open")
 
     assert result.root_call_id == "root_open"
-    assert turn.await_args.kwargs["run_call_id"] == "root_open"
-    assert turn.await_args.kwargs["conversation_run_id"] == "run_open"
+    assert turn.run_calls[0]["call_id"] == "root_open"
+    assert turn.run_calls[0]["guardrail_run_id"] == "run_open"
     root_agent_follow_up_service.ConversationService.create_run.assert_not_awaited()
     root_agent_follow_up_service.settle_conversation_run.assert_awaited_once_with(
         run_id="run_open", status="completed", error_info=None
@@ -850,8 +858,8 @@ async def test_background_follow_up_starts_a_new_attempt_after_a_terminal_run(mo
     assert create_run.await_args.kwargs["message_id"] == "msg_seed"
     assert create_run.await_args.kwargs["root_call_id"] == "root_old_attempt_built"
     assert create_run.await_args.kwargs["metadata"]["execution_kind"] == "background"
-    assert turn.await_args.kwargs["run_call_id"] == "root_old_attempt_built"
-    assert turn.await_args.kwargs["conversation_run_id"] == "run_fixture"
+    assert turn.run_calls[0]["call_id"] == "root_old_attempt_built"
+    assert turn.run_calls[0]["guardrail_run_id"] == "run_fixture"
     root_agent_follow_up_service.settle_conversation_run.assert_awaited_once_with(
         run_id="run_fixture", status="completed", error_info=None
     )
@@ -865,7 +873,7 @@ async def test_background_follow_up_defers_while_an_earlier_attempt_is_open(monk
     with pytest.raises(root_agent_follow_up_service.BackgroundTurnDeferred):
         await _trigger_background(conversation_run_id="run_old")
 
-    turn.assert_not_awaited()
+    assert turn.run_calls == []
     root_agent_follow_up_service.settle_conversation_run.assert_awaited_once_with(
         run_id="run_old", status="cancelled", error_info=None
     )
@@ -885,4 +893,4 @@ async def test_background_follow_up_rejects_a_foreign_or_missing_run(monkeypatch
     with pytest.raises(ValueError, match=message):
         await _trigger_background(conversation_run_id="run_x")
 
-    turn.assert_not_awaited()
+    assert turn.run_calls == []
