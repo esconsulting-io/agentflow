@@ -32,7 +32,6 @@ from framework.tools.result_bounding import (
 from framework.tools.result_serialization import tool_result_storage_metadata, tool_result_to_storage
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.async_tasks import drain_background_tasks
-from framework.utils.shared_cache import SharedCache
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
 
@@ -44,7 +43,6 @@ async def traced_conversation(owned_agent_runtime, monkeypatch):
     conversation_id = f"history-trace-{uuid4().hex}"
     hashes = []
     monkeypatch.setattr(config_settings, "REDIS_URL", None)
-    monkeypatch.setattr(history_rebuilder, "_history_cache", SharedCache(cache_name=conversation_id, ttl_sec=60))
     async with db.async_session_factory() as session:
         session.add(
             Conversation(
@@ -108,6 +106,7 @@ async def traced_conversation(owned_agent_runtime, monkeypatch):
             await session.commit()
         return payload
 
+    history_rebuilder.clear_history_cache_for_testing()
     try:
         yield db, conversation_id, append_phase
     finally:
@@ -118,6 +117,7 @@ async def traced_conversation(owned_agent_runtime, monkeypatch):
             if hashes:
                 await session.execute(delete(AgentLabTracePhaseBlob).where(AgentLabTracePhaseBlob.hash.in_(hashes)))
             await session.commit()
+        history_rebuilder.clear_history_cache_for_testing()
 
 
 @pytest.mark.parametrize("phase_count", [1, 50])

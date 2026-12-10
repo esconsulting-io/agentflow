@@ -1712,7 +1712,7 @@ async def _register_owned_chat_root(
     return token, admission
 
 
-async def _reload_chat_conversation_for_turn(
+async def reload_chat_conversation_for_turn(
     conversation_id: str,
     *,
     current_user: AuthenticatedPrincipal,
@@ -1848,7 +1848,7 @@ async def _admit_and_prepare_chat_turn(
     turn_conversation = (
         conversation
         if is_new_conversation
-        else await _reload_chat_conversation_for_turn(conversation.id, current_user=current_user, agent_id=agent_db_id)
+        else await reload_chat_conversation_for_turn(conversation.id, current_user=current_user, agent_id=agent_db_id)
     )
     return await prepare(turn_conversation, admitted_input), turn_lease, turn_token
 

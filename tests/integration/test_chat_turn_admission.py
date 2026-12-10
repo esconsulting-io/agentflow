@@ -228,7 +228,7 @@ async def test_conversation_stop_reaches_older_wait_beyond_first_page(chat, monk
         )
     cancel = AsyncMock(return_value=True)
     monkeypatch.setattr(cancellation, "cancel_call", cancel)
-    monkeypatch.setattr(cancellation, "_safe_mark_children_cancelled", AsyncMock(return_value=True))
+    monkeypatch.setattr(cancellation, "mark_active_execution_children_cancelled", AsyncMock(return_value=True))
     monkeypatch.setattr(cancellation, "wait_for_call_inactive", AsyncMock(return_value=True))
     expected = {"root_stop_0"} if origin_type else {f"root_stop_{n}" for n in range(52)}
     result = await cancel_active_runs_for_conversation(conversation_id, origin_type=origin_type, require_settled=True)

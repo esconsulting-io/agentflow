@@ -148,6 +148,10 @@ class SharedCache:
         """
         self._local.set(key, value)
 
+    def clear_local(self) -> None:
+        """Drop every entry from the in-process map; Redis entries are left alone."""
+        self._local.clear()
+
     async def delete(self, key: str) -> None:
         """Evict ``key`` from both backends.
 

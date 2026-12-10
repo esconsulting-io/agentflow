@@ -17,7 +17,6 @@ from framework.prompts.context_aggregation import (
     TURN_INPUT_ENRICHMENT_KEY,
     build_turn_input_artifact,
 )
-from framework.utils.shared_cache import SharedCache
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
@@ -26,8 +25,6 @@ def _isolate_views_history_cache(monkeypatch):
     from config import settings as config_settings
 
     monkeypatch.setattr(config_settings, "REDIS_URL", None, raising=False)
-    fresh = SharedCache(cache_name="conversation_views_consistency_test", ttl_sec=60)
-    monkeypatch.setattr(history_rebuilder, "_history_cache", fresh)
     from framework.services.artifact_draft_projection import ArtifactPrivacyContext
 
     monkeypatch.setattr(
@@ -35,7 +32,9 @@ def _isolate_views_history_cache(monkeypatch):
         "load_artifact_privacy_context",
         AsyncMock(return_value=ArtifactPrivacyContext(frozenset(), frozenset(), {}, frozenset())),
     )
-    yield fresh
+    history_rebuilder.clear_history_cache_for_testing()
+    yield
+    history_rebuilder.clear_history_cache_for_testing()
 
 
 def _build_test_app(current_user_dependency):

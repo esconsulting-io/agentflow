@@ -28,10 +28,7 @@ from framework.llm.message_metadata import REASONING_PROVENANCE_KEY, TOOL_IMAGE_
 from framework.llm.model_registry import get_model_spec
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import CACHED_TOOL_RESULT_KEY, MessageRole, normalize_role
-from framework.prompts.context_aggregation import (
-    TURN_INPUT_ENRICHMENT_KEY,
-    extract_turn_input_content,
-)
+from framework.prompts.context_aggregation import TURN_INPUT_ENRICHMENT_KEY, extract_turn_input_content
 from framework.prompts.system_context import wrap_turn_context
 from framework.prompts.utils import xml_attr
 from framework.services.child_notice_receipts import attach_child_notice_result
@@ -212,6 +209,11 @@ _sub_agent_history_cache = SharedCache(
     ttl_sec=_HISTORY_CACHE_TTL_SEC,
     max_local_entries=_HISTORY_CACHE_MAX_SIZE,
 )
+
+
+def clear_history_cache_for_testing() -> None:
+    """Empty this worker's root history cache, so a test cannot read snapshots another test left behind."""
+    _history_cache.clear_local()
 
 
 async def invalidate_history_caches(conversation_id: str) -> None:
@@ -553,10 +555,7 @@ async def rebuild(
             "max_seq": max_seq,
         }
         _history_cache.set_local(cache_key, snapshot)
-        fire_and_forget(
-            _history_cache.set(cache_key, snapshot),
-            description="history cache snapshot write",
-        )
+        fire_and_forget(_history_cache.set(cache_key, snapshot), description="history cache snapshot write")
 
     return history
 

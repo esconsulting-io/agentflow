@@ -381,7 +381,7 @@ async def test_color_edit_preserves_inflight_classification_and_completed_progre
     assert (await store.assignments([topic_conversation]))[topic_conversation][0].color == "#EF6C00"
 
 
-async def test_haiku_preflight_preserves_unpaid_conversation(topic_conversation, monkeypatch):
+async def test_haiku_preflight_preserves_unpaid_conversation(topic_conversation, processing_tenant, monkeypatch):
     """A supported helper must fit the output cap before financial admission."""
     from framework.llm.helper_models import AgentFlowLLMHelper
     from framework.services.tenant_llm_service import TenantLLMService, TenantModelPolicy
@@ -399,14 +399,14 @@ async def test_haiku_preflight_preserves_unpaid_conversation(topic_conversation,
     assert model is not None
     monkeypatch.setattr("framework.billing.usage_recording.require_provider_execution_accounting", lambda **_: None)
     admission = AsyncMock(side_effect=runner.BudgetLimitReached())
-    monkeypatch.setattr(llm, "_resolve_dispatch_credentials", admission)
+    monkeypatch.setattr(llm, "resolve_tenant_litellm_credentials", admission)
     provider = AsyncMock()
     monkeypatch.setattr(litellm_transport.litellm, "acompletion", provider)
     service = llm.LiteLLMService.__new__(llm.LiteLLMService)
     service.default_model = name
     service.request_timeout = 45
 
-    assert await runner.classify_one(topic_conversation, "test", model, service) == "budget_deferred"
+    assert await runner.classify_one(topic_conversation, processing_tenant, model, service) == "budget_deferred"
     admission.assert_awaited_once()
     provider.assert_not_awaited()
     row = (

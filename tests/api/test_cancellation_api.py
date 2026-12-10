@@ -139,7 +139,7 @@ def cancellation_harness(app_dependency_overrides, monkeypatch):
     async def _update_execution_part_status(part_id: str, status: str) -> None:
         state["update_execution_status_calls"].append({"part_id": part_id, "status": status})
 
-    async def _mark_active_execution_children_cancelled(
+    async def mark_active_execution_children_cancelled(
         conversation_id: str, call_id: str, *, tenant=None, user_id=None
     ) -> bool:
         state["mark_children_calls"].append(call_id)
@@ -239,8 +239,8 @@ def cancellation_harness(app_dependency_overrides, monkeypatch):
     monkeypatch.setattr(cancellation_endpoints, "get_database", _get_database)
     monkeypatch.setattr(
         cancellation_endpoints,
-        "_mark_active_execution_children_cancelled",
-        _mark_active_execution_children_cancelled,
+        "mark_active_execution_children_cancelled",
+        mark_active_execution_children_cancelled,
     )
     monkeypatch.setattr(cancellation_endpoints, "require_conversation_access", _require_conversation_access)
     monkeypatch.setattr(cancellation_endpoints.ConversationService, "get_run", _get_run)
@@ -427,7 +427,7 @@ async def test_child_cancellation_retires_approvals_when_runtime_jobs_are_unconf
 
     # The cancel endpoint runs this under the request's bound tenant; calling the helper directly must bind it too.
     async with tenant_context("test-tenant"):
-        confirmed = await cancellation_endpoints._mark_active_execution_children_cancelled(
+        confirmed = await cancellation_endpoints.mark_active_execution_children_cancelled(
             conversation_id,
             root_call_id,
             tenant="test-tenant",
@@ -737,7 +737,7 @@ async def test_cancel_execution_swallows_system_event_timeouts(
         staticmethod(_hang),
     )
     # Slam the timeout down so the test runs in milliseconds, not seconds.
-    monkeypatch.setattr(cancellation_endpoints, "_SYSTEM_EVENT_WRITE_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(cancellation_endpoints, "SYSTEM_EVENT_WRITE_TIMEOUT_SECONDS", 0.05)
 
     captured_records: list[logging.LogRecord] = []
 

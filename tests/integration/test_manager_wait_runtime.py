@@ -623,9 +623,6 @@ async def test_reclaimed_child_cannot_restart_its_admitted_model_round_budget(
     funded_agent_runtime, monkeypatch, litellm_chat_transport
 ):
     """A dead worker must not give a child another full tool/model budget after its committed tool rounds."""
-    import contextlib
-
-    from framework.agents.agent import Agent
     from tests.integration.conftest import assign_calculator
 
     state = funded_agent_runtime
@@ -647,6 +644,10 @@ async def test_reclaimed_child_cannot_restart_its_admitted_model_round_budget(
             model_rounds.append(kwargs)
             events = _function_call(0, "calculator", {"number1": 6, "number2": 7, "operator": "*"})
         else:
+            if "calculator" in tools and not crashed.is_set():
+                # The worker dies after the child's second tool round, before its forced final round.
+                crashed.set()
+                raise asyncio.CancelledError
             forced_rounds.append(kwargs)
             events = [
                 SimpleNamespace(type="response.output_text.delta", output_index=0, delta="The calculation is 42.")
@@ -667,21 +668,6 @@ async def test_reclaimed_child_cannot_restart_its_admitted_model_round_budget(
         return chunks()
 
     monkeypatch.setattr("framework.llm.providers.litellm_transport.litellm.aresponses", provider)
-    original_turn = Agent._run_turn
-
-    async def crash_after_second_tool_round(self, **kwargs):
-        async with contextlib.aclosing(original_turn(self, **kwargs)) as events:
-            async for event in events:
-                yield event
-        if (
-            kwargs["context"].call_id == child_call
-            and kwargs["run_state"].turn_state.turn == 2
-            and not crashed.is_set()
-        ):
-            crashed.set()
-            raise asyncio.CancelledError
-
-    monkeypatch.setattr(Agent, "_run_turn", crash_after_second_tool_round)
     capacity = BatchJobBackgroundCapacity(1)
     worker = BatchJobWorker(tenant=state.tenant, background_capacity=capacity)
     try:

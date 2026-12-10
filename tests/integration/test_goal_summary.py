@@ -37,11 +37,8 @@ async def _goal_database(
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
     monkeypatch.setattr(goal_service_module, "notify_conversation_stream_changed", _no_op)
     monkeypatch.setattr(goal_service_module, "enqueue_goal_progress_follow_up", _no_op)
-    monkeypatch.setattr(
-        GoalService,
-        "_cancel_transports_for_closed_continuations",
-        staticmethod(_no_op),
-    )
+    monkeypatch.setattr(goal_service_module, "mark_cancelled", _no_op)
+    monkeypatch.setattr(goal_service_module, "cancel_goal_external_wait_best_effort", _no_op)
 
     async with database.async_session_factory() as session:
         session.add(

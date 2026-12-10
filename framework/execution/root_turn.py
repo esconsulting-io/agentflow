@@ -42,10 +42,10 @@ ROOT_TURN_ACQUISITION_TIMEOUT_SECONDS = 960.0
 _WAIT_STATUS_AFTER_SECONDS = 1.0
 _POLL_INITIAL_SECONDS = 0.1
 _POLL_MAX_SECONDS = 1.0
-_RENEW_RETRY_INITIAL_SECONDS = 0.5
-_RENEW_RETRY_MAX_SECONDS = 4.0
+ROOT_TURN_RENEW_RETRY_INITIAL_SECONDS = 0.5
+ROOT_TURN_RENEW_RETRY_MAX_SECONDS = 4.0
 # Stop retrying while a renewal can still land before the conservative expiry.
-_RENEW_EXPIRY_MARGIN_SECONDS = 10.0
+ROOT_TURN_RENEW_EXPIRY_MARGIN_SECONDS = 10.0
 
 
 class _LegacyTurnKey:
@@ -121,7 +121,7 @@ class RootTurnBusy(TimeoutError):
 async def _renew_lease(lease: RootTurnLease, legacy_key: _LegacyTurnKey) -> None:
     while True:
         await asyncio.sleep(ROOT_TURN_RENEWAL_SECONDS)
-        delay = _RENEW_RETRY_INITIAL_SECONDS
+        delay = ROOT_TURN_RENEW_RETRY_INITIAL_SECONDS
         while True:
             started = time.monotonic()
             try:
@@ -132,7 +132,7 @@ async def _renew_lease(lease: RootTurnLease, legacy_key: _LegacyTurnKey) -> None
                 lease.revoke(exc)
                 return
             except Exception as exc:  # noqa: BLE001 - transient renewal failures retry until validity runs out
-                if time.monotonic() + delay >= lease.valid_until - _RENEW_EXPIRY_MARGIN_SECONDS:
+                if time.monotonic() + delay >= lease.valid_until - ROOT_TURN_RENEW_EXPIRY_MARGIN_SECONDS:
                     lease.revoke(exc)
                     return
                 logger.warning(
@@ -146,7 +146,7 @@ async def _renew_lease(lease: RootTurnLease, legacy_key: _LegacyTurnKey) -> None
                     },
                 )
                 await asyncio.sleep(delay)
-                delay = min(delay * 2, _RENEW_RETRY_MAX_SECONDS)
+                delay = min(delay * 2, ROOT_TURN_RENEW_RETRY_MAX_SECONDS)
                 continue
             # Request start is a conservative bound on the database's expiry.
             lease.valid_until = started + ROOT_TURN_LEASE_SECONDS

@@ -20,7 +20,6 @@ from framework.prompts.context_aggregation import (
     TURN_INPUT_ENRICHMENT_KEY,
     build_turn_input_artifact,
 )
-from framework.utils.shared_cache import SharedCache
 
 
 @pytest.fixture(autouse=True)
@@ -39,9 +38,9 @@ def _isolate_sub_agent_history_cache(monkeypatch):
 
     monkeypatch.setattr(config_settings, "REDIS_URL", None, raising=False)
 
-    fresh = SharedCache(cache_name="conversation_history_test", ttl_sec=60)
-    monkeypatch.setattr(history_rebuilder, "_history_cache", fresh)
+    history_rebuilder.clear_history_cache_for_testing()
     yield
+    history_rebuilder.clear_history_cache_for_testing()
 
 
 def _make_part(

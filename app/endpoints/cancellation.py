@@ -94,7 +94,7 @@ _SCOPE_LABELS = {
 }
 
 
-_SYSTEM_EVENT_WRITE_TIMEOUT_SECONDS = 2.0
+SYSTEM_EVENT_WRITE_TIMEOUT_SECONDS = 2.0
 _TENANT_ADMIN_CANCEL_DETAIL = "Tenant admin permission is required to cancel another user's conversation run."
 
 # Who authorized a cancellation: the run's owner (or a conversation editor acting on
@@ -207,7 +207,7 @@ async def _record_user_cancellation_event(
     Run confirmations use a deterministic ``part_id`` so retries write the same
     notice. Other cancellation scopes retain their per-request timestamp identity.
     Failures are swallowed so we never break the cancel response, and the
-    write itself is bounded by ``_SYSTEM_EVENT_WRITE_TIMEOUT_SECONDS`` so a
+    write itself is bounded by ``SYSTEM_EVENT_WRITE_TIMEOUT_SECONDS`` so a
     slow database does not block the response.
 
     Returns ``True`` when the durable write completed, ``False`` on timeout or
@@ -244,18 +244,18 @@ async def _record_user_cancellation_event(
                 parent_call_id=None,
                 root_call_id=None,
             ),
-            timeout=_SYSTEM_EVENT_WRITE_TIMEOUT_SECONDS,
+            timeout=SYSTEM_EVENT_WRITE_TIMEOUT_SECONDS,
         )
         return True
     except TimeoutError:
         logger.warning(
             f"user_cancellation system_event write timed out for {conversation_id} after "
-            f"{_SYSTEM_EVENT_WRITE_TIMEOUT_SECONDS}s",
+            f"{SYSTEM_EVENT_WRITE_TIMEOUT_SECONDS}s",
             event="user_cancellation_event_write_timeout",
             data={
                 "conversation_id": conversation_id,
                 "scope": scope,
-                "timeout_seconds": _SYSTEM_EVENT_WRITE_TIMEOUT_SECONDS,
+                "timeout_seconds": SYSTEM_EVENT_WRITE_TIMEOUT_SECONDS,
             },
         )
         return False
@@ -566,7 +566,7 @@ async def _cancel_conversation_run(
     return await cancellation_response(False)
 
 
-async def _mark_active_execution_children_cancelled(
+async def mark_active_execution_children_cancelled(
     conversation_id: str,
     root_call_id: str,
     *,
@@ -708,14 +708,14 @@ async def _safe_mark_children_cancelled(
     tenant: str | None = None,
     user_id: str | None = None,
 ) -> bool:
-    """Best-effort wrapper around ``_mark_active_execution_children_cancelled``.
+    """Best-effort wrapper around ``mark_active_execution_children_cancelled``.
 
     The root ``cancel_call`` has already succeeded by the time we reach here;
     flipping child part-row statuses is cleanup, so a DB hiccup must not turn
     a successful cancel into a 500.
     """
     try:
-        return await _mark_active_execution_children_cancelled(
+        return await mark_active_execution_children_cancelled(
             conversation_id, root_call_id, tenant=tenant, user_id=user_id
         )
     except Exception as exc:  # noqa: BLE001 — child cleanup is best-effort; root cancel already succeeded

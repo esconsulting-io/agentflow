@@ -22,7 +22,6 @@ from app.agent_start_service import (
     _managed_access_grant_sources_for_request,
     _prepare_tool_preflight,
     _register_owned_chat_root,
-    _reload_chat_conversation_for_turn,
     _request_needs_conversation_turn_serialization,
     _request_needs_tool_validation,
     _resolve_origin_conversation_before_sync,
@@ -37,6 +36,7 @@ from app.agent_start_service import (
     execute_prepared_run,
     guard_conversation_turn_serialization,
     init_authenticated_request,
+    reload_chat_conversation_for_turn,
     resolve_or_create_conversation,
 )
 from app.api_errors import ApiError
@@ -399,7 +399,7 @@ async def start_sub_agent(
             if direct_turn_token is not None and direct_turn_token.is_set():
                 raise OperationCancelled(lifecycle.runtime_call_id, cancellation_token=direct_turn_token)
             if not is_new_conversation:
-                conversation = await _reload_chat_conversation_for_turn(
+                conversation = await reload_chat_conversation_for_turn(
                     conversation_id,
                     current_user=current_user,
                     agent_id=sub_agent_db_id,

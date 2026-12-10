@@ -192,8 +192,8 @@ async def test_sweep_applies_the_same_orphan_predicate_as_targeted_recovery(conv
 
 def _fast_renewal(monkeypatch, *, lease_seconds: float = 60.0) -> None:
     monkeypatch.setattr(root_turn, "ROOT_TURN_RENEWAL_SECONDS", 0.05)
-    monkeypatch.setattr(root_turn, "_RENEW_RETRY_INITIAL_SECONDS", 0.02)
-    monkeypatch.setattr(root_turn, "_RENEW_RETRY_MAX_SECONDS", 0.05)
+    monkeypatch.setattr(root_turn, "ROOT_TURN_RENEW_RETRY_INITIAL_SECONDS", 0.02)
+    monkeypatch.setattr(root_turn, "ROOT_TURN_RENEW_RETRY_MAX_SECONDS", 0.05)
     monkeypatch.setattr(root_turn, "ROOT_TURN_LEASE_SECONDS", lease_seconds)
 
 
@@ -237,7 +237,7 @@ async def test_renewal_retries_transient_failures_and_keeps_authority(conversati
 
 async def test_renewal_revokes_only_after_validity_is_exhausted(conversation, processing_tenant, monkeypatch):
     _fast_renewal(monkeypatch, lease_seconds=0.6)
-    monkeypatch.setattr(root_turn, "_RENEW_EXPIRY_MARGIN_SECONDS", 0.1)
+    monkeypatch.setattr(root_turn, "ROOT_TURN_RENEW_EXPIRY_MARGIN_SECONDS", 0.1)
     attempts: list[float] = []
 
     async def unavailable_renew(_authority):
@@ -876,13 +876,16 @@ async def test_follow_up_without_precreated_run_uses_real_nullable_message_owner
     from framework.services.execution_service import ExecutionService
 
     observed = []
+    seed_part_id = RealTestDataFactory.create_unique_id("nullable-seed")
 
-    async def scripted_turn(**kwargs):
+    async def scripted_turn():
+        # Runs under the lease in place of the agent; returning no prompt skips the seed and the model call.
         lease = current_root_turn()
         assert lease is not None and lease.run_id is not None
         run = await ConversationService.get_run(lease.run_id)
-        assert run is not None and run.message_id == (kwargs["seed_part_id"] if background else None)
-        assert (run.user_id, run.conversation_id, run.root_call_id) == (OWNER, conversation.id, kwargs["run_call_id"])
+        assert run is not None and run.message_id == (seed_part_id if background else None)
+        assert (run.user_id, run.conversation_id) == (OWNER, conversation.id)
+        assert run.root_call_id.startswith("nullable-followup")
         assert run.metadata[EXECUTION_KIND_KEY] == ("background" if background else "foreground")
         await ExecutionService.record_agent_text_segment(
             conversation_id=conversation.id,
@@ -894,18 +897,18 @@ async def test_follow_up_without_precreated_run_uses_real_nullable_message_owner
             part_id=RealTestDataFactory.create_unique_id("nullable-effect"),
         )
         observed.append(run.id)
-        return AgentFollowUpResult(seed_part_id=kwargs["seed_part_id"], skipped=False, root_call_id=run.root_call_id)
+        return None
 
-    monkeypatch.setattr(root_agent_follow_up_service, "_run_follow_up_turn", scripted_turn)
     await trigger_agent_follow_up(
         conversation_id=conversation.id,
         prompt="Continue the explicit fixture request.",
-        seed_part_id=RealTestDataFactory.create_unique_id("nullable-seed"),
+        seed_part_id=seed_part_id,
         trigger_type="goal_started",
         trigger_display="Goal started",
         call_id_prefix="nullable-followup",
         run_user_id=OWNER,
         background=background,
+        prepare_prompt=scripted_turn,
     )
     assert len(observed) == 1
     assert await _run_status(observed[0]) == "completed"

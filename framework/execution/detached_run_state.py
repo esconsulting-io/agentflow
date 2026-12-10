@@ -79,7 +79,7 @@ _STATE_TTL_SECONDS = int(settings.DETACHED_RUN_HARD_CEILING_SECONDS)
 # the cancel is not left ungraced for the rest of its 6h ceiling. A floor keeps
 # it positive even if the idle window is configured to zero.
 _GRACE_TTL_SECONDS = max(1, int(settings.DETACHED_RUN_IDLE_CANCEL_SECONDS))
-_REDIS_CLEAR_TIMEOUT_SECONDS = 1.0
+REDIS_CLEAR_TIMEOUT_SECONDS = 1.0
 
 
 def _subscribers_key(root_call_id: str) -> str:
@@ -410,7 +410,7 @@ async def clear_run_state(root_call_id: str) -> None:
         redis = await get_shared_redis()
         if redis is not None:
             try:
-                async with asyncio.timeout(_REDIS_CLEAR_TIMEOUT_SECONDS):
+                async with asyncio.timeout(REDIS_CLEAR_TIMEOUT_SECONDS):
                     await redis.delete(
                         _subscribers_key(root_call_id),
                         _progress_key(root_call_id),

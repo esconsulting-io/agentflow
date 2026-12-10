@@ -294,7 +294,7 @@ async def test_failed_root_run_does_not_consume_its_receipt(completion_intent):
 
 async def test_one_successful_turn_consumes_every_receipt_in_its_input(completion_intent, monkeypatch):
     """Each receipt reaches provider input once, including one saved after lease acquisition."""
-    from framework.execution.root_turn_authority import detached_root_turn
+    from framework.execution.root_turn_authority import current_root_turn, detached_root_turn
     from framework.services import root_agent_follow_up_service as follow_up
 
     state = completion_intent
@@ -327,10 +327,12 @@ async def test_one_successful_turn_consumes_every_receipt_in_its_input(completio
         await session.commit()
     late_payloads: list[dict] = []
     late_jobs: list[str] = []
-    run_follow_up = follow_up._run_follow_up_turn
+    create_agent = follow_up.AgentFactory.create_from_db
 
-    async def receipt_arrives_before_history_rebuild(**kwargs):
-        if not late_jobs:
+    async def receipt_arrives_before_history_rebuild(*args, **kwargs):
+        # The follow-up turn builds its agent under the lease, before it reserves
+        # its seed and rebuilds history.
+        if not late_jobs and current_root_turn() is not None:
 
             async def notify_from_worker():
                 payload = await create_completed_sub_agent_source(state, finding=37)
@@ -343,9 +345,9 @@ async def test_one_successful_turn_consumes_every_receipt_in_its_input(completio
             with detached_root_turn():
                 worker = asyncio.create_task(notify_from_worker())
             await worker
-        return await run_follow_up(**kwargs)
+        return await create_agent(*args, **kwargs)
 
-    monkeypatch.setattr(follow_up, "_run_follow_up_turn", receipt_arrives_before_history_rebuild)
+    monkeypatch.setattr(follow_up.AgentFactory, "create_from_db", receipt_arrives_before_history_rebuild)
     await run_queued_jobs(state)
     assert len(state.provider_calls) == worker_calls + 1
     second = await receipt(state, second_payload["job_id"])

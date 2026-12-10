@@ -178,7 +178,7 @@ def detached_run_redis(monkeypatch):
     async def _get_redis():
         return redis
 
-    monkeypatch.setattr(cancellation_module, "_get_redis", _get_redis)
+    monkeypatch.setattr(cancellation_module.redis_pool, "get_shared_redis", _get_redis)
     monkeypatch.setattr(detached_run_state, "get_shared_redis", _get_redis)
     monkeypatch.setattr(exec_mod.settings, "DETACHED_RUN_IDLE_CANCEL_SECONDS", _IDLE_SECONDS)
     monkeypatch.setattr(exec_mod.settings, "DETACHED_RUN_HARD_CEILING_SECONDS", _HARD_CEILING_SECONDS)
@@ -442,7 +442,7 @@ async def test_finish_clears_local_run_state_when_redis_delete_stalls(detached_r
         await asyncio.Event().wait()
 
     monkeypatch.setattr(detached_run_redis, "delete", _stalled_delete)
-    monkeypatch.setattr(detached_run_state, "_REDIS_CLEAR_TIMEOUT_SECONDS", 0.001)
+    monkeypatch.setattr(detached_run_state, "REDIS_CLEAR_TIMEOUT_SECONDS", 0.001)
 
     await asyncio.wait_for(finish_detached_run_watchdog(call_id), timeout=0.1)
 
@@ -501,7 +501,6 @@ async def test_progress_write_blip_does_not_idle_cancel_progressing_run(detached
     """
     clock = SimpleNamespace(now=1000.0)
     monkeypatch.setattr(detached_run_state, "time", SimpleNamespace(time=lambda: clock.now))
-    monkeypatch.setattr(exec_mod._DetachedRunIdleWatchdog, "_poll_interval", lambda _self: 0)
     polled = asyncio.Event()
     read_progress = detached_run_state.seconds_since_progress
 

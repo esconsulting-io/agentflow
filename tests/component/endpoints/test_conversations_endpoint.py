@@ -1561,12 +1561,12 @@ def test_get_conversation_tenant_scope_skips_user_grants():
     app = _build_test_app(_test_admin_user)
     client = TestClient(app)
     conv = _make_conversation(conversation_id="conv_tenant_meta")
-    tenant_guard = AsyncMock(return_value=None)
+    tenant_guard = AsyncMock(return_value=True)
     visible_guard = AsyncMock(side_effect=AssertionError("tenant reads must not use user grants"))
     get_conversation_mock = AsyncMock(return_value=conv)
 
     with (
-        patch.object(conversations, "_require_tenant_scope_conversation_access", new=tenant_guard),
+        patch.object(conversations, "is_tenant_admin_principal", new=tenant_guard),
         patch.object(conversations, "require_conversation_access", new=visible_guard),
         patch.object(conversations.ConversationService, "get_conversation", new=get_conversation_mock),
         patch.object(conversations.ConversationService, "get_attention_status", new=AsyncMock(return_value=None)),
@@ -2060,11 +2060,11 @@ def test_get_conversation_timeline_tenant_scope_skips_user_grants():
     conv = _make_conversation(conversation_id="conv_tenant_timeline")
     mock_db = AsyncMock()
     mock_db.get_conversation_timeline_data = AsyncMock(return_value=ConversationTimelineData(conv, [], [], [], [], []))
-    tenant_guard = AsyncMock(return_value=None)
+    tenant_guard = AsyncMock(return_value=True)
     visible_guard = AsyncMock(side_effect=AssertionError("tenant reads must not use user grants"))
 
     with (
-        patch.object(conversations, "_require_tenant_scope_conversation_access", new=tenant_guard),
+        patch.object(conversations, "is_tenant_admin_principal", new=tenant_guard),
         patch.object(conversations, "require_conversation_access", new=visible_guard),
         patch.object(conversations.ConversationService, "get_conversation", new=AsyncMock(return_value=conv)),
         patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
@@ -2295,14 +2295,14 @@ async def test_conversation_stream_waits_for_pending_guardrail_replacement():
         patch.object(conversations.ConversationService, "list_runs", new=fake_list_runs),
         patch.object(conversations.ConversationService, "list_markers", new=AsyncMock(return_value=[])),
         patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
-        patch.object(conversations, "_wait_for_conversation_stream_change", new=advance_stream),
+        patch.object(conversations, "wait_for_conversation_stream_change", new=advance_stream),
     ):
         events = [
             event
             async for event in conversations._conversation_stream_events(
                 "conv_guardrail_pending",
                 canonical_test_user_id("auth0|user_test"),
-                poll_interval=0,
+                poll_interval=0.01,
             )
         ]
 
@@ -2390,14 +2390,14 @@ async def test_conversation_stream_events_waits_for_open_goal_before_completing(
         patch.object(conversations.ConversationService, "list_runs", new=fake_list_runs),
         patch.object(conversations.ConversationService, "list_markers", new=AsyncMock(return_value=[])),
         patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
-        patch.object(conversations, "_wait_for_conversation_stream_change", new=advance_stream),
+        patch.object(conversations, "wait_for_conversation_stream_change", new=advance_stream),
     ):
         events = [
             event
             async for event in conversations._conversation_stream_events(
                 "conv_stream_goal_watch",
                 canonical_test_user_id("auth0|user_test"),
-                poll_interval=0,
+                poll_interval=0.01,
                 watch_goal=True,
             )
         ]
@@ -2466,14 +2466,14 @@ async def test_conversation_stream_events_does_not_wait_for_terminal_goal_summar
         patch.object(conversations.ConversationService, "list_runs", new=fake_list_runs),
         patch.object(conversations.ConversationService, "list_markers", new=AsyncMock(return_value=[])),
         patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
-        patch.object(conversations, "_wait_for_conversation_stream_change", new=sleep_mock),
+        patch.object(conversations, "wait_for_conversation_stream_change", new=sleep_mock),
     ):
         events = [
             event
             async for event in conversations._conversation_stream_events(
                 "conv_stream_inactive_goal_watch",
                 canonical_test_user_id("auth0|user_test"),
-                poll_interval=0,
+                poll_interval=0.01,
                 watch_goal=True,
             )
         ]
@@ -2723,14 +2723,14 @@ async def test_conversation_stream_events_catches_up_then_follows_active_updates
         patch.object(conversations.ConversationService, "list_runs", new=fake_list_runs),
         patch.object(conversations.ConversationService, "list_markers", new=AsyncMock(return_value=[])),
         patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
-        patch.object(conversations, "_wait_for_conversation_stream_change", new=advance_stream),
+        patch.object(conversations, "wait_for_conversation_stream_change", new=advance_stream),
     ):
         events = [
             event
             async for event in conversations._conversation_stream_events(
                 "conv_stream_active",
                 canonical_test_user_id("auth0|user_test"),
-                poll_interval=0,
+                poll_interval=0.01,
             )
         ]
 
@@ -3217,14 +3217,14 @@ async def test_conversation_stream_stays_active_for_pending_tool_progress():
         patch.object(conversations.ConversationService, "list_runs", new=fake_list_runs),
         patch.object(conversations.ConversationService, "list_markers", new=AsyncMock(return_value=[])),
         patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
-        patch.object(conversations, "_wait_for_conversation_stream_change", new=advance_stream),
+        patch.object(conversations, "wait_for_conversation_stream_change", new=advance_stream),
     ):
         events = [
             event
             async for event in conversations._conversation_stream_events(
                 "conv_stream_tool_progress",
                 canonical_test_user_id("auth0|user_test"),
-                poll_interval=0,
+                poll_interval=0.01,
             )
         ]
 
@@ -3371,14 +3371,14 @@ async def test_conversation_stream_events_detects_feedback_only_updates():
         patch.object(conversations.ConversationService, "list_runs", new=fake_list_runs),
         patch.object(conversations.ConversationService, "list_markers", new=AsyncMock(return_value=[])),
         patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
-        patch.object(conversations, "_wait_for_conversation_stream_change", new=advance_stream),
+        patch.object(conversations, "wait_for_conversation_stream_change", new=advance_stream),
     ):
         events = [
             event
             async for event in conversations._conversation_stream_events(
                 "conv_stream_feedback",
                 canonical_test_user_id("auth0|user_test"),
-                poll_interval=0,
+                poll_interval=0.01,
             )
         ]
 
@@ -3635,14 +3635,14 @@ def test_update_conversation_part_feedback_tenant_scope_skips_user_grants():
     )
     mock_db = AsyncMock()
     mock_db.update_conversation_part = AsyncMock(return_value=updated_part)
-    tenant_guard = AsyncMock(return_value=None)
+    tenant_guard = AsyncMock(return_value=True)
     visible_guard = AsyncMock(side_effect=AssertionError("tenant writes must not use user grants"))
 
     with (
         patch.object(
             conversations.ConversationService, "is_visible_feedback_assistant_part", new=AsyncMock(return_value=True)
         ),
-        patch.object(conversations, "_require_tenant_scope_conversation_access", new=tenant_guard),
+        patch.object(conversations, "is_tenant_admin_principal", new=tenant_guard),
         patch.object(conversations, "require_conversation_access", new=visible_guard),
         patch.object(
             conversations.ConversationService,
@@ -4118,8 +4118,8 @@ def test_get_conversation_llm_format_returns_messages_and_raw_parts():
             new=AsyncMock(return_value=[user_part, agent_part]),
         ),
         patch.object(
-            conversations.Agent,
-            "_rebuild_llm_history_from_parts",
+            conversations.history_rebuilder,
+            "rebuild",
             new=AsyncMock(return_value=llm_history),
         ),
     ):
@@ -4215,7 +4215,7 @@ def test_get_conversation_llm_format_accepts_debug_scoped_machine_without_base_s
     with (
         patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)) as access_mock,
         patch.object(conversations.ConversationService, "get_conversation_parts", new=AsyncMock(return_value=[])),
-        patch.object(conversations.Agent, "_rebuild_llm_history_from_parts", new=AsyncMock(return_value=[])),
+        patch.object(conversations.history_rebuilder, "rebuild", new=AsyncMock(return_value=[])),
     ):
         response = client.get("/conversations/conv_llm/llm-format")
 
@@ -4845,15 +4845,19 @@ def test_pause_conversation_goal_returns_panel_ready_response():
 def test_check_now_conversation_goal_rejects_historical_agent_lab_before_enqueue():
     app = _build_test_app(_test_goal_tenant_user)
     client = TestClient(app)
-    guard = AsyncMock(
+    access_mock = AsyncMock(return_value=None)
+    lab_guard = AsyncMock(
         side_effect=HTTPException(
             status_code=409,
             detail="Agent Lab session is read-only because these candidates are no longer available: Removed candidate",
         )
     )
+    conversation = _make_conversation(conversation_id="conv_goal")
 
     with (
-        patch.object(conversations, "_require_conversation_mutation_access", new=guard),
+        patch.object(conversations, "require_conversation_access", new=access_mock),
+        patch.object(conversations.ConversationService, "get_conversation", new=AsyncMock(return_value=conversation)),
+        patch.object(conversations.agent_lab_sessions, "require_writable_agent_lab_conversation", new=lab_guard),
         patch.object(conversations.GoalService, "get_latest_conversation_goal", new=AsyncMock()) as get_goal_mock,
         patch.object(conversations, "enqueue_goal_check_now", new=AsyncMock()) as enqueue_mock,
     ):
@@ -4861,11 +4865,12 @@ def test_check_now_conversation_goal_rejects_historical_agent_lab_before_enqueue
 
     assert response.status_code == 409
     assert response.json()["detail"].startswith("Agent Lab session is read-only")
-    guard.assert_awaited_once_with(
+    access_mock.assert_awaited_once_with(
         "conv_goal",
         canonical_test_user_id("auth0|user_test"),
         required_access_level="editor",
     )
+    lab_guard.assert_awaited_once_with(conversation)
     get_goal_mock.assert_not_awaited()
     enqueue_mock.assert_not_awaited()
 
@@ -5926,8 +5931,10 @@ def test_context_usage_route_redacts_json_encoded_tool_argument_secrets(
     from framework.models.enums import MessageRole
     from framework.services.artifact_draft_projection import ArtifactPrivacyContext
 
-    monkeypatch.setattr("framework.context_usage._count_tokens", lambda _model, text: len(text.split()))
-    monkeypatch.setattr("framework.context_usage._model_context_window", lambda _model: 200_000)
+    monkeypatch.setattr(
+        "framework.context_usage.usage_helpers.count_local_tokens", lambda **kwargs: max(1, len(kwargs["text"].split()))
+    )
+    monkeypatch.setattr("framework.context_usage.get_model_context_window", lambda _model: 200_000)
     snapshot = build_context_usage_snapshot(
         model="openai/gpt-5.4",
         messages=[

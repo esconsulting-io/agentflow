@@ -79,7 +79,7 @@ def patch_root_turn_ownership(monkeypatch: Any, exec_mod: Any, *, direct_mod: An
     monkeypatch.setattr(exec_mod, "bind_root_turn", unbound_root_turn)
     monkeypatch.setattr(exec_mod.ConversationService, "reap_orphaned_run", no_orphaned_run)
     monkeypatch.setattr(exec_mod, "_resolve_chat_conversation", remember_resolved_conversation)
-    monkeypatch.setattr(exec_mod, "_reload_chat_conversation_for_turn", reload_resolved_conversation)
+    monkeypatch.setattr(exec_mod, "reload_chat_conversation_for_turn", reload_resolved_conversation)
     monkeypatch.setattr(exec_mod.ConversationService, "complete_admitted_user_message", complete_admitted_user_message)
     if direct_mod is not None:
         resolve_direct_conversation = direct_mod.resolve_or_create_conversation
@@ -94,4 +94,4 @@ def patch_root_turn_ownership(monkeypatch: Any, exec_mod: Any, *, direct_mod: An
         monkeypatch.setattr(sub_agent_start_service, "hold_root_turn", owned_root_turn)
         monkeypatch.setattr(sub_agent_start_service, "bind_root_turn", unbound_root_turn)
         monkeypatch.setattr(direct_mod, "resolve_or_create_conversation", remember_direct_conversation)
-        monkeypatch.setattr(sub_agent_start_service, "_reload_chat_conversation_for_turn", reload_resolved_conversation)
+        monkeypatch.setattr(sub_agent_start_service, "reload_chat_conversation_for_turn", reload_resolved_conversation)

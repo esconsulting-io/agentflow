@@ -765,9 +765,10 @@ async def test_recovery_stream_closes_before_next_snapshot_after_viewer_revocati
         )
     from unittest.mock import AsyncMock
 
-    build = AsyncMock(wraps=conversations._build_conversation_stream_snapshot)
-    monkeypatch.setattr(conversations, "_build_conversation_stream_snapshot", build)
-    snapshot = await build(row.id, viewer)
+    # Every stream snapshot reads its recovery source once; nothing else on the stream path does.
+    source_reads = AsyncMock(wraps=db.get_conversation_recovery_source)
+    monkeypatch.setattr(db, "get_conversation_recovery_source", source_reads)
+    snapshot = await conversations._build_conversation_stream_snapshot(row.id, viewer)
     polls = 0
 
     async def wait_for_update(*_args, **_kwargs):
@@ -779,7 +780,7 @@ async def test_recovery_stream_closes_before_next_snapshot_after_viewer_revocati
         elif polls > 2:
             pytest.fail("The stream kept polling after revocation")
 
-    monkeypatch.setattr(conversations, "_wait_for_conversation_stream_change", wait_for_update)
+    monkeypatch.setattr(conversations, "wait_for_conversation_stream_change", wait_for_update)
     stream = conversations._conversation_stream_events(
         row.id, viewer, tenant_id=processing_tenant, poll_interval=0.01, initial_snapshot=snapshot
     )
@@ -790,7 +791,7 @@ async def test_recovery_stream_closes_before_next_snapshot_after_viewer_revocati
             with pytest.raises(StopAsyncIteration):
                 await anext(stream)
         assert polls == 2
-        assert build.await_count == 1
+        assert source_reads.await_count == 1
     finally:
         await stream.aclose()
         async with db.async_session_factory() as session, session.begin():

@@ -54,8 +54,8 @@ def _assert_conversation_not_found(response_json: dict):
                     _unexpected_async_call,
                 ),
                 monkeypatch.setattr(
-                    conversations_endpoints.Agent,
-                    "_rebuild_llm_history_from_parts",
+                    conversations_endpoints.history_rebuilder,
+                    "rebuild",
                     _unexpected_async_call,
                 ),
             ),

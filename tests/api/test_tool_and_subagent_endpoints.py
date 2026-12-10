@@ -275,8 +275,8 @@ def test_registry(app_dependency_overrides, monkeypatch):
     async def _reload_current_conversation(conversation_id: str, **_kwargs):
         return await execution_endpoints.ConversationService.get_conversation(conversation_id)
 
-    monkeypatch.setattr(execution_endpoints, "_reload_chat_conversation_for_turn", _reload_current_conversation)
-    monkeypatch.setattr(sub_agent_start_service, "_reload_chat_conversation_for_turn", _reload_current_conversation)
+    monkeypatch.setattr(execution_endpoints, "reload_chat_conversation_for_turn", _reload_current_conversation)
+    monkeypatch.setattr(sub_agent_start_service, "reload_chat_conversation_for_turn", _reload_current_conversation)
     monkeypatch.setattr(direct_run_endpoints.ExecutionService, "start_execution_part", AsyncMock(return_value=None))
     monkeypatch.setattr(direct_run_endpoints, "enqueue_outbox", AsyncMock(return_value="outbox_row"))
     monkeypatch.setattr(direct_run_endpoints, "get_database", AsyncMock(return_value=object()))

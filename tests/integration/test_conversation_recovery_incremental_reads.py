@@ -10,6 +10,7 @@ from app.endpoints import conversations
 from framework.database.connection import get_database
 from framework.database.migration_models import Conversation, ConversationPart, ConversationRun
 from framework.services.conversation_service import ConversationService
+from framework.services.timeline_service import TimelineBuilder
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -73,7 +74,7 @@ async def test_recovery_old_turn_edit_reads_only_changed_bodies(processing_tenan
         elif polls > 2:
             pytest.fail("Committed old-turn edit was not emitted")
 
-    monkeypatch.setattr(conversations, "_wait_for_conversation_stream_change", change_old_turn)
+    monkeypatch.setattr(conversations, "wait_for_conversation_stream_change", change_old_turn)
     stream = conversations._conversation_stream_events(
         row.id, owner, tenant_id=processing_tenant, poll_interval=0.01, initial_snapshot=snapshot
     )
@@ -416,7 +417,7 @@ async def test_metric_only_recovery_refreshes_receipt_and_independent_trace_payl
         elif polls > 2:
             pytest.fail("The durable receipt never reached the recovery client")
 
-    monkeypatch.setattr(conversations, "_wait_for_conversation_stream_change", receipt_arrives)
+    monkeypatch.setattr(conversations, "wait_for_conversation_stream_change", receipt_arrives)
     stream = conversations._conversation_stream_events(
         conversation.id, owner, tenant_id=processing_tenant, poll_interval=0.01, initial_snapshot=snapshot
     )
@@ -558,18 +559,18 @@ async def test_live_subscribers_project_only_tail_and_reuse_historical_sidecars(
 
     monkeypatch.setattr(db, "get_conversation_parts_stats", counted_stats)
     privacy_read = conversations.load_artifact_privacy_context
-    approval_read = conversations._timeline_approval_states
+    approval_check = TimelineBuilder.has_approval_requests
 
     async def counted_privacy(*args, **kwargs):
         control_reads.append("privacy")
         return await privacy_read(*args, **kwargs)
 
-    async def counted_approvals(*args, **kwargs):
+    def counted_approvals(parts):
         control_reads.append("approvals")
-        return await approval_read(*args, **kwargs)
+        return approval_check(parts)
 
     monkeypatch.setattr(conversations, "load_artifact_privacy_context", counted_privacy)
-    monkeypatch.setattr(conversations, "_timeline_approval_states", counted_approvals)
+    monkeypatch.setattr(TimelineBuilder, "has_approval_requests", staticmethod(counted_approvals))
     run_reads = []
     convert_run = db._conversation_run_to_data
 
@@ -603,13 +604,13 @@ async def test_live_subscribers_project_only_tail_and_reuse_historical_sidecars(
         return result
 
     monkeypatch.setattr(AsyncSession, "execute", counted_execute)
-    project = conversations._build_timeline_from_parts
     read_sidecars = db._get_trace_phase_payload_rows
     signature = conversations._conversation_snapshot_signature
 
-    def counted_project(**kwargs):
-        projections.append(len(kwargs["parts"]))
-        return project(**kwargs)
+    class CountedTimelineBuilder(TimelineBuilder):
+        def __init__(self, parts, *args, **kwargs):
+            projections.append(len(parts))
+            super().__init__(parts, *args, **kwargs)
 
     async def counted_sidecars(*args, **kwargs):
         result = await read_sidecars(*args, **kwargs)
@@ -620,12 +621,12 @@ async def test_live_subscribers_project_only_tail_and_reuse_historical_sidecars(
         signatures.append(len(value.get("messages", [])))
         return signature(value)
 
-    monkeypatch.setattr(conversations, "_build_timeline_from_parts", counted_project)
+    monkeypatch.setattr(conversations, "TimelineBuilder", CountedTimelineBuilder)
     monkeypatch.setattr(db, "_get_trace_phase_payload_rows", counted_sidecars)
     monkeypatch.setattr(conversations, "_conversation_snapshot_signature", counted_signature)
     waiting = asyncio.Event()
     waiting_count = 0
-    wait = conversations._wait_for_conversation_stream_change
+    wait = conversations.wait_for_conversation_stream_change
 
     async def observed_wait(*args, **kwargs):
         nonlocal waiting_count
@@ -634,7 +635,7 @@ async def test_live_subscribers_project_only_tail_and_reuse_historical_sidecars(
             waiting.set()
         return await wait(*args, **kwargs)
 
-    monkeypatch.setattr(conversations, "_wait_for_conversation_stream_change", observed_wait)
+    monkeypatch.setattr(conversations, "wait_for_conversation_stream_change", observed_wait)
     streams = [
         conversations._conversation_stream_events(conversation.id, owner, tenant_id=processing_tenant, poll_interval=20)
         for _ in range(2)
@@ -834,13 +835,13 @@ async def test_sidecar_only_changes_wake_recovery_without_noop_or_cascade_regres
         "recovery_changed"
     ] is False
     waiting = asyncio.Event()
-    wait = conversations._wait_for_conversation_stream_change
+    wait = conversations.wait_for_conversation_stream_change
 
     async def observe_wait(*args, **kwargs):
         waiting.set()
         return await wait(*args, **kwargs)
 
-    monkeypatch.setattr(conversations, "_wait_for_conversation_stream_change", observe_wait)
+    monkeypatch.setattr(conversations, "wait_for_conversation_stream_change", observe_wait)
     stream = conversations._conversation_stream_events(
         conversation.id, owner, tenant_id=processing_tenant, poll_interval=20, initial_snapshot=initial
     )
@@ -1198,18 +1199,18 @@ async def test_artifact_controls_populated_upgrade_late_decision_rollback_and_de
 
     reads = []
     privacy = conversations.load_artifact_privacy_context
-    approvals = conversations._timeline_approval_states
+    approvals = TimelineBuilder.has_approval_requests
 
     async def observed_privacy(*args, **kwargs):
         reads.append("privacy")
         return await privacy(*args, **kwargs)
 
-    async def observed_approvals(*args, **kwargs):
+    def observed_approvals(parts):
         reads.append("approvals")
-        return await approvals(*args, **kwargs)
+        return approvals(parts)
 
     monkeypatch.setattr(conversations, "load_artifact_privacy_context", observed_privacy)
-    monkeypatch.setattr(conversations, "_timeline_approval_states", observed_approvals)
+    monkeypatch.setattr(TimelineBuilder, "has_approval_requests", staticmethod(observed_approvals))
     try:
         await migrate("downgrade")
         assert await ArtifactService.create_approval_artifact(request) is not None

@@ -55,7 +55,7 @@ async def test_cancelled_external_wait_setup_closes_intent_and_bounds_known_prov
 
     monkeypatch.setattr(GoalService, "record_continuation_workflow_link", blocked_link)
     if cleanup in {"provider_timeout", "local_close_timeout"}:
-        monkeypatch.setattr(goal_workflow_primitives, "_FAILED_SETUP_CLEANUP_TIMEOUT_SECONDS", 0.2, raising=False)
+        monkeypatch.setattr(goal_workflow_primitives, "FAILED_SETUP_CLEANUP_TIMEOUT_SECONDS", 0.2, raising=False)
     if cleanup == "local_close_timeout":
 
         async def blocked_close(*_args, **_kwargs):

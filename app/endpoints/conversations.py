@@ -115,7 +115,7 @@ from app.schemas.goals import (
     goal_overview_response,
 )
 from app.sse_admission import acquire_sse_slot_or_503
-from framework.agents.agent import Agent
+from framework.agents import history_rebuilder
 from framework.artifacts.child_drafts import withhold_artifact_drafts
 from framework.cancellation import cancel_call, wait_for_call_inactive
 from framework.citations.egress import expand_visible_citation_parts
@@ -3963,7 +3963,7 @@ async def get_conversation_llm_format(
 
     conv_parts, llm_history, artifact_privacy = await asyncio.gather(
         ConversationService.get_conversation_parts(conversation_id, limit=None, omit_summarized_tool_output=True),
-        Agent._rebuild_llm_history_from_parts(conversation_id, parent_call_id=None),
+        history_rebuilder.rebuild(conversation_id, parent_call_id=None),
         load_artifact_privacy_context(conversation_id),
     )
     llm_messages = []

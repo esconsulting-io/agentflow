@@ -42,7 +42,7 @@ if TYPE_CHECKING:
 
     from framework.services.goal_service import _GoalCheckpointMutation, _GoalContinuationMutation
 
-_FAILED_SETUP_CLEANUP_TIMEOUT_SECONDS = 5.0
+FAILED_SETUP_CLEANUP_TIMEOUT_SECONDS = 5.0
 logger = get_logger()
 
 
@@ -158,7 +158,7 @@ async def request_goal_workflow_primitive(
                         updated_continuation,
                         captured_workflow_run_id=captured_workflow_run_id,
                     ),
-                    timeout=_FAILED_SETUP_CLEANUP_TIMEOUT_SECONDS,
+                    timeout=FAILED_SETUP_CLEANUP_TIMEOUT_SECONDS,
                 )
             )
         except Exception as cleanup_error:  # noqa: BLE001 - preserve the original setup failure/cancellation.

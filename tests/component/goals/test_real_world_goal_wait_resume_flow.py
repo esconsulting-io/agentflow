@@ -226,7 +226,15 @@ async def test_external_world_event_returns_waiting_ack_then_worker_completes_go
         "load_goal_follow_up_context",
         AsyncMock(return_value=_follow_up_context(record.snapshot)),
     )
-    monkeypatch.setattr(goal_continuation_runner, "_create_continuation_run", create_run)
+    monkeypatch.setattr(
+        goal_continuation_runner.ConversationService, "get_run_by_root_call_id", AsyncMock(return_value=None)
+    )
+    monkeypatch.setattr(
+        goal_continuation_runner.ConversationService,
+        "get_conversation",
+        AsyncMock(return_value=SimpleNamespace(agent_id="agent_1")),
+    )
+    monkeypatch.setattr(goal_continuation_runner, "start_conversation_run", create_run)
     monkeypatch.setattr(goal_continuation_runner, "trigger_agent_follow_up", trigger_follow_up)
     monkeypatch.setattr(goal_continuation_runner, "enforce_goal_turn_contract", enforce_contract)
     monkeypatch.setattr(goal_continuation_runner.GoalService, "complete_continuation", complete_continuation)
@@ -244,6 +252,8 @@ async def test_external_world_event_returns_waiting_ack_then_worker_completes_go
         idempotency_key=record.idempotency_key,
     )
     create_run.assert_awaited_once()
+    assert create_run.await_args.kwargs["message_id"] == goal_wake_follow_up_part_id(record)
+    assert create_run.await_args.kwargs["user_id"] == "user_goal_owner"
     trigger_follow_up.assert_awaited_once()
     follow_up_kwargs = trigger_follow_up.await_args.kwargs
     assert follow_up_kwargs["conversation_id"] == "conv_1"
