@@ -13,8 +13,6 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequen
 from contextlib import aclosing
 from dataclasses import asdict
 from datetime import date
-import hashlib
-import json
 import re
 import time
 from typing import Annotated, Any, Literal, TypeVar, cast
@@ -29,6 +27,7 @@ from app import agent_lab_sessions
 from app.agent_catalog import get_active_agent_catalog_entry, require_main_agent
 from app.api_errors import ApiError
 from app.conversation_access import require_conversation_access
+from app.endpoints import conversation_stream_projection as stream_projection
 from app.endpoints.artifact_response import ArtifactResponse, artifacts_to_responses
 from app.endpoints.cancellation import cancel_active_runs_for_conversation
 from app.endpoints.chat_preparation import reserve_seq_and_persist_user_message
@@ -93,7 +92,6 @@ from app.endpoints.shared import (
 from app.endpoints.sse_event_shapes import (
     CONVERSATION_STREAM_RECOVERY_MODE,
     conversation_stream_complete_event,
-    conversation_stream_event,
     stream_detached_event,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
@@ -142,8 +140,6 @@ from framework.database.base import (
     CONVERSATION_OWNER_GRANT_SOURCE,
     CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES,
     CONVERSATION_RUN_OPEN_STATUSES,
-    CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR,
-    CONVERSATION_STREAMING_TEXT_SIGNATURE_ROW_SEPARATOR,
     EXPERIMENT_ORIGIN_TYPE,
     TEAMS_THREAD_ORIGIN_TYPE,
     ConversationData,
@@ -230,10 +226,9 @@ from framework.services.conversation_title_generation import (
     generate_title_background,
     log_title_generation_error,
 )
-from framework.services.conversation_title_store import TITLE_STATE_KEY, TitleState, validate_title_metadata
+from framework.services.conversation_title_store import validate_title_metadata
 from framework.services.conversation_trace_service import get_conversation_trace
 from framework.services.dataset_service import DatasetUnavailableError, resolve_dataset
-from framework.services.execution_contract import PENDING_EXECUTION_STATUSES, is_execution_request_part_type
 from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
 from framework.services.goal_check_now_jobs import GoalCheckNowAlreadyQueuedError, enqueue_goal_check_now
 from framework.services.goal_service import (
@@ -1160,71 +1155,6 @@ def _is_visible_flat_message_part(part: ConversationPartData) -> bool:
     )
 
 
-def _is_streaming_conversation_part(part: ConversationPartData) -> bool:
-    # Only assistant transcript rows should keep the stream open while
-    # checkpointed text is still landing.
-    if part.part_type != AGENT_TEXT_PART_TYPE:
-        return False
-    extra = part.extra_metadata
-    return part.status == "streaming" or extra.get("stream_state") == "streaming"
-
-
-def _is_pending_execution_part(part: ConversationPartData) -> bool:
-    return is_execution_request_part_type(part.part_type) and part.status in PENDING_EXECUTION_STATUSES
-
-
-_RUN_SIGNATURE_VOLATILE_FIELDS = frozenset({"updated_at"})
-_CONVERSATION_STREAM_CHANGE_STATE_CURSOR_KEYS = frozenset(
-    {
-        "max_seq",
-        "part_count",
-        "parts_latest_time",
-        "run_count",
-        "marker_count",
-        "conversation_updated_at",
-        "run_statuses",
-        "run_signatures",
-        "active_run_ids",
-        "streaming_text_count",
-        "streaming_text_signature",
-        "pending_execution_count",
-        "pending_execution_signature",
-        "pending_collaboration",
-        "marker_signatures",
-        "budget_warning_signatures",
-        "conversation_replay_version",
-    }
-)
-
-
-def _conversation_snapshot_signature(snapshot: dict[str, Any]) -> str:
-    """Stable signature for change detection between persisted snapshots.
-
-    Excludes ``updated_at`` from each run payload so routine lifecycle
-    freshness updates do not flip the signature when no user-visible state
-    has changed. The full snapshot (with timestamps) still flows to clients
-    via the SSE payload.
-    """
-    runs_signature = [
-        {k: v for k, v in run.items() if k not in _RUN_SIGNATURE_VOLATILE_FIELDS} for run in snapshot.get("runs", [])
-    ]
-    signature_view = {**_public_conversation_stream_snapshot(snapshot), "runs": runs_signature}
-    signature_view["_public_parts"] = [
-        _public_conversation_stream_part_delta(part) for part in snapshot.get("_parts", [])
-    ]
-    return json.dumps(signature_view, default=str, separators=(",", ":"), sort_keys=True)
-
-
-def _conversation_run_change_signature(run: ConversationRunData) -> dict[str, Any]:
-    payload = conversation_run_to_response(run).model_dump()
-    return {k: v for k, v in payload.items() if k not in _RUN_SIGNATURE_VOLATILE_FIELDS}
-
-
-def _conversation_stream_change_signature(change_state: dict[str, Any]) -> str:
-    signature_state = {key: value for key, value in change_state.items() if not key.startswith("_")}
-    return json.dumps(signature_state, default=str, separators=(",", ":"), sort_keys=True)
-
-
 async def _ready_result(value: _T) -> _T:
     return value
 
@@ -1233,39 +1163,6 @@ def _unwrap_gathered_result(value: _T | BaseException) -> _T:
     if isinstance(value, BaseException):
         raise value
     return value
-
-
-def _streaming_text_signature(parts: list[Any]) -> str | None:
-    signature_parts = []
-    for part in sorted(parts, key=lambda item: (item.seq, item.id)):
-        if not _is_streaming_conversation_part(part):
-            continue
-        extra = part.extra_metadata
-        content_digest = hashlib.md5((part.content or "").encode("utf-8"), usedforsecurity=False).hexdigest()
-        signature_parts.append(
-            CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR.join(
-                [
-                    part.id,
-                    str(part.seq),
-                    part.status or "",
-                    str(extra.get("stream_state") or ""),
-                    str(len((part.content or "").encode("utf-8"))),
-                    content_digest,
-                ]
-            )
-        )
-    if not signature_parts:
-        return None
-    signature_payload = CONVERSATION_STREAMING_TEXT_SIGNATURE_ROW_SEPARATOR.join(signature_parts)
-    return hashlib.md5(signature_payload.encode("utf-8"), usedforsecurity=False).hexdigest()
-
-
-def _conversation_stream_change_state_from_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
-    cursor = snapshot.get("cursor", {})
-    return {
-        "is_active": bool(snapshot.get("is_active")),
-        "cursor": {key: cursor.get(key) for key in _CONVERSATION_STREAM_CHANGE_STATE_CURSOR_KEYS},
-    }
 
 
 async def _list_conversation_stream_runs(
@@ -1369,7 +1266,9 @@ async def _build_conversation_stream_change_state(conversation_id: str, user_id:
             "marker_count": len(markers),
             "conversation_updated_at": _to_iso(conversation.updated_at),
             "run_statuses": {run.id: run.status for run in runs},
-            "run_signatures": [_conversation_run_change_signature(run) for run in runs],
+            "run_signatures": [
+                stream_projection.run_change_signature(conversation_run_to_response(run).model_dump()) for run in runs
+            ],
             "active_run_ids": active_run_ids,
             "streaming_text_count": parts_stats.get("streaming_text_count") or 0,
             "streaming_text_signature": parts_stats.get("streaming_text_signature"),
@@ -1485,7 +1384,10 @@ async def _build_conversation_stream_snapshot(
         "conversation_metadata": conversation.metadata,
         "privacy": artifact_privacy,
         "attachments": attachments,
-        "runs": [_conversation_run_change_signature(run) for run in timeline_runs],
+        "runs": [
+            stream_projection.run_change_signature(conversation_run_to_response(run).model_dump())
+            for run in timeline_runs
+        ],
         "approvals": approvals,
         "warnings": budget_warnings,
     }
@@ -1512,7 +1414,7 @@ async def _build_conversation_stream_snapshot(
         approval_states=approvals,
     )
     projected_by_id = {part.id: part for part in projected}
-    part_payloads = [_conversation_stream_part_payload(part) for part in projected]
+    part_payloads = [stream_projection.part_payload(part) for part in projected]
     if incremental:
         assert previous_snapshot is not None
         scope_seq = previous_snapshot["_tail_scope"][1]
@@ -1527,8 +1429,8 @@ async def _build_conversation_stream_snapshot(
     attention_status = _attention_status_from_active_markers(markers)
     runs, active_runs = run_result
 
-    streaming_parts = [part for part in parts if _is_streaming_conversation_part(part)]
-    pending_execution_parts = [part for part in parts if _is_pending_execution_part(part)]
+    streaming_parts = [part for part in parts if stream_projection.is_streaming_text_part(part)]
+    pending_execution_parts = [part for part in parts if stream_projection.is_pending_execution_part(part)]
     # Historical conversations may have a durable streaming assistant row but no
     # conversation_runs row. Prefer runs when they exist so a stale streaming part
     # from a terminal run does not hold the reconnect stream open forever.
@@ -1573,11 +1475,13 @@ async def _build_conversation_stream_snapshot(
             "marker_count": len(markers),
             "conversation_updated_at": _to_iso(conversation.updated_at),
             "run_statuses": {run.id: run.status for run in runs},
-            "run_signatures": [_conversation_run_change_signature(run) for run in runs],
+            "run_signatures": [
+                stream_projection.run_change_signature(conversation_run_to_response(run).model_dump()) for run in runs
+            ],
             "active_run_ids": active_run_ids,
             "streaming_part_ids": streaming_part_ids,
             "streaming_text_count": len(streaming_parts),
-            "streaming_text_signature": _streaming_text_signature(streaming_parts),
+            "streaming_text_signature": stream_projection.streaming_text_signature(streaming_parts),
             "pending_execution_part_ids": pending_execution_part_ids,
             "pending_execution_count": len(pending_execution_parts),
             "pending_execution_signature": pending_execution_signature(pending_execution_parts),
@@ -1600,166 +1504,16 @@ async def _build_conversation_stream_snapshot(
                 "_parts": [part for part in value["_parts"] if part["seq"] >= scope_seq],
             }
 
-        result["_delta"] = _conversation_stream_delta(tail_view(previous_snapshot), tail_view(result))
+        result["_delta"] = stream_projection.stream_delta(tail_view(previous_snapshot), tail_view(result))
 
     return result
 
 
-def _conversation_stream_cursor_fingerprint(cursor: dict[str, Any]) -> str:
-    encoded = json.dumps(cursor, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()[:12]
-
-
-def _conversation_stream_sse_id(
-    conversation_id: str,
-    cursor: dict[str, Any],
-) -> str:
-    max_seq = int(cursor.get("max_seq") or 0)
-    replay_version = int(cursor.get("conversation_replay_version") or 0)
-    state = _conversation_stream_cursor_fingerprint(cursor)
-    return f"conversation:{conversation_id}:seq:{max_seq}:replay:{replay_version}:state:{state}"
-
-
-def _conversation_stream_part_payload(part: ConversationPartData) -> dict[str, Any]:
-    """Build the compact internal part view used for stream delta detection."""
-    return {
-        "id": part.id,
-        "conversation_id": part.conversation_id,
-        "part_type": part.part_type,
-        "seq": part.seq,
-        "content": part.content,
-        "enrichment_data": part.enrichment_data,
-        "call_id": part.call_id,
-        "parent_call_id": part.parent_call_id,
-        "root_call_id": part.root_call_id,
-        "tool_name": part.tool_name,
-        "error_info": part.error_info,
-        "status": part.status,
-        "started_at": _to_iso(part.started_at),
-        "completed_at": _to_iso(part.completed_at),
-        "duration_ms": part.duration_ms,
-        "replaced_at": _to_iso(part.replaced_at),
-        "display_metadata": part.display_metadata,
-        "extra_metadata": part.extra_metadata,
-        "feedback": part.feedback,
-        "feedback_updated_at": _to_iso(part.feedback_updated_at),
-    }
-
-
-def _conversation_stream_cursor_seq(cursor: Any, *, conversation_id: str | None = None) -> int | None:
-    # Use `str.isdecimal()` rather than `str.isdigit()`. `isdigit()` returns
-    # True for Unicode superscripts like "²"/"³" that `int()` cannot parse,
-    # so a malformed cursor would slip past the guard and raise
-    # `ValueError` inside the lazily-evaluated SSE generator — by then the
-    # `StreamingResponse` has already been returned, so the exception
-    # escapes the endpoint's try/except and tears the stream down
-    # mid-flight. `isdecimal()` only matches characters `int()` accepts.
-    if not isinstance(cursor, str) or not cursor:
-        return None
-    if cursor != cursor.strip():
-        return None
-    parts = cursor.split(":")
-    if (
-        len(parts) not in (8, 9)
-        or parts[0] != "conversation"
-        or not parts[1]
-        or parts[2] != "seq"
-        or parts[4] != "replay"
-        or not parts[5].isdecimal()
-    ):
-        return None
-    if len(parts) >= 8 and (parts[6] != "state" or not parts[7]):
-        return None
-    if len(parts) == 9 and parts[8] != "complete":
-        return None
-    if conversation_id is not None and parts[1] != conversation_id:
-        return None
-    seq_candidate = parts[3]
-    return int(seq_candidate) if seq_candidate.isdecimal() else None
-
-
 def _validate_conversation_stream_resume_cursor(cursor: str, *, conversation_id: str) -> int:
-    seq = _conversation_stream_cursor_seq(cursor, conversation_id=conversation_id)
+    seq = stream_projection.cursor_seq(cursor, conversation_id=conversation_id)
     if seq is None:
         raise ApiError(400, ErrorCode.BAD_REQUEST, "Invalid conversation stream cursor")
     return seq
-
-
-def _public_conversation_stream_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
-    return {key: value for key, value in snapshot.items() if not key.startswith("_")}
-
-
-def _public_conversation_stream_part_delta(part: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "id": part["id"],
-        "part_type": part["part_type"],
-        "seq": part["seq"],
-        "status": part["status"],
-        "feedback": part["feedback"],
-        "feedback_updated_at": part["feedback_updated_at"],
-    }
-
-
-def _conversation_stream_delta(previous_snapshot: dict[str, Any], snapshot: dict[str, Any]) -> dict[str, Any]:
-    if snapshot.get("_delta_base_id") == id(previous_snapshot):
-        return snapshot["_delta"]
-    previous_parts = {part["id"]: _public_conversation_stream_part_delta(part) for part in previous_snapshot["_parts"]}
-    current_parts = [_public_conversation_stream_part_delta(part) for part in snapshot["_parts"]]
-    changed_parts = [part for part in current_parts if previous_parts.get(part["id"]) != part]
-    current_part_ids = {part["id"] for part in current_parts}
-
-    previous_messages = {message["id"]: message for message in previous_snapshot["messages"]}
-    current_messages = snapshot["messages"]
-    changed_messages = [message for message in current_messages if previous_messages.get(message["id"]) != message]
-    current_message_ids = {message["id"] for message in current_messages}
-
-    return {
-        "conversation": snapshot["conversation"],
-        "messages": changed_messages,
-        "removed_message_ids": sorted(set(previous_messages) - current_message_ids),
-        "changed_parts": changed_parts,
-        "removed_part_ids": sorted(set(previous_parts) - current_part_ids),
-        "runs": snapshot["runs"],
-        "markers": snapshot["markers"],
-        "is_active": snapshot["is_active"],
-        "active_run_ids": snapshot["active_run_ids"],
-        "cursor": snapshot["cursor"],
-    }
-
-
-def _conversation_stream_snapshot_or_update_event(
-    event_type: Literal["conversation_snapshot", "conversation_update"],
-    conversation_id: str,
-    snapshot: dict[str, Any],
-    *,
-    previous_snapshot: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    cursor = snapshot["cursor"]
-    max_seq = cursor["max_seq"]
-    event_id = _conversation_stream_sse_id(conversation_id, cursor)
-    if event_type == "conversation_snapshot":
-        return conversation_stream_event(
-            event_type=event_type,
-            conversation_id=conversation_id,
-            event_id=event_id,
-            seq=max_seq,
-            content=_public_conversation_stream_snapshot(snapshot),
-        )
-    if previous_snapshot is None:
-        raise ValueError("conversation_update events require a previous snapshot")
-
-    delta = _conversation_stream_delta(previous_snapshot, snapshot)
-    return conversation_stream_event(
-        event_type=event_type,
-        conversation_id=conversation_id,
-        event_id=event_id,
-        seq=max_seq,
-        content={
-            "conversation_id": conversation_id,
-            "cursor": snapshot["cursor"],
-            "delta": delta,
-        },
-    )
 
 
 async def _wait_for_conversation_stream_change(
@@ -1774,6 +1528,34 @@ async def _wait_for_conversation_stream_change(
         await wait_for_conversation_stream_change(wake_cursor, timeout_seconds=poll_interval)
     except asyncio.TimeoutError:
         return
+
+
+async def open_conversation_stream(
+    conversation_id: str,
+    user_id: str,
+    *,
+    tenant_id: str | None,
+    poll_interval: float,
+    watch_goal: bool,
+    resume_cursor: str | None,
+    resume_seq: int | None,
+) -> AsyncGenerator[JsonObject, None]:
+    """Build the viewer's first durable snapshot, then return the stream of snapshots that starts from it.
+
+    The snapshot is built before the generator is returned, so a missing conversation fails the request
+    instead of the open SSE stream.
+    """
+    initial_snapshot = await _build_conversation_stream_snapshot(conversation_id, user_id)
+    return _conversation_stream_events(
+        conversation_id,
+        user_id,
+        tenant_id=tenant_id,
+        poll_interval=poll_interval,
+        watch_goal=watch_goal,
+        initial_snapshot=initial_snapshot,
+        resume_cursor=resume_cursor,
+        resume_seq=resume_seq,
+    )
 
 
 async def _conversation_stream_events(
@@ -1868,7 +1650,7 @@ async def _conversation_stream_events(
                 title_wait_expired = (
                     last_emitted_snapshot is not None
                     and not last_emitted_snapshot["is_active"]
-                    and 0 < _conversation_stream_pending_title_until(last_emitted_snapshot) <= time.time()
+                    and 0 < stream_projection.pending_title_until(last_emitted_snapshot) <= time.time()
                 )
                 if (
                     change_token == last_change_token
@@ -1895,12 +1677,12 @@ async def _conversation_stream_events(
                         recovery_source=previous_source,
                         previous_snapshot=last_emitted_snapshot,
                     )
-                    change_state_signature = _conversation_stream_change_signature(
-                        _conversation_stream_change_state_from_snapshot(snapshot)
+                    change_state_signature = stream_projection.change_signature(
+                        stream_projection.change_state_from_snapshot(snapshot)
                     )
                 else:
                     change_state = await _build_conversation_stream_change_state(conversation_id, user_id)
-                    change_state_signature = _conversation_stream_change_signature(change_state)
+                    change_state_signature = stream_projection.change_signature(change_state)
                     if change_state_signature == last_change_state_signature and not title_wait_expired:
                         last_change_token = change_token
                         await _wait_for_conversation_stream_change(wake_cursor, poll_interval=poll_interval)
@@ -1918,8 +1700,8 @@ async def _conversation_stream_events(
                     )
                 last_change_token = {**change_token, "recovery_changed": False}
             else:
-                change_state = _conversation_stream_change_state_from_snapshot(snapshot)
-                change_state_signature = _conversation_stream_change_signature(change_state)
+                change_state = stream_projection.change_state_from_snapshot(snapshot)
+                change_state_signature = stream_projection.change_signature(change_state)
 
             if last_emitted_snapshot is not None and snapshot.get("_delta_base_id") == id(last_emitted_snapshot):
                 delta = snapshot["_delta"]
@@ -1929,7 +1711,7 @@ async def _conversation_stream_events(
 
                 changed = any(
                     delta[key] for key in ("messages", "changed_parts", "removed_message_ids", "removed_part_ids")
-                ) or _conversation_snapshot_signature(metadata(snapshot)) != _conversation_snapshot_signature(
+                ) or stream_projection.snapshot_signature(metadata(snapshot)) != stream_projection.snapshot_signature(
                     metadata(last_emitted_snapshot)
                 )
                 snapshot_signature = f"incremental:{id(snapshot)}" if changed else last_snapshot_signature
@@ -1939,10 +1721,10 @@ async def _conversation_stream_events(
                     and last_snapshot_signature
                     and last_snapshot_signature.startswith("incremental:")
                 ):
-                    last_snapshot_signature = _conversation_snapshot_signature(last_emitted_snapshot)
-                snapshot_signature = _conversation_snapshot_signature(snapshot)
+                    last_snapshot_signature = stream_projection.snapshot_signature(last_emitted_snapshot)
+                snapshot_signature = stream_projection.snapshot_signature(snapshot)
             if snapshot_signature != last_snapshot_signature:
-                event = _conversation_stream_snapshot_or_update_event(
+                event = stream_projection.snapshot_or_update_event(
                     "conversation_snapshot" if last_snapshot_signature is None else "conversation_update",
                     conversation_id,
                     snapshot,
@@ -1973,8 +1755,8 @@ async def _conversation_stream_events(
                 last_emitted_snapshot.update({key: value for key, value in snapshot.items() if key.startswith("_")})
             last_change_state_signature = change_state_signature
 
-            if not snapshot["is_active"] and _conversation_stream_pending_title_until(snapshot) <= time.time():
-                if watch_goal and _conversation_stream_has_open_goal(snapshot):
+            if not snapshot["is_active"] and stream_projection.pending_title_until(snapshot) <= time.time():
+                if watch_goal and stream_projection.has_open_goal(snapshot):
                     await _wait_for_conversation_stream_change(wake_cursor, poll_interval=poll_interval)
                     snapshot = None
                     continue
@@ -1986,7 +1768,7 @@ async def _conversation_stream_events(
                 # the same `max_seq`.
                 yield conversation_stream_complete_event(
                     conversation_id=conversation_id,
-                    event_id=_conversation_stream_sse_id(conversation_id, snapshot["cursor"]) + ":complete",
+                    event_id=stream_projection.sse_id(conversation_id, snapshot["cursor"]) + ":complete",
                     cursor=snapshot["cursor"],
                     seq=max_seq,
                 )
@@ -2012,24 +1794,6 @@ async def _conversation_stream_wire_events(
     async with aclosing(events) as owned:
         async for event in owned:
             yield ConversationStreamEvent.model_validate(event).model_dump(exclude_unset=True)
-
-
-def _conversation_stream_pending_title_until(snapshot: dict[str, Any]) -> float:
-    metadata = snapshot["conversation"]["metadata"]
-    if TITLE_STATE_KEY not in metadata:
-        return 0
-    state = TitleState.model_validate(metadata[TITLE_STATE_KEY])
-    return state.pending_until if state.pending_token is not None else 0
-
-
-def _conversation_stream_has_open_goal(snapshot: dict[str, Any]) -> bool:
-    conversation = snapshot.get("conversation")
-    if not isinstance(conversation, dict):
-        return False
-    has_active_goal = conversation.get("has_active_goal")
-    if not isinstance(has_active_goal, bool):
-        return False
-    return has_active_goal
 
 
 # Router with authentication required for all routes
@@ -3483,17 +3247,12 @@ async def stream_conversation_updates(
         user_id=current_user.user_id,
     )
     try:
-        initial_snapshot = await _build_conversation_stream_snapshot(
-            conversation_id,
-            current_user.user_id,
-        )
-        event_generator = _conversation_stream_events(
+        event_generator = await open_conversation_stream(
             conversation_id,
             current_user.user_id,
             tenant_id=current_user.tenant_name,
             poll_interval=poll_interval,
             watch_goal=watch_goal,
-            initial_snapshot=initial_snapshot,
             resume_cursor=resume_cursor,
             resume_seq=resume_seq,
         )

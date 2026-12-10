@@ -387,14 +387,15 @@ async def test_pending_refresh_keeps_idle_http_stream_open_until_title_published
     refresh = asyncio.create_task(jobs.refresh_title_background(identity, user_seq=10, interval=1, budget_context=None))
     await asyncio.wait_for(started.wait(), timeout=5)
     snapshot_ready = asyncio.Event()
-    build_snapshot = conversations._build_conversation_stream_snapshot
+    open_stream = conversations.open_conversation_stream
 
     async def observe_snapshot(*args, **kwargs):
-        snapshot = await build_snapshot(*args, **kwargs)
+        # The stream builds its first snapshot before it returns.
+        stream = await open_stream(*args, **kwargs)
         snapshot_ready.set()
-        return snapshot
+        return stream
 
-    monkeypatch.setattr(conversations, "_build_conversation_stream_snapshot", observe_snapshot)
+    monkeypatch.setattr(conversations, "open_conversation_stream", observe_snapshot)
     stream_request = asyncio.create_task(client.get(f"/conversations/{identity}/stream?poll_interval=0.2"))
     await asyncio.wait_for(snapshot_ready.wait(), timeout=5)
     release.set()

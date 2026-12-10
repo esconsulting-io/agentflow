@@ -21,10 +21,8 @@ import sqlalchemy as sa
 
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import conversations as conversation_endpoints
-from app.endpoints.conversations import (
-    _build_conversation_stream_snapshot,
-    _conversation_stream_snapshot_or_update_event,
-)
+from app.endpoints.conversation_stream_projection import snapshot_or_update_event
+from app.endpoints.conversations import _build_conversation_stream_snapshot
 from framework.artifacts.child_drafts import (
     ArtifactAuthoringScope,
     artifact_authoring_scope,
@@ -307,7 +305,7 @@ async def test_user_reads_keep_structured_tool_data_that_reuses_artifact_field_n
         build_execution_part_id(calls.conversation_id, lookup_call_id), output_data=lookup
     )
     snapshot = json.dumps(
-        _conversation_stream_snapshot_or_update_event(
+        snapshot_or_update_event(
             "conversation_snapshot",
             calls.conversation_id,
             await _build_conversation_stream_snapshot(calls.conversation_id, _OWNER),
@@ -635,7 +633,7 @@ async def test_user_visible_rows_and_live_events_carry_only_the_draft_placeholde
         output_data={"result": "Private result", "artifact_ids": [draft.id]},
     )
 
-    snapshot = _conversation_stream_snapshot_or_update_event(
+    snapshot = snapshot_or_update_event(
         "conversation_snapshot",
         calls.conversation_id,
         await _build_conversation_stream_snapshot(calls.conversation_id, _OWNER),
@@ -695,7 +693,7 @@ async def test_user_visible_rows_and_live_events_carry_only_the_draft_placeholde
 
     assert await withholder.project(event_to_public_dict(queued_event)) == projected
     published_snapshot = json.dumps(
-        _conversation_stream_snapshot_or_update_event(
+        snapshot_or_update_event(
             "conversation_snapshot",
             calls.conversation_id,
             await _build_conversation_stream_snapshot(calls.conversation_id, _OWNER),

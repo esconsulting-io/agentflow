@@ -23,7 +23,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.api_errors import ApiError, api_error_handler
-from app.endpoints import conversations
+from app.endpoints import conversation_stream_projection as stream_projection, conversations
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.budget import tenant_budget_context
 from framework.context_usage import (
@@ -36,6 +36,8 @@ from framework.database import clock as database_clock
 from framework.database._conversation_recovery_mixin import ConversationRecoverySource
 from framework.database._conversation_timeline_mixin import ConversationTimelineData
 from framework.database.base import (
+    CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR,
+    CONVERSATION_STREAMING_TEXT_SIGNATURE_ROW_SEPARATOR,
     ArtifactData,
     ConversationAttentionStatus,
     ConversationData,
@@ -455,8 +457,8 @@ def test_pending_execution_signature_uses_stable_json_order_and_hash():
     part_with_seq.output_data = {"b": 2, "a": 1}
     part_without_seq = SimpleNamespace(id="tool_a", seq=None, status="queued", output_data=None)
 
-    separator = conversations.CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR
-    row_separator = conversations.CONVERSATION_STREAMING_TEXT_SIGNATURE_ROW_SEPARATOR
+    separator = CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR
+    row_separator = CONVERSATION_STREAMING_TEXT_SIGNATURE_ROW_SEPARATOR
     expected_payload = row_separator.join(
         [
             separator.join(["tool_b", "2", "running", '{"a":1,"b":2}']),
@@ -493,7 +495,7 @@ def test_streaming_text_signature_detects_same_length_content_replacements():
         extra_metadata={"stream_state": "streaming", "partial": True},
     )
 
-    assert conversations._streaming_text_signature([initial_part]) != conversations._streaming_text_signature(
+    assert stream_projection.streaming_text_signature([initial_part]) != stream_projection.streaming_text_signature(
         [replaced_part]
     )
 
@@ -2701,8 +2703,8 @@ async def test_conversation_stream_events_catches_up_then_follows_active_updates
             "total": len(parts),
             "latest_time": max((part.started_at for part in parts if part.started_at), default=None),
             "max_seq": max((part.seq for part in parts), default=0),
-            "streaming_text_count": sum(1 for part in parts if conversations._is_streaming_conversation_part(part)),
-            "streaming_text_signature": conversations._streaming_text_signature(parts),
+            "streaming_text_count": sum(1 for part in parts if stream_projection.is_streaming_text_part(part)),
+            "streaming_text_signature": stream_projection.streaming_text_signature(parts),
             "pending_collaboration": False,
         }
 
@@ -2761,34 +2763,31 @@ async def test_conversation_stream_events_catches_up_then_follows_active_updates
 
 
 def test_conversation_stream_cursor_seq_accepts_exact_sse_ids():
-    assert conversations._conversation_stream_cursor_seq("12") is None
-    assert conversations._conversation_stream_cursor_seq("seq:13") is None
-    assert conversations._conversation_stream_cursor_seq("prefix:conversation:conv_stream:seq:14:replay:3") is None
-    assert conversations._conversation_stream_cursor_seq("conversation:conv_stream:seq:14") is None
-    assert conversations._conversation_stream_cursor_seq("conversation:conv_stream:seq:14:replay:3") is None
-    assert conversations._conversation_stream_cursor_seq("conversation:conv_stream:seq:14:replay:3:state:abc") == 14
-    assert conversations._conversation_stream_cursor_seq(14) is None
-    assert conversations._conversation_stream_cursor_seq(object()) is None
+    assert stream_projection.cursor_seq("12") is None
+    assert stream_projection.cursor_seq("seq:13") is None
+    assert stream_projection.cursor_seq("prefix:conversation:conv_stream:seq:14:replay:3") is None
+    assert stream_projection.cursor_seq("conversation:conv_stream:seq:14") is None
+    assert stream_projection.cursor_seq("conversation:conv_stream:seq:14:replay:3") is None
+    assert stream_projection.cursor_seq("conversation:conv_stream:seq:14:replay:3:state:abc") == 14
+    assert stream_projection.cursor_seq(14) is None
+    assert stream_projection.cursor_seq(object()) is None
     assert (
-        conversations._conversation_stream_cursor_seq(
+        stream_projection.cursor_seq(
             "conversation:other_conv:seq:14:replay:3:state:abc",
             conversation_id="conv_stream",
         )
         is None
     )
     assert (
-        conversations._conversation_stream_cursor_seq(
+        stream_projection.cursor_seq(
             "conversation:conv_stream:seq:14:replay:3:state:abc",
             conversation_id="conv_stream",
         )
         == 14
     )
-    assert (
-        conversations._conversation_stream_cursor_seq("conversation:conv_stream:seq:14:replay:3:state:abc:complete")
-        == 14
-    )
-    assert conversations._conversation_stream_cursor_seq(" 12 ") is None
-    assert conversations._conversation_stream_cursor_seq("not-a-cursor") is None
+    assert stream_projection.cursor_seq("conversation:conv_stream:seq:14:replay:3:state:abc:complete") == 14
+    assert stream_projection.cursor_seq(" 12 ") is None
+    assert stream_projection.cursor_seq("not-a-cursor") is None
 
 
 def test_conversation_stream_resume_cursor_validation_rejects_malformed_ids():
@@ -2856,7 +2855,7 @@ async def test_conversation_stream_events_marks_snapshot_recovery_from_resume_cu
         ]
 
     assert [event["type"] for event in events] == ["conversation_snapshot", "conversation_stream_complete"]
-    expected_snapshot_id = conversations._conversation_stream_sse_id("conv_resume", {"max_seq": 9})
+    expected_snapshot_id = stream_projection.sse_id("conv_resume", {"max_seq": 9})
     assert events[0]["event_id"] == expected_snapshot_id
     assert events[0]["recovery"] == {
         "mode": "snapshot",
@@ -3185,18 +3184,18 @@ async def test_conversation_stream_stays_active_for_pending_tool_progress():
 
     async def fake_get_conversation_parts_stats(_conversation_id):
         parts = part_snapshots[state["index"]]
-        pending_count = sum(1 for part in parts if conversations._is_pending_execution_part(part))
+        pending_count = sum(1 for part in parts if stream_projection.is_pending_execution_part(part))
         return {
             "type_counts": {},
             "total": len(parts),
             "latest_time": max((part.started_at for part in parts if part.started_at), default=None),
             "max_seq": max((part.seq for part in parts), default=0),
-            "streaming_text_count": sum(1 for part in parts if conversations._is_streaming_conversation_part(part)),
-            "streaming_text_signature": conversations._streaming_text_signature(parts),
+            "streaming_text_count": sum(1 for part in parts if stream_projection.is_streaming_text_part(part)),
+            "streaming_text_signature": stream_projection.streaming_text_signature(parts),
             "pending_collaboration": False,
             "pending_execution_count": pending_count,
             "pending_execution_signature": conversations.pending_execution_signature(
-                [part for part in parts if conversations._is_pending_execution_part(part)]
+                [part for part in parts if stream_projection.is_pending_execution_part(part)]
             ),
         }
 
@@ -3346,8 +3345,8 @@ async def test_conversation_stream_events_detects_feedback_only_updates():
             "total": len(parts),
             "latest_time": max((part.started_at for part in parts if part.started_at), default=None),
             "max_seq": max((part.seq for part in parts), default=0),
-            "streaming_text_count": sum(1 for part in parts if conversations._is_streaming_conversation_part(part)),
-            "streaming_text_signature": conversations._streaming_text_signature(parts),
+            "streaming_text_count": sum(1 for part in parts if stream_projection.is_streaming_text_part(part)),
+            "streaming_text_signature": stream_projection.streaming_text_signature(parts),
             "pending_collaboration": False,
         }
 
@@ -3419,29 +3418,17 @@ async def test_stream_conversation_updates_uses_detached_sse_response():
     response = object()
     lease = Mock()
     create_sse_response_mock = Mock(return_value=response)
-    stream_events_mock = Mock()
-    snapshot = {
-        "conversation": {"metadata": {}},
-        "is_active": False,
-        "cursor": {"max_seq": 0},
-    }
-    build_snapshot_mock = AsyncMock(return_value=snapshot)
 
     async def fake_stream_events():
         if False:
             yield {}
 
-    stream_events_mock.return_value = fake_stream_events()
+    open_stream_mock = AsyncMock(return_value=fake_stream_events())
 
     with (
         patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
-        patch.object(
-            conversations,
-            "_build_conversation_stream_snapshot",
-            new=build_snapshot_mock,
-        ),
         patch("framework.streaming.capacity.try_acquire_sse_slot", new=AsyncMock(return_value=lease)),
-        patch.object(conversations, "_conversation_stream_events", new=stream_events_mock),
+        patch.object(conversations, "open_conversation_stream", new=open_stream_mock),
         patch.object(conversations, "create_sse_response", new=create_sse_response_mock),
     ):
         actual = await conversations.stream_conversation_updates(
@@ -3453,14 +3440,12 @@ async def test_stream_conversation_updates_uses_detached_sse_response():
         )
 
     assert actual is response
-    build_snapshot_mock.assert_awaited_once_with("conv_stream_route", canonical_test_user_id("auth0|user_test"))
-    stream_events_mock.assert_called_once_with(
+    open_stream_mock.assert_awaited_once_with(
         "conv_stream_route",
         canonical_test_user_id("auth0|user_test"),
         tenant_id="tenant-a",
         poll_interval=0.5,
         watch_goal=False,
-        initial_snapshot=snapshot,
         resume_cursor="conversation:conv_stream_route:seq:3:replay:0:state:query",
         resume_seq=3,
     )
@@ -3470,16 +3455,12 @@ async def test_stream_conversation_updates_uses_detached_sse_response():
 
 
 async def test_stream_conversation_updates_rejects_invalid_query_cursor_before_sse_handoff():
-    build_snapshot_mock = AsyncMock()
+    open_stream_mock = AsyncMock()
     acquire_slot_mock = AsyncMock(return_value=True)
 
     with (
         patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
-        patch.object(
-            conversations,
-            "_build_conversation_stream_snapshot",
-            new=build_snapshot_mock,
-        ),
+        patch.object(conversations, "open_conversation_stream", new=open_stream_mock),
         patch("framework.streaming.capacity.try_acquire_sse_slot", new=acquire_slot_mock),
         pytest.raises(HTTPException) as exc_info,
     ):
@@ -3492,7 +3473,7 @@ async def test_stream_conversation_updates_rejects_invalid_query_cursor_before_s
         )
 
     assert exc_info.value.status_code == 400
-    build_snapshot_mock.assert_not_awaited()
+    open_stream_mock.assert_not_awaited()
     acquire_slot_mock.assert_not_awaited()
 
 
@@ -3508,23 +3489,14 @@ async def test_stream_conversation_updates_scopes_sse_slot_by_tenant_and_user():
         captured["user_id"] = user_id
         return lease
 
-    snapshot = {"is_active": False, "cursor": {"max_seq": 0}}
-
     async def fake_stream_events():
         if False:
             yield {}
 
-    stream_events_mock = Mock(return_value=fake_stream_events())
-
     with (
         patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
-        patch.object(
-            conversations,
-            "_build_conversation_stream_snapshot",
-            new=AsyncMock(return_value=snapshot),
-        ),
         patch("framework.streaming.capacity.try_acquire_sse_slot", new=_acquire),
-        patch.object(conversations, "_conversation_stream_events", new=stream_events_mock),
+        patch.object(conversations, "open_conversation_stream", new=AsyncMock(return_value=fake_stream_events())),
         patch.object(conversations, "create_sse_response", new=Mock(return_value=object())),
     ):
         await conversations.stream_conversation_updates(
@@ -3537,15 +3509,11 @@ async def test_stream_conversation_updates_scopes_sse_slot_by_tenant_and_user():
 
 
 async def test_stream_conversation_updates_rejects_before_building_snapshot_when_sse_full():
-    build_snapshot_mock = AsyncMock()
+    open_stream_mock = AsyncMock()
 
     with (
         patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
-        patch.object(
-            conversations,
-            "_build_conversation_stream_snapshot",
-            new=build_snapshot_mock,
-        ),
+        patch.object(conversations, "open_conversation_stream", new=open_stream_mock),
         patch("framework.streaming.capacity.try_acquire_sse_slot", new=AsyncMock(return_value=None)),
         pytest.raises(HTTPException) as exc_info,
     ):
@@ -3556,7 +3524,25 @@ async def test_stream_conversation_updates_rejects_before_building_snapshot_when
         )
 
     assert exc_info.value.status_code == 503
-    build_snapshot_mock.assert_not_awaited()
+    open_stream_mock.assert_not_awaited()
+
+
+async def test_open_conversation_stream_fails_before_streaming_when_conversation_is_missing():
+    with (
+        patch.object(conversations.ConversationService, "get_conversation", new=AsyncMock(return_value=None)),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await conversations.open_conversation_stream(
+            "conv_missing",
+            canonical_test_user_id("auth0|user_test"),
+            tenant_id="tenant-a",
+            poll_interval=0.5,
+            watch_goal=False,
+            resume_cursor=None,
+            resume_seq=None,
+        )
+
+    assert exc_info.value.status_code == 404
 
 
 def test_update_conversation_part_feedback_rejects_unavailable_agent_lab_candidate():
@@ -5623,9 +5609,7 @@ def test_snapshot_signature_ignores_run_freshness_churn() -> None:
         ],
     }
 
-    assert conversations._conversation_snapshot_signature(base) == conversations._conversation_snapshot_signature(
-        bumped
-    )
+    assert stream_projection.snapshot_signature(base) == stream_projection.snapshot_signature(bumped)
 
 
 def test_snapshot_signature_changes_on_status_transition() -> None:
@@ -5641,9 +5625,7 @@ def test_snapshot_signature_changes_on_status_transition() -> None:
         "cursor": {"max_seq": 0},
     }
     completed = {**running, "runs": [{"id": "r1", "status": "completed", "updated_at": "t0"}]}
-    assert conversations._conversation_snapshot_signature(running) != conversations._conversation_snapshot_signature(
-        completed
-    )
+    assert stream_projection.snapshot_signature(running) != stream_projection.snapshot_signature(completed)
 
 
 def test_snapshot_signature_excludes_full_tool_payload_from_internal_parts() -> None:
@@ -5661,11 +5643,11 @@ def test_snapshot_signature_excludes_full_tool_payload_from_internal_parts() -> 
     )
     second.started_at = first.started_at
     second.completed_at = first.completed_at
-    first_snapshot = {"_parts": [conversations._conversation_stream_part_payload(first)]}
-    second_snapshot = {"_parts": [conversations._conversation_stream_part_payload(second)]}
+    first_snapshot = {"_parts": [stream_projection.part_payload(first)]}
+    second_snapshot = {"_parts": [stream_projection.part_payload(second)]}
 
-    first_signature = conversations._conversation_snapshot_signature(first_snapshot)
-    second_signature = conversations._conversation_snapshot_signature(second_snapshot)
+    first_signature = stream_projection.snapshot_signature(first_snapshot)
+    second_signature = stream_projection.snapshot_signature(second_snapshot)
     assert first_signature == second_signature
 
 

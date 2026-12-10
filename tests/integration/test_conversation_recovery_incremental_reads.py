@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import delete
 
-from app.endpoints import conversations
+from app.endpoints import conversation_stream_projection as stream_projection, conversations
 from framework.database.connection import get_database
 from framework.database.migration_models import Conversation, ConversationPart, ConversationRun
 from framework.services.conversation_service import ConversationService
@@ -542,13 +542,13 @@ async def test_live_subscribers_project_only_tail_and_reuse_historical_sidecars(
     execute = AsyncSession.execute
     reference_scan_rows = []
     payload_parts = []
-    payload = conversations._conversation_stream_part_payload
+    payload = stream_projection.part_payload
 
     def counted_payload(part):
         payload_parts.append(part.id)
         return payload(part)
 
-    monkeypatch.setattr(conversations, "_conversation_stream_part_payload", counted_payload)
+    monkeypatch.setattr(stream_projection, "part_payload", counted_payload)
     control_reads = []
     stats_reads = []
     read_stats = db.get_conversation_parts_stats
@@ -605,7 +605,7 @@ async def test_live_subscribers_project_only_tail_and_reuse_historical_sidecars(
 
     monkeypatch.setattr(AsyncSession, "execute", counted_execute)
     read_sidecars = db._get_trace_phase_payload_rows
-    signature = conversations._conversation_snapshot_signature
+    signature = stream_projection.snapshot_signature
 
     class CountedTimelineBuilder(TimelineBuilder):
         def __init__(self, parts, *args, **kwargs):
@@ -623,7 +623,7 @@ async def test_live_subscribers_project_only_tail_and_reuse_historical_sidecars(
 
     monkeypatch.setattr(conversations, "TimelineBuilder", CountedTimelineBuilder)
     monkeypatch.setattr(db, "_get_trace_phase_payload_rows", counted_sidecars)
-    monkeypatch.setattr(conversations, "_conversation_snapshot_signature", counted_signature)
+    monkeypatch.setattr(stream_projection, "snapshot_signature", counted_signature)
     waiting = asyncio.Event()
     waiting_count = 0
     wait = conversations.wait_for_conversation_stream_change
