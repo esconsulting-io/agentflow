@@ -67,6 +67,7 @@ from framework.plugins.contracts import (
     ScopeRef,
 )
 from framework.plugins.principal_adapter import to_plugin_auth_principal
+from framework.utils.db_session import session_scope, write_scope
 from framework.utils.validation import is_unpadded_str
 
 logger = get_logger()
@@ -363,7 +364,7 @@ async def _active_policy(session: object, policy_id: str) -> ActiveBudgetPolicy:
 async def _current_budget_payload(current_user: AuthenticatedPrincipal) -> BudgetResponse:
     budget_context = current_user.runtime_budget_context or tenant_budget_context(current_user.tenant_name)
     db = await get_database()
-    async with db.async_session_factory() as session:
+    async with write_scope(db, None) as session:
         try:
             active = await get_active_budget_policy_in_session(session, policy_id=budget_context.policy_template_id)
         except BudgetPolicyNotProvisionedError as exc:
@@ -377,7 +378,6 @@ async def _current_budget_payload(current_user: AuthenticatedPrincipal) -> Budge
             budget_context=budget_context,
             active_template=active,
         )
-        await session.commit()
     cap = effective.document.monthly_cap_usd
 
     try:
@@ -567,7 +567,7 @@ async def update_budget(
         update_fields["user_budget_enabled"] = request.user_budget_enabled
     if update_fields:
         db = await get_database()
-        async with db.async_session_factory() as session:
+        async with write_scope(db, None) as session:
             active = await _active_policy(session, budget_context.policy_template_id)
             next_document = BudgetPolicyDocument.model_validate(
                 {**active.document.model_dump(mode="python"), **update_fields}
@@ -594,9 +594,7 @@ async def update_budget(
                         cap_override=cap_override,
                         **audit,
                     )
-                await session.commit()
             except BudgetPolicyConflictError as exc:
-                await session.rollback()
                 raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
 
         try:
@@ -629,9 +627,8 @@ async def get_budget_policy_template(
     await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for budget settings.")
     db = await get_database()
     try:
-        async with db.async_session_factory() as session:
+        async with write_scope(db, None) as session:
             active = await _active_policy(session, policy_id)
-            await session.commit()
     except ValueError as exc:
         raise ApiError(404, ErrorCode.NOT_FOUND, str(exc)) from exc
     return _template_response(active)
@@ -654,7 +651,7 @@ async def put_budget_policy_template(
         raise ApiError(400, ErrorCode.BAD_REQUEST, "Team budgets are not supported.")
     db = await get_database()
     try:
-        async with db.async_session_factory() as session:
+        async with write_scope(db, None) as session:
             await _active_policy(session, policy_id)
             active = await append_budget_policy_version_in_session(
                 session,
@@ -664,7 +661,6 @@ async def put_budget_policy_template(
                 updated_by_user_id=current_user.user_id,
                 **audit,
             )
-            await session.commit()
     except ValueError as exc:
         raise ApiError(404, ErrorCode.NOT_FOUND, str(exc)) from exc
     except BudgetPolicyConflictError as exc:
@@ -710,7 +706,7 @@ async def get_budget_usage(
     since = before - timedelta(days=days)
     db = await get_database()
     try:
-        async with asyncio.timeout(15), db.async_session_factory() as session:
+        async with asyncio.timeout(15), session_scope(db, None) as session:
             rollups, lineage, funded_cost = await load_scoped_usage_summary(
                 session,
                 tenant=current_user.tenant_name,
@@ -860,13 +856,12 @@ async def _list_user_budgets_payload(
 
     budget_context = current_user.runtime_budget_context or tenant_budget_context(current_user.tenant_name)
     db = await get_database()
-    async with db.async_session_factory() as session:
+    async with write_scope(db, None) as session:
         active = await _active_policy(session, budget_context.policy_template_id)
         effective = resolve_effective_budget_policy(
             budget_context=budget_context,
             active_template=active,
         )
-        await session.commit()
     tenant_cap = effective.document.monthly_cap_usd
     users: list[UserBudgetResponse] = []
     for resolved_user_id, monthly_budget in values.items():
@@ -899,13 +894,12 @@ async def update_user_budget(
     )
     budget_context = current_user.runtime_budget_context or tenant_budget_context(current_user.tenant_name)
     db = await get_database()
-    async with db.async_session_factory() as session:
+    async with write_scope(db, None) as session:
         active = await _active_policy(session, budget_context.policy_template_id)
         effective = resolve_effective_budget_policy(
             budget_context=budget_context,
             active_template=active,
         )
-        await session.commit()
     return _user_budget_payload(
         user_id,
         monthly_budget,

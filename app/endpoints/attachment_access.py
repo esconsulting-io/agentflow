@@ -29,6 +29,7 @@ from framework.json_types import JsonObject
 from framework.services.access_control_service import get_accessible_conversation_ids
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
+from framework.utils.db_session import session_scope
 
 _INACCESSIBLE_STATUS_CODES = frozenset(
     {
@@ -189,23 +190,22 @@ async def gather_authorized_attachment_metadata_by_file_id(
 
     file_ids = list(dict.fromkeys(_require_unpadded_id(value, field_name="file_id") for value in attachment_ids))
     is_admin = await is_tenant_admin_principal(current_user, detail="Tenant admin required.")
-    async with tenant_context(current_user.tenant_name):
-        db = await get_database()
-        async with db.async_session_factory() as session:
-            await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
-            metadata_by_id = await get_attachment_metadata_by_ids(file_ids, session=session)
-            conversation_ids = list(
-                dict.fromkeys(
-                    conversation_id
-                    for metadata in metadata_by_id.values()
-                    if (conversation_id := metadata_conversation_id(metadata))
-                )
+    # Boundary: it owns a fresh REPEATABLE READ snapshot, which a joined session could not set.
+    async with tenant_context(current_user.tenant_name), session_scope(await get_database(), None) as session:
+        await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+        metadata_by_id = await get_attachment_metadata_by_ids(file_ids, session=session)
+        conversation_ids = list(
+            dict.fromkeys(
+                conversation_id
+                for metadata in metadata_by_id.values()
+                if (conversation_id := metadata_conversation_id(metadata))
             )
-            accessible = (
-                await get_accessible_conversation_ids(conversation_ids, current_user.user_id, session=session)
-                if conversation_ids and not is_admin
-                else set()
-            )
+        )
+        accessible = (
+            await get_accessible_conversation_ids(conversation_ids, current_user.user_id, session=session)
+            if conversation_ids and not is_admin
+            else set()
+        )
     # Content I/O starts only after every requested file is authorized and the lease is returned.
     for file_id in file_ids:
         metadata = metadata_by_id.get(file_id)

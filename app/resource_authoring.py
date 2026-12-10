@@ -21,6 +21,7 @@ from framework.exceptions import ToolError
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.security.redaction import redact_text
 from framework.services.resource_authoring import ResourceOperation, ResourceType, register_resource_authoring_handler
+from framework.utils.db_session import session_scope
 
 _MODELS: dict[ResourceType, tuple[type[BaseModel], type[BaseModel]]] = {
     "skill": (skills.SkillCreateRequest, skills.SkillUpdateRequest),
@@ -71,7 +72,7 @@ async def _read(kind: ResourceType, resource_id: str | None, principal: Authenti
             # One repeatable-read snapshot includes every support file and the matching revision.
 
             db = await get_database()
-            async with db.async_session_factory() as session:
+            async with session_scope(db, None) as session:
                 await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
                 document, revision = await skills._read_skill_document(db, UUID(resource_id), True, session)
             return {"definition": document.model_dump(mode="json"), "revision": revision}

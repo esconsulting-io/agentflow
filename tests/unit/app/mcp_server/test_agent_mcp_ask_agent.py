@@ -243,14 +243,10 @@ def stored(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         )
 
     @asynccontextmanager
-    async def transaction():
-        yield
+    async def write_scope(_session=None):
+        yield SimpleNamespace()
 
-    @asynccontextmanager
-    async def session_scope():
-        yield SimpleNamespace(begin=transaction)
-
-    monkeypatch.setattr(delegation, "get_async_session", session_scope)
+    monkeypatch.setattr(delegation, "tenant_write_scope", write_scope)
     monkeypatch.setattr(delegation, "get_upstream_refresh_token", get_upstream_refresh_token)
     monkeypatch.setattr(delegation, "replace_upstream_refresh_token", replace_upstream_refresh_token)
     monkeypatch.setattr(delegation, "resolve_upstream_user", resolve)

@@ -90,7 +90,19 @@ def _database(agent: AgentConfig | None = None) -> tuple[SimpleNamespace, AsyncM
             ),
         )
 
-    session = SimpleNamespace(commit=AsyncMock(), execute=AsyncMock(side_effect=execute))
+    session = SimpleNamespace(commit=AsyncMock(), rollback=AsyncMock(), execute=AsyncMock(side_effect=execute))
+
+    @asynccontextmanager
+    async def begin() -> AsyncIterator[None]:
+        # The owned transaction commits on a clean exit and rolls back on a raise.
+        try:
+            yield
+        except BaseException:
+            await session.rollback()
+            raise
+        await session.commit()
+
+    session.begin = begin
 
     @asynccontextmanager
     async def async_session_factory() -> AsyncIterator[SimpleNamespace]:

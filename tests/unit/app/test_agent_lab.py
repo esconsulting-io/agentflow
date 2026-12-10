@@ -83,7 +83,7 @@ def _assignment_snapshots(**counts: int) -> dict[str, int]:
 
 
 @asynccontextmanager
-async def _no_created_agents_session():
+async def _no_created_agents_session(_session=None):
     """A database session in which no active agent was promoted from the Lab session."""
     rows = SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: []))
     yield SimpleNamespace(execute=AsyncMock(return_value=rows))
@@ -1315,7 +1315,7 @@ async def test_get_session_exposes_terminal_lane_run_without_assistant_reply(
     references = [
         EvaluationLabRunReference(run_id="eval-validation", scope="question_set", candidate_ids=["agent-main"])
     ]
-    monkeypatch.setattr("app.endpoints.agent_lab.get_async_session", _no_created_agents_session)
+    monkeypatch.setattr("app.endpoints.agent_lab.tenant_session_scope", _no_created_agents_session)
     saved_runs = AsyncMock(return_value=references)
     monkeypatch.setattr(
         "framework.services.evaluation_run_service.EvaluationRunService.list_lab_evaluations", saved_runs

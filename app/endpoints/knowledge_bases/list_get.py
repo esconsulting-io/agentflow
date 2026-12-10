@@ -1,7 +1,9 @@
+from __future__ import annotations
+
 from collections.abc import Sequence
 from datetime import timezone
 from pathlib import Path
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
 from fastapi import Depends, Query, Request, Response
 
@@ -33,6 +35,10 @@ from framework.knowledge.scope_policy import (
 from framework.listing_cursor import decode_timestamp_cursor, encode_timestamp_cursor, listing_context
 from framework.plugins.contracts import ScopeRef
 from framework.services.catalog_agent_associations import AgentRef, visible_agent_associations
+from framework.utils.db_session import session_scope
+
+if TYPE_CHECKING:
+    from framework.database.session import DbSession
 
 _KB_ADMIN_DETAIL = "Tenant admin permission required for this knowledge base operation."
 
@@ -82,7 +88,7 @@ async def list_knowledge_bases(
         search=search,
     )
     db = await get_database()
-    async with db.async_session_factory() as session:
+    async with session_scope(db, None) as session:
         where_clause = (
             "WHERE (k.published_at IS NOT NULL OR k.source_index_empty) AND k.archived_at IS NULL"
             if management_view
@@ -261,16 +267,16 @@ async def knowledge_base_detail(
 
 
 async def authorized_knowledge_base_detail(
-    kb: KnowledgeBase, request: Request, current_user: AuthenticatedPrincipal
+    kb: KnowledgeBase, request: Request, current_user: AuthenticatedPrincipal, *, session: DbSession | None = None
 ) -> KnowledgeBaseDetail:
     """Detail of a KB the caller is already authorized to read, including a provisional (not yet published) KB."""
     owner_scope_path = await knowledge_base_owner_scope_path(request, current_user)
     scope_authority = KnowledgeBaseScopeAuthority(selected_path=owner_scope_path or ())
     is_tenant_admin = await is_tenant_admin_user_principal(current_user, detail=_KB_ADMIN_DETAIL)
     db = await get_database()
-    async with db.async_session_factory() as session:
+    async with session_scope(db, session) as scoped:
         rows = await read_catalog_rows(
-            session,
+            scoped,
             where_clause="WHERE k.id = :kb_id",
             params={
                 "kb_id": kb.id,

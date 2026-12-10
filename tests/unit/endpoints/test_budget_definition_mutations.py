@@ -77,14 +77,31 @@ async def test_mutations_reject_unauthorized_context_before_persistence(monkeypa
     db.assert_not_awaited()
 
 
+def _owned_transaction_session() -> SimpleNamespace:
+    """A fake session whose ``begin()`` commits on a clean exit and rolls back on a raise, as write_scope's does."""
+    session = SimpleNamespace(commit=AsyncMock(), rollback=AsyncMock())
+
+    @asynccontextmanager
+    async def begin():
+        try:
+            yield
+        except BaseException:
+            await session.rollback()
+            raise
+        await session.commit()
+
+    session.begin = begin
+    return session
+
+
 async def test_legacy_budget_update_merges_locked_current_policy_and_passes_audit(monkeypatch):
     principal = authenticated_principal_fixture(
         user_id="admin", tenant_name="tenant-a", token_scopes=["agentflow:admin"]
     )
     monkeypatch.setattr(budget, "get_current_tenant", lambda: "tenant-a")
-    session = SimpleNamespace(commit=AsyncMock(), rollback=AsyncMock())
+    session = _owned_transaction_session()
     # The mutation runs on the first session; the response read-back opens its own.
-    sessions = iter([session, SimpleNamespace(commit=AsyncMock(), rollback=AsyncMock())])
+    sessions = iter([session, _owned_transaction_session()])
 
     @asynccontextmanager
     async def session_factory():

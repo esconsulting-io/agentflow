@@ -67,6 +67,7 @@ from framework.mcp.service import McpService, McpServiceError
 from framework.mcp.user_connections import member_can_connect_server
 from framework.oauth.handoff import oauth_callback_failure_page, oauth_handoff_page
 from framework.security.redaction import redact_text
+from framework.utils.db_session import write_scope
 
 router = APIRouter()
 oauth_callback_router = APIRouter(tags=["mcp-oauth"])
@@ -85,7 +86,8 @@ async def _complete_user_oauth_projection(
     if credential.oauth_grant_id is None:
         raise McpServiceError("OAuth credential is missing its grant identity")
     discovery = await McpService.discover_url(server.endpoint_url, headers=headers)
-    async with (await get_database()).async_session_factory() as raw_session:
+    # Boundary: two transactions around a catalog import and cache invalidation that must see the first commit.
+    async with write_scope(await get_database(), None) as raw_session:
         db_session = cast(DbSession, raw_session)
         await McpService.merge_user_discovery_into_catalog(
             server.id,
@@ -100,12 +102,11 @@ async def _complete_user_oauth_projection(
             discovery=discovery,
             session=db_session,
         )
-        await db_session.commit()
     # A fresh follow-up must see provisioned definitions before the grant is made active.
     await _import_mcp_discovery(server=server, actor_user_id=user_id)
     await _invalidate_mcp_catalog_caches(server.id)
 
-    async with (await get_database()).async_session_factory() as session, session.begin():
+    async with write_scope(await get_database(), None) as session:
         activated_credential = await activate_projected_oauth_grant(session, server=server, credential=credential)
     return activated_credential, discovery
 

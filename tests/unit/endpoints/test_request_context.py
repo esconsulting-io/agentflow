@@ -144,6 +144,14 @@ async def test_chat_reuses_settings_checkout_for_verified_profile(
     session = SimpleNamespace(execute=execute, commit=AsyncMock())
 
     @asynccontextmanager
+    async def begin():
+        # The owned transaction commits when its block exits cleanly.
+        yield
+        await session.commit()
+
+    session.begin = begin
+
+    @asynccontextmanager
     async def acquire():
         nonlocal checkouts
         checkouts += 1

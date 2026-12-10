@@ -1,6 +1,8 @@
 """Read-only source preparation for the existing reviewed dataset editor."""
 
-from typing import Annotated, Literal
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Annotated, Literal
 
 from fastapi import APIRouter, Depends, Path
 from pydantic import ValidationError
@@ -16,20 +18,31 @@ from framework.services.evaluation_dataset_sources import (
     PreparedDatasetQuestion,
     read_dataset_question_source,
 )
+from framework.utils.db_session import session_scope
+
+if TYPE_CHECKING:
+    from framework.database.session import DbSession
 
 router = APIRouter(prefix="/agent-lab/sessions", tags=["Agent Lab datasets"])
 conversation_router = APIRouter(prefix="/conversations", tags=["Evaluation datasets"])
 _read_source = http_domain_boundary(read_dataset_question_source)
 
 
-async def _prepare(kind: Literal["lab", "conversation"], conversation_id: str, part_id: str, current_user):
+async def _prepare(
+    kind: Literal["lab", "conversation"],
+    conversation_id: str,
+    part_id: str,
+    current_user,
+    *,
+    session: DbSession | None = None,
+):
     await require_tenant_admin_principal(
         current_user, detail="Tenant admin permission required to copy evaluation questions"
     )
     try:
-        async with (await get_database()).async_session_factory() as session:
+        async with session_scope(await get_database(), session) as scoped:
             return await _read_source(
-                session, kind=kind, conversation_id=conversation_id, part_id=part_id, user_id=current_user.user_id
+                scoped, kind=kind, conversation_id=conversation_id, part_id=part_id, user_id=current_user.user_id
             )
     except (DatasetSourceChanged, ValidationError) as exc:
         raise ApiError(409, ErrorCode.CONFLICT, "The saved source is unavailable. Reload it before copying.") from exc

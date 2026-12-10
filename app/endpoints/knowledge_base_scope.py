@@ -1,6 +1,8 @@
 """Agent-scoped knowledge-base request validation."""
 
-from typing import Any
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
 
 from fastapi import Request
 
@@ -19,6 +21,10 @@ from framework.knowledge.catalog import list_knowledge_bases
 from framework.knowledge.kb_catalog_reads import active_kb_scope_rows
 from framework.knowledge.scope_policy import owner_scope_from_columns
 from framework.services.knowledge_base_scope_service import knowledge_base_scope_allows
+from framework.utils.db_session import session_scope
+
+if TYPE_CHECKING:
+    from framework.database.session import DbSession
 
 _PRIVATE_KB_ADMIN_DETAIL = "Tenant admin permission required for private knowledge bases."
 
@@ -96,6 +102,7 @@ async def resolve_agent_knowledge_base_scope(
     requested_kb_ids: list[str] | None,
     current_user: AuthenticatedPrincipal,
     http_request: Request | None = None,
+    session: DbSession | None = None,
 ) -> list[str] | None:
     """Return requested KB IDs after verifying assignment and caller read access in two queries.
 
@@ -122,8 +129,8 @@ async def resolve_agent_knowledge_base_scope(
     reachable: dict[str, Any] = {}
     if not denied_kb_ids:
         scope = await resolve_knowledge_base_scope(http_request, current_user)
-        async with db.async_session_factory() as session:
-            rows = await active_kb_scope_rows(session, requested)
+        async with session_scope(db, session) as scoped:
+            rows = await active_kb_scope_rows(scoped, requested)
         reachable = {
             str(row.id): row
             for row in rows

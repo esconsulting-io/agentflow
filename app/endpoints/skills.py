@@ -104,7 +104,7 @@ from framework.skills.validation import (
     validate_skill_file_path,
     validate_skill_not_self_required,
 )
-from framework.utils.db_session import session_scope
+from framework.utils.db_session import session_scope, write_scope
 
 router = APIRouter(
     tags=["skills"], dependencies=[Depends(catalog_write_error_boundary), Depends(get_catalog_principal)]
@@ -487,7 +487,7 @@ async def preview_skill(request: SkillPreviewRequest, current_user: SkillWriter)
 )
 async def get_skill_detail(skill_id: SkillIdPath, current_user: CurrentUser) -> SkillDetail:
     db = await get_database()
-    async with db.async_session_factory() as session:
+    async with session_scope(db, None) as session:
         skill = await _require_visible_skill(
             db, skill_id, current_user=current_user, include_body=True, session=session
         )
@@ -511,7 +511,7 @@ async def export_skill(skill_id: SkillIdPath, current_user: CurrentUser) -> Skil
     """Return a document accepted by skill creation, without tenant grants or owner identity."""
     include_unavailable = principal_can_administer_agent_resources(current_user)
     db = await get_database()
-    async with db.async_session_factory() as session:
+    async with session_scope(db, None) as session:
         # Export definition and file bodies from one revision, even during a concurrent edit.
         await use_repeatable_read(session)
         document, _ = await _read_skill_document(db, skill_id, include_unavailable, session)
@@ -569,7 +569,7 @@ async def list_skill_versions(
 ) -> list[SkillVersionSummary]:
     db = await get_database()
     await _require_skill_history_access(db, skill_id, current_user)
-    async with db.async_session_factory() as session:
+    async with session_scope(db, None) as session:
         rows = await list_definition_versions(session, "skill", skill_id, before_revision=before_revision, limit=limit)
         return [SkillVersionSummary.model_validate(row) for row in rows]
 
@@ -580,7 +580,7 @@ async def get_skill_version(
 ) -> SkillDraftContent:
     db = await get_database()
     await _require_skill_history_access(db, skill_id, current_user)
-    async with db.async_session_factory() as session:
+    async with session_scope(db, None) as session:
         document = await read_definition_document(session, "skill", skill_id, revision)
     if document is None:
         raise ApiError(404, ErrorCode.SKILL_VERSION_NOT_FOUND, f"No stored definition for skill revision {revision}.")
@@ -605,7 +605,7 @@ async def compare_skill_version(
 ) -> SkillVersionComparison:
     previous = await get_skill_version(skill_id, revision, current_user)
     db = await get_database()
-    async with db.async_session_factory() as session:
+    async with session_scope(db, None) as session:
         await use_repeatable_read(session)
         current, current_revision = await _read_skill_document(db, skill_id, True, session)
     changes = []
@@ -646,7 +646,7 @@ async def restore_skill_version(
 )
 async def get_skill_file(skill_id: SkillIdPath, file_path: SkillFilePath, current_user: CurrentUser) -> SkillFile:
     db = await get_database()
-    async with db.async_session_factory() as session:
+    async with session_scope(db, None) as session:
         skill = await _require_visible_skill(
             db, skill_id, current_user=current_user, include_body=False, session=session
         )
@@ -745,7 +745,7 @@ async def _create_skill(
         )
     db = await get_database()
     try:
-        async with db.async_session_factory() as session, session.begin():
+        async with write_scope(db, None) as session:
             draft = None
             if draft_id is not None:
                 if draft_content is None:
@@ -828,7 +828,7 @@ async def preview_skill_grants(
     request: SkillToolGrantPreviewRequest, skill_id: SkillIdPath, current_user: SkillWriter
 ) -> list[SkillAgentToolGrant]:
     db = await get_database()
-    async with db.async_session_factory() as session, session.begin():
+    async with session_scope(db, None) as session:
         await set_read_only_snapshot(session)
         skill = await get_skill_by_id(db, skill_id, include_unavailable=True, include_body=False, session=session)
         if skill is None:
@@ -874,7 +874,7 @@ async def _update_skill(
     if request.expected_revision is not None and skill.revision != request.expected_revision:
         raise _revision_conflict(skill.revision)
     before = await _skill_detail_for_writer(db, skill, current_user=current_user)
-    async with db.async_session_factory() as session, session.begin():
+    async with write_scope(db, None) as session:
         ToolGrantChanges.track(session)
         updated = await db.update_db_skill(
             skill.id,
@@ -944,7 +944,7 @@ async def delete_skill(skill_id: SkillIdPath, current_user: SkillWriter) -> Resp
     skill = await _require_any_skill(db, skill_id)
     _guard_editable_definition(skill)
     before = await _skill_detail_for_writer(db, skill, current_user=current_user)
-    async with db.async_session_factory() as session, session.begin():
+    async with write_scope(db, None) as session:
         ToolGrantChanges.track(session)
         await db.delete_db_skill(skill.id, session=session)
         await record_catalog_mutation(
@@ -992,7 +992,7 @@ async def _assign_skill(agent: AgentRef, skill_id: UUID, current_user: Authentic
             f"Skill '{skill.name}' is unavailable and cannot be assigned to an agent.",
         )
     try:
-        async with db.async_session_factory() as session:
+        async with write_scope(db, None) as session:
             ToolGrantChanges.track(session)
             await attach_agent_resource_with_required_tools(
                 db,
@@ -1010,7 +1010,6 @@ async def _assign_skill(agent: AgentRef, skill_id: UUID, current_user: Authentic
                 before=None,
                 after={"name": skill.name, "agent_ids": [agent.id]},
             )
-            await session.commit()
     except ValueError as exc:
         raise _assignment_conflict(exc) from exc
     await invalidate_agent_resource_runtime_cache(agent.id, tools=True, operation="skill assignment")
@@ -1026,7 +1025,7 @@ async def _unassign_skill(agent: AgentRef, skill_id: UUID, current_user: Authent
     db = await get_database()
     skill = await _require_any_skill(db, skill_id)
     try:
-        async with db.async_session_factory() as session, session.begin():
+        async with write_scope(db, None) as session:
             ToolGrantChanges.track(session)
             removed = await db.unassign_skill(agent.id, skill.id, session=session)
             if removed:

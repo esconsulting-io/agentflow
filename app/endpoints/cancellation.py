@@ -71,6 +71,7 @@ from framework.services.execution_service import ExecutionService
 from framework.services.retained_run_cancellation import stop_retained_run
 from framework.services.system_events import SystemEventKind, write_system_event
 from framework.utils.datetime_utils import utc_now_aware
+from framework.utils.db_session import session_scope
 from framework.utils.validation import is_unpadded_str
 
 logger = get_logger()
@@ -658,7 +659,7 @@ async def mark_active_execution_children_cancelled(
 
     if settled_request_ids:
         try:
-            async with db.async_session_factory() as session:
+            async with session_scope(db, None) as session:
                 settled_statuses = await read_part_statuses(
                     session, conversation_id=conversation_id, root_call_id=root_call_id, part_ids=settled_request_ids
                 )

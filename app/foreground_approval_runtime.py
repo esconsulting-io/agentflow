@@ -30,7 +30,7 @@ from framework.cancellation import (
     await_with_cancellation,
 )
 from framework.context.tool_context import build_internal_proxy_principal, set_agent_name, set_full_context
-from framework.database.connection import get_async_session, get_database, tenant_context
+from framework.database.connection import get_async_session, get_database, tenant_context, tenant_session_scope
 from framework.database.errors import DatabaseBusyError
 from framework.database.migration_models import ApprovalDispatchWait, ForegroundApprovalCheckpoint
 from framework.execution.approval_dispatch import ApprovalDispatchParked
@@ -90,7 +90,7 @@ async def process_foreground_approval_job(
                 tenant_id=tenant_id, user_id=user_id, runtime_budget_context=budget, runtime_scope_snapshot=scope
             )
             set_full_context(bearer_token=None, auth_principal=principal)
-            async with get_async_session() as session:
+            async with tenant_session_scope(None) as session:
                 await lock_processing_claim_in_session(session, claim)
                 checkpoint_row = (
                     await session.execute(
@@ -347,7 +347,7 @@ async def process_foreground_approval_job(
                             )
                             if journal is not None:
                                 try:
-                                    async with get_async_session() as session:
+                                    async with tenant_session_scope(None) as session:
                                         current = await session.get(ForegroundApprovalCheckpoint, job_id)
                                         adopted = (
                                             ForegroundStepRecovery.model_validate(current.step_recovery)

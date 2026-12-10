@@ -16,6 +16,7 @@ from framework.execution.runtime_sessions import (
     RuntimeSessionReplayError,
     revalidate_runtime_principal_in_session,
 )
+from framework.utils.db_session import session_scope
 
 _TOOL_NAME = "read_budget_status"
 
@@ -56,7 +57,7 @@ async def read_budget_status(*, runtime: ToolRuntimeContext) -> ReadBudgetStatus
 
     try:
         database = await get_database()
-        async with database.async_session_factory() as session:
+        async with session_scope(database, None) as session:
             await revalidate_runtime_principal_in_session(session, principal=principal)
             inputs = await load_budget_status_inputs_in_session(
                 session,

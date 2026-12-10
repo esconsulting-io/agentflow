@@ -19,6 +19,12 @@ from tests.fixtures.principals import authenticated_principal_fixture, canonical
 pytestmark = [pytest.mark.asyncio]
 
 
+@asynccontextmanager
+async def _no_op_transaction():
+    """A fake session's ``begin()``: the owned transaction write_scope opens."""
+    yield
+
+
 @pytest.mark.parametrize("seam", ["library", "publication", "agent-creation"])
 @pytest.mark.parametrize("unavailable", [False, True])
 async def test_prompt_ownership_failure_has_safe_http_response(
@@ -35,7 +41,7 @@ async def test_prompt_ownership_failure_has_safe_http_response(
 
     @asynccontextmanager
     async def session_factory():
-        yield SimpleNamespace(commit=AsyncMock())
+        yield SimpleNamespace(commit=AsyncMock(), begin=_no_op_transaction)
 
     agent_id = str(uuid.uuid4())
     database = SimpleNamespace(

@@ -54,6 +54,12 @@ async def test_prompt_block_revision_query_accepts_sdk_integer_text_and_rejects_
         assert "qa_unused" in fake_db.rows
 
 
+@asynccontextmanager
+async def _no_op_transaction():
+    """A fake session's ``begin()``: the owned transaction write_scope opens."""
+    yield
+
+
 class _FakePromptBlockDB:
     def __init__(self):
         self.rows: dict[str, PromptBlockData] = {}
@@ -63,7 +69,7 @@ class _FakePromptBlockDB:
     @asynccontextmanager
     async def async_session_factory(self):
         # These tests own request validation; PG history tests own transaction behavior.
-        yield SimpleNamespace(commit=AsyncMock())
+        yield SimpleNamespace(commit=AsyncMock(), begin=_no_op_transaction)
 
     async def list_agent_identities(self, *, session=None):
         return [("qa-agent-id", "ChatCreatedAgent"), ("main-id", "MainAgent"), ("council-id", "ModelCouncilAgent")]

@@ -136,7 +136,7 @@ from framework.tools.sandbox.discovery_errors import SandboxValidationUnavailabl
 from framework.tools.sandbox.registration import SandboxToolRegistrationError, resolve_sandbox_tool_registration
 from framework.tools.system_values import SYSTEM_VALUES, SystemValueJsonType, SystemValueName
 from framework.tools.tool import Tool
-from framework.utils.db_session import session_scope
+from framework.utils.db_session import session_scope, write_scope
 
 logger = get_logger()
 
@@ -896,19 +896,21 @@ def _offers_examples(tool: object) -> TypeIs[_ToolWithExamples]:
     return callable(getattr(tool, "get_examples", None))
 
 
-async def _tool_detail(tool: ToolData, current_user: AuthenticatedPrincipal) -> ToolDetail:
+async def _tool_detail(
+    tool: ToolData, current_user: AuthenticatedPrincipal, *, session: AsyncSession | None = None
+) -> ToolDetail:
     db = await get_database()
-    async with db.async_session_factory() as session:
-        rows = await ToolService.list_catalog_metadata(include_unavailable=True, session=session, tool_ids=[tool.id])
+    async with session_scope(db, session) as scoped:
+        rows = await ToolService.list_catalog_metadata(include_unavailable=True, session=scoped, tool_ids=[tool.id])
         if not rows:
             raise _tool_not_found(tool.id)
         row = rows[0]
         agents_by_tool = visible_agent_associations(
-            await db.get_agent_refs_by_tool([row.id], session=session), principal=current_user
+            await db.get_agent_refs_by_tool([row.id], session=scoped), principal=current_user
         )
-        graph = await read_skill_dependency_graph(session)
-        workspace_models = await _workspace_models(current_user, session=session)
-        server_names = await _mcp_server_names(rows, session=session)
+        graph = await read_skill_dependency_graph(scoped)
+        workspace_models = await _workspace_models(current_user, session=scoped)
+        server_names = await _mcp_server_names(rows, session=scoped)
     runtime = _runtime_tool(tool)
     examples = runtime.get_examples() if _offers_examples(runtime) else []
     execution_timeout = getattr(runtime, "execution_timeout", None)
@@ -1389,75 +1391,69 @@ async def _create_tool(
     }
     db = await get_database()
     try:
-        async with db.async_session_factory() as session:
-            try:
-                draft = None
-                if draft_id is not None:
-                    if draft_content is None:
-                        raise ValueError("A draft finalization requires its persisted content")
-                    draft = await lock_catalog_draft(session, draft_id, "tool", draft_content)
-                    if draft.state.get("created"):
-                        # A concurrent retry finalized it while this one waited on the draft lock; read it after
-                        # the session closes (QRY-2).
-                        raise CatalogDraftAlreadyFinalized(draft.state["tool_id"])
-                missing_agents = await _missing_agent_ids(session, request.agent_ids)
-                if missing_agents:
-                    raise AgentsNotFoundError(tuple(missing_agents))
-                existing = await ToolService.get_tool_by_name(request.name, session=session, include_archived=True)
-                if existing is not None and (existing.archived_at is None or not _is_editable_kind(existing)):
-                    raise ApiError(
-                        status.HTTP_409_CONFLICT,
-                        ErrorCode.TOOL_NAME_TAKEN,
-                        f"A tool named '{request.name}' already exists.",
-                    )
-                if existing is not None:
-                    created = await ToolService.replace_archived_user_tool(
-                        existing.id, session=session, **create_kwargs
-                    )
-                else:
-                    created = await ToolService.create_tool(session=session, **create_kwargs)
-                await db.assign_tool_to_agents(request.agent_ids, created.id, session=session)
-                if draft is not None:
-                    await mark_catalog_draft_created(
-                        session, draft, "tool", created.id, assigned=bool(request.agent_ids)
-                    )
-                await record_catalog_mutation(
-                    session,
-                    current_user,
-                    action="tool.create",
-                    kind="tool",
-                    resource_id=created.id,
-                    before=None,
-                    after={**request.model_dump(mode="json"), "revision": int(created.metadata.get("version") or 1)},
-                    origin_draft=draft,
-                )
-                await session.commit()
-            except AgentsNotFoundError as exc:
-                raise ApiError(
-                    status.HTTP_404_NOT_FOUND,
-                    ErrorCode.AGENT_NOT_FOUND,
-                    f"Agents not found: {', '.join(exc.agent_ids)}.",
-                    {"agent_ids": list(exc.agent_ids)},
-                ) from exc
-            except CustomApiReferenceError as exc:
-                raise _tool_invalid(str(exc), field="integration_dependencies") from exc
-            except ToolRevisionConflict as exc:
-                raise ApiError(
-                    409,
-                    ErrorCode.TOOL_REGISTRATION_CONFLICT,
-                    "The tool registration changed; reload the catalog and retry.",
-                ) from exc
-            except IntegrityError as exc:
-                if sqlstate(exc) != PG_UNIQUE_VIOLATION or constraint_name(exc) not in {
-                    "uq_tools_name",
-                    "idx_tools_name_unique",
-                }:
-                    raise
+        async with write_scope(db, None) as session:
+            draft = None
+            if draft_id is not None:
+                if draft_content is None:
+                    raise ValueError("A draft finalization requires its persisted content")
+                draft = await lock_catalog_draft(session, draft_id, "tool", draft_content)
+                if draft.state.get("created"):
+                    # A concurrent retry finalized it while this one waited on the draft lock; read it after
+                    # the session closes (QRY-2).
+                    raise CatalogDraftAlreadyFinalized(draft.state["tool_id"])
+            missing_agents = await _missing_agent_ids(session, request.agent_ids)
+            if missing_agents:
+                raise AgentsNotFoundError(tuple(missing_agents))
+            existing = await ToolService.get_tool_by_name(request.name, session=session, include_archived=True)
+            if existing is not None and (existing.archived_at is None or not _is_editable_kind(existing)):
                 raise ApiError(
                     status.HTTP_409_CONFLICT,
                     ErrorCode.TOOL_NAME_TAKEN,
                     f"A tool named '{request.name}' already exists.",
-                ) from exc
+                )
+            if existing is not None:
+                created = await ToolService.replace_archived_user_tool(existing.id, session=session, **create_kwargs)
+            else:
+                created = await ToolService.create_tool(session=session, **create_kwargs)
+            await db.assign_tool_to_agents(request.agent_ids, created.id, session=session)
+            if draft is not None:
+                await mark_catalog_draft_created(session, draft, "tool", created.id, assigned=bool(request.agent_ids))
+            await record_catalog_mutation(
+                session,
+                current_user,
+                action="tool.create",
+                kind="tool",
+                resource_id=created.id,
+                before=None,
+                after={**request.model_dump(mode="json"), "revision": int(created.metadata.get("version") or 1)},
+                origin_draft=draft,
+            )
+    except AgentsNotFoundError as exc:
+        raise ApiError(
+            status.HTTP_404_NOT_FOUND,
+            ErrorCode.AGENT_NOT_FOUND,
+            f"Agents not found: {', '.join(exc.agent_ids)}.",
+            {"agent_ids": list(exc.agent_ids)},
+        ) from exc
+    except CustomApiReferenceError as exc:
+        raise _tool_invalid(str(exc), field="integration_dependencies") from exc
+    except ToolRevisionConflict as exc:
+        raise ApiError(
+            409,
+            ErrorCode.TOOL_REGISTRATION_CONFLICT,
+            "The tool registration changed; reload the catalog and retry.",
+        ) from exc
+    except IntegrityError as exc:
+        if sqlstate(exc) != PG_UNIQUE_VIOLATION or constraint_name(exc) not in {
+            "uq_tools_name",
+            "idx_tools_name_unique",
+        }:
+            raise
+        raise ApiError(
+            status.HTTP_409_CONFLICT,
+            ErrorCode.TOOL_NAME_TAKEN,
+            f"A tool named '{request.name}' already exists.",
+        ) from exc
     except CatalogDraftAlreadyFinalized as finalized:
         return await _tool_detail(await _require_tool(UUID(finalized.resource_id)), current_user)
     await invalidate_tenant_runtime_caches(tools=True, operation="tool creation")
@@ -1534,7 +1530,8 @@ async def _update_tool(
         else (None, None, {})
     )
     db = await get_database()
-    async with db.async_session_factory() as session:
+    # Boundary: runtime caches are invalidated after this function's own commit.
+    async with write_scope(db, None) as session:
         try:
             await acquire_locks(session, [tool_lock_key(tool.name)])
             locked = await ToolService.get_tool(tool.id, session=session, for_update=True)
@@ -1630,7 +1627,6 @@ async def _update_tool(
                 "revision": int(final_tool.metadata.get("version") or 1),
             },
         )
-        await session.commit()
     await invalidate_tenant_runtime_caches(tools=True, operation="tool update")
     return await _tool_detail(await _require_tool(tool_id), current_user)
 
@@ -1662,7 +1658,7 @@ async def delete_tool(tool_id: ToolIdPath, current_user: CurrentUser) -> Respons
             f"Tool '{tool.name}' is a {tool.source} tool and is removed by its owner, not deleted here.",
         )
     db = await get_database()
-    async with db.async_session_factory() as session:
+    async with write_scope(db, None) as session:
         archived = await ToolService.archive_tool(tool.id, session=session)
         if archived:
             await record_catalog_mutation(
@@ -1674,7 +1670,6 @@ async def delete_tool(tool_id: ToolIdPath, current_user: CurrentUser) -> Respons
                 before={"name": tool.name, "configuration": tool.configuration, "function_code": tool.function_code},
                 after=None,
             )
-            await session.commit()
     if not archived:
         # The count is for the message only, so it is read after the refused archive's session closes (QRY-2).
         assigned = await ToolService.count_active_assignments(tool.id)
@@ -1818,7 +1813,7 @@ async def _assign_tool(
         )
     db = await get_database()
     try:
-        async with db.async_session_factory() as session, session.begin():
+        async with write_scope(db, None) as session:
             overrides = None if body is None else _assignment_overrides(body)
             await db.assign_tool_to_agent(agent.id, tool.id, overrides, session=session)
             await record_catalog_mutation(
@@ -1841,7 +1836,7 @@ async def _unassign_tool(agent: AgentRef, tool_id: UUID, current_user: Authentic
     tool = await _require_tool(tool_id)
     db = await get_database()
     try:
-        async with db.async_session_factory() as session, session.begin():
+        async with write_scope(db, None) as session:
             await db.unassign_tool_from_agent(agent.id, tool.id, session=session)
             await record_catalog_mutation(
                 session,

@@ -49,6 +49,7 @@ from fastapi import APIRouter, Depends, Query, Response
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, PositiveInt, field_validator
 import sqlalchemy as sa
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api_errors import ApiError
 from app.authorization import TENANT_ADMIN, authorize
@@ -117,6 +118,7 @@ from framework.services.prompt_composition_service import prompt_composition_que
 from framework.services.usage_reporting import agent_usage_select
 from framework.slack.reporting import SLACK_REPORTING_SOURCE
 from framework.teams.reporting import TEAMS_REPORTING_SOURCE
+from framework.utils.db_session import session_scope
 from framework.utils.validation import is_unpadded_str
 
 logger = get_logger()
@@ -258,12 +260,10 @@ def _bounded_usage_metric_read(
 
 
 def _usage_metric_query_gate(db: PostgreSQLDatabase, *, interactive: bool = False) -> asyncio.Semaphore:
-    # Managed pools share two reporting leases per database. Acquire this gate
-    # before session admission so overlapping reports queue without exhausting
-    # tenant capacity. Unmanaged pools retain a per-report gate unless opted in.
-    # Two readers outperformed four on a million-event report by reducing I/O
-    # and sort contention, while leaving capacity for foreground requests.
-    # One separate interactive lease keeps drill-ins out of the bulk queue.
+    # Managed pools share two reporting leases per database. Acquire this gate before session admission so
+    # overlapping reports queue without exhausting tenant capacity. Unmanaged pools retain a per-report gate unless
+    # opted in. Two readers outperformed four on a million-event report by reducing I/O and sort contention, while
+    # leaving capacity for foreground requests. One separate interactive lease keeps drill-ins out of the bulk queue.
     concurrency = 1 if interactive else _USAGE_METRICS_QUERY_CONCURRENCY
     if USAGE_METRICS_SHARED_GATE or sessions_are_admission_leases(db):
         gates = _interactive_usage_metric_query_gates if interactive else _usage_metric_query_gates
@@ -297,7 +297,7 @@ async def _execute_usage_metric_query_batch(
         with start_span("usage.metrics.worker"):
             while bundle := list(islice(pending, bundle_size)):
                 # Release between bundles so other pool users can progress.
-                async with semaphore, db.async_session_factory() as session:
+                async with semaphore, session_scope(db, None) as session:
                     for name, statement, query_params, mode in bundle:
                         try:
                             with (
@@ -312,18 +312,16 @@ async def _execute_usage_metric_query_batch(
 
     tasks = [asyncio.create_task(_execute_worker()) for _ in range(min(len(specs), _USAGE_METRICS_QUERY_CONCURRENCY))]
     try:
-        # A configured deadline includes reporting-gate and connection-pool
-        # waits in the same budget. Without one (the default) the batch waits
-        # for its turn: every gate slot is released after one bounded bundle
-        # and a worker never holds a slot while waiting for another.
+        # A configured deadline includes reporting-gate and connection-pool waits in the same budget. Without one
+        # (the default) the batch waits for its turn: every gate slot is released after one bounded bundle and a
+        # worker never holds a slot while waiting for another.
         async with _usage_metric_deadline():
             return {name: rows for result in await asyncio.gather(*tasks) for name, rows in result.items()}
     finally:
         # Drain cleanup on failure, deadline, or caller cancellation before
         # returning; no query task may retain a session after its batch exits.
         for task in tasks:
-            # gather already cancels children when its caller is cancelled.
-            # A second cancel can interrupt asyncpg's connection cleanup.
+            # gather already cancels children on caller cancellation; a second cancel can break asyncpg's cleanup.
             if not task.done() and not task.cancelling():
                 task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -1242,6 +1240,7 @@ async def _query_usage_events(
     provider: str | None,
     model: str | None,
     success: bool | None,
+    session: AsyncSession | None = None,
 ) -> UsageEventsResponse:
     await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for usage events.")
     filter_fingerprint = _usage_events_filter_fingerprint(
@@ -1372,8 +1371,8 @@ async def _query_usage_events(
         """  # noqa: S608  # QRY-5[sql-builder]: where_sql is the fixed clause list from _event_filters plus the literal cursor clause; values are bound
     )
     db = await get_database()
-    async with db.async_session_factory() as session:
-        rows = (await session.execute(events_sql, params)).mappings().all()
+    async with session_scope(db, session) as scoped:
+        rows = (await scoped.execute(events_sql, params)).mappings().all()
     has_more = len(rows) > limit
     page_rows = rows[:limit]
     next_cursor = None
@@ -1474,7 +1473,7 @@ async def get_usage_user_breakdown(
     )
 
     db = await get_database()
-    async with db.async_session_factory() as session:
+    async with session_scope(db, None) as session:
         # Aggregate without GROUP BY returns one row even when the user has no usage rows.
         totals_row = (await session.execute(totals_sql, params)).mappings().one()
         by_model_rows = (await session.execute(by_model_sql, params)).mappings().all()
@@ -1616,6 +1615,7 @@ async def _admission_diagnostics_response(
     limit: int = 500,
     cursor: str | None = None,
     user_ids: list[str] | None = None,
+    session: AsyncSession | None = None,
 ) -> UsageEnforcementDiagnosticsResponse:
     await require_tenant_admin_principal(
         current_user, detail="Tenant admin permission required for usage enforcement diagnostics."
@@ -1638,9 +1638,9 @@ async def _admission_diagnostics_response(
         raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
     state, fence = page.funder, page.funder.fence
     can_update_user = "user" in _enabled_guardrails(current_user)
-    async with _usage_metric_query_gate(db), db.async_session_factory() as session:
+    async with _usage_metric_query_gate(db), session_scope(db, session) as scoped:
         bot_displays = await load_channel_principal_displays(
-            session,
+            scoped,
             sources=_CHANNEL_REPORTING_SOURCES,
             tenant=current_user.tenant_name,
             principal_ids=[row.user_id for row in page.principals],
@@ -1863,7 +1863,7 @@ async def get_usage_summary(
         "monthly_spend": monthly_spend_sql,
         "monthly_user_spend": monthly_user_spend_sql,
     }
-    async with db.async_session_factory() as session:
+    async with session_scope(db, None) as session:
         with start_span("usage.summary.ledger"):
             row = (
                 (
@@ -1972,7 +1972,7 @@ async def get_usage_summary(
         user_id = _usage_user_id(row["user_id"])
         if user_id:
             user_ids_set.add(user_id)
-    async with _usage_metric_query_gate(db), db.async_session_factory() as session:
+    async with _usage_metric_query_gate(db), session_scope(db, None) as session:
         bot_displays = await load_channel_principal_displays(
             session,
             sources=_CHANNEL_REPORTING_SOURCES,
@@ -3029,7 +3029,7 @@ async def get_usage_metrics(
     principal_ids = [row.user_id for row in by_user if row.user_id is not None]
     profiles: dict[str, PrincipalDisplay] = {}
     if principal_ids:
-        async with _usage_metric_query_gate(db), db.async_session_factory() as profile_session:
+        async with _usage_metric_query_gate(db), session_scope(db, None) as profile_session:
             profiles = await load_principal_displays(
                 profile_session,
                 tenant_name=tenant,
@@ -3268,7 +3268,7 @@ async def get_prompt_composition(
     predicate, params = reporting_scope_predicate(entitlement, context)
     now = datetime.now(timezone.utc)
     db = await get_database()
-    async with _usage_metric_query_gate(db), db.async_session_factory() as session:
+    async with _usage_metric_query_gate(db), session_scope(db, None) as session:
         rows = (
             (
                 await session.execute(

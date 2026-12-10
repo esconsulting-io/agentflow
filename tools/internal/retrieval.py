@@ -7,7 +7,7 @@ from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 import re
 import time
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 import uuid
 
 import httpx
@@ -45,7 +45,11 @@ from framework.models.kb_retrieval_options import (
 )
 from framework.security.redaction import redact_text
 from framework.services.conversation_service import ConversationService
+from framework.utils.db_session import session_scope
 from framework.utils.validation import is_unpadded_str
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 SearchType = Literal["semantic", "keyword", "hybrid"]
 RetrievalQuery = Annotated[str, Field(min_length=1, max_length=1000)]
@@ -82,7 +86,9 @@ class _KnowledgeBaseResolution:
     unresolved_ids: list[str]
 
 
-async def _agent_retrieval_defaults(agent_id: str | None) -> KBRetrievalOptions:
+async def _agent_retrieval_defaults(
+    agent_id: str | None, *, session: "AsyncSession | None" = None
+) -> KBRetrievalOptions:
     """The calling agent's retrieval settings: its default limit and search type and the query processing (rewrite,
     expansion, HyDE) its automatic retrieval also runs. A run without an agent has no settings and uses their defaults.
 
@@ -90,10 +96,9 @@ async def _agent_retrieval_defaults(agent_id: str | None) -> KBRetrievalOptions:
     """
     if agent_id is None:
         return KBRetrievalOptions()
-    db = await get_database()
-    async with db.async_session_factory() as session:
+    async with session_scope(await get_database(), session) as scoped:
         stored = (
-            await session.execute(sa.select(Agent.kb_retrieval_options).where(Agent.id == agent_id))
+            await scoped.execute(sa.select(Agent.kb_retrieval_options).where(Agent.id == agent_id))
         ).scalar_one_or_none()
     if stored is None:
         raise ToolError(

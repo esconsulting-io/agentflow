@@ -72,7 +72,7 @@ from framework.database.base import (
     ConversationGrantAccessLevel,
     ConversationRunStatus,
 )
-from framework.database.connection import get_async_session, get_database
+from framework.database.connection import get_database, tenant_session_scope
 from framework.database.conversation_pages import ConversationPageFilters, ConversationPagePosition
 from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
@@ -196,6 +196,7 @@ from framework.tools.catalog import SYSTEM_TOOL_SOURCE
 from framework.tools.registry import tool_registry
 from framework.tools.tool import Tool
 from framework.utils.async_tasks import fire_and_forget
+from framework.utils.db_session import write_scope
 from framework.utils.icon_resolver import get_icon_metadata
 from framework.utils.invariants import present
 from framework.utils.validation import require_exact_str
@@ -1279,7 +1280,7 @@ async def _agent_lab_session_response(conversation: ConversationData) -> AgentLa
 
 
 async def _created_agents_for_session(session_id: str) -> list[AgentLabCreatedAgent]:
-    async with get_async_session() as session:
+    async with tenant_session_scope(None) as session:
         agents = await list_lab_created_agents(session, session_id)
     return [
         AgentLabCreatedAgent(
@@ -1349,9 +1350,8 @@ async def _persist_current_agent_lab_message(
     request_claims: list[RequestLaneClaim] | None = None,
     tool_behavior: ToolBehavior | None = None,
 ) -> AgentLabMessage:
-    db = await get_database()
     try:
-        async with db.async_session_factory() as session, session.begin():
+        async with write_scope(await get_database(), None) as session:  # Boundary: notification follows commit.
             await lock_candidate_configuration(session, conversation)
             submission = None
             if principal is not None:
@@ -2995,7 +2995,7 @@ async def start_agent_lab_session(
     candidate_title = request.title or _DEFAULT_AGENT_LAB_TITLE
     main_agent = next((candidate for candidate in candidates if candidate.kind == "agent"), None) or candidates[0]
     db = await get_database()
-    async with db.async_session_factory() as sql_session, sql_session.begin():
+    async with write_scope(db, None) as sql_session:  # Boundary: notification follows commit.
         session = await ConversationService.create_conversation(
             owner_user_id=current_user.user_id,
             title=title,

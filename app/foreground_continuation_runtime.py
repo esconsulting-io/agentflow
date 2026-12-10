@@ -16,7 +16,7 @@ from framework.batch.internal_wake_jobs import run_internal_wake_job
 from framework.batch.job_store import BatchJobOwnership, lock_processing_claim_in_session
 from framework.cancellation import OperationCancelled, await_with_cancellation
 from framework.context.tool_context import build_internal_proxy_principal, set_full_context
-from framework.database.connection import get_async_session, tenant_context
+from framework.database.connection import tenant_context, tenant_session_scope
 from framework.database.migration_models import ForegroundContinuation
 from framework.execution.background_turn_priority import BackgroundTurnDeferred
 from framework.execution.model_policy_snapshot import (
@@ -53,7 +53,7 @@ async def process_foreground_continuation_job(
                 tenant_id=tenant_id, user_id=user_id, runtime_budget_context=budget, runtime_scope_snapshot=scope
             )
             set_full_context(bearer_token=None, auth_principal=principal)
-            async with get_async_session() as session:
+            async with tenant_session_scope(None) as session:
                 await lock_processing_claim_in_session(session, claim)
                 saved = await session.get(ForegroundContinuation, request_payload["run_id"])
                 if saved is None or saved.job_id != job_id:
@@ -131,7 +131,7 @@ async def process_foreground_continuation_job(
                                 else None
                             )
                             if journal is not None:
-                                async with get_async_session() as session:
+                                async with tenant_session_scope(None) as session:
                                     adopted = await session.get(ForegroundContinuation, run.id)
                                     if adopted is None or adopted.job_id != job_id:
                                         raise PermissionError("Foreground recovery ticket was replaced")

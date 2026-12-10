@@ -81,6 +81,7 @@ from framework.security.redaction import redact_text
 from framework.services.slack_integration_service import get_slack_integration_service
 from framework.tools.registry import tool_registry
 from framework.utils.async_tasks import bounded_gather
+from framework.utils.db_session import session_scope
 
 router = APIRouter(prefix="/integrations", tags=["integrations"])
 _TENANT_ADMIN_GATE = authorize(
@@ -94,7 +95,7 @@ _INTEGRATION_SOURCES: frozenset[str] = frozenset({"tenant", "platform", "default
 
 @asynccontextmanager
 async def _tenant_session(tenant_id: str):
-    async with tenant_context(tenant_id), (await get_database()).async_session_factory() as session:
+    async with tenant_context(tenant_id), session_scope(await get_database(), None) as session:
         yield session
 
 

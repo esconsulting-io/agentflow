@@ -27,6 +27,7 @@ from framework.services.agent_lab_conversations import (
 from framework.services.agent_lab_tool_behavior import lab_tool_needs_live_credentials
 from framework.services.conversation_service import ConversationService
 from framework.tools.tool import Tool
+from framework.utils.db_session import session_scope
 
 # These fields affect transport or diagnostics, rather than the compared configuration.
 _TRANSPORT_FIELDS = {
@@ -189,8 +190,7 @@ async def require_agent_lab_dispatch(
     claim = current_job_claim()
     if claim is None or claim.job_id != agent_lab_lane_job_id(conversation.id, response.message_id):
         raise _conflict("runs must use the session's durable Start or Retry action.")
-    db = await get_database()
-    async with db.async_session_factory() as session:
+    async with session_scope(await get_database(), None) as session:
         await lock_processing_claim_in_session(session, claim)
     if (
         request.origin_type not in (None, AGENT_LAB_ORIGIN_TYPE)

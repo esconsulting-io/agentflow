@@ -83,6 +83,7 @@ from framework.mcp.token_refresh import (
 )
 from framework.security.redaction import redact_text
 from framework.services.execution_locks import acquire_locks
+from framework.utils.db_session import session_scope, write_scope
 
 router = APIRouter(tags=["mcp-servers"])
 logger = get_logger()
@@ -215,19 +216,19 @@ async def _list_server_responses(
     name: str | None = None,
     include_unavailable: bool,
     limit: int | None = None,
+    session: DbSession | None = None,
 ) -> list[McpServer]:
     """Servers with imported tool counts and visible credentials, read in one session with batched lookups."""
-    db = await get_database()
-    async with db.async_session_factory() as session:
+    async with session_scope(await get_database(), session) as scoped:
         servers = await McpService.list_server_summaries(
-            server_id=server_id, name=name, include_unavailable=include_unavailable, limit=limit, session=session
+            server_id=server_id, name=name, include_unavailable=include_unavailable, limit=limit, session=scoped
         )
         server_ids = [server.id for server in servers]
-        imported_tool_counts = await McpService.count_imported_tools_by_server(server_ids, session=session)
+        imported_tool_counts = await McpService.count_imported_tools_by_server(server_ids, session=scoped)
         credential_summaries = await McpService.list_visible_credential_summaries_by_server(
             server_ids=server_ids,
             user_id=current_user.user_id or None,
-            session=session,
+            session=scoped,
         )
     return [
         _server_response(
@@ -316,7 +317,7 @@ async def install_mcp_catalog_entry(catalog_id: CatalogIdPath, current_user: Mcp
         _require_mcp_oauth_configuration(current_user.tenant_name)
     existing = await McpService.list_server_summaries(name=manifest.server_name, include_unavailable=True)
     try:
-        async with (await get_database()).async_session_factory() as session:
+        async with write_scope(await get_database(), None) as session:
             if not existing:
                 server = await McpService.create_server(
                     audit_principal=current_user,
@@ -355,7 +356,6 @@ async def install_mcp_catalog_entry(catalog_id: CatalogIdPath, current_user: Mcp
                     raise _server_not_found(existing[0].id)
                 server = updated
             await record_catalog_install(server_id=server.id, catalog_id=catalog_id, session=session)
-            await session.commit()
             server = replace(server, catalog_id=catalog_id if server.endpoint_url == manifest.endpoint_url else None)
     except ConstraintViolation as exc:
         raise ApiError(
@@ -475,7 +475,7 @@ async def update_mcp_server(
 async def delete_mcp_server(mcp_server_id: McpServerIdPath, current_user: McpAdmin) -> Response:
     server = await _load_server(mcp_server_id)
     try:
-        async with (await get_database()).async_session_factory() as raw_session:
+        async with write_scope(await get_database(), None) as raw_session:
             session = cast(DbSession, raw_session)
             locked_server = await McpService.get_server(server.id, session=session, for_update=True)
             if locked_server is None:
@@ -490,7 +490,6 @@ async def delete_mcp_server(mcp_server_id: McpServerIdPath, current_user: McpAdm
             deleted_tool_count = await McpService.delete_server(
                 server.id, audit_principal=current_user, session=session
             )
-            await session.commit()
     except McpServiceError as exc:
         raise _server_invalid(exc) from exc
     if deleted_tool_count is None:
@@ -621,7 +620,7 @@ async def delete_mcp_credential(
         )
     if not is_admin and (credential.credential_scope != "user" or credential.user_id != current_user.user_id):
         raise _permission_denied("Only tenant admins can delete tenant MCP credentials.")
-    async with (await get_database()).async_session_factory() as raw_session:
+    async with write_scope(await get_database(), None) as raw_session:
         session = cast(DbSession, raw_session)
         await acquire_locks(session, [oauth_refresh_lock_key(credential)])
         current = await McpService.get_credential(
@@ -637,7 +636,6 @@ async def delete_mcp_credential(
             )
         credential = current
         await McpService.delete_credential(server_id=server.id, credential_id=credential.id, session=session)
-        await session.commit()
     revocation = await revoke_oauth_credentials(server, [credential])
     if revocation == "failed":
         logger.warning(

@@ -567,7 +567,7 @@ async def test_oauth_completion_stores_neutral_catalog_and_user_projection_atomi
 
     class FakeSession:
         def begin(self):
-            return SessionContext()
+            return TransactionContext()
 
         async def commit(self) -> None:
             calls.append("commit")
@@ -580,6 +580,16 @@ async def test_oauth_completion_stores_neutral_catalog_and_user_projection_atomi
 
         async def __aexit__(self, *_args: Any) -> None:
             return None
+
+    class TransactionContext:
+        """An owned transaction: commits when its block exits cleanly."""
+
+        async def __aenter__(self) -> None:
+            return None
+
+        async def __aexit__(self, exc_type: Any, *_args: Any) -> None:
+            if exc_type is None:
+                await session.commit()
 
     async def _database() -> Any:
         return SimpleNamespace(async_session_factory=SessionContext)
@@ -638,7 +648,7 @@ async def test_oauth_completion_stores_neutral_catalog_and_user_projection_atomi
     )
 
     assert result == (active, discovery)
-    assert calls == ["discover", "catalog", "projection", "commit", "import", "invalidate", "activate"]
+    assert calls == ["discover", "catalog", "projection", "commit", "import", "invalidate", "activate", "commit"]
 
 
 async def test_list_mcp_catalog_returns_only_installable_validation_statuses() -> None:

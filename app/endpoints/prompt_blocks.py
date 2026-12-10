@@ -67,6 +67,7 @@ from framework.services.catalog_scope_policy import (
     can_read_catalog_owner,
     catalog_creation_owner,
 )
+from framework.utils.db_session import write_scope
 from framework.utils.validation import is_unpadded_str
 
 logger = get_logger()
@@ -716,7 +717,7 @@ async def create_prompt_block(request: PromptBlockCreateRequest, current_user: P
     payload = _create_prompt_block_payload(request, reg)
     _validate_body_payload(request.name, {"body": payload["body"]}, block_type=payload["block_type"])
     async with (
-        db.async_session_factory() as session,
+        write_scope(db, None) as session,
         _prompt_block_row_mutation(request.name, current_user, invalidate=False),
     ):
         try:
@@ -749,7 +750,6 @@ async def create_prompt_block(request: PromptBlockCreateRequest, current_user: P
             before=None,
             after=response.model_dump(mode="json"),
         )
-        await session.commit()
     invalidate_prompt_block_cache(request.name, tenant_id=current_user.tenant_name)
     return response
 
@@ -980,7 +980,8 @@ async def _update_saved_prompt_block(
     action: str = "prompt_block.update",
 ) -> PromptBlockDetail:
     db = await get_database()
-    async with db.async_session_factory() as session:
+    # Boundary: the prompt-block cache is invalidated after this function's own commit.
+    async with write_scope(db, None) as session:
         before_row = await db.get_prompt_block(block_name, session=session, for_update=True)
         _require_block_management(before_row, current_user)
         if not _validated_update_payload(request):
@@ -1004,7 +1005,6 @@ async def _update_saved_prompt_block(
             after=response.model_dump(mode="json"),
             restored_from_revision=restored_from_revision,
         )
-        await session.commit()
     invalidate_prompt_block_cache(block_name, tenant_id=current_user.tenant_name)
     return response
 
@@ -1027,7 +1027,7 @@ async def delete_prompt_block(
     db = await get_database()
     reg = prompt_block_registry.get_block(block_name)
     try:
-        async with db.async_session_factory() as session:
+        async with write_scope(db, None) as session:
             db_row = await db.get_prompt_block(
                 block_name,
                 owner_agent_id=owner_agent_id,
@@ -1057,7 +1057,6 @@ async def delete_prompt_block(
                     before=db_row.model_dump(mode="json"),
                     after=None,
                 )
-                await session.commit()
     except PromptRevisionConflict as exc:
         raise _prompt_block_revision_conflict(
             block_name,

@@ -149,7 +149,7 @@ from framework.database.base import (
     ConversationData,
     conversation_access_satisfies,
 )
-from framework.database.connection import get_async_session
+from framework.database.connection import tenant_write_scope
 from framework.domain_errors import DomainOperationError
 from framework.error_codes import ErrorCode
 from framework.evals.context import EvalChatContext, eval_environment_scope, eval_environment_tool_catalog_scope
@@ -385,12 +385,11 @@ async def init_authenticated_request(
         # Resolve agent access before opening the write transaction. Do not hold a
         # tenant connection while authorization may itself wait for a connection.
         agent, is_tenant_admin = await _load_authenticated_agent(current_user, agent_id, timings_ms)
-        async with get_async_session() as session:
+        async with tenant_write_scope(None) as session:
             user_settings = await _timed_request_dependency(
                 "auth_user_settings", load_user_settings(current_user.user_id, session=session), timings_ms
             )
             await record_profiles(session, [profile])
-            await session.commit()
     set_is_tenant_admin(is_tenant_admin)
     return user_settings, await agent.with_runtime_tool_catalog()
 

@@ -1,9 +1,11 @@
 """Shared accepted-frame continuation and root stream ownership for foreground recovery."""
 
+from __future__ import annotations
+
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import fields
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import sqlalchemy as sa
 
@@ -12,7 +14,7 @@ from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.message_seq import SEQ_KEY
 from framework.cancellation import cancel_call, deregister_call, owned_call_cancellation_outcome, register_call
-from framework.database.connection import get_async_session, get_database
+from framework.database.connection import get_database, tenant_session_scope
 from framework.database.migration_models import ConversationPart
 from framework.execution.root_turn_authority import current_root_turn
 from framework.execution.runtime_context import RuntimeContext
@@ -25,6 +27,9 @@ from framework.services.foreground_approvals import (
     is_foreground_approval_event,
 )
 from framework.streaming.run_event_journal import RunEventJournal
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 
 class _JournalSink:
@@ -135,7 +140,7 @@ async def _resume_accepted_agent_frame(
         raise PermissionError("Foreground continuation lost its exact accepted input")
     # Reload the original row rather than re-extracting the delegated tool envelope.
 
-    async with get_async_session() as session:
+    async with tenant_session_scope(None) as session:
         original = (
             await session.execute(
                 sa.select(ConversationPart.content, ConversationPart.started_at).where(
@@ -200,11 +205,13 @@ async def _resume_accepted_agent_frame(
             await events.aclose()
 
 
-async def _require_current_user_turn(conversation_id: str, user_seq: int) -> None:
+async def _require_current_user_turn(
+    conversation_id: str, user_seq: int, *, session: AsyncSession | None = None
+) -> None:
     """An intervening foreground input requires a separately designed continuation merge."""
 
-    async with get_async_session() as session:
-        latest = await session.scalar(
+    async with tenant_session_scope(session) as scoped:
+        latest = await scoped.scalar(
             sa.select(sa.func.max(ConversationPart.seq)).where(
                 ConversationPart.conversation_id == conversation_id,
                 ConversationPart.part_type == "user",

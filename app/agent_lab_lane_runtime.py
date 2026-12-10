@@ -45,6 +45,7 @@ from framework.services.agent_lab_dispatch_jobs import RequestLaneClaim, lane_pr
 from framework.services.agent_lab_tool_behavior import agent_lab_tool_behavior_scope, stored_tool_behavior
 from framework.services.conversation_service import ConversationService
 from framework.services.evaluation_tool_behavior_service import validate_saved_tool_mocks
+from framework.utils.db_session import session_scope
 from framework.workers.batch_capacity import job_capacity_context
 from framework.workers.batch_worker import _request_payload_from_job
 
@@ -172,8 +173,7 @@ async def process_agent_lab_lane_job(
         if ownership is None:
             return
         try:
-            db = await get_database()
-            async with db.async_session_factory() as session:
+            async with session_scope(await get_database(), None) as session:
                 await lock_processing_claim_in_session(session, ownership)
             if credentials is not None:
                 if (

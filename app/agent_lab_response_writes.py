@@ -21,6 +21,7 @@ from framework.services.agent_lab_dispatch_jobs import RequestLaneClaim
 from framework.services.agent_lab_tool_behavior import stored_tool_behavior
 from framework.services.conversation_service import ConversationService
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
+from framework.utils.db_session import write_scope
 
 
 async def write_response(
@@ -42,7 +43,8 @@ async def write_response(
     rotate the response identity; marking never accepts a client-authored ID.
     """
     db = await get_database()
-    async with db.async_session_factory() as session, session.begin():
+    # Boundary: the stream notification below must follow this function's own commit.
+    async with write_scope(db, None) as session:
         await lock_candidate_configuration(session, conversation)
         part = await session.scalar(
             select(ConversationPart)

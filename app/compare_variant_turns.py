@@ -30,7 +30,7 @@ from framework.database.base import (
     COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR,
     compare_variant_group,
 )
-from framework.database.connection import get_async_session
+from framework.database.connection import tenant_write_scope
 from framework.execution.root_turn_authority import (
     RootTurnAuthorityLost,
     current_root_turn,
@@ -365,7 +365,7 @@ async def allocate_compare_variant_slots(
     lease = current_root_turn()
     if lease is None or lease.run_id is None:
         raise RootTurnAuthorityLost("Compare responses require their actual admitted root")
-    async with get_async_session() as session, session.begin():
+    async with tenant_write_scope(None) as session:
         await register_response_roots_in_session(
             session,
             lease.run_id,

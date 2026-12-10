@@ -64,6 +64,7 @@ from framework.services.prompt_config_service import (
 from framework.services.settings_service import SettingsDocument, SettingsPatch, get_settings_service
 from framework.tools.clean_validation import AppliesWhen
 from framework.tools.registry import tool_registry
+from framework.utils.db_session import session_scope, write_scope
 from framework.utils.validation import is_exact_str
 from tools.settings._agent_values import agent_base_values
 
@@ -643,7 +644,7 @@ async def _check_before_approval(arguments: dict[str, Any], runtime: ToolRuntime
         "resources.artifactIds": ArtifactModel,
     }
     changes = []
-    async with db.async_session_factory() as session:
+    async with session_scope(db, None) as session:
         before = await _load_agent_resource_values(db, agent_id, paths, session=session)
         for path in sorted(paths):
             current = set(before[path])
@@ -758,7 +759,8 @@ async def _update_agent_settings(
             }
         )
 
-        async with db.async_session_factory() as session:
+        # Boundary: cache invalidation and the audit record below follow this function's own commit.
+        async with write_scope(db, None) as session:
             await lock_catalog_resource_assignments(
                 session,
                 knowledge_base_ids=validated_resources.get("kb_ids"),
@@ -800,7 +802,6 @@ async def _update_agent_settings(
             )
             if updated_agent is None:
                 raise _error("Agent not found or unavailable.", "AGENT_NOT_FOUND")
-            await session.commit()
 
         after_values = agent_base_values(updated_agent)
         if "tool_ids" in validated_resources:

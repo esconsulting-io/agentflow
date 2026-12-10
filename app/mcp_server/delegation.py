@@ -31,7 +31,7 @@ from framework.agent_mcp.grant_service import (
     get_upstream_refresh_token,
     replace_upstream_refresh_token,
 )
-from framework.database.connection import get_async_session, set_current_tenant
+from framework.database.connection import set_current_tenant, tenant_write_scope
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.encryption import get_encryption_service
@@ -132,7 +132,7 @@ async def _refresh_locked_upstream_tokens(
 
 async def _refresh_upstream_tokens(grant_id: str, config: OAuthServerConfig) -> Auth0Tokens:
     # Commit a rotated or permanently rejected credential before reporting the outcome to the caller.
-    async with get_async_session() as session, session.begin():
+    async with tenant_write_scope(None) as session:
         outcome = await _refresh_locked_upstream_tokens(grant_id, config, session=session)
     if isinstance(outcome, UpstreamDelegationError):
         raise outcome

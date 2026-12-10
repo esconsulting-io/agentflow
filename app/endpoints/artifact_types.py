@@ -109,7 +109,7 @@ from framework.services.resource_dependencies import ResourceGraph, required_res
 from framework.streaming.artifact_parsers import invalidate_tenant_artifact_type_cache
 from framework.streaming.conversation_stream_notifications import notify_conversation_streams_changed
 from framework.tools.catalog import ARTIFACT_LOADER_TOOL_NAME
-from framework.utils.db_session import session_scope
+from framework.utils.db_session import session_scope, write_scope
 
 router = APIRouter(
     tags=["artifact-types"], dependencies=[Depends(catalog_write_error_boundary), Depends(get_catalog_principal)]
@@ -525,13 +525,18 @@ async def _load_summaries(
 
 
 async def _detail(
-    db: PostgreSQLDatabase, spec: Artifact, *, current_user: AuthenticatedPrincipal, can_write: bool
+    db: PostgreSQLDatabase,
+    spec: Artifact,
+    *,
+    current_user: AuthenticatedPrincipal,
+    can_write: bool,
+    session: AsyncSession | None = None,
 ) -> ArtifactTypeDetail:
-    async with db.async_session_factory() as session:
+    async with session_scope(db, session) as scoped:
         agents = visible_agent_associations(
-            await db.get_agent_refs_by_artifact([spec.id], session=session), principal=current_user
+            await db.get_agent_refs_by_artifact([spec.id], session=scoped), principal=current_user
         )[spec.id]
-        resource_graph = await read_skill_dependency_graph(session)
+        resource_graph = await read_skill_dependency_graph(scoped)
     return ArtifactTypeDetail(
         **_field_values(spec, agents=agents, resource_graph=resource_graph, can_write=can_write), body=spec.body
     )
@@ -672,7 +677,7 @@ async def create_artifact_type(request: ArtifactTypeCreateRequest, current_user:
         body = request.body
     _require_loadable_spec_body(body)
     try:
-        async with db.async_session_factory() as session, session.begin():
+        async with write_scope(db, None) as session:
             row = await db.create_db_artifact(
                 name=request.name,
                 description=request.description,
@@ -908,7 +913,8 @@ async def _update_artifact_type(
         if restored_body is not None:
             _require_loadable_spec_body(restored_body)
             definition_updates["body"] = restored_body
-    async with db.async_session_factory() as session:
+    # Boundary: stream notifications and cache invalidation below follow this function's own commit.
+    async with write_scope(db, None) as session:
         # Availability writers take this lock before catalog/agent row locks.
         if request.available is not None:
             await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
@@ -945,7 +951,6 @@ async def _update_artifact_type(
             after=row,
             restored_from_revision=restored_from_revision,
         )
-        await session.commit()
     await notify_conversation_streams_changed(changed_conversations)
     _invalidate_artifact_catalog_caches(current_user.tenant_name)
     if request.available is not None:
@@ -967,7 +972,7 @@ async def delete_artifact_type(artifact_type_id: ArtifactTypeIdPath, current_use
     db = await get_database()
     spec = await _require_artifact_type(db, artifact_type_id)
     _guard_editable_definition(spec)
-    async with db.async_session_factory() as session:
+    async with write_scope(db, None) as session:
         before = await db.get_db_artifact(id=spec.id, include_unavailable=True, session=session)
         archived, changed_conversations = await db.archive_artifact_type_in_session(session, spec.id, spec.name)
         if not archived:
@@ -981,7 +986,6 @@ async def delete_artifact_type(artifact_type_id: ArtifactTypeIdPath, current_use
             before=before,
             after=None,
         )
-        await session.commit()
     await notify_conversation_streams_changed(changed_conversations)
     _invalidate_artifact_catalog_caches(current_user.tenant_name)
     await invalidate_tenant_runtime_caches(tools=True, operation="artifact type deletion")
@@ -1016,7 +1020,7 @@ async def _assign_artifact_type(
             f"Artifact type '{spec.name}' is unavailable and cannot be assigned to an agent.",
         )
     try:
-        async with db.async_session_factory() as session:
+        async with write_scope(db, None) as session:
             await attach_agent_resource_with_required_tools(
                 db, agent.id, resource_type="artifact", resource_id=spec.id, session=session
             )
@@ -1029,12 +1033,11 @@ async def _assign_artifact_type(
                 before=None,
                 after={"name": spec.name, "agent_ids": [agent.id]},
             )
-            await session.commit()
     except ValueError as exc:
         raise _assignment_conflict(exc) from exc
     await invalidate_agent_resource_runtime_cache(agent.id, tools=True, operation="artifact type assignment")
     _invalidate_artifact_catalog_caches(current_user.tenant_name)
-    async with db.async_session_factory() as session:
+    async with session_scope(db, None) as session:
         agents = visible_agent_associations(
             await db.get_agent_refs_by_artifact([spec.id], session=session), principal=current_user
         )[spec.id]
@@ -1048,7 +1051,7 @@ async def _unassign_artifact_type(
     db = await get_database()
     spec = await _require_artifact_type(db, artifact_type_id)
     try:
-        async with db.async_session_factory() as session, session.begin():
+        async with write_scope(db, None) as session:
             removed = await db.unassign_artifact(agent.id, spec.id, session=session)
             if removed:
                 await record_catalog_mutation(
