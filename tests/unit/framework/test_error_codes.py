@@ -15,8 +15,11 @@ from framework.error_codes import (
 
 
 @pytest.fixture
-def isolated_extension_codes(monkeypatch):
-    monkeypatch.setattr(error_codes, "_extension_codes", {})
+def isolated_extension_codes():
+    saved = error_codes.snapshot_extension_error_codes()
+    error_codes.restore_extension_error_codes({})
+    yield
+    error_codes.restore_extension_error_codes(saved)
 
 
 def test_every_core_code_has_one_owner_and_a_description():

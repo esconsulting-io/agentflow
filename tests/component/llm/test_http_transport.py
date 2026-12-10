@@ -146,7 +146,7 @@ async def tls_provider(tmp_path, monkeypatch):
 @pytest.mark.parametrize("http2", [True, False])
 async def test_chat_and_responses_paths_share_one_negotiated_connection(tls_provider, monkeypatch, http2):
     if not http2:
-        monkeypatch.setattr(http_client, "_http2_available", lambda: False)
+        monkeypatch.setattr(http_client, "http2_available", lambda: False)
     litellm_module = SimpleNamespace()
     responses = []
     for index in range(3):

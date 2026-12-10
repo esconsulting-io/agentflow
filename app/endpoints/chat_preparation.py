@@ -159,7 +159,7 @@ _GATHER_TIMEOUT_CONTEXT_REFS = 8.0
 GATHER_TIMEOUT_KB_SEARCH = 10.0
 
 
-_GATHER_TIMEOUT_CONTEXT_BLOCKS = CONTEXT_BLOCKS_TIMEOUT_SECONDS
+GATHER_TIMEOUT_CONTEXT_BLOCKS = CONTEXT_BLOCKS_TIMEOUT_SECONDS
 _SUB_AGENT_PROMPT_BLOCK_WARM_CONCURRENCY = 5
 
 
@@ -296,7 +296,7 @@ async def _load_child_sub_agents(parent_agent: Any) -> list[tuple[str, Any]]:
             *(_load_one(sub_agent_id) for sub_agent_id in sub_agent_ids),
             return_exceptions=True,
         ),
-        _GATHER_TIMEOUT_CONTEXT_BLOCKS,
+        GATHER_TIMEOUT_CONTEXT_BLOCKS,
         [],
         "sub_agent_prompt_block_agent_load",
     )
@@ -420,14 +420,14 @@ async def _build_prompt_block_sources_for_agent(
         with eval_environment_prompt_catalog_scope(eval_environment, is_evaluation=is_evaluation):
             return await _with_required_timeout(
                 build_registered_prompt_blocks(agent.name, **build_kwargs),
-                _GATHER_TIMEOUT_CONTEXT_BLOCKS,
+                GATHER_TIMEOUT_CONTEXT_BLOCKS,
                 label,
             )
     try:
         with eval_environment_prompt_catalog_scope(eval_environment, is_evaluation=is_evaluation):
             return await _with_timeout(
                 build_registered_prompt_blocks(agent.name, **build_kwargs),
-                _GATHER_TIMEOUT_CONTEXT_BLOCKS,
+                GATHER_TIMEOUT_CONTEXT_BLOCKS,
                 (None, fallback_db_prompt_blocks),
                 label,
             )
@@ -1782,7 +1782,7 @@ async def prepare_agent_chat_run(
         "prompt_block_rows",
         _with_required_timeout(
             load_db_prompt_blocks(None, include_unavailable=True, include_all_dynamic_overrides=False),
-            _GATHER_TIMEOUT_CONTEXT_BLOCKS,
+            GATHER_TIMEOUT_CONTEXT_BLOCKS,
             timeout_label("prompt_block_rows"),
         ),
     )

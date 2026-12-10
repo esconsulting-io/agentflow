@@ -236,7 +236,7 @@ async def test_polling_discards_malformed_response_and_keeps_waiting(
     fake_redis: _FakeRedis,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    monkeypatch.setattr(question_manager_module, "_REDIS_POLL_INTERVAL_SECONDS", 0.001)
+    monkeypatch.setattr(question_manager_module, "REDIS_POLL_INTERVAL_SECONDS", 0.001)
     manager = QuestionManager()
     request = _build_question_request()
     future = manager.register_request(request, timeout_seconds=30)

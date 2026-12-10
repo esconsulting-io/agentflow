@@ -462,7 +462,7 @@ async def test_attempt_snapshot_and_append_only_adjustment_survive_replay(
                 return SimpleNamespace(async_session_factory=sessions)
 
             monkeypatch.setattr(conversation_trace_service, "get_database", get_database)
-            trace_events = await conversation_trace_service._load_usage_events(event.conversation_id)
+            trace_events = await conversation_trace_service.load_usage_events(event.conversation_id)
             emitted_adjustment = trace_events[0]["adjustments"][0]
             assert LlmUsageAdjustment.from_payload(emitted_adjustment) == adjustment
             async with sessions() as session:

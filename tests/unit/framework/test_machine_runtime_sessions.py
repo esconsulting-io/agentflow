@@ -87,8 +87,8 @@ async def test_machine_issuance_fails_closed_before_signing(monkeypatch, failure
         "resolve_budget_context",
         AsyncMock(return_value=None if failure == "budget" else tenant_budget_context("runtime_tenant")),
     )
-    persist = AsyncMock(side_effect=RuntimeError("storage unavailable"))
-    monkeypatch.setattr(service, "_persist_runtime_snapshot", persist)
+    open_storage = AsyncMock(side_effect=RuntimeError("storage unavailable"))
+    monkeypatch.setattr(service, "get_database", open_storage)
     encode = Mock(side_effect=AssertionError("must not issue a token"))
     monkeypatch.setattr(service.jwt, "encode", encode)
     expected = {
@@ -103,7 +103,7 @@ async def test_machine_issuance_fails_closed_before_signing(monkeypatch, failure
     assert caught.value.status_code == 503
     assert caught.value.detail == expected[failure]
     encode.assert_not_called()
-    assert persist.await_count == (1 if failure == "persistence" else 0)
+    assert open_storage.await_count == (1 if failure == "persistence" else 0)
 
 
 @pytest.mark.parametrize("invalid", ["ancestry", "disabled", "provider_case"])

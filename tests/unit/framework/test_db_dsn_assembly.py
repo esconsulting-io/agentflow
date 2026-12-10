@@ -312,7 +312,7 @@ async def test_get_database_enforces_capacity_across_concurrent_new_tenants(monk
     monkeypatch.setenv("AURORA_ENDPOINT", "db.example.com")
     monkeypatch.setenv("AURORA_USERNAME", "admin")
     monkeypatch.setenv("AURORA_PASSWORD", "plain")
-    monkeypatch.setattr(connection_module._tenant_database_registry, "_max_instances", 1)
+    monkeypatch.setattr(connection_module._tenant_database_registry, "max_instances", 1)
     created_configs = []
 
     class FakeDatabase:
@@ -490,10 +490,10 @@ async def test_health_check_database_propagates_misconfiguration_runtimeerror(mo
 async def test_check_migrations_current_propagates_misconfiguration_runtimeerror(monkeypatch):
     """Migration readiness must not report a hard config fault as merely out-of-date."""
 
-    async def misconfigured_readiness_database():
+    async def misconfigured_database():
         raise RuntimeError("DATABASE_URL environment variable is required but not set.")
 
-    monkeypatch.setattr(connection_module, "_readiness_database", misconfigured_readiness_database)
+    monkeypatch.setattr(connection_module, "get_database", misconfigured_database)
 
     with pytest.raises(RuntimeError, match="DATABASE_URL"):
         await connection_module.check_migrations_current()

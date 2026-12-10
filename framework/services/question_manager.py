@@ -25,7 +25,7 @@ logger = get_logger()
 DEFAULT_QUESTION_TIMEOUT_SECONDS = settings.QUESTION_TIMEOUT_SECONDS
 _REDIS_REQUEST_PREFIX = "agentflow:question:request:"
 _REDIS_RESPONSE_PREFIX = "agentflow:question:response:"
-_REDIS_POLL_INTERVAL_SECONDS = settings.QUESTION_REDIS_POLL_INTERVAL_SECONDS
+REDIS_POLL_INTERVAL_SECONDS = settings.QUESTION_REDIS_POLL_INTERVAL_SECONDS
 _REDIS_UNTIMED_REQUEST_TTL_SECONDS = 600
 _REDIS_REQUEST_REFRESH_SECONDS = 60
 
@@ -420,7 +420,7 @@ class QuestionManager:
                         )
                         with contextlib.suppress(Exception):
                             await redis.delete(response_key)
-                        await asyncio.sleep(_REDIS_POLL_INTERVAL_SECONDS)
+                        await asyncio.sleep(REDIS_POLL_INTERVAL_SECONDS)
                         continue
                     if await self._resolve_request(state, response):
                         logger.info(f"Question {request.id} answered via Redis by {response.responder}")
@@ -431,7 +431,7 @@ class QuestionManager:
                     event="question.redis.response_poll_failed",
                     exc_info=True,
                 )
-            await asyncio.sleep(_REDIS_POLL_INTERVAL_SECONDS)
+            await asyncio.sleep(REDIS_POLL_INTERVAL_SECONDS)
 
     async def _respond_via_redis(
         self,

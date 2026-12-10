@@ -70,8 +70,8 @@ def model_defaults(monkeypatch: pytest.MonkeyPatch):
     async def maintenance(_self, _tenant):
         yield SimpleNamespace(execute=AsyncMock())
 
-    monkeypatch.setattr(TenantProvisioner, "_provisioning_session", maintenance)
-    monkeypatch.setattr(TenantProvisioner, "_catalog_session", maintenance)
+    monkeypatch.setattr(TenantProvisioner, "provisioning_session", maintenance)
+    monkeypatch.setattr(TenantProvisioner, "catalog_session", maintenance)
     monkeypatch.setattr(tenant_provisioning_module, "catalog_settings", AsyncMock(return_value=None))
     monkeypatch.setattr(tenant_provisioning_module, "write_receipt", AsyncMock())
     initialize = AsyncMock()

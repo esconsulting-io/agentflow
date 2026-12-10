@@ -78,7 +78,7 @@ def test_optional_telemetry_failures_continue_with_sampled_payload_free_diagnost
             raise RuntimeError("authorization=Bearer private-span-token")
 
     monkeypatch.setattr("framework.observability.metrics.MetricsClient.get", lambda: _BrokenMetricsClient())
-    monkeypatch.setattr(metrics, "_TELEMETRY_FAILURE_COUNT", count(1))
+    monkeypatch.setattr(metrics, "TELEMETRY_FAILURE_COUNT", count(1))
     logger = MagicMock()
     monkeypatch.setattr("framework.logging.enhanced_logger.get_logger", lambda: logger)
 

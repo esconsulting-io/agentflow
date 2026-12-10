@@ -308,7 +308,7 @@ async def test_eval_environment_run_stamps_the_same_bytes_live_and_on_rebuild(mo
         persisted.update(kwargs)
         return SimpleNamespace(started_at=kwargs["started_at"], seq=kwargs["seq"])
 
-    monkeypatch.setattr(prep_mod, "_persist_user_message", _fake_persist)
+    monkeypatch.setattr(prep_mod.ConversationService, "add_user_message_part", _fake_persist)
     monkeypatch.setattr(
         prep_mod.ConversationService,
         "reserve_conversation_part_seq_block",

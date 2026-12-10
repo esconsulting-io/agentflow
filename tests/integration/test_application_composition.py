@@ -44,7 +44,7 @@ if mode != 'default':
 from app.asgi import app
 from framework.llm import http_client
 # Provider TLS warmup is external I/O, separate from local composition and request serving.
-http_client._PROVIDER_BASE_URLS.clear()
+http_client.PROVIDER_BASE_URLS.clear()
 from starlette.testclient import TestClient
 from framework.agents.agent_factory import AgentFactory
 from framework.extensions.contributions import extension_contribution_registry

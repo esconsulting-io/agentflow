@@ -320,7 +320,7 @@ async def test_unmocked_company_news_receives_eval_account_key_unchanged():
     assert events[1].content["summary"] == "live"
 
 
-def test_load_environment_rejects_missing_required_keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_load_environment_rejects_missing_required_keys(tmp_path: Path, request: pytest.FixtureRequest):
     eval_environment = "invalid-shape"
     environment_dir = tmp_path / eval_environment
     environment_dir.mkdir()
@@ -334,6 +334,6 @@ def test_load_environment_rejects_missing_required_keys(tmp_path: Path, monkeypa
         ),
         encoding="utf-8",
     )
-    register_test_eval_environment(monkeypatch, environment_dir)
+    register_test_eval_environment(request, environment_dir)
     with pytest.raises(ValueError, match="missing required keys"):
         dispatcher._load_environment(eval_environment)

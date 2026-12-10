@@ -69,7 +69,7 @@ logger = get_logger()
 CONVERSATION_TURN_LOCK_MESSAGE = "__agentflow_conversation_turn__"
 
 _REQUEST_LOCK_TTL_SEC = 30  # Default lock lifetime
-_REQUEST_LOCK_REDIS_TIMEOUT_SECONDS = 1.0
+REQUEST_LOCK_REDIS_TIMEOUT_SECONDS = 1.0
 _FALLBACK_MAX_ENTRIES = 10_000
 _REQUEST_LOCK_RETRY_AFTER_SECONDS = 1
 REQUEST_LOCK_UNAVAILABLE_MESSAGE = "Request coordination is temporarily unavailable. Retry shortly."
@@ -155,7 +155,7 @@ def _local_release(key: str, owner_token: str) -> None:
 
 
 async def _compare_and_delete_redis_lock(redis_client: Any, key: str, owner_token: str) -> None:
-    async with asyncio.timeout(_REQUEST_LOCK_REDIS_TIMEOUT_SECONDS):
+    async with asyncio.timeout(REQUEST_LOCK_REDIS_TIMEOUT_SECONDS):
         await redis_client.eval(
             "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
             1,
@@ -249,7 +249,7 @@ async def try_acquire_request_lock(
             # SET key value NX PX ttl — atomic "set if not exists with TTL".
             # The value is this request's owner token so release can do a
             # compare-and-delete and only ever drop its OWN lock.
-            async with asyncio.timeout(_REQUEST_LOCK_REDIS_TIMEOUT_SECONDS):
+            async with asyncio.timeout(REQUEST_LOCK_REDIS_TIMEOUT_SECONDS):
                 acquired = await redis_client.set(key, owner_token, px=ttl_ms, nx=True)
             if acquired:
                 safe_increment("request_dedup", tags=["outcome:acquired", "backend:redis"])

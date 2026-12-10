@@ -30,7 +30,6 @@ async def test_count_outbound_context_tokens_reuses_history_and_counts_tools(mon
             total += len(str(message.get("thinking_blocks") or ""))
         return total
 
-    monkeypatch.setattr(conv_memory, "_count_message_tokens", _count_provider_payload)
     memo: OrderedDict = OrderedDict()
     memo_lock = threading.Lock()
     tools = [{"type": "function", "function": {"name": "lookup", "parameters": {}}}]
@@ -120,8 +119,10 @@ async def test_per_message_token_counts_concurrent_threads_shared_memo_under_evi
     """
     monkeypatch.setattr(
         conv_memory,
-        "_count_message_tokens",
-        lambda messages, _model, _replay_scope=None: sum(len(message.get("content") or "") for message in messages),
+        "count_local_tokens",
+        lambda *, model, messages=None, text=None, tools=None: sum(  # noqa: ARG005
+            len(message.get("content") or "") for message in messages or []
+        ),
     )
     # Stable persisted seq values exercise both the hit and eviction paths.
     base_messages = [{"role": "user", "content": f"m{i}-" + ("x" * (i + 1)), SEQ_KEY: i + 1} for i in range(40)]

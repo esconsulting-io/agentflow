@@ -107,7 +107,7 @@ async def test_native_redirect_cannot_create_a_second_dispatch_on_a_shared_clien
     monkeypatch.setattr(
         httpx, "AsyncClient", lambda **options: real_client(transport=httpx.MockTransport(provider), **options)
     )
-    async with http_client._build_async_client(http2=False) as client:
+    async with http_client.build_async_client(http2=False) as client:
         with pytest.raises(ProviderRequestError) as error:
             await open_provider_response(
                 client,

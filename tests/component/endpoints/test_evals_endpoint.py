@@ -1452,7 +1452,7 @@ async def test_judge_receives_complete_blinded_evidence_or_refuses_scoring(monke
     live_output = "y" * (evals.AGENT_REQUEST_MESSAGE_MAX_CHARS + 1 if oversized else 100)
     monkeypatch.setattr(
         conversation_trace_service,
-        "_load_usage_events",
+        "load_usage_events",
         AsyncMock(
             return_value=[
                 _usage_row(

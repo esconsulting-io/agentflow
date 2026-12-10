@@ -68,18 +68,18 @@ async def _run_mock_background_job(
     save_results = AsyncMock()
     finalized: list[dict] = []
 
-    async def _finalize_background_job(**kwargs):
+    async def finalize_background_job(**kwargs):
         finalized.append(kwargs)
 
     monkeypatch.setattr(processor, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
     monkeypatch.setattr(processor.ExecutionService, "begin_queued_execution_part", AsyncMock())
     monkeypatch.setattr(
         processor,
-        "_await_background_runner_result",
+        "await_background_runner_result",
         AsyncMock(return_value=(result, "completed", {})),
     )
     monkeypatch.setattr(processor, "save_results", save_results)
-    monkeypatch.setattr(processor, "_finalize_background_job", _finalize_background_job)
+    monkeypatch.setattr(processor, "finalize_background_job", finalize_background_job)
     monkeypatch.setattr(processor, "deregister_call", AsyncMock())
 
     await _execute_background_job(
@@ -136,15 +136,15 @@ async def test_execute_background_job_publishes_failed_runner_payload(
     finalized: list[dict] = []
     save_results = AsyncMock()
 
-    async def _finalize_background_job(**kwargs):
+    async def finalize_background_job(**kwargs):
         finalized.append(kwargs)
 
     monkeypatch.setattr(processor, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
     monkeypatch.setattr(processor.ExecutionService, "begin_queued_execution_part", AsyncMock())
     monkeypatch.setattr(
-        processor, "_await_background_runner_result", AsyncMock(return_value=(failed_payload, "failed", {}))
+        processor, "await_background_runner_result", AsyncMock(return_value=(failed_payload, "failed", {}))
     )
-    monkeypatch.setattr(processor, "_finalize_background_job", _finalize_background_job)
+    monkeypatch.setattr(processor, "finalize_background_job", finalize_background_job)
     monkeypatch.setattr(processor, "deregister_call", AsyncMock())
     monkeypatch.setattr(processor, "save_results", save_results)
 

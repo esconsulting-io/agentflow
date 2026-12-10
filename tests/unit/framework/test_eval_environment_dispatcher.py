@@ -78,7 +78,7 @@ def test_environment_rejects_non_boolean_default_marker():
         )
 
 
-def test_environment_rejects_boolean_format_version(tmp_path, monkeypatch):
+def test_environment_rejects_boolean_format_version(tmp_path, request: pytest.FixtureRequest):
     environment_name = "strict_version_test"
     environment_dir = tmp_path / environment_name
     environment_dir.mkdir()
@@ -93,7 +93,7 @@ def test_environment_rejects_boolean_format_version(tmp_path, monkeypatch):
         ),
         encoding="utf-8",
     )
-    register_test_eval_environment(monkeypatch, environment_dir)
+    register_test_eval_environment(request, environment_dir)
 
     with pytest.raises(ValueError, match="unsupported format_version True"):
         dispatcher._load_environment(environment_name)
@@ -116,7 +116,7 @@ def _write_environment(root, name: str, *, live_tools: list[str], interactions: 
     )
 
 
-def test_environment_declares_live_tools_and_no_match_results_exactly(tmp_path, monkeypatch):
+def test_environment_declares_live_tools_and_no_match_results_exactly(tmp_path, request: pytest.FixtureRequest):
     """Fails when the allowlist is not read from the file, a write can answer 'nothing matched', or a tool is both
     mocked and allowed live."""
     empty_search = {"tool": "search_web", "arguments": {}, "result": {"results": []}, "access": "read"}
@@ -131,7 +131,7 @@ def test_environment_declares_live_tools_and_no_match_results_exactly(tmp_path, 
     )
     _write_environment(tmp_path, "mocked_and_live", live_tools=["search_web"], interactions=[empty_search])
     for name in ("declared", "write_no_match", "mocked_and_live"):
-        register_test_eval_environment(monkeypatch, tmp_path / name)
+        register_test_eval_environment(request, tmp_path / name)
 
     assert dispatcher.eval_environment_live_tools("declared") == ["planning"]
     for name in ("write_no_match", "mocked_and_live"):
@@ -782,7 +782,9 @@ def test_eval_context_survives_runtime_snapshot_for_nested_execution():
 
 
 @pytest.mark.asyncio
-async def test_declared_filters_narrow_rows_and_a_result_without_a_count_keeps_none(tmp_path, monkeypatch):
+async def test_declared_filters_narrow_rows_and_a_result_without_a_count_keeps_none(
+    tmp_path, request: pytest.FixtureRequest
+):
     """Fails when a list ignores the call's ``filters``, an unknown op returns the unfiltered rows, or a row filter
     adds a count to a result that has none."""
     rows = [{"id": "r-1", "stage": "Open", "amount": 10}, {"id": "r-2", "stage": "Won", "amount": 30}]
@@ -815,7 +817,7 @@ async def test_declared_filters_narrow_rows_and_a_result_without_a_count_keeps_n
             },
         ],
     )
-    register_test_eval_environment(monkeypatch, tmp_path / "filtered")
+    register_test_eval_environment(request, tmp_path / "filtered")
 
     async def dispatch(tool_name: str, arguments: dict) -> dict:
         return await dispatcher.dispatch_eval_environment_tool(

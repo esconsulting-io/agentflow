@@ -97,7 +97,7 @@ async def test_conversation_trace_joins_usage_snapshot_phases_and_child_parts(mo
             )
         }
 
-    monkeypatch.setattr(conversation_trace_service, "_load_usage_events", _usage_events)
+    monkeypatch.setattr(conversation_trace_service, "load_usage_events", _usage_events)
     monkeypatch.setattr(conversation_trace_service.ConversationService, "get_conversation_parts", _parts)
     monkeypatch.setattr(conversation_trace_service, "get_request_snapshots_by_usage_event_keys", _snapshots)
 
@@ -171,7 +171,7 @@ async def test_conversation_trace_emits_turn_parts_once_for_multiple_usage_event
         assert set(usage_event_keys) == {"usage_1", "usage_2"}
         return {}
 
-    monkeypatch.setattr(conversation_trace_service, "_load_usage_events", _usage_events)
+    monkeypatch.setattr(conversation_trace_service, "load_usage_events", _usage_events)
     monkeypatch.setattr(conversation_trace_service.ConversationService, "get_conversation_parts", _parts)
     monkeypatch.setattr(conversation_trace_service, "get_request_snapshots_by_usage_event_keys", _snapshots)
 
@@ -196,7 +196,7 @@ async def test_conversation_trace_omits_snapshot_from_other_conversation(monkeyp
     async def _snapshots(_usage_event_keys):
         return {"usage_1": SimpleNamespace(conversation_id="conv_2")}
 
-    monkeypatch.setattr(conversation_trace_service, "_load_usage_events", _usage_events)
+    monkeypatch.setattr(conversation_trace_service, "load_usage_events", _usage_events)
     monkeypatch.setattr(conversation_trace_service.ConversationService, "get_conversation_parts", _parts)
     monkeypatch.setattr(conversation_trace_service, "get_request_snapshots_by_usage_event_keys", _snapshots)
 
@@ -247,7 +247,7 @@ async def test_conversation_trace_masks_legacy_money_and_preserves_exact_decimal
     async def _snapshots(_usage_event_keys):
         return {}
 
-    monkeypatch.setattr(conversation_trace_service, "_load_usage_events", _usage_events)
+    monkeypatch.setattr(conversation_trace_service, "load_usage_events", _usage_events)
     monkeypatch.setattr(conversation_trace_service.ConversationService, "get_conversation_parts", _parts)
     monkeypatch.setattr(conversation_trace_service, "get_request_snapshots_by_usage_event_keys", _snapshots)
     monkeypatch.setattr(conversation_trace_service, "get_request_snapshots", _snapshots)
@@ -323,7 +323,7 @@ async def test_conversation_trace_joins_each_snapshot_by_usage_event_key(monkeyp
             "usage_2": _snapshot("usage_2", "second delta"),
         }
 
-    monkeypatch.setattr(conversation_trace_service, "_load_usage_events", _usage_events)
+    monkeypatch.setattr(conversation_trace_service, "load_usage_events", _usage_events)
     monkeypatch.setattr(conversation_trace_service.ConversationService, "get_conversation_parts", _parts)
     monkeypatch.setattr(conversation_trace_service, "get_request_snapshots_by_usage_event_keys", _snapshots)
 
@@ -360,7 +360,7 @@ async def test_conversation_trace_emits_execution_parts_once_per_call(monkeypatc
     async def _snapshots(_usage_event_keys):
         return {}
 
-    monkeypatch.setattr(conversation_trace_service, "_load_usage_events", _usage_events)
+    monkeypatch.setattr(conversation_trace_service, "load_usage_events", _usage_events)
     monkeypatch.setattr(conversation_trace_service.ConversationService, "get_conversation_parts", _parts)
     monkeypatch.setattr(conversation_trace_service, "get_request_snapshots_by_usage_event_keys", _snapshots)
 
@@ -405,7 +405,7 @@ async def test_conversation_trace_uses_call_id_for_legacy_usage_event(monkeypatc
             )
         }
 
-    monkeypatch.setattr(conversation_trace_service, "_load_usage_events", _usage_events)
+    monkeypatch.setattr(conversation_trace_service, "load_usage_events", _usage_events)
     monkeypatch.setattr(conversation_trace_service.ConversationService, "get_conversation_parts", _parts)
     monkeypatch.setattr(conversation_trace_service, "get_request_snapshots_by_usage_event_keys", _snapshots)
     monkeypatch.setattr(conversation_trace_service, "get_request_snapshots", _legacy_snapshots)
@@ -461,7 +461,7 @@ async def test_conversation_trace_keeps_nested_phases_attached_to_their_call(mon
     async def _snapshots(_usage_event_keys):
         return {}
 
-    monkeypatch.setattr(conversation_trace_service, "_load_usage_events", _usage_events)
+    monkeypatch.setattr(conversation_trace_service, "load_usage_events", _usage_events)
     monkeypatch.setattr(conversation_trace_service.ConversationService, "get_conversation_parts", _parts)
     monkeypatch.setattr(conversation_trace_service, "get_request_snapshots_by_usage_event_keys", _snapshots)
 
@@ -495,7 +495,7 @@ async def test_conversation_trace_drops_phases_from_an_unrelated_call(monkeypatc
     async def _snapshots(_usage_event_keys):
         return {}
 
-    monkeypatch.setattr(conversation_trace_service, "_load_usage_events", _usage_events)
+    monkeypatch.setattr(conversation_trace_service, "load_usage_events", _usage_events)
     monkeypatch.setattr(conversation_trace_service.ConversationService, "get_conversation_parts", _parts)
     monkeypatch.setattr(conversation_trace_service, "get_request_snapshots_by_usage_event_keys", _snapshots)
 

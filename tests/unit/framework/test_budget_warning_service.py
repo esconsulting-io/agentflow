@@ -17,17 +17,17 @@ def _snapshot(*, tenant: float | None, user: float | None) -> budget_warning_ser
 async def test_project_completed_turn_tries_next_scope_when_first_claim_conflicts(monkeypatch) -> None:
     monkeypatch.setattr(
         budget_warning_service,
-        "_read_snapshot",
+        "read_snapshot",
         AsyncMock(return_value=_snapshot(tenant=4.0, user=4.0)),
     )
-    monkeypatch.setattr(budget_warning_service, "_assistant_part_id", AsyncMock(return_value="assistant-part"))
+    monkeypatch.setattr(budget_warning_service, "find_assistant_part_id", AsyncMock(return_value="assistant-part"))
     claims: list[str] = []
 
     async def claim(**kwargs):
         claims.append(kwargs["scope"])
         return None if kwargs["scope"] == "user" else {"scope": "tenant"}
 
-    monkeypatch.setattr(budget_warning_service, "_claim_delivery", claim)
+    monkeypatch.setattr(budget_warning_service, "claim_delivery", claim)
 
     result = await budget_warning_service.project_completed_turn(
         tenant_id="tenant",
@@ -55,11 +55,11 @@ async def test_project_completed_turn_tries_next_scope_when_first_claim_conflict
 async def test_project_completed_turn_requires_personal_threshold_entry(monkeypatch) -> None:
     monkeypatch.setattr(
         budget_warning_service,
-        "_read_snapshot",
+        "read_snapshot",
         AsyncMock(return_value=_snapshot(tenant=20.0, user=4.0)),
     )
     claim = AsyncMock()
-    monkeypatch.setattr(budget_warning_service, "_claim_delivery", claim)
+    monkeypatch.setattr(budget_warning_service, "claim_delivery", claim)
 
     result = await budget_warning_service.project_completed_turn(
         tenant_id="tenant",
@@ -87,12 +87,12 @@ async def test_project_completed_turn_requires_personal_threshold_entry(monkeypa
 async def test_project_completed_turn_chooses_the_lower_remaining_scope(monkeypatch) -> None:
     monkeypatch.setattr(
         budget_warning_service,
-        "_read_snapshot",
+        "read_snapshot",
         AsyncMock(return_value=_snapshot(tenant=2.0, user=4.0)),
     )
-    monkeypatch.setattr(budget_warning_service, "_assistant_part_id", AsyncMock(return_value="assistant-part"))
+    monkeypatch.setattr(budget_warning_service, "find_assistant_part_id", AsyncMock(return_value="assistant-part"))
     claim = AsyncMock(return_value={"scope": "tenant"})
-    monkeypatch.setattr(budget_warning_service, "_claim_delivery", claim)
+    monkeypatch.setattr(budget_warning_service, "claim_delivery", claim)
 
     result = await budget_warning_service.project_completed_turn(
         tenant_id="tenant",

@@ -908,8 +908,10 @@ async def test_multi_chunk_reduce_stays_within_the_summarizer_budget(monkeypatch
     monkeypatch.setattr(conversation_memory_module, "get_model_context_window", lambda _model: 5_000)
     monkeypatch.setattr(
         conversation_memory_module,
-        "_count_message_tokens",
-        lambda messages, _model: sum(len(message.get("content", "")) for message in messages),
+        "count_local_tokens",
+        lambda *, model, messages=None, text=None, tools=None: sum(  # noqa: ARG005
+            len(message.get("content", "")) for message in messages or []
+        ),
     )
 
     messages: list[dict[str, object]] = []
@@ -917,7 +919,7 @@ async def test_multi_chunk_reduce_stays_within_the_summarizer_budget(monkeypatch
         messages.append({"role": "user", "content": f"u{index}" * 300})
         messages.append({"role": "assistant", "content": f"a{index}" * 300})
 
-    summary = await manager._summarize_messages(messages, request=SummaryRequest(model="openrouter/openai/gpt-5.4"))
+    summary = await manager.summarize_messages(messages, request=SummaryRequest(model="openrouter/openai/gpt-5.4"))
 
     assert summary.startswith("s")
     budget = manager._summary_prompt_budget(SummaryRequest(model="openrouter/openai/gpt-5.4"))
@@ -980,7 +982,7 @@ async def test_fresh_summary_passes_prior_summary_when_old_msgs_starts_with_summ
         captured["prior_summary"] = prior_summary
         return "fresh summary"
 
-    monkeypatch.setattr(ConversationMemoryManager, "_summarize_messages", _fake_summarize)
+    monkeypatch.setattr(ConversationMemoryManager, "summarize_messages", _fake_summarize)
 
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
@@ -1057,7 +1059,7 @@ async def test_incremental_delta_strips_leading_summary_from_messages(monkeypatc
         captured["prior_summary"] = prior_summary
         return "incremental summary"
 
-    monkeypatch.setattr(ConversationMemoryManager, "_summarize_messages", _fake_summarize)
+    monkeypatch.setattr(ConversationMemoryManager, "summarize_messages", _fake_summarize)
 
     llm = _FakeLLMService()
     manager = ConversationMemoryManager(
@@ -1351,7 +1353,7 @@ async def test_summary_headed_history_does_not_duplicate_summary(monkeypatch):
         captured["prior_summary"] = prior_summary
         return "rebuilt summary"
 
-    monkeypatch.setattr(ConversationMemoryManager, "_summarize_messages", _fake_summarize)
+    monkeypatch.setattr(ConversationMemoryManager, "summarize_messages", _fake_summarize)
 
     manager = ConversationMemoryManager(
         config=MemoryConfig(keep_messages=2),
@@ -1431,7 +1433,7 @@ async def test_synthetic_seq_collision_slices_summarizer_input_positionally(monk
         captured["prior_summary"] = prior_summary
         return "updated summary"
 
-    monkeypatch.setattr(ConversationMemoryManager, "_summarize_messages", _fake_summarize)
+    monkeypatch.setattr(ConversationMemoryManager, "summarize_messages", _fake_summarize)
 
     manager = ConversationMemoryManager(
         config=MemoryConfig(keep_messages=2),
@@ -1558,8 +1560,12 @@ async def test_compaction_waits_for_complete_coverage_in_the_same_turn(stale_che
             summary_model="openrouter/openai/gpt-5.4",
             fingerprint=build_memory_checkpoint_fingerprint(keep_messages=2, summary_model="openrouter/openai/gpt-5.4"),
         )
-    monkeypatch.setattr(ConversationMemoryManager, "_load_checkpoint", AsyncMock(return_value=checkpoint))
-    monkeypatch.setattr(ConversationMemoryManager, "_persist_checkpoint", AsyncMock(return_value=False))
+    monkeypatch.setattr(
+        ConversationService,
+        "get_memory_checkpoint",
+        AsyncMock(return_value=checkpoint.model_dump() if checkpoint else None),
+    )
+    monkeypatch.setattr(ConversationService, "compare_and_set_memory_checkpoint", AsyncMock(return_value=False))
     manager = ConversationMemoryManager(MemoryConfig(keep_messages=2), llm_service=GatedLLM())
     history = _history_with_seqs(
         [

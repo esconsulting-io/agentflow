@@ -2735,7 +2735,7 @@ async def _approved_sub_agent_runner(
             yield event
 
 
-async def _await_background_runner_result(
+async def await_background_runner_result(
     *,
     runner: Any,
     conversation_id: str | None,
@@ -2957,7 +2957,7 @@ async def _persist_root_background_completion_receipt(
         )
 
 
-async def _finalize_background_job(
+async def finalize_background_job(
     *,
     ownership: BatchJobOwnership,
     tool_call_id: str,
@@ -3143,7 +3143,7 @@ async def _run_background_producer(
                     outcome.background_result,
                     background_status,
                     outcome.run_metadata,
-                ) = await _await_background_runner_result(
+                ) = await await_background_runner_result(
                     runner=runner,
                     conversation_id=conversation_id,
                     root_call_id=root_call_id,
@@ -3265,7 +3265,7 @@ async def _settle_background_producer(
 ) -> None:
     """Finalize a producer run, or hand a parked or deferred one back to its wait or retry queue."""
     if not outcome.scheduler_cancelled:
-        await _finalize_background_job(
+        await finalize_background_job(
             ownership=ownership,
             tool_call_id=tool_call_id,
             tool_name=tool_name,
@@ -3301,7 +3301,7 @@ async def _settle_background_producer(
                 "error_message": "Native runtime scope authorization exhausted its retry budget",
             }
             await save_results(ownership, _single_result(False, failure))
-            await _finalize_background_job(
+            await finalize_background_job(
                 ownership=ownership,
                 tool_call_id=tool_call_id,
                 tool_name=tool_name,
@@ -3332,7 +3332,7 @@ async def _execute_background_job(
     """Shared lifecycle for background tool and sub-agent jobs.
 
     Handles: mark_processing, run → await result, save_results,
-    error/cancel/timeout handling, _finalize_background_job, deregister_call.
+    error/cancel/timeout handling, finalize_background_job, deregister_call.
     """
     outcome = _ProducerOutcome()
     heartbeat_stop = asyncio.Event()

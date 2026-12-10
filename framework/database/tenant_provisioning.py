@@ -150,7 +150,8 @@ class TenantProvisioner:
             await conn.close()
 
     @asynccontextmanager
-    async def _provisioning_session(self, tenant: str) -> AsyncIterator[psycopg.AsyncConnection]:
+    async def provisioning_session(self, tenant: str) -> AsyncIterator[psycopg.AsyncConnection]:
+        """Yield a maintenance-database connection holding the tenant's provisioning lock."""
         connection = await self._connect_admin_database()
         try:
             async with provisioning_lock(connection, tenant):
@@ -159,7 +160,8 @@ class TenantProvisioner:
             await connection.close()
 
     @asynccontextmanager
-    async def _catalog_session(self, tenant: str) -> AsyncIterator[psycopg.AsyncConnection]:
+    async def catalog_session(self, tenant: str) -> AsyncIterator[psycopg.AsyncConnection]:
+        """Yield an autocommit connection to the tenant's own database for catalog writes."""
         # Advisory locks are database-scoped. Every catalog writer, including model defaults and registration,
         # must acquire its transaction lock in the tenant database rather than the maintenance database.
         tenant = self._tenant_resource_name(tenant)
@@ -440,14 +442,14 @@ class TenantProvisioner:
             operation,
         )
 
-        async with self._provisioning_session(tenant) as maintenance:
+        async with self.provisioning_session(tenant) as maintenance:
             # A discovered operation may have been removed before this worker acquired the lock.
             if operation_id is None:
                 result["database_created"] = await self.create_database(tenant)
             settings = await catalog_settings(maintenance, tenant)
             if operation_id is not None and settings is None:
                 raise ProvisioningBusy("Provisioning operation was removed or superseded")
-            async with self._catalog_session(tenant) as connection:
+            async with self.catalog_session(tenant) as connection:
                 receipt = read_receipt(settings)
                 if receipt is None:
                     receipt = {"version": 1, "model_defaults_pending": result["database_created"]}
@@ -546,7 +548,7 @@ class TenantProvisioner:
             Per-resource deletion status for this attempt
         """
         tenant = self._tenant_resource_name(tenant)
-        async with self._provisioning_session(tenant):
+        async with self.provisioning_session(tenant):
             database_exists = await self.database_exists(tenant)
             s3_bucket = None
             s3_bucket_deleted = False

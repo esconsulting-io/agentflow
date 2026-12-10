@@ -772,7 +772,7 @@ async def test_background_runner_excludes_approval_wait_from_execution_timeout(
 
     monkeypatch.setattr(processor, "monotonic", _monotonic)
     result_task = asyncio.create_task(
-        processor._await_background_runner_result(
+        processor.await_background_runner_result(
             runner=_runner(),
             conversation_id=None,
             root_call_id=None,
@@ -799,7 +799,7 @@ async def test_background_runner_times_out_when_execution_budget_is_exhausted() 
         yield Event.end(call_id="call-1", result={"success": True})
 
     with pytest.raises(asyncio.TimeoutError):
-        await processor._await_background_runner_result(
+        await processor.await_background_runner_result(
             runner=_runner(),
             conversation_id=None,
             root_call_id=None,

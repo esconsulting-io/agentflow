@@ -59,10 +59,10 @@ async def enqueue_provisioning(provisioner: TenantProvisioner, tenant: str, opti
         if current["options"] != options:
             raise ProvisioningBusy("A different provisioning operation is pending for this tenant")
         return {"tenant": tenant, "operation_id": current["id"], "status": current["status"]}
-    async with provisioner._provisioning_session(tenant) as maintenance:
+    async with provisioner.provisioning_session(tenant) as maintenance:
         created = await provisioner.create_database(tenant)
         catalog = await catalog_settings(maintenance, tenant)
-        async with provisioner._catalog_session(tenant) as connection:
+        async with provisioner.catalog_session(tenant) as connection:
             receipt = read_receipt(catalog)
             if receipt is None:
                 receipt = {"version": 1, "model_defaults_pending": created}

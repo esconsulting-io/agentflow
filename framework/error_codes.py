@@ -1111,6 +1111,17 @@ def registered_error_codes() -> tuple[ErrorCodeEntry, ...]:
     return tuple(sorted(entries, key=lambda entry: entry.code))
 
 
+def snapshot_extension_error_codes() -> dict[str, ExtensionErrorCode]:
+    """A copy of the extension codes defined so far, for ``restore_extension_error_codes``."""
+    return dict(_extension_codes)
+
+
+def restore_extension_error_codes(codes: dict[str, ExtensionErrorCode]) -> None:
+    """Replace the defined extension codes with ``codes``, as a snapshot captured them."""
+    _extension_codes.clear()
+    _extension_codes.update(codes)
+
+
 def is_registered_error_code(code: object) -> bool:
     """Whether ``code`` is a core ``ErrorCode`` member or a code an extension defined."""
     if isinstance(code, ErrorCode):

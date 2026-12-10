@@ -209,9 +209,10 @@ def _child_owner_call_id(part: ConversationPartData, call_ids: set[str]) -> str 
     return None
 
 
-async def _load_usage_events(
+async def load_usage_events(
     conversation_id: str, *, call_ids: list[str] | None = None, session: AsyncSession | None = None
-) -> list[dict[str, Any]]:
+) -> list[JsonObject]:
+    """The conversation's LLM usage rows, oldest first, as JSON values with their adjustments."""
     db = await get_database()
     async with session_scope(db, session) as read_session:
         rows = (
@@ -289,7 +290,7 @@ async def get_conversation_trace(
     The trace is a JSON document (``ConversationTraceResponse`` is its wire contract); Agent Lab and eval judging
     read it loosely and extend it with their own keys.
     """
-    usage_events = await _load_usage_events(conversation_id, call_ids=call_ids)
+    usage_events = await load_usage_events(conversation_id, call_ids=call_ids)
     # Summarized tool outputs (up to every row of a dataset) stay out of the trace; their cached summary
     # remains in extra_metadata and the rows are served by the conversation dataset endpoint.
     parts, artifact_privacy = await asyncio.gather(

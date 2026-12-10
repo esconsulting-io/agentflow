@@ -540,7 +540,7 @@ async def test_reclaimed_child_reuses_only_a_committed_final_answer(
 
     monkeypatch.setattr("framework.llm.providers.litellm_transport.litellm.aresponses", provider)
     monkeypatch.setattr("framework.llm.providers.litellm_transport.litellm.acompletion", unexpected_completion)
-    original_await_result = processor._await_background_runner_result
+    original_await_result = processor.await_background_runner_result
     lost_once: list[bool] = []
 
     async def lose_worker_after_the_answer(**kwargs):
@@ -551,7 +551,7 @@ async def test_reclaimed_child_reuses_only_a_committed_final_answer(
             raise asyncio.CancelledError
         return result
 
-    monkeypatch.setattr(processor, "_await_background_runner_result", lose_worker_after_the_answer)
+    monkeypatch.setattr(processor, "await_background_runner_result", lose_worker_after_the_answer)
     tree = ManagerTree(state, "", manager_call, manager_job, BatchJobBackgroundCapacity(1))
     worker = BatchJobWorker(tenant=state.tenant, background_capacity=tree.capacity)
     try:

@@ -802,8 +802,8 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M8-http2-off",
         "framework/llm/http_client.py",
-        "def _http2_available() -> bool:",
-        "def _http2_available() -> bool:\n    return False",
+        "def http2_available() -> bool:",
+        "def http2_available() -> bool:\n    return False",
         "HTTP/2 multiplexing silently off for every provider call.",
         ("tests/component/llm/test_http_transport.py::test_chat_and_responses_paths_share_one_negotiated_connection",),
     ),

@@ -1321,7 +1321,7 @@ class ConversationMemoryManager:
                         formatted_messages=[],
                     )
                 return prior_summary
-            return await self._summarize_messages(
+            return await self.summarize_messages(
                 real_old_msgs,
                 request=request,
                 prior_summary=prior_summary,
@@ -1383,7 +1383,7 @@ class ConversationMemoryManager:
                 "delta_count": len(delta_msgs),
             },
         )
-        return await self._summarize_messages(
+        return await self.summarize_messages(
             delta_msgs,
             request=request,
             prior_summary=base_summary,
@@ -1818,7 +1818,7 @@ class ConversationMemoryManager:
             turns[index] = await self.fit_tool_messages_to_model(turn, model=model, max_result_tokens=result_budget)
         return turns
 
-    async def _summarize_messages(
+    async def summarize_messages(
         self,
         messages: list[dict[str, Any]],
         *,

@@ -22,7 +22,7 @@ from framework.utils.local_ttl_cache import MISSING, TtlLruCache
 from framework.utils.redis_pool import get_shared_redis
 
 logger = get_logger()
-_REDIS_OPERATION_TIMEOUT_SECONDS = 1.0
+REDIS_OPERATION_TIMEOUT_SECONDS = 1.0
 _REDIS_DELETE_BATCH_SIZE = 500
 
 
@@ -82,7 +82,7 @@ class SharedCache:
         redis_client = await get_shared_redis()
         if redis_client is not None:
             try:
-                async with asyncio.timeout(_REDIS_OPERATION_TIMEOUT_SECONDS):
+                async with asyncio.timeout(REDIS_OPERATION_TIMEOUT_SECONDS):
                     raw = await redis_client.get(self._redis_key(key))
                 if raw is not None:
                     try:
@@ -131,7 +131,7 @@ class SharedCache:
             )
             return
         try:
-            async with asyncio.timeout(_REDIS_OPERATION_TIMEOUT_SECONDS):
+            async with asyncio.timeout(REDIS_OPERATION_TIMEOUT_SECONDS):
                 await redis_client.set(self._redis_key(key), payload, ex=int(self._ttl_sec))
         except Exception as e:  # noqa: BLE001 — tolerate Redis hiccups
             logger.warning(
@@ -160,7 +160,7 @@ class SharedCache:
         if redis_client is None:
             return
         try:
-            async with asyncio.timeout(_REDIS_OPERATION_TIMEOUT_SECONDS):
+            async with asyncio.timeout(REDIS_OPERATION_TIMEOUT_SECONDS):
                 await redis_client.delete(self._redis_key(key))
         except Exception as e:  # noqa: BLE001 — tolerate Redis hiccups
             logger.warning(
@@ -179,14 +179,14 @@ class SharedCache:
             pattern = f"{self._redis_key(prefix)}*"
             cursor = 0
             while True:
-                async with asyncio.timeout(_REDIS_OPERATION_TIMEOUT_SECONDS):
+                async with asyncio.timeout(REDIS_OPERATION_TIMEOUT_SECONDS):
                     cursor, redis_keys = await redis_client.scan(
                         cursor=cursor,
                         match=pattern,
                         count=_REDIS_DELETE_BATCH_SIZE,
                     )
                 for batch_start in range(0, len(redis_keys), _REDIS_DELETE_BATCH_SIZE):
-                    async with asyncio.timeout(_REDIS_OPERATION_TIMEOUT_SECONDS):
+                    async with asyncio.timeout(REDIS_OPERATION_TIMEOUT_SECONDS):
                         await redis_client.delete(*redis_keys[batch_start : batch_start + _REDIS_DELETE_BATCH_SIZE])
                 if cursor == 0:
                     break

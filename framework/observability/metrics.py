@@ -117,7 +117,7 @@ class MetricsClient:
         return [*tags, tenant_tag]
 
 
-_TELEMETRY_FAILURE_COUNT = count(1)
+TELEMETRY_FAILURE_COUNT = count(1)
 
 
 @contextlib.contextmanager
@@ -126,7 +126,7 @@ def suppress_telemetry_errors(*, operation: str) -> Iterator[None]:
     try:
         yield
     except Exception as exc:  # noqa: BLE001 — optional telemetry cannot interrupt the operation being measured.
-        failures = next(_TELEMETRY_FAILURE_COUNT)
+        failures = next(TELEMETRY_FAILURE_COUNT)
         if failures & (failures - 1) == 0:
             # An unavailable sink can affect every request. Log cumulative powers of two, without tags or payloads.
             with contextlib.suppress(Exception):

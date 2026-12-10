@@ -33,12 +33,11 @@ from framework.tools import result_serialization
 from framework.tools.registry import tool_registry
 from framework.utils import shared_cache
 from framework.utils.async_tasks import drain_background_tasks
-from framework.utils.shared_cache import SharedCache
 
 
 @pytest.fixture(autouse=True)
-def _isolate_history_cache(monkeypatch):
-    """Per-test fresh SharedCache so state doesn't leak between tests.
+async def _isolate_history_cache(monkeypatch):
+    """Empty the history caches around each test so state doesn't leak between tests.
 
     Also forces ``REDIS_URL`` to ``None`` so the SharedCache falls back
     to the in-process LRU. Without this, CI (which runs a real Redis)
@@ -47,10 +46,9 @@ def _isolate_history_cache(monkeypatch):
     """
     monkeypatch.setattr(config_settings, "REDIS_URL", None, raising=False)
 
-    fresh = SharedCache(cache_name="history_migration_test", ttl_sec=60)
-    fresh_sub_agent = SharedCache(cache_name="sub_agent_history_migration_test", ttl_sec=60)
-    monkeypatch.setattr(history_rebuilder, "_history_cache", fresh)
-    monkeypatch.setattr(history_rebuilder, "_sub_agent_history_cache", fresh_sub_agent)
+    caches = (history_rebuilder._history_cache, history_rebuilder._sub_agent_history_cache)
+    for cache in caches:
+        await cache.delete_prefix("")
     # Default the conversation lookup to a concrete structural_version so the cache
     # is actually consulted. A None structural_version (the production DB-error /
     # missing-row case) forces the full active-rows re-query and skips caching
@@ -66,7 +64,9 @@ def _isolate_history_cache(monkeypatch):
         "framework.services.conversation_service.ConversationService.get_finished_sub_agent_invocation_call_ids",
         AsyncMock(return_value=["call_finished"]),
     )
-    yield fresh
+    yield
+    for cache in caches:
+        await cache.delete_prefix("")
 
 
 def _conversation_versions(*, structural_version: int, append_seq: int | None = None) -> SimpleNamespace:

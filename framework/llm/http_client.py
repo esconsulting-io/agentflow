@@ -111,7 +111,7 @@ async def _record_response_headers(response: Any) -> None:  # noqa: ARG001 — h
 # deployment that only talks to a subset of providers still gets the
 # warm connections it needs. Each URL is a base host we can send a
 # TLS-handshake-only HEAD to — we don't care about the response body.
-_PROVIDER_BASE_URLS: dict[str, str] = {
+PROVIDER_BASE_URLS: dict[str, str] = {
     "openai": "https://api.openai.com/v1/models",
     "anthropic": "https://api.anthropic.com/v1/models",
     "xai": "https://api.x.ai/v1/models",
@@ -169,12 +169,12 @@ class SharedHttpPool:
 shared_http_pool = SharedHttpPool()
 
 
-def _http2_available() -> bool:
+def http2_available() -> bool:
     """Return whether optional HTTP/2 dependencies are installed."""
     return importlib.util.find_spec("h2") is not None
 
 
-def _build_async_client(*, http2: bool) -> Any:
+def build_async_client(*, http2: bool) -> Any:
     """Construct an ``httpx.AsyncClient`` with our standard pool /
     timeout / redirect settings. Imported lazily so this module is safe
     to import in environments without httpx installed.
@@ -242,7 +242,7 @@ def get_shared_http_client() -> Any:
             logger.info("Cleared LiteLLM in-memory client cache after stale shared HTTP client")
         pool.client = None
 
-    http2_enabled = _http2_available()
+    http2_enabled = http2_available()
     if not http2_enabled:
         logger.warning(
             "Shared provider HTTP client falling back to HTTP/1.1 because 'h2' is not installed",
@@ -250,13 +250,13 @@ def get_shared_http_client() -> Any:
         )
 
     try:
-        pool.client = _build_async_client(http2=http2_enabled)
+        pool.client = build_async_client(http2=http2_enabled)
     except ImportError:
         logger.warning(
             "Shared provider HTTP client falling back to HTTP/1.1 after HTTP/2 client initialization failed",
             event="llm.http_client.h2_init_failed",
         )
-        pool.client = _build_async_client(http2=False)
+        pool.client = build_async_client(http2=False)
         http2_enabled = False
 
     if pool.litellm_module is not None:
@@ -384,10 +384,10 @@ async def prewarm_provider_connections(
         logger.debug("Skipping prewarm: shared HTTP client not installed")
         return
 
-    selected = list(_PROVIDER_BASE_URLS) if providers is None else providers
+    selected = list(PROVIDER_BASE_URLS) if providers is None else providers
     tasks = []
     for provider in selected:
-        url = _PROVIDER_BASE_URLS.get(provider)
+        url = PROVIDER_BASE_URLS.get(provider)
         if not url:
             continue
         tasks.append(asyncio.create_task(_warm_single_provider(client, url, provider)))
@@ -405,7 +405,7 @@ async def prewarm_provider_connections(
     # coroutine and never creates that intermediate future.
     try:
         async with asyncio.timeout(timeout_total):
-            # allow[ASYNC-3/unbounded-gather:capped-upstream]: one task per entry in _PROVIDER_BASE_URLS
+            # allow[ASYNC-3/unbounded-gather:capped-upstream]: one task per entry in PROVIDER_BASE_URLS
             await asyncio.gather(*tasks, return_exceptions=True)
     except asyncio.TimeoutError:
         logger.info(

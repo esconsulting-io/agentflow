@@ -79,7 +79,7 @@ def _in_warning_band(remaining_percent: float | None) -> bool:
     return remaining_percent is not None and 0 < remaining_percent <= BUDGET_WARNING_THRESHOLD_PERCENT
 
 
-async def _read_snapshot(funding: AttemptFundingEvidence) -> BudgetWarningSnapshot:
+async def read_snapshot(funding: AttemptFundingEvidence) -> BudgetWarningSnapshot:
     now = datetime.now(timezone.utc)
     async with tenant_context(funding.tenant_id):
         headroom = await read_admission_headroom(
@@ -103,7 +103,7 @@ async def capture_preflight(principal: AuthenticatedPrincipal) -> BudgetWarningP
             context=principal.runtime_budget_context,
             captured_at=datetime.now(timezone.utc),
         )
-        snapshot = await _read_snapshot(funding)
+        snapshot = await read_snapshot(funding)
     except Exception as exc:  # noqa: BLE001 - warnings must never block a turn
         logger.warning(
             "Budget warning preflight unavailable",
@@ -120,7 +120,7 @@ async def capture_preflight(principal: AuthenticatedPrincipal) -> BudgetWarningP
     )
 
 
-async def _claim_delivery(
+async def claim_delivery(
     *,
     user_id: str,
     conversation_id: str,
@@ -160,7 +160,7 @@ async def _claim_delivery(
     }
 
 
-async def _assistant_part_id(conversation_id: str, root_call_id: str) -> str | None:
+async def find_assistant_part_id(conversation_id: str, root_call_id: str) -> str | None:
     parts = await ConversationService.get_conversation_parts(
         conversation_id,
         part_type=AGENT_TEXT_PART_TYPE,
@@ -188,7 +188,7 @@ async def project_completed_turn(
     try:
         if preflight.funding.tenant_id != tenant_id or preflight.funding.user_id != user_id:
             raise ValueError("Budget warning principal changed after preflight")
-        snapshot = await _read_snapshot(preflight.funding)
+        snapshot = await read_snapshot(preflight.funding)
         tenant_in_band = _in_warning_band(snapshot.tenant_remaining_percent)
         user_crossed = (
             snapshot.period_start == preflight.period_start
@@ -208,11 +208,11 @@ async def project_completed_turn(
         # warning because it is the narrower scope and more actionable.
         candidates.sort(key=lambda candidate: (candidate[0], 0 if candidate[1] == "user" else 1))
         async with tenant_context(tenant_id):
-            assistant_part_id = await _assistant_part_id(conversation_id, root_call_id)
+            assistant_part_id = await find_assistant_part_id(conversation_id, root_call_id)
             if assistant_part_id is None:
                 return None
             for remaining_percent, scope in candidates:
-                warning = await _claim_delivery(
+                warning = await claim_delivery(
                     user_id=user_id,
                     conversation_id=conversation_id,
                     assistant_part_id=assistant_part_id,

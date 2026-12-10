@@ -223,7 +223,7 @@ async def test_shared_cache_redis_write_error_keeps_local_fallback(monkeypatch):
 
 async def test_shared_cache_stalled_redis_operations_preserve_local_contract(monkeypatch):
 
-    monkeypatch.setattr(shared_cache_module, "_REDIS_OPERATION_TIMEOUT_SECONDS", 0.001)
+    monkeypatch.setattr(shared_cache_module, "REDIS_OPERATION_TIMEOUT_SECONDS", 0.001)
 
     class _StalledRedis:
         async def get(self, _key: str) -> None:

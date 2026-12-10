@@ -6,14 +6,17 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from framework.evals import dispatcher
 from framework.extensions.eval_environment_registry import eval_environment_registry
 from framework.extensions.eval_environments import EvalEnvironmentContribution
 
 
-def register_test_eval_environment(monkeypatch: Any, environment_root: Path) -> None:
+def register_test_eval_environment(request: pytest.FixtureRequest, environment_root: Path) -> None:
     """Register ``environment_root/ENVIRONMENT.json`` under its directory name for one test."""
-    monkeypatch.setattr(eval_environment_registry, "_environments", dict(eval_environment_registry._environments))
+    saved = eval_environment_registry.snapshot()
+    request.addfinalizer(lambda: eval_environment_registry.restore(saved))
     eval_environment_registry.register(
         EvalEnvironmentContribution(name=environment_root.name, environment_root=environment_root.resolve())
     )

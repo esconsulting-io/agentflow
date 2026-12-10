@@ -26,6 +26,7 @@ from framework.integrations import availability, shared_grants
 from framework.integrations.shared_provider import (
     SharedIntegrationCapabilityGrant,
     SharedIntegrationGrant,
+    SharedIntegrationGrantRequirement,
     SharedIntegrationGrantResult,
     SharedIntegrationSubject,
 )
@@ -36,7 +37,8 @@ def binding(tmp_path, monkeypatch):
     root = tmp_path / "metadata_scope"
     root.mkdir()
     (root / "ENVIRONMENT.json").write_text("{}")
-    monkeypatch.setattr(eval_environment_registry, "_environments", {})
+    saved_environments = eval_environment_registry.snapshot()
+    eval_environment_registry.restore({})
     state = {"subject": SharedIntegrationSubject("business_namespace", "synthetic_actor")}
 
     async def resolve(request, resources):
@@ -57,12 +59,17 @@ def binding(tmp_path, monkeypatch):
         EvalEnvironmentAttemptRequest("metadata_scope", "tenant", "human_owner", "agent", "run", "attempt"),
         EvalEnvironmentAttemptResources((), "lease", 1),
     )
-    return attempt, state
+    yield attempt, state
+    eval_environment_registry.restore(saved_environments)
 
 
 @pytest.fixture
 def declared_provider(monkeypatch):
-    monkeypatch.setattr(shared_grants, "_DECLARED_REQUIREMENTS", {"provider": ("read",)})
+    monkeypatch.setattr(
+        shared_grants,
+        "declared_shared_integration_requirements",
+        lambda: (SharedIntegrationGrantRequirement(provider_id="provider", capabilities=("read",)),),
+    )
     result = SharedIntegrationGrantResult(
         grants=(
             SharedIntegrationGrant(

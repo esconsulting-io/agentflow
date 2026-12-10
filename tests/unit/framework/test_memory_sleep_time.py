@@ -776,7 +776,7 @@ async def test_containment_stops_event_and_queued_work_without_consuming_progres
     monkeypatch.setattr(sleep_time.settings, "AGENTFLOW_SLEEP_TIME_ENABLED", True)
     fake_db = SimpleNamespace(get_conversation_parts=AsyncMock(return_value=_conversation_parts(2, start_seq=4)))
     memory = AsyncMock()
-    monkeypatch.setattr(sleep_time, "_review_memory", memory)
+    monkeypatch.setattr(sleep_time, "review_memory", memory)
     with patch("framework.memory.sleep_time.get_database", new=AsyncMock(return_value=fake_db)):
         schedule_memory_creation("conv-paused", "u1", "tenant-1")
         assert len(captured) == 1
@@ -795,7 +795,7 @@ async def test_missing_pricing_blocks_tenant_without_paid_wiki_or_continuation(m
     fake_db = SimpleNamespace(get_conversation_parts=AsyncMock(return_value=_conversation_parts(6)))
     monkeypatch.setattr(sleep_time, "MAX_MAINTENANCE_REVIEW_PARTS", 6)
     memory = AsyncMock()
-    monkeypatch.setattr(sleep_time, "_review_memory", memory)
+    monkeypatch.setattr(sleep_time, "review_memory", memory)
     failing_call = sleep_time.validate_memory_embedding_pricing if failure_phase == "preflight" else memory
     failing_call.side_effect = sleep_time.ModelPricingMissingError("openai/text-embedding-3-small")
 
@@ -1317,10 +1317,10 @@ async def test_remote_suppression_is_consumed_once_across_workers(monkeypatch, u
     await sleep_time.suppress_memory_creation("tenant-a", "shared-conversation")
 
     monkeypatch.setattr(sleep_time._local, "suppressed_conversations", OrderedDict())
-    assert await sleep_time._consume_memory_suppression("tenant-b", "shared-conversation") is False
-    assert await sleep_time._consume_memory_suppression("tenant-a", "shared-conversation") is True
+    assert await sleep_time.consume_memory_suppression("tenant-b", "shared-conversation") is False
+    assert await sleep_time.consume_memory_suppression("tenant-a", "shared-conversation") is True
     monkeypatch.setattr(sleep_time._local, "suppressed_conversations", writer_state)
-    assert await sleep_time._consume_memory_suppression("tenant-a", "shared-conversation") is False
+    assert await sleep_time.consume_memory_suppression("tenant-a", "shared-conversation") is False
 
 
 @pytest.mark.asyncio
@@ -1329,13 +1329,13 @@ async def test_local_suppression_cannot_survive_redis_recovery_and_a_later_outag
     get_redis = AsyncMock(return_value=None)
     monkeypatch.setattr(sleep_time, "get_shared_redis", get_redis)
     await sleep_time.suppress_memory_creation("tenant-a", "shared-conversation")
-    assert await sleep_time._consume_memory_suppression("tenant-b", "shared-conversation") is False
+    assert await sleep_time.consume_memory_suppression("tenant-b", "shared-conversation") is False
 
     # After recovery Redis is authoritative, even when it has no suppression for this conversation.
     get_redis.return_value = SimpleNamespace(getdel=AsyncMock(return_value=None))
-    assert await sleep_time._consume_memory_suppression("tenant-a", "shared-conversation") is False
+    assert await sleep_time.consume_memory_suppression("tenant-a", "shared-conversation") is False
     get_redis.return_value = None
-    assert await sleep_time._consume_memory_suppression("tenant-a", "shared-conversation") is False
+    assert await sleep_time.consume_memory_suppression("tenant-a", "shared-conversation") is False
 
 
 @pytest.mark.asyncio
@@ -1374,7 +1374,7 @@ async def test_explicit_memory_suppression_still_invokes_wiki_curation(monkeypat
     assert wiki_mock.await_args.kwargs["scope_partition_key"] == wiki_partition
     assert ("msg 0" in wiki_mock.await_args.kwargs["conversation_text"]) is (difference != "cursor")
     assert _last_creation_seq["conv-suppressed-wiki"] == 5
-    assert not await sleep_time._consume_memory_suppression("tenant-1", "conv-suppressed-wiki")
+    assert not await sleep_time.consume_memory_suppression("tenant-1", "conv-suppressed-wiki")
     # Only identical owner/visibility/cursor bounds share a load; distinct claims keep independent inputs.
     assert fake_db.get_conversation_parts.await_count == (1 if difference == "same" else 2)
 
@@ -1405,7 +1405,7 @@ async def test_disabled_memory_skips_creation_but_still_invokes_wiki_curation(mo
     memory_mock = AsyncMock()
     wiki_mock = AsyncMock(side_effect=RuntimeError("wiki unavailable"))
     _set_memory_learning(monkeypatch, False)
-    monkeypatch.setattr(sleep_time, "_review_memory", memory_mock)
+    monkeypatch.setattr(sleep_time, "review_memory", memory_mock)
     monkeypatch.setattr(sleep_time, "run_sleep_time_wiki_curation", wiki_mock)
 
     fake_db = SimpleNamespace(get_conversation_parts=AsyncMock(return_value=_conversation_parts(6)))
@@ -1465,7 +1465,7 @@ async def test_memory_failure_still_runs_wiki_with_separate_outcomes(monkeypatch
     def _safe_increment(metric_name: str, *, tags: list[str]) -> None:
         metrics.append((metric_name, tags))
 
-    monkeypatch.setattr(sleep_time, "_review_memory", memory_mock)
+    monkeypatch.setattr(sleep_time, "review_memory", memory_mock)
     monkeypatch.setattr(sleep_time, "run_sleep_time_wiki_curation", _wiki_success)
     monkeypatch.setattr(sleep_time, "safe_increment", _safe_increment)
 
@@ -1501,7 +1501,7 @@ async def test_wiki_failure_does_not_change_successful_memory_outcome(monkeypatc
     def _safe_increment(metric_name: str, *, tags: list[str]) -> None:
         metrics.append((metric_name, tags))
 
-    monkeypatch.setattr(sleep_time, "_review_memory", _memory_success)
+    monkeypatch.setattr(sleep_time, "review_memory", _memory_success)
     monkeypatch.setattr(sleep_time, "run_sleep_time_wiki_curation", _wiki_failure)
     monkeypatch.setattr(sleep_time, "safe_increment", _safe_increment)
 
@@ -1534,10 +1534,10 @@ async def test_memory_preparation_failure_does_not_block_wiki(monkeypatch):
 
     monkeypatch.setattr(
         sleep_time,
-        "_consume_memory_suppression",
+        "consume_memory_suppression",
         AsyncMock(side_effect=RuntimeError("suppression store unavailable")),
     )
-    monkeypatch.setattr(sleep_time, "_review_memory", memory_mock)
+    monkeypatch.setattr(sleep_time, "review_memory", memory_mock)
     monkeypatch.setattr(sleep_time, "run_sleep_time_wiki_curation", _wiki_success)
     monkeypatch.setattr(sleep_time, "safe_increment", _safe_increment)
 
@@ -1568,7 +1568,7 @@ async def test_memory_preparation_failure_is_not_masked_by_min_parts_gate(monkey
     _last_creation_seq[conversation_id] = 6
     monkeypatch.setattr(
         sleep_time,
-        "_consume_memory_suppression",
+        "consume_memory_suppression",
         AsyncMock(side_effect=RuntimeError("suppression store unavailable")),
     )
     monkeypatch.setattr(sleep_time, "run_sleep_time_wiki_curation", wiki_mock)
@@ -1594,7 +1594,7 @@ async def test_memory_cancellation_propagates_without_starting_wiki(monkeypatch)
     async def _fake_get_db():
         return fake_db
 
-    monkeypatch.setattr(sleep_time, "_review_memory", memory_mock)
+    monkeypatch.setattr(sleep_time, "review_memory", memory_mock)
     monkeypatch.setattr(sleep_time, "run_sleep_time_wiki_curation", wiki_mock)
 
     with patch("framework.memory.sleep_time.get_database", new=_fake_get_db):

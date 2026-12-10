@@ -230,7 +230,7 @@ class TestRemovedFieldsRejected:
             await asyncio.Event().wait()
 
         monkeypatch.setattr(chat_preparation_endpoint, "build_registered_prompt_blocks", _never_finishes)
-        monkeypatch.setattr(chat_preparation_endpoint, "_GATHER_TIMEOUT_CONTEXT_BLOCKS", 0.001)
+        monkeypatch.setattr(chat_preparation_endpoint, "GATHER_TIMEOUT_CONTEXT_BLOCKS", 0.001)
 
         snapshot, rows = await chat_preparation_endpoint._build_prompt_block_sources_for_agent(
             agent,

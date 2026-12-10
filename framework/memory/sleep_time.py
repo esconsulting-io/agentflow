@@ -461,7 +461,7 @@ async def suppress_memory_creation(tenant_id: str, conversation_id: str) -> None
         )
 
 
-async def _consume_memory_suppression(tenant_id: str, conversation_id: str) -> bool:
+async def consume_memory_suppression(tenant_id: str, conversation_id: str) -> bool:
     key = _maintenance_key(tenant_id, conversation_id)
     local_suppressed = key in _local.suppressed_conversations
     if local_suppressed:
@@ -635,10 +635,10 @@ async def _review_memory_slice(
     with attribution:
         if not await _memory_learning_enabled(run.user_id):
             attempt.record("skipped_disabled")
-        elif await _consume_memory_suppression(run.tenant_id, run.conversation_id):
+        elif await consume_memory_suppression(run.tenant_id, run.conversation_id):
             attempt.record("skipped_suppressed")
         else:
-            await _review_memory(
+            await review_memory(
                 conversation_id=run.conversation_id,
                 user_id=run.user_id,
                 agent_id=run.agent_id,
@@ -1161,7 +1161,7 @@ async def _select_archival_candidates(
     return user_candidates, agent_candidates
 
 
-async def _review_memory(
+async def review_memory(
     *,
     conversation_id: str,
     user_id: str,

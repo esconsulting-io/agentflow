@@ -39,7 +39,7 @@ async def test_install_shared_http_client_falls_back_when_h2_missing(monkeypatch
         async def aclose(self):
             pass
 
-    monkeypatch.setattr(http_client, "_http2_available", lambda: True)
+    monkeypatch.setattr(http_client, "http2_available", lambda: True)
     monkeypatch.setattr(httpx, "AsyncClient", FakeAsyncClient)
 
     fake_litellm = _FakeLiteLLMModule()
@@ -107,7 +107,7 @@ async def test_prewarm_default_warms_all_known_providers():
 
     await http_client.prewarm_provider_connections()
 
-    assert len(calls) == len(http_client._PROVIDER_BASE_URLS)
+    assert len(calls) == len(http_client.PROVIDER_BASE_URLS)
     assert any("openrouter.ai" in url for url in calls)
 
 
@@ -469,7 +469,7 @@ async def test_wire_timing_hooks_split_local_work_from_provider_wait():
             },
         )
 
-    client = http_client._build_async_client(http2=False)
+    client = http_client.build_async_client(http2=False)
     client._transport = httpx.MockTransport(handler)
     try:
         with http_client.capture_request_timing() as timing:
@@ -499,7 +499,7 @@ async def test_wire_timing_records_nothing_outside_a_capture_block():
     async def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"ok": True})
 
-    client = http_client._build_async_client(http2=False)
+    client = http_client.build_async_client(http2=False)
     client._transport = httpx.MockTransport(handler)
     try:
         await client.get("https://api.openai.com/v1/models")
@@ -515,7 +515,7 @@ async def test_concurrent_captures_do_not_cross_contaminate():
     async def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"ok": True})
 
-    client = http_client._build_async_client(http2=False)
+    client = http_client.build_async_client(http2=False)
     client._transport = httpx.MockTransport(handler)
 
     async def issue(path: str) -> http_client.RequestTiming:
@@ -648,7 +648,7 @@ async def test_sdk_dispatch_configures_transport_and_reuses_native_first_pool(mo
         )
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as client:
-        monkeypatch.setattr(http_client, "_build_async_client", lambda **_kwargs: client)
+        monkeypatch.setattr(http_client, "build_async_client", lambda **_kwargs: client)
         native = chat_adapter_for_model("anthropic/claude-sonnet-4-6")
         assert native.request_client("anthropic/claude-sonnet-4-6") is client
         assert http_client.shared_http_pool.responses_client is None
@@ -709,8 +709,8 @@ async def test_startup_prewarm_creates_the_native_pool_without_an_sdk_handler(mo
 
     LiteLLMService()
     async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as client:
-        monkeypatch.setattr(http_client, "_build_async_client", lambda **_kwargs: client)
-        monkeypatch.setattr(http_client, "_PROVIDER_BASE_URLS", {"fixture": "https://fixture.invalid"})
+        monkeypatch.setattr(http_client, "build_async_client", lambda **_kwargs: client)
+        monkeypatch.setattr(http_client, "PROVIDER_BASE_URLS", {"fixture": "https://fixture.invalid"})
         await _prewarm_llm_providers()
         assert sent == [("HEAD", "https://fixture.invalid")]
         assert http_client.get_shared_http_client() is client

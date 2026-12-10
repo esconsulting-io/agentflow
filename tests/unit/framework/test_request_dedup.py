@@ -397,7 +397,7 @@ async def test_ambiguous_redis_acquire_never_falls_back_locally(
 
     monkeypatch.setattr(request_lock.config_settings, "REDIS_URL", "redis://configured")
     monkeypatch.setattr(request_lock, "get_shared_redis", _fake_get_redis)
-    monkeypatch.setattr(request_lock, "_REQUEST_LOCK_REDIS_TIMEOUT_SECONDS", 0.001)
+    monkeypatch.setattr(request_lock, "REQUEST_LOCK_REDIS_TIMEOUT_SECONDS", 0.001)
     conversation_id = RealTestDataFactory.create_unique_id("conversation")
     message_id = RealTestDataFactory.create_unique_id("message")
     key = _build_key("tenant-a", conversation_id, message_id)
@@ -477,7 +477,7 @@ async def test_unconfirmed_ambiguous_acquire_advertises_lock_ttl(monkeypatch):
 
     monkeypatch.setattr(request_lock.config_settings, "REDIS_URL", "redis://configured")
     monkeypatch.setattr(request_lock, "get_shared_redis", _fake_get_redis)
-    monkeypatch.setattr(request_lock, "_REQUEST_LOCK_REDIS_TIMEOUT_SECONDS", 0.001)
+    monkeypatch.setattr(request_lock, "REQUEST_LOCK_REDIS_TIMEOUT_SECONDS", 0.001)
     key = _build_key("tenant-a", "conv-1", "msg-1")
 
     with pytest.raises(RequestLockUnavailable) as exc_info:

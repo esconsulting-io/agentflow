@@ -918,7 +918,7 @@ async def test_recovery_does_not_repay_wiki_when_memory_failed(
         raise RuntimeError("memory write outcome uncertain")
 
     memory = AsyncMock(side_effect=uncertain_memory)
-    monkeypatch.setattr(sleep_time, "_review_memory", memory)
+    monkeypatch.setattr(sleep_time, "review_memory", memory)
     for _ in range(4):
         sleep_time._schedule_counter.clear()
         sleep_time.schedule_memory_creation(identity, user, processing_tenant)
@@ -1209,7 +1209,7 @@ async def test_post_provider_disabled_outcome_retains_claim(maintenance_conversa
         kwargs["on_provider_dispatch"]()
         kwargs["outcome"]("skipped_disabled")
 
-    monkeypatch.setattr(sleep_time, "_review_memory", disabled_after_dispatch)
+    monkeypatch.setattr(sleep_time, "review_memory", disabled_after_dispatch)
     sleep_time.schedule_memory_creation(identity, user, processing_tenant)
     await captured.pop()
     memory = (await _rows(db, identity))[0]
@@ -1228,7 +1228,7 @@ async def test_claimable_check_failure_preserves_one_conservative_wakeup(
     async def unchanged(**kwargs):
         kwargs["outcome"]("unchanged")
 
-    monkeypatch.setattr(sleep_time, "_review_memory", unchanged)
+    monkeypatch.setattr(sleep_time, "review_memory", unchanged)
     monkeypatch.setattr(sleep_time, "has_claimable_maintenance", AsyncMock(side_effect=RuntimeError("db unavailable")))
     sleep_time.schedule_memory_creation(identity, user, processing_tenant)
     await captured.pop()
@@ -1252,7 +1252,7 @@ async def test_wiki_missing_pricing_reaches_outer_circuit_and_releases_no_dispat
     async def missing_pricing(**_kwargs):
         raise ModelPricingMissingError("missing/wiki-model")
 
-    monkeypatch.setattr(sleep_time, "_review_memory", unchanged_memory)
+    monkeypatch.setattr(sleep_time, "review_memory", unchanged_memory)
     monkeypatch.setattr(sleep_time, "run_sleep_time_wiki_curation", real_wiki)
     monkeypatch.setattr(
         "framework.services.service_registry.ServiceRegistry.get",
@@ -1283,7 +1283,7 @@ async def test_new_turn_wakeup_survives_an_in_flight_claim(maintenance_conversat
             await release_first.wait()
         kwargs["outcome"]("unchanged")
 
-    monkeypatch.setattr(sleep_time, "_review_memory", memory)
+    monkeypatch.setattr(sleep_time, "review_memory", memory)
     real_claim = sleep_time.claim_maintenance
 
     async def memory_claim_only(conversation_id, user_id, operation, *, allow_fresh_owner_activity=False):
@@ -1681,7 +1681,7 @@ async def test_recovery_resumes_a_partitioned_conversation_only_once_partitionin
         reviewed_partitions.append(kwargs["partition"].scope_partition_key)
         kwargs["outcome"]("unchanged")
 
-    monkeypatch.setattr(sleep_time, "_review_memory", unchanged)
+    monkeypatch.setattr(sleep_time, "review_memory", unchanged)
     monkeypatch.setattr(scheduled_job_handlers.config_settings, "AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED", True)
     assert await scheduled_job_handlers.handle_sleep_time_memory_recovery(processing_tenant, {}) == {
         "scheduled": len(pending)

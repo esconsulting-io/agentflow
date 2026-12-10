@@ -58,7 +58,7 @@ def _mock_owned_writer_boundary(monkeypatch: pytest.MonkeyPatch) -> None:
     # duration integration flow exercises the corresponding persistence fences.
     monkeypatch.setattr("framework.services.response_write_fences.fence_part_writer_in_session", AsyncMock())
     monkeypatch.setattr("framework.services.response_write_fences.fence_execution_completion_in_session", AsyncMock())
-    monkeypatch.setattr("framework.database._conversation_parts_mixin._fence_root_turn", AsyncMock())
+    monkeypatch.setattr("framework.services.conversation_root_turn_service.fence_current_root_turn", AsyncMock())
 
 
 class _FakePartRow:
@@ -162,7 +162,9 @@ def _install_database(monkeypatch: pytest.MonkeyPatch, rows: dict[str, _FakePart
         return db
 
     monkeypatch.setattr("framework.services.execution_service.get_database", _get_database)
-    monkeypatch.setattr("framework.database._conversation_parts_mixin.notify_conversation_stream_changed", AsyncMock())
+    monkeypatch.setattr(
+        "framework.streaming.conversation_stream_notifications.notify_conversation_streams_changed", AsyncMock()
+    )
 
 
 def _tool_request_row(*, status: str, started_at: datetime | None) -> dict[str, _FakePartRow]:
@@ -258,7 +260,7 @@ async def _drive_background_job(monkeypatch: pytest.MonkeyPatch, rows: dict[str,
     monkeypatch.setattr(processor, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
     monkeypatch.setattr(
         processor,
-        "_await_background_runner_result",
+        "await_background_runner_result",
         AsyncMock(return_value=({"ok": True}, "completed", {})),
     )
     monkeypatch.setattr(processor, "save_results", AsyncMock())
@@ -266,10 +268,10 @@ async def _drive_background_job(monkeypatch: pytest.MonkeyPatch, rows: dict[str,
 
     finalized: list[dict[str, Any]] = []
 
-    async def _finalize_background_job(**kwargs: Any) -> None:
+    async def finalize_background_job(**kwargs: Any) -> None:
         finalized.append(kwargs)
 
-    monkeypatch.setattr(processor, "_finalize_background_job", _finalize_background_job)
+    monkeypatch.setattr(processor, "finalize_background_job", finalize_background_job)
 
     await _execute_background_job(
         job_id="job_duration",
@@ -346,7 +348,7 @@ async def test_background_job_duration_ignores_however_long_it_waited(monkeypatc
         rows = _tool_request_row(status="queued", started_at=RUN_STARTED_AT - queue_wait)
         await _drive_background_job(monkeypatch, rows)
         # The start side is the producer's; the completion is the same call
-        # ``_finalize_background_job`` makes once the runner returns, and it
+        # ``finalize_background_job`` makes once the runner returns, and it
         # reaches the real duration arithmetic in
         # ``complete_execution_part_atomic``.
         await ExecutionService.complete_execution_part(

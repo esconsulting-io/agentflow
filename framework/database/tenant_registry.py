@@ -186,7 +186,7 @@ class TenantDatabaseRegistry:
         if settings.enabled:
             _assert_admission_limit_fits_pool_capacity(settings.tenant_admission_limit)
         self._create_database = create_database
-        self._max_instances = max_instances
+        self.max_instances = max_instances
         self.settings = settings
         self.instances: dict[str, TenantDatabase] = {}
         self._entries: dict[str, _TenantEntry] = {}
@@ -286,7 +286,7 @@ class TenantDatabaseRegistry:
         while True:
             if self._draining:
                 raise RuntimeError("Tenant database registry is shutting down")
-            if len(self._entries) + len(self._creating) < self._max_instances:
+            if len(self._entries) + len(self._creating) < self.max_instances:
                 self._creating.add(tenant_name)
                 return []
             if not (self.settings.enabled and self.settings.idle_eviction_enabled):

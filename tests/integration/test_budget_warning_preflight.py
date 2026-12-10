@@ -33,7 +33,7 @@ async def test_warning_snapshot_counts_active_reservations(monkeypatch):
         monkeypatch.setattr(authority, "read", read_without_sql_lease)
         event.listen(database.sync_engine, "checkout", checkout)
         try:
-            snapshot = await budget_warning_service._read_snapshot(
+            snapshot = await budget_warning_service.read_snapshot(
                 AttemptFundingEvidence(
                     tenant_id="budget-disposable",
                     user_id="qa",

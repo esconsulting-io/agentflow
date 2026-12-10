@@ -23,7 +23,8 @@ def owned_environment(tmp_path, monkeypatch):
     root = tmp_path / "owned_verification"
     root.mkdir()
     (root / "ENVIRONMENT.json").write_text("{}")
-    monkeypatch.setattr(eval_environment_registry, "_environments", {})
+    saved_environments = eval_environment_registry.snapshot()
+    eval_environment_registry.restore({})
     state = {"drift": None, "closed": False, "phases": []}
     request = EvalEnvironmentAttemptRequest("owned_verification", "tenant", "owner", "agent", "run", "attempt")
     resources = EvalEnvironmentAttemptResources((), "lease", 1)
@@ -49,7 +50,8 @@ def owned_environment(tmp_path, monkeypatch):
             name=request.eval_environment, environment_root=root, prepare_attempt=prepare, verify_attempt=verify
         )
     )
-    return request, state
+    yield request, state
+    eval_environment_registry.restore(saved_environments)
 
 
 async def test_preparation_rejection_closes_lease_before_candidate_entry(owned_environment):
