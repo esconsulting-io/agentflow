@@ -10,7 +10,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from app.api_errors import ApiError
+from app.api_errors import ApiError, default_error_code, legacy_detail_message
 from app.authorization import TENANT_ADMIN, authorize
 from app.endpoints.budget import budget_mutation_metadata
 from app.endpoints.principal_guards import require_tenant_admin_principal
@@ -1425,7 +1425,14 @@ async def put_scoped_resource_binding(
             excluded_external_scope_ids=request.excluded_external_scope_ids,
         )
     except CatalogOwnershipError as exc:
-        raise HTTPException(status_code=exc.status, detail={"code": exc.code, "message": str(exc)}) from exc
+        error_detail = {"code": exc.code, "message": str(exc)}
+        raise ApiError(
+            exc.status,
+            default_error_code(exc.status),
+            legacy_detail_message(error_detail),
+            error_detail,
+            legacy_detail=error_detail,
+        ) from exc
     except PluginProviderUnavailableError as exc:
         raise ApiError(
             503, ErrorCode.SERVICE_UNAVAILABLE, "Scope reference validation is temporarily unavailable."
@@ -1470,7 +1477,14 @@ async def delete_scoped_resource_binding(
             resource_id=canonical_resource_id,
         )
     except CatalogOwnershipError as exc:
-        raise HTTPException(status_code=exc.status, detail={"code": exc.code, "message": str(exc)}) from exc
+        error_detail = {"code": exc.code, "message": str(exc)}
+        raise ApiError(
+            exc.status,
+            default_error_code(exc.status),
+            legacy_detail_message(error_detail),
+            error_detail,
+            legacy_detail=error_detail,
+        ) from exc
     except ValueError as exc:
         raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
     return DeleteResponse(deleted=deleted)

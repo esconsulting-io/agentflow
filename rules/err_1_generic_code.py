@@ -18,12 +18,14 @@ GENERIC_ERROR_CODE_NAMES = frozenset(
         "AUTHENTICATION_REQUIRED",
         "BAD_REQUEST",
         "CONFLICT",
+        "GONE",
         "NOT_FOUND",
         "PERMISSION_DENIED",
         "RATE_LIMITED",
         "REQUEST_INVALID",
         "SERVER_ERROR",
         "SERVICE_UNAVAILABLE",
+        "UNSUPPORTED_MEDIA_TYPE",
     }
 )
 

@@ -18,7 +18,7 @@ from fastapi import Depends, File, Form, HTTPException, Request, UploadFile, sta
 from pydantic import ValidationError
 from starlette.datastructures import Headers
 
-from app.api_errors import ApiError, api_error_responses
+from app.api_errors import ApiError, api_error_responses, default_error_code
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.api_errors import knowledge_base_scope_write_error
 from app.endpoints.knowledge_bases.authorization import selected_knowledge_base_operation_scope
@@ -167,7 +167,7 @@ async def _append_archive_bytes(
                 },
             )
             raise ApiError(400, ErrorCode.BAD_REQUEST, "Invalid or unsupported archive") from e
-        raise HTTPException(status_code=e.status_code, detail=e.detail) from e
+        raise ApiError(e.status_code, default_error_code(e.status_code), e.detail) from e
     except OSError as e:
         logger.warning(
             "Failed to process archive",

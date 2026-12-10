@@ -989,9 +989,9 @@ async def test_persist_user_message_duplicate_part_returns_already_processed_409
         )
 
     assert exc_info.value.status_code == 409
-    assert exc_info.value.detail["error_code"] == exec_mod.ERROR_CODE_ALREADY_PROCESSED
-    assert "Message has already been processed" in exc_info.value.detail["message"]
-    assert exc_info.value.headers[shared_mod.AGENTFLOW_ERROR_CODE_HEADER] == exec_mod.ERROR_CODE_ALREADY_PROCESSED
+    assert exc_info.value.details["error_code"] == exec_mod.ERROR_CODE_ALREADY_PROCESSED
+    assert "Message has already been processed" in exc_info.value.details["message"]
+    assert exc_info.value.code == exec_mod.ERROR_CODE_ALREADY_PROCESSED  # sent as X-AgentFlow-Error-Code
 
 
 @pytest.mark.asyncio
@@ -1109,9 +1109,9 @@ async def test_chat_duplicate_request_returns_409_without_releasing(monkeypatch)
         )
 
     assert exc_info.value.status_code == 409
-    assert exc_info.value.detail["error_code"] == exec_mod.ERROR_CODE_DUPLICATE_IN_FLIGHT
-    assert exc_info.value.headers[shared_mod.AGENTFLOW_ERROR_CODE_HEADER] == exec_mod.ERROR_CODE_DUPLICATE_IN_FLIGHT
-    assert "/api/v1/conversations/{conversation_id}/stream" in exc_info.value.detail["message"]
+    assert exc_info.value.details["error_code"] == exec_mod.ERROR_CODE_DUPLICATE_IN_FLIGHT
+    assert exc_info.value.code == exec_mod.ERROR_CODE_DUPLICATE_IN_FLIGHT  # sent as X-AgentFlow-Error-Code
+    assert "/api/v1/conversations/{conversation_id}/stream" in exc_info.value.details["message"]
     release_lock_mock.assert_not_awaited()
 
 
@@ -5284,10 +5284,10 @@ async def test_chat_second_turn_with_different_message_id_gets_turn_in_flight(mo
         )
 
     assert exc_info.value.status_code == 409
-    assert exc_info.value.detail["error_code"] == exec_mod.ERROR_CODE_TURN_IN_FLIGHT
-    assert exc_info.value.detail["run_id"] == "run-active"
-    assert exc_info.value.detail["root_call_id"] == "root-active"
-    assert exc_info.value.headers[shared_mod.AGENTFLOW_ERROR_CODE_HEADER] == exec_mod.ERROR_CODE_TURN_IN_FLIGHT
+    assert exc_info.value.details["error_code"] == exec_mod.ERROR_CODE_TURN_IN_FLIGHT
+    assert exc_info.value.details["run_id"] == "run-active"
+    assert exc_info.value.details["root_call_id"] == "root-active"
+    assert exc_info.value.code == exec_mod.ERROR_CODE_TURN_IN_FLIGHT  # sent as X-AgentFlow-Error-Code
 
 
 @pytest.mark.asyncio
@@ -5364,7 +5364,7 @@ async def test_chat_concurrent_conversation_turn_lock_rejects_second_submit(monk
             credentials=None,
         )
     assert exc_info.value.status_code == 409
-    assert exc_info.value.detail["error_code"] == exec_mod.ERROR_CODE_DUPLICATE_IN_FLIGHT
+    assert exc_info.value.details["error_code"] == exec_mod.ERROR_CODE_DUPLICATE_IN_FLIGHT
 
 
 @pytest.mark.asyncio
@@ -5432,7 +5432,7 @@ async def test_chat_first_message_without_conversation_id_locks_on_message_id(mo
             credentials=None,
         )
     assert exc_info.value.status_code == 409
-    assert exc_info.value.detail["error_code"] == exec_mod.ERROR_CODE_DUPLICATE_IN_FLIGHT
+    assert exc_info.value.details["error_code"] == exec_mod.ERROR_CODE_DUPLICATE_IN_FLIGHT
     assert resolve_calls == resolve_calls_before_retry  # No second conversation created.
 
 
@@ -5645,10 +5645,10 @@ async def test_direct_subagent_second_turn_with_different_message_id_gets_turn_i
         )
 
     assert exc_info.value.status_code == 409
-    assert exc_info.value.detail["error_code"] == exec_mod.ERROR_CODE_TURN_IN_FLIGHT
-    assert exc_info.value.detail["run_id"] == "run-active"
-    assert exc_info.value.detail["root_call_id"] == "root-active"
-    assert exc_info.value.headers[shared_mod.AGENTFLOW_ERROR_CODE_HEADER] == exec_mod.ERROR_CODE_TURN_IN_FLIGHT
+    assert exc_info.value.details["error_code"] == exec_mod.ERROR_CODE_TURN_IN_FLIGHT
+    assert exc_info.value.details["run_id"] == "run-active"
+    assert exc_info.value.details["root_call_id"] == "root-active"
+    assert exc_info.value.code == exec_mod.ERROR_CODE_TURN_IN_FLIGHT  # sent as X-AgentFlow-Error-Code
 
 
 @pytest.mark.asyncio
@@ -5742,7 +5742,7 @@ async def test_direct_subagent_concurrent_conversation_turn_lock_rejects_second_
             **base_kwargs,
         )
     assert loser_exc.value.status_code == 409
-    assert loser_exc.value.detail["error_code"] == exec_mod.ERROR_CODE_DUPLICATE_IN_FLIGHT
+    assert loser_exc.value.details["error_code"] == exec_mod.ERROR_CODE_DUPLICATE_IN_FLIGHT
 
 
 def _patch_direct_subagent_execution_deps(

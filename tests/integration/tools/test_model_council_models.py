@@ -22,6 +22,7 @@ import pytest_asyncio
 import sqlalchemy as sa
 
 from agents.model_council_agent import MODEL_COUNCIL_AGENT_NAME, ModelCouncilAgent
+from app.api_errors import ApiError, api_error_handler
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, tenant_context
@@ -445,6 +446,8 @@ def _llm_config_client(tenant: str) -> httpx.AsyncClient:
     from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
     app = FastAPI()
+
+    app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(llm_endpoint.router, prefix="/api/v1")
     principal = authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|council-admin"),

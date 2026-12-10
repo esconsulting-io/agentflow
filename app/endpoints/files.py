@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 from pathlib import PurePath
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, UploadFile
 
 from app.api_errors import ApiError
 from app.endpoints.batch_helpers import submit_async_operation
@@ -54,9 +54,10 @@ def _upload_file_format(filename: str | None) -> UploadFileFormat:
     file_format = UPLOAD_FORMAT_BY_EXTENSION.get(extension)
     if file_format is None:
         accepted = ", ".join(UPLOAD_FORMAT_BY_EXTENSION)
-        raise HTTPException(
-            status_code=415,
-            detail=f"Unsupported batch file {filename!r}. The file name must end in one of: {accepted}.",
+        raise ApiError(
+            415,
+            ErrorCode.UNSUPPORTED_MEDIA_TYPE,
+            f"Unsupported batch file {filename!r}. The file name must end in one of: {accepted}.",
         )
     return file_format
 

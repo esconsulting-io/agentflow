@@ -3787,9 +3787,7 @@ async def create_run_event_stream(
         offset = journal.parse_cursor(after if after is not None else last_event_id)
         finished = await journal.check_cursor(offset)
     except RunReplayExpired as exc:
-        raise HTTPException(
-            status_code=410, detail="Run event history expired. Read the conversation snapshot."
-        ) from exc
+        raise ApiError(410, ErrorCode.GONE, "Run event history expired. Read the conversation snapshot.") from exc
     except ValueError as exc:
         raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
     except (RedisError, TimeoutError) as exc:
@@ -4046,13 +4044,9 @@ async def get_conversation_call_request_snapshot(
     payload["created_at"] = _to_iso(payload["created_at"])
     artifact_privacy = await load_artifact_privacy_context(conversation_id)
     if public_request_snapshot_payload(payload, artifact_privacy) is None:
-        raise HTTPException(
-            status_code=403,
-            detail={
-                "code": "artifact_private_snapshot_withheld",
-                "message": "The exact request snapshot contains private artifact authoring payloads.",
-            },
-        )
+        message = "The exact request snapshot contains private artifact authoring payloads."
+        error_detail = {"code": "artifact_private_snapshot_withheld", "message": message}
+        raise ApiError(403, ErrorCode.PERMISSION_DENIED, message, error_detail, legacy_detail=error_detail)
     return ConversationRequestSnapshotResponse(
         conversation_id=conversation_id,
         call_id=call_id,

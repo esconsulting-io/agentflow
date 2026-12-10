@@ -12,7 +12,7 @@ import json
 from typing import Annotated, Any, Literal, cast
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Response
+from fastapi import APIRouter, Depends, Header, Path, Query, Response
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import (
     BaseModel,
@@ -24,10 +24,11 @@ from pydantic import (
 from starlette.requests import Request as StarletteRequest
 
 from app.agent_start_service import execute_agent_chat
-from app.api_errors import ApiError, api_error_responses
+from app.api_errors import ApiError, api_error_responses, legacy_detail_message
 from app.authorization import HUMAN_USER, authorize
 from app.endpoints.cancellation import cancel_active_runs_for_conversation
 from app.endpoints.detached_stream import agent_turn_http_response
+from app.endpoints.eval_bulk_headroom import require_bulk_action_headroom
 from app.endpoints.eval_question_set_listing import evaluation_page_context, list_evaluation_question_sets
 from app.endpoints.eval_question_sets import (
     EvaluationQuestionSetItemRequest,
@@ -1168,13 +1169,17 @@ async def _require_runnable_evaluation_models(
         if (reason := await unavailable_reason(model_id, judge=False)) is not None
     ]
     if unavailable_candidates:
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "message": "Evaluation models cannot run for this tenant: "
-                + "; ".join(f"{item['model_id']}: {item['reason']}" for item in unavailable_candidates),
-                "models": unavailable_candidates,
-            },
+        error_detail = {
+            "message": "Evaluation models cannot run for this tenant: "
+            + "; ".join(f"{item['model_id']}: {item['reason']}" for item in unavailable_candidates),
+            "models": unavailable_candidates,
+        }
+        raise ApiError(
+            422,
+            ErrorCode.REQUEST_INVALID,
+            legacy_detail_message(error_detail),
+            error_detail,
+            legacy_detail=error_detail,
         )
     for model_id in dict.fromkeys(judge_model_ids):
         if (reason := await unavailable_reason(model_id, judge=True)) is not None:
@@ -1190,12 +1195,12 @@ def require_recorded_model_in_catalog(model_id: str) -> None:
     if is_supported_model(model_id):
         return
     reason = f"Model '{model_id}' is no longer in the model catalog."
-    raise HTTPException(
-        status_code=422,
-        detail={
-            "message": f"Evaluation models cannot run for this tenant: {model_id}: {reason}",
-            "models": [{"model_id": model_id, "reason": reason}],
-        },
+    error_detail = {
+        "message": f"Evaluation models cannot run for this tenant: {model_id}: {reason}",
+        "models": [{"model_id": model_id, "reason": reason}],
+    }
+    raise ApiError(
+        422, ErrorCode.REQUEST_INVALID, legacy_detail_message(error_detail), error_detail, legacy_detail=error_detail
     )
 
 
@@ -1279,46 +1284,6 @@ async def _bulk_action_preflight(
         run_budget=await _run_budget_response(run, current_user.tenant_name),
         **await _monthly_budget_fields(current_user),
     )
-
-
-def _require_bulk_action_headroom(preflight: EvaluationBulkActionPreflightResponse) -> None:
-    """Refuse a bulk request whose limits cannot be read, or have nothing or less than its projected cost left."""
-    unavailable = preflight.budget_unavailable_reason or (
-        preflight.run_budget.unavailable_reason if preflight.run_budget is not None else None
-    )
-    if unavailable is not None:
-        raise HTTPException(
-            status_code=503,
-            detail={
-                "message": f"Evaluation budget headroom cannot be read: {unavailable}",
-                "would_run": preflight.count,
-            },
-        )
-    limits = {
-        "run": preflight.run_budget.limit if preflight.run_budget is not None else None,
-        "shared": preflight.shared_budget,
-        "user": preflight.user_budget,
-    }
-    projected = preflight.projected_cost_usd
-    exceeded = [
-        {"budget": name, "cap_usd": str(limit.cap_usd), "remaining_usd": str(limit.remaining_usd)}
-        for name, limit in limits.items()
-        if limit is not None
-        and (limit.remaining_usd <= 0 or (projected is not None and projected > limit.remaining_usd))
-    ]
-    if exceeded:
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "message": f"{preflight.count} attempts would run"
-                + (f" at a projected {projected} USD" if projected is not None else "")
-                + ", more than these budgets have left: "
-                + ", ".join(f"{item['budget']} ({item['remaining_usd']} USD left)" for item in exceeded),
-                "would_run": preflight.count,
-                "projected_cost_usd": str(projected) if projected is not None else None,
-                "budgets": exceeded,
-            },
-        )
 
 
 def _turn_message_id(attempt_id: str, turn: int) -> str:
@@ -2291,8 +2256,9 @@ async def create_evaluation_run(
     except EvaluationQuestionSetNotFoundError as exc:
         raise ApiError(404, ErrorCode.NOT_FOUND, f"Evaluation question set '{exc.args[0]}' was not found") from exc
     except EvalEnvironmentError as exc:
-        raise HTTPException(
-            status_code=409, detail={"code": "eval_environment_unavailable", "message": str(exc)}
+        error_detail = {"code": "eval_environment_unavailable", "message": str(exc)}
+        raise ApiError(
+            409, ErrorCode.CONFLICT, legacy_detail_message(error_detail), error_detail, legacy_detail=error_detail
         ) from exc
     except ValueError as exc:
         raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
@@ -2337,8 +2303,9 @@ async def preflight_evaluation_run(
     except EvaluationQuestionSetNotFoundError as exc:
         raise ApiError(404, ErrorCode.NOT_FOUND, f"Evaluation question set '{exc.args[0]}' was not found") from exc
     except EvalEnvironmentError as exc:
-        raise HTTPException(
-            status_code=409, detail={"code": "eval_environment_unavailable", "message": str(exc)}
+        error_detail = {"code": "eval_environment_unavailable", "message": str(exc)}
+        raise ApiError(
+            409, ErrorCode.CONFLICT, legacy_detail_message(error_detail), error_detail, legacy_detail=error_detail
         ) from exc
     except ValueError as exc:
         raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
@@ -2483,7 +2450,7 @@ async def rerun_failed_evaluation_attempts(
 
     async def admit(sources: list[Any]) -> None:
         await _require_runnable_candidate_reruns(current_user.tenant_name, run, sources, principal=current_user)
-        _require_bulk_action_headroom(
+        require_bulk_action_headroom(
             await _bulk_action_preflight(
                 run, current_user, kind="rerun_failed", count=len(sources), judge=run_judge(run)
             )
@@ -2545,7 +2512,7 @@ async def rejudge_evaluation_attempts(
             candidate_model_ids=[],
             judge_model_ids=[judge.model_id],
         )
-        _require_bulk_action_headroom(
+        require_bulk_action_headroom(
             await _bulk_action_preflight(run, current_user, kind="rejudge", count=len(targets), judge=judge)
         )
 

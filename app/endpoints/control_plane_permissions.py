@@ -34,8 +34,11 @@ def require_resource_scope_for_machine(
     scope: str,
     *,
     admin_scopes: Iterable[str],
+    scope_kind: str = "resource",
 ) -> None:
     """Require a concrete resource scope for machine principals.
+
+    ``scope_kind`` names the scope in the refusal ("Missing required tool scope: …").
 
     Human admins are authorized by the endpoint's tenant-admin guard. Machine
     principals need an explicit resource scope because M2M tokens should not
@@ -46,7 +49,7 @@ def require_resource_scope_for_machine(
     if has_resource_scope_for_machine(current_user, scope, admin_scopes=admin_scopes):
         return
 
-    raise ApiError(403, ErrorCode.PERMISSION_DENIED, f"Missing required resource scope: {scope}")
+    raise ApiError(403, ErrorCode.PERMISSION_DENIED, f"Missing required {scope_kind} scope: {scope}")
 
 
 _SKILL_ADMIN_SCOPES = frozenset({"skills:admin", "skills:*"})

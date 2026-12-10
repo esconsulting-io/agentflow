@@ -15,7 +15,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict
 from pydantic.alias_generators import to_camel
 
-from app.api_errors import ApiError
+from app.api_errors import ApiError, legacy_detail_message
 from app.conversation_access import require_conversation_access
 from app.endpoints.artifact_action_helpers import RequireArtifact, queue_goal_progress_for_artifact_state_actions
 from app.endpoints.artifact_response import ArtifactResponse, artifact_to_response
@@ -273,9 +273,9 @@ async def discard_reviewed_artifact(
             previous=artifact.content if isinstance(artifact.content, dict) else None,
         )
     except ArtifactContentValidationError as exc:
-        raise HTTPException(
-            status_code=400,
-            detail={"message": str(exc), "errors": exc.errors},
+        error_detail = {"message": str(exc), "errors": exc.errors}
+        raise ApiError(
+            400, ErrorCode.BAD_REQUEST, legacy_detail_message(error_detail), error_detail, legacy_detail=error_detail
         ) from exc
     try:
         content_is_canonical = json_values_equal(expected_content, body.expected_content)

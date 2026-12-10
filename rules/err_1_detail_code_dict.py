@@ -1,7 +1,7 @@
 """ERR-1: one error envelope on the wire, built in one place (app.api_errors).
 
 - ERR-1/detail-code-dict: ``detail={"code": ...}`` / ``detail={"error_code": ...}`` dict literals hand-build a second
-  envelope inside ``HTTPException.detail``. Ratchet: existing sites only shrink.
+  envelope inside ``HTTPException.detail``. Blocks: there are none left.
 - ERR-1/error-code-header-read: reading ``X-AgentFlow-Error-Code`` as input. The header is an output copy of the
   envelope code; only the HTTPException adapter in app/asgi.py reads it, to build that envelope.
 """
@@ -52,7 +52,7 @@ RULES = [
         title="hand-built error envelope in HTTPException.detail",
         detector=Visitor(detail_code_dicts),
         fixtures="err_1_detail_code_dict",
-        mode="ratchet",
+        mode="block",
         waivers="none",
         fix="Raise `ApiError(status_code, code, message, details)` from app.api_errors instead of a coded `detail=`.",
         example="app/api_errors.py",

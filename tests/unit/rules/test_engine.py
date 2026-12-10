@@ -208,24 +208,24 @@ def test_allow_comment_waives_engine_rules_and_needs_a_reason() -> None:
     source = textwrap.dedent(
         """
         from fastapi import HTTPException
-        raise HTTPException(400)  # allow[ERR-1/HTTPException]: framework-level 400 kept until the registry lands
-        # allow[ERR-1/HTTPException]: the comment line above also counts
+        raise HTTPException(400)  # allow[ERR-1/generic-code]: framework-level 400 kept until the registry lands
+        # allow[ERR-1/generic-code]: the comment line above also counts
         raise HTTPException(401)
-        raise HTTPException(402)  # allow[ERR-1/HTTPException]
+        raise HTTPException(402)  # allow[ERR-1/generic-code]
         raise HTTPException(403)  # allow[ERR-2/error-frame]: a different rule
-        raise HTTPException(404)  # migration-lint: allow ERR-1/HTTPException legacy pragma form
+        raise HTTPException(404)  # migration-lint: allow ERR-1/generic-code legacy pragma form
         """
     )
     found = sorted(
         (finding.rule, finding.line, "needs a reason" in finding.message)
-        for finding in core.check_file(RULES["ERR-1/HTTPException"], SourceFile("app/x.py", source))
+        for finding in core.check_file(RULES["ERR-1/generic-code"], SourceFile("app/x.py", source))
     )
     assert found == [
-        ("ERR-1/HTTPException", 6, True),
-        ("ERR-1/HTTPException", 7, False),
-        ("ERR-1/HTTPException-waived", 3, False),
-        ("ERR-1/HTTPException-waived", 5, False),
-        ("ERR-1/HTTPException-waived", 8, False),
+        ("ERR-1/generic-code", 6, True),
+        ("ERR-1/generic-code", 7, False),
+        ("ERR-1/generic-code-waived", 3, False),
+        ("ERR-1/generic-code-waived", 5, False),
+        ("ERR-1/generic-code-waived", 8, False),
     ]
 
 
@@ -250,33 +250,33 @@ def test_waived_count_may_rise_only_by_the_base_rules_drop_in_the_same_file() ->
 
 
 def test_new_file_may_take_over_violations_that_left_the_rest_of_the_diff() -> None:
-    rule = RULES["ERR-1/HTTPException"]
-    baseline = {"ERR-1/HTTPException": {"app/old.py": 3, "app/stale.py": 2}}
+    rule = RULES["ERR-1/generic-code"]
+    baseline = {"ERR-1/generic-code": {"app/old.py": 3, "app/stale.py": 2}}
     branch = BranchFiles(new=frozenset({"app/new.py"}), other=frozenset({"app/old.py"}))
 
     # Two guards moved from old.py into a new sibling: the repo total is unchanged, so it passes.
-    split = {"ERR-1/HTTPException": {"app/old.py": 1, "app/new.py": 2, "app/stale.py": 2}}
+    split = {"ERR-1/generic-code": {"app/old.py": 1, "app/new.py": 2, "app/stale.py": 2}}
     moved = core.move_credit(RULES, [rule], baseline, split, branch)
-    assert moved == {"ERR-1/HTTPException": {"app/new.py": 2}}
+    assert moved == {"ERR-1/generic-code": {"app/new.py": 2}}
     assert not core.regressions(split, baseline, [rule], moved)
 
     # Adding one more than moved fails for the excess only.
-    grown = {"ERR-1/HTTPException": {"app/old.py": 1, "app/new.py": 3, "app/stale.py": 2}}
+    grown = {"ERR-1/generic-code": {"app/old.py": 1, "app/new.py": 3, "app/stale.py": 2}}
     moved = core.move_credit(RULES, [rule], baseline, grown, branch)
     assert core.regressions(grown, baseline, [rule], moved) == [(rule, "app/new.py", 3, 2)]
 
     # Headroom in a file the branch does not touch (stale.py, already fixed but not updated) is no credit.
-    untouched = {"ERR-1/HTTPException": {"app/old.py": 3, "app/new.py": 1, "app/stale.py": 0}}
+    untouched = {"ERR-1/generic-code": {"app/old.py": 3, "app/new.py": 1, "app/stale.py": 0}}
     assert core.move_credit(RULES, [rule], baseline, untouched, branch) == {}
 
     # Credit only goes to new files; a modified file cannot absorb another file's drop.
     sideways = BranchFiles(other=frozenset({"app/old.py", "app/stale.py"}))
-    shifted = {"ERR-1/HTTPException": {"app/old.py": 2, "app/stale.py": 3}}
+    shifted = {"ERR-1/generic-code": {"app/old.py": 2, "app/stale.py": 3}}
     assert core.move_credit(RULES, [rule], baseline, shifted, sideways) == {}
 
     # Files outside the rule's scope neither give nor take credit.
     tests_only = BranchFiles(new=frozenset({"tests/new.py"}), other=frozenset({"app/old.py"}))
-    assert core.move_credit(RULES, [rule], baseline, {"ERR-1/HTTPException": {"tests/new.py": 2}}, tests_only) == {}
+    assert core.move_credit(RULES, [rule], baseline, {"ERR-1/generic-code": {"tests/new.py": 2}}, tests_only) == {}
 
 
 def test_a_drop_spent_on_a_waiver_is_not_also_move_credit() -> None:
@@ -535,14 +535,14 @@ def test_ast_grep_rule_matches_structure_and_fills_metavariables(repo: FakeRepo)
 def test_hook_mode_reports_to_claude_with_exit_2(
     repo: FakeRepo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    rules = _family("ERR-1/HTTPException")
+    rules = _family("ERR-1/generic-code")
     core.write_baseline(repo.root / cli.BASELINE, {}, rules)
     _write(repo.root, "app/x.py", "from fastapi import HTTPException\n\ndef f():\n    raise HTTPException(400)\n")
     payload = {"tool_name": "Edit", "tool_input": {"file_path": str(repo.root / "app" / "x.py")}}
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(payload)))
 
     assert _run(repo, "--hook", rules=rules) == 2
-    assert "[ERR-1/HTTPException] app/x.py" in capsys.readouterr().err
+    assert "[ERR-1/generic-code] app/x.py" in capsys.readouterr().err
 
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"tool_input": {"file_path": str(repo.root / "x.md")}})))
     assert _run(repo, "--hook", rules=rules) == 0

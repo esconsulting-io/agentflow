@@ -23,7 +23,7 @@ from pydantic import (
     model_validator,
 )
 
-from app.api_errors import ApiError, api_error_responses, default_error_code
+from app.api_errors import ApiError, api_error_responses, default_error_code, legacy_detail_message
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.llm_errors import _classified_llm_http_detail, sanitize_provider_error
 from app.endpoints.principal_guards import (
@@ -187,6 +187,14 @@ _LLM_CHAT_SOURCE_UNSPECIFIED = "unspecified"
 _LLM_CHAT_COMPLETED_METRIC = "llm.chat.completed"
 _LLM_CHAT_DURATION_METRIC = "llm.chat.duration_ms"
 _LLM_CHAT_HANDLER_DURATION_METRIC = "llm.chat.handler_total_ms"
+
+
+def _classified_llm_api_error(
+    error: BaseException, default_message: str, *, model: str | None, agent_id: str | None
+) -> ApiError:
+    """A 500 for a failed provider call: the classified detail plus the agent, mirrored as ``detail`` verbatim."""
+    detail = _classified_llm_http_detail(error, default_message, model=model) | {"agent_id": agent_id}
+    return ApiError(500, ErrorCode.SERVER_ERROR, legacy_detail_message(detail), detail, legacy_detail=detail)
 
 
 @internal_router.post("/config/validate", response_model=GenerationConfigValidationResponse)
@@ -560,13 +568,17 @@ async def llm_chat(
                 _resolved_model=resolved,
             )
         except _LLM_MODEL_CAPABILITY_ERRORS as e:
-            raise HTTPException(
-                status_code=422,
-                detail={
-                    "error_code": "model_capability_error",
-                    "message": str(e),
-                    "agent_id": agent_id,
-                },
+            error_detail = {
+                "error_code": "model_capability_error",
+                "message": str(e),
+                "agent_id": agent_id,
+            }
+            raise ApiError(
+                422,
+                ErrorCode.REQUEST_INVALID,
+                legacy_detail_message(error_detail),
+                error_detail,
+                legacy_detail=error_detail,
             ) from e
         except _LLM_ENDPOINT_ERRORS as e:
             llm_ms = (time.perf_counter() - llm_start) * 1000.0
@@ -587,10 +599,7 @@ async def llm_chat(
                 outcome="failure",
                 error=e,
             )
-            raise HTTPException(
-                status_code=500,
-                detail=_classified_llm_http_detail(e, "LLM chat request failed", model=model) | {"agent_id": agent_id},
-            ) from e
+            raise _classified_llm_api_error(e, "LLM chat request failed", model=model, agent_id=agent_id) from e
         llm_ms = (time.perf_counter() - llm_start) * 1000.0
 
         content: str | None = result.choices[0].message.content if result.choices else None
@@ -660,24 +669,24 @@ async def llm_chat(
                 _resolved_model=resolved,
             )
         except _LLM_MODEL_CAPABILITY_ERRORS as e:
-            raise HTTPException(
-                status_code=422,
-                detail={
-                    "error_code": "model_capability_error",
-                    "message": str(e),
-                    "agent_id": agent_id,
-                },
+            error_detail = {
+                "error_code": "model_capability_error",
+                "message": str(e),
+                "agent_id": agent_id,
+            }
+            raise ApiError(
+                422,
+                ErrorCode.REQUEST_INVALID,
+                legacy_detail_message(error_detail),
+                error_detail,
+                legacy_detail=error_detail,
             ) from e
         except _LLM_ENDPOINT_ERRORS as e:
             logger.warning(
                 "LLM chat stream setup failed",
                 data={"agent_id": agent_id, "error": str(e), "error_type": type(e).__name__},
             )
-            raise HTTPException(
-                status_code=500,
-                detail=_classified_llm_http_detail(e, "LLM chat stream setup failed", model=model)
-                | {"agent_id": agent_id},
-            ) from e
+            raise _classified_llm_api_error(e, "LLM chat stream setup failed", model=model, agent_id=agent_id) from e
 
         async def normalized_stream():
             call_id = build_call_id("llm_chat")
@@ -899,11 +908,7 @@ async def llm_recommend(
             "LLM recommendation request failed",
             data={"agent_id": agent_id, "error": str(e), "error_type": type(e).__name__},
         )
-        raise HTTPException(
-            status_code=500,
-            detail=_classified_llm_http_detail(e, "LLM recommendation request failed", model=model)
-            | {"agent_id": agent_id},
-        ) from e
+        raise _classified_llm_api_error(e, "LLM recommendation request failed", model=model, agent_id=agent_id) from e
 
     if not result.choices:
         raise ApiError(500, ErrorCode.SERVER_ERROR, "LLM returned no choices for recommendation")
@@ -986,11 +991,7 @@ Rules:
             "LLM autocomplete request failed",
             data={"agent_id": agent_id, "error": str(e), "error_type": type(e).__name__},
         )
-        raise HTTPException(
-            status_code=500,
-            detail=_classified_llm_http_detail(e, "LLM autocomplete request failed", model=model)
-            | {"agent_id": agent_id},
-        ) from e
+        raise _classified_llm_api_error(e, "LLM autocomplete request failed", model=model, agent_id=agent_id) from e
     llm_ms = (time.perf_counter() - llm_start) * 1000.0
 
     completion = (result.choices[0].message.content or "").strip() if result.choices else ""
@@ -2188,17 +2189,15 @@ async def delete_llm_configuration(
     return SuccessResponse(success=True)
 
 
-def _model_access_conflict(error: ModelAccessReferenced) -> HTTPException:
-    return HTTPException(
-        status_code=409,
-        detail={
-            "code": "model_access_referenced",
-            "message": str(error),
-            "agent_ids": error.agent_ids,
-            "agents": error.agents,
-            "model_ids": error.model_ids,
-        },
-    )
+def _model_access_conflict(error: ModelAccessReferenced) -> ApiError:
+    detail = {
+        "code": "model_access_referenced",
+        "message": str(error),
+        "agent_ids": error.agent_ids,
+        "agents": error.agents,
+        "model_ids": error.model_ids,
+    }
+    return ApiError(409, ErrorCode.CONFLICT, legacy_detail_message(detail), detail, legacy_detail=detail)
 
 
 class ResolvedLLMKeyResponse(BaseModel):

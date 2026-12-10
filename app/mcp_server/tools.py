@@ -23,6 +23,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 import mcp_types as types
 
 from app.agent_start_service import execute_agent_chat
+from app.api_errors import ApiError
 from app.endpoints.prompts import _preview_system_prompt_for_agent
 from app.endpoints.shared import BaseAgentRequest, SystemPromptPreviewRequest, get_agent_by_id
 from app.mcp_server.context import AgentMcpRequestContext
@@ -508,7 +509,9 @@ async def _execute_owned_run(
     except UpstreamDelegationError as exc:
         result = {"conversation_id": conversation_id, "error": exc.description, "reconnect": exc.reconnect}
     except HTTPException as exc:
-        detail = exc.detail if isinstance(exc.detail, str) else "The agent could not run this request."
+        # Raises converted from an object ``detail`` keep it as ``legacy_detail``; those still read as the generic text.
+        shown = exc.legacy_detail if isinstance(exc, ApiError) and exc.legacy_detail is not None else exc.detail
+        detail = shown if isinstance(shown, str) else "The agent could not run this request."
         result = {"conversation_id": conversation_id, "error": redact_text(detail, max_chars=1000)}
     except Exception as exc:  # noqa: BLE001 - the run is detached; the client only ever sees a generic failure.
         logger.error(

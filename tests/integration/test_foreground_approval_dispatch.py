@@ -11,6 +11,7 @@ import httpx
 import pytest
 import sqlalchemy as sa
 
+from app.api_errors import ApiError, api_error_handler
 from app.endpoints import (
     approval,
     conversations,
@@ -158,6 +159,7 @@ async def test_foreground_tool_resumes_the_same_approved_call_after_redis_restar
     await database.assign_tool_to_agent(agent_id, str(tool.id))
     await shared.get_agent_registry().invalidate_cache(agent_id)
     app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(execution.router, prefix="/api/v1")
     app.include_router(approval.router, prefix="/api/v1")
     app.include_router(runs.router, prefix="/api/v1")

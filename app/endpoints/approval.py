@@ -9,10 +9,10 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, Security
+from fastapi import APIRouter, Depends, Path, Query, Response, Security
 from pydantic import BaseModel, Field, field_validator
 
-from app.api_errors import ApiError
+from app.api_errors import ApiError, legacy_detail_message
 from app.authorization import CALLER_OWNED, READ_ONLY, TENANT_ADMIN, authorize
 from app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
 from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE, require_tenant_admin_principal
@@ -312,25 +312,29 @@ async def respond_to_approval(
     if outcome == ApprovalDecisionOutcome.REJECTED:
         resolved = await ArtifactService.get_approval_response(approval_id)
         if resolved is None:
-            raise HTTPException(
-                status_code=503,
-                detail={
-                    "code": "approval_resolution_pending",
-                    "message": "The approval decision could not be confirmed. Try again shortly.",
-                },
+            error_detail = {
+                "code": "approval_resolution_pending",
+                "message": "The approval decision could not be confirmed. Try again shortly.",
+            }
+            raise ApiError(
+                503,
+                ErrorCode.SERVICE_UNAVAILABLE,
+                legacy_detail_message(error_detail),
+                error_detail,
+                legacy_detail=error_detail,
             )
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "code": "approval_resolved",
-                "message": "The approval request has already resolved.",
-                "approval_status": resolved.status.value,
-                "approval_wait_ms": None
-                # Execution-stop bounds are available in timeline hydration, not this decision conflict.
-                if resolved.status in {ApprovalStatus.CANCELLED, ApprovalStatus.ORPHANED, ApprovalStatus.TIMEOUT}
-                or resolved.response_time_seconds is None
-                else round(resolved.response_time_seconds * 1000),
-            },
+        error_detail = {
+            "code": "approval_resolved",
+            "message": "The approval request has already resolved.",
+            "approval_status": resolved.status.value,
+            "approval_wait_ms": None
+            # Execution-stop bounds are available in timeline hydration, not this decision conflict.
+            if resolved.status in {ApprovalStatus.CANCELLED, ApprovalStatus.ORPHANED, ApprovalStatus.TIMEOUT}
+            or resolved.response_time_seconds is None
+            else round(resolved.response_time_seconds * 1000),
+        }
+        raise ApiError(
+            409, ErrorCode.CONFLICT, legacy_detail_message(error_detail), error_detail, legacy_detail=error_detail
         )
 
     if outcome == ApprovalDecisionOutcome.ACCEPTED:

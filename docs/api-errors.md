@@ -34,7 +34,8 @@ a description; the OpenAPI document publishes the whole registry, extension code
 `x-error-codes` list of `{code, owner, description}`. A code's value never changes once released.
 
 Generic codes (`bad_request`, `authentication_required`, `permission_denied`, `not_found`, `conflict`,
-`request_invalid`, `rate_limited`, `service_unavailable`, `server_error`) mean only what their HTTP status means. A
+`request_invalid`, `rate_limited`, `service_unavailable`, `server_error`, and `http_410` / `http_415`, the values the
+`HTTPException` adapter always sent for 410 and 415) mean only what their HTTP status means. A
 specific code (`agent_not_found`, `turn_in_flight`, …) is the contract to branch on.
 
 The generic codes are **transitional** (`TRANSITIONAL_GENERIC_CODES`, and `"transitional": true` in
@@ -61,10 +62,16 @@ from framework.error_codes import ErrorCode
 raise ApiError(409, ErrorCode.TOOL_PERMISSION_REVIEW_REQUIRED, "Review the tool permissions before saving.")
 ```
 
-`ApiError(status_code, code, message, details=None, *, headers=None, retryable=None, retry_after_seconds=None)`
+`ApiError(status_code, code, message, details=None, *, headers=None, retryable=None, retry_after_seconds=None,
+legacy_detail=None)`
 accepts only a registered code. To add one, add a member to `ErrorCode` with its owner and description. Do not raise
-`HTTPException`; the `ERR-1/HTTPException` rule only lets existing sites shrink. `ApiError` is an `HTTPException`
+`HTTPException`; the `ERR-1/HTTPException` rule blocks it. `ApiError` is an `HTTPException`
 whose `detail` is the message, so code that catches `HTTPException` still sees it.
+
+`legacy_detail` is transitional and only for raise sites converted from an `HTTPException` whose `detail` was an
+object. It sets the deprecated `detail` mirror to that object verbatim, so those responses keep the exact bytes they
+had; pass the same object as `details` and `legacy_detail_message(detail)` as the message (the message the adapter
+derived: the object's `message`, else its `error`). New code leaves it unset and lets the mirror be generated.
 
 Extensions define their own codes once, at import time, namespaced by their extension id, and raise them through the
 public facade:

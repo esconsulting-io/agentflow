@@ -4,11 +4,11 @@ from copy import deepcopy
 from decimal import Decimal
 from typing import Annotated, Any, cast
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Path
+from fastapi import APIRouter, Depends, Header, Path
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
 from starlette.requests import Request
 
-from app.api_errors import ApiError
+from app.api_errors import ApiError, legacy_detail_message
 from app.authorization import HUMAN_USER, TENANT_ADMIN, authorize
 from app.endpoints import agent_lab as lab, evals
 from app.endpoints.execution_principal import get_execution_principal
@@ -225,7 +225,10 @@ async def validate_evaluation_configuration(
     except EvaluationQuestionSetNotFoundError as exc:
         raise ApiError(404, ErrorCode.NOT_FOUND, f"Evaluation question set '{exc.args[0]}' was not found") from exc
     except EvalEnvironmentError as exc:
-        raise HTTPException(409, detail={"code": "eval_environment_unavailable", "message": str(exc)}) from exc
+        error_detail = {"code": "eval_environment_unavailable", "message": str(exc)}
+        raise ApiError(
+            409, ErrorCode.CONFLICT, legacy_detail_message(error_detail), error_detail, legacy_detail=error_detail
+        ) from exc
     except EvaluationConfigurationConflict as exc:
         raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
     except ValueError as exc:

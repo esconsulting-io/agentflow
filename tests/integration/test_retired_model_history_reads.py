@@ -9,6 +9,7 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import delete, text
 
+from app.api_errors import ApiError, api_error_handler
 from app.endpoints import agent_lab, evaluation_configurations
 from app.middleware.auth0_middleware import get_current_principal
 from framework.database.connection import get_current_tenant, get_database
@@ -25,6 +26,7 @@ RETIRED = "anthropic/claude-sonnet-4-20250514"
 
 def _client(principal, *routers) -> AsyncClient:
     app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
     for router in routers:
         app.include_router(router, prefix="/api/v1")
     app.dependency_overrides[get_current_principal] = lambda: principal

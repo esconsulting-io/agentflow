@@ -19,6 +19,7 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 
+from app.api_errors import ApiError, api_error_handler
 from app.endpoints import conversations as conversation_endpoints
 from app.endpoints.conversations import (
     _build_conversation_stream_snapshot,
@@ -223,6 +224,7 @@ async def _assert_diagnostic_visibility(
         user_id=_OWNER, tenant_name=tenant_name, token_scopes=("agentflow:conversations:debug",)
     )
     app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(conversation_endpoints.router, prefix="/api/v1")
     app.dependency_overrides[conversation_endpoints.get_current_principal] = lambda: principal
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
@@ -357,6 +359,7 @@ async def test_conversation_messages_withhold_historical_child_snapshot_and_keep
 
     principal = authenticated_principal_fixture(user_id=_OWNER, tenant_name=bootstrapped_tenant)
     app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(conversation_endpoints.router, prefix="/api/v1")
     app.dependency_overrides[conversation_endpoints.get_current_principal] = lambda: principal
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:

@@ -23,7 +23,7 @@ from starlette.requests import Request as StarletteRequest
 from typing_extensions import TypedDict
 
 from app import agent_lab_sessions
-from app.api_errors import ApiError
+from app.api_errors import ApiError, legacy_detail_message
 from app.compare_variant_turns import (
     allocate_compare_variant_slots,
     build_chat_variant_run,
@@ -1002,12 +1002,12 @@ async def _switch_conversation_agent_for_turn(
 ) -> ConversationData:
     """Persist the root agent selected for the next user-chat turn."""
     if AgentFactory.inherits_parent_tools(agent_name):
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "error_code": "agent_not_chat_root",
-                "message": f"Agent {agent_name} cannot be selected as a chat root.",
-            },
+        error_detail = {
+            "error_code": "agent_not_chat_root",
+            "message": f"Agent {agent_name} cannot be selected as a chat root.",
+        }
+        raise ApiError(
+            400, ErrorCode.BAD_REQUEST, legacy_detail_message(error_detail), error_detail, legacy_detail=error_detail
         )
     if conversation.agent_id == agent_id:
         return conversation
@@ -1155,11 +1155,7 @@ async def _existing_chat_stream_events(existing_response: dict[str, Any]) -> Asy
 
 def _is_duplicate_user_message_error(exc: HTTPException) -> bool:
     """Identify the duplicate-part error emitted when a retry loses the DB insert race."""
-    return (
-        exc.status_code == 409
-        and isinstance(exc.detail, dict)
-        and exc.detail.get("error_code") == ERROR_CODE_ALREADY_PROCESSED
-    )
+    return isinstance(exc, ApiError) and exc.status_code == 409 and exc.code == ERROR_CODE_ALREADY_PROCESSED
 
 
 async def _existing_chat_turn_response(

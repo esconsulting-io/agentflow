@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock
 import pytest
 import pytest_asyncio
 
+from app.api_errors import ApiError, api_error_handler
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, tenant_context
@@ -232,6 +233,8 @@ async def _catalog_model_argument(workspace: _Workspace, tool_name: str) -> dict
     from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
     app = FastAPI()
+
+    app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(tools_endpoint.router, prefix="/api/v1")
     app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|tenant-admin"),

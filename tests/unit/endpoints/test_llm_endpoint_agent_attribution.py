@@ -20,6 +20,7 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 import pytest
 
+from app.api_errors import ApiError, api_error_handler
 import app.endpoints.llm as llm_endpoint
 from app.middleware.auth0_middleware import get_current_principal, get_current_user
 from framework.billing.usage_recording import _resolve_usage_agent_id
@@ -132,6 +133,7 @@ def failing_llm_service(monkeypatch) -> _RecordingLLMService:
 
 def _client() -> AsyncClient:
     app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(llm_endpoint.router)
     principal = authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|attribution-user"),

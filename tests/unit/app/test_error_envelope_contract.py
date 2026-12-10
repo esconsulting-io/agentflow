@@ -16,7 +16,13 @@ from sqlalchemy.exc import IntegrityError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app import asgi
-from app.api_errors import LEGACY_TOP_LEVEL_FIELDS, ApiError, ApiErrorBody, document_error_codes
+from app.api_errors import (
+    LEGACY_TOP_LEVEL_FIELDS,
+    ApiError,
+    ApiErrorBody,
+    document_error_codes,
+    legacy_detail_message,
+)
 from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred
 from framework.budget.errors import (
@@ -219,3 +225,81 @@ def test_openapi_publishes_the_error_code_registry():
     assert {"bad_request", "not_found", "conflict"} <= transitional
     assert "agent_not_found" not in transitional
     assert asgi.document_error_codes is document_error_codes
+
+
+_DICT_DETAIL = {"code": "approval_resolved", "message": "Already resolved.", "approval_status": "approved"}
+_ERROR_ONLY_DETAIL = {"error": "native_install_not_started", "message": None}
+_HEADER_CODED_DETAIL = {"error_code": "turn_in_flight", "message": "A turn is running.", "run_id": "r1"}
+_HEADER_CODED = {"X-AgentFlow-Error-Code": "turn_in_flight"}
+
+# (HTTPException the site raised, ApiError it raises now): ES-1032 conversions must not change the wire.
+_WIRE_NEUTRAL_CONVERSIONS: dict[str, tuple[Callable[[], HTTPException], Callable[[], ApiError]]] = {
+    "string detail": (
+        lambda: HTTPException(404, "Thing not found"),
+        lambda: ApiError(404, ErrorCode.NOT_FOUND, "Thing not found"),
+    ),
+    "retry-after header": (
+        lambda: HTTPException(503, "Server at streaming capacity", headers={"Retry-After": "1"}),
+        lambda: ApiError(
+            503, ErrorCode.SERVICE_UNAVAILABLE, "Server at streaming capacity", headers={"Retry-After": "1"}
+        ),
+    ),
+    "dict detail": (
+        lambda: HTTPException(409, detail=_DICT_DETAIL),
+        lambda: ApiError(
+            409, ErrorCode.CONFLICT, legacy_detail_message(_DICT_DETAIL), _DICT_DETAIL, legacy_detail=_DICT_DETAIL
+        ),
+    ),
+    "dict detail read through its error key": (
+        lambda: HTTPException(503, detail=_ERROR_ONLY_DETAIL),
+        lambda: ApiError(
+            503,
+            ErrorCode.SERVICE_UNAVAILABLE,
+            legacy_detail_message(_ERROR_ONLY_DETAIL),
+            _ERROR_ONLY_DETAIL,
+            legacy_detail=_ERROR_ONLY_DETAIL,
+        ),
+    ),
+    "code carried in the header": (
+        lambda: HTTPException(409, detail=_HEADER_CODED_DETAIL, headers=_HEADER_CODED),
+        lambda: ApiError(
+            409,
+            ErrorCode.TURN_IN_FLIGHT,
+            legacy_detail_message(_HEADER_CODED_DETAIL),
+            _HEADER_CODED_DETAIL,
+            legacy_detail=_HEADER_CODED_DETAIL,
+        ),
+    ),
+    "410": (lambda: HTTPException(410, "Expired."), lambda: ApiError(410, ErrorCode.GONE, "Expired.")),
+    "415": (
+        lambda: HTTPException(415, "Unsupported file."),
+        lambda: ApiError(415, ErrorCode.UNSUPPORTED_MEDIA_TYPE, "Unsupported file."),
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(_WIRE_NEUTRAL_CONVERSIONS))
+def test_converted_raise_sites_render_exactly_what_their_http_exception_rendered(case):
+    before_factory, after_factory = _WIRE_NEUTRAL_CONVERSIONS[case]
+    before_path, after_path = "/_test/error-contract/before", "/_test/error-contract/after"
+
+    @app.get(before_path)
+    async def _before():
+        raise before_factory()
+
+    @app.get(after_path)
+    async def _after():
+        raise after_factory()
+
+    client = TestClient(app)
+    try:
+        before = client.get(before_path, headers={"X-Request-ID": "wire"})
+        after = client.get(after_path, headers={"X-Request-ID": "wire"})
+    finally:
+        app.router.routes[:] = [
+            route for route in app.router.routes if getattr(route, "path", None) not in {before_path, after_path}
+        ]
+
+    assert after.status_code == before.status_code
+    assert after.content == before.content
+    assert dict(after.headers) == dict(before.headers)

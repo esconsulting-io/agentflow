@@ -94,8 +94,8 @@ def test_model_change_claiming_an_unapplied_effort_is_rejected() -> None:
         _validate(request)
 
     assert excinfo.value.status_code == 400
-    assert excinfo.value.detail["error_code"] == "invalid_chat_configuration_change"
-    assert "reasoning change does not match" in excinfo.value.detail["message"]
+    assert excinfo.value.details["error_code"] == "invalid_chat_configuration_change"
+    assert "reasoning change does not match" in excinfo.value.details["message"]
 
 
 def test_model_change_without_a_model_target_is_rejected() -> None:
@@ -117,7 +117,7 @@ def test_model_change_without_a_model_target_is_rejected() -> None:
         _validate(request)
 
     assert excinfo.value.status_code == 400
-    assert "requires the model this turn applies" in excinfo.value.detail["message"]
+    assert "requires the model this turn applies" in excinfo.value.details["message"]
 
 
 async def test_model_only_transition_persists_structured_omitted_intent(monkeypatch) -> None:

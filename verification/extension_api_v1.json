@@ -928,7 +928,8 @@
     "details:positional_or_keyword?",
     "headers:keyword_only?",
     "retryable:keyword_only?",
-    "retry_after_seconds:keyword_only?"
+    "retry_after_seconds:keyword_only?",
+    "legacy_detail:keyword_only?"
    ]
   },
   "app.extension_api.AuthenticatedPrincipal": {

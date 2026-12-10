@@ -20,7 +20,7 @@ from app.agent_start_service import (
     execute_prepared_run,
     resolve_or_create_conversation,
 )
-from app.api_errors import ApiError
+from app.api_errors import ApiError, legacy_detail_message
 from app.endpoints.agent_lab_dispatch import require_agent_lab_dispatch
 from app.endpoints.chat_preparation import (
     _resolve_automated_turn,
@@ -450,9 +450,13 @@ async def run_tool_directly(
         try:
             require_tool_runtime_enabled(tool.name)
         except ToolExecutionError as exc:
-            raise HTTPException(
-                status_code=403,
-                detail={"error_type": exc.error_type, "message": exc.message, "retryable": False},
+            error_detail = {"error_type": exc.error_type, "message": exc.message, "retryable": False}
+            raise ApiError(
+                403,
+                ErrorCode.PERMISSION_DENIED,
+                legacy_detail_message(error_detail),
+                error_detail,
+                legacy_detail=error_detail,
             ) from exc
         _reject_direct_tool_non_blocking(request)
         try:

@@ -113,7 +113,7 @@ async def test_direct_execution_cannot_switch_stored_user_chat_origin(monkeypatc
         )
 
     assert exc.value.status_code == 409
-    assert exc.value.detail["error_code"] == "conversation_agent_mismatch"
+    assert exc.value.details["error_code"] == "conversation_agent_mismatch"
 
 
 @pytest.mark.parametrize("stored_origin", ["workflow_chat", "agent_lab", "direct_tool_chat", "direct_sub_agent_chat"])
@@ -141,7 +141,7 @@ async def test_user_chat_does_not_switch_workflow_conversation_agent(monkeypatch
         )
 
     assert exc.value.status_code == 409
-    assert exc.value.detail["error_code"] == "conversation_agent_mismatch"
+    assert exc.value.details["error_code"] == "conversation_agent_mismatch"
 
 
 @pytest.mark.parametrize("experiment_id", [None, "different_eval"])
@@ -169,12 +169,12 @@ async def test_experiment_conversation_rejects_continuation_as_read_only(monkeyp
         )
 
     assert exc.value.status_code == 409
-    assert exc.value.detail == {
+    assert exc.value.details == {
         "error_code": "read_only_conversation",
         "message": "Conversation conv_eval123 is read-only.",
         "conversation_id": "conv_eval123",
     }
-    assert exc.value.headers["X-AgentFlow-Error-Code"] == "read_only_conversation"
+    assert exc.value.code == "read_only_conversation"  # sent as X-AgentFlow-Error-Code
 
 
 async def test_switch_conversation_agent_for_turn_persists_selected_agent(monkeypatch):
@@ -207,7 +207,7 @@ async def test_switch_conversation_agent_for_turn_rejects_sub_agent(monkeypatch)
         )
 
     assert exc.value.status_code == 400
-    assert exc.value.detail == {
+    assert exc.value.details == {
         "error_code": "agent_not_chat_root",
         "message": "Agent DefaultSubAgent cannot be selected as a chat root.",
     }
@@ -513,7 +513,7 @@ def test_validate_applied_chat_configuration_changes_rejects_mismatched_model_ta
         )
 
     assert exc.value.status_code == 400
-    assert exc.value.detail["error_code"] == "invalid_chat_configuration_change"
+    assert exc.value.details["error_code"] == "invalid_chat_configuration_change"
 
 
 def test_validate_applied_chat_configuration_changes_rejects_mismatched_reasoning_effort_target():
@@ -542,7 +542,7 @@ def test_validate_applied_chat_configuration_changes_rejects_mismatched_reasonin
         )
 
     assert exc.value.status_code == 400
-    assert exc.value.detail == {
+    assert exc.value.details == {
         "error_code": "invalid_chat_configuration_change",
         "message": "The requested reasoning change does not match the reasoning applied by this turn.",
     }
@@ -611,7 +611,7 @@ def test_validate_applied_chat_configuration_changes_rejects_effort_unsupported_
         )
 
     assert exc.value.status_code == 400
-    assert "is not supported by model" in exc.value.detail["message"]
+    assert "is not supported by model" in exc.value.details["message"]
 
 
 def test_validate_applied_chat_configuration_changes_rejects_unsupported_effort_on_model_switch():
@@ -640,7 +640,7 @@ def test_validate_applied_chat_configuration_changes_rejects_unsupported_effort_
         )
 
     assert exc.value.status_code == 400
-    assert "is not supported by model" in exc.value.detail["message"]
+    assert "is not supported by model" in exc.value.details["message"]
 
 
 def test_validate_applied_chat_configuration_changes_rejects_carried_effort_on_a_non_reasoning_model():
@@ -670,7 +670,7 @@ def test_validate_applied_chat_configuration_changes_rejects_carried_effort_on_a
         )
 
     assert exc.value.status_code == 400
-    assert "is not supported by model 'xai/grok-3'" in exc.value.detail["message"]
+    assert "is not supported by model 'xai/grok-3'" in exc.value.details["message"]
 
 
 def test_validate_applied_chat_configuration_changes_rejects_effort_change_for_non_reasoning_model():
@@ -699,7 +699,7 @@ def test_validate_applied_chat_configuration_changes_rejects_effort_change_for_n
         )
 
     assert exc.value.status_code == 400
-    assert "is not supported by model 'xai/grok-3'" in exc.value.detail["message"]
+    assert "is not supported by model 'xai/grok-3'" in exc.value.details["message"]
 
 
 def test_validate_applied_chat_configuration_changes_rejects_invalid_source_effort():
@@ -728,7 +728,7 @@ def test_validate_applied_chat_configuration_changes_rejects_invalid_source_effo
         )
 
     assert exc.value.status_code == 400
-    assert exc.value.detail["message"] == ("The source reasoning configuration is not supported by the source model.")
+    assert exc.value.details["message"] == ("The source reasoning configuration is not supported by the source model.")
 
 
 def test_validate_applied_chat_configuration_changes_accepts_a_canonical_reasoning_change():
@@ -808,7 +808,7 @@ def test_validate_applied_chat_configuration_changes_rejects_a_canonical_target_
         )
 
     assert exc.value.status_code == 400
-    assert exc.value.detail["message"] == (
+    assert exc.value.details["message"] == (
         "The requested reasoning change does not match the reasoning applied by this turn."
     )
 
@@ -867,7 +867,7 @@ def test_validate_applied_chat_configuration_changes_rejects_missing_previous_ro
         )
 
     assert exc.value.status_code == 409
-    assert exc.value.detail == {
+    assert exc.value.details == {
         "error_code": "conversation_agent_missing",
         "message": "The existing conversation has no root agent to transition from.",
     }
@@ -926,11 +926,11 @@ async def test_continuation_rejects_wrong_agent_scope(monkeypatch):
         )
 
     assert exc.value.status_code == 409
-    assert exc.value.detail["error_code"] == "conversation_agent_mismatch"
-    assert "belongs to agent OtherAgent" in exc.value.detail["message"]
-    assert exc.value.detail["actual_agent_id"] == "OtherAgent"
-    assert exc.value.detail["expected_agent_id"] == "MainAgent"
-    assert exc.value.headers["X-AgentFlow-Error-Code"] == "conversation_agent_mismatch"
+    assert exc.value.details["error_code"] == "conversation_agent_mismatch"
+    assert "belongs to agent OtherAgent" in exc.value.details["message"]
+    assert exc.value.details["actual_agent_id"] == "OtherAgent"
+    assert exc.value.details["expected_agent_id"] == "MainAgent"
+    assert exc.value.code == "conversation_agent_mismatch"  # sent as X-AgentFlow-Error-Code
 
 
 async def test_continuation_rejects_agent_scope_requiring_whitespace_repair(monkeypatch):
@@ -951,9 +951,9 @@ async def test_continuation_rejects_agent_scope_requiring_whitespace_repair(monk
         )
 
     assert exc.value.status_code == 409
-    assert exc.value.detail["error_code"] == "conversation_agent_mismatch"
-    assert "belongs to agent  MainAgent " in exc.value.detail["message"]
-    assert exc.value.headers["X-AgentFlow-Error-Code"] == "conversation_agent_mismatch"
+    assert exc.value.details["error_code"] == "conversation_agent_mismatch"
+    assert "belongs to agent  MainAgent " in exc.value.details["message"]
+    assert exc.value.code == "conversation_agent_mismatch"  # sent as X-AgentFlow-Error-Code
 
 
 async def test_continuation_rejects_unscoped_conversation(monkeypatch):
@@ -974,9 +974,9 @@ async def test_continuation_rejects_unscoped_conversation(monkeypatch):
         )
 
     assert exc.value.status_code == 409
-    assert exc.value.detail["error_code"] == "conversation_agent_mismatch"
-    assert "is not associated with an agent" in exc.value.detail["message"]
-    assert exc.value.headers["X-AgentFlow-Error-Code"] == "conversation_agent_mismatch"
+    assert exc.value.details["error_code"] == "conversation_agent_mismatch"
+    assert "is not associated with an agent" in exc.value.details["message"]
+    assert exc.value.code == "conversation_agent_mismatch"  # sent as X-AgentFlow-Error-Code
 
 
 async def test_continuation_rejects_conversation_missing_agent_scope(monkeypatch):
@@ -997,9 +997,9 @@ async def test_continuation_rejects_conversation_missing_agent_scope(monkeypatch
         )
 
     assert exc.value.status_code == 409
-    assert exc.value.detail["error_code"] == "conversation_agent_mismatch"
-    assert "is not associated with an agent" in exc.value.detail["message"]
-    assert exc.value.headers["X-AgentFlow-Error-Code"] == "conversation_agent_mismatch"
+    assert exc.value.details["error_code"] == "conversation_agent_mismatch"
+    assert "is not associated with an agent" in exc.value.details["message"]
+    assert exc.value.code == "conversation_agent_mismatch"  # sent as X-AgentFlow-Error-Code
 
 
 async def test_continuation_with_unknown_id_raises_404(monkeypatch):
@@ -1160,9 +1160,9 @@ async def test_origin_dedup_rejects_wrong_agent_scope(monkeypatch):
         )
 
     assert exc.value.status_code == 409
-    assert exc.value.detail["error_code"] == "conversation_agent_mismatch"
-    assert "belongs to agent OtherAgent" in exc.value.detail["message"]
-    assert exc.value.headers["X-AgentFlow-Error-Code"] == "conversation_agent_mismatch"
+    assert exc.value.details["error_code"] == "conversation_agent_mismatch"
+    assert "belongs to agent OtherAgent" in exc.value.details["message"]
+    assert exc.value.code == "conversation_agent_mismatch"  # sent as X-AgentFlow-Error-Code
 
 
 async def test_origin_dedup_syncs_managed_access_grants_after_editor_check(monkeypatch):

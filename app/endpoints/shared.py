@@ -8,7 +8,6 @@ import re
 from typing import Annotated, Any, Literal, Self, cast
 import uuid
 
-from fastapi import HTTPException, status
 from pydantic import (
     AfterValidator,
     BaseModel,
@@ -25,7 +24,7 @@ from pydantic import (
 from pydantic.json_schema import SkipJsonSchema
 from pydantic_core import InitErrorDetails
 
-from app.api_errors import AGENTFLOW_ERROR_CODE_HEADER, ApiError
+from app.api_errors import ApiError
 from app.endpoints.principal_guards import (
     MACHINE_PROMPT_BLOCK_SYSTEM_SCOPE,
     is_tenant_admin_principal,
@@ -166,7 +165,7 @@ def conflict_error(
     error_code: str,
     message: str,
     extra: Mapping[str, object] | None = None,
-) -> HTTPException:
+) -> ApiError:
     """Build a 409 carrying ``error_code`` in both the header and JSON detail.
 
     The JSON ``detail`` is an object so SSE/JSON clients read ``error_code``
@@ -177,11 +176,7 @@ def conflict_error(
     detail: dict[str, Any] = {"error_code": error_code, "message": message}
     if extra:
         detail.update(extra)
-    return HTTPException(
-        status_code=status.HTTP_409_CONFLICT,
-        detail=detail,
-        headers={AGENTFLOW_ERROR_CODE_HEADER: error_code},
-    )
+    return ApiError(409, ErrorCode(error_code), message, detail, legacy_detail=detail)
 
 
 REQUEST_ID_LIST_MAX_ITEMS = 50

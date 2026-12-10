@@ -22,6 +22,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 import pytest
 
+from app.api_errors import ApiError, api_error_handler
 from app.endpoints import conversations
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.budget import tenant_budget_context
@@ -1795,6 +1796,7 @@ def test_create_conversation_dedup_requires_editor_for_explicit_empty_context_re
 
 def test_create_conversation_rejects_deduped_wrong_agent_scope():
     app = _build_test_app(_test_user)
+    app.add_exception_handler(ApiError, api_error_handler)  # the body production renders
     client = TestClient(app)
 
     conv = _make_conversation(conversation_id="conv_dedup", agent_id="agent_other", origin_type="workflow_chat")
@@ -1822,6 +1824,7 @@ def test_create_conversation_rejects_deduped_wrong_agent_scope():
 
 def test_create_conversation_rejects_deduped_unscoped_conversation():
     app = _build_test_app(_test_user)
+    app.add_exception_handler(ApiError, api_error_handler)  # the body production renders
     client = TestClient(app)
 
     conv = _make_conversation(conversation_id="conv_dedup", agent_id=None, origin_type="workflow_chat")

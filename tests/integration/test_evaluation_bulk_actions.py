@@ -13,6 +13,7 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import event, text
 
+from app.api_errors import ApiError, api_error_handler
 from app.endpoints import evals as evals_endpoint
 from app.middleware.auth0_middleware import get_current_principal
 from framework.agents import shared_registry
@@ -188,6 +189,7 @@ async def evaluation_harness(funded_processing_tenant, monkeypatch, provider: _S
         user_id=canonical_test_user_id(f"eval-bulk-{uuid4().hex}"), tenant_name=tenant, runtime_budget_context=context
     )
     app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(evals_endpoint.router, prefix="/api/v1")
     app.dependency_overrides[get_current_principal] = lambda: principal
     try:

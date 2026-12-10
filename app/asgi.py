@@ -22,6 +22,7 @@ from app.api_errors import (
     default_error_code,
     document_error_codes,
     document_request_validation_errors,
+    legacy_detail_message,
     request_validation_error_handler,
     retry_after_from_headers,
 )
@@ -152,18 +153,6 @@ app.add_middleware(
 )
 
 
-def _message_from_detail(detail) -> str:
-    if isinstance(detail, str):
-        return detail
-    if isinstance(detail, list):
-        return "Request validation failed"
-    if isinstance(detail, dict):
-        message = detail.get("message") or detail.get("error")
-        if isinstance(message, str):
-            return message
-    return str(detail)
-
-
 app.add_exception_handler(ApiError, api_error_handler)
 app.add_exception_handler(RequestValidationError, request_validation_error_handler)
 
@@ -203,7 +192,7 @@ async def http_exception_handler(request: Request, exc: HTTPException):
         request,
         status_code=exc.status_code,
         code=Headers(headers).get(AGENTFLOW_ERROR_CODE_HEADER) or _adapter_error_code(exc.status_code),
-        message=_message_from_detail(detail),
+        message=legacy_detail_message(detail),
         details=detail if isinstance(detail, dict) else None,
         headers=headers,
         retry_after_seconds=retry_after_from_headers(headers),

@@ -6,8 +6,8 @@ refusal into the HTTP response.
 
 from __future__ import annotations
 
-from fastapi import HTTPException
-
+from app.api_errors import ApiError
+from framework.error_codes import ErrorCode
 from framework.streaming import capacity
 from framework.streaming.capacity import SseSlotLease
 
@@ -19,5 +19,5 @@ async def acquire_sse_slot_or_503(
 ) -> SseSlotLease:
     lease = await capacity.try_acquire_sse_slot(tenant_id=tenant_id, user_id=user_id)
     if lease is None:
-        raise HTTPException(status_code=503, detail="Server at streaming capacity", headers={"Retry-After": "1"})
+        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Server at streaming capacity", headers={"Retry-After": "1"})
     return lease

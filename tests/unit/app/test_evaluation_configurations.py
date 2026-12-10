@@ -220,7 +220,7 @@ def test_direct_validation_surfaces_actionable_failures_without_a_second_preflig
     monkeypatch.setattr(direct.evals, "_require_runnable_evaluation_models", AsyncMock())
     monkeypatch.setattr(direct.EvaluationRunService, "get_judge_request_overrides", AsyncMock(return_value={}))
     monkeypatch.setattr(direct.EvaluationRunService, "create_run", AsyncMock(side_effect=failure))
-    with pytest.raises(direct.HTTPException) as error:
+    with pytest.raises(ApiError) as error:
         asyncio.run(
             direct.validate_evaluation_configuration(
                 request=direct.EvaluationConfigurationValidationRequest(

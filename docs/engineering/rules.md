@@ -55,10 +55,10 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [DATA-5/fk-or-exempt](#data_5_fk_or_exempt) | <entity>_id column without a foreign key | block | script |
 | [DATA-5/lifecycle-flag](#data_5_lifecycle_flag) | is_active/is_deleted/deleted_at lifecycle flag | ratchet | script |
 | [DATA-6/float-money](#data_6_float_money) | money stored as Float | block | script |
-| [ERR-1/detail-code-dict](#err_1_detail_code_dict) | hand-built error envelope in HTTPException.detail | ratchet | visitor |
+| [ERR-1/detail-code-dict](#err_1_detail_code_dict) | hand-built error envelope in HTTPException.detail | block | visitor |
 | [ERR-1/error-code-header-read](#err_1_error_code_header_read) | X-AgentFlow-Error-Code read as input | block | visitor |
 | [ERR-1/generic-code](#err_1_generic_code) | error raised without a specific error code | ratchet | visitor |
-| [ERR-1/HTTPException](#err_1_httpexception) | new HTTPException | ratchet | visitor |
+| [ERR-1/HTTPException](#err_1_httpexception) | HTTPException raised | block | visitor |
 | [ERR-2/error-frame](#err_2_error_frame) | hand-built {"type": "error"} stream frame | block | visitor |
 | [ERR-3/http-error-below-app](#err_3_http_error_below_app) | HTTP error built below the app layer | block | visitor |
 | [ERR-4/engine-hide-parameters](#err_4_engine_hide_parameters) | database engine that puts bound parameters in exception text | block | visitor |
@@ -2543,7 +2543,7 @@ ONE_ROW = text("DELETE FROM journal WHERE id = :id")
 
 ## ERR-1/detail-code-dict: hand-built error envelope in HTTPException.detail
 
-- Mode: ratchet
+- Mode: block
 - Detector: visitor in `rules/err_1_detail_code_dict.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: none
@@ -2673,12 +2673,12 @@ def missing(agent_id: str) -> None:
 
 <a id="err_1_httpexception"></a>
 
-## ERR-1/HTTPException: new HTTPException
+## ERR-1/HTTPException: HTTPException raised
 
-- Mode: ratchet
+- Mode: block
 - Detector: visitor in `rules/err_1_http_exception.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# allow[ERR-1/HTTPException:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Waiver: `# allow[ERR-1/HTTPException:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Do not add HTTPException. Raise `ApiError(status_code, ErrorCode.<CODE>, message, details)` from app.api_errors with a code registered in framework/error_codes.py (the status's generic code, e.g. ErrorCode.NOT_FOUND, keeps the wire unchanged; ERR-1/generic-code then asks for a specific one). Extensions use `define_error_code` from app.extension_api. See docs/api-errors.md.
 - Good example in the tree: `app/endpoints/document_viewer.py:102`
 

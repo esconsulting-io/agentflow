@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
+from app.api_errors import ApiError, api_error_handler
 from app.endpoints import llm
 from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
@@ -1299,6 +1300,7 @@ def test_set_llm_model_availability_returns_unavailable_model_validation_error(m
 @pytest.mark.parametrize("operation", ["availability", "delete", "save", "mode"])
 def test_model_access_removal_returns_agent_reference_conflict(monkeypatch, operation):
     app = _build_test_app()
+    app.add_exception_handler(ApiError, api_error_handler)  # the body production renders
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
     error = ModelAccessReferenced([("agent-a", "Support", "openai/gpt-5.4")], [], None)
@@ -1320,14 +1322,19 @@ def test_model_access_removal_returns_agent_reference_conflict(monkeypatch, oper
         response = client.post("/llm/config", json={"provider": "openai", "allowed_models": []})
 
     assert response.status_code == 409
+    conflict = {
+        "code": "model_access_referenced",
+        "message": str(error),
+        "agent_ids": ["agent-a"],
+        "agents": [{"id": "agent-a", "name": "Support"}],
+        "model_ids": ["openai/gpt-5.4"],
+    }
     assert response.json() == {
-        "detail": {
-            "code": "model_access_referenced",
-            "message": str(error),
-            "agent_ids": ["agent-a"],
-            "agents": [{"id": "agent-a", "name": "Support"}],
-            "model_ids": ["openai/gpt-5.4"],
-        }
+        "code": "conflict",
+        "message": str(error),
+        "details": conflict,
+        "request_id": "unknown",
+        "detail": conflict,
     }
 
 

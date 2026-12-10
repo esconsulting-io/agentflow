@@ -7,15 +7,16 @@ import hashlib
 import json
 from typing import Any
 
-from fastapi import HTTPException, status
+from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 
+from app.api_errors import ApiError, legacy_detail_message
 from app.endpoints.shared import (
-    AGENTFLOW_ERROR_CODE_HEADER,
     ERROR_CODE_TURN_IN_FLIGHT,
     BaseAgentRequest,
     conflict_error,
 )
+from framework.error_codes import ErrorCode
 from framework.json_types import JsonObject
 from framework.services.failed_turn_retry import (
     AcceptedChatTurnTarget,
@@ -181,15 +182,18 @@ def failed_turn_retry_http_error(
             extra=reference,
         )
     if isinstance(error, FailedTurnRetryInputChanged):
-        return HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail={
-                "error_code": ERROR_CODE_ACCEPTED_INPUT_CHANGED,
-                "message": "A retry must repeat the failed turn's request unchanged.",
-                "fields": error.fields,
-                **reference,
-            },
-            headers={AGENTFLOW_ERROR_CODE_HEADER: ERROR_CODE_ACCEPTED_INPUT_CHANGED},
+        error_detail = {
+            "error_code": ERROR_CODE_ACCEPTED_INPUT_CHANGED,
+            "message": "A retry must repeat the failed turn's request unchanged.",
+            "fields": error.fields,
+            **reference,
+        }
+        return ApiError(
+            422,
+            ErrorCode.ACCEPTED_INPUT_CHANGED,
+            legacy_detail_message(error_detail),
+            error_detail,
+            legacy_detail=error_detail,
         )
     return conflict_error(
         error_code=ERROR_CODE_TURN_RECOVERY_REQUIRED,

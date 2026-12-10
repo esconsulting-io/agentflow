@@ -5,13 +5,13 @@ Artifact Endpoints for managing interactive UI component artifacts.
 import json
 from typing import Annotated, Any, Literal, Self
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Request, status
+from fastapi import APIRouter, Body, Depends, Path, Query, Request, status
 from fastapi.responses import Response
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, ValidationError, model_validator
 from pydantic.alias_generators import to_camel
 
-from app.api_errors import ApiError
+from app.api_errors import ApiError, legacy_detail_message
 from app.conversation_access import require_conversation_access
 from app.endpoints.artifact_action_helpers import (
     queue_goal_progress_for_artifact_state_actions as _queue_goal_progress_for_artifact_state_actions,
@@ -198,15 +198,15 @@ def _validate_action_summary(
     try:
         model = schema.model_validate(summary)
     except ValidationError as exc:
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "message": (
-                    f"Summary for action '{action_name}' on artifact type "
-                    f"'{artifact_type}' does not match its declared schema."
-                ),
-                "errors": exc.errors(),
-            },
+        error_detail = {
+            "message": (
+                f"Summary for action '{action_name}' on artifact type "
+                f"'{artifact_type}' does not match its declared schema."
+            ),
+            "errors": exc.errors(),
+        }
+        raise ApiError(
+            400, ErrorCode.BAD_REQUEST, legacy_detail_message(error_detail), error_detail, legacy_detail=error_detail
         ) from exc
     return model.model_dump(mode="json")
 
@@ -369,20 +369,20 @@ async def update_artifact_state(
     except ArtifactContentConflict as exc:
         raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
     except ArtifactStatePermissionError as exc:
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "message": str(exc),
-                "forbidden_keys": exc.forbidden_keys,
-            },
+        error_detail = {
+            "message": str(exc),
+            "forbidden_keys": exc.forbidden_keys,
+        }
+        raise ApiError(
+            400, ErrorCode.BAD_REQUEST, legacy_detail_message(error_detail), error_detail, legacy_detail=error_detail
         ) from exc
     except ArtifactStateValidationError as exc:
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "message": str(exc),
-                "errors": exc.errors,
-            },
+        error_detail = {
+            "message": str(exc),
+            "errors": exc.errors,
+        }
+        raise ApiError(
+            400, ErrorCode.BAD_REQUEST, legacy_detail_message(error_detail), error_detail, legacy_detail=error_detail
         ) from exc
 
     if not artifact:
@@ -510,12 +510,16 @@ async def record_artifact_action(
         except ArtifactContentConflict as exc:
             raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
         except ValidationError as exc:
-            raise HTTPException(
-                status_code=400,
-                detail={
-                    "message": "Form response is invalid",
-                    "errors": exc.errors(include_input=False, include_context=False),
-                },
+            error_detail = {
+                "message": "Form response is invalid",
+                "errors": exc.errors(include_input=False, include_context=False),
+            }
+            raise ApiError(
+                400,
+                ErrorCode.BAD_REQUEST,
+                legacy_detail_message(error_detail),
+                error_detail,
+                legacy_detail=error_detail,
             ) from exc
         except ValueError as exc:
             raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
@@ -669,20 +673,20 @@ async def update_artifact_content(
             expected_updated_at=body.expected_updated_at,
         )
     except ArtifactContentPermissionError as exc:
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "message": str(exc),
-                "forbidden_keys": exc.forbidden_keys,
-            },
+        error_detail = {
+            "message": str(exc),
+            "forbidden_keys": exc.forbidden_keys,
+        }
+        raise ApiError(
+            400, ErrorCode.BAD_REQUEST, legacy_detail_message(error_detail), error_detail, legacy_detail=error_detail
         ) from exc
     except ArtifactContentValidationError as exc:
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "message": str(exc),
-                "errors": exc.errors,
-            },
+        error_detail = {
+            "message": str(exc),
+            "errors": exc.errors,
+        }
+        raise ApiError(
+            400, ErrorCode.BAD_REQUEST, legacy_detail_message(error_detail), error_detail, legacy_detail=error_detail
         ) from exc
     except OptimisticLockError as exc:
         raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc

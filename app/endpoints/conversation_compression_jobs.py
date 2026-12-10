@@ -8,8 +8,7 @@ import hashlib
 import re
 from typing import Any, NotRequired, TypedDict
 
-from fastapi import HTTPException
-
+from app.api_errors import ApiError, legacy_detail_message
 from framework.batch.job_store import (
     ASYNC_JOB_TERMINAL_STATUSES,
     SELF_MANAGED_JOB_MARKER,
@@ -24,6 +23,7 @@ from framework.batch.job_store import (
     mark_failed as mark_batch_job_failed,
     save_results as save_batch_job_results,
 )
+from framework.error_codes import ErrorCode
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
 from framework.json_types import JsonObject
 
@@ -155,11 +155,11 @@ def _manual_compression_running_detail(job_id: str) -> dict[str, Any]:
     }
 
 
-def _manual_compression_running_error(job_id: str, *, message: str | None = None) -> HTTPException:
+def _manual_compression_running_error(job_id: str, *, message: str | None = None) -> ApiError:
     detail = _manual_compression_running_detail(job_id)
     if message is not None:
         detail["message"] = message
-    return HTTPException(status_code=409, detail=detail)
+    return ApiError(409, ErrorCode.CONFLICT, legacy_detail_message(detail), detail, legacy_detail=detail)
 
 
 async def prepare_manual_compression_job(

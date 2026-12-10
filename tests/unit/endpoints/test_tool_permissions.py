@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from fastapi import HTTPException
 import pytest
 
+from app.api_errors import ApiError
 from app.endpoints.tool_permissions import require_tool_scope_for_machine
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture
@@ -25,41 +25,41 @@ def test_require_tool_scope_for_machine_allows_user_principals_without_tool_scop
 
 @pytest.mark.protected_behavior("security-0291")
 def test_require_tool_scope_for_machine_rejects_machine_principals_without_tool_scope() -> None:
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApiError) as exc_info:
         require_tool_scope_for_machine(
             _principal(principal_type="machine", scopes=["agentflow:conversations"]),
             "tools:write",
         )
 
     assert exc_info.value.status_code == 403
-    assert exc_info.value.detail == "Missing required tool scope: tools:write"
+    assert exc_info.value.message == "Missing required tool scope: tools:write"
 
 
 @pytest.mark.protected_behavior("security-0290")
 def test_require_tool_scope_for_machine_rejects_machine_principals_without_scopes() -> None:
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApiError) as exc_info:
         require_tool_scope_for_machine(_principal(principal_type="machine", scopes=[]), "tools:write")
 
     assert exc_info.value.status_code == 403
-    assert exc_info.value.detail == "Missing required tool scope: tools:write"
+    assert exc_info.value.message == "Missing required tool scope: tools:write"
 
 
 @pytest.mark.protected_behavior("security-0288")
 def test_require_tool_scope_for_machine_rejects_agentflow_admin_without_tool_scope() -> None:
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApiError) as exc_info:
         require_tool_scope_for_machine(_principal(principal_type="machine", scopes=["agentflow:admin"]), "tools:write")
 
     assert exc_info.value.status_code == 403
-    assert exc_info.value.detail == "Missing required tool scope: tools:write"
+    assert exc_info.value.message == "Missing required tool scope: tools:write"
 
 
 @pytest.mark.protected_behavior("security-0289")
 def test_require_tool_scope_for_machine_rejects_bare_admin_scope() -> None:
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApiError) as exc_info:
         require_tool_scope_for_machine(_principal(principal_type="machine", scopes=["admin"]), "tools:write")
 
     assert exc_info.value.status_code == 403
-    assert exc_info.value.detail == "Missing required tool scope: tools:write"
+    assert exc_info.value.message == "Missing required tool scope: tools:write"
 
 
 @pytest.mark.protected_behavior("security-0286")

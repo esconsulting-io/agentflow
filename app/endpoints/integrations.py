@@ -27,7 +27,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Request
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.api_errors import ApiError
+from app.api_errors import ApiError, legacy_detail_message
 from app.authorization import TENANT_ADMIN, authorize
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.request_context import set_request_tool_context, set_resolved_request_tool_context
@@ -1174,24 +1174,30 @@ async def install_integration(
             integration_id, current_user.tenant_name, audit_principal=current_user
         )
     except NativeIntegrationAuditUnavailable as exc:
-        raise HTTPException(
-            status_code=503,
-            detail={
-                "error": "native_install_not_started",
-                "message": redact_text(str(exc)),
-            },
+        error_detail = {
+            "error": "native_install_not_started",
+            "message": redact_text(str(exc)),
+        }
+        raise ApiError(
+            503,
+            ErrorCode.SERVICE_UNAVAILABLE,
+            legacy_detail_message(error_detail),
+            error_detail,
+            legacy_detail=error_detail,
         ) from exc
     except NativeIntegrationInstallUnconfirmed as exc:
         await _invalidate_integration_caches_best_effort("unconfirmed native integration install")
-        raise HTTPException(
-            status_code=503,
-            detail={
-                "error": "native_install_unconfirmed",
-                "message": (
-                    "Installation may have completed. Refresh integration status before starting another install."
-                ),
-                "operation_id": exc.operation_id,
-            },
+        error_detail = {
+            "error": "native_install_unconfirmed",
+            "message": ("Installation may have completed. Refresh integration status before starting another install."),
+            "operation_id": exc.operation_id,
+        }
+        raise ApiError(
+            503,
+            ErrorCode.SERVICE_UNAVAILABLE,
+            legacy_detail_message(error_detail),
+            error_detail,
+            legacy_detail=error_detail,
         ) from exc
     except ValueError as exc:
         raise ApiError(400, ErrorCode.BAD_REQUEST, redact_text(str(exc))) from exc

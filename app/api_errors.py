@@ -71,6 +71,22 @@ def legacy_detail(code: str, message: str, details: Mapping[str, Any] | None) ->
     return {"code": code, "error_code": code, "message": message, **details}
 
 
+def legacy_detail_message(detail: object) -> str:
+    """The message an ``HTTPException`` ``detail`` rendered as: the string, or a dict's ``message`` (else ``error``).
+
+    The HTTPException adapter uses it, and so do sites converted from a dict ``detail``, so both say the same thing.
+    """
+    if isinstance(detail, str):
+        return detail
+    if isinstance(detail, list):
+        return "Request validation failed"
+    if isinstance(detail, dict):
+        message = detail.get("message") or detail.get("error")
+        if isinstance(message, str):
+            return message
+    return str(detail)
+
+
 def api_error_content(
     *,
     code: str,
@@ -149,7 +165,9 @@ STATUS_DEFAULT_ERROR_CODES: Mapping[int, ErrorCode] = {
     404: ErrorCode.NOT_FOUND,
     405: ErrorCode.METHOD_NOT_ALLOWED,
     409: ErrorCode.CONFLICT,
+    410: ErrorCode.GONE,
     413: ErrorCode.REQUEST_TOO_LARGE,
+    415: ErrorCode.UNSUPPORTED_MEDIA_TYPE,
     422: ErrorCode.REQUEST_INVALID,
     429: ErrorCode.RATE_LIMITED,
     503: ErrorCode.SERVICE_UNAVAILABLE,
@@ -174,6 +192,10 @@ class ApiError(HTTPException):
 
     It is an ``HTTPException`` whose ``detail`` is the message, so code that catches ``HTTPException`` and reads
     ``status_code``/``detail``/``headers`` keeps working.
+
+    ``legacy_detail`` is deprecated and transitional: it sets the body's deprecated ``detail`` mirror verbatim, for a
+    site converted from ``HTTPException(detail=<dict>)`` whose clients still read that dict. It goes when the mirror
+    does (docs/api-errors.md); a site that moves to a specific code drops it.
     """
 
     def __init__(
@@ -186,6 +208,7 @@ class ApiError(HTTPException):
         headers: Mapping[str, str] | None = None,
         retryable: bool | None = None,
         retry_after_seconds: int | None = None,
+        legacy_detail: Mapping[str, JsonValue] | None = None,
     ):
         if not is_registered_error_code(code):
             raise TypeError(
@@ -198,6 +221,7 @@ class ApiError(HTTPException):
         self.retry_after_seconds = (
             retry_after_seconds if retry_after_seconds is not None else retry_after_from_headers(headers)
         )
+        self.legacy_detail = legacy_detail
 
     @property
     def message(self) -> str:
@@ -230,6 +254,7 @@ async def api_error_handler(request: Request, exc: Exception) -> JSONResponse:
         headers=exc.headers,
         retryable=exc.retryable,
         retry_after_seconds=exc.retry_after_seconds,
+        detail=exc.legacy_detail,
     )
 
 

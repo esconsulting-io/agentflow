@@ -1,4 +1,4 @@
-"""ERR-1/HTTPException: no new ``HTTPException``; errors are ``ApiError`` with a registered code."""
+"""ERR-1/HTTPException: no ``HTTPException``; errors are ``ApiError`` with a registered code."""
 
 from __future__ import annotations
 
@@ -16,8 +16,8 @@ def check(file: SourceFile):
 
 RULE = Rule(
     id="ERR-1/HTTPException",
-    title="new HTTPException",
-    mode="ratchet",
+    title="HTTPException raised",
+    mode="block",
     detector=Visitor(check),
     fix=(
         "Do not add HTTPException. Raise `ApiError(status_code, ErrorCode.<CODE>, message, details)` from "

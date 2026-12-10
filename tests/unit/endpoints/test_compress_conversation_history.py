@@ -351,8 +351,8 @@ async def test_compress_endpoint_rejects_duplicate_summary_before_stream(monkeyp
         )
 
     assert exc_info.value.status_code == 409
-    assert "already running" in exc_info.value.detail["message"]
-    assert exc_info.value.detail["background_job_id"] == "manual_conversation_compression:existing-job"
+    assert "already running" in exc_info.value.details["message"]
+    assert exc_info.value.details["background_job_id"] == "manual_conversation_compression:existing-job"
 
 
 async def test_compress_endpoint_rejects_historical_agent_lab_lane_before_job_creation(monkeypatch):
@@ -613,7 +613,7 @@ async def test_compress_endpoint_creates_durable_job_before_sse_capacity_check(m
     assert call_order == ["create_job", "sse_slot"]
     assert saved_results[0][1][0]["success"] is False
     assert "Server at streaming capacity" in saved_results[0][1][0]["error"]
-    assert failed_jobs == [(saved_results[0][0], "503: Server at streaming capacity")]
+    assert failed_jobs == [(saved_results[0][0], "Server at streaming capacity")]
 
 
 async def test_prepare_manual_compression_job_maps_create_race_to_existing_job(monkeypatch):
@@ -636,8 +636,8 @@ async def test_prepare_manual_compression_job_maps_create_race_to_existing_job(m
         )
 
     assert exc_info.value.status_code == 409
-    assert "already running" in exc_info.value.detail["message"]
-    assert exc_info.value.detail["background_job_id"] == "manual_conversation_compression:existing-job"
+    assert "already running" in exc_info.value.details["message"]
+    assert exc_info.value.details["background_job_id"] == "manual_conversation_compression:existing-job"
 
 
 @pytest.mark.parametrize("deletion", ["deleted", "protected_writes", "requeued"])
@@ -681,8 +681,8 @@ async def test_prepare_manual_compression_job_retries_after_terminal_create_race
         with pytest.raises(HTTPException) as exc_info:
             await request
         assert exc_info.value.status_code == 409
-        assert "cannot yet be replaced" in exc_info.value.detail["message"]
-        assert exc_info.value.detail["background_job_id"] == "manual_conversation_compression:finished-job"
+        assert "cannot yet be replaced" in exc_info.value.details["message"]
+        assert exc_info.value.details["background_job_id"] == "manual_conversation_compression:finished-job"
     assert create_calls == (2 if deletion == "deleted" else 1)
     assert deleted_jobs == ["manual_conversation_compression:finished-job"]
 
@@ -723,7 +723,7 @@ async def test_prepare_manual_compression_job_maps_retry_create_race_to_existing
     assert create_calls == 2
     assert deleted_jobs == ["manual_conversation_compression:finished-job"]
     assert exc_info.value.status_code == 409
-    assert exc_info.value.detail["background_job_id"] == "manual_conversation_compression:racing-job"
+    assert exc_info.value.details["background_job_id"] == "manual_conversation_compression:racing-job"
 
 
 async def test_manual_compaction_loads_the_stored_prompt_under_the_runs_memory_policy(monkeypatch):

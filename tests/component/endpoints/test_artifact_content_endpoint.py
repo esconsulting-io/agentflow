@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.api_errors import ApiError, api_error_handler
 from app.endpoints import (
     artifact_action_helpers,
     artifacts,
@@ -413,6 +414,7 @@ def test_update_artifact_state_does_not_fail_when_goal_progress_enqueue_fails():
 
 def test_update_artifact_state_returns_400_for_server_managed_keys():
     app = _build_test_app(_test_user)
+    app.add_exception_handler(ApiError, api_error_handler)  # the body production renders
     client = TestClient(app)
 
     with (
@@ -433,10 +435,17 @@ def test_update_artifact_state_returns_400_for_server_managed_keys():
         )
 
     assert response.status_code == 400
-    assert response.json()["detail"] == {
+    forbidden = {
         "message": "State keys are server-managed for artifact type 'automation': last_operation.",
         "forbidden_keys": ["last_operation"],
     }
+    body = response.json()
+    assert (body["code"], body["message"], body["details"], body["detail"]) == (
+        "bad_request",
+        forbidden["message"],
+        forbidden,
+        forbidden,
+    )
     update_mock.assert_awaited_once_with(
         artifact_id="art_state_sent",
         state={"last_operation": "pause"},

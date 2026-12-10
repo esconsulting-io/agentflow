@@ -25,6 +25,11 @@ class ErrorCode(StrEnum):
         member.description = description
         return member
 
+    ACCEPTED_INPUT_CHANGED = (
+        "accepted_input_changed",
+        "conversations",
+        "A failed-turn retry must repeat the failed turn's request unchanged.",
+    )
     AGENT_ALWAYS_AVAILABLE = "agent_always_available", "agents", "Example message: ... is always available."
     AGENT_CONFLICT = "agent_conflict", "agents", "The agent change conflicts with the agent's current state."
     AGENT_CYCLE = "agent_cycle", "agents", "The change would make an agent delegate to itself through its sub-agents."
@@ -252,6 +257,11 @@ class ErrorCode(StrEnum):
     )
     DOCUMENT_QUERY_INVALID = "document_query_invalid", "documents", "Example message: ... is required."
     DUPLICATE_IN_FLIGHT = "duplicate_in_flight", "conversations", "The same request is already being processed."
+    GONE = (
+        "http_410",
+        "core",
+        "The resource existed but is no longer available. Transitional: the value is the code HTTP 410 always sent.",
+    )
     GUARDRAIL_BUILT_IN = "guardrail_built_in", "guardrails", "Built-in guardrails cannot be changed."
     GUARDRAIL_INVALID = "guardrail_invalid", "guardrails", "The guardrail definition is invalid."
     GUARDRAIL_NOT_FOUND = "guardrail_not_found", "guardrails", "Example message: Guardrail '...' not found."
@@ -976,10 +986,20 @@ class ErrorCode(StrEnum):
         "Example message: Migrate this historical runtime explicitly before restoring it.",
     )
     TURN_IN_FLIGHT = "turn_in_flight", "conversations", "Another turn is running in this conversation."
+    TURN_RECOVERY_REQUIRED = (
+        "turn_recovery_required",
+        "conversations",
+        "The failed turn must be recovered before it can be retried.",
+    )
     TURN_REGENERATION_REFUSED = (
         "turn_regeneration_refused",
         "turn_operations",
         "Example message: This accepted turn cannot be regenerated.",
+    )
+    UNSUPPORTED_MEDIA_TYPE = (
+        "http_415",
+        "core",
+        "The request's file or content type is not accepted. Transitional: the value is the code HTTP 415 always sent.",
     )
     USER_BUDGET_LIMIT_REACHED = "user_budget_limit_reached", "core", "The caller's monthly LLM budget is reached."
     VALIDATION_ERROR = "validation_error", "core", "A request value is outside what the server accepts."
@@ -1017,12 +1037,14 @@ TRANSITIONAL_GENERIC_CODES: frozenset[ErrorCode] = frozenset(
         ErrorCode.AUTHENTICATION_REQUIRED,
         ErrorCode.BAD_REQUEST,
         ErrorCode.CONFLICT,
+        ErrorCode.GONE,
         ErrorCode.NOT_FOUND,
         ErrorCode.PERMISSION_DENIED,
         ErrorCode.RATE_LIMITED,
         ErrorCode.REQUEST_INVALID,
         ErrorCode.SERVER_ERROR,
         ErrorCode.SERVICE_UNAVAILABLE,
+        ErrorCode.UNSUPPORTED_MEDIA_TYPE,
     }
 )
 

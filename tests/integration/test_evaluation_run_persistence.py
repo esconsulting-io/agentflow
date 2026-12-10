@@ -24,6 +24,7 @@ import pytest
 from sqlalchemy import delete, event, select, text
 
 from app.agent_start_service import _error_info
+from app.api_errors import ApiError, api_error_handler
 from app.endpoints import (
     batches as batches_endpoint,
     cancellation as cancellation_endpoint,
@@ -134,6 +135,7 @@ async def test_individual_question_save_is_authorized_atomic_and_revision_checke
     member = authenticated_principal_fixture(user_id=canonical_test_user_id("question-reader"), tenant_name=tenant)
     caller = {"principal": owner}
     app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(evals_endpoint.router, prefix="/api/v1")
     app.dependency_overrides[get_current_principal] = lambda: caller["principal"]
     sets = "/api/v1/evals/question-sets"
@@ -1516,6 +1518,7 @@ async def test_controlled_failures_stay_distinct_through_api_worker_report_and_r
     monkeypatch.setattr(evals_endpoint, "_validate_run_agent", AsyncMock())
     monkeypatch.setattr(evals_endpoint, "_evaluation_judge_config", AsyncMock(return_value=("judge-agent", _JUDGE)))
     app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(evals_endpoint.router, prefix="/api/v1")
     app.dependency_overrides[evals_endpoint.get_current_principal] = lambda: principal
 
@@ -1943,6 +1946,8 @@ async def test_run_preflight_reports_planned_slots_and_live_admission_headroom(
     )
 
     app = FastAPI()
+
+    app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(evals_endpoint.router)
     app.dependency_overrides[evals_endpoint.get_current_principal] = lambda: principal
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -2572,6 +2577,7 @@ async def test_capped_run_admits_every_candidate_judge_recovery_and_rerun_call_a
         ),
     )
     app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(evals_endpoint.router)
     app.dependency_overrides[evals_endpoint.get_current_principal] = lambda: principal
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -2769,6 +2775,7 @@ async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_
     monkeypatch.setattr(evals_endpoint, "_validate_run_agent", AsyncMock())
     monkeypatch.setattr(evals_endpoint, "_evaluation_judge_config", AsyncMock(return_value=("judge-agent", _JUDGE)))
     app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(evals_endpoint.router, prefix="/api/v1")
     app.dependency_overrides[evals_endpoint.get_current_principal] = lambda: principal
     database = await get_database()
@@ -3137,6 +3144,7 @@ async def test_one_model_compares_reasoning_shapes_and_unrunnable_models_are_ref
     monkeypatch.setattr(evals_endpoint, "get_agent_registry", lambda: registry)
     monkeypatch.setattr(evals_endpoint, "execute_agent_chat", provider_chat)
     app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(evals_endpoint.router, prefix="/api/v1")
     app.dependency_overrides[evals_endpoint.get_current_principal] = lambda: principal
 
@@ -3395,6 +3403,8 @@ async def test_evaluations_are_shared_by_every_user_of_the_tenant(
         return caller["principal"]
 
     app = FastAPI()
+
+    app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(evals_endpoint.router, prefix="/api/v1")
     app.include_router(conversations_endpoint.router, prefix="/api/v1")
     app.dependency_overrides[get_current_principal] = current_principal
@@ -3809,6 +3819,7 @@ async def test_cancelled_run_stops_dispatch_keeps_results_and_survives_worker_re
         user_id=canonical_test_user_id(f"eval-cancel-{uuid4().hex}"), tenant_name=tenant, runtime_budget_context=context
     )
     app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
     for router in (evals_endpoint.router, cancellation_endpoint.router, batches_endpoint.router):
         app.include_router(router, prefix="/api/v1")
     colleague = authenticated_principal_fixture(
@@ -4238,6 +4249,7 @@ async def test_run_detail_reports_each_attempts_own_cost_time_tokens_and_tool_ca
         runtime_budget_context=context,
     )
     app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(evals_endpoint.router, prefix="/api/v1")
     app.dependency_overrides[get_current_principal] = lambda: owner
 

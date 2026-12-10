@@ -8,10 +8,10 @@ import shutil
 import tempfile
 from typing import Any
 
-from fastapi import Depends, File, Form, HTTPException, UploadFile
+from fastapi import Depends, File, Form, UploadFile
 from starlette.responses import StreamingResponse
 
-from app.api_errors import ApiError
+from app.api_errors import ApiError, default_error_code
 from app.authorization import CALLER_OWNED, authorize
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.processors import (
@@ -99,7 +99,7 @@ async def _materialize_uploads(files: list[UploadFile]) -> tuple[list[dict[str, 
                         for full in extracted:
                             paths.append({"path": str(full), "original_name": full.name})
                     except ZipExtractionError as e:
-                        raise HTTPException(status_code=e.status_code, detail=e.detail) from e
+                        raise ApiError(e.status_code, default_error_code(e.status_code), e.detail) from e
                 else:
                     data = await f.read()
                     if not data:

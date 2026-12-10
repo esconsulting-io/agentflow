@@ -4,8 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from fastapi import HTTPException
-
+from app.api_errors import ApiError, legacy_detail_message
 from app.endpoints.shared import (
     BaseAgentRequest,
     ModelChatConfigurationChangeRequest,
@@ -15,6 +14,7 @@ from app.endpoints.shared import (
 )
 from framework.agents.display_name import resolve_agent_display_name
 from framework.database.base import ConversationPartData
+from framework.error_codes import ErrorCode
 from framework.llm.model_registry import get_model_spec
 from framework.llm.reasoning import (
     ReasoningConfig,
@@ -76,13 +76,10 @@ def _applied_reasoning(request: BaseAgentRequest) -> ReasoningConfig:
     return ReasoningConfig(mode="omitted")
 
 
-def _invalid_chat_configuration_change(message: str) -> HTTPException:
-    return HTTPException(
-        status_code=400,
-        detail={
-            "error_code": "invalid_chat_configuration_change",
-            "message": message,
-        },
+def _invalid_chat_configuration_change(message: str) -> ApiError:
+    error_detail = {"error_code": "invalid_chat_configuration_change", "message": message}
+    return ApiError(
+        400, ErrorCode.BAD_REQUEST, legacy_detail_message(error_detail), error_detail, legacy_detail=error_detail
     )
 
 
@@ -95,12 +92,12 @@ def validate_applied_chat_configuration_changes(
 ) -> None:
     """Reject selector provenance that does not match the actual turn target."""
     if root_agent_switch_requested and previous_agent_id is None:
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "error_code": "conversation_agent_missing",
-                "message": "The existing conversation has no root agent to transition from.",
-            },
+        error_detail = {
+            "error_code": "conversation_agent_missing",
+            "message": "The existing conversation has no root agent to transition from.",
+        }
+        raise ApiError(
+            409, ErrorCode.CONFLICT, legacy_detail_message(error_detail), error_detail, legacy_detail=error_detail
         )
 
     root_change = _root_agent_change(request)

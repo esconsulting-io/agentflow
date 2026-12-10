@@ -8,6 +8,7 @@ from alembic.operations import Operations
 import pytest
 import sqlalchemy as sa
 
+from app.api_errors import ApiError, api_error_handler
 from app.endpoints.conversation_principal import resolve_conversation_principal
 from framework.database.connection import get_database
 from tests.fixtures.provider_http import block_external_provider_http  # noqa: F401
@@ -255,6 +256,7 @@ async def test_second_root_wait_survives_worker_and_redis_loss_without_repeating
     await close_funder_runtime()
     await start_funder_runtime()
     app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
     for router in (execution.router, approval.router, conversations.router, runs.router):
         app.include_router(router, prefix="/api/v1")
     app.dependency_overrides[execution.get_current_principal] = lambda: principal

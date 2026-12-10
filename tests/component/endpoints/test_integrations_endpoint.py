@@ -113,6 +113,15 @@ def _error_message(response) -> str:
     return body["message"]
 
 
+def _error_object(response) -> dict:
+    """A coded body whose error carries an object: ``details`` and the deprecated ``detail`` are that object."""
+    body = response.json()
+    assert body["code"] == default_error_code(response.status_code)
+    assert body["message"] == body["details"]["message"]
+    assert body["detail"] == body["details"]
+    return body["details"]
+
+
 def _build_test_app() -> FastAPI:
     app = FastAPI()
     app.add_exception_handler(ApiError, api_error_handler)
@@ -2000,21 +2009,15 @@ def test_native_install_audit_errors_distinguish_unstarted_from_possibly_committ
     response = TestClient(app).post(f"/api/v1/integrations/{_NATIVE_PROVIDER_ID}/install")
     assert response.status_code == 503
     if intent_failed:
-        assert response.json() == {
-            "detail": {
-                "error": "native_install_not_started",
-                "message": "Install was not started because its audit record is unavailable",
-            }
+        assert _error_object(response) == {
+            "error": "native_install_not_started",
+            "message": "Install was not started because its audit record is unavailable",
         }
         invalidation.assert_not_awaited()
     else:
-        assert response.json() == {
-            "detail": {
-                "message": (
-                    "Installation may have completed. Refresh integration status before starting another install."
-                ),
-                "operation_id": operation_id,
-                "error": "native_install_unconfirmed",
-            }
+        assert _error_object(response) == {
+            "message": ("Installation may have completed. Refresh integration status before starting another install."),
+            "operation_id": operation_id,
+            "error": "native_install_unconfirmed",
         }
         invalidation.assert_awaited_once()
