@@ -35,7 +35,6 @@ from framework.database.migration_models import (
     ArtifactInstance,
     Attachment,
     ConversationPart,
-    ConversationRun,
     active_parts_filter,
     visible_message_flag_predicates,
     visible_root_message_part_filter,
@@ -1034,7 +1033,9 @@ class _ConversationPartsMixin(ConversationPartsHost):
             stmt = stmt.limit(limit)
         return stmt
 
-    async def is_visible_feedback_assistant_part(self, conversation_id: str, part_id: str) -> bool:
+    async def is_visible_feedback_assistant_part(
+        self, conversation_id: str, part_id: str, *, session: AsyncSession | None = None
+    ) -> bool:
         """Project only the target turn's root metadata, then reuse canonical timeline grouping."""
         from framework.services.timeline_service import TimelineBuilder
 
@@ -1070,9 +1071,9 @@ class _ConversationPartsMixin(ConversationPartsHost):
             SELECT roots.* FROM roots, bounds WHERE roots.seq>=bounds.first_seq AND roots.seq<bounds.end_seq
             ORDER BY roots.seq, roots.id
         """)
-        async with self.async_session_factory() as session:
+        async with session_scope(self, session) as scoped:
             rows = (
-                await session.execute(statement, {"conversation_id": conversation_id, "part_id": part_id})
+                await scoped.execute(statement, {"conversation_id": conversation_id, "part_id": part_id})
             ).mappings()
             parts = [ConversationPartData(conversation_id=conversation_id, **dict(row)) for row in rows]
         return part_id in TimelineBuilder(parts, []).visible_assistant_part_ids()
@@ -1181,10 +1182,12 @@ class _ConversationPartsMixin(ConversationPartsHost):
         self,
         conversation_id: str,
         parent_call_id: str,
+        *,
+        session: AsyncSession | None = None,
     ) -> dict[str, int]:
         """Count the tool and sub-agent calls made directly in one execution scope, by status, in one query."""
-        async with self.async_session_factory() as session:
-            result = await session.execute(
+        async with session_scope(self, session) as scoped:
+            result = await scoped.execute(
                 select(ConversationPart.status, func.count())
                 .where(
                     ConversationPart.conversation_id == conversation_id,
@@ -1203,6 +1206,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
         part_type: str,
         extra_metadata_contains: dict[str, Any],
         content_limit: int,
+        session: AsyncSession | None = None,
     ) -> dict[str, str | None]:
         """Return the earliest matching active part content for each conversation in one query."""
         if not conversation_ids:
@@ -1210,7 +1214,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
         if content_limit < 1:
             raise ValueError("content_limit must be positive")
 
-        async with self.async_session_factory() as session:
+        async with session_scope(self, session) as scoped:
             ranked_parts = (
                 select(
                     ConversationPart.conversation_id.label("conversation_id"),
@@ -1234,7 +1238,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
                 )
                 .subquery("first_conversation_parts")
             )
-            result = await session.execute(
+            result = await scoped.execute(
                 select(ranked_parts.c.conversation_id, ranked_parts.c.content).where(ranked_parts.c.part_rank == 1)
             )
             return {str(conversation_id): content for conversation_id, content in result.all()}
@@ -1246,6 +1250,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
         *,
         radius: int,
         parent_call_id: str | None = None,
+        session: AsyncSession | None = None,
     ) -> list[ConversationPartData]:
         """Load the visible message parts within ``radius`` positions of any anchor, in one statement.
 
@@ -1293,10 +1298,10 @@ class _ConversationPartsMixin(ConversationPartsHost):
             .order_by(*order)
         )
         try:
-            async with self.async_session_factory() as session:
-                parts = (await session.execute(statement)).scalars().all()
+            async with session_scope(self, session) as scoped:
+                parts = (await scoped.execute(statement)).scalars().all()
                 part_data = [self._conversation_part_to_data(part) for part in parts]
-                return await self._hydrate_trace_phase_payloads(session, part_data)
+                return await self._hydrate_trace_phase_payloads(scoped, part_data)
         except SQLAlchemyError as e:
             e.add_note(
                 f"Failed to load bounded conversation windows conversation_id={conversation_id} "
@@ -1308,6 +1313,8 @@ class _ConversationPartsMixin(ConversationPartsHost):
         self,
         conversation_id: str,
         before_seq: int,
+        *,
+        session: AsyncSession | None = None,
     ) -> ConversationPartData | None:
         """Get the latest visible root user part before ``before_seq``."""
         statement = (
@@ -1324,11 +1331,11 @@ class _ConversationPartsMixin(ConversationPartsHost):
             .limit(1)
         )
         try:
-            async with self.async_session_factory() as session:
-                db_part = (await session.execute(statement)).scalar_one_or_none()
+            async with session_scope(self, session) as scoped:
+                db_part = (await scoped.execute(statement)).scalar_one_or_none()
                 if db_part is None:
                     return None
-                hydrated = await self._hydrate_trace_phase_payloads(session, [self._conversation_part_to_data(db_part)])
+                hydrated = await self._hydrate_trace_phase_payloads(scoped, [self._conversation_part_to_data(db_part)])
                 return hydrated[0]
         except SQLAlchemyError as e:
             e.add_note(f"Failed to get latest root user part before seq {before_seq} in {conversation_id}")
@@ -1342,39 +1349,44 @@ class _ConversationPartsMixin(ConversationPartsHost):
         after_seq: int | None = None,
         newest: bool = False,
         legacy_offset: int = 0,
+        session: AsyncSession | None = None,
     ) -> tuple[list[ConversationPartData], int]:
         """Flat user/assistant message parts in ``seq`` order (unique per conversation) after ``after_seq``, or the
         newest ``limit`` of them; ``total`` counts every visible message."""
         message_filter = and_(ConversationPart.conversation_id == conversation_id, *visible_root_message_part_filter())
         page_filter = message_filter if after_seq is None else and_(message_filter, ConversationPart.seq > after_seq)
         try:
-            async with self.async_session_factory() as session:
-                total = await session.scalar(select(func.count()).select_from(ConversationPart).where(message_filter))
+            async with session_scope(self, session) as scoped:
+                total = await scoped.scalar(select(func.count()).select_from(ConversationPart).where(message_filter))
                 order = ConversationPart.seq.desc() if newest else ConversationPart.seq
                 stmt = with_legacy_offset(
                     select(ConversationPart).where(page_filter).order_by(order).limit(limit), legacy_offset
                 )
-                parts = sorted((await session.execute(stmt)).scalars().all(), key=lambda part: part.seq)
+                parts = sorted((await scoped.execute(stmt)).scalars().all(), key=lambda part: part.seq)
                 return [self._conversation_part_to_data(part) for part in parts], int(total or 0)
         except SQLAlchemyError as e:
             e.add_note(f"Failed to list conversation messages for {conversation_id}")
             raise
 
-    async def count_visible_root_message_parts(self, conversation_id: str) -> int:
+    async def count_visible_root_message_parts(
+        self, conversation_id: str, *, session: AsyncSession | None = None
+    ) -> int:
         """Count active root user/assistant message parts visible to users."""
         message_filter = and_(
             ConversationPart.conversation_id == conversation_id,
             *visible_root_message_part_filter(),
         )
         try:
-            async with self.async_session_factory() as session:
-                total = await session.scalar(select(func.count()).select_from(ConversationPart).where(message_filter))
+            async with session_scope(self, session) as scoped:
+                total = await scoped.scalar(select(func.count()).select_from(ConversationPart).where(message_filter))
                 return int(total or 0)
         except SQLAlchemyError as e:
             e.add_note(f"Failed to count visible conversation messages for {conversation_id}")
             raise
 
-    async def get_conversation_parts_stats(self, conversation_id: str) -> dict[str, Any]:
+    async def get_conversation_parts_stats(
+        self, conversation_id: str, *, session: AsyncSession | None = None
+    ) -> dict[str, Any]:
         """Get aggregate stats for a conversation's active parts in one round-trip.
 
         Stats describe the active conversation view: replaced parts (rows
@@ -1385,10 +1397,10 @@ class _ConversationPartsMixin(ConversationPartsHost):
         only what the user can see.
         """
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped:
                 row = (
                     (
-                        await session.execute(
+                        await scoped.execute(
                             text(
                                 """
                             WITH active AS (
@@ -1532,14 +1544,14 @@ class _ConversationPartsMixin(ConversationPartsHost):
             e.add_note(f"Failed to get conversation parts stats for {conversation_id}")
             raise
 
-    async def has_pending_root_wake(self, conversation_id: str) -> bool:
+    async def has_pending_root_wake(self, conversation_id: str, *, session: AsyncSession | None = None) -> bool:
         # allow[QRY-5/formatted-sql:module-constant]: PENDING_ROOT_WAKE_SQL is a literal module SQL constant
         statement = text("SELECT " + PENDING_ROOT_WAKE_SQL)
-        async with self.async_session_factory() as session:
-            return bool(await session.scalar(statement, {"conversation_id": conversation_id}))
+        async with session_scope(self, session) as scoped:
+            return bool(await scoped.scalar(statement, {"conversation_id": conversation_id}))
 
     async def get_conversation_stream_change_token(
-        self, conversation_id: str, *, recovery_snapshot: str | None = None
+        self, conversation_id: str, *, recovery_snapshot: str | None = None, session: AsyncSession | None = None
     ) -> dict[str, Any] | None:
         """Return cheap scalar fields that change when stream change state may need a refresh."""
 
@@ -1547,10 +1559,10 @@ class _ConversationPartsMixin(ConversationPartsHost):
             ", EXISTS (" + RECOVERY_CHANGE_IDS_SQL + ") AS recovery_changed " if recovery_snapshot is not None else " "
         )
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped:
                 row = (
                     (
-                        await session.execute(
+                        await scoped.execute(
                             text(
                                 "SELECT c.replay_version, c.updated_at, "  # noqa: S608  # QRY-5[module-constant]: RECOVERY_CHANGE_IDS_SQL module constant
                                 "       (SELECT cr.updated_at FROM conversation_runs cr "
@@ -1583,6 +1595,8 @@ class _ConversationPartsMixin(ConversationPartsHost):
         conversation_id: str,
         parent_call_id: str,
         exclude_part_ids: set[str] | None = None,
+        *,
+        session: AsyncSession | None = None,
     ) -> list[ConversationPartData]:
         """Read scoped incoming user messages not yet appended to the conversation.
 
@@ -1590,7 +1604,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
         wait protocol stay excluded so claim recovery never delivers them twice.
         """
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped:
                 stmt = (
                     select(ConversationPart)
                     .where(
@@ -1606,7 +1620,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
                     )
                     .order_by(ConversationPart.seq)
                 )
-                result = await session.execute(stmt)
+                result = await scoped.execute(stmt)
                 parts = result.scalars().all()
                 if exclude_part_ids:
                     parts = [p for p in parts if p.id not in exclude_part_ids]
@@ -1621,6 +1635,8 @@ class _ConversationPartsMixin(ConversationPartsHost):
         after_seq: int,
         trigger_types: frozenset[str],
         exclude_part_ids: set[str] | None = None,
+        *,
+        session: AsyncSession | None = None,
     ) -> list[ConversationPartData]:
         """Root-scope user-authored system events of ``trigger_types`` after ``after_seq``.
 
@@ -1638,7 +1654,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
         if not trigger_types:
             raise ValueError("trigger_types must name at least one deliverable system-event trigger type")
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped:
                 stmt = (
                     select(ConversationPart)
                     .where(
@@ -1651,7 +1667,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
                     )
                     .order_by(ConversationPart.seq)
                 )
-                result = await session.execute(stmt)
+                result = await scoped.execute(stmt)
                 parts = result.scalars().all()
                 if exclude_part_ids:
                     parts = [p for p in parts if p.id not in exclude_part_ids]
@@ -1664,6 +1680,8 @@ class _ConversationPartsMixin(ConversationPartsHost):
         self,
         conversation_id: str,
         id_prefix: str,
+        *,
+        session: AsyncSession | None = None,
     ) -> ConversationPartData | None:
         """Newest part in a conversation whose id starts with ``id_prefix``.
 
@@ -1683,43 +1701,12 @@ class _ConversationPartsMixin(ConversationPartsHost):
             .limit(1)
         )
         try:
-            async with self.async_session_factory() as session:
-                db_part = (await session.execute(statement)).scalars().first()
+            async with session_scope(self, session) as scoped:
+                db_part = (await scoped.execute(statement)).scalars().first()
         except SQLAlchemyError as e:
             e.add_note(f"Failed to read latest conversation part with prefix {id_prefix!r}")
             raise
         return self._conversation_part_to_data(db_part) if db_part is not None else None
-
-    async def get_completed_follow_up_root_call_id(
-        self, conversation_id: str, seed_part_id: str, original_root_call_id: str | None
-    ) -> str | None:
-        """Find one completed final response across the durable attempts of a hidden seed."""
-        attempts = select(ConversationRun.root_call_id).where(
-            ConversationRun.conversation_id == conversation_id,
-            ConversationRun.message_id == seed_part_id,
-        )
-        roots = ConversationPart.root_call_id.in_(attempts)
-        if original_root_call_id is not None:
-            roots = or_(roots, ConversationPart.root_call_id == original_root_call_id)
-        statement = (
-            select(ConversationPart.root_call_id)
-            .where(
-                ConversationPart.conversation_id == conversation_id,
-                ConversationPart.parent_call_id.is_(None),
-                ConversationPart.part_type == AGENT_TEXT_PART_TYPE,
-                ConversationPart.extra_metadata["final_response"].astext == "true",
-                or_(
-                    ConversationPart.status == "completed",
-                    and_(ConversationPart.status.is_(None), ConversationPart.completed_at.is_not(None)),
-                ),
-                active_parts_filter(),
-                roots,
-            )
-            .order_by(ConversationPart.seq.desc(), ConversationPart.id.desc())
-            .limit(1)
-        )
-        async with self.async_session_factory() as session:
-            return (await session.execute(statement)).scalar_one_or_none()
 
     async def get_conversation_part(
         self,

@@ -5,15 +5,18 @@ from __future__ import annotations
 
 from collections.abc import Collection
 
-from sqlalchemy import Select, select
+from sqlalchemy import Select, and_, or_, select
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database._mixin_contract import ConversationCallLookupsHost
 from framework.database.base import (
+    AGENT_TEXT_PART_TYPE,
     ConversationPartData,
 )
 from framework.database.migration_models import (
     ConversationPart,
+    ConversationRun,
     active_parts_filter,
 )
 from framework.logging.enhanced_logger import get_logger
@@ -22,6 +25,7 @@ from framework.services.execution_contract import (
     EXECUTION_RESPONSE_PART_TYPES,
     PENDING_EXECUTION_STATUSES,
 )
+from framework.utils.db_session import session_scope
 
 logger = get_logger()
 
@@ -29,12 +33,14 @@ logger = get_logger()
 class _ConversationCallLookupsMixin(ConversationCallLookupsHost):
     """Conversation-part lookups keyed by call id: execution parts, cached responses, cancellations, sub-agents."""
 
-    async def get_cancelled_call_roots(self, call_ids: list[str]) -> dict[str, tuple[str, str]]:
+    async def get_cancelled_call_roots(
+        self, call_ids: list[str], *, session: AsyncSession | None = None
+    ) -> dict[str, tuple[str, str]]:
         """Resolve registry handles in one narrow query. A reused handle cannot select a conversation."""
         if not call_ids:
             return {}
-        async with self.async_session_factory() as session:
-            result = await session.execute(
+        async with session_scope(self, session) as scoped:
+            result = await scoped.execute(
                 select(ConversationPart.call_id, ConversationPart.conversation_id, ConversationPart.root_call_id)
                 .where(ConversationPart.call_id.in_(call_ids))
                 .distinct()
@@ -56,10 +62,12 @@ class _ConversationCallLookupsMixin(ConversationCallLookupsHost):
                 )
         return roots
 
-    async def get_parts_by_call_id(self, call_id: str) -> list[ConversationPartData]:
+    async def get_parts_by_call_id(
+        self, call_id: str, *, session: AsyncSession | None = None
+    ) -> list[ConversationPartData]:
         """Get parts produced within a given call_id scope ordered by seq ASC."""
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped:
                 stmt = (
                     select(ConversationPart)
                     .where(
@@ -71,7 +79,7 @@ class _ConversationCallLookupsMixin(ConversationCallLookupsHost):
                         ConversationPart.id,
                     )
                 )
-                result = await session.execute(stmt)
+                result = await scoped.execute(stmt)
                 parts = result.scalars().all()
                 return [self._conversation_part_to_data(p) for p in parts]
         except SQLAlchemyError as e:
@@ -85,6 +93,7 @@ class _ConversationCallLookupsMixin(ConversationCallLookupsHost):
         part_types: Collection[str],
         *,
         include_replaced: bool = False,
+        session: AsyncSession | None = None,
     ) -> ConversationPartData | None:
         """Get the part of one of ``part_types`` for a call_id scoped to one conversation.
 
@@ -95,7 +104,7 @@ class _ConversationCallLookupsMixin(ConversationCallLookupsHost):
         arbitrary match.
         """
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped:
                 stmt = (
                     select(ConversationPart)
                     .where(
@@ -112,7 +121,7 @@ class _ConversationCallLookupsMixin(ConversationCallLookupsHost):
                     )
                     .limit(1)
                 )
-                result = await session.execute(stmt)
+                result = await scoped.execute(stmt)
                 part = result.scalar_one_or_none()
                 return self._conversation_part_to_data(part) if part is not None else None
         except SQLAlchemyError as e:
@@ -120,15 +129,15 @@ class _ConversationCallLookupsMixin(ConversationCallLookupsHost):
             raise
 
     async def get_execution_responses_by_cache_id(
-        self, conversation_id: str, cache_id: str
+        self, conversation_id: str, cache_id: str, *, session: AsyncSession | None = None
     ) -> list[ConversationPartData]:
         """Find an issued alias, retaining replacement evidence and detecting ambiguous active owners.
 
         Active rows sort first: two rows suffice to distinguish one active owner,
         multiple active owners, a replaced-only alias, and an alias not yet durable.
         """
-        async with self.async_session_factory() as session:
-            result = await session.execute(
+        async with session_scope(self, session) as scoped:
+            result = await scoped.execute(
                 select(ConversationPart)
                 .where(
                     ConversationPart.conversation_id == conversation_id,
@@ -180,11 +189,13 @@ class _ConversationCallLookupsMixin(ConversationCallLookupsHost):
         conversation_id: str,
         tool_name: str,
         before_seq: int,
+        *,
+        session: AsyncSession | None = None,
     ) -> list[str]:
         """Return the sorted call_ids of finished prior invocations of a named sub-agent."""
         try:
-            async with self.async_session_factory() as session:
-                result = await session.execute(
+            async with session_scope(self, session) as scoped:
+                result = await scoped.execute(
                     self._finished_sub_agent_invocations_stmt(conversation_id, tool_name, before_seq)
                 )
                 return sorted(call_id for call_id in result.scalars() if call_id is not None)
@@ -199,6 +210,7 @@ class _ConversationCallLookupsMixin(ConversationCallLookupsHost):
         before_seq: int,
         *,
         min_seq: int | None = None,
+        session: AsyncSession | None = None,
     ) -> list[ConversationPartData]:
         """Get parts from finished previous invocations of a named sub-agent in a conversation.
 
@@ -208,7 +220,7 @@ class _ConversationCallLookupsMixin(ConversationCallLookupsHost):
         Used to construct scoped sub-agent memory.
         """
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, session) as scoped:
                 sub_agent_stmt = self._finished_sub_agent_invocations_stmt(conversation_id, tool_name, before_seq)
                 # Replaced children are filtered for the same reason as the
                 # replaced invocations.
@@ -228,9 +240,45 @@ class _ConversationCallLookupsMixin(ConversationCallLookupsHost):
                 )
                 if min_seq is not None:
                     children_stmt = children_stmt.where(ConversationPart.seq > min_seq)
-                result = await session.execute(children_stmt)
+                result = await scoped.execute(children_stmt)
                 parts = result.scalars().all()
                 return [self._conversation_part_to_data(p) for p in parts]
         except SQLAlchemyError as e:
             e.add_note(f"Failed to get sub-agent history for {tool_name} in {conversation_id}")
             raise
+
+    async def get_completed_follow_up_root_call_id(
+        self,
+        conversation_id: str,
+        seed_part_id: str,
+        original_root_call_id: str | None,
+        *,
+        session: AsyncSession | None = None,
+    ) -> str | None:
+        """Find one completed final response across the durable attempts of a hidden seed."""
+        attempts = select(ConversationRun.root_call_id).where(
+            ConversationRun.conversation_id == conversation_id,
+            ConversationRun.message_id == seed_part_id,
+        )
+        roots = ConversationPart.root_call_id.in_(attempts)
+        if original_root_call_id is not None:
+            roots = or_(roots, ConversationPart.root_call_id == original_root_call_id)
+        statement = (
+            select(ConversationPart.root_call_id)
+            .where(
+                ConversationPart.conversation_id == conversation_id,
+                ConversationPart.parent_call_id.is_(None),
+                ConversationPart.part_type == AGENT_TEXT_PART_TYPE,
+                ConversationPart.extra_metadata["final_response"].astext == "true",
+                or_(
+                    ConversationPart.status == "completed",
+                    and_(ConversationPart.status.is_(None), ConversationPart.completed_at.is_not(None)),
+                ),
+                active_parts_filter(),
+                roots,
+            )
+            .order_by(ConversationPart.seq.desc(), ConversationPart.id.desc())
+            .limit(1)
+        )
+        async with session_scope(self, session) as scoped:
+            return (await scoped.execute(statement)).scalar_one_or_none()
