@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import String, bindparam, text
 
@@ -18,9 +18,12 @@ from framework.artifacts.child_drafts import (
     withhold_artifact_drafts,
 )
 from framework.database.base import ConversationPartData
-from framework.database.connection import get_async_session, get_database
+from framework.database.connection import get_database, tenant_session_scope
 from framework.json_types import JsonObject
 from framework.models.enums import CACHED_TOOL_RESULT_KEY
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 _PART_PAYLOAD_FIELDS = (
     "content",
@@ -69,7 +72,7 @@ def artifact_control_parts_changed(
 
 
 async def load_artifact_privacy_context(
-    conversation_id: str, *, call_ids: Sequence[str] | None = None
+    conversation_id: str, *, call_ids: Sequence[str] | None = None, session: AsyncSession | None = None
 ) -> ArtifactPrivacyContext:
     """Read narrow visibility facts once, including counterparts omitted from a page or cached summary.
 
@@ -128,8 +131,8 @@ async def load_artifact_privacy_context(
     if call_ids is not None:
         statement = statement.bindparams(bindparam("call_ids", type_=String(), expanding=True))
         parameters["call_ids"] = list(call_ids)
-    async with get_async_session() as session:
-        rows = (await session.execute(statement, parameters)).mappings().all()
+    async with tenant_session_scope(session) as read_session:
+        rows = (await read_session.execute(statement, parameters)).mappings().all()
     return ArtifactPrivacyContext(
         draft_ids=frozenset(row["value"] for row in rows if row["kind"] == "draft"),
         delegated_call_ids=frozenset(row["value"] for row in rows if row["kind"] == "delegated"),

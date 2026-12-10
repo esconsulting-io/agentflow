@@ -27,7 +27,7 @@ from framework.artifacts.custom_renderer import (
     validate_custom_artifact_runtime_data,
 )
 from framework.artifacts.specs import ArtifactContentValidationError
-from framework.database.connection import get_async_session, get_current_tenant, get_database
+from framework.database.connection import get_current_tenant, get_database, tenant_write_scope
 from framework.database.migration_models import ArtifactInstance, ArtifactModel, Conversation, ConversationMarker
 from framework.execution.runtime_scope_keys import canonical_scope_partition
 from framework.identity.principal import AuthenticatedPrincipal
@@ -432,24 +432,26 @@ async def finalize_custom_artifact_draft(
     authoring_context: CustomArtifactAuthoringContext | None = None,
     creation_scope_path: tuple[ScopeRef, ...] = (),
     agent_ids: Sequence[str] = (),
+    session: AsyncSession | None = None,
 ) -> uuid.UUID:
     """Create a catalog row, assign it to ``agent_ids``, and mark its draft saved in one transaction.
 
-    An already-saved draft returns its catalog id unchanged; ``agent_ids`` apply to the first save only.
+    An already-saved draft returns its catalog id unchanged; ``agent_ids`` apply to the first save only. A caller
+    that passes ``session`` runs all of it in its own open transaction and owns the commit.
     """
     if principal is not None and principal.user_id != user_id:
         raise ValueError("Artifact author principal does not match the creator")
-    async with get_async_session() as session, session.begin():
-        draft, state = await _lock_draft(session, draft_id)
+    async with tenant_write_scope(session) as write_session:
+        draft, state = await _lock_draft(write_session, draft_id)
         if state.saved:
-            return await _already_saved_catalog_id(session, state)
-        conversation, metadata = await _lock_authoring_conversation(session, draft, creation_scope_path)
-        context, definition = await _validated_draft_inputs(session, draft, metadata, authoring_context)
+            return await _already_saved_catalog_id(write_session, state)
+        conversation, metadata = await _lock_authoring_conversation(write_session, draft, creation_scope_path)
+        context, definition = await _validated_draft_inputs(write_session, draft, metadata, authoring_context)
 
         # The full selection above verifies the draft partition; only the owner path decides catalog ownership.
         catalog_scope_path = catalog_owner_path(creation_scope_path)
         if catalog_scope_path:
-            await require_catalog_writes_available(session)
+            await require_catalog_writes_available(write_session)
         catalog_id = uuid.uuid4()
         artifact_name = f"custom_artifact_{catalog_id.hex}"
         body = build_custom_artifact_mdx_teaching_prompt(
@@ -459,7 +461,7 @@ async def finalize_custom_artifact_draft(
             example_data=dict(definition.example_data),
             mdx_source=definition.mdx.source,
         )
-        session.add(
+        write_session.add(
             _new_catalog_artifact(
                 catalog_id=catalog_id,
                 artifact_name=artifact_name,
@@ -471,14 +473,14 @@ async def finalize_custom_artifact_draft(
             )
         )
         if catalog_scope_path:
-            await _bind_to_creation_scope(session, catalog_scope_path, catalog_id)
+            await _bind_to_creation_scope(write_session, catalog_scope_path, catalog_id)
 
         if agent_ids:
-            await session.flush()
+            await write_session.flush()
             db = await get_database()
-            await db.lock_active_agents_in_session(session, agent_ids)
+            await db.lock_active_agents_in_session(write_session, agent_ids)
             for agent_id in agent_ids:
-                await db.assign_artifact(agent_id, str(catalog_id), session=session)
+                await db.assign_artifact(agent_id, str(catalog_id), session=write_session)
 
         now = utc_now_aware()
         draft.state = {
@@ -497,7 +499,7 @@ async def finalize_custom_artifact_draft(
         conversation.replay_version += 1
 
         marker_now = utc_now_aware()
-        await session.execute(
+        await write_session.execute(
             update(ConversationMarker)
             .where(ConversationMarker.id == review_marker_id(draft.conversation_id, draft.id))
             .values(state="resolved", resolved_at=marker_now, updated_at=marker_now)
@@ -505,7 +507,7 @@ async def finalize_custom_artifact_draft(
 
         if principal is not None:
             await record_catalog_mutation(
-                session,
+                write_session,
                 principal,
                 action="artifact_type.create",
                 kind="artifact_type",

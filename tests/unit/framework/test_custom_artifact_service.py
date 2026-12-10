@@ -104,10 +104,12 @@ class _Session:
 
 def _patch_session(monkeypatch: pytest.MonkeyPatch, session: _Session) -> None:
     @asynccontextmanager
-    async def _get_async_session():
-        yield session
+    async def _tenant_write_scope(caller_session):
+        assert caller_session is None
+        async with session.begin():
+            yield session
 
-    monkeypatch.setattr(custom_artifact_service, "get_async_session", _get_async_session)
+    monkeypatch.setattr(custom_artifact_service, "tenant_write_scope", _tenant_write_scope)
 
 
 @pytest.mark.parametrize("correct_details", [False, True])

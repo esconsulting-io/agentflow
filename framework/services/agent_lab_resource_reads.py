@@ -1,11 +1,15 @@
 """Read only the source agent's available recommendation resources."""
 
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import text
 
 from framework.services.runtime_resource_catalog import runtime_resource_catalog
+from framework.utils.db_session import session_scope
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 # With `:include_body` false every body reads as ''; the flag binds like any other value.
 _SKILLS_SQL = text("""
@@ -39,12 +43,13 @@ async def get_agent_lab_resource_options(
     agent_id: str,
     *,
     include_body: bool = True,
+    session: "AsyncSession | None" = None,
 ) -> AgentLabResourceCatalog:
     """Keep raw assignment IDs for evidence; return only active, available direct rows for use."""
     params = {"agent_id": agent_id, "include_body": include_body}
-    async with db.async_session_factory() as session:
-        skills = (await session.execute(_SKILLS_SQL, params)).mappings().all()
-        artifacts = (await session.execute(_ARTIFACTS_SQL, params)).mappings().all()
+    async with session_scope(db, session) as read_session:
+        skills = (await read_session.execute(_SKILLS_SQL, params)).mappings().all()
+        artifacts = (await read_session.execute(_ARTIFACTS_SQL, params)).mappings().all()
     return AgentLabResourceCatalog(
         skill_ids={row["assigned_id"] for row in skills},
         artifact_ids={row["assigned_id"] for row in artifacts},

@@ -11,7 +11,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import datetime, timezone
 import json
-from typing import Any, Literal, NotRequired, Sequence, TypedDict, overload
+from typing import TYPE_CHECKING, Any, Literal, NotRequired, Sequence, TypedDict, overload
 import uuid
 
 import sqlalchemy as sa
@@ -74,7 +74,7 @@ from framework.database.base import (
     InternalArtifactPersistenceProjection,
     PendingApprovalPosition,
 )
-from framework.database.connection import get_async_session, get_database
+from framework.database.connection import get_database, tenant_session_scope
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
@@ -91,6 +91,9 @@ from framework.services.artifact_review_markers import artifact_review_marker_pr
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import iso_or_none
 from framework.utils.validation import is_exact_str
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = get_logger()
 
@@ -298,6 +301,7 @@ async def _validate_a2mdx_assets_for_content(
     *,
     conversation_id: str,
     mdx_source: str | None = None,
+    session: "AsyncSession | None" = None,
 ) -> None:
     if artifact_type == CUSTOM_ARTIFACT_DRAFT_TYPE:
         source = content["mdx"]["source"]
@@ -324,9 +328,9 @@ async def _validate_a2mdx_assets_for_content(
             )
     references = a2mdx_asset_references(source, data)
     if references:
-        async with get_async_session() as session:
+        async with tenant_session_scope(session) as read_session:
             await validate_a2mdx_assets(
-                session, references, artifact_type=artifact_type, conversation_id=owner, path_prefix=prefix
+                read_session, references, artifact_type=artifact_type, conversation_id=owner, path_prefix=prefix
             )
 
 
@@ -614,12 +618,14 @@ def _draft_write_scope(conversation_id: str) -> ArtifactAuthoringScope | None:
     return scope
 
 
-async def _draft_publisher_call_id(scope: ArtifactAuthoringScope) -> str | None:
+async def _draft_publisher_call_id(
+    scope: ArtifactAuthoringScope, *, session: "AsyncSession | None" = None
+) -> str | None:
     if not scope.delegated:
         return None
-    async with get_async_session() as session:
+    async with tenant_session_scope(session) as read_session:
         request = (
-            await session.execute(
+            await read_session.execute(
                 sa.text(
                     "SELECT parent_call_id, root_call_id FROM conversation_parts "
                     "WHERE conversation_id = :conversation_id AND call_id = :call_id "

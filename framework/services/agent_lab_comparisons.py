@@ -4,6 +4,7 @@ import asyncio
 from dataclasses import dataclass
 import json
 import secrets
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 from sqlalchemy import and_, cast, func, select, tuple_, update
@@ -33,6 +34,10 @@ from framework.services.agent_lab_recommendations import _response_text
 from framework.services.conversation_service import ConversationService
 from framework.services.tenant_llm_service import resolve_tenant_model
 from framework.utils.datetime_utils import utc_now_aware
+from framework.utils.db_session import session_scope, write_scope
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 COMPARISON_EVENT = "comparison_judgment"
 COMPARISON_TIMEOUT_SECONDS = 90
@@ -61,7 +66,11 @@ class ComparisonInput:
 
 
 async def completed_answer_texts(
-    pairs: list[tuple[str, str]], *, session_id: str, scope_partition_key: str | None
+    pairs: list[tuple[str, str]],
+    *,
+    session_id: str,
+    scope_partition_key: str | None,
+    session: "AsyncSession | None" = None,
 ) -> dict[tuple[str, str], str]:
     """One batched read of latest completed runs and their visible root text; no tool/trace payloads."""
     if not pairs:
@@ -83,9 +92,9 @@ async def completed_answer_texts(
         .subquery()
     )
     db = await get_database()
-    async with db.async_session_factory() as session:
+    async with session_scope(db, session) as read_session:
         rows = (
-            await session.execute(
+            await read_session.execute(
                 select(latest.c.conversation_id, latest.c.message_id, ConversationPart.content)
                 .join(
                     ConversationPart,
@@ -132,13 +141,15 @@ async def read_receipt(session_id: str, receipt_id: str) -> AgentLabComparisonRe
     return receipt
 
 
-async def list_receipts(session_id: str) -> tuple[list[AgentLabComparisonReceipt], bool]:
+async def list_receipts(
+    session_id: str, *, session: "AsyncSession | None" = None
+) -> tuple[list[AgentLabComparisonReceipt], bool]:
     """Project receipts without loading the retained answer evidence on list reads."""
     db = await get_database()
-    async with db.async_session_factory() as session:
+    async with session_scope(db, session) as read_session:
         payloads = (
             (
-                await session.execute(
+                await read_session.execute(
                     select(cast(ConversationPart.content, JSONB)["receipt"])
                     .where(
                         ConversationPart.conversation_id == session_id,
@@ -155,7 +166,9 @@ async def list_receipts(session_id: str) -> tuple[list[AgentLabComparisonReceipt
     return [AgentLabComparisonReceipt.model_validate(value) for value in payloads[:100]], len(payloads) > 100
 
 
-async def _save(receipt: AgentLabComparisonReceipt, evidence: ComparisonInput) -> None:
+async def _save(
+    receipt: AgentLabComparisonReceipt, evidence: ComparisonInput, *, session: "AsyncSession | None" = None
+) -> None:
     receipt = AgentLabComparisonReceipt.model_validate(receipt.model_dump())
     content = json.dumps(
         {
@@ -164,9 +177,9 @@ async def _save(receipt: AgentLabComparisonReceipt, evidence: ComparisonInput) -
         }
     )
     db = await get_database()
-    async with db.async_session_factory() as session:
+    async with write_scope(db, session) as write_session:
         part = (
-            await session.execute(
+            await write_session.execute(
                 select(
                     ConversationPart.conversation_id,
                     ConversationPart.part_type,
@@ -177,8 +190,10 @@ async def _save(receipt: AgentLabComparisonReceipt, evidence: ComparisonInput) -
             )
         ).first()
         if part is None:
-            seq = await ConversationService.reserve_conversation_part_seq_block(receipt.session_id, block_size=1)
-            session.add(
+            seq = await ConversationService.reserve_conversation_part_seq_block(
+                receipt.session_id, block_size=1, session=write_session
+            )
+            write_session.add(
                 ConversationPart(
                     id=receipt.id,
                     conversation_id=receipt.session_id,
@@ -203,7 +218,7 @@ async def _save(receipt: AgentLabComparisonReceipt, evidence: ComparisonInput) -
                 or part.extra_metadata.get("agent_lab_event") != COMPARISON_EVENT
             ):
                 raise ValueError("Comparison receipt identifier conflicts with another record")
-            await session.execute(
+            await write_session.execute(
                 update(ConversationPart)
                 .where(
                     ConversationPart.id == receipt.id,
@@ -211,7 +226,7 @@ async def _save(receipt: AgentLabComparisonReceipt, evidence: ComparisonInput) -
                 )
                 .values(content=content, completed_at=utc_now_aware())
             )
-        await session.execute(
+        await write_session.execute(
             update(Conversation)
             .where(Conversation.id == receipt.session_id)
             .values(
@@ -219,7 +234,6 @@ async def _save(receipt: AgentLabComparisonReceipt, evidence: ComparisonInput) -
                 updated_at=utc_now_aware(),
             )
         )
-        await session.commit()
 
 
 async def compare_answers(

@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 import uuid
 
 import sqlalchemy as sa
@@ -15,6 +15,10 @@ from framework.database.legacy_offset import legacy_offset_sql
 from framework.identity.principal import PrincipalKind
 from framework.json_types import JsonObject
 from framework.plugins.principal_adapter import plugin_principal_type
+from framework.utils.db_session import session_scope, write_scope
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 
 @dataclass(frozen=True)
@@ -81,12 +85,13 @@ async def record_audit_event(
     resource_id: str,
     before: JsonObject | None,
     after: JsonObject | None,
+    session: AsyncSession | None = None,
 ) -> None:
-    """Persist one semantic admin/config mutation event."""
+    """Persist one semantic admin/config mutation event; a caller's ``session`` commits it with its mutation."""
     db = await get_database()
-    async with db.async_session_factory() as session:
+    async with write_scope(db, session) as write_session:
         await record_audit_event_in_session(
-            session,
+            write_session,
             tenant_name=tenant_name,
             actor_user_id=actor_user_id,
             actor_principal_kind=actor_principal_kind,
@@ -96,7 +101,6 @@ async def record_audit_event(
             before=before,
             after=after,
         )
-        await session.commit()
 
 
 async def record_audit_event_in_session(
@@ -147,6 +151,7 @@ async def list_audit_events(
     limit: int = 50,
     after: tuple[datetime, str] | None = None,
     legacy_offset: int = 0,
+    session: AsyncSession | None = None,
 ) -> list[AdminAuditEvent]:
     """Newest events first, after the ``(created_at, id)`` keyset position of the previous page's last event."""
     where_clause, params = _audit_event_filter_clause(resource_type=resource_type, action=action, since=since)
@@ -157,8 +162,8 @@ async def list_audit_events(
         params.update({"after_created_at": after[0], "after_id": after[1]})
 
     db = await get_database()
-    async with db.async_session_factory() as session:
-        result = await session.execute(
+    async with session_scope(db, session) as read_session:
+        result = await read_session.execute(
             sa.text(
                 f"""
                 SELECT id, created_at, tenant_name, actor_user_id, actor_principal_type,
@@ -179,12 +184,13 @@ async def count_audit_events(
     resource_type: str | None = None,
     action: str | None = None,
     since: datetime | None = None,
+    session: AsyncSession | None = None,
 ) -> int:
     where_clause, params = _audit_event_filter_clause(resource_type=resource_type, action=action, since=since)
 
     db = await get_database()
-    async with db.async_session_factory() as session:
-        result = await session.execute(sa.text(f"SELECT COUNT(*) FROM admin_audit_events {where_clause}"), params)  # noqa: S608  # QRY-5[sql-builder]: where_clause comes from _audit_event_filter_clause (fixed clause literals, values bound)
+    async with session_scope(db, session) as read_session:
+        result = await read_session.execute(sa.text(f"SELECT COUNT(*) FROM admin_audit_events {where_clause}"), params)  # noqa: S608  # QRY-5[sql-builder]: where_clause comes from _audit_event_filter_clause (fixed clause literals, values bound)
         return int(result.scalar() or 0)
 
 

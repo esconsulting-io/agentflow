@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -65,6 +67,16 @@ class _FakeSession:
 
     async def rollback(self) -> None:
         self.rollbacks += 1
+
+    @asynccontextmanager
+    async def begin(self) -> AsyncIterator[None]:
+        """An owned transaction commits on a clean exit and rolls back when the block raises."""
+        try:
+            yield
+        except BaseException:
+            await self.rollback()
+            raise
+        await self.commit()
 
 
 class _FakeDB:

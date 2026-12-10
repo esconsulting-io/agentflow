@@ -3,7 +3,7 @@
 import asyncio
 from copy import deepcopy
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import String, func, select, text
 from sqlalchemy.dialects.postgresql import aggregate_order_by
@@ -23,8 +23,12 @@ from framework.services.agent_tool_assignment_service import (
     agent_tool_catalog_from_rows,
 )
 from framework.services.tool_service import ToolData
+from framework.utils.db_session import session_scope
 from framework.utils.loop_local import LoopLocal
 from framework.utils.shared_read import SharedRead
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 _REACHABLE_AGENT_IDS = (
     text("""
@@ -101,23 +105,29 @@ async def load_agent_build_snapshot(db: Any, root_id: str) -> AgentBuildSnapshot
             del inflight[key]
 
 
-async def _read_agent_build_snapshot(db: Any, root_id: str) -> AgentBuildSnapshot:
+async def _read_agent_build_snapshot(
+    db: Any, root_id: str, *, session: "AsyncSession | None" = None
+) -> AgentBuildSnapshot:
     """Three bounded reads on one lease.
 
     REPEATABLE READ prevents a mix of assignment/policy versions across the
     reads. The transaction is released before tool materialization, integration
     availability checks, or prompt/provider work. Dispatch still rechecks live
     authority; this snapshot is owned by one build, never cached across users.
+
+    A caller's ``session`` is joined as is, so its transaction (not a fresh REPEATABLE READ one) bounds the reads.
+    The coalesced ``load_agent_build_snapshot`` serves several waiters and always reads on its own lease.
     """
-    async with db.async_session_factory() as session:
-        # The level rides on BEGIN, so it adds no statement.
-        await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
-        rows = (await session.execute(_AGENT_GRAPH_QUERY, {"root_id": root_id})).all()
+    async with session_scope(db, session) as read_session:
+        if session is None:
+            # The level rides on BEGIN, so it adds no statement.
+            await read_session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+        rows = (await read_session.execute(_AGENT_GRAPH_QUERY, {"root_id": root_id})).all()
         ids = [row.id for row, _children in rows]
         if not ids:
             return AgentBuildSnapshot({}, {}, {}, {}, {}, {}, {})
-        tool_rows = await _load_active_agent_tool_rows(db, ids, session=session, include_catalog=True)
-        knowledge_bases = await db.get_knowledge_bases_by_agent_ids(ids, session=session)
+        tool_rows = await _load_active_agent_tool_rows(db, ids, session=read_session, include_catalog=True)
+        knowledge_bases = await db.get_knowledge_bases_by_agent_ids(ids, session=read_session)
     # Nodes and active edges share one read. Child policy data already belongs
     # to these detached node rows; do not fetch/deserialize it a second time.
     agent_rows = {row.id: row for row, _children in rows}

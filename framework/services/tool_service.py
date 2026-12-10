@@ -43,7 +43,7 @@ from framework.tools.integration_dependencies import (
     normalize_tool_integration_dependencies,
 )
 from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.db_session import session_scope
+from framework.utils.db_session import session_scope, write_scope
 
 logger = get_logger()
 
@@ -753,10 +753,8 @@ class ToolService:
         if session is not None:
             await _replace_archived_tool_row(session, existing, params=params)
         else:
-            async with (await get_database()).async_session_factory() as raw_session:
-                db_session = cast(AsyncSession, raw_session)
-                await _replace_archived_tool_row(db_session, existing, params=params)
-                await db_session.commit()
+            async with write_scope(await get_database(), session) as write_session:
+                await _replace_archived_tool_row(write_session, existing, params=params)
 
         revived = await ToolService.get_tool(tool_id, session=session)
         if revived is None or revived.archived_at is not None:
@@ -958,12 +956,9 @@ class ToolService:
             await ToolService._insert_tool_row(session, tool)
             return True
 
-        db = await get_database()
-        async with db.async_session_factory() as raw_session:
-            db_session = cast(AsyncSession, raw_session)
-            await acquire_locks(db_session, [tool_lock_key(tool.name)])
-            await ToolService._insert_tool_row(db_session, tool)
-            await db_session.commit()
+        async with write_scope(await get_database(), session) as write_session:
+            await acquire_locks(write_session, [tool_lock_key(tool.name)])
+            await ToolService._insert_tool_row(write_session, tool)
         return True
 
     @staticmethod
@@ -1048,8 +1043,8 @@ class ToolService:
         if for_update:
             raise ValueError("Locking a tool requires a caller-owned session")
 
-        async with (await get_database()).async_session_factory() as raw_session:
-            return await ToolService._get_tool_in_session(cast(AsyncSession, raw_session), tool_id)
+        async with session_scope(await get_database(), session) as read_session:
+            return await ToolService._get_tool_in_session(read_session, tool_id)
 
     @staticmethod
     async def _get_tool_in_session(session: AsyncSession, tool_id: str, *, for_update: bool = False) -> ToolData | None:
@@ -1081,9 +1076,9 @@ class ToolService:
         if session is not None:
             return await ToolService._get_tool_by_name_in_session(session, name, include_archived=include_archived)
 
-        async with (await get_database()).async_session_factory() as raw_session:
+        async with session_scope(await get_database(), session) as read_session:
             return await ToolService._get_tool_by_name_in_session(
-                cast(AsyncSession, raw_session),
+                read_session,
                 name,
                 include_archived=include_archived,
             )
@@ -1126,7 +1121,9 @@ class ToolService:
             return [ToolService._row_to_tool_data(row) for row in result.fetchall()]
 
     @staticmethod
-    async def record_runtime_load_results(observations: list[tuple[ToolData, bool]]) -> None:
+    async def record_runtime_load_results(
+        observations: list[tuple[ToolData, bool]], *, session: AsyncSession | None = None
+    ) -> None:
         """Update changed diagnostics in one write; an older loader cannot mark a newer revision."""
         changes = []
         for row, failed in observations:
@@ -1141,8 +1138,8 @@ class ToolService:
         if not changes:
             return
         db = await get_database()
-        async with db.async_session_factory() as session:
-            await session.execute(
+        async with write_scope(db, session) as write_session:
+            await write_session.execute(
                 sa.text("""
                 UPDATE tools t SET extra_metadata = CASE WHEN r.failed THEN
                     t.extra_metadata || jsonb_build_object('runtime_load_failed_revision', r.revision)
@@ -1154,7 +1151,6 @@ class ToolService:
             """),
                 {"changes": json.dumps(changes)},
             )
-            await session.commit()
 
     @staticmethod
     async def list_catalog_metadata(
@@ -1225,12 +1221,12 @@ class ToolService:
         return [tools_by_name[name] for name in tool_names if name in tools_by_name]
 
     @staticmethod
-    async def list_tools_by_ids(tool_ids: list[str]) -> list[ToolData]:
+    async def list_tools_by_ids(tool_ids: list[str], *, session: AsyncSession | None = None) -> list[ToolData]:
         """Return the available, unarchived tools of an exact, ordered selection."""
         if not tool_ids:
             return []
-        async with (await get_database()).async_session_factory() as session:
-            result = await session.execute(
+        async with session_scope(await get_database(), session) as read_session:
+            result = await read_session.execute(
                 sa.text(
                     "SELECT * FROM tools WHERE id = ANY(CAST(:tool_ids AS uuid[])) "
                     "AND available = true AND archived_at IS NULL"
@@ -1274,11 +1270,8 @@ class ToolService:
 
         if session is not None:
             return await execute(session)
-        async with (await get_database()).async_session_factory() as raw_session:
-            db_session = cast(AsyncSession, raw_session)
-            updated = await execute(db_session)
-            await db_session.commit()
-            return updated
+        async with write_scope(await get_database(), session) as write_session:
+            return await execute(write_session)
 
     @staticmethod
     async def set_tool_approval_config(
@@ -1330,11 +1323,8 @@ class ToolService:
 
         if session is not None:
             return await execute(session)
-        async with (await get_database()).async_session_factory() as raw_session:
-            db_session = cast(AsyncSession, raw_session)
-            updated = await execute(db_session)
-            await db_session.commit()
-            return updated
+        async with write_scope(await get_database(), session) as write_session:
+            return await execute(write_session)
 
     @staticmethod
     async def set_tool_argument_settings(
@@ -1520,14 +1510,8 @@ class ToolService:
             logger.info(f"Updated tool '{tool.name}'")
             return await ToolService.get_tool(tool_id, session=session)
 
-        async with (await get_database()).async_session_factory() as raw_session:
-            db_session = cast(AsyncSession, raw_session)
-            try:
-                await execute_update(db_session)
-            except RuntimeError:
-                await db_session.rollback()
-                raise
-            await db_session.commit()
+        async with write_scope(await get_database(), session) as write_session:
+            await execute_update(write_session)
         logger.info(f"Updated tool '{tool.name}'")
         return await ToolService.get_tool(tool_id)
 
@@ -1591,10 +1575,10 @@ class ToolService:
         return True
 
     @staticmethod
-    async def count_active_assignments(tool_id: str) -> int:
+    async def count_active_assignments(tool_id: str, *, session: AsyncSession | None = None) -> int:
         """Count active agent assignments for a tool ID."""
-        async with (await get_database()).async_session_factory() as session:
-            result = await session.execute(
+        async with session_scope(await get_database(), session) as read_session:
+            result = await read_session.execute(
                 sa.text(
                     "SELECT COUNT(*) FROM agent_tools WHERE tool_id = CAST(:tool_id AS uuid) AND archived_at IS NULL"
                 ),

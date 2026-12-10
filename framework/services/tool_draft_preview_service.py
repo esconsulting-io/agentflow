@@ -3,7 +3,7 @@
 import asyncio
 from datetime import timedelta
 import json
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 from uuid import UUID
 
 from sqlalchemy import select
@@ -22,6 +22,10 @@ from framework.tools.sandbox.channel import SandboxWorkerTimeoutError
 from framework.tools.sandbox.deno_executor import DenoSandboxExecutor
 from framework.tools.sandbox.host_bridge import SandboxHostBridge, SandboxHostContext
 from framework.utils.datetime_utils import utc_now_aware
+from framework.utils.db_session import write_scope
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 
 class _PreviewHostBridge(SandboxHostBridge):
@@ -107,7 +111,11 @@ async def execute_preview(
     export_name: str,
     param_names: list[str],
 ) -> ToolDraftPreviewReceipt:
-    """The API owns source/argument review; this service owns claim, sandbox and durable receipt."""
+    """The API owns source/argument review; this service owns claim, sandbox and durable receipt.
+
+    The claim commits before the sandbox runs, so a concurrent request sees the running preview, and the result
+    commits in a second transaction. Each transaction is its own helper.
+    """
     if not principal_is_tenant_admin(principal):
         raise PermissionError("Tenant admin permission is required to preview tool code")
     request_hash = canonical_json_hash(
@@ -117,64 +125,18 @@ async def execute_preview(
             "timeout_seconds": timeout_seconds,
         }
     )
-    db = await get_database()
-    async with db.async_session_factory() as session, session.begin():
-        draft = await lock_catalog_draft(session, draft_id, "tool", content)
-        part = await session.scalar(
-            select(ConversationPart).where(
-                ConversationPart.id == _receipt_id(draft_id, request_id),
-                ConversationPart.conversation_id == draft.conversation_id,
-            )
-        )
-        if part is not None:
-            previous = _receipt(part, draft_id)
-            if previous.request_sha256 != request_hash:
-                raise CatalogDraftError(
-                    "This preview request identifier was already used with different arguments or code"
-                )
-            if previous.status == "running" and utc_now_aware() > previous.started_at + timedelta(seconds=60):
-                previous.status, previous.error = "interrupted", "This preview was interrupted. Start a new preview."
-                previous.completed_at = utc_now_aware()
-                current = draft.state.get("preview")
-                await _store(
-                    session,
-                    draft,
-                    previous,
-                    latest=current is not None and current.get("request_id") == str(request_id),
-                )
-            return previous
-        if draft.state.get("created"):
-            raise CatalogDraftError("Preview the draft before registering it")
-        previous = draft.state.get("preview")
-        if previous is not None:
-            previous = ToolDraftPreviewReceipt.model_validate(previous)
-            if (
-                previous.status == "running"
-                and previous.permission_review_fingerprint == permission_review_fingerprint
-                and utc_now_aware() < previous.started_at + timedelta(seconds=60)
-            ):
-                raise CatalogDraftError("A preview is already running for this draft")
-        if previous is not None:
-            await ConversationService.add_system_event_part(
-                conversation_id=cast(str, draft.conversation_id),
-                part_id=_receipt_id(draft_id, previous.request_id),
-                content=previous.model_dump_json(),
-                extra_metadata={"ui_hidden": True, "show_in_history": False, "tool_draft_preview": draft_id},
-                session=session,
-            )
-        receipt = ToolDraftPreviewReceipt(
-            content_hash=canonical_json_hash(content),
-            request_id=request_id,
-            draft_id=draft_id,
-            actor_user_id=principal.user_id,
-            permission_review_fingerprint=permission_review_fingerprint,
-            request_sha256=request_hash,
-            status="running",
-            started_at=utc_now_aware(),
-            timeout_seconds=timeout_seconds,
-            arguments_preview=_preview(arguments, 4096),
-        )
-        await _store(session, draft, receipt, latest=True)
+    receipt, replayed = await _claim_preview(
+        draft_id=draft_id,
+        principal=principal,
+        request_id=request_id,
+        permission_review_fingerprint=permission_review_fingerprint,
+        arguments=arguments,
+        timeout_seconds=timeout_seconds,
+        content=content,
+        request_hash=request_hash,
+    )
+    if replayed:
+        return receipt
     bridge = _PreviewHostBridge(
         SandboxHostContext(tool_name=content["name"], tenant_id=principal.tenant_name),
         event_loop=asyncio.get_running_loop(),
@@ -201,11 +163,100 @@ async def execute_preview(
     except SandboxWorkerTimeoutError:
         receipt.status, receipt.error = "failed", "The preview exceeded its execution time limit"
     receipt.completed_at = utc_now_aware()
-    async with db.async_session_factory() as session, session.begin():
-        draft = await session.scalar(select(ArtifactInstance).where(ArtifactInstance.id == draft_id).with_for_update())
+    return await _complete_preview(draft_id=draft_id, request_id=request_id, content=content, receipt=receipt)
+
+
+async def _claim_preview(
+    *,
+    draft_id: str,
+    principal: AuthenticatedPrincipal,
+    request_id: UUID,
+    permission_review_fingerprint: str,
+    arguments: dict[str, Any],
+    timeout_seconds: int,
+    content: dict[str, Any],
+    request_hash: str,
+    session: "AsyncSession | None" = None,
+) -> tuple[ToolDraftPreviewReceipt, bool]:
+    """Claim the draft for a running preview; ``True`` when ``request_id`` already has a receipt to return."""
+    db = await get_database()
+    async with write_scope(db, session) as write_session:
+        draft = await lock_catalog_draft(write_session, draft_id, "tool", content)
+        part = await write_session.scalar(
+            select(ConversationPart).where(
+                ConversationPart.id == _receipt_id(draft_id, request_id),
+                ConversationPart.conversation_id == draft.conversation_id,
+            )
+        )
+        if part is not None:
+            previous = _receipt(part, draft_id)
+            if previous.request_sha256 != request_hash:
+                raise CatalogDraftError(
+                    "This preview request identifier was already used with different arguments or code"
+                )
+            if previous.status == "running" and utc_now_aware() > previous.started_at + timedelta(seconds=60):
+                previous.status, previous.error = "interrupted", "This preview was interrupted. Start a new preview."
+                previous.completed_at = utc_now_aware()
+                current = draft.state.get("preview")
+                await _store(
+                    write_session,
+                    draft,
+                    previous,
+                    latest=current is not None and current.get("request_id") == str(request_id),
+                )
+            return previous, True
+        if draft.state.get("created"):
+            raise CatalogDraftError("Preview the draft before registering it")
+        previous = draft.state.get("preview")
+        if previous is not None:
+            previous = ToolDraftPreviewReceipt.model_validate(previous)
+            if (
+                previous.status == "running"
+                and previous.permission_review_fingerprint == permission_review_fingerprint
+                and utc_now_aware() < previous.started_at + timedelta(seconds=60)
+            ):
+                raise CatalogDraftError("A preview is already running for this draft")
+        if previous is not None:
+            await ConversationService.add_system_event_part(
+                conversation_id=cast(str, draft.conversation_id),
+                part_id=_receipt_id(draft_id, previous.request_id),
+                content=previous.model_dump_json(),
+                extra_metadata={"ui_hidden": True, "show_in_history": False, "tool_draft_preview": draft_id},
+                session=write_session,
+            )
+        receipt = ToolDraftPreviewReceipt(
+            content_hash=canonical_json_hash(content),
+            request_id=request_id,
+            draft_id=draft_id,
+            actor_user_id=principal.user_id,
+            permission_review_fingerprint=permission_review_fingerprint,
+            request_sha256=request_hash,
+            status="running",
+            started_at=utc_now_aware(),
+            timeout_seconds=timeout_seconds,
+            arguments_preview=_preview(arguments, 4096),
+        )
+        await _store(write_session, draft, receipt, latest=True)
+    return receipt, False
+
+
+async def _complete_preview(
+    *,
+    draft_id: str,
+    request_id: UUID,
+    content: dict[str, Any],
+    receipt: ToolDraftPreviewReceipt,
+    session: "AsyncSession | None" = None,
+) -> ToolDraftPreviewReceipt:
+    """Retain a finished preview's receipt, unless its claim was settled or superseded meanwhile."""
+    db = await get_database()
+    async with write_scope(db, session) as write_session:
+        draft = await write_session.scalar(
+            select(ArtifactInstance).where(ArtifactInstance.id == draft_id).with_for_update()
+        )
         if draft is None:
             raise CatalogDraftError("The catalog draft no longer exists")
-        part = await session.scalar(
+        part = await write_session.scalar(
             select(ConversationPart).where(
                 ConversationPart.id == _receipt_id(draft_id, request_id),
                 ConversationPart.conversation_id == draft.conversation_id,
@@ -220,5 +271,5 @@ async def execute_preview(
         is_latest = latest is not None and latest.get("request_id") == str(request_id)
         if cast(dict[str, Any], draft.content) != content or draft.state.get("discarded") or not is_latest:
             receipt.status, receipt.error = "superseded", "The draft changed while this preview was running"
-        await _store(session, draft, receipt, latest=is_latest)
+        await _store(write_session, draft, receipt, latest=is_latest)
     return receipt

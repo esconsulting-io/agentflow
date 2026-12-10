@@ -1,6 +1,6 @@
 """Private draft comparisons use the existing evaluation queue and its durable claim."""
 
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 from uuid import UUID
 
 from sqlalchemy import select
@@ -15,14 +15,18 @@ from framework.services.catalog_draft_service import CatalogDraftError, require_
 from framework.services.evaluation_run_service import EvaluationRunService
 from framework.services.skill_preview_acceptance import preview_plan, store_preview_receipt
 from framework.skills.draft import SkillDraftContent
+from framework.utils.db_session import session_scope, write_scope
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 
-async def require_private_preview_access(run_id: str, user_id: str) -> bool:
+async def require_private_preview_access(run_id: str, user_id: str, *, session: "AsyncSession | None" = None) -> bool:
     """Read only access identifiers before loading private questions, answers or judge reviews."""
-    async with (await get_database()).async_session_factory() as session:
+    async with session_scope(await get_database(), session) as read_session:
         scope = EvaluationRun.agent_configuration["skill_preview"]
         row = (
-            await session.execute(
+            await read_session.execute(
                 select(
                     scope.astext.is_not(None), scope["source"]["draft_id"].astext, scope["draft_conversation_id"].astext
                 ).where(EvaluationRun.id == run_id)
@@ -38,7 +42,9 @@ async def require_private_preview_access(run_id: str, user_id: str) -> bool:
     return True
 
 
-async def project_receipt(receipt: SkillPreviewReceipt) -> SkillPreviewReceipt:
+async def project_receipt(
+    receipt: SkillPreviewReceipt, *, session: "AsyncSession | None" = None
+) -> SkillPreviewReceipt:
     run: Any = await EvaluationRunService.get_run(run_id=receipt.run_id)
     if run is None:
         raise CatalogDraftError("The retained skill preview run no longer exists")
@@ -47,10 +53,10 @@ async def project_receipt(receipt: SkillPreviewReceipt) -> SkillPreviewReceipt:
         raise CatalogDraftError("The retained skill preview does not match its accepted request")
     attempts = [attempt for question in run.questions for attempt in question.candidate_attempts]
     conversations = [attempt.conversation_id for attempt in attempts if attempt.conversation_id is not None]
-    async with (await get_database()).async_session_factory() as session:
+    async with session_scope(await get_database(), session) as read_session:
         triggered = (
             set(
-                await session.scalars(
+                await read_session.scalars(
                     select(ConversationPart.conversation_id)
                     .where(
                         ConversationPart.conversation_id.in_(conversations),
@@ -94,14 +100,14 @@ async def project_receipt(receipt: SkillPreviewReceipt) -> SkillPreviewReceipt:
 
 
 async def latest_preview(
-    draft_id: str, user_id: str, *, request_id: UUID | None = None
+    draft_id: str, user_id: str, *, request_id: UUID | None = None, session: "AsyncSession | None" = None
 ) -> tuple[str, SkillPreviewReceipt | None]:
     draft = await require_catalog_draft(draft_id, "skill", user_id)
     source_sha = skill_definition_sha256(SkillDraftContent.model_validate(draft.content))
     stored = draft.state.get("preview")
     if request_id is not None:
-        async with (await get_database()).async_session_factory() as session:
-            part: Any = await session.scalar(
+        async with session_scope(await get_database(), session) as read_session:
+            part: Any = await read_session.scalar(
                 select(ConversationPart).where(
                     ConversationPart.id == f"skill_preview_{draft_id}_{request_id}",
                     ConversationPart.conversation_id == draft.conversation_id,
@@ -116,35 +122,37 @@ async def latest_preview(
     receipt = SkillPreviewReceipt.model_validate(stored)
     if receipt.draft_conversation_id != draft.conversation_id:
         raise CatalogDraftError("The skill preview belongs to another draft conversation")
-    receipt = await project_receipt(receipt)
+    receipt = await project_receipt(receipt, session=session)
     return source_sha, receipt.model_copy(update={"superseded": source_sha != receipt.source_sha256})
 
 
-async def publish_preview(run_id: str) -> None:
+async def publish_preview(run_id: str, *, session: "AsyncSession | None" = None) -> None:
     """Worker completion retains results and feedback; GET never writes or repeats provider work."""
-    async with (await get_database()).async_session_factory() as session:
-        configuration = await session.scalar(
+    async with session_scope(await get_database(), session) as read_session:
+        configuration = await read_session.scalar(
             select(EvaluationRun.agent_configuration).where(EvaluationRun.id == run_id)
         )
     plan = preview_plan(cast(dict[str, Any] | None, configuration))
     if plan is None:
         return
     db = await get_database()
-    async with db.async_session_factory() as session, session.begin():
-        draft: Any = await session.scalar(
+    async with write_scope(db, session) as write_session:
+        draft: Any = await write_session.scalar(
             select(ArtifactInstance).where(ArtifactInstance.id == plan.source.draft_id).with_for_update()
         )
         if draft is None or draft.conversation_id != plan.draft_conversation_id:
             return
-        part = await session.get(ConversationPart, f"skill_preview_{plan.source.draft_id}_{plan.request_id}")
+        part = await write_session.get(ConversationPart, f"skill_preview_{plan.source.draft_id}_{plan.request_id}")
         if part is None:
             raise CatalogDraftError("The accepted skill preview receipt is missing")
-        receipt = await project_receipt(SkillPreviewReceipt.model_validate_json(cast(str, part.content)))
+        receipt = await project_receipt(
+            SkillPreviewReceipt.model_validate_json(cast(str, part.content)), session=write_session
+        )
         if receipt.status not in {"completed", "failed", "cancelled"}:
             return
         receipt.superseded = (
             skill_definition_sha256(SkillDraftContent.model_validate(draft.content)) != receipt.source_sha256
         )
         await store_preview_receipt(
-            session, draft, receipt, latest=draft.state.get("preview", {}).get("run_id") == run_id, terminal=True
+            write_session, draft, receipt, latest=draft.state.get("preview", {}).get("run_id") == run_id, terminal=True
         )

@@ -21,6 +21,7 @@ from framework.services.agent_tool_requirements import ToolGrantChanges
 from framework.services.artifact_review_markers import review_marker_id
 from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.utils.datetime_utils import utc_now_aware
+from framework.utils.db_session import write_scope
 
 
 class CatalogDraftError(ValueError):
@@ -103,11 +104,13 @@ async def assign_saved_catalog_draft(
     content: JsonObject,
     agent_ids: list[str],
     principal: AuthenticatedPrincipal,
+    *,
+    session: AsyncSession | None = None,
 ) -> str | None:
     """Idempotent retry and assignment repair for an already finalized draft."""
     db = await get_database()
-    async with db.async_session_factory() as session, session.begin():
-        draft = await lock_catalog_draft(session, draft_id, kind, content)
+    async with write_scope(db, session) as write_session:
+        draft = await lock_catalog_draft(write_session, draft_id, kind, content)
         if not draft.state.get("created"):
             return None
         resource_id = draft.state.get(f"{kind}_id")
@@ -118,18 +121,18 @@ async def assign_saved_catalog_draft(
             resource_uuid = UUID(resource_id)
         except ValueError as exc:
             raise CatalogDraftError("The saved draft has an invalid catalog identifier.") from exc
-        resource = await session.get(model, resource_uuid)
+        resource = await write_session.get(model, resource_uuid)
         if resource is None or resource.archived_at is not None:
             raise CatalogDraftError("The saved draft's catalog resource no longer exists.")
         if kind == "tool":
-            await db.lock_active_agents_in_session(session, agent_ids)
-            await db.assign_tool_to_agents(agent_ids, resource_id, session=session)
+            await db.lock_active_agents_in_session(write_session, agent_ids)
+            await db.assign_tool_to_agents(agent_ids, resource_id, session=write_session)
         else:
-            ToolGrantChanges.track(session)
-            await db.assign_skill_to_agents(agent_ids, resource_id, session=session)
+            ToolGrantChanges.track(write_session)
+            await db.assign_skill_to_agents(agent_ids, resource_id, session=write_session)
         if agent_ids:
             await record_catalog_mutation(
-                session,
+                write_session,
                 principal,
                 action=f"{kind}.assign",
                 kind=kind,
@@ -138,5 +141,5 @@ async def assign_saved_catalog_draft(
                 after={"agent_ids": agent_ids},
             )
         if agent_ids and not draft.state.get("assigned"):
-            await mark_catalog_draft_created(session, draft, kind, resource_id, assigned=True)
+            await mark_catalog_draft_created(write_session, draft, kind, resource_id, assigned=True)
         return resource_id

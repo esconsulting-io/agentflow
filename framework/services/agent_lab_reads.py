@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.orm import aliased
@@ -15,6 +15,10 @@ from framework.security.redaction import redact_text, redact_value
 from framework.services.agent_lab_conversations import agent_lab_lane_job_id
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_counts
 from framework.services.tenant_config_service import get_agent_display_name_overrides
+from framework.utils.db_session import session_scope
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 
 def has_agent_adoption_origin(metadata: Mapping[str, Any]) -> bool:
@@ -26,7 +30,9 @@ def has_agent_adoption_origin(metadata: Mapping[str, Any]) -> bool:
     )
 
 
-async def list_available_agent_lab_agent_ids(internal_system_names: set[str]) -> set[str]:
+async def list_available_agent_lab_agent_ids(
+    internal_system_names: set[str], *, session: "AsyncSession | None" = None
+) -> set[str]:
     """Apply catalog visibility without constructing agents or reading their tools."""
     parent = aliased(Agent)
     active_parent = (
@@ -36,9 +42,9 @@ async def list_available_agent_lab_agent_ids(internal_system_names: set[str]) ->
         .exists()
     )
     db = await get_database()
-    async with db.async_session_factory() as session:
+    async with session_scope(db, session) as read_session:
         rows = (
-            await session.execute(
+            await read_session.execute(
                 select(
                     Agent.id,
                     Agent.name,
@@ -74,6 +80,8 @@ class AgentLabRunState:
 
 async def get_agent_lab_run_states(
     message_ids_by_conversation: Mapping[str, Sequence[str]],
+    *,
+    session: "AsyncSession | None" = None,
 ) -> dict[tuple[str, str], AgentLabRunState]:
     """Read the latest state for each exact lane/message pair in one query.
 
@@ -87,9 +95,9 @@ async def get_agent_lab_run_states(
     if not pairs:
         return {}
     db = await get_database()
-    async with db.async_session_factory() as session:
+    async with session_scope(db, session) as read_session:
         rows = (
-            await session.execute(
+            await read_session.execute(
                 text("""
                     SELECT p.conversation_id, p.message_id, r.status AS run_status, r.error_info,
                            j.status AS job_status, j.error AS job_error
@@ -150,7 +158,7 @@ class AgentLabCandidateData:
     display_names: dict[str, str]
 
 
-async def load_agent_lab_candidate_data() -> AgentLabCandidateData:
+async def load_agent_lab_candidate_data(*, session: "AsyncSession | None" = None) -> AgentLabCandidateData:
     """Read catalog fields and enrichment on one lease; construct models after release."""
     parent = aliased(Agent)
     anchor_parent = (
@@ -161,9 +169,9 @@ async def load_agent_lab_candidate_data() -> AgentLabCandidateData:
         .scalar_subquery()
     )
     db = await get_database()
-    async with db.async_session_factory() as session:
+    async with session_scope(db, session) as read_session:
         rows = (
-            await session.execute(
+            await read_session.execute(
                 select(
                     Agent.id,
                     Agent.name,
@@ -183,8 +191,8 @@ async def load_agent_lab_candidate_data() -> AgentLabCandidateData:
                 .order_by(Agent.updated_at.desc())
             )
         ).all()
-        tool_counts = await get_active_agent_tool_counts(db, [row.id for row in rows], session=session)
-        display_names = await get_agent_display_name_overrides(session=session)
+        tool_counts = await get_active_agent_tool_counts(db, [row.id for row in rows], session=read_session)
+        display_names = await get_agent_display_name_overrides(session=read_session)
     agents = [
         AgentConfig(
             id=row.id,
@@ -209,7 +217,9 @@ async def load_agent_lab_candidate_data() -> AgentLabCandidateData:
     )
 
 
-async def source_turn_tool_errors(conversation_id: str, user_part_id: str, assistant_part_id: str) -> list[str]:
+async def source_turn_tool_errors(
+    conversation_id: str, user_part_id: str, assistant_part_id: str, *, session: "AsyncSession | None" = None
+) -> list[str]:
     """Project only errors between the selected question and answer, scoped to its run when recorded."""
     user = aliased(ConversationPart)
     answer = aliased(ConversationPart)
@@ -234,8 +244,8 @@ async def source_turn_tool_errors(conversation_id: str, user_part_id: str, assis
         .order_by(part.seq)
     )
     db = await get_database()
-    async with db.async_session_factory() as session:
-        rows = (await session.execute(stmt)).all()
+    async with session_scope(db, session) as read_session:
+        rows = (await read_session.execute(stmt)).all()
     return [
         redact_text(f"{tool}: {redact_value(error)}", max_chars=500)
         for tool, info, output in rows

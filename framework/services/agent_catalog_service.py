@@ -39,6 +39,7 @@ from framework.observability.metrics import safe_increment
 from framework.personalization import DEFAULT_STYLE, DEFAULT_VERBOSITY, DEFAULT_VOICE
 from framework.security.redaction import redact_text
 from framework.services.tenant_config_service import get_agent_display_name_overrides
+from framework.utils.db_session import session_scope
 from framework.utils.icon_resolver import get_icon_metadata
 
 logger = get_logger()
@@ -107,12 +108,18 @@ def _require_agent_access(entry: AgentCatalogEntry) -> AgentCatalogEntry:
 
 
 @asynccontextmanager
-async def agent_metadata_read_session(db: Any, *, agent_id: str) -> AsyncIterator[AsyncSession]:
-    """Own a short, consistent metadata read without catalog-revision admission."""
+async def agent_metadata_read_session(
+    db: Any, *, agent_id: str, session: AsyncSession | None = None
+) -> AsyncIterator[AsyncSession]:
+    """Own a short, consistent metadata read without catalog-revision admission.
+
+    A caller's ``session`` is yielded as is: its transaction, not a fresh REPEATABLE READ one, bounds the read.
+    """
     try:
-        async with db.async_session_factory() as session:
-            await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
-            yield session
+        async with session_scope(db, session) as read_session:
+            if session is None:
+                await read_session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+            yield read_session
     except DATABASE_UNAVAILABLE_ERRORS as exc:
         raise AgentRegistryUnavailable(
             "Agent registry could not load the requested agent.",
@@ -231,21 +238,29 @@ _AGENT_CATALOG_SQL = """
             """
 
 
-async def _read_catalog_rows(detail_agent_id: str | None) -> tuple[Sequence[RowMapping], dict[str, str]]:
-    """Run the projected catalog read and the display-name overrides read on one short lease."""
+async def _read_catalog_rows(
+    detail_agent_id: str | None, *, session: AsyncSession | None = None
+) -> tuple[Sequence[RowMapping], dict[str, str]]:
+    """Run the projected catalog read and the display-name overrides read on one short lease.
+
+    A caller's ``session`` is joined as is: its transaction, not a fresh REPEATABLE READ one, bounds both reads.
+    """
     try:
         db = await get_database()
-        async with db.async_session_factory() as session:
-            await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+        async with session_scope(db, session) as read_session:
+            if session is None:
+                await read_session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
             rows = (
-                (await session.execute(text(_AGENT_CATALOG_SQL), {"detail_agent_id": detail_agent_id})).mappings().all()
+                (await read_session.execute(text(_AGENT_CATALOG_SQL), {"detail_agent_id": detail_agent_id}))
+                .mappings()
+                .all()
             )
             if not any(row["name"] == MAIN_AGENT_NAME for row in rows):
                 raise AgentRegistryUnavailable(
                     f"Invariant violation: required system agent '{MAIN_AGENT_NAME}' is missing or inactive.",
                     operation="list_active_agents",
                 )
-            overrides = await get_agent_display_name_overrides(session=session)
+            overrides = await get_agent_display_name_overrides(session=read_session)
     except AgentRegistryUnavailable:
         raise
     except DATABASE_UNAVAILABLE_ERRORS as exc:
