@@ -231,9 +231,11 @@ async def test_foreground_tool_resumes_the_same_approved_call_after_redis_restar
             from framework.execution.detached_run_state import subscriber_count
 
             if stop_after_crash:
-                from framework.utils.redis_pool import get_shared_redis
+                from framework.utils.redis_pool import get_blocking_redis
 
-                redis = await get_shared_redis()
+                # The run event stream reads on the blocking-command client; shorten its XREAD wait
+                # so the reader sees the stop well inside this test's 5 s stream deadline.
+                redis = await get_blocking_redis()
                 read = redis.xread
 
                 async def short_poll(*args, **kwargs):
