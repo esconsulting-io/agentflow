@@ -507,8 +507,8 @@ async def test_file_delivery_resumes_saved_upload_without_regenerating_and_rejec
     monkeypatch.setattr(file_delivery, "AsyncWebClient", lambda **_kwargs: Slack())
     monkeypatch.setattr(
         file_delivery,
-        "fetch_attachment_bytes",
-        AsyncMock(side_effect=lambda file_id, **_: {image_id: b"png", text_id: b"txt"}[file_id]),
+        "download_attachment_bytes",
+        AsyncMock(side_effect=lambda metadata, **_: {image_id: b"png", text_id: b"txt"}[metadata["file_id"]]),
     )
     real_http = httpx.AsyncClient
     monkeypatch.setattr(
@@ -638,7 +638,8 @@ async def test_file_delivery_resumes_saved_upload_without_regenerating_and_rejec
             tenant_id=processing_tenant, team_id=team_id, enabled=False, updated_by="test-admin"
         )
         with pytest.raises(TerminalOutboxError, match="no longer linked or authorized"):
-            await file_delivery.share_file(saved.payload)
+            async with get_async_session() as session:
+                await file_delivery.share_file(saved.payload, session=session)
         await SlackWorkspaceAccessService().set_enabled(
             tenant_id=processing_tenant, team_id=team_id, enabled=True, updated_by="test-admin"
         )
@@ -655,7 +656,8 @@ async def test_file_delivery_resumes_saved_upload_without_regenerating_and_rejec
         email="other@example.test",
     )
     with pytest.raises(TerminalOutboxError, match="no longer linked"):
-        await file_delivery.share_file(saved.payload)
+        async with get_async_session() as session:
+            await file_delivery.share_file(saved.payload, session=session)
     assert len(post_calls) == 1
     get_encryption_service.cache_clear()
 

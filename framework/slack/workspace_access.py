@@ -5,6 +5,7 @@ from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import (
@@ -63,17 +64,15 @@ class SlackWorkspaceAccessService:
                 ).all()
                 return principals[0] if len(principals) == 1 else None
 
-    async def enabled(self, *, tenant_id: str, team_id: str) -> bool:
+    async def enabled(self, *, tenant_id: str, team_id: str, session: AsyncSession | None = None) -> bool:
+        """Whether the workspace admits unlinked members; a caller's ``session`` must belong to ``tenant_id``."""
+        query = select(SlackWorkspaceAccess.enabled).where(SlackWorkspaceAccess.slack_team_id == team_id)
+        if session is not None:
+            return bool(await session.scalar(query))
         async with tenant_context(tenant_id):
             db = await get_database()
-            async with db.async_session_factory() as session:
-                return bool(
-                    await session.scalar(
-                        select(SlackWorkspaceAccess.enabled).where(
-                            SlackWorkspaceAccess.slack_team_id == team_id,
-                        )
-                    )
-                )
+            async with db.async_session_factory() as owned_session:
+                return bool(await owned_session.scalar(query))
 
     async def set_enabled(self, *, tenant_id: str, team_id: str, enabled: bool, updated_by: str) -> None:
         async with tenant_context(tenant_id):

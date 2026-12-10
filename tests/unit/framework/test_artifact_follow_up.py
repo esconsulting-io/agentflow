@@ -119,6 +119,7 @@ def test_goal_progress_after_artifact_action_job_id_is_deterministic():
 
 
 async def test_enqueue_artifact_action_follow_up_job_uses_batch_jobs():
+    session = object()
     with (
         patch("framework.artifacts.follow_up.get_current_tenant", return_value="tenant_1"),
         patch("framework.artifacts.follow_up.create_job", new=AsyncMock()) as create_job_mock,
@@ -138,10 +139,12 @@ async def test_enqueue_artifact_action_follow_up_job_uses_batch_jobs():
             model_policy_overlay=None,
             runtime_scope_snapshot=None,
             budget_context=tenant_budget_context("tenant_1"),
+            session=session,
         )
 
     create_job_mock.assert_awaited_once()
     created_job_id, user_id, items, metadata = create_job_mock.await_args.args
+    assert create_job_mock.await_args.kwargs == {"session": session}
     assert created_job_id == job_id
     assert user_id == "auth0|user_1"
     assert items == []
@@ -162,6 +165,7 @@ async def test_enqueue_artifact_action_follow_up_job_uses_batch_jobs():
 
 
 async def test_enqueue_goal_progress_after_artifact_action_job_uses_batch_jobs():
+    session = object()
     with (
         patch("framework.artifacts.follow_up.get_current_tenant", return_value="tenant_1"),
         patch("framework.artifacts.follow_up.create_job", new=AsyncMock()) as create_job_mock,
@@ -174,10 +178,12 @@ async def test_enqueue_goal_progress_after_artifact_action_job_uses_batch_jobs()
             model_policy_overlay=None,
             runtime_scope_snapshot=None,
             budget_context=tenant_budget_context("tenant_1"),
+            session=session,
         )
 
     create_job_mock.assert_awaited_once()
     created_job_id, user_id, items, metadata = create_job_mock.await_args.args
+    assert create_job_mock.await_args.kwargs == {"session": session}
     assert created_job_id == job_id
     assert user_id == "auth0|user_1"
     assert items == []
@@ -191,6 +197,7 @@ async def test_enqueue_goal_progress_after_artifact_action_job_uses_batch_jobs()
 
 
 async def test_enqueue_artifact_action_follow_up_job_notes_and_propagates_create_failure():
+    session = object()
     error = RuntimeError("database unavailable")
     with (
         patch("framework.artifacts.follow_up.get_current_tenant", return_value="tenant_1"),
@@ -212,6 +219,7 @@ async def test_enqueue_artifact_action_follow_up_job_notes_and_propagates_create
             model_policy_overlay=None,
             runtime_scope_snapshot=None,
             budget_context=tenant_budget_context("tenant_1"),
+            session=session,
         )
 
     # Logged once by whoever handles it (OBS-1); here the failure only gains context.

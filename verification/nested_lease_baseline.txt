@@ -9,6 +9,4 @@
 * <- held by framework/services/agent_catalog_service.py in agent_metadata_read_session
 * <- held by framework/services/agent_lab_comparisons.py in _save
 * <- held by framework/services/agent_message_service.py in send_task_message
-* <- held by framework/services/outbox_service.py in _apply_with_claim
-* <- held by framework/services/outbox_service.py in drain_outbox
 * <- held by framework/services/skill_draft_preview_service.py in publish_preview

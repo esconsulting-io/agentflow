@@ -4,6 +4,7 @@ from typing import Any, Literal
 import uuid
 
 from pydantic import BaseModel, ConfigDict
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.batch.job_store import (
     FAIL_ON_STALE_RECOVERY_POLICY,
@@ -34,12 +35,14 @@ class SlackTurnJob(BaseModel):
     stale_recovery_policy: Literal["fail"] = FAIL_ON_STALE_RECOVERY_POLICY
 
 
-async def queue_slack_turn(*, tenant_id: str, request: SlackTurnJob, delivery_id: str) -> str:
+async def queue_slack_turn(
+    *, tenant_id: str, request: SlackTurnJob, delivery_id: str, session: AsyncSession | None = None
+) -> str:
     job_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"slack:{tenant_id}:{request.bot_id}:{request.kind}:{delivery_id}"))
     for field in ("token", "response_url", "response_urls"):
         request.payload.pop(field, None)
     async with tenant_context(tenant_id):
-        request.linked_principal_id = await _linked_principal_id(tenant_id, request)
+        request.linked_principal_id = await _linked_principal_id(tenant_id, request, session=session)
         await create_job(
             job_id=job_id,
             user_id=request.linked_principal_id,
@@ -49,6 +52,7 @@ async def queue_slack_turn(*, tenant_id: str, request: SlackTurnJob, delivery_id
                 config=request.model_dump(mode="json"),
                 runtime_scope_snapshot=capture_current_runtime_scope_snapshot(),
             ),
+            session=session,
         )
     return job_id
 
@@ -80,7 +84,9 @@ async def process_slack_turn_job(*, job_id: str, tenant_id: str, request_payload
             raise
 
 
-async def _linked_principal_id(tenant_id: str, request: SlackTurnJob) -> str | None:
+async def _linked_principal_id(
+    tenant_id: str, request: SlackTurnJob, *, session: AsyncSession | None = None
+) -> str | None:
 
     if request.kind == "command":
         command = SlackCommand.model_validate(request.payload)
@@ -104,5 +110,6 @@ async def _linked_principal_id(tenant_id: str, request: SlackTurnJob) -> str | N
         tenant_id=tenant_id,
         slack_team_id=team_id,
         slack_user_id=user_id,
+        session=session,
     )
     return str(link.principal_id) if link is not None else None

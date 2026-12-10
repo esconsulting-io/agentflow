@@ -1112,16 +1112,19 @@ async def fetch_attachment_bytes(file_id: str, tenant: str | None = None) -> byt
         metadata = await get_attachment_metadata(normalized_file_id, tenant=normalized_tenant)
         if not metadata:
             raise FileNotFoundError(f"Attachment {normalized_file_id} not found")
+        return await download_attachment_bytes(metadata, tenant=normalized_tenant)
 
-        s3_key = metadata.get("s3_key")
-        if not s3_key:
-            raise ValueError(f"Attachment {normalized_file_id} has no S3 key")
 
-        s3_service = get_s3_service(normalized_tenant)
-        content = await s3_service.download_file(s3_key, return_content=True)
-        if not isinstance(content, (bytes, bytearray)):
-            raise RuntimeError(f"Attachment {normalized_file_id} returned non-bytes content from S3")
-        return bytes(content)
+async def download_attachment_bytes(metadata: dict[str, Any], *, tenant: str) -> bytes:
+    """Download the original bytes of an attachment whose metadata the caller already read; no database read."""
+    file_id = metadata["file_id"]
+    s3_key = metadata.get("s3_key")
+    if not s3_key:
+        raise ValueError(f"Attachment {file_id} has no S3 key")
+    content = await get_s3_service(tenant).download_file(s3_key, return_content=True)
+    if not isinstance(content, (bytes, bytearray)):
+        raise RuntimeError(f"Attachment {file_id} returned non-bytes content from S3")
+    return bytes(content)
 
 
 async def search_attachment_files(

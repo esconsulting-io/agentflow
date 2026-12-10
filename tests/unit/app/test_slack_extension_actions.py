@@ -7,6 +7,7 @@ from uuid import uuid4
 import pytest
 
 from app.channel_runtime import AgentFlowChannelRuntimeService
+from framework.database.connection import tenant_context
 from framework.slack import actions, http_dispatcher, jobs
 from framework.slack.actions import normalize_registered_action, register_slack_action
 from framework.slack.http_dispatcher import SlackHttpDispatcher
@@ -167,8 +168,11 @@ async def test_registered_callback_reaches_durable_job_with_stable_identity_and_
     name, saved = persisted_callbacks[0]
     assert name == "slack_interactivity"
     assert "token" not in saved["payload"] and "response_url" not in saved["payload"]
-    await http_dispatcher._handle_slack_interactivity_outbox(saved)
-    await http_dispatcher._handle_slack_interactivity_outbox(saved)
+    session = object()
+    async with tenant_context("tenant_a"):
+        await http_dispatcher._handle_slack_interactivity_outbox(saved, session=session)
+        await http_dispatcher._handle_slack_interactivity_outbox(saved, session=session)
+    assert persisted_jobs[0]["session"] is persisted_jobs[1]["session"] is session
     assert persisted_jobs[0]["job_id"] == persisted_jobs[1]["job_id"]
     metadata = persisted_jobs[0]["metadata"]
     assert metadata.operation == "slack_turn"

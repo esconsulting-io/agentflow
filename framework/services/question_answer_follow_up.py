@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import hashlib
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from framework.batch.job_store import JobMetadata, create_job
 from framework.budget.context import BudgetContext
 from framework.context.tool_context import get_user_id
@@ -58,6 +60,7 @@ async def enqueue_question_answer_follow_up_job(
     model_policy_overlay: RuntimeModelPolicyOverlay | None,
     runtime_scope_snapshot: RuntimeScopeSnapshot | None,
     budget_context: BudgetContext,
+    session: AsyncSession,
 ) -> str:
     """Durably enqueue the long-running root-agent follow-up for one answer."""
     tenant_id = get_current_tenant()
@@ -72,7 +75,7 @@ async def enqueue_question_answer_follow_up_job(
         runtime_scope_snapshot=runtime_scope_snapshot,
     )
     try:
-        await create_job(job_id, user_id, [], metadata)
+        await create_job(job_id, user_id, [], metadata, session=session)
     except Exception as exc:
         exc.add_note(f"Failed to enqueue question answer follow-up job {job_id} (operation={metadata.operation})")
         raise

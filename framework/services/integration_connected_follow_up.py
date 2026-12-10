@@ -95,7 +95,7 @@ async def _completion_prompt(
     return record.content
 
 
-async def enqueue_integration_connected_follow_up(payload: JsonObject) -> str:
+async def enqueue_integration_connected_follow_up(payload: JsonObject, *, session: AsyncSession) -> str:
     tenant_id = get_current_tenant()
     if not tenant_id:
         raise ValueError("Integration follow-up requires tenant context")
@@ -115,6 +115,7 @@ async def enqueue_integration_connected_follow_up(payload: JsonObject) -> str:
             model_policy_overlay=require_runtime_model_policy_overlay(payload, owner="integration-connected follow-up"),
             runtime_scope_snapshot=require_runtime_scope_snapshot(payload, owner="integration-connected follow-up"),
         ),
+        session=session,
     )
     return job_id
 

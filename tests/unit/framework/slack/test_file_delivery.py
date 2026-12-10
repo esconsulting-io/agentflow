@@ -50,9 +50,10 @@ async def test_image_delivery_replaces_same_placeholder_after_lost_update_ack(mo
         },
     )
     payload = delivery.model_dump(mode="json")
+    session = object()
     with pytest.raises(TimeoutError, match="ack lost"):
-        await file_delivery.share_file(payload)
-    await file_delivery.share_file(payload)
+        await file_delivery.share_file(payload, session=session)
+    await file_delivery.share_file(payload, session=session)
     expected = {
         "channel": "C1",
         "ts": "2.0",

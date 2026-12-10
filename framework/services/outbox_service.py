@@ -197,16 +197,22 @@ def _decode_writer_intent(handler_name: str, payload: dict[str, Any]):
     return payload["intent"], issuer, target
 
 
-async def _apply_llm_usage_with_lease(
-    session: Any,
-    *,
-    row_id: Any,
-    prev_attempts: int,
-    handler: OutboxHandler,
-    payload: dict[str, Any],
-    source: str,
-) -> bool:
-    """Run provider reconciliation outside the row-lock transaction."""
+async def _lease_llm_usage_hint(
+    hint: Any, session: AsyncSession
+) -> tuple[OutboxHandler, dict[str, Any], Any, int, uuid.UUID] | None:
+    """Claim an LLM-usage row under a lease that ``per_item_transactions`` commits before any remote work starts.
+
+    Returns ``(handler, payload, row_id, prev_attempts, claim_token)``; ``None`` once the row is parked or taken.
+    """
+    decoded = await _decode_hint(session, hint)
+    if decoded is None:
+        return None
+    handler, payload, _issuer, _target = decoded
+    # Numeric/provider accounting has its own lease and does remote work
+    # outside the outbox lock; it never receives a conversation writer grant.
+    row = await _claim_matching_hint(session, hint)
+    if row is None:
+        return None
     claim_token = uuid.uuid4()
     await session.execute(
         sa.text(
@@ -220,21 +226,27 @@ async def _apply_llm_usage_with_lease(
             """
         ),
         {
-            "id": row_id,
+            "id": row["id"],
             "lease_seconds": _LLM_USAGE_CLAIM_LEASE_SECONDS,
             "claim_token": claim_token,
         },
     )
-    await session.commit()
+    return handler, payload, row["id"], int(row["attempts"]), claim_token
 
-    try:
-        post_commit = await _invoke_handler(handler, payload, session=None)
-    except Exception as exc:  # noqa: BLE001 - retain unknown payment evidence, never infer no spend.
-        attempts = prev_attempts + 1
-        exhausted = attempts >= get_outbox_retry_policy(_LLM_USAGE_HANDLER).max_attempts
-        reason = "terminal" if isinstance(exc, TerminalOutboxError) else "retry_exhausted" if exhausted else None
-        error = redact_text(str(exc))
-        parked = await session.execute(
+
+async def _park_llm_usage_claim(
+    db: Any,
+    *,
+    row_id: Any,
+    claim_token: uuid.UUID,
+    attempts: int,
+    error: str,
+    reason: str | None,
+    session: AsyncSession | None = None,
+) -> bool:
+    """Release a failed LLM-usage claim for retry or operator review; ``False`` when the claim was lost."""
+    async with write_scope(db, session) as write_session:
+        parked = await write_session.execute(
             sa.text("""
             UPDATE persistence_outbox SET attempts=:attempts,last_error=:error,
                 state=:state,claim_token=NULL,claimed_at=NULL,
@@ -252,8 +264,43 @@ async def _apply_llm_usage_with_lease(
                 "claim_token": claim_token,
             },
         )
-        retained = parked.scalar_one_or_none() is not None
-        await session.commit()
+        return parked.scalar_one_or_none() is not None
+
+
+async def _settle_llm_usage_claim(
+    db: Any, *, row_id: Any, claim_token: uuid.UUID, session: AsyncSession | None = None
+) -> bool:
+    """Delete a reconciled LLM-usage row; ``False`` when another worker took over the claim."""
+    async with write_scope(db, session) as write_session:
+        deleted = await write_session.execute(
+            sa.text("DELETE FROM persistence_outbox WHERE id = :id AND claim_token = :claim_token RETURNING id"),
+            {"id": row_id, "claim_token": claim_token},
+        )
+        return deleted.scalar_one_or_none() is not None
+
+
+async def _apply_llm_usage_hint(db: Any, hint: Any, *, source: str) -> bool:
+    """Run provider reconciliation outside the row-lock transaction, holding no session while it runs."""
+    # The lease commits and its session closes before the handler's remote work starts.
+    [leased] = [lease async for lease in per_item_transactions(db, (hint,), _lease_llm_usage_hint)]
+    if leased is None:
+        return False
+    handler, payload, row_id, prev_attempts, claim_token = leased
+
+    try:
+        post_commit = await _invoke_handler(handler, payload, session=None)
+    except Exception as exc:  # noqa: BLE001 - retain unknown payment evidence, never infer no spend.
+        attempts = prev_attempts + 1
+        exhausted = attempts >= get_outbox_retry_policy(_LLM_USAGE_HANDLER).max_attempts
+        reason = "terminal" if isinstance(exc, TerminalOutboxError) else "retry_exhausted" if exhausted else None
+        retained = await _park_llm_usage_claim(
+            db,
+            row_id=row_id,
+            claim_token=claim_token,
+            attempts=attempts,
+            error=redact_text(str(exc)),
+            reason=reason,
+        )
         if retained:
             if reason is not None:
                 safe_increment("outbox.dead_letter", tags=[f"reason:{reason}", "handler:record_llm_usage"])
@@ -271,12 +318,7 @@ async def _apply_llm_usage_with_lease(
             )
         return False
 
-    deleted = await session.execute(
-        sa.text("DELETE FROM persistence_outbox WHERE id = :id AND claim_token = :claim_token RETURNING id"),
-        {"id": row_id, "claim_token": claim_token},
-    )
-    owns_claim = deleted.scalar_one_or_none() is not None
-    await session.commit()
+    owns_claim = await _settle_llm_usage_claim(db, row_id=row_id, claim_token=claim_token)
     if owns_claim:
         _schedule_post_commit(post_commit)
     return owns_claim
@@ -526,13 +568,13 @@ async def _park_hint(session: Any, hint: Any, error: str, *, terminal: bool = Fa
         )
 
 
-async def _apply_row_hint(session: Any, hint: Any, *, source: str) -> bool:
-    """Both replay paths use owner/claim → scope → outbox → target lock order."""
+async def _decode_hint(session: Any, hint: Any) -> tuple[OutboxHandler, dict[str, Any], Any, Any] | None:
+    """The hint's handler, intent, writer issuer and target; ``None`` once an undecodable row is parked."""
     handler_name = hint["handler"]
     handler = _handlers.get(handler_name)
     if handler is None:
         await _park_hint(session, hint, f"unknown handler {handler_name!r}")
-        return False
+        return None
     try:
         payload = _coerce_payload(hint["payload"])
         intent, issuer, target = _decode_writer_intent(handler_name, payload)
@@ -540,25 +582,23 @@ async def _apply_row_hint(session: Any, hint: Any, *, source: str) -> bool:
             raise TerminalOutboxError("A writer issuer requires its protected target")
     except TerminalOutboxError as exc:
         await _park_hint(session, hint, str(exc), terminal=True)
-        return False
+        return None
     except (TypeError, ValueError) as exc:
         await _park_hint(session, hint, f"payload decode failed: {exc}", exponential=False)
-        return False
+        return None
+    return handler, intent, issuer, target
 
-    if handler_name == _LLM_USAGE_HANDLER:
-        # Numeric/provider accounting has its own lease and does remote work
-        # outside the outbox lock; it never receives a conversation writer grant.
-        row = await _claim_matching_hint(session, hint)
-        if row is None:
-            return False
-        return await _apply_llm_usage_with_lease(
-            session,
-            row_id=row["id"],
-            prev_attempts=int(row["attempts"]),
-            handler=handler,
-            payload=intent,
-            source=source,
-        )
+
+async def _apply_row_hint(session: Any, hint: Any, *, source: str) -> tuple[bool, OutboxPostCommit | None]:
+    """Both replay paths use owner/claim → scope → outbox → target lock order.
+
+    Returns ``(applied, post_commit)``; the caller schedules ``post_commit`` once its session is closed.
+    """
+    decoded = await _decode_hint(session, hint)
+    if decoded is None:
+        return False, None
+    handler, intent, issuer, target = decoded
+    handler_name = hint["handler"]
 
     try:
         async with _handler_transaction_scope(session):
@@ -570,7 +610,7 @@ async def _apply_row_hint(session: Any, hint: Any, *, source: str) -> bool:
             async with guard:
                 row = await _claim_matching_hint(session, hint)
                 if row is None:
-                    return False
+                    return False, None
                 if issuer is not None and not _handler_accepts_session(handler):
                     raise TerminalOutboxError("Protected outbox handlers require the guarded persistence session")
                 post_commit = await _invoke_handler(handler, intent, session=session)
@@ -603,28 +643,52 @@ async def _apply_row_hint(session: Any, hint: Any, *, source: str) -> bool:
                 exc_info=True,
             )
             await session.rollback()
-            return False
-        _schedule_post_commit(post_commit)
-        return True
-    return False
+            return False, None
+        return True, post_commit
+    return False, None
 
 
-async def _apply_outbox_id(outbox_id: str, session: AsyncSession) -> bool:
+_DISCOVER_BY_ID = sa.text("SELECT id, handler, payload, attempts FROM persistence_outbox WHERE id = CAST(:id AS uuid)")
+
+
+async def _discover_and_apply_in_session(
+    session: AsyncSession, query: sa.TextClause, params: dict[str, Any], *, source: str
+) -> tuple[Any, bool, OutboxPostCommit | None]:
+    """Read one row hint and apply it in ``session``, returning ``(hint, applied, post_commit)``.
+
+    LLM-usage rows are only discovered here: their reconciliation runs in ``_finish_discovered`` once this session
+    is closed, so it never nests.
+    """
+    hint = (await session.execute(query, params)).mappings().first()
+    if hint is None or hint["handler"] == _LLM_USAGE_HANDLER:
+        return hint, False, None
+    applied, post_commit = await _apply_row_hint(session, hint, source=source)
+    return hint, applied, post_commit
+
+
+async def _finish_discovered(
+    db: Any, hint: Any, applied: bool, post_commit: OutboxPostCommit | None, *, source: str
+) -> bool:
+    """Work that must hold no discovery session: LLM-usage reconciliation, then post-commit scheduling."""
+    if hint["handler"] == _LLM_USAGE_HANDLER:
+        return await _apply_llm_usage_hint(db, hint, source=source)
+    # Post-commit work runs as its own task; scheduling it after the session closes keeps that task lease-free.
+    _schedule_post_commit(post_commit)
+    return applied
+
+
+async def _apply_outbox_id(outbox_id: str, session: AsyncSession) -> tuple[Any, bool, OutboxPostCommit | None]:
     """Discover one row by id and apply it in ``session``, which this row's apply owns and commits."""
-    result = await session.execute(
-        sa.text("SELECT id, handler, payload, attempts FROM persistence_outbox WHERE id = CAST(:id AS uuid)"),
-        {"id": outbox_id},
-    )
-    hint = result.mappings().first()
-    return hint is not None and await _apply_row_hint(session, hint, source="inline")
+    return await _discover_and_apply_in_session(session, _DISCOVER_BY_ID, {"id": outbox_id}, source="inline")
 
 
 async def _apply_with_claim(outbox_id: str, handler_name: str, _payload: dict[str, Any]) -> None:
     """Scheduling arguments identify work, never its authority or durable contents."""
     try:
         db = await get_database()
-        async for _applied in per_item_transactions(db, (outbox_id,), _apply_outbox_id):
-            pass
+        async for hint, applied, post_commit in per_item_transactions(db, (outbox_id,), _apply_outbox_id):
+            if hint is not None:
+                await _finish_discovered(db, hint, applied, post_commit, source="inline")
     except Exception as exc:  # noqa: BLE001 — discovery failure cannot discard the durable row
         logger.warning(
             "Outbox inline discovery failed; worker will retry",
@@ -661,27 +725,26 @@ async def drain_outbox(limit: int = 50, *, queue: OutboxQueue = OutboxQueue.ALL)
     processed = 0
     discovered_ids: list[str] = []
 
-    async def apply_next(_tick: int, session: AsyncSession) -> bool | None:
-        """Discover and apply the next due row in its own session; ``None`` when no row is due."""
-        result = await session.execute(
+    async def apply_next(_tick: int, session: AsyncSession) -> tuple[Any, bool, OutboxPostCommit | None]:
+        """Discover and apply the next due row in its own session; the hint is ``None`` when no row is due."""
+        return await _discover_and_apply_in_session(
+            session,
             sa.text(
                 "SELECT id, handler, payload, attempts FROM persistence_outbox "  # noqa: S608  # QRY-5[literal-fragment]: predicate from the closed _OUTBOX_QUEUE_PREDICATES map
                 f"WHERE next_retry_at <= NOW(){predicate} AND id != ALL(CAST(:discovered_ids AS uuid[])) "
                 "ORDER BY next_retry_at ASC LIMIT 1"
             ),
             {"discovered_ids": discovered_ids},
+            source="worker",
         )
-        hint = result.mappings().first()
+
+    async for hint, applied, post_commit in per_item_transactions(db, range(limit), apply_next):
         if hint is None:
-            return None
+            break
         # A concurrently claimed row must not monopolize this bounded tick.
         discovered_ids.append(str(hint["id"]))
-        return await _apply_row_hint(session, hint, source="worker")
-
-    async for applied in per_item_transactions(db, range(limit), apply_next):
-        if applied is None:
-            break
-        processed += applied
+        if await _finish_discovered(db, hint, applied, post_commit, source="worker"):
+            processed += 1
     return processed
 
 

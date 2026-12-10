@@ -973,14 +973,17 @@ class SlackIntegrationService:
                     return None
                 raise
 
-    async def require_enabled_installation(self, *, tenant_id: str, slack_team_id: str) -> SlackInstallation:
-        bot = await self.require_bot(tenant_id=tenant_id)
+    async def require_enabled_installation(
+        self, *, tenant_id: str, slack_team_id: str, session: AsyncSession | None = None
+    ) -> SlackInstallation:
+        bot = await self.require_bot(tenant_id=tenant_id, session=session)
         if not bool(bot.is_active):
             raise SlackInstallationDisabledError("Slack bot is disabled.")
         installation = await self.get_installation(
             tenant_id=tenant_id,
             slack_team_id=slack_team_id,
             include_disabled=True,
+            session=session,
         )
         if installation is None:
             raise SlackInstallationNotFoundError(f"Slack workspace {slack_team_id!r} is not installed.")
@@ -1003,8 +1006,12 @@ class SlackIntegrationService:
             user_token=self._decrypt_token(encrypted_user_token, field_name="user token"),
         )
 
-    async def get_installation_tokens(self, *, tenant_id: str, slack_team_id: str) -> SlackInstallationTokens:
-        installation = await self.require_enabled_installation(tenant_id=tenant_id, slack_team_id=slack_team_id)
+    async def get_installation_tokens(
+        self, *, tenant_id: str, slack_team_id: str, session: AsyncSession | None = None
+    ) -> SlackInstallationTokens:
+        installation = await self.require_enabled_installation(
+            tenant_id=tenant_id, slack_team_id=slack_team_id, session=session
+        )
         return self._decrypt_installation_tokens(
             slack_team_id=slack_team_id,
             encrypted_bot_token=installation.encrypted_bot_token,

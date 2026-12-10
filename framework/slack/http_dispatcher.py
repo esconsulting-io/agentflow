@@ -9,9 +9,10 @@ from typing import Any
 import uuid
 
 from slack_sdk.web.async_client import AsyncWebClient
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import settings
-from framework.database.connection import tenant_context, validate_tenant_name
+from framework.database.connection import get_current_tenant, tenant_context, validate_tenant_name
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_value
 from framework.services.outbox_service import enqueue_outbox, register_outbox_handler
@@ -425,10 +426,14 @@ def _outbox_payload(value: Any) -> dict[str, Any]:
 def _outbox_tenant_id(value: Any) -> str:
     if not isinstance(value, str) or not value:
         raise ValueError("Slack outbox tenant_id must be a non-empty string.")
-    return validate_tenant_name(value)
+    tenant_id = validate_tenant_name(value)
+    # The handler queues the turn in the worker's outbox session, which belongs to the worker's tenant.
+    if tenant_id != get_current_tenant():
+        raise ValueError("Slack outbox tenant_id must match the outbox worker's tenant.")
+    return tenant_id
 
 
-async def _handle_slack_event_callback_outbox(payload: dict[str, Any]) -> None:
+async def _handle_slack_event_callback_outbox(payload: dict[str, Any], *, session: AsyncSession) -> None:
 
     tenant_id = _outbox_tenant_id(payload.get("tenant_id"))
     event_payload = _outbox_payload(payload.get("payload"))
@@ -437,10 +442,11 @@ async def _handle_slack_event_callback_outbox(payload: dict[str, Any]) -> None:
             tenant_id=tenant_id,
             request=SlackTurnJob(bot_id=uuid.UUID(payload["bot_id"]), kind="event", payload=event_payload),
             delivery_id=event_payload["event_id"],
+            session=session,
         )
 
 
-async def _handle_slack_interactivity_outbox(payload: dict[str, Any]) -> None:
+async def _handle_slack_interactivity_outbox(payload: dict[str, Any], *, session: AsyncSession) -> None:
 
     tenant_id = _outbox_tenant_id(payload.get("tenant_id"))
     interactivity_payload = _outbox_payload(payload.get("payload"))
@@ -460,6 +466,7 @@ async def _handle_slack_interactivity_outbox(payload: dict[str, Any]) -> None:
                 if isinstance(action, SlackMessageAction)
                 else f"{action.target.user_part_id}:{action.notice_message_ts}:{action.clicked_by_user_id}"
             ),
+            session=session,
         )
 
 

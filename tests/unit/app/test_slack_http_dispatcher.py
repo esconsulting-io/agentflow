@@ -10,7 +10,7 @@ import uuid
 import pytest
 
 from config.settings import settings
-from framework.database.connection import get_current_tenant
+from framework.database.connection import get_current_tenant, tenant_context
 from framework.slack import http_dispatcher
 from framework.slack.http_dispatcher import SlackHttpDispatcher, configured_slack_event_tenants
 from framework.slack.interactive import SlackRegenerateRequest, encode_regenerate_value
@@ -369,26 +369,47 @@ async def test_dispatch_event_callback_marks_receipt_failed_when_turn_handler_ra
     assert service.error_infos[-1] == {"error": "boom", "type": "RuntimeError"}
 
 
-async def test_event_callback_outbox_hands_off_to_leased_worker_and_restores_tenant(monkeypatch):
+async def test_event_callback_outbox_queues_the_turn_in_the_outbox_session(monkeypatch):
     from framework.services.slack_integration_service import DEFAULT_SLACK_BOT_ID
     from framework.slack import jobs
 
     captured = []
+    outbox_session = object()
 
-    async def queue(*, tenant_id, request, delivery_id):
-        captured.append((tenant_id, get_current_tenant(), request.bot_id, request.kind, request.payload, delivery_id))
+    async def queue(*, tenant_id, request, delivery_id, session):
+        captured.append(
+            (tenant_id, get_current_tenant(), request.bot_id, request.kind, request.payload, delivery_id, session)
+        )
 
     monkeypatch.setattr(jobs, "queue_slack_turn", queue)
     payload = _event_payload()
-    await http_dispatcher._handle_slack_event_callback_outbox(
-        {
-            "tenant_id": "tenant_b",
-            "bot_id": str(DEFAULT_SLACK_BOT_ID),
-            "payload": payload,
-        }
-    )
-    assert captured == [("tenant_b", "tenant_b", DEFAULT_SLACK_BOT_ID, "event", payload, "Ev123")]
+    async with tenant_context("tenant_b"):
+        await http_dispatcher._handle_slack_event_callback_outbox(
+            {
+                "tenant_id": "tenant_b",
+                "bot_id": str(DEFAULT_SLACK_BOT_ID),
+                "payload": payload,
+            },
+            session=outbox_session,
+        )
+    assert captured == [("tenant_b", "tenant_b", DEFAULT_SLACK_BOT_ID, "event", payload, "Ev123", outbox_session)]
     assert get_current_tenant() is None
+
+
+async def test_event_callback_outbox_rejects_a_row_for_another_tenant(monkeypatch):
+    from framework.services.slack_integration_service import DEFAULT_SLACK_BOT_ID
+    from framework.slack import jobs
+
+    async def queue(**_kwargs):
+        raise AssertionError("a row for another tenant must not use this tenant's outbox session")
+
+    monkeypatch.setattr(jobs, "queue_slack_turn", queue)
+    async with tenant_context("tenant_a"):
+        with pytest.raises(ValueError, match="worker's tenant"):
+            await http_dispatcher._handle_slack_event_callback_outbox(
+                {"tenant_id": "tenant_b", "bot_id": str(DEFAULT_SLACK_BOT_ID), "payload": _event_payload()},
+                session=object(),
+            )
 
 
 async def test_dispatch_interactivity_routes_regenerate_action(

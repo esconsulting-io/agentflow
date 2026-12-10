@@ -74,6 +74,10 @@ class _DialectWrapper(Exception):
         self.constraint_name = constraint_name
 
 
+# Stands in for the outbox transaction the worker passes to each handler.
+_SESSION = object()
+
+
 def _wrap_asyncpg(asyncpg_exc: Exception, *, constraint_name: str | None = None) -> IntegrityError:
     """Build a SQLAlchemy IntegrityError whose ``.orig`` is the dialect
     wrapper, matching what asyncpg-via-SQLAlchemy produces in production.
@@ -122,7 +126,8 @@ async def test_artifact_action_follow_up_handler_rejects_missing_summary() -> No
                 "event_id": "evt_1",
                 "artifact_action_part_id": "ctx_action_art_1_email_sent_evt_1",
                 "seed_part_id": "msg_art_art_1_email_sent_evt_1",
-            }
+            },
+            session=_SESSION,
         )
 
 
@@ -165,13 +170,15 @@ async def test_artifact_action_follow_up_handler_enqueues_batch_job(monkeypatch)
             "model_policy_overlay": None,
             "budget_context": budget_context.model_dump(mode="json", by_alias=True),
             "runtime_scope_snapshot": scope_snapshot.to_payload(),
-        }
+        },
+        session=_SESSION,
     )
 
     validate_action_user.assert_awaited_once_with(
         conversation_id="conv_1",
         user_id="auth0|user_1",
         artifact_action_part_id="ctx_action_art_1_email_sent_evt_1",
+        session=_SESSION,
     )
     enqueue_follow_up.assert_awaited_once_with(
         conversation_id="conv_1",
@@ -188,6 +195,7 @@ async def test_artifact_action_follow_up_handler_enqueues_batch_job(monkeypatch)
         model_policy_overlay=None,
         budget_context=budget_context,
         runtime_scope_snapshot=scope_snapshot,
+        session=_SESSION,
     )
 
 
@@ -223,13 +231,15 @@ async def test_goal_progress_artifact_action_handler_enqueues_batch_job(monkeypa
             "model_policy_overlay": None,
             "budget_context": budget_context.model_dump(mode="json", by_alias=True),
             "runtime_scope_snapshot": scope_snapshot.to_payload(),
-        }
+        },
+        session=_SESSION,
     )
 
     validate_action_user.assert_awaited_once_with(
         conversation_id="conv_1",
         user_id="auth0|user_1",
         artifact_action_part_id="ctx_action_art_1_email_sent_evt_1",
+        session=_SESSION,
     )
     enqueue_goal_progress.assert_awaited_once_with(
         conversation_id="conv_1",
@@ -239,6 +249,7 @@ async def test_goal_progress_artifact_action_handler_enqueues_batch_job(monkeypa
         model_policy_overlay=None,
         budget_context=budget_context,
         runtime_scope_snapshot=scope_snapshot,
+        session=_SESSION,
     )
 
 
@@ -259,7 +270,8 @@ async def test_goal_progress_artifact_action_handler_rejects_invalid_action_user
                 "conversation_id": "conv_1",
                 "user_id": "auth0|user_2",
                 "artifact_action_part_id": "ctx_action_art_1_email_sent_evt_1",
-            }
+            },
+            session=_SESSION,
         )
 
     enqueue_goal_progress.assert_not_awaited()
@@ -289,7 +301,8 @@ async def test_artifact_action_follow_up_handler_rejects_user_without_conversati
                 "artifact_action_part_id": "ctx_action_art_1_email_sent_evt_1",
                 "summary": {"recipient": "sam@example.com"},
                 "seed_part_id": "msg_art_art_1_email_sent_evt_1",
-            }
+            },
+            session=_SESSION,
         )
 
     enqueue_follow_up.assert_not_awaited()
@@ -304,13 +317,15 @@ async def test_validate_artifact_action_user_accepts_accessible_artifact_action_
             user_id: str,
             *,
             required_access_level: str,
+            session: object,
         ) -> bool:
+            assert session is _SESSION
             assert conversation_id == "conv_1"
             assert user_id == "auth0|user_1"
             assert required_access_level == ARTIFACT_WRITE_ACCESS_LEVEL
             return True
 
-        async def get_conversation_part(self, part_id: str):
+        async def get_conversation_part(self, part_id: str, *, session: object):
             assert part_id == "ctx_action_art_1_email_sent_evt_1"
             return SimpleNamespace(
                 conversation_id="conv_1",
@@ -324,6 +339,7 @@ async def test_validate_artifact_action_user_accepts_accessible_artifact_action_
         conversation_id="conv_1",
         user_id="auth0|user_1",
         artifact_action_part_id="ctx_action_art_1_email_sent_evt_1",
+        session=_SESSION,
     )
 
 
@@ -336,13 +352,15 @@ async def test_validate_artifact_action_user_rejects_inaccessible_conversation(m
             user_id: str,
             *,
             required_access_level: str,
+            session: object,
         ) -> bool:
+            assert session is _SESSION
             assert conversation_id == "conv_1"
             assert user_id == "auth0|user_2"
             assert required_access_level == ARTIFACT_WRITE_ACCESS_LEVEL
             return False
 
-        async def get_conversation_part(self, part_id: str):
+        async def get_conversation_part(self, part_id: str, *, session: object):
             raise AssertionError(f"unexpected action-part lookup for inaccessible conversation: {part_id}")
 
     monkeypatch.setattr("framework.services.outbox_handlers.get_database", AsyncMock(return_value=_FakeDB()))
@@ -352,6 +370,7 @@ async def test_validate_artifact_action_user_rejects_inaccessible_conversation(m
             conversation_id="conv_1",
             user_id="auth0|user_2",
             artifact_action_part_id="ctx_action_art_1_email_sent_evt_1",
+            session=_SESSION,
         )
 
 
@@ -364,13 +383,15 @@ async def test_validate_artifact_action_user_rejects_action_part_from_other_conv
             user_id: str,
             *,
             required_access_level: str,
+            session: object,
         ) -> bool:
+            assert session is _SESSION
             assert conversation_id == "conv_1"
             assert user_id == "auth0|user_1"
             assert required_access_level == ARTIFACT_WRITE_ACCESS_LEVEL
             return True
 
-        async def get_conversation_part(self, part_id: str):
+        async def get_conversation_part(self, part_id: str, *, session: object):
             return SimpleNamespace(
                 conversation_id="conv_2",
                 part_type="system_event",
@@ -384,6 +405,7 @@ async def test_validate_artifact_action_user_rejects_action_part_from_other_conv
             conversation_id="conv_1",
             user_id="auth0|user_1",
             artifact_action_part_id="ctx_action_art_1_email_sent_evt_1",
+            session=_SESSION,
         )
 
 

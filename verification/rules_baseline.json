@@ -1040,7 +1040,7 @@
       "framework/slack/app_provisioning.py": 1,
       "framework/slack/file_delivery.py": 1,
       "framework/slack/user_links.py": 5,
-      "framework/slack/workspace_access.py": 3,
+      "framework/slack/workspace_access.py": 2,
       "framework/streaming/artifact_parsers.py": 1,
       "framework/teams/conversations.py": 1,
       "framework/teams/jobs.py": 3,

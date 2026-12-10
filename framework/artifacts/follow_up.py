@@ -12,6 +12,8 @@ import hashlib
 import json
 from typing import Any
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from framework.artifacts.context_writer import ARTIFACT_ACTION_PART_ID_PREFIX
 from framework.batch.job_store import JobMetadata, create_job
 from framework.budget.context import BudgetContext
@@ -101,6 +103,7 @@ async def _enqueue_artifact_goal_job(
     model_policy_overlay: RuntimeModelPolicyOverlay | None,
     runtime_scope_snapshot: RuntimeScopeSnapshot | None,
     budget_context: BudgetContext,
+    session: AsyncSession,
 ) -> str:
     tenant_id = get_current_tenant()
     if not tenant_id:
@@ -115,7 +118,7 @@ async def _enqueue_artifact_goal_job(
         runtime_scope_snapshot=runtime_scope_snapshot,
     )
     try:
-        await create_job(job_id, user_id, [], metadata)
+        await create_job(job_id, user_id, [], metadata, session=session)
     except Exception as exc:
         exc.add_note(f"Failed to enqueue artifact goal batch job {job_id} (operation={operation})")
         raise
@@ -138,6 +141,7 @@ async def enqueue_artifact_action_follow_up_job(
     model_policy_overlay: RuntimeModelPolicyOverlay | None,
     runtime_scope_snapshot: RuntimeScopeSnapshot | None,
     budget_context: BudgetContext,
+    session: AsyncSession,
 ) -> str:
     """Durably enqueue the long-running root-agent follow-up for an artifact action."""
     return await _enqueue_artifact_goal_job(
@@ -159,6 +163,7 @@ async def enqueue_artifact_action_follow_up_job(
         model_policy_overlay=model_policy_overlay,
         runtime_scope_snapshot=runtime_scope_snapshot,
         budget_context=budget_context,
+        session=session,
     )
 
 
@@ -171,6 +176,7 @@ async def enqueue_goal_progress_after_artifact_action_job(
     model_policy_overlay: RuntimeModelPolicyOverlay | None,
     runtime_scope_snapshot: RuntimeScopeSnapshot | None,
     budget_context: BudgetContext,
+    session: AsyncSession,
 ) -> str:
     """Durably enqueue goal progress after a persisted artifact action."""
     return await _enqueue_artifact_goal_job(
@@ -184,6 +190,7 @@ async def enqueue_goal_progress_after_artifact_action_job(
         model_policy_overlay=model_policy_overlay,
         runtime_scope_snapshot=runtime_scope_snapshot,
         budget_context=budget_context,
+        session=session,
     )
 
 

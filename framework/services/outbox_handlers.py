@@ -218,17 +218,20 @@ def _outbox_json_object(value: Any, field_name: str) -> dict[str, Any]:
     return value
 
 
-async def _validate_artifact_action_user(*, conversation_id: str, user_id: str, artifact_action_part_id: str) -> None:
+async def _validate_artifact_action_user(
+    *, conversation_id: str, user_id: str, artifact_action_part_id: str, session: AsyncSession
+) -> None:
     db = await get_database()
     has_access = await db.verify_conversation_access(
         conversation_id,
         user_id,
         required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL,
+        session=session,
     )
     if not has_access:
         raise PermissionError("Artifact action user cannot access the conversation")
 
-    artifact_action_part = await db.get_conversation_part(artifact_action_part_id)
+    artifact_action_part = await db.get_conversation_part(artifact_action_part_id, session=session)
     if artifact_action_part is None:
         raise ValueError("Artifact action context part was not found")
     if artifact_action_part.conversation_id != conversation_id:
@@ -522,7 +525,7 @@ async def _record_llm_request_snapshot(payload: dict[str, Any], *, session: Any 
             await own_session.commit()
 
 
-async def _artifact_action_follow_up(payload: dict[str, Any]) -> None:
+async def _artifact_action_follow_up(payload: dict[str, Any], *, session: AsyncSession) -> None:
     from framework.artifacts.follow_up import (  # noqa: PLC0415  # LAYER-1: cycle, framework.artifacts.follow_up imports this module at load time
         ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY,
         KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY,
@@ -548,6 +551,7 @@ async def _artifact_action_follow_up(payload: dict[str, Any]) -> None:
         conversation_id=conversation_id,
         user_id=user_id,
         artifact_action_part_id=artifact_action_part_id,
+        session=session,
     )
     await enqueue_artifact_action_follow_up_job(
         conversation_id=conversation_id,
@@ -564,10 +568,11 @@ async def _artifact_action_follow_up(payload: dict[str, Any]) -> None:
         model_policy_overlay=require_runtime_model_policy_overlay(payload, owner="artifact-action follow-up outbox"),
         runtime_scope_snapshot=require_runtime_scope_snapshot(payload, owner="artifact-action follow-up outbox"),
         budget_context=require_runtime_budget_context(payload, owner="artifact-action follow-up outbox"),
+        session=session,
     )
 
 
-async def _goal_progress_after_artifact_action(payload: dict[str, Any]) -> None:
+async def _goal_progress_after_artifact_action(payload: dict[str, Any], *, session: AsyncSession) -> None:
     from framework.artifacts.follow_up import (  # noqa: PLC0415  # LAYER-1: cycle, framework.artifacts.follow_up imports this module at load time
         ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY,
         KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY,
@@ -589,6 +594,7 @@ async def _goal_progress_after_artifact_action(payload: dict[str, Any]) -> None:
         conversation_id=conversation_id,
         user_id=user_id,
         artifact_action_part_id=artifact_action_part_id,
+        session=session,
     )
     await enqueue_goal_progress_after_artifact_action_job(
         conversation_id=conversation_id,
@@ -598,14 +604,15 @@ async def _goal_progress_after_artifact_action(payload: dict[str, Any]) -> None:
         model_policy_overlay=require_runtime_model_policy_overlay(payload, owner="goal-progress follow-up outbox"),
         runtime_scope_snapshot=require_runtime_scope_snapshot(payload, owner="goal-progress follow-up outbox"),
         budget_context=require_runtime_budget_context(payload, owner="goal-progress follow-up outbox"),
+        session=session,
     )
 
 
-async def _integration_connected_follow_up(payload: dict[str, Any]) -> None:
-    await enqueue_integration_connected_follow_up(payload)
+async def _integration_connected_follow_up(payload: dict[str, Any], *, session: AsyncSession) -> None:
+    await enqueue_integration_connected_follow_up(payload, session=session)
 
 
-async def _question_answer_follow_up(payload: dict[str, Any]) -> None:
+async def _question_answer_follow_up(payload: dict[str, Any], *, session: AsyncSession) -> None:
     await enqueue_question_answer_follow_up_job(
         conversation_id=require_trimmed_str(payload.get("conversation_id"), "conversation_id"),
         user_id=require_trimmed_str(payload.get("user_id"), "user_id"),
@@ -613,6 +620,7 @@ async def _question_answer_follow_up(payload: dict[str, Any]) -> None:
         model_policy_overlay=require_runtime_model_policy_overlay(payload, owner="question-answer follow-up outbox"),
         runtime_scope_snapshot=require_runtime_scope_snapshot(payload, owner="question-answer follow-up outbox"),
         budget_context=require_runtime_budget_context(payload, owner="question-answer follow-up outbox"),
+        session=session,
     )
 
 

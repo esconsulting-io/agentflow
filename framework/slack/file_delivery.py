@@ -7,9 +7,10 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from slack_sdk.errors import SlackApiError
 from slack_sdk.web.async_client import AsyncWebClient
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import settings
-from framework.attachments import fetch_attachment_bytes, get_attachment_metadata
+from framework.attachments.ingestion import download_attachment_bytes, get_attachment_metadata_by_ids
 from framework.database.connection import get_async_session, tenant_context
 from framework.services.outbox_service import (
     TerminalOutboxError,
@@ -73,15 +74,18 @@ async def queue_response_delivery(delivery: SlackResponseDelivery) -> None:
         await session.commit()
 
 
-async def _delivery_client(delivery: SlackResponseDelivery) -> AsyncWebClient:
+async def _delivery_client(delivery: SlackResponseDelivery, *, session: AsyncSession) -> AsyncWebClient:
+    """Authorize the delivery through the outbox row's session; the handler already holds it (QRY-2)."""
     service = get_slack_integration_service(delivery.bot_id)
-    await service.require_enabled_installation(tenant_id=delivery.tenant_id, slack_team_id=delivery.team_id)
     link = await service.find_user_link_by_slack_user(
         tenant_id=delivery.tenant_id,
         slack_team_id=delivery.team_id,
         slack_user_id=delivery.user_id,
+        session=session,
     )
-    tokens = await service.get_installation_tokens(tenant_id=delivery.tenant_id, slack_team_id=delivery.team_id)
+    tokens = await service.get_installation_tokens(
+        tenant_id=delivery.tenant_id, slack_team_id=delivery.team_id, session=session
+    )
     client = AsyncWebClient(token=tokens.bot_token, retry_handlers=[])
     if link is not None:
         if str(link.principal_id) != delivery.principal_user_id:
@@ -90,7 +94,7 @@ async def _delivery_client(delivery: SlackResponseDelivery) -> AsyncWebClient:
         access = SlackWorkspaceAccessService()
         if delivery.principal_user_id != slack_member_identity(
             delivery.team_id, delivery.user_id
-        ).user_id or not await access.enabled(tenant_id=delivery.tenant_id, team_id=delivery.team_id):
+        ).user_id or not await access.enabled(tenant_id=delivery.tenant_id, team_id=delivery.team_id, session=session):
             raise TerminalOutboxError("Slack requester is no longer linked or authorized by the workspace.")
         try:
             await access.verify_member(slack_client=client, team_id=delivery.team_id, user_id=delivery.user_id)
@@ -99,17 +103,17 @@ async def _delivery_client(delivery: SlackResponseDelivery) -> AsyncWebClient:
     return client
 
 
-async def upload_file(payload: dict[str, Any], *, session: Any) -> None:
+async def upload_file(payload: dict[str, Any], *, session: AsyncSession) -> None:
     delivery = SlackResponseDelivery.model_validate(payload)
     # Each upload gets its own existing outbox checkpoint; a later file failure
     # does not discard earlier reserved Slack identities.
     file_id = next(file_id for file_id in delivery.file_ids if file_id not in delivery.uploads)
     async with tenant_context(delivery.tenant_id):
-        client = await _delivery_client(delivery)
-        metadata = await get_attachment_metadata(file_id, tenant=delivery.tenant_id)
+        client = await _delivery_client(delivery, session=session)
+        metadata = (await get_attachment_metadata_by_ids([file_id], session=session)).get(file_id)
         if metadata is None or metadata["conversation_id"] != delivery.conversation_id:
             raise TerminalOutboxError("Slack output attachment does not belong to this conversation.")
-        data = await fetch_attachment_bytes(file_id, tenant=delivery.tenant_id)
+        data = await download_attachment_bytes(metadata, tenant=delivery.tenant_id)
         upload = await client.files_getUploadURLExternal(filename=metadata["original_name"], length=len(data))
         upload_url = upload["upload_url"]
         if not isinstance(upload_url, str):
@@ -129,12 +133,12 @@ async def upload_file(payload: dict[str, Any], *, session: Any) -> None:
         await enqueue_outbox_in_session(session, next_handler, delivery.model_dump(mode="json"))
 
 
-async def share_file(payload: dict[str, Any]) -> None:
+async def share_file(payload: dict[str, Any], *, session: AsyncSession) -> None:
     delivery = SlackResponseDelivery.model_validate(payload)
     if set(delivery.uploads) != set(delivery.file_ids):
         raise TerminalOutboxError("Missing reserved Slack upload identity.")
     async with tenant_context(delivery.tenant_id):
-        client = await _delivery_client(delivery)
+        client = await _delivery_client(delivery, session=session)
         pending = []
         infos = {}
         for file_id in delivery.file_ids:
