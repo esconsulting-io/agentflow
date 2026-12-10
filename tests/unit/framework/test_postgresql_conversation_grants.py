@@ -107,6 +107,12 @@ class _ContextRefSession:
     async def commit(self) -> None:
         self._captured["committed"] = True
 
+    async def flush(self) -> None:
+        return None
+
+    def begin(self):
+        return _Transaction(self)
+
 
 class _ContextRefSessionFactory:
     def __init__(self, refs: list[ConversationContextRef], captured: dict[str, object]) -> None:

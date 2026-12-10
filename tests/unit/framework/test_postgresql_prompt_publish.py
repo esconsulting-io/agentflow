@@ -73,6 +73,26 @@ class _Session:
     def add(self, item: object) -> None:
         self.added.append(item)
 
+    async def flush(self) -> None:
+        return None
+
+    def begin(self) -> _Transaction:
+        return _Transaction(self)
+
+
+class _Transaction:
+    """Commit on a clean exit, like ``AsyncSession.begin()``."""
+
+    def __init__(self, session: _Session) -> None:
+        self.session = session
+
+    async def __aenter__(self) -> _Transaction:
+        return self
+
+    async def __aexit__(self, exc_type, _exc, _tb) -> None:
+        if exc_type is None:
+            await self.session.commit()
+
 
 class _SessionFactory:
     def __init__(self, session: _Session) -> None:
@@ -300,7 +320,7 @@ async def test_atomic_publish_is_a_noop_when_config_and_shadow_are_materially_id
         db_backed_block_ids=[],
     )
 
-    assert session.commit_count == 0
+    assert session.added == []  # nothing staged; the owned write scope commits an empty transaction
     assert role.revision == 2
     assert config.revision == 4
     assert persisted.revision == 4

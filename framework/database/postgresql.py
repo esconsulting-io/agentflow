@@ -167,7 +167,7 @@ from framework.streaming.conversation_stream_notifications import (
     notify_conversation_streams_changed,
 )
 from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.db_session import session_scope
+from framework.utils.db_session import session_scope, write_scope
 from framework.utils.settings_merge import merge_settings_objects
 
 if TYPE_CHECKING:
@@ -1439,10 +1439,7 @@ class PostgreSQLDatabase(
             raise
 
     async def advance_tool_result_eviction_watermark(
-        self,
-        conversation_id: str,
-        scope_key: str | None,
-        through_seq: int,
+        self, conversation_id: str, scope_key: str | None, through_seq: int, *, session: AsyncSession | None = None
     ) -> None:
         """Raise one history scope's tool-result eviction watermark to at least ``through_seq``.
 
@@ -1497,7 +1494,7 @@ class PostgreSQLDatabase(
                 """
             )
         try:
-            async with self.async_session_factory() as session:
+            async with write_scope(self, session) as session:
                 from framework.services.response_write_fences import require_non_replay_writer
 
                 require_non_replay_writer()
@@ -1507,7 +1504,6 @@ class PostgreSQLDatabase(
                 )
                 if result.first() is None:
                     raise LookupError(f"Conversation {conversation_id} does not exist")
-                await session.commit()
         except SQLAlchemyError as e:
             e.add_note(f"Failed to advance tool-result eviction watermark conversation_id={conversation_id}")
             raise
@@ -1790,9 +1786,7 @@ class PostgreSQLDatabase(
             raise
 
     async def replace_conversation_context_refs(
-        self,
-        conversation_id: str,
-        refs: Sequence[ConversationContextRefData],
+        self, conversation_id: str, refs: Sequence[ConversationContextRefData], *, session: AsyncSession | None = None
     ) -> list[ConversationContextRefData]:
         """Replace a conversation's context refs with the provided exact set."""
         now = utc_now_aware()
@@ -1805,7 +1799,7 @@ class PostgreSQLDatabase(
             )
 
         try:
-            async with self.async_session_factory() as session:
+            async with write_scope(self, session) as session:
                 await _fence_root_turn(session, conversation_id)
                 result = await session.execute(
                     select(ConversationContextRef).where(ConversationContextRef.conversation_id == conversation_id)
@@ -1849,7 +1843,7 @@ class PostgreSQLDatabase(
                         db_ref.updated_at = ref.updated_at or now
                     persisted_refs.append(db_ref)
 
-                await session.commit()
+                await session.flush()  # load server defaults before the scope commits
                 return [self._conversation_context_ref_to_data(db_ref) for db_ref in persisted_refs]
         except SQLAlchemyError as e:
             e.add_note(f"Failed to replace conversation context refs for {conversation_id}")
@@ -1885,8 +1879,7 @@ class PostgreSQLDatabase(
             raise
 
     async def repair_conversation_part_seq_counter(
-        self,
-        conversation_id: str,
+        self, conversation_id: str, *, session: AsyncSession | None = None
     ) -> int:
         """Advance a conversation's seq counter past the persisted high-water mark."""
         stmt = text(
@@ -1906,12 +1899,11 @@ class PostgreSQLDatabase(
         )
 
         try:
-            async with self.async_session_factory() as session:
+            async with write_scope(self, session) as session:
                 result = await session.execute(stmt, {"conversation_id": conversation_id})
                 row = result.first()
                 if row is None:
                     raise ValueError(f"Conversation not found: {conversation_id}")
-                await session.commit()
                 return int(row.next_conversation_part_seq)
         except SQLAlchemyError as e:
             e.add_note(f"Failed to repair seq counter for conversation {conversation_id}")
@@ -2166,6 +2158,7 @@ class PostgreSQLDatabase(
         stale_before: datetime,
         error_info: JsonObject,
         limit: int,
+        session: AsyncSession | None = None,
     ) -> list[str]:
         """Fail every orphaned in-flight run whose last liveness stamp predates *stale_before*.
 
@@ -2174,7 +2167,7 @@ class PostgreSQLDatabase(
         cost stays flat as run volume grows. Returns the distinct conversation ids that changed so the caller can
         wake their streams; that list is empty on a healthy deployment, which is the normal case.
         """
-        async with self.async_session_factory() as session:
+        async with write_scope(self, session) as session:
             result = await session.execute(
                 skip_locked_claim(
                     f"""
@@ -2214,9 +2207,7 @@ class PostgreSQLDatabase(
             )
             rows = result.fetchall()
             if not rows:
-                await session.rollback()
                 return []
-            await session.commit()
         return list(dict.fromkeys(str(row.conversation_id) for row in rows))
 
     async def update_conversation_run_guardrail_evaluation_if_status(
@@ -3056,10 +3047,12 @@ class PostgreSQLDatabase(
             raise
 
     # Execution metrics operations
-    async def create_execution_metric(self, metric: ExecutionMetricData) -> ExecutionMetricData:
+    async def create_execution_metric(
+        self, metric: ExecutionMetricData, *, session: AsyncSession | None = None
+    ) -> ExecutionMetricData:
         """Create a new execution metric record."""
         try:
-            async with self.async_session_factory() as session:
+            async with write_scope(self, session) as session:
                 db_metric = ExecutionMetric(
                     id=metric.id,
                     call_id=metric.call_id,
@@ -3079,7 +3072,7 @@ class PostgreSQLDatabase(
                     timestamp=metric.timestamp,
                 )
                 session.add(db_metric)
-                await session.commit()
+                await session.flush()  # load server defaults before the scope commits
                 return self._execution_metric_to_data(db_metric)
 
         except SQLAlchemyError as e:
@@ -3324,7 +3317,7 @@ class PostgreSQLDatabase(
                 }
         return True
 
-    async def resolve_terminal_approval_markers(self) -> int:
+    async def resolve_terminal_approval_markers(self, *, session: AsyncSession | None = None) -> int:
         """Repair attention left active by an already-resolved approval's lost stream."""
         terminal_approval = exists().where(
             ArtifactInstance.id == ConversationMarker.source_id,
@@ -3335,7 +3328,7 @@ class PostgreSQLDatabase(
             .in_([status.value for status in ApprovalStatus if status != ApprovalStatus.PENDING]),
         )
         now = func.timezone("UTC", func.clock_timestamp())
-        async with self.async_session_factory() as session, session.begin():
+        async with write_scope(self, session) as session:
             result = await session.execute(
                 update(ConversationMarker)
                 .where(
@@ -4229,9 +4222,10 @@ class PostgreSQLDatabase(
         conversation_id: str,
         owner_call_id: str,
         publisher_call_id: str | None,
+        session: AsyncSession | None = None,
     ) -> ArtifactData:
         """Return the execution's draft revision of a published artifact, copying it on first write."""
-        async with self.async_session_factory() as session, session.begin():
+        async with write_scope(self, session) as session:
             await self._fence_artifact_draft_writer(session, conversation_id)
             published = await session.scalar(
                 select(ArtifactInstance).where(ArtifactInstance.id == artifact_id).with_for_update()
@@ -4320,10 +4314,11 @@ class PostgreSQLDatabase(
         selected_draft: ArtifactData,
         presenter_call_id: str,
         publisher_call_id: str | None,
+        session: AsyncSession | None = None,
     ) -> ArtifactData:
         """Hand a child's draft to the nested manager that presented it; that manager's parent publishes next."""
         try:
-            async with self.async_session_factory() as session, session.begin():
+            async with write_scope(self, session) as session:
                 if selected_draft.id != artifact_id:
                     raise ValueError("Selected draft id does not match the publication target")
                 await self._fence_artifact_draft_writer(session, selected_draft.conversation_id)
@@ -4606,6 +4601,7 @@ class PostgreSQLDatabase(
         settings: JsonObject,
         *,
         validate_merged: Callable[[object], JsonObject],
+        session: AsyncSession | None = None,
     ) -> UserSettingsData:
         """Create or atomically deep-merge user settings.
 
@@ -4614,56 +4610,56 @@ class PostgreSQLDatabase(
             settings: Partial settings dictionary
         """
         try:
-            async with self.async_session_factory() as session:
+            async with write_scope(self, session) as session:
                 now = utc_now_aware()
-                async with session.begin():
-                    await session.execute(
-                        pg_insert(UserSettings)
-                        .values(
-                            user_id=user_id,
-                            settings={},
-                            created_at=now,
-                            updated_at=now,
-                        )
-                        .on_conflict_do_nothing(index_elements=[UserSettings.user_id])
+                await session.execute(
+                    pg_insert(UserSettings)
+                    .values(
+                        user_id=user_id,
+                        settings={},
+                        created_at=now,
+                        updated_at=now,
                     )
-                    stmt = select(UserSettings).where(UserSettings.user_id == user_id).with_for_update()
-                    result = await session.execute(stmt)
-                    db_settings = result.scalar_one_or_none()
-                    if db_settings is None:
-                        raise ValueError(f"User settings row not found after insert for {user_id}")
-                    existing_settings = validate_merged(db_settings.settings)
-                    merged_settings = merge_settings_objects(existing_settings, settings)
-                    db_settings.settings = validate_merged(merged_settings)
-                    db_settings.updated_at = now
+                    .on_conflict_do_nothing(index_elements=[UserSettings.user_id])
+                )
+                stmt = select(UserSettings).where(UserSettings.user_id == user_id).with_for_update()
+                result = await session.execute(stmt)
+                db_settings = result.scalar_one_or_none()
+                if db_settings is None:
+                    raise ValueError(f"User settings row not found after insert for {user_id}")
+                existing_settings = validate_merged(db_settings.settings)
+                merged_settings = merge_settings_objects(existing_settings, settings)
+                db_settings.settings = validate_merged(merged_settings)
+                db_settings.updated_at = now
                 return self._user_settings_to_data(db_settings)
         except SQLAlchemyError as e:
             e.add_note(f"Failed to upsert user settings for {user_id}")
             raise
 
-    async def replace_user_settings(self, user_id: str, settings: JsonObject) -> UserSettingsData:
+    async def replace_user_settings(
+        self, user_id: str, settings: JsonObject, *, session: AsyncSession | None = None
+    ) -> UserSettingsData:
         """Create or atomically replace a user's settings document."""
         try:
-            async with self.async_session_factory() as session:
+            async with write_scope(self, session) as session:
                 now = utc_now_aware()
-                async with session.begin():
-                    await session.execute(
-                        pg_insert(UserSettings)
-                        .values(
-                            user_id=user_id,
-                            settings={},
-                            created_at=now,
-                            updated_at=now,
-                        )
-                        .on_conflict_do_nothing(index_elements=[UserSettings.user_id])
+                await session.execute(
+                    pg_insert(UserSettings)
+                    .values(
+                        user_id=user_id,
+                        settings={},
+                        created_at=now,
+                        updated_at=now,
                     )
-                    stmt = select(UserSettings).where(UserSettings.user_id == user_id).with_for_update()
-                    result = await session.execute(stmt)
-                    db_settings = result.scalar_one_or_none()
-                    if db_settings is None:
-                        raise ValueError(f"User settings row not found after insert for {user_id}")
-                    db_settings.settings = settings
-                    db_settings.updated_at = now
+                    .on_conflict_do_nothing(index_elements=[UserSettings.user_id])
+                )
+                stmt = select(UserSettings).where(UserSettings.user_id == user_id).with_for_update()
+                result = await session.execute(stmt)
+                db_settings = result.scalar_one_or_none()
+                if db_settings is None:
+                    raise ValueError(f"User settings row not found after insert for {user_id}")
+                db_settings.settings = settings
+                db_settings.updated_at = now
                 return self._user_settings_to_data(db_settings)
         except SQLAlchemyError as e:
             e.add_note(f"Failed to replace user settings for {user_id}")
@@ -4920,6 +4916,7 @@ class PostgreSQLDatabase(
         configuration_source: str = "tenant_custom",
         db_backed_block_ids: list[str],
         audit_principal: AuthenticatedPrincipal | None = None,
+        session: AsyncSession | None = None,
     ) -> PromptConfigData:
         """Atomically publish tenant composition plus agent-owned block shadows.
 
@@ -4935,7 +4932,7 @@ class PostgreSQLDatabase(
                 raise ValueError("Prompt audit actor does not match the authenticated tenant and writer")
         history = []
         try:
-            async with self.async_session_factory() as session:
+            async with write_scope(self, session) as session:
                 config_result = await session.execute(
                     select(PromptConfig)
                     .join(Agent, Agent.id == PromptConfig.agent_id)
@@ -5158,7 +5155,7 @@ class PostgreSQLDatabase(
                                 },
                             },
                         )
-                    await session.commit()
+                    await session.flush()  # load server defaults before the scope commits
                 return self._prompt_config_to_data(db_config)
         except PromptRevisionConflict:
             raise

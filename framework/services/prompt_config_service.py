@@ -128,7 +128,7 @@ class PromptConfigService:
                 agent_name=agent_name,
                 block_ids=validated_block_ids,
                 actor_user_id=actor_user_id,
-                **({"audit_principal": audit_principal} if audit_principal is not None else {}),
+                audit_principal=audit_principal,
                 expected_revision=expected_revision,
                 block_mutations=materialized,
                 configuration_source="tenant_custom",
