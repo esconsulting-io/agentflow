@@ -21,6 +21,7 @@ from app.endpoints import (
     mcp_servers as mcp_endpoint_module,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.credential_binding import secret_associated_data
 from framework.database.connection import tenant_context
 from framework.extensions import register_catalog_exposure_policy
 from framework.extensions.contributions import extension_contribution_registry
@@ -98,6 +99,7 @@ def _serve_sdk_session(
 
 @pytest.fixture(autouse=True)
 def configured_outbound_oauth(monkeypatch):
+    monkeypatch.setenv("TENANT", "agentflow")
     monkeypatch.setattr(
         oauth_config.settings, "MCP_OAUTH_PUBLIC_CALLBACK_URL", "https://api.example.com/api/v1/mcp/oauth/callback"
     )
@@ -1593,7 +1595,12 @@ def _runtime_oauth_credential(server_id: str, *, status: str = "active", expirin
         credential_scope="user",
         user_id=canonical_test_user_id("oauth-admin"),
         auth_type="oauth",
-        encrypted_payload=encrypt_mcp_credential_payload(payload),
+        encrypted_payload=encrypt_mcp_credential_payload(
+            payload,
+            associated_data=secret_associated_data(
+                "mcp_credential", server_id, "user", canonical_test_user_id("oauth-admin"), "oauth"
+            ),
+        ),
         status=status,  # type: ignore[arg-type]
         background_safe=False,
         refreshable=True,

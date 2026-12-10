@@ -165,7 +165,7 @@ async def test_byo_access_removal_keeps_referenced_configuration_intact(operatio
             disabled_models=frozenset(),
         )
     )
-    service._get_encryption = MagicMock(return_value=SimpleNamespace(encrypt=lambda _key: "new-encrypted"))
+    service._get_encryption = MagicMock(return_value=SimpleNamespace(encrypt=lambda _key, **_kwargs: "new-encrypted"))
     service._decrypt_tenant_api_key = MagicMock(return_value="key")
     service._register_byo_billing_scope = AsyncMock()
     service._validate_new_byo_model_pricing_for_scope = AsyncMock()

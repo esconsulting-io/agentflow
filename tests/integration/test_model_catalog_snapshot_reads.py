@@ -18,7 +18,7 @@ async def test_provider_snapshots_reuse_one_read_and_refresh_rotation(processing
     db = await get_database()
     tenant = get_current_tenant()
     service = TenantLLMService()
-    monkeypatch.setattr(service, "_get_encryption", lambda: SimpleNamespace(decrypt=lambda value: value))
+    monkeypatch.setattr(service, "_get_encryption", lambda: SimpleNamespace(decrypt=lambda value, **_kwargs: value))
     config_id = str(uuid4())
     async with db.async_session_factory() as session:
         session.add(
@@ -114,7 +114,7 @@ async def test_bedrock_target_access_evidence_reuses_the_provider_snapshot(proce
     db = await get_database()
     tenant = get_current_tenant()
     service = TenantLLMService()
-    monkeypatch.setattr(service, "_get_encryption", lambda: SimpleNamespace(decrypt=lambda value: value))
+    monkeypatch.setattr(service, "_get_encryption", lambda: SimpleNamespace(decrypt=lambda value, **_kwargs: value))
     monkeypatch.setattr(llm_module, "get_tenant_llm_service", lambda: service)
     monkeypatch.setattr(access._access_caches, "targets", type(access._access_caches.targets)())
     model_id = "bedrock/us.anthropic.claude-sonnet-4-5-20250929-v1:0"

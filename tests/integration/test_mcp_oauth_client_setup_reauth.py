@@ -23,8 +23,8 @@ from framework.mcp.oauth_flow import (
     exchange_authorization_pending_completion,
     start_authorization,
 )
+from framework.mcp.server_updates import OAUTH_FLOW_FAILURE_CLIENT_SETUP_CHANGED
 from framework.mcp.service import (
-    OAUTH_FLOW_FAILURE_CLIENT_SETUP_CHANGED,
     STORED_OAUTH_SECRET_REQUIRES_REPLACEMENT,
     McpService,
     McpServiceError,

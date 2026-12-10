@@ -5,6 +5,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import delete, func, update
 
+from framework.credential_binding import secret_associated_data
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import LLMConfigurationModel
 from framework.llm import litellm_service
@@ -29,7 +30,9 @@ async def test_other_process_key_rotation_and_disable_reach_next_dispatch(monkey
                     uuid=ident,
                     provider="openai",
                     key_source="tenant",
-                    encrypted_api_key=service._encryption.encrypt("local-key-before"),
+                    encrypted_api_key=service._encryption.encrypt(
+                        "local-key-before", associated_data=secret_associated_data("llm_configuration", ident, "openai")
+                    ),
                     created_by_user_id="local-test",
                     updated_by_user_id="local-test",
                     pricing_authorization="standard_list",
@@ -44,7 +47,12 @@ async def test_other_process_key_rotation_and_disable_reach_next_dispatch(monkey
                 await writer.execute(
                     update(LLMConfigurationModel)
                     .where(LLMConfigurationModel.uuid == ident)
-                    .values(encrypted_api_key=service._encryption.encrypt("local-key-after"))
+                    .values(
+                        encrypted_api_key=service._encryption.encrypt(
+                            "local-key-after",
+                            associated_data=secret_associated_data("llm_configuration", ident, "openai"),
+                        )
+                    )
                 )
                 await writer.commit()
             second = await litellm_service._resolve_dispatch_credentials(tenant, **kwargs)

@@ -788,6 +788,10 @@ the auth middleware/context adapters. Worker polling and startup prewarming use
 Standalone utilities such as `scripts/inspect_agent.py` may use the configured
 database identity without an HTTP principal.
 
+Multi-tenant API and worker installations must explicitly select `context` after qualifying
+all entry points. See [tenant, secret and recovery qualification](operations/tenant-secrets-recovery.md)
+for the qualification commands and the maintenance-only MCP/LLM secret migration.
+
 `AGENTFLOW_TENANT_ROUTING_MODE` explicitly selects this boundary. The default
 `configured` preserves standalone `TENANT`/database-name selection. In `context`
 mode, every database/cache access requires the DB task ContextVar: an unbound

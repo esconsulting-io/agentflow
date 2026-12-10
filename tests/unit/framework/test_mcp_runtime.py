@@ -13,6 +13,7 @@ import httpx2 as httpx
 import pytest
 
 from framework.context.tool_context import clear_context
+from framework.credential_binding import secret_associated_data
 from framework.database.connection import tenant_context
 from framework.exceptions import ToolExecutionError, ToolValidationError
 from framework.execution.runtime_context import RuntimeContext
@@ -60,9 +61,10 @@ from framework.services.tool_service import (
 )
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.encryption import get_encryption_service
+from tests.fixtures.mcp_secret_tenant import mcp_secret_tenant  # noqa: F401
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
-pytestmark = pytest.mark.usefixtures("mini_model_policy_for_tenant_a")
+pytestmark = pytest.mark.usefixtures("mini_model_policy_for_tenant_a", "mcp_secret_tenant")
 
 
 class _FakeMcpClient:
@@ -689,7 +691,10 @@ async def test_mcp_tool_static_headers_ignore_user_override_and_use_tenant_crede
                 user_id=None,
                 auth_type="static_headers",
                 encrypted_payload=encrypt_mcp_credential_payload(
-                    {"headers": {"Authorization": "Bearer personal-token"}}
+                    {"headers": {"Authorization": "Bearer personal-token"}},
+                    associated_data=secret_associated_data(
+                        "mcp_credential", server.id, "tenant", None, "static_headers"
+                    ),
                 ),
                 status="active",
                 background_safe=True,
@@ -1101,13 +1106,19 @@ def test_mcp_user_credential_requires_background_safe_for_async(monkeypatch: pyt
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
     get_encryption_service.cache_clear()
     try:
+        server_id = str(uuid.uuid4())
         credential = McpCredentialRecord(
             id=str(uuid.uuid4()),
-            server_id=str(uuid.uuid4()),
+            server_id=server_id,
             credential_scope="user",
             user_id="auth0|user",
             auth_type="static_headers",
-            encrypted_payload=encrypt_mcp_credential_payload({"headers": {"Authorization": "Bearer secret"}}),
+            encrypted_payload=encrypt_mcp_credential_payload(
+                {"headers": {"Authorization": "Bearer secret"}},
+                associated_data=secret_associated_data(
+                    "mcp_credential", server_id, "user", "auth0|user", "static_headers"
+                ),
+            ),
             status="active",
             background_safe=False,
             refreshable=True,
@@ -1230,9 +1241,10 @@ def test_mcp_static_headers_accepts_datadog_api_and_application_keys(
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
     get_encryption_service.cache_clear()
     try:
+        server_id = str(uuid.uuid4())
         credential = McpCredentialRecord(
             id=str(uuid.uuid4()),
-            server_id=str(uuid.uuid4()),
+            server_id=server_id,
             credential_scope="tenant",
             user_id=None,
             auth_type="static_headers",
@@ -1242,7 +1254,8 @@ def test_mcp_static_headers_accepts_datadog_api_and_application_keys(
                         "DD_API_KEY": "test-api-key",
                         "DD_APPLICATION_KEY": "test-application-key",
                     }
-                }
+                },
+                associated_data=secret_associated_data("mcp_credential", server_id, "tenant", None, "static_headers"),
             ),
             status="active",
         )
@@ -1262,13 +1275,17 @@ def test_mcp_runtime_headers_reject_case_insensitive_tenant_header_collision(
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
     get_encryption_service.cache_clear()
     try:
+        server_id = str(uuid.uuid4())
         credential = McpCredentialRecord(
             id=str(uuid.uuid4()),
-            server_id=str(uuid.uuid4()),
+            server_id=server_id,
             credential_scope="tenant",
             user_id=None,
             auth_type="static_headers",
-            encrypted_payload=encrypt_mcp_credential_payload({"headers": {"X-Tenant-ID": "tenant-from-credential"}}),
+            encrypted_payload=encrypt_mcp_credential_payload(
+                {"headers": {"X-Tenant-ID": "tenant-from-credential"}},
+                associated_data=secret_associated_data("mcp_credential", server_id, "tenant", None, "static_headers"),
+            ),
             status="active",
         )
 
@@ -1396,10 +1413,14 @@ def test_mcp_oauth_headers_emit_bearer_and_block_needs_reauth(monkeypatch: pytes
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
     get_encryption_service.cache_clear()
     try:
-        encrypted = encrypt_mcp_credential_payload(_oauth_payload())
+        server_id = str(uuid.uuid4())
+        encrypted = encrypt_mcp_credential_payload(
+            _oauth_payload(),
+            associated_data=secret_associated_data("mcp_credential", server_id, "tenant", None, "oauth"),
+        )
         active = McpCredentialRecord(
             id=str(uuid.uuid4()),
-            server_id=str(uuid.uuid4()),
+            server_id=server_id,
             credential_scope="tenant",
             user_id=None,
             auth_type="oauth",
@@ -1412,7 +1433,7 @@ def test_mcp_oauth_headers_emit_bearer_and_block_needs_reauth(monkeypatch: pytes
 
         needs_reauth = McpCredentialRecord(
             id=str(uuid.uuid4()),
-            server_id=str(uuid.uuid4()),
+            server_id=server_id,
             credential_scope="tenant",
             user_id=None,
             auth_type="oauth",
@@ -1632,7 +1653,7 @@ async def test_mcp_legacy_static_credential_adopts_an_untyped_server(monkeypatch
     server = _server(auth_type="none")
     monkeypatch.setattr(
         "framework.mcp.service.encrypt_mcp_credential_payload",
-        lambda _payload: {"__type": "agentflow.encrypted_mcp_credentials.v1", "ciphertext": "x"},
+        lambda _payload, **_kwargs: {"__type": "agentflow.encrypted_mcp_credentials.v1", "ciphertext": "x"},
     )
 
     async def _get_server(server_id: str, *, session=None):  # noqa: ANN001
@@ -2229,7 +2250,7 @@ async def test_mcp_service_upsert_credential_uses_atomic_conflict_update(monkeyp
     server = _server(auth_type="static_headers")
     monkeypatch.setattr(
         "framework.mcp.service.encrypt_mcp_credential_payload",
-        lambda _payload: {"__type": "agentflow.encrypted_mcp_credentials.v1", "ciphertext": "x"},
+        lambda _payload, **_kwargs: {"__type": "agentflow.encrypted_mcp_credentials.v1", "ciphertext": "x"},
     )
 
     async def _get_server(server_id: str, *, session=None):  # noqa: ANN001
@@ -2425,7 +2446,10 @@ def _oauth_credential(
         credential_scope="user",
         user_id="bridge-principal-id",
         auth_type="oauth",
-        encrypted_payload=encrypt_mcp_credential_payload(payload),
+        encrypted_payload=encrypt_mcp_credential_payload(
+            payload,
+            associated_data=secret_associated_data("mcp_credential", server_id, "user", "bridge-principal-id", "oauth"),
+        ),
         status=status,
         background_safe=True,
         refreshable=refreshable,

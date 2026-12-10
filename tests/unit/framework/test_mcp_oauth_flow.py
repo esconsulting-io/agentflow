@@ -22,6 +22,7 @@ import httpx
 from mcp.shared.auth import OAuthClientInformationFull
 import pytest
 
+from framework.credential_binding import secret_associated_data
 from framework.mcp import oauth_flow
 from framework.mcp.credentials import (
     McpCredentialRecord,
@@ -45,6 +46,7 @@ from framework.oauth.flow_states import state_hash
 from framework.oauth.protocol import apply_client_authentication
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.encryption import get_encryption_service
+from tests.fixtures.mcp_secret_tenant import mcp_secret_tenant  # noqa: F401
 
 REDIRECT_URI = "https://app.example.com/mcp/oauth/callback"
 ALLOWED_ORIGINS = "https://app.example.com"
@@ -644,7 +646,10 @@ async def test_start_authorization_persists_state_and_builds_url(configured_reso
     assert row.expires_at <= utc_now_aware() + timedelta(seconds=oauth_flow.OAUTH_STATE_TTL_SECONDS + 5)
 
     # Encrypted payload round-trips to the PKCE verifier + client info.
-    decrypted = decrypt_mcp_credential_payload(row.encrypted_payload)
+    decrypted = decrypt_mcp_credential_payload(
+        row.encrypted_payload,
+        associated_data=secret_associated_data("mcp_flow", row.state_hash, str(row.server_id), row.user_id),
+    )
     assert decrypted is not None
     assert decrypted["token_endpoint"] == f"{AUTH_ISSUER}/token"
     assert isinstance(decrypted["code_verifier"], str) and decrypted["code_verifier"]
@@ -722,7 +727,8 @@ def _seed_state(
                 oauth_scopes=server.oauth_scopes,
                 oauth_client_secret_encrypted=None,
             ),
-        }
+        },
+        associated_data=secret_associated_data("mcp_flow", state_hash(state), server.id, user_id),
     )
     now = utc_now_aware()
     row = _FakeState(
@@ -752,7 +758,16 @@ def _capture_upsert(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             credential_scope=kwargs["credential_scope"],
             user_id=kwargs["user_id"],
             auth_type=kwargs["auth_type"],
-            encrypted_payload=encrypt_mcp_credential_payload(kwargs["payload"]),
+            encrypted_payload=encrypt_mcp_credential_payload(
+                kwargs["payload"],
+                associated_data=secret_associated_data(
+                    "mcp_credential",
+                    kwargs["server_id"],
+                    kwargs["credential_scope"],
+                    kwargs["user_id"],
+                    kwargs["auth_type"],
+                ),
+            ),
             status=kwargs["status"],
             background_safe=kwargs["background_safe"],
             refreshable=kwargs["refreshable"],
@@ -1105,3 +1120,6 @@ class TestProviderOauthErrorSurfacing:
     @pytest.mark.protected_behavior("security-0307")
     def test_tolerates_a_non_oauth_error_body(self) -> None:
         assert oauth_flow.provider_oauth_error(httpx.Response(500, text="<html>oops</html>")) == ("no OAuth error body")
+
+
+pytestmark = pytest.mark.usefixtures("mcp_secret_tenant")

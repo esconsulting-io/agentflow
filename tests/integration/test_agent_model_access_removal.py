@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from framework.agents import configuration_service as agent_configuration_service
 from framework.database.base import DatabaseConfig
+from framework.database.connection import require_current_tenant, tenant_context
 from framework.database.migration_models import Agent, LLMConfigurationModel, TenantConfigModel
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.models.agent_models import AgentConfig
@@ -30,6 +31,9 @@ RETAINED = "openai/gpt-5.4-mini"
 
 @pytest_asyncio.fixture
 async def model_access_database(owned_database_url, monkeypatch):
+    from tests.fixtures.tenant_model_policy import use_platform_provider_keys
+
+    use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY")
     # Configuration writes converge resource grants, so use the complete migrated schema.
     engine = create_async_engine(sa.engine.make_url(owned_database_url).set(drivername="postgresql+asyncpg"))
     try:
@@ -47,7 +51,9 @@ async def model_access_database(owned_database_url, monkeypatch):
         monkeypatch.setattr(service, "_database_for_tenant", database_for_tenant)
         monkeypatch.setattr(tenant_llm_service, "get_tenant_llm_service", lambda: service)
         monkeypatch.setattr(agent_configuration_service, "get_database", AsyncMock(return_value=db))
-        monkeypatch.setattr(service, "_get_encryption", lambda: SimpleNamespace(encrypt=lambda _key: "encrypted"))
+        monkeypatch.setattr(
+            service, "_get_encryption", lambda: SimpleNamespace(encrypt=lambda _key, **_kwargs: "encrypted")
+        )
         monkeypatch.setattr(service, "_validate_new_byo_model_pricing_for_scope", AsyncMock())
         monkeypatch.setattr(service, "_validate_new_model_pricing", AsyncMock())
         monkeypatch.setattr(service, "_invalidate_tenant_caches", lambda _tenant: None)
@@ -61,7 +67,8 @@ async def model_access_database(owned_database_url, monkeypatch):
                 )
             )
             await session.commit()
-        yield db, service, factory
+        async with tenant_context(sa.engine.make_url(owned_database_url).database):
+            yield db, service, factory
     finally:
         await engine.dispose()
 
@@ -84,12 +91,19 @@ async def seed_agent(factory, *, model=SELECTED, active=True):
 
 async def test_explicit_byo_activation_preserves_selected_model_and_saved_configuration(model_access_database):
     _db, service, factory = model_access_database
+    tenant = require_current_tenant("Model access test requires its owned tenant")
     agent_id = await seed_agent(factory)
-    saved = await service.save_tenant_key("owned-test", "openai", "key", "admin", allowed_models=[RETAINED])
-    assert await service.get_llm_key_mode("owned-test") == "platform"
+    saved = await service.save_tenant_key(
+        tenant,
+        "openai",
+        "key",
+        "admin",
+        allowed_models=[RETAINED],
+    )
+    assert await service.get_llm_key_mode(tenant) == "platform"
 
     with pytest.raises(ModelAccessReferenced) as caught:
-        await service.set_llm_key_mode("owned-test", "byo", updated_by="admin")
+        await service.set_llm_key_mode(tenant, "byo", updated_by="admin")
     assert caught.value.agent_ids == [agent_id]
     assert caught.value.model_ids == [SELECTED]
 
@@ -102,8 +116,8 @@ async def test_explicit_byo_activation_preserves_selected_model_and_saved_config
         await session.execute(sa.update(Agent).where(Agent.id == agent_id).values(llm_config={"model": RETAINED}))
         await session.commit()
 
-    await service.set_llm_key_mode("owned-test", "byo", updated_by="admin")
-    assert await service.get_llm_key_mode("owned-test") == "byo"
+    await service.set_llm_key_mode(tenant, "byo", updated_by="admin")
+    assert await service.get_llm_key_mode(tenant) == "byo"
 
 
 async def wait_until_blocked(factory, blocker_pid, task):
@@ -128,6 +142,7 @@ async def wait_until_blocked(factory, blocker_pid, task):
 @pytest.mark.parametrize("writer", ["update", "create", "reactivate"])
 async def test_selection_winning_race_prevents_removal(model_access_database, writer):
     db, service, factory = model_access_database
+    tenant = require_current_tenant("Model access test requires its owned tenant")
     agent_id = await seed_agent(
         factory, model=RETAINED if writer != "reactivate" else SELECTED, active=writer != "reactivate"
     )
@@ -154,7 +169,7 @@ async def test_selection_winning_race_prevents_removal(model_access_database, wr
         try:
             removal = asyncio.create_task(
                 service.set_model_availability(
-                    "owned-test",
+                    tenant,
                     disabled_providers=[],
                     enabled_models=[RETAINED],
                     updated_by="admin",
@@ -177,6 +192,7 @@ async def test_selection_winning_race_prevents_removal(model_access_database, wr
 @pytest.mark.parametrize("writer", ["update", "create", "reactivate"])
 async def test_removal_winning_race_rejects_unavailable_selection(model_access_database, monkeypatch, writer):
     db, service, factory = model_access_database
+    tenant = require_current_tenant("Model access test requires its owned tenant")
     agent_id = await seed_agent(
         factory, model=RETAINED if writer != "reactivate" else SELECTED, active=writer != "reactivate"
     )
@@ -226,7 +242,7 @@ async def test_removal_winning_race_rejects_unavailable_selection(model_access_d
     monkeypatch.setattr(service, "_database_for_tenant", removal_database)
     removal = asyncio.create_task(
         service.set_model_availability(
-            "owned-test",
+            tenant,
             disabled_providers=[],
             enabled_models=[RETAINED],
             updated_by="admin",
@@ -259,6 +275,7 @@ async def test_removal_winning_race_rejects_unavailable_selection(model_access_d
 
 async def test_system_bootstrap_defaults_retain_runtime_fallback(model_access_database):
     db, service, factory = model_access_database
+    tenant = require_current_tenant("Model access test requires its owned tenant")
     async with factory() as session:
         await session.execute(sa.update(TenantConfigModel).values(llm_enabled_models=[RETAINED]))
         await session.commit()
@@ -276,7 +293,11 @@ async def test_system_bootstrap_defaults_retain_runtime_fallback(model_access_da
         )
     agent = await db.get_agent(agent_id)
     assert agent.llm_config["model"] == SELECTED
-    resolved = await service.resolve_model("owned-test", agent.llm_config["model"], allow_fallback=True)
+    resolved = await service.resolve_model(
+        tenant,
+        agent.llm_config["model"],
+        allow_fallback=True,
+    )
     assert resolved.model == RETAINED
     # An admin's explicit edit on that same system agent still cannot select a
     # different unavailable model; this is a bootstrap-only default contract.

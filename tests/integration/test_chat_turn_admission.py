@@ -39,7 +39,7 @@ OWNER = canonical_test_user_id("chat-admission-owner")
 
 
 @pytest.fixture
-async def chat(processing_tenant):
+async def chat(processing_tenant, monkeypatch):
     """Own the funded chat's catalog and accounting; the registry performs normal bootstrap."""
     principal = authenticated_principal_fixture(user_id=OWNER, tenant_name=processing_tenant)
     app = FastAPI()
@@ -52,6 +52,18 @@ async def chat(processing_tenant):
         previous_registry = None
     shared_endpoint.set_agent_registry(DatabaseBackedRegistry())
     db = await get_database()
+    from framework.services.tenant_llm_service import get_tenant_llm_service
+    from tests.fixtures.tenant_model_policy import use_platform_provider_keys
+
+    use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY", "OPENROUTER_API_KEY")
+    model_service = get_tenant_llm_service()
+    policy = await model_service.get_model_policy(processing_tenant)
+    await model_service.set_model_availability(
+        processing_tenant,
+        disabled_providers=[],
+        enabled_models=sorted(policy.enabled_models | {"openai/gpt-5.4", "openrouter/anthropic/claude-sonnet-4.6"}),
+        updated_by="chat-admission-test",
+    )
     agent = await db.create_agent(
         AgentConfig(
             id=f"admission_agent_{uuid.uuid4().hex}",

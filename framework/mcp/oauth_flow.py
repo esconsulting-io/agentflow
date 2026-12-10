@@ -51,6 +51,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import environment as envvars
 from config.master_key import master_key_bytes
+from framework.credential_binding import secret_associated_data
 from framework.database.connection import get_database, validate_tenant_name
 from framework.database.migration_models import McpCredential, McpRegisteredOauthClient
 from framework.logging.enhanced_logger import get_logger
@@ -65,13 +66,15 @@ from framework.mcp.models import (
     parse_oauth_expires_at,
     validate_oauth_scopes_string,
 )
-from framework.mcp.service import OAUTH_FLOW_FAILURE_CLIENT_SETUP_CHANGED, McpService, McpServiceError
+from framework.mcp.server_updates import OAUTH_FLOW_FAILURE_CLIENT_SETUP_CHANGED
+from framework.mcp.service import McpService, McpServiceError
 from framework.oauth.flow_states import (
     complete_consumed_flow,
     fail_pending_flow,
     load_flow_state,
     new_flow_state,
     required,
+    state_hash,
 )
 from framework.oauth.protocol import (
     OAuthClient,
@@ -433,7 +436,10 @@ async def _shared_dynamic_client(
             )
         ).scalar_one_or_none()
         if row is not None:
-            payload = decrypt_mcp_credential_payload(row.encrypted_payload)
+            payload = decrypt_mcp_credential_payload(
+                row.encrypted_payload,
+                associated_data=secret_associated_data("mcp_registration", str(row.server_id), row.client_key),
+            )
             if payload is None:
                 raise _redacted("Stored MCP OAuth registration payload is missing")
             return _ResolvedClient(client_info=OAuthClientInformationFull.model_validate(payload["client_info"]))
@@ -451,7 +457,8 @@ async def _shared_dynamic_client(
                             mode="json",
                             exclude_none=True,
                         )
-                    }
+                    },
+                    associated_data=secret_associated_data("mcp_registration", server.id, client_key),
                 ),
             )
         )
@@ -491,7 +498,10 @@ async def invalidate_registered_oauth_client(
     ).scalar_one_or_none()
     if row is None:
         return False
-    payload = decrypt_mcp_credential_payload(row.encrypted_payload)
+    payload = decrypt_mcp_credential_payload(
+        row.encrypted_payload,
+        associated_data=secret_associated_data("mcp_registration", str(row.server_id), row.client_key),
+    )
     if payload is None:
         raise _redacted("Stored MCP OAuth registration payload is missing")
     if payload["client_info"]["client_id"] == client_id:
@@ -814,25 +824,21 @@ async def start_authorization(
             )
         )
     client_info_dump = resolved.client_info.model_dump(by_alias=True, mode="json", exclude_none=True)
-    encrypted_payload = encrypt_mcp_credential_payload(
-        {
-            "code_verifier": pkce.code_verifier,
-            "client_info": client_info_dump,
-            "token_endpoint": discovered.token_endpoint,
-            "authorization_server": discovered.authorization_server,
-            "authorization_response_iss_parameter_supported": discovered.authorization_response_iss_parameter_supported,
-            "revocation_endpoint": discovered.revocation_endpoint,
-            "resource": resource,
-            "scopes": scope,
-            "grant_types_supported": list(discovered.grant_types_supported)
-            if discovered.grant_types_supported is not None
-            else None,
-            "client_setup_fingerprint": client_setup_fingerprint,
-            "completion_url": completion_url,
-        }
-    )
-    if encrypted_payload is None:  # pragma: no cover - payload is never None here
-        raise _redacted("Failed to encrypt MCP OAuth state payload")
+    state_payload = {
+        "code_verifier": pkce.code_verifier,
+        "client_info": client_info_dump,
+        "token_endpoint": discovered.token_endpoint,
+        "authorization_server": discovered.authorization_server,
+        "authorization_response_iss_parameter_supported": discovered.authorization_response_iss_parameter_supported,
+        "revocation_endpoint": discovered.revocation_endpoint,
+        "resource": resource,
+        "scopes": scope,
+        "grant_types_supported": list(discovered.grant_types_supported)
+        if discovered.grant_types_supported is not None
+        else None,
+        "client_setup_fingerprint": client_setup_fingerprint,
+        "completion_url": completion_url,
+    }
 
     now = utc_now_aware()
     expires_at = now + _STATE_TTL
@@ -863,7 +869,12 @@ async def start_authorization(
                     server_id=server.id,
                     user_id=user_id if credential_scope == "user" else None,
                     redirect_uri=redirect_uri,
-                    payload=encrypted_payload,
+                    payload=encrypt_mcp_credential_payload(
+                        state_payload,
+                        associated_data=secret_associated_data(
+                            "mcp_flow", state_hash(state), server.id, user_id if credential_scope == "user" else None
+                        ),
+                    ),
                     expires_at=expires_at,
                     created_at=now,
                 )
@@ -962,7 +973,10 @@ async def peek_oauth_completion_url(*, state: str) -> str | None:
         row = await load_flow_state(cast(AsyncSession, raw_session), kind="mcp_server", state=state)
     if row is None or row.expires_at <= now or row.consumed_at is not None:
         return None
-    payload = decrypt_mcp_credential_payload(row.payload)
+    payload = decrypt_mcp_credential_payload(
+        row.payload,
+        associated_data=secret_associated_data("mcp_flow", row.state_hash, str(row.server_id), row.user_id),
+    )
     if not isinstance(payload, dict):
         raise _redacted("MCP OAuth state payload is malformed")
     completion_url = payload.get("completion_url")
@@ -978,7 +992,10 @@ async def validate_authorization_response_issuer(*, state: str, issuer: str | No
         row = await load_flow_state(session, kind="mcp_server", state=state, for_update=True)
         if row is None or row.consumed_at is not None or row.expires_at <= utc_now_aware():
             raise _redacted("Invalid or expired MCP OAuth state")
-        payload = decrypt_mcp_credential_payload(row.payload)
+        payload = decrypt_mcp_credential_payload(
+            row.payload,
+            associated_data=secret_associated_data("mcp_flow", row.state_hash, str(row.server_id), row.user_id),
+        )
         if not isinstance(payload, dict):
             raise _redacted("MCP OAuth state payload is malformed")
         expected = payload.get("authorization_server")
@@ -991,7 +1008,10 @@ async def validate_authorization_response_issuer(*, state: str, issuer: str | No
         except ValueError as exc:
             raise _redacted(str(exc)) from exc
         payload["issuer_validated"] = True
-        row.payload = encrypt_mcp_credential_payload(payload)
+        row.payload = encrypt_mcp_credential_payload(
+            payload,
+            associated_data=secret_associated_data("mcp_flow", row.state_hash, str(row.server_id), row.user_id),
+        )
         await session.commit()
 
 
@@ -1034,7 +1054,10 @@ async def _consume_state(
         or row.expires_at <= now
     ):
         raise _redacted("Invalid or expired MCP OAuth state")
-    payload = decrypt_mcp_credential_payload(row.payload)
+    payload = decrypt_mcp_credential_payload(
+        row.payload,
+        associated_data=secret_associated_data("mcp_flow", row.state_hash, str(row.server_id), row.user_id),
+    )
     if not isinstance(payload, dict):
         raise _redacted("MCP OAuth state payload is malformed")
     try:

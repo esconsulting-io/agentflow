@@ -317,17 +317,26 @@ async def test_concurrent_users_share_one_encrypted_dynamic_registration(oauth_p
         rows = (
             (
                 await session.execute(
-                    sa.text("SELECT encrypted_payload FROM mcp_registered_oauth_clients WHERE server_id = :server_id"),
+                    sa.text(
+                        "SELECT encrypted_payload, client_key FROM mcp_registered_oauth_clients "
+                        "WHERE server_id = :server_id"
+                    ),
                     {"server_id": server.id},
                 )
             )
-            .scalars()
+            .mappings()
             .all()
         )
     assert len(rows) == 1
     assert "provider-client-secret" not in str(rows[0])
+    from framework.credential_binding import secret_associated_data
+
     assert (
-        oauth_flow.decrypt_mcp_credential_payload(rows[0])["client_info"]["client_secret"] == "provider-client-secret"
+        oauth_flow.decrypt_mcp_credential_payload(
+            rows[0]["encrypted_payload"],
+            associated_data=secret_associated_data("mcp_registration", server.id, rows[0]["client_key"]),
+        )["client_info"]["client_secret"]
+        == "provider-client-secret"
     )
 
 

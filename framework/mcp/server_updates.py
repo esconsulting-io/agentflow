@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.oauth.flow_states import fail_pending_server_flows
 from framework.utils.datetime_utils import utc_now_aware
 
 if TYPE_CHECKING:
@@ -110,3 +111,25 @@ async def retire_credentials_after_server_update(
                     """),
             {"server_id": server_id, "updated_at": utc_now_aware()},
         )
+
+
+OAUTH_FLOW_FAILURE_CLIENT_SETUP_CHANGED = "client_setup_changed"
+
+
+async def require_reconnect_after_oauth_client_change(server_id: str, *, session: AsyncSession) -> None:
+    """Stop every user grant and pending connect flow that was issued for the previous client."""
+    now = utc_now_aware()
+    await session.execute(
+        sa.text("""
+            UPDATE mcp_credentials
+            SET status = 'needs_reauth', updated_at = :updated_at
+            WHERE server_id = :server_id
+              AND auth_type = 'oauth'
+              AND credential_scope = 'user'
+              AND status IN ('active', 'pending_projection')
+        """),
+        {"server_id": server_id, "updated_at": now},
+    )
+    await fail_pending_server_flows(
+        session, server_id=server_id, reason=OAUTH_FLOW_FAILURE_CLIENT_SETUP_CHANGED, now=utc_now_aware()
+    )

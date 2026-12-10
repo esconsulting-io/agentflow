@@ -59,7 +59,7 @@ def stored(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     monkeypatch.setattr(McpService, "get_server", _get_server)
     monkeypatch.setattr(McpService, "mark_imported_tools_catalog_status", _mark)
-    monkeypatch.setattr("framework.mcp.service.encrypt_mcp_server_secret", lambda secret: f"enc:{secret}")
+    monkeypatch.setattr("framework.mcp.service.encrypt_mcp_server_secret", lambda secret, **_kwargs: f"enc:{secret}")
     return state
 
 

@@ -8,6 +8,7 @@ import json
 import re
 from typing import Any, cast
 
+from framework.credential_binding import secret_associated_data
 from framework.mcp.models import (
     AUTH_TYPES,
     CREDENTIAL_SCOPES,
@@ -34,7 +35,7 @@ def _is_encrypted_mcp_payload(value: Any) -> bool:
     return isinstance(value, dict) and value.get("__type") == _ENCRYPTED_MCP_CREDENTIALS_MARKER
 
 
-def encrypt_mcp_server_secret(plaintext: str | None) -> str | None:
+def encrypt_mcp_server_secret(plaintext: str | None, *, server_id: str) -> str | None:
     """Encrypt a plaintext MCP server OAuth client secret for at-rest storage.
 
     Returns a marker-prefixed ciphertext string suitable for a Text column. The
@@ -44,11 +45,13 @@ def encrypt_mcp_server_secret(plaintext: str | None) -> str | None:
         return None
     if not isinstance(plaintext, str) or not plaintext:
         raise McpCredentialError("MCP server OAuth client secret must be a non-empty string")
-    ciphertext = get_encryption_service().encrypt(plaintext)
+    ciphertext = get_encryption_service().encrypt(
+        plaintext, associated_data=secret_associated_data("mcp_server", server_id)
+    )
     return f"{_ENCRYPTED_MCP_SERVER_SECRET_MARKER}:{ciphertext}"
 
 
-def decrypt_mcp_server_secret(value: str | None) -> str | None:
+def decrypt_mcp_server_secret(value: str | None, *, server_id: str) -> str | None:
     """Decrypt a marker-prefixed MCP server OAuth client secret string."""
     if value is None:
         return None
@@ -60,7 +63,7 @@ def decrypt_mcp_server_secret(value: str | None) -> str | None:
     ciphertext = value[len(prefix) :]
     if not ciphertext:
         raise McpCredentialError("Encrypted MCP server OAuth client secret is missing ciphertext")
-    return get_encryption_service().decrypt(ciphertext)
+    return get_encryption_service().decrypt(ciphertext, associated_data=secret_associated_data("mcp_server", server_id))
 
 
 def validate_mcp_header_map(raw_headers: dict[str, Any], *, field_name: str = "MCP header") -> dict[str, str]:
@@ -80,15 +83,15 @@ def validate_mcp_header_map(raw_headers: dict[str, Any], *, field_name: str = "M
     return headers
 
 
-def encrypt_mcp_credential_payload(payload: dict[str, Any] | None) -> dict[str, Any] | None:
+def encrypt_mcp_credential_payload(payload: dict[str, Any] | None, *, associated_data: bytes) -> dict[str, Any] | None:
     if payload is None:
         return None
     plaintext = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
-    ciphertext = get_encryption_service().encrypt(plaintext)
+    ciphertext = get_encryption_service().encrypt(plaintext, associated_data=associated_data)
     return {"__type": _ENCRYPTED_MCP_CREDENTIALS_MARKER, "ciphertext": ciphertext}
 
 
-def decrypt_mcp_credential_payload(payload: dict[str, Any] | None) -> dict[str, Any] | None:
+def decrypt_mcp_credential_payload(payload: dict[str, Any] | None, *, associated_data: bytes) -> dict[str, Any] | None:
     if payload is None:
         return None
     if not _is_encrypted_mcp_payload(payload):
@@ -96,7 +99,7 @@ def decrypt_mcp_credential_payload(payload: dict[str, Any] | None) -> dict[str, 
     ciphertext = payload.get("ciphertext")
     if not isinstance(ciphertext, str) or not ciphertext:
         raise McpCredentialError("Encrypted MCP credential payload is missing ciphertext")
-    parsed = json.loads(get_encryption_service().decrypt(ciphertext))
+    parsed = json.loads(get_encryption_service().decrypt(ciphertext, associated_data=associated_data))
     if not isinstance(parsed, dict):
         raise McpCredentialError("Encrypted MCP credential payload must decrypt to an object")
     return parsed
@@ -188,7 +191,12 @@ class McpCredentialRecord:
             raise McpCredentialError("Only OAuth credentials may include oauth_grant_id")
 
     def plaintext_payload(self) -> dict[str, Any] | None:
-        return decrypt_mcp_credential_payload(self.encrypted_payload)
+        return decrypt_mcp_credential_payload(
+            self.encrypted_payload,
+            associated_data=secret_associated_data(
+                "mcp_credential", self.server_id, self.credential_scope, self.user_id, self.auth_type
+            ),
+        )
 
 
 @dataclass(frozen=True)

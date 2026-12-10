@@ -41,6 +41,7 @@ from framework.billing.provider_rate_cards import (
 )
 from framework.billing.provider_receipts import requires_exact_provider_cost_receipt
 from framework.context.tool_context import get_auth_principal, get_tenant_id
+from framework.credential_binding import secret_associated_data
 from framework.database._sqlstate import PG_UNDEFINED_TABLE, sqlstate
 from framework.database.connection import (
     get_current_tenant,
@@ -96,7 +97,6 @@ from framework.llm.providers.bedrock_access import (
     bedrock_litellm_params,
     bedrock_model_preferences,
     bedrock_region_from_preferences,
-    decode_bedrock_payload,
     encode_bedrock_payload,
     validate_bedrock_auth_mode,
     validate_bedrock_region,
@@ -107,6 +107,7 @@ from framework.llm.providers.bedrock_identity import (
     resolve_platform_bedrock_identity,
 )
 from framework.llm.reasoning import agent_turn_reasoning
+from framework.llm.tenant_credential_encryption import TenantCredentialEncryptionMixin
 from framework.llm.tenant_default_models import (
     _TENANT_CONFIG_SINGLETON_ID,
     TenantProviderConfigurationSnapshot,
@@ -122,7 +123,6 @@ from framework.services.secrets_manager import (
 )
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
-from framework.utils.encryption import get_encryption_service
 
 if TYPE_CHECKING:
     # provider_model_access imports this module for credential resolution, so
@@ -601,7 +601,7 @@ def _emit_cache_metric(cache_name: str, *, hit: bool) -> None:
     safe_increment("tenant_llm.cache", tags=[f"cache:{cache_name}", f"outcome:{outcome}"])
 
 
-class TenantLLMService:
+class TenantLLMService(TenantCredentialEncryptionMixin):
     """Manages tenant-specific LLM configurations and API keys"""
 
     def __init__(self):
@@ -609,19 +609,6 @@ class TenantLLMService:
         self._encryption = None
         self._key_cache: OrderedDict[tuple[str, str], tuple[str | None, float]] = OrderedDict()
         self._bedrock_discovery = BedrockModelDiscovery()
-
-    def _get_encryption(self):
-        """Lazy-load encryption service only when needed (for tenant keys)"""
-        if self._encryption is None:
-            try:
-                self._encryption = get_encryption_service()
-            except ValueError as e:
-                logger.warning(f"Encryption service unavailable ({type(e).__name__}); tenant API keys will not work.")
-                raise ValueError(
-                    "ENCRYPTION_KEY environment variable must be set to use tenant-provided API keys. "
-                    "Set ENCRYPTION_KEY to a 64-character hex string (32 bytes)."
-                ) from e
-        return self._encryption
 
     @contextlib.asynccontextmanager
     async def _database_for_tenant(self, tenant_id: str):
@@ -2232,20 +2219,7 @@ class TenantLLMService:
         config = await self._fetch_active_provider_config(tenant_id, provider)
         if config is None or config.encrypted_api_key is None:
             return None
-        return self._decrypt_tenant_api_key(tenant_id, provider, cast(str, config.encrypted_api_key))
-
-    def _decrypt_tenant_api_key(self, tenant_id: str, provider: str, encrypted_api_key: str) -> str | None:
-        """Decrypt one already-fetched tenant provider configuration."""
-        try:
-            return self._get_encryption().decrypt(encrypted_api_key)
-        except ValueError as e:
-            logger.warning(
-                f"Cannot decrypt tenant API key for {tenant_id}/{provider} ({type(e).__name__}); BYO key unusable."
-            )
-            return None
-        except (TypeError, RuntimeError) as e:
-            logger.error(f"Failed to decrypt API key for {tenant_id}/{provider}: {type(e).__name__}")
-            return None
+        return self._decrypt_tenant_api_key(tenant_id, provider, str(config.uuid), cast(str, config.encrypted_api_key))
 
     async def _fetch_active_provider_config(
         self,
@@ -2300,22 +2274,7 @@ class TenantLLMService:
         )
         if config is None or config.encrypted_api_key is None:
             return None
-        return self._decode_tenant_bedrock_credentials(tenant_id, cast(str, config.encrypted_api_key))
-
-    def _decode_tenant_bedrock_credentials(
-        self,
-        tenant_id: str,
-        encrypted_api_key: str,
-    ) -> BedrockCredentialPayload | None:
-        try:
-            decrypted = self._get_encryption().decrypt(encrypted_api_key)
-            return decode_bedrock_payload(decrypted)
-        except ValueError as e:
-            logger.warning(f"Cannot decrypt tenant Bedrock credentials for {tenant_id}: {type(e).__name__}.")
-            return None
-        except (TypeError, RuntimeError) as e:
-            logger.error(f"Failed to decrypt Bedrock credentials for {tenant_id}: {type(e).__name__}")
-            return None
+        return self._decode_tenant_bedrock_credentials(tenant_id, str(config.uuid), cast(str, config.encrypted_api_key))
 
     async def get_tenant_bedrock_discovered_model_ids(
         self,
@@ -2491,6 +2450,7 @@ class TenantLLMService:
                 api_key = self._decrypt_tenant_api_key(
                     tenant_id,
                     provider,
+                    str(config.uuid),
                     cast(str, config.encrypted_api_key),
                 )
                 if not api_key:
@@ -2540,7 +2500,9 @@ class TenantLLMService:
                     f"Tenant '{tenant_id}' is configured to use custom API keys but no Bedrock credentials were found. "
                     "Please configure Bedrock credentials in Settings → LLM Configuration."
                 )
-            credentials = self._decode_tenant_bedrock_credentials(tenant_id, cast(str, config.encrypted_api_key))
+            credentials = self._decode_tenant_bedrock_credentials(
+                tenant_id, str(config.uuid), cast(str, config.encrypted_api_key)
+            )
             if not credentials:
                 raise RuntimeError(
                     f"Tenant '{tenant_id}' is configured to use custom API keys but no Bedrock credentials were found. "
@@ -2719,7 +2681,6 @@ class TenantLLMService:
         normalized_api_key = api_key.strip()
         if not normalized_api_key:
             raise ValueError("API key cannot be empty.")
-        encrypted_key = self._get_encryption().encrypt(normalized_api_key)
         key_last_four, key_fingerprint = self._key_metadata(normalized_api_key)
 
         # Unit-of-work root: the IntegrityError retry rolls back and commits again, so it never joins a caller.
@@ -2731,6 +2692,12 @@ class TenantLLMService:
             new_configuration_id = str(uuid.uuid4()) if existing is None else None
             configuration_id = (
                 str(cast(Any, existing).uuid) if existing is not None else cast(str, new_configuration_id)
+            )
+            encrypted_key = self._get_encryption().encrypt(
+                normalized_api_key,
+                associated_data=secret_associated_data(
+                    "llm_configuration", configuration_id, provider, tenant=tenant_id
+                ),
             )
             normalized_allowed = self._tenant_key_allowed_models(existing, allowed_models, provider, retained_model_ids)
             await self._validate_new_api_key_model_pricing(
@@ -2807,6 +2774,12 @@ class TenantLLMService:
                     model_ids=normalized_allowed,
                     retained_model_ids=retry_retained_model_ids,
                 )
+                encrypted_key = self._get_encryption().encrypt(
+                    normalized_api_key,
+                    associated_data=secret_associated_data(
+                        "llm_configuration", str(existing.uuid), provider, tenant=tenant_id
+                    ),
+                )
                 self._apply_tenant_key(
                     existing,
                     provider=provider,
@@ -2873,7 +2846,6 @@ class TenantLLMService:
 
         discovered_models = await self.discover_bedrock_models_from_payload(payload)
         discovered_model_ids = bedrock_discovered_model_id_set(discovered_models)
-        encrypted_key = self._get_encryption().encrypt(encode_bedrock_payload(payload))
         credential_label = (
             payload.api_key if payload.auth_mode == BEDROCK_AUTH_MODE_API_KEY else payload.aws_access_key_id
         )
@@ -2903,6 +2875,12 @@ class TenantLLMService:
             new_configuration_id = str(uuid.uuid4()) if existing is None else None
             configuration_id = (
                 str(cast(Any, existing).uuid) if existing is not None else cast(str, new_configuration_id)
+            )
+            encrypted_key = self._get_encryption().encrypt(
+                encode_bedrock_payload(payload),
+                associated_data=secret_associated_data(
+                    "llm_configuration", configuration_id, BEDROCK_PROVIDER_ID, tenant=tenant_id
+                ),
             )
             effective_pricing_authorization = "standard_list"
             normalized_allowed = (
@@ -3054,7 +3032,7 @@ class TenantLLMService:
                 retained_model_ids = set(cast(Any, config).allowed_models or [])
 
             credentials = (
-                self._decode_tenant_bedrock_credentials(tenant_id, encrypted_api_key)
+                self._decode_tenant_bedrock_credentials(tenant_id, str(config.uuid), encrypted_api_key)
                 if isinstance(encrypted_api_key, str)
                 else None
             )
@@ -3096,7 +3074,9 @@ class TenantLLMService:
                 else:
                     encrypted_api_key = getattr(config, "encrypted_api_key", None)
                     api_key = (
-                        self._decrypt_tenant_api_key(tenant_id, normalized_provider, encrypted_api_key)
+                        self._decrypt_tenant_api_key(
+                            tenant_id, normalized_provider, str(config.uuid), encrypted_api_key
+                        )
                         if isinstance(encrypted_api_key, str)
                         else None
                     )

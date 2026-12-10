@@ -1131,7 +1131,9 @@ class TestKeyCaching:
         assert saved.pricing_authorization == "standard_list"
         tenant_llm_service._validate_model_list.assert_not_called()
 
-    async def test_save_tenant_key_integrity_retry_preserves_models_and_uses_byo_policy_gate(self, tenant_llm_service):
+    async def test_save_tenant_key_integrity_retry_preserves_models_and_uses_byo_policy_gate(
+        self, tenant_llm_service, monkeypatch
+    ):
         """Concurrent insert recovery keeps the winner's selections and readiness gate."""
         retained = "openai/model-no-longer-returned-by-provider"
         mock_session = MagicMock()
@@ -1156,8 +1158,11 @@ class TestKeyCaching:
         ctx.__aenter__ = AsyncMock(return_value=mock_session)
         ctx.__aexit__ = AsyncMock(return_value=False)
         mock_db.async_session_factory.return_value = ctx
-        tenant_llm_service._get_encryption = MagicMock()
-        tenant_llm_service._get_encryption.return_value.encrypt.return_value = "encrypted-value"
+        from framework.utils.encryption import EncryptionService
+
+        monkeypatch.setenv("ENCRYPTION_KEY", "3" * 64)
+        cipher = EncryptionService()
+        tenant_llm_service._get_encryption = lambda: cipher
         tenant_llm_service._lock_model_policy_state_in_session = AsyncMock(
             return_value=SimpleNamespace(
                 mode="platform",
@@ -1178,6 +1183,9 @@ class TestKeyCaching:
             )
 
         assert saved.allowed_models == [retained]
+        assert (
+            tenant_llm_service._decrypt_tenant_api_key("t1", "openai", saved.uuid, saved.encrypted_api_key) == "sk-new"
+        )
         assert tenant_llm_service._validate_active_byo_policy_in_session.await_count == 2
         assert tenant_llm_service._lock_model_policy_state_in_session.await_count == 2
 

@@ -18,11 +18,14 @@ async def test_tenant_routing_and_background_usage_stay_in_the_selected_database
 
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+    from config.settings import settings
     from framework.database import connection
     from framework.services import outbox_handlers, outbox_service
     from framework.services.tenant_llm_service import TenantLLMService
     from tests.integration.test_execution_charge_persistence_postgres import _usage_event
 
+    monkeypatch.setattr(settings, "AGENTFLOW_TENANT_ROUTING_MODE", "context")
+    monkeypatch.setenv("TENANT", "tenant-a")
     async with _disposable_database() as url_a, _disposable_database() as url_b:
         databases = {}
         engines = []
@@ -38,6 +41,13 @@ async def test_tenant_routing_and_background_usage_stay_in_the_selected_database
 
         monkeypatch.setattr(connection._tenant_database_registry, "get_or_create", lookup)
         try:
+            # Ambient standalone configuration must never admit an unbound multi-tenant task.
+            token = connection.set_current_tenant(None)
+            try:
+                with pytest.raises(RuntimeError, match="Tenant is required"):
+                    await connection.get_database()
+            finally:
+                connection._current_tenant.reset(token)
             for tenant in databases:
                 async with connection.tenant_context(tenant):
                     db = await connection.get_database()

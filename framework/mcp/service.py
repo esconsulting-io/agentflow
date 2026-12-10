@@ -15,6 +15,7 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import MCP_CATALOG_MAX_CACHE_SECONDS, MCP_TOOL_PROJECTION_MAX_STALE_SECONDS
+from framework.credential_binding import secret_associated_data
 from framework.database.connection import get_database
 from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.identity.principal import AuthenticatedPrincipal
@@ -52,8 +53,11 @@ from framework.mcp.models import (
     validate_oauth_scopes_string,
     validate_uuid_string,
 )
-from framework.mcp.server_updates import retire_credentials_after_server_update, write_server_update
-from framework.oauth.flow_states import fail_pending_server_flows
+from framework.mcp.server_updates import (
+    require_reconnect_after_oauth_client_change,
+    retire_credentials_after_server_update,
+    write_server_update,
+)
 from framework.security.redaction import redact_text
 from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.services.execution_locks import acquire_locks, agent_lock_key, tool_lock_key
@@ -85,7 +89,6 @@ class McpToolAlreadyImportedError(McpServiceError):
 logger = get_logger()
 
 _UNSET = object()
-OAUTH_FLOW_FAILURE_CLIENT_SETUP_CHANGED = "client_setup_changed"
 STORED_OAUTH_SECRET_REQUIRES_REPLACEMENT = (
     "Changing the OAuth issuer or client ID requires replacing or clearing the stored client secret"
 )
@@ -392,10 +395,6 @@ def _require_current_discovery_server(expected: McpServerRecord, current: Any) -
         raise McpServiceError("MCP server changed during discovery; retry discovery against its current configuration")
 
 
-def _server_update_invalidates_imported_tools(current: McpServerRecord, updated: McpServerRecord) -> bool:
-    return updated.endpoint_url != current.endpoint_url or updated.auth_type != current.auth_type
-
-
 def _oauth_client_setup_changed(
     current: McpServerRecord,
     updated: McpServerRecord,
@@ -417,25 +416,6 @@ def _oauth_client_setup_changed(
         or updated.oauth_client_id != current.oauth_client_id
         or updated.oauth_scopes != current.oauth_scopes
         or secret_rewritten
-    )
-
-
-async def _require_reconnect_after_oauth_client_change(server_id: str, *, session: AsyncSession) -> None:
-    """Stop every user grant and pending connect flow that was issued for the previous client."""
-    now = utc_now_aware()
-    await session.execute(
-        sa.text("""
-            UPDATE mcp_credentials
-            SET status = 'needs_reauth', updated_at = :updated_at
-            WHERE server_id = :server_id
-              AND auth_type = 'oauth'
-              AND credential_scope = 'user'
-              AND status IN ('active', 'pending_projection')
-        """),
-        {"server_id": server_id, "updated_at": now},
-    )
-    await fail_pending_server_flows(
-        session, server_id=server_id, reason=OAUTH_FLOW_FAILURE_CLIENT_SETUP_CHANGED, now=utc_now_aware()
     )
 
 
@@ -529,7 +509,7 @@ def _resolve_server_update(
             secret_ciphertext: Any = None
             rewrite_secret = True
         elif secret_provided:
-            secret_ciphertext = encrypt_mcp_server_secret(oauth_client_secret)
+            secret_ciphertext = encrypt_mcp_server_secret(oauth_client_secret, server_id=current.id)
             rewrite_secret = True
         else:
             secret_ciphertext = None
@@ -924,7 +904,7 @@ class McpService:
             raise McpServiceError(str(exc)) from exc
 
         try:
-            oauth_client_secret_encrypted = encrypt_mcp_server_secret(oauth_client_secret)
+            oauth_client_secret_encrypted = encrypt_mcp_server_secret(oauth_client_secret, server_id=server.id)
         except ValueError as exc:
             raise McpServiceError(str(exc)) from exc
 
@@ -1024,7 +1004,7 @@ class McpService:
             if encrypted is None:
                 return None
             try:
-                return decrypt_mcp_server_secret(encrypted)
+                return decrypt_mcp_server_secret(encrypted, server_id=server_uuid)
             except ValueError as exc:
                 raise McpServiceError(str(exc)) from exc
 
@@ -1135,7 +1115,9 @@ class McpService:
                 available=available,
             )
             endpoint_changed = next_server.endpoint_url != current.endpoint_url
-            invalidates_imported_tools = _server_update_invalidates_imported_tools(current, next_server)
+            invalidates_imported_tools = (
+                next_server.endpoint_url != current.endpoint_url or next_server.auth_type != current.auth_type
+            )
             oauth_client_changed = _oauth_client_setup_changed(
                 current, next_server, oauth_client_secret=oauth_client_secret
             )
@@ -1156,7 +1138,7 @@ class McpService:
                 write_session, server_uuid, current, next_server, oauth_resource_changed=oauth_resource_changed
             )
             if oauth_client_changed:
-                await _require_reconnect_after_oauth_client_change(server_uuid, session=write_session)
+                await require_reconnect_after_oauth_client_change(server_uuid, session=write_session)
             if invalidates_imported_tools:
                 await McpService.mark_imported_tools_catalog_status(
                     server_uuid,
@@ -1424,7 +1406,16 @@ class McpService:
             auth_type=cast(Any, auth_type),
             payload=payload,
         )
-        encrypted_payload = encrypt_mcp_credential_payload(payload) if auth_type != "none" else None
+        encrypted_payload = (
+            encrypt_mcp_credential_payload(
+                payload,
+                associated_data=secret_associated_data(
+                    "mcp_credential", server_uuid, credential_scope, user_id, auth_type
+                ),
+            )
+            if auth_type != "none"
+            else None
+        )
         token_expires_at = _oauth_token_expires_at(auth_type=auth_type, payload=payload)
         credential_id = str(uuid.uuid4())
 
@@ -1670,7 +1661,6 @@ class McpService:
             if auth_type != "oauth":
                 raise McpServiceError("Only OAuth credential updates may require a grant identity")
         validate_mcp_credential_payload(auth_type=cast(Any, auth_type), payload=payload)
-        encrypted_payload = encrypt_mcp_credential_payload(payload) if auth_type != "none" else None
         token_expires_at = _oauth_token_expires_at(auth_type=auth_type, payload=payload)
 
         async def write(write_session: AsyncSession) -> McpCredentialRecord | None:
@@ -1691,6 +1681,16 @@ class McpService:
                 raise McpServiceError("MCP credential must match the server auth method and owner scope")
             if server.auth_type == "oauth" and background_safe is True:
                 raise McpServiceError("User-owned MCP OAuth credentials are interactive-only")
+            encrypted_payload = (
+                encrypt_mcp_credential_payload(
+                    payload,
+                    associated_data=secret_associated_data(
+                        "mcp_credential", server_uuid, current.credential_scope, current.user_id, auth_type
+                    ),
+                )
+                if auth_type != "none"
+                else None
+            )
             result = await write_session.execute(
                 sa.text("""
                     UPDATE mcp_credentials

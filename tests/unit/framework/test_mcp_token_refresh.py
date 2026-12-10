@@ -22,11 +22,11 @@ import httpx
 import pytest
 
 from framework.context import tool_context
+from framework.credential_binding import secret_associated_data
 from framework.database import connection
 from framework.mcp import token_refresh
 from framework.mcp.credentials import (
     McpCredentialRecord,
-    decrypt_mcp_credential_payload,
     encrypt_mcp_credential_payload,
 )
 from framework.mcp.models import McpServerRecord
@@ -40,8 +40,10 @@ from framework.mcp.token_refresh import (
 )
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.encryption import get_encryption_service
+from tests.fixtures.mcp_secret_tenant import mcp_secret_tenant  # noqa: F401
 
 TOKEN_ENDPOINT = "https://auth.example.com/token"
+
 ENDPOINT_URL = "https://mcpdemo.tools/mcp"
 
 
@@ -179,7 +181,10 @@ def _credential(
         credential_scope=credential_scope,  # type: ignore[arg-type]
         user_id=user_id,
         auth_type="oauth",
-        encrypted_payload=encrypt_mcp_credential_payload(payload),
+        encrypted_payload=encrypt_mcp_credential_payload(
+            payload,
+            associated_data=secret_associated_data("mcp_credential", server_id, credential_scope, user_id, "oauth"),
+        ),
         status=status,  # type: ignore[arg-type]
         background_safe=credential_scope == "tenant",
         refreshable=refreshable,
@@ -252,7 +257,16 @@ class _FakeStore:
                 credential_scope=current.credential_scope,
                 user_id=current.user_id,
                 auth_type=kwargs["auth_type"],
-                encrypted_payload=encrypt_mcp_credential_payload(kwargs["payload"]),
+                encrypted_payload=encrypt_mcp_credential_payload(
+                    kwargs["payload"],
+                    associated_data=secret_associated_data(
+                        "mcp_credential",
+                        kwargs["server_id"],
+                        current.credential_scope,
+                        current.user_id,
+                        kwargs["auth_type"],
+                    ),
+                ),
                 status=kwargs["status"],
                 background_safe=kwargs["background_safe"],
                 refreshable=kwargs["refreshable"],
@@ -365,7 +379,7 @@ async def test_refresh_rotates_refresh_token_and_persists(monkeypatch: pytest.Mo
         refreshed = await refresh_oauth_credential(server=server, credential=credential, reason="test", http=http)
 
     assert len(store.upserts) == 1
-    payload = decrypt_mcp_credential_payload(refreshed.encrypted_payload)
+    payload = refreshed.plaintext_payload()
     assert payload is not None
     assert payload["tokens"]["access_token"] == "new-access"
     assert payload["tokens"]["refresh_token"] == "rotated-refresh"
@@ -391,7 +405,7 @@ async def test_refresh_preserves_old_refresh_token_when_omitted(monkeypatch: pyt
     async with _client_from_handler(handler) as http:
         refreshed = await refresh_oauth_credential(server=server, credential=credential, reason="test", http=http)
 
-    payload = decrypt_mcp_credential_payload(refreshed.encrypted_payload)
+    payload = refreshed.plaintext_payload()
     assert payload is not None
     # No refresh_token in the response -> the stored one is preserved (RFC 6749 §6).
     assert payload["tokens"]["refresh_token"] == "old-refresh"
@@ -622,3 +636,6 @@ async def test_transient_5xx_raises_without_status_change(monkeypatch: pytest.Mo
     assert store.upserts == []
     # Status is untouched in the store.
     assert store.by_key[("tenant", None)].status == "active"
+
+
+pytestmark = pytest.mark.usefixtures("mcp_secret_tenant")

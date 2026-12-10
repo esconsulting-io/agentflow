@@ -372,7 +372,7 @@ async def test_provider_rejecting_locked_image_model_reports_admin_action(worksp
 
 
 async def test_byo_key_workspace_without_a_usable_image_key_still_lists_its_tools(
-    processing_tenant: str, monkeypatch: pytest.MonkeyPatch
+    processing_tenant: str, monkeypatch: pytest.MonkeyPatch, fixed_encryption_key
 ) -> None:
     """Fails when a workspace on its own provider keys, with an image model enabled but no usable key for it, cannot
     load its tools list, the catalog offers other image models than the ones its settings enable, or the catalog
@@ -381,13 +381,14 @@ async def test_byo_key_workspace_without_a_usable_image_key_still_lists_its_tool
 
     import sqlalchemy as sa
 
+    from framework.credential_binding import secret_associated_data
     from framework.database.migration_models import LLMConfigurationModel
-    from framework.services import tenant_llm_service
+    from framework.utils.encryption import get_encryption_service
 
-    def undecryptable(_value: str) -> str:
-        raise ValueError("key material does not decrypt")
-
-    monkeypatch.setattr(tenant_llm_service, "get_encryption_service", lambda: SimpleNamespace(decrypt=undecryptable))
+    transplanted_key = get_encryption_service().encrypt(
+        "owned-image-key",
+        associated_data=secret_associated_data("llm_configuration", str(uuid.uuid4()), "openai"),
+    )
     use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY")
     db = await get_database()
     await bootstrap_tenant(db)
@@ -396,7 +397,7 @@ async def test_byo_key_workspace_without_a_usable_image_key_still_lists_its_tool
             LLMConfigurationModel(
                 uuid=str(uuid.uuid4()),
                 provider="openai",
-                encrypted_api_key="stored-but-unusable",
+                encrypted_api_key=transplanted_key,
                 key_source="tenant",
                 created_by_user_id="admin",
                 updated_by_user_id="admin",
