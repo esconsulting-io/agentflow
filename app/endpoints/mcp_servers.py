@@ -48,8 +48,8 @@ from app.endpoints.mcp_server_provisioning import (
     _import_existing_mcp_catalog_after_server_save,
     _import_mcp_discovery,
     _invalidate_mcp_catalog_caches,
-    _invalidate_tool_registry_after_committed_mcp_mutation,
     _refresh_mcp_catalog_after_credential_change,
+    invalidate_tool_registry_after_committed_mcp_mutation,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.database.connection import get_database
@@ -368,7 +368,7 @@ async def install_mcp_catalog_entry(catalog_id: CatalogIdPath, current_user: Mcp
 
     provisioned = await _import_existing_mcp_catalog_after_server_save(server=server, current_user=current_user)
     if not provisioned:
-        _invalidate_tool_registry_after_committed_mcp_mutation("mcp catalog install")
+        invalidate_tool_registry_after_committed_mcp_mutation("mcp catalog install")
     return await _server_detail(server.id, current_user)
 
 
@@ -461,7 +461,7 @@ async def update_mcp_server(
         raise _server_not_found(mcp_server_id)
     provisioned = await _import_existing_mcp_catalog_after_server_save(server=server, current_user=current_user)
     if not provisioned:
-        _invalidate_tool_registry_after_committed_mcp_mutation("mcp server update")
+        invalidate_tool_registry_after_committed_mcp_mutation("mcp server update")
     return await _server_detail(server.id, current_user)
 
 
@@ -495,7 +495,7 @@ async def delete_mcp_server(mcp_server_id: McpServerIdPath, current_user: McpAdm
         raise _server_invalid(exc) from exc
     if deleted_tool_count is None:
         raise _server_not_found(mcp_server_id)
-    _invalidate_tool_registry_after_committed_mcp_mutation("mcp server delete")
+    invalidate_tool_registry_after_committed_mcp_mutation("mcp server delete")
     revocation = await revoke_oauth_credentials(server, credentials)
     return Response(status_code=status.HTTP_204_NO_CONTENT, headers={"Mcp-Revocation-Status": revocation})
 
@@ -704,7 +704,7 @@ async def import_mcp_tool(
         raise ApiError(
             status.HTTP_422_UNPROCESSABLE_CONTENT, ErrorCode.MCP_TOOL_IMPORT_INVALID, redact_text(str(exc))
         ) from exc
-    _invalidate_tool_registry_after_committed_mcp_mutation("mcp tool import")
+    invalidate_tool_registry_after_committed_mcp_mutation("mcp tool import")
     if tool_data.source != "mcp_server":
         raise ValueError(f"MCP tool import returned source {tool_data.source!r}")
     return McpImportedTool(

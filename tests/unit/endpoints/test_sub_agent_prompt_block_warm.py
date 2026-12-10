@@ -19,11 +19,13 @@ from typing import Any
 import pytest
 
 from app.endpoints import chat_preparation as prep_mod
+from framework.evals.context import evaluation_prompt_active
+from framework.prompts.errors import PromptBlockContractError
 
 
 def _agent(name: str, *, sub_agent_ids: list[str] | None = None) -> Any:
     sub_agents = {
-        sub_agent_id: SimpleNamespace(name=f"Sub{index}", _db_agent_id=sub_agent_id)
+        sub_agent_id: SimpleNamespace(name=f"Sub{index}", role="sub_agent", _db_agent_id=sub_agent_id)
         for index, sub_agent_id in enumerate(sub_agent_ids or [])
     }
 
@@ -43,7 +45,7 @@ async def test_bounds_concurrent_sub_agent_warmup(monkeypatch):
     active = 0
     peak = 0
 
-    async def _fake_build(agent, **_kwargs):
+    async def _fake_build(agent_name, **_kwargs):
         nonlocal active, peak
         active += 1
         peak = max(peak, active)
@@ -53,7 +55,7 @@ async def test_bounds_concurrent_sub_agent_warmup(monkeypatch):
         finally:
             active -= 1
 
-    monkeypatch.setattr(prep_mod, "_build_prompt_block_sources_for_agent", _fake_build)
+    monkeypatch.setattr(prep_mod, "build_registered_prompt_blocks", _fake_build)
 
     await prep_mod._warm_sub_agent_prompt_blocks(
         _agent("MainAgent", sub_agent_ids=[f"sub-{index}" for index in range(6)]),
@@ -100,18 +102,17 @@ async def test_warms_every_sub_agent_with_only_the_preloadable_blocks(monkeypatc
     builders in the background for a sub-agent that may never be invoked.
     """
     built: list[tuple[str, bool, Any, bool]] = []
+    request_rows: list[Any] = []
 
-    async def _fake_build(
-        agent, *, prompt_configs, preload_only, label, db_prompt_blocks, eval_environment, is_evaluation, user_timezone
-    ):
-        built.append((agent.name, preload_only, db_prompt_blocks, is_evaluation))
+    async def _fake_build(agent_name, *, preload_only, db_prompt_blocks, **_kwargs):
+        built.append((agent_name, preload_only, db_prompt_blocks, evaluation_prompt_active()))
         return {}, []
 
-    monkeypatch.setattr(prep_mod, "_build_prompt_block_sources_for_agent", _fake_build)
+    monkeypatch.setattr(prep_mod, "build_registered_prompt_blocks", _fake_build)
 
     await prep_mod._warm_sub_agent_prompt_blocks(
         _agent("MainAgent", sub_agent_ids=["sub-a", "sub-b"]),
-        [{"name": "row"}],
+        request_rows,
         eval_environment=None,
         is_evaluation=is_evaluation,
     )
@@ -119,7 +120,7 @@ async def test_warms_every_sub_agent_with_only_the_preloadable_blocks(monkeypatc
     assert sorted(name for name, _, _, _ in built) == ["Sub0", "Sub1"]
     assert all(preload_only is True for _, preload_only, _, _ in built)
     # The rows the request already loaded are reused, not re-queried per sub-agent.
-    assert all(rows == [{"name": "row"}] for _, _, rows, _ in built)
+    assert all(rows is request_rows for _, _, rows, _ in built)
     assert all(evaluation is is_evaluation for _, _, _, evaluation in built)
     assert "MainAgent" not in [name for name, _, _, _ in built]
 
@@ -127,19 +128,19 @@ async def test_warms_every_sub_agent_with_only_the_preloadable_blocks(monkeypatc
 async def test_one_broken_sub_agent_does_not_stop_its_siblings(monkeypatch):
     """A sub-agent with a broken prompt-block contract must not un-warm the rest.
 
-    ``_build_prompt_block_sources_for_agent`` re-raises prompt-block contract
-    errors rather than degrading, so without ``return_exceptions`` the first
-    failure would abort the gather and leave the siblings' builds orphaned.
+    The per-agent block build re-raises prompt-block contract errors rather
+    than degrading, so without ``return_exceptions`` the first failure would
+    abort the gather and leave the siblings' builds orphaned.
     """
     warmed: list[str] = []
 
-    async def _fake_build(agent, **_kwargs):
-        if agent.name == "Sub0":
-            raise RuntimeError("prompt block contract violated")
-        warmed.append(agent.name)
+    async def _fake_build(agent_name, **_kwargs):
+        if agent_name == "Sub0":
+            raise PromptBlockContractError("prompt block contract violated")
+        warmed.append(agent_name)
         return {}, []
 
-    monkeypatch.setattr(prep_mod, "_build_prompt_block_sources_for_agent", _fake_build)
+    monkeypatch.setattr(prep_mod, "build_registered_prompt_blocks", _fake_build)
 
     await prep_mod._warm_sub_agent_prompt_blocks(
         _agent("MainAgent", sub_agent_ids=["sub-a", "sub-b", "sub-c"]),
@@ -153,12 +154,12 @@ async def test_one_broken_sub_agent_does_not_stop_its_siblings(monkeypatch):
 async def test_reports_broken_sub_agent_without_stopping_its_siblings(monkeypatch):
     warnings: list[str] = []
 
-    async def _fake_build(agent, **_kwargs):
-        if agent.name == "Sub0":
-            raise RuntimeError("prompt block contract violated")
+    async def _fake_build(agent_name, **_kwargs):
+        if agent_name == "Sub0":
+            raise PromptBlockContractError("prompt block contract violated")
         return {}, []
 
-    monkeypatch.setattr(prep_mod, "_build_prompt_block_sources_for_agent", _fake_build)
+    monkeypatch.setattr(prep_mod, "build_registered_prompt_blocks", _fake_build)
     monkeypatch.setattr(prep_mod.logger, "warning", warnings.append)
 
     await prep_mod._warm_sub_agent_prompt_blocks(

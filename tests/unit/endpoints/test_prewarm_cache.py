@@ -18,6 +18,7 @@ import pytest
 
 from app import agent_start_service as execution
 from app.agent_start_service import prewarm_agent_cache
+from app.endpoints import request_context
 from framework.agents._prompt_mixin import PromptMixin
 from framework.agents.agent import Agent
 from framework.budget.providers import tenant_budget_context
@@ -86,12 +87,14 @@ def test_warm_prefix_is_byte_prefix_of_real_system_message() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("isolated_prompt_block_registry")
 async def test_prewarm_prefix_uses_only_the_selected_agents_owned_prompt(monkeypatch) -> None:
-    from framework.prompts.block_registry import prompt_block_registry, static_block
+    from framework.prompts.block_registry import static_block
     from framework.prompts.db_blocks import filter_db_prompt_blocks_for_agent
 
     host = _PrefixHost()
-    owned = prompt_block_row("role", owner_agent_id=host._db_agent_id, body="Selected agent role.")
+    # A block name no bundled content registers, so the framework fallback is this test's own.
+    owned = prompt_block_row("prewarm_role", owner_agent_id=host._db_agent_id, body="Selected agent role.")
     rows = [
         owned,
         owned.model_copy(update={"owner_agent_id": "sibling-id", "body": "Sibling role."}),
@@ -102,12 +105,11 @@ async def test_prewarm_prefix_uses_only_the_selected_agents_owned_prompt(monkeyp
         return filter_db_prompt_blocks_for_agent(rows, agent_name, **kwargs)
 
     async def load_configs(_user_id):
-        return {host._db_agent_id: {"block_ids": ["role"]}}
+        return {host._db_agent_id: {"block_ids": ["prewarm_role"]}}
 
     monkeypatch.setattr(execution, "load_db_prompt_blocks", load_rows)
     monkeypatch.setattr(execution, "load_prompt_configs", load_configs)
-    monkeypatch.setattr(prompt_block_registry, "_blocks", {})
-    static_block("role", "Framework role.", agents=[host.name])
+    static_block("prewarm_role", "Framework role.", agents=[host.name])
     context = await execution._build_prewarm_request_context(
         user_id="user-1",
         agent_name=host.name,
@@ -169,9 +171,6 @@ class _FakeAgent:
 
 
 def _patch_prewarm_dependencies(monkeypatch: pytest.MonkeyPatch, agent: _FakeAgent) -> list[object]:
-    async def _init(current_user, agent_id, timings_ms=None):
-        return agent, False
-
     async def _load_prompt_configs(_user_id):
         return {}
 
@@ -184,8 +183,8 @@ def _patch_prewarm_dependencies(monkeypatch: pytest.MonkeyPatch, agent: _FakeAge
         resolved_principals.append(principal)
         return SimpleNamespace(model=model or "openai/gpt-5.4", policy=SimpleNamespace(mode="platform"))
 
-    monkeypatch.setattr(execution, "_load_authenticated_agent", _init)
-    monkeypatch.setattr(execution, "_bind_authenticated_request_context", lambda *_: None)
+    monkeypatch.setattr(execution, "get_agent_by_id", AsyncMock(return_value=agent))
+    monkeypatch.setattr(request_context, "is_tenant_admin_principal", AsyncMock(return_value=False))
     monkeypatch.setattr(execution, "load_prompt_configs", _load_prompt_configs)
     monkeypatch.setattr(execution, "load_db_prompt_blocks", _load_db_prompt_blocks)
     monkeypatch.setattr(execution, "resolve_tenant_model", _resolve)
@@ -213,6 +212,8 @@ def _fake_user() -> SimpleNamespace:
         runtime_provider=None,
         runtime_context={},
         runtime_scope_path=(),
+        is_machine=False,
+        delegated_actor=None,
     )
 
 
@@ -229,7 +230,7 @@ async def test_prewarm_bounds_backend_preparation_and_returns_capacity_on_cancel
     first_wave, replacement, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
     started, active, peak = [], 0, 0
 
-    async def blocked_init(current_user, agent_id, timings_ms=None):
+    async def blocked_agent_load(agent_id):
         nonlocal active, peak
         started.append(agent_id)
         active += 1
@@ -244,8 +245,7 @@ async def test_prewarm_bounds_backend_preparation_and_returns_capacity_on_cancel
         finally:
             active -= 1
 
-    monkeypatch.setattr(execution, "_load_authenticated_agent", blocked_init)
-    monkeypatch.setattr(execution, "_bind_authenticated_request_context", lambda *_: None)
+    monkeypatch.setattr(execution, "get_agent_by_id", blocked_agent_load)
     tasks = [
         asyncio.create_task(prewarm_agent_cache(id=str(index), current_user=_fake_user(), credentials=None))
         for index in range(5)
@@ -434,14 +434,9 @@ async def test_prewarm_skips_user_settings_but_keeps_authenticated_agent_admissi
     from tests.fixtures.principals import authenticated_principal_fixture
 
     agent = _FakeAgent("openai/gpt-5.4-mini")
-    loader = execution._load_authenticated_agent
-    binder = execution._bind_authenticated_request_context
     resolved_principals = _patch_prewarm_dependencies(monkeypatch, agent)
-    monkeypatch.setattr(execution, "_load_authenticated_agent", loader)
-    monkeypatch.setattr(execution, "_bind_authenticated_request_context", binder)
-    monkeypatch.setattr(execution, "get_agent_by_id", AsyncMock(return_value=agent))
     admin = AsyncMock(return_value=True)
-    monkeypatch.setattr(execution, "_resolve_request_tool_context_admin", admin)
+    monkeypatch.setattr(request_context, "is_tenant_admin_principal", admin)
     unused = AsyncMock(side_effect=AssertionError("Prewarm read unused user settings"))
     monkeypatch.setattr(execution, "load_user_settings", unused)
     principal = authenticated_principal_fixture(user_id="warm-reader", tenant_name="tenant-x")
@@ -449,6 +444,7 @@ async def test_prewarm_skips_user_settings_but_keeps_authenticated_agent_admissi
     result = await prewarm_agent_cache(id="agent-db-id", current_user=principal, credentials=None)
     assert result["status"] in {"scheduled", "warm"}
     assert resolved_principals == [principal]
-    admin.assert_awaited_once_with(principal)
+    admin.assert_awaited_once()
+    assert admin.await_args.args == (principal,)
     unused.assert_not_awaited()
     await _drain_background_warm()

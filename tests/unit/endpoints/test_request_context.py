@@ -7,6 +7,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 import pytest
 
 from app import agent_start_service as execution
+from app.endpoints import request_context
 from app.endpoints.request_context import set_request_tool_context
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.context.tool_context import clear_context, get_auth_principal, get_bearer_token, get_is_tenant_admin
@@ -106,13 +107,13 @@ async def test_authenticated_request_binds_context_before_loading_agent(monkeypa
         assert get_auth_principal() is principal
         return expected_agent
 
-    async def fake_resolve_admin(current_user: AuthenticatedPrincipal):
+    async def fake_resolve_admin(current_user: AuthenticatedPrincipal, *, detail: str):
         assert current_user is principal
         return True
 
     monkeypatch.setattr(execution, "load_user_settings", fake_load_user_settings)
     monkeypatch.setattr(execution, "get_agent_by_id", fake_get_agent_by_id)
-    monkeypatch.setattr(execution, "_resolve_request_tool_context_admin", fake_resolve_admin)
+    monkeypatch.setattr(request_context, "is_tenant_admin_principal", fake_resolve_admin)
 
     timings: dict[str, float] = {}
     user_settings, agent = await execution.init_authenticated_request(
@@ -161,7 +162,7 @@ async def test_chat_reuses_settings_checkout_for_verified_profile(
     agent = SimpleNamespace(config=SimpleNamespace(available=True), name="MainAgent")
     agent.with_runtime_tool_catalog = AsyncMock(return_value=agent)
     monkeypatch.setattr(execution, "get_agent_by_id", AsyncMock(return_value=agent))
-    monkeypatch.setattr(execution, "_resolve_request_tool_context_admin", AsyncMock(return_value=False))
+    monkeypatch.setattr(request_context, "is_tenant_admin_principal", AsyncMock(return_value=False))
 
     settings, _agent = await execution.init_authenticated_request(
         current_user=principal, credentials=None, agent_id="main-agent-id"
@@ -190,9 +191,10 @@ async def test_chat_initialization_shares_integration_reads_with_preparation_but
             integration_id="perplexity", configured=True, source="tenant", status="configured"
         )
     )
-    monkeypatch.setattr(availability, "_resolve_integration_availability", provider_read)
+    availability.clear_integration_availability_resolvers()
+    availability.register_integration_availability_resolver("perplexity", provider_read)
     monkeypatch.setattr(execution, "load_user_settings", AsyncMock(return_value={}))
-    monkeypatch.setattr(execution, "_resolve_request_tool_context_admin", AsyncMock(return_value=False))
+    monkeypatch.setattr(request_context, "is_tenant_admin_principal", AsyncMock(return_value=False))
 
     async def load_agent(_agent_id: str):
         await availability.get_integration_availability("perplexity", tenant_id="contoso")
@@ -201,11 +203,14 @@ async def test_chat_initialization_shares_integration_reads_with_preparation_but
         return agent
 
     monkeypatch.setattr(execution, "get_agent_by_id", load_agent)
-    for request_number in (1, 2):
-        await execution.init_authenticated_request(current_user=_principal(), credentials=None, agent_id="agent-id")
-        # Prompt preparation runs in the parent context after gather returns.
-        await availability.get_integration_availability("perplexity", tenant_id="contoso")
-        assert provider_read.await_count == request_number
+    try:
+        for request_number in (1, 2):
+            await execution.init_authenticated_request(current_user=_principal(), credentials=None, agent_id="agent-id")
+            # Prompt preparation runs in the parent context after gather returns.
+            await availability.get_integration_availability("perplexity", tenant_id="contoso")
+            assert provider_read.await_count == request_number
+    finally:
+        availability.clear_integration_availability_resolvers()
 
 
 async def test_authenticated_request_denies_scoped_off_root_agent(monkeypatch: pytest.MonkeyPatch):
@@ -242,12 +247,12 @@ async def test_authenticated_request_denies_scoped_off_root_agent(monkeypatch: p
     async def fake_get_agent_by_id(_agent_id: str):
         return agent
 
-    async def fake_resolve_admin(_current_user: AuthenticatedPrincipal):
+    async def fake_resolve_admin(_current_user: AuthenticatedPrincipal, *, detail: str):
         return False
 
     monkeypatch.setattr(execution, "load_user_settings", fake_load_user_settings)
     monkeypatch.setattr(execution, "get_agent_by_id", fake_get_agent_by_id)
-    monkeypatch.setattr(execution, "_resolve_request_tool_context_admin", fake_resolve_admin)
+    monkeypatch.setattr(request_context, "is_tenant_admin_principal", fake_resolve_admin)
 
     with pytest.raises(HTTPException) as exc_info:
         await execution.init_authenticated_request(

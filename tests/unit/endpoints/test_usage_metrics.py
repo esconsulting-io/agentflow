@@ -76,7 +76,7 @@ class _FakeMetricSession:
         self.db.active += 1
         self.db.peak = max(self.db.peak, self.db.active)
         try:
-            if failure := self.db.failures.get(name):
+            if failure := self.db.failures.get(name, self.db.every_query_failure):
                 raise failure
             if name == "profiles":
                 self.db.profile_read_started.set()
@@ -97,6 +97,7 @@ class _FakeMetricDb:
         self.sessions_closed = 0
         self.payloads: dict[str, object] = {}
         self.failures: dict[str, Exception] = {}
+        self.every_query_failure: Exception | None = None
         self.wait_for_release = False
         self.blocked_queries: set[str] = set()
         self.profile_read_started = asyncio.Event()
@@ -108,15 +109,14 @@ class _FakeMetricDb:
         return _FakeMetricSession(self)
 
 
-def _metric_http_app(monkeypatch: pytest.MonkeyPatch, db: _FakeMetricDb, *, reports: int = 1) -> FastAPI:
+def _metric_http_app(monkeypatch: pytest.MonkeyPatch, db: _FakeMetricDb) -> FastAPI:
     principal = authenticated_principal_fixture(user_id="report-owner", tenant_name="tenant")
-    completed = 0
-    batches_finished = asyncio.Event()
+    scope_queries = usage_endpoint.scope_usage_metrics_queries
 
-    async def named_database_results(database, specs, *, interactive=False):
-        nonlocal completed
+    def named_metric_queries(specs, entitlement, context):
+        # Tag each scoped metric query with its name so the fake session answers it by name.
         tagged = []
-        for name, _statement, _params, mode in specs:
+        for name, _statement, _params, mode in scope_queries(specs, entitlement, context):
             if mode == "one":
                 db.payloads[name] = defaultdict(int)
             elif name == "request_metrics":
@@ -126,15 +126,7 @@ def _metric_http_app(monkeypatch: pytest.MonkeyPatch, db: _FakeMetricDb, *, repo
             else:
                 db.payloads.setdefault(name, [])
             tagged.append((name, sa.text("SELECT 1"), {"name": name}, mode))
-        if interactive:
-            result = await _execute_usage_metric_query_batch(database, tagged, interactive=True)
-        else:
-            result = await _execute_usage_metric_query_batch(database, tagged)
-        completed += 1
-        if completed == reports:
-            batches_finished.set()
-        await batches_finished.wait()
-        return result
+        return tagged
 
     async def allow_admin(_user: AuthenticatedPrincipal, *, detail: str) -> None:
         pass
@@ -149,7 +141,7 @@ def _metric_http_app(monkeypatch: pytest.MonkeyPatch, db: _FakeMetricDb, *, repo
     db.payloads["profiles"] = []
     monkeypatch.setattr(usage_endpoint, "require_tenant_admin_principal", allow_admin)
     monkeypatch.setattr(usage_endpoint, "get_database", get_db)
-    monkeypatch.setattr(usage_endpoint, "_execute_usage_metric_query_batch", named_database_results)
+    monkeypatch.setattr(usage_endpoint, "scope_usage_metrics_queries", named_metric_queries)
     app = FastAPI()
     app.include_router(usage_endpoint.router, prefix="/api/v1")
     app.dependency_overrides[usage_endpoint.resolve_scoped_budget_principal] = verified_principal
@@ -511,7 +503,7 @@ async def test_usage_principal_reads_share_the_reporting_connection_limit(monkey
     db = _FakeMetricDb()
     db.blocked_queries = {"profiles"}
     monkeypatch.setattr(usage_endpoint, "USAGE_METRICS_SHARED_GATE", True)
-    app = _metric_http_app(monkeypatch, db, reports=8)
+    app = _metric_http_app(monkeypatch, db)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         requests = [asyncio.create_task(client.get("/api/v1/admin/usage/metrics?range=all")) for _ in range(8)]
         try:
@@ -585,15 +577,12 @@ async def test_usage_metrics_endpoint_returns_http_error_when_metric_batch_fails
             return now.astimezone(tz) if tz is not None else now.replace(tzinfo=None)
 
     monkeypatch.setattr(usage_endpoint, "datetime", Clock)
-    app = _metric_http_app(monkeypatch, _FakeMetricDb())
+    db = _FakeMetricDb()
+    db.every_query_failure = (
+        DatabaseBusyError(scope="tenant", retry_after_seconds=2) if busy else SQLAlchemyError("boom")
+    )
+    app = _metric_http_app(monkeypatch, db)
     app.add_exception_handler(DatabaseBusyError, database_busy_error_handler)
-
-    async def fail_batch(*_args, **_kwargs):
-        if busy:
-            raise DatabaseBusyError(scope="tenant", retry_after_seconds=2)
-        raise RuntimeError("Usage metric query 'usage_totals' failed")
-
-    monkeypatch.setattr(usage_endpoint, "_execute_usage_metric_query_batch", fail_batch)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.get(
             f"/api/v1/admin/usage/{path}",

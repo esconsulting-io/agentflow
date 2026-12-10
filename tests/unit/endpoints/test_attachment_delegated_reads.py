@@ -3,11 +3,13 @@
 from unittest.mock import AsyncMock
 
 from fastapi import FastAPI
+from fastapi.security import SecurityScopes
 from httpx import ASGITransport, AsyncClient
 import pytest
 
 from app.endpoints import attachment_access, attachments
 from app.middleware import auth0_middleware
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.identity.principal import DelegatedActor, parse_canonical_principal_id
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.utils.real_data_factory import RealTestDataFactory
@@ -38,8 +40,14 @@ async def test_attachment_read_uses_verified_user_scope_and_ownership(monkeypatc
         tenant_name="elsewhere" if kind == "other-tenant" else "tenant-a",
         token_scopes=[] if kind in {"unscoped", "user"} else ["agentflow:conversations"],
     )
-    # Stub token verification, retaining the real scoped FastAPI dependency and ACL.
-    monkeypatch.setattr(auth0_middleware, "_get_current_principal", AsyncMock(return_value=principal))
+
+    # Stub token verification only: FastAPI still resolves the route's declared
+    # ``Security(get_current_principal, scopes=...)`` scopes, and the real
+    # delegated-scope check and attachment ACL run on the verified principal.
+    async def verified_principal(security_scopes: SecurityScopes) -> AuthenticatedPrincipal:
+        auth0_middleware._require_delegated_principal_scopes(principal, tuple(security_scopes.scopes))
+        return principal
+
     payload = b"%PDF-1.7\nfixture"
     metadata = {
         "file_id": file_id,
@@ -61,6 +69,7 @@ async def test_attachment_read_uses_verified_user_scope_and_ownership(monkeypatc
     monkeypatch.setattr(attachments, "get_s3_service", lambda _tenant: storage)
     app = FastAPI()
     app.include_router(attachments.universal_router, prefix="/api/v1")
+    app.dependency_overrides[auth0_middleware.get_current_principal] = verified_principal
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.get(f"/api/v1/attachments/{file_id}/{route}")
     assert response.status_code == expected, response.text

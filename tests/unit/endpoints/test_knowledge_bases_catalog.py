@@ -1,5 +1,6 @@
 """Agent knowledge base assignment (``GET`` / ``PUT`` / ``DELETE /agents/{agent_id}/knowledge-bases``)."""
 
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock
 from uuid import UUID
@@ -64,13 +65,22 @@ def isolate_owner_projection_boundary(monkeypatch):
 
 
 @pytest.fixture
-def summaries(monkeypatch) -> AsyncMock:
-    summaries = AsyncMock(side_effect=lambda kb_ids, **_kwargs: [f"summary:{kb_id}" for kb_id in kb_ids])
-    monkeypatch.setattr(catalog, "_summaries", summaries)
-    return summaries
+def catalog_rows(monkeypatch) -> AsyncMock:
+    """Catalog rows for every requested KB, each summarized as ``summary:<id>``."""
+    catalog_rows = AsyncMock(
+        side_effect=lambda _session, **kwargs: [{"id": kb_id} for kb_id in kwargs["params"]["kb_ids"]]
+    )
+    monkeypatch.setattr(catalog, "knowledge_base_owner_scope_path", AsyncMock(return_value=None))
+    monkeypatch.setattr(catalog, "read_catalog_rows", catalog_rows)
+    monkeypatch.setattr(
+        catalog,
+        "knowledge_base_summaries",
+        AsyncMock(side_effect=lambda rows, **_kwargs: [f"summary:{row['id']}" for row in rows]),
+    )
+    return catalog_rows
 
 
-async def test_agent_kb_listing_reads_the_agents_assignments_under_the_read_policy(monkeypatch, summaries):
+async def test_agent_kb_listing_reads_the_agents_assignments_under_the_read_policy(monkeypatch, catalog_rows):
     captured: dict[str, object] = {}
 
     async def _list_knowledge_bases(**kwargs):
@@ -88,10 +98,10 @@ async def test_agent_kb_listing_reads_the_agents_assignments_under_the_read_poli
     assert captured["include_unavailable"] is False
     assert captured["session"] is session
     assert result == ["summary:kb-1"]
-    assert summaries.await_args.kwargs["session"] is session
+    assert catalog_rows.await_args.args[0] is session
 
 
-async def test_agent_kb_listing_hides_signed_scope_denials(monkeypatch, summaries) -> None:
+async def test_agent_kb_listing_hides_signed_scope_denials(monkeypatch, catalog_rows) -> None:
     monkeypatch.setattr(catalog, "get_database", AsyncMock(return_value=object()))
     monkeypatch.setattr(
         catalog,
@@ -102,10 +112,10 @@ async def test_agent_kb_listing_hides_signed_scope_denials(monkeypatch, summarie
     result = await catalog._list_agent_knowledge_bases(AGENT, _scoped_user(), False, object(), request=_request())
 
     assert result == []
-    summaries.assert_not_awaited()
+    catalog_rows.assert_not_awaited()
 
 
-async def test_agent_kb_listing_keeps_owned_kb_in_selected_scope(monkeypatch, summaries) -> None:
+async def test_agent_kb_listing_keeps_owned_kb_in_selected_scope(monkeypatch, catalog_rows) -> None:
     owner = ScopeRef(provider="external", scope_type="account", scope_id="account-1")
     monkeypatch.setattr(catalog, "get_database", AsyncMock(return_value=object()))
     monkeypatch.setattr(
@@ -142,8 +152,14 @@ async def test_summaries_keep_the_assignment_order(monkeypatch) -> None:
     assert result == ["kb-1", "kb-2"]
 
 
-async def test_agent_kb_assignment_authorizes_then_attaches_with_scope_guard(monkeypatch, summaries):
-    db = object()
+async def test_agent_kb_assignment_authorizes_then_attaches_with_scope_guard(monkeypatch, catalog_rows):
+    session = object()
+
+    @asynccontextmanager
+    async def session_factory():
+        yield session
+
+    db = SimpleNamespace(async_session_factory=session_factory)
     monkeypatch.setattr(catalog, "get_database", AsyncMock(return_value=db))
     authorize = AsyncMock(return_value=KnowledgeBaseCatalogEntry(id=str(KB_ID), name="Knowledge", description=None))
     monkeypatch.setattr(catalog, "get_authorized_kb_from_database", authorize)
@@ -165,6 +181,8 @@ async def test_agent_kb_assignment_authorizes_then_attaches_with_scope_guard(mon
         authorize_kb_assignment="authorizer",
     )
     runtime_cache.assert_awaited_once_with("agent-db-id", tools=True, operation="knowledge base attachment")
+    # The returned summary is read on a session the endpoint opens itself.
+    assert catalog_rows.await_args.args[0] is session
 
 
 async def test_agent_kb_assignment_rejects_unreadable_or_unavailable_kb_as_not_found(monkeypatch):

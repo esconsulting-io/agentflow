@@ -15,8 +15,8 @@ from app.api_errors import ApiError, legacy_detail_message
 from app.authorization import RESOURCE_ACCESS, authorize
 from app.conversation_access import require_conversation_access
 from app.endpoints.artifact_action_helpers import (
-    queue_goal_progress_for_artifact_state_actions as _queue_goal_progress_for_artifact_state_actions,
-    require_artifact as _require_artifact,
+    queue_goal_progress_for_artifact_state_actions,
+    require_artifact,
     try_queue_goal_progress_after_artifact_action as _try_queue_goal_progress_after_artifact_action,
 )
 from app.endpoints.artifact_action_routes import register_artifact_action_routes
@@ -30,10 +30,10 @@ from app.endpoints.execution_principal import bind_selected_scope_partition, get
 from app.endpoints.knowledge_base_scope import bind_knowledge_base_scope_authority
 from app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
 from app.endpoints.request_context import (
-    set_request_tool_context as _set_request_tool_context,
+    set_request_tool_context,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user, security
-from framework.artifacts import get_artifact as _lookup_artifact
+from framework.artifacts import get_artifact as lookup_artifact
 from framework.artifacts.context_writer import artifact_action_part_id, write_artifact_action_part
 from framework.artifacts.custom_forms import FORM_SUBMITTED_ACTION, prepare_form_submission
 from framework.artifacts.custom_requests import BUTTON_CLICKED_ACTION, ArtifactComponentCall, prepare_agent_call
@@ -294,7 +294,7 @@ async def get_artifact(
 
     Returns the artifact data including content and current state.
     """
-    artifact = await _require_artifact(artifact_id)
+    artifact = await require_artifact(artifact_id)
     if ArtifactService.is_internal_artifact_type(artifact.artifact_type):
         raise ApiError(404, ErrorCode.NOT_FOUND, f"Artifact {artifact_id} not found")
 
@@ -311,7 +311,7 @@ async def delete_artifact(
     artifact_id: str = Path(..., description="Artifact ID"),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> None:
-    artifact = await _require_artifact(artifact_id)
+    artifact = await require_artifact(artifact_id)
     if ArtifactService.is_internal_artifact_type(artifact.artifact_type):
         raise ApiError(404, ErrorCode.NOT_FOUND, f"Artifact {artifact_id} not found")
 
@@ -360,7 +360,7 @@ async def update_artifact_state(
     # failure can strand a deterministic action event that a retry will not
     # recreate.
     execution_user = await get_execution_principal(http_request, current_user)
-    await _set_request_tool_context(current_user=execution_user, credentials=credentials)
+    await set_request_tool_context(current_user=execution_user, credentials=credentials)
     await bind_knowledge_base_scope_authority(http_request, current_user)
     try:
         state_result = await ArtifactService.update_artifact_state_for_user_with_action_events(
@@ -391,7 +391,7 @@ async def update_artifact_state(
     if not artifact:
         raise ApiError(404, ErrorCode.NOT_FOUND, f"Artifact {artifact_id} not found")
 
-    await _queue_goal_progress_for_artifact_state_actions(
+    await queue_goal_progress_for_artifact_state_actions(
         conversation_id=artifact.conversation_id,
         action_events=action_events,
         current_user=execution_user,
@@ -465,7 +465,7 @@ async def record_artifact_action(
     and replay ledger update atomically. ``summary`` is JSON-serialized into
     the ``<artifact_action>`` body the agent sees on the next turn.
     """
-    artifact = await _require_artifact(artifact_id)
+    artifact = await require_artifact(artifact_id)
     if ArtifactService.is_internal_artifact_type(artifact.artifact_type):
         raise ApiError(404, ErrorCode.NOT_FOUND, f"Artifact {artifact_id} not found")
 
@@ -476,7 +476,7 @@ async def record_artifact_action(
     )
 
     db = await get_database()
-    spec = await _lookup_artifact(
+    spec = await lookup_artifact(
         db,
         artifact.artifact_type,
         include_unavailable=True,
@@ -551,7 +551,7 @@ async def record_artifact_action(
     # leave a committed action whose deterministic replay can never enqueue its
     # follow-up or goal progress.
     execution_user = await get_execution_principal(http_request, current_user)
-    await _set_request_tool_context(current_user=execution_user, credentials=credentials)
+    await set_request_tool_context(current_user=execution_user, credentials=credentials)
     await bind_knowledge_base_scope_authority(http_request, current_user)
     knowledge_base_scope = get_knowledge_base_scope()
     model_policy_overlay = runtime_model_policy_overlay(execution_user)
@@ -729,7 +729,7 @@ async def download_artifact(
     sheet_name: Annotated[str | None, Query(description="Exact worksheet name for CSV export", min_length=1)] = None,
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> Response:
-    artifact = await _require_artifact(artifact_id)
+    artifact = await require_artifact(artifact_id)
 
     await require_conversation_access(
         artifact.conversation_id,

@@ -27,7 +27,7 @@ from app.endpoints.mcp_server_contracts import (
 from app.endpoints.mcp_server_provisioning import (
     _import_mcp_discovery,
     _invalidate_mcp_catalog_caches,
-    _invalidate_tool_registry_after_committed_mcp_mutation,
+    invalidate_tool_registry_after_committed_mcp_mutation,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from config.settings import local_development_features_enabled
@@ -427,7 +427,7 @@ async def complete_mcp_oauth_flow(
             )
         raise _completion_failure(exc) from exc
     try:
-        _invalidate_tool_registry_after_committed_mcp_mutation("mcp oauth completion")
+        invalidate_tool_registry_after_committed_mcp_mutation("mcp oauth completion")
     except Exception:
         logger.exception(
             "MCP OAuth completed but tool registry invalidation failed", event="mcp.oauth.registry_invalidation_failed"

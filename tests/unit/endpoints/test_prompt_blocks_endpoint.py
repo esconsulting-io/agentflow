@@ -184,7 +184,7 @@ def fake_db(monkeypatch):
     async def _noop(**_kwargs):
         return None
 
-    monkeypatch.setattr(prompt_blocks_endpoint, "_set_request_tool_context", _noop)
+    monkeypatch.setattr(prompt_blocks_endpoint, "set_request_tool_context", _noop)
     runtime_agent = SimpleNamespace(resolve_selected_tool_names=lambda *_args, **_kwargs: {"start_goal"})
     monkeypatch.setattr(prompt_blocks_endpoint, "get_agent_by_id", AsyncMock(return_value=runtime_agent))
     monkeypatch.setattr(

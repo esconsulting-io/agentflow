@@ -172,18 +172,17 @@ async def test_artifact_action_resolves_scope_before_committing_follow_up_event(
     )
     write_action = AsyncMock(return_value=("ctx_action_art_1_choice_selected_evt_1", True))
     bind_scope = AsyncMock(side_effect=[RuntimeError("scope provider unavailable"), None])
-    monkeypatch.setattr(artifacts, "_require_artifact", AsyncMock(return_value=artifact))
+    monkeypatch.setattr(artifacts, "require_artifact", AsyncMock(return_value=artifact))
     monkeypatch.setattr(artifacts.ArtifactService, "is_internal_artifact_type", lambda _artifact_type: False)
     monkeypatch.setattr(artifacts, "require_conversation_access", AsyncMock())
     monkeypatch.setattr(artifacts, "get_database", AsyncMock(return_value=object()))
     monkeypatch.setattr(
-        artifacts, "_lookup_artifact", AsyncMock(return_value=SimpleNamespace(label="Choice", mdx_source=None))
+        artifacts, "lookup_artifact", AsyncMock(return_value=SimpleNamespace(label="Choice", mdx_source=None))
     )
     monkeypatch.setattr(artifacts, "get_event_actions", lambda _artifact_type: frozenset({"choice_selected"}))
     monkeypatch.setattr(artifacts, "get_event_action_triggers_follow_up", lambda *_args: True)
-    monkeypatch.setattr(artifacts, "_validate_action_summary", lambda **kwargs: kwargs["summary"])
     monkeypatch.setattr(artifacts, "artifact_review_marker_projection", lambda _spec: None)
-    monkeypatch.setattr(artifacts, "_set_request_tool_context", AsyncMock())
+    monkeypatch.setattr(artifacts, "set_request_tool_context", AsyncMock())
     monkeypatch.setattr(artifacts, "get_execution_principal", AsyncMock(return_value=scoped_user))
     monkeypatch.setattr(artifacts, "bind_knowledge_base_scope_authority", bind_scope)
     monkeypatch.setattr(artifacts, "get_knowledge_base_scope", lambda: projection)
@@ -236,7 +235,7 @@ async def test_artifact_state_resolves_scope_before_committing_action_events(
     current_user = SimpleNamespace(user_id="auth0|user_1")
     update_state = AsyncMock()
     queue_goal_progress = AsyncMock()
-    monkeypatch.setattr(artifacts, "_set_request_tool_context", AsyncMock())
+    monkeypatch.setattr(artifacts, "set_request_tool_context", AsyncMock())
     monkeypatch.setattr(
         artifacts,
         "bind_knowledge_base_scope_authority",
@@ -249,7 +248,7 @@ async def test_artifact_state_resolves_scope_before_committing_action_events(
     )
     monkeypatch.setattr(
         artifacts,
-        "_queue_goal_progress_for_artifact_state_actions",
+        "queue_goal_progress_for_artifact_state_actions",
         queue_goal_progress,
     )
     request = Request({"type": "http", "method": "PATCH", "path": "/", "headers": [], "state": {}})

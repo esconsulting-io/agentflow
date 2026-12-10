@@ -30,7 +30,7 @@ from framework.tools.registry import tool_registry
 logger = get_logger()
 
 
-def _invalidate_tool_registry_after_committed_mcp_mutation(operation: str) -> None:
+def invalidate_tool_registry_after_committed_mcp_mutation(operation: str) -> None:
     try:
         tool_registry.invalidate_tenant_state()
 

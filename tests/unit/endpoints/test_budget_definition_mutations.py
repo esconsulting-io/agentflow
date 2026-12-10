@@ -1,6 +1,7 @@
 """Administrative budget mutations reject foreign database context before I/O."""
 
 from contextlib import asynccontextmanager
+from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -13,6 +14,7 @@ from app.api_errors import ApiError, api_error_handler
 from app.endpoints import admin_scopes, budget
 from app.middleware.auth0_middleware import get_current_principal
 from framework.budget.policy import BudgetPolicyDocument
+from framework.budget.policy_store import ActiveBudgetPolicy
 from tests.fixtures.principals import authenticated_principal_fixture
 
 
@@ -81,24 +83,24 @@ async def test_legacy_budget_update_merges_locked_current_policy_and_passes_audi
     )
     monkeypatch.setattr(budget, "get_current_tenant", lambda: "tenant-a")
     session = SimpleNamespace(commit=AsyncMock(), rollback=AsyncMock())
+    # The mutation runs on the first session; the response read-back opens its own.
+    sessions = iter([session, SimpleNamespace(commit=AsyncMock(), rollback=AsyncMock())])
 
     @asynccontextmanager
     async def session_factory():
-        yield session
+        yield next(sessions)
 
     monkeypatch.setattr(
         budget, "get_database", AsyncMock(return_value=SimpleNamespace(async_session_factory=session_factory))
     )
-    monkeypatch.setattr(
-        budget,
-        "_active_policy",
-        AsyncMock(
-            return_value=SimpleNamespace(
-                policy_id="tenant", document=BudgetPolicyDocument(monthly_cap_usd="100", user_monthly_cap_usd="10")
-            )
-        ),
-    )
     captured = {}
+
+    async def active_policy(_session, *, policy_id):
+        # The initial read sees the stale user default; the read-back sees the merged document.
+        document = captured.get("result", BudgetPolicyDocument(monthly_cap_usd="100", user_monthly_cap_usd="10"))
+        return ActiveBudgetPolicy(policy_id=policy_id, version=1, lock_version=1, digest="digest", document=document)
+
+    monkeypatch.setattr(budget, "get_active_budget_policy_in_session", active_policy)
 
     async def merge(_session, **kwargs):
         captured.update(kwargs)
@@ -106,16 +108,23 @@ async def test_legacy_budget_update_merges_locked_current_policy_and_passes_audi
         captured["result"] = kwargs["update"](BudgetPolicyDocument(monthly_cap_usd="100", user_monthly_cap_usd="20"))
 
     monkeypatch.setattr(budget, "merge_budget_policy_in_session", merge)
-    monkeypatch.setattr(budget, "_current_budget_payload", AsyncMock(return_value="success"))
+    monkeypatch.setattr(
+        budget, "load_runtime_fence", AsyncMock(side_effect=lambda *_a, **_k: SimpleNamespace(cap_usd=Decimal(25)))
+    )
     finish = AsyncMock()
-    authority = object()
+    authority = SimpleNamespace(
+        read=AsyncMock(return_value=SimpleNamespace(settled_usd=Decimal(0), reserved_usd=Decimal(0)))
+    )
     monkeypatch.setattr("framework.budget.funder_runtime.runtime_authority", lambda: authority)
     monkeypatch.setattr("app.foreground_approval_runtime.runtime_authority", lambda: authority)
     monkeypatch.setattr("app.endpoints.budget.runtime_authority", lambda: authority)
     monkeypatch.setattr("framework.budget.funder_policy_changes.finish_context_policy_change", finish)
     monkeypatch.setattr("app.endpoints.budget.finish_context_policy_change", finish)
     request = Request({"type": "http", "headers": [], "state": {"request_id": "request-123"}})
-    assert await budget.update_budget(budget.BudgetUpdateRequest(tenant_cap_usd=25), request, principal) == "success"
+    response = await budget.update_budget(budget.BudgetUpdateRequest(tenant_cap_usd=25), request, principal)
+    # The response is the freshly read, merged policy rather than the pre-update snapshot.
+    assert response.policy_id == "default"
+    assert response.tenant_cap_usd == Decimal(25)
     assert captured["result"].monthly_cap_usd == 25
     assert captured["result"].user_monthly_cap_usd == 20
     assert captured["updated_by_user_id"] == principal.user_id

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -522,13 +523,55 @@ async def test_selected_scope_must_map_to_authenticated_tenant(monkeypatch, entr
 
     async def invoke():
         if entry in {"diagnostics", "diagnostics_query"}:
-            from fastapi.responses import JSONResponse
+            from datetime import datetime, timezone
+            from decimal import Decimal
 
-            async def read_diagnostics(current_user, **_):
-                assert current_user.runtime_scope_path[-1]["scopeId"] == "account-a"
-                return JSONResponse({"authorized_scope": "account-a"})
+            from framework.budget.context import BudgetContext as RuntimeBudgetContext
 
-            monkeypatch.setattr(usage, "_admission_diagnostics_response", read_diagnostics)
+            authorized_scopes: list[str] = []
+            require_admin = usage.require_tenant_admin_principal
+
+            async def require_scoped_admin(current_user, **kwargs):
+                authorized_scopes.append(current_user.runtime_scope_path[-1]["scopeId"])
+                return await require_admin(current_user, **kwargs)
+
+            async def read_diagnostics(_session_factory, *, tenant, context, **_):
+                assert tenant == "tenant-a"
+                assert isinstance(context, RuntimeBudgetContext)
+                fence = SimpleNamespace(
+                    period_start=datetime(2026, 12, 1, tzinfo=timezone.utc),
+                    generation=1,
+                    policy_digest="digest",
+                    cap_usd=Decimal(10),
+                )
+                return SimpleNamespace(
+                    funder=SimpleNamespace(
+                        fence=fence,
+                        active_attempts=0,
+                        settled_usd=Decimal(0),
+                        reserved_usd=Decimal(0),
+                        available_usd=Decimal(10),
+                    ),
+                    scope_key="scope-key",
+                    observed_at=datetime(2026, 12, 2, tzinfo=timezone.utc),
+                    policy_id="default",
+                    policy_version=1,
+                    user_budget_enabled=False,
+                    projection_revision="1",
+                    principals=[],
+                    next_cursor=None,
+                )
+
+            @asynccontextmanager
+            async def session_factory():
+                yield SimpleNamespace()
+
+            monkeypatch.setattr(usage, "require_tenant_admin_principal", require_scoped_admin)
+            monkeypatch.setattr(usage, "read_admission_diagnostics", read_diagnostics)
+            monkeypatch.setattr(usage, "load_channel_principal_displays", AsyncMock(return_value={}))
+            monkeypatch.setattr(
+                usage, "get_database", AsyncMock(return_value=SimpleNamespace(async_session_factory=session_factory))
+            )
             app = FastAPI()
             app.include_router(usage.router)
             app.dependency_overrides[scope_selection.get_current_user] = lambda: principal
@@ -547,7 +590,9 @@ async def test_selected_scope_must_map_to_authenticated_tenant(monkeypatch, entr
                 )
             if response.status_code != 200:
                 raise HTTPException(status_code=response.status_code, detail=response.json()["detail"])
-            assert response.json() == {"authorized_scope": "account-a"}
+            assert authorized_scopes == ["account-a"]
+            assert response.json()["tenant_name"] == "tenant-a"
+            assert response.json()["scope_key"] == "scope-key"
             return
         if entry == "execution":
             from app.endpoints.execution_principal import get_execution_principal

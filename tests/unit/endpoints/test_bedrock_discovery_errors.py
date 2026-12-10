@@ -17,11 +17,17 @@ def _admin_principal():
 
 
 async def test_model_options_surfaces_bedrock_discovery_as_upstream_failure(monkeypatch):
-    monkeypatch.setattr(
-        llm,
-        "_model_options_for_tenant",
-        AsyncMock(side_effect=BedrockModelDiscoveryError("Bedrock discovery failed.", status_code=502)),
-    )
+    service = type(
+        "TenantService",
+        (),
+        {
+            "get_tenant_configurations": AsyncMock(return_value=[]),
+            "get_tenant_bedrock_discovered_model_ids": AsyncMock(
+                side_effect=BedrockModelDiscoveryError("Bedrock discovery failed.", status_code=502)
+            ),
+        },
+    )()
+    monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: service)
 
     with pytest.raises(HTTPException) as raised:
         await llm.get_llm_model_options(current_user=_admin_principal())

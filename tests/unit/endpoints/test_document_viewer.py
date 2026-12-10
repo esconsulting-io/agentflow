@@ -26,18 +26,21 @@ async def test_slide_preview_serves_authorized_cached_pdf(monkeypatch, source):
     metadata = {"original_name": "Banking.pptx", "s3_key": "original", "content_hash": "a" * 64}
     authorization = AsyncMock(return_value=metadata)
     monkeypatch.setattr(document_viewer, "get_authorized_attachment_metadata", authorization)
-    kb_authorization = AsyncMock(
-        return_value=(
-            None,
-            SimpleNamespace(
-                original_filename="Banking.pptx",
-                source_file="Banking.pptx",
-                object_key="original",
-                checksum_sha256="a" * 64,
-            ),
+    kb_id = "7f1d2a4c-0b8e-4f53-9a61-2d5c8e3b9f10"
+    kb_authorization = AsyncMock(return_value=SimpleNamespace(id=kb_id))
+    monkeypatch.setattr(document_viewer, "get_authorized_kb_from_database", kb_authorization)
+    original_lookup = AsyncMock(
+        return_value=SimpleNamespace(
+            document_id="doc",
+            original_filename="Banking.pptx",
+            source_file="Banking.pptx",
+            indexed_filename=None,
+            legacy=False,
+            object_key="original",
+            checksum_sha256="a" * 64,
         )
     )
-    monkeypatch.setattr(document_viewer, "_authorized_knowledge_base_original", kb_authorization)
+    monkeypatch.setattr(document_viewer, "lookup_kb_original_reference", original_lookup)
     load = AsyncMock(return_value=SimpleNamespace(pdf=b"%PDF-cached-slides"))
     monkeypatch.setattr(document_viewer, "load_slide_deck", load)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -46,7 +49,7 @@ async def test_slide_preview_serves_authorized_cached_pdf(monkeypatch, source):
             params={
                 "source": source,
                 "file_id": "899fc198-e411-428f-bac2-a3a21470e851",
-                "kb_id": "7f1d2a4c-0b8e-4f53-9a61-2d5c8e3b9f10",
+                "kb_id": kb_id,
                 "document_id": "doc",
             },
         )
@@ -57,6 +60,9 @@ async def test_slide_preview_serves_authorized_cached_pdf(monkeypatch, source):
     assert 'filename="Banking.pdf"' in response.headers["content-disposition"]
     load.assert_awaited_once_with("test-tenant", "original", "a" * 64)
     (authorization if source == "attachment" else kb_authorization).assert_awaited_once()
+    if source == "knowledge_base":
+        assert kb_authorization.await_args.kwargs["management"] is True
+        original_lookup.assert_awaited_once_with(kb_id=kb_id, document_id="doc")
 
 
 @pytest.mark.parametrize(

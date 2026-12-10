@@ -37,10 +37,12 @@ async def test_prompt_ownership_failure_has_safe_http_response(
     async def session_factory():
         yield SimpleNamespace(commit=AsyncMock())
 
+    agent_id = str(uuid.uuid4())
     database = SimpleNamespace(
         get_prompt_block=AsyncMock(return_value=None),
         create_prompt_block=write,
         async_session_factory=session_factory,
+        get_agent=AsyncMock(return_value=SimpleNamespace(name="Guard", is_active=True)),
     )
     monkeypatch.setattr(prompt_blocks, "get_database", AsyncMock(return_value=database))
     monkeypatch.setattr(prompt_blocks, "record_catalog_mutation", followup)
@@ -50,25 +52,27 @@ async def test_prompt_ownership_failure_has_safe_http_response(
         get_tenant_prompt_config=AsyncMock(return_value=None),
         publish_tenant_prompt_config=write,
     )
-    agent_id = str(uuid.uuid4())
+    monkeypatch.setattr(prompts, "get_database", AsyncMock(return_value=database))
     monkeypatch.setattr(
         prompts,
-        "_load_agent",
-        AsyncMock(
+        "agent_catalog_entry",
+        Mock(
             return_value=SimpleNamespace(
                 name="Guard", role="sub_agent", _db_agent_id=agent_id, config=SimpleNamespace(id=agent_id)
             )
         ),
     )
-    monkeypatch.setattr(prompts, "_prompt_catalog", AsyncMock(return_value=[]))
+    monkeypatch.setattr(prompts, "load_agent_prompt_block_catalog", AsyncMock(return_value=[]))
     monkeypatch.setattr(prompts, "prompt_catalog_revision", lambda _catalog: "a" * 64)
     monkeypatch.setattr(prompts, "get_prompt_config_service", AsyncMock(return_value=service))
-    monkeypatch.setattr(prompts, "_load_agent_prompt_blocks", followup)
+    # The post-publish re-read opens this session first; a rejected publish never reaches it.
+    prompt_state_read = Mock(side_effect=AssertionError("No prompt hydration after rejection"))
+    monkeypatch.setattr(prompts, "agent_metadata_read_session", prompt_state_read)
     monkeypatch.setattr(agents, "get_database", AsyncMock(return_value=database))
     monkeypatch.setattr(agents.AgentConfigurationService, "create_agent", write)
     monkeypatch.setattr(agents, "knowledge_base_assignment_authorizer", AsyncMock(return_value=None))
-    monkeypatch.setattr(agents, "_mention_type_keys", AsyncMock(return_value=[]))
-    monkeypatch.setattr(agents, "_invalidate_runtime_caches", followup)
+    monkeypatch.setattr(agents, "list_mention_types", AsyncMock(return_value=[]))
+    monkeypatch.setattr(agents, "invalidate_runtime_caches_after_commit", followup)
     app = FastAPI()
     app.add_exception_handler(ApiError, api_error_handler)
     for router in (agents.router, prompt_blocks.router, prompts.router):
@@ -124,4 +128,5 @@ async def test_prompt_ownership_failure_has_safe_http_response(
     }
     write.assert_awaited_once()
     followup.assert_not_awaited()
+    prompt_state_read.assert_not_called()
     assert "private-provider-token" not in caplog.text

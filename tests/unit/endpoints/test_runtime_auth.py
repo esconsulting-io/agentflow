@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from typing import Any
 import uuid
 
@@ -9,7 +11,7 @@ import jwt
 from pydantic import SecretStr
 import pytest
 
-from app.endpoints import execution as execution_routes, runtime_auth
+from app.endpoints import execution as execution_routes, request_context, runtime_auth
 from app.endpoints.principal_guards import AGENT_IDENTITY_WRITE_SCOPE, BRANDING_WRITE_SCOPE
 from app.endpoints.shared import BaseAgentRequest
 from app.middleware import auth0_middleware
@@ -97,7 +99,7 @@ async def test_signed_customer_session_cannot_discover_or_execute_admin_only_age
         ),
     )
     monkeypatch.setattr(execution, "load_user_settings", AsyncMock(return_value=user_settings_fixture()))
-    monkeypatch.setattr(execution, "_resolve_request_tool_context_admin", AsyncMock(return_value=False))
+    monkeypatch.setattr(request_context, "is_tenant_admin_principal", AsyncMock(return_value=False))
     app = _test_app(_FakeEffectiveConfigService(), configured_runtime.snapshot_service)
     _mount_agent_catalog(app)
     app.include_router(execution_routes.router, prefix="/api/v1")
@@ -341,30 +343,46 @@ class _FakeEffectiveConfigService:
 
 
 class _FakeSnapshotService:
+    """Stands in for the snapshot tables behind the real runtime-session persistence code."""
+
     def __init__(self) -> None:
         self.snapshots: dict[uuid.UUID, RuntimeSessionSnapshot] = {}
         self.generations: dict[uuid.UUID, int] = {}
         self.revoked: set[uuid.UUID] = set()
+        # One entry per persisted snapshot: the verified profile observation time, or None.
         self.profile_observations: list[Any] = []
+        self._pending_profile_observed_at: Any = None
 
-    async def persist(self, **kwargs: Any) -> RuntimeSessionSnapshot:
-        self.profile_observations.append(kwargs.get("profile_observed_at"))
+    async def database(self) -> Any:
+        @asynccontextmanager
+        async def begin():
+            yield
+
+        @asynccontextmanager
+        async def session_factory():
+            yield SimpleNamespace(begin=begin)
+
+        return SimpleNamespace(async_session_factory=session_factory)
+
+    async def record_profiles(self, _session: Any, observations: list[Any]) -> None:
+        self._pending_profile_observed_at = observations[0].observed_at
+
+    async def issue(self, _session: Any, **kwargs: Any) -> RuntimeSessionSnapshot:
+        self.profile_observations.append(self._pending_profile_observed_at)
+        self._pending_profile_observed_at = None
         family = kwargs["session_family"]
         generation = self.generations.get(family, 0) + 1
         self.generations[family] = generation
-        document = kwargs["snapshot_document"]
-        scoped_context = kwargs["scoped_context"]
+        document = kwargs["context_document"]
         snapshot = RuntimeSessionSnapshot(
             snapshot_id=uuid.uuid4(),
             session_family=family,
             generation=generation,
             context_digest=runtime_context_digest(document),
             context_document=document,
-            canonical_partition_key=canonical_scope_partition(
-                kwargs["tenant_name"], scoped_context.get("scopePath") or []
-            ),
-            policy_revision=uuid.uuid4(),
-            policy_digest=policy_digest(scoped_context),
+            canonical_partition_key=kwargs["canonical_partition_key"],
+            policy_revision=kwargs["policy_revision"],
+            policy_digest=kwargs["policy_digest"],
         )
         self.snapshots[snapshot.snapshot_id] = snapshot
         return snapshot
@@ -419,7 +437,9 @@ def configured_runtime(monkeypatch: pytest.MonkeyPatch, registry_snapshot):
     snapshot_service = _FakeSnapshotService()
     auth_provider.snapshot_service = snapshot_service
     auth_provider.scope_resolver = scope_resolver
-    monkeypatch.setattr(runtime_sessions, "_persist_runtime_snapshot", snapshot_service.persist)
+    monkeypatch.setattr(runtime_sessions, "get_database", snapshot_service.database)
+    monkeypatch.setattr(runtime_sessions, "record_profiles", snapshot_service.record_profiles)
+    monkeypatch.setattr(runtime_sessions, "issue_runtime_snapshot_in_session", snapshot_service.issue)
     monkeypatch.setattr(auth0_middleware, "load_runtime_snapshot", snapshot_service.load)
     return auth_provider
 
@@ -447,7 +467,7 @@ def _test_app(
     app = FastAPI()
     app.include_router(runtime_auth.router, prefix="/api/v1")
     app.dependency_overrides[runtime_auth.get_scoped_config_effective_service] = lambda: effective_service
-    _ = snapshot_service  # persistence is patched at the module seam, not injected
+    _ = snapshot_service  # persistence is faked at the database collaborators, not injected
 
     @app.get("/api/v1/probe")
     async def probe(current_user: AuthenticatedPrincipal = Depends(get_current_principal)):
@@ -1752,16 +1772,17 @@ async def test_inherited_agent_policy_reaches_runtime_catalog_and_direct_chat(
     monkeypatch.setattr(execution, "get_agent_by_id", load_agent)
     monkeypatch.setattr(direct_run_routes, "get_agent_by_id", load_agent)
     monkeypatch.setattr(execution, "load_user_settings", AsyncMock(return_value=user_settings_fixture()))
-    monkeypatch.setattr(execution, "_resolve_request_tool_context_admin", AsyncMock(return_value=False))
+    monkeypatch.setattr(request_context, "is_tenant_admin_principal", AsyncMock(return_value=False))
     app = _test_app(_FakeEffectiveConfigService())
     _mount_agent_catalog(app)
     app.include_router(execution_routes.router, prefix="/api/v1")
     monkeypatch.setattr(direct_runs, "require_sub_agent", AsyncMock(return_value=agent))
-    lifecycle = execution._ExecutionLifecycle(tenant_name="runtime_tenant")
-    acquire = AsyncMock(return_value=lifecycle)
-    monkeypatch.setattr(execution, "_acquire_request_lock_and_slot", acquire)
+    # Sentinels on the public collaborators behind request-lock admission and
+    # conversation resolution: a denied agent must reach neither.
+    acquire = AsyncMock()
+    monkeypatch.setattr(execution, "try_acquire_request_lock", acquire)
     resolve_conversation = AsyncMock()
-    monkeypatch.setattr(execution, "_resolve_chat_conversation", resolve_conversation)
+    monkeypatch.setattr(execution, "resolve_or_create_conversation", resolve_conversation)
     monkeypatch.setattr(direct_runs, "resolve_or_create_conversation", resolve_conversation)
     execute = AsyncMock(side_effect=AssertionError("denied agent must not execute"))
     agent.run = execute

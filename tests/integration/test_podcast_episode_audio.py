@@ -182,7 +182,7 @@ def _old_tool_episode(*, script: list[dict[str, Any]], hosts: list[str]) -> dict
 
 async def _regenerate(canvas_tenant: str, artifact_id: str, body: Any) -> Any:
     from app.endpoints import _artifact_podcast_episode as podcast_actions
-    from app.endpoints.artifacts import _require_artifact
+    from app.endpoints.artifacts import require_artifact
     from tests.fixtures.principals import authenticated_principal_fixture
 
     async with tenant_context(canvas_tenant):
@@ -190,7 +190,7 @@ async def _regenerate(canvas_tenant: str, artifact_id: str, body: Any) -> Any:
             artifact_id=artifact_id,
             body=body,
             current_user=authenticated_principal_fixture(user_id=canvas_persistence._OWNER, tenant_name=canvas_tenant),
-            require_artifact=_require_artifact,
+            require_artifact=require_artifact,
         )
 
 

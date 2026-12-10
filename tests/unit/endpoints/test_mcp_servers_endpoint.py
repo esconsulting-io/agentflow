@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict, replace
 from datetime import datetime, timedelta, timezone
@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 import uuid
 
 from httpx import AsyncClient
+import httpx2
 from mcp_types import Implementation, ListToolsResult, ServerCapabilities, Tool as SdkTool
 import pytest
 from sqlalchemy.exc import IntegrityError
@@ -39,10 +40,6 @@ async def test_discovery_reports_every_invalid_tool_before_catalog_or_provisioni
 ) -> None:
     server = _server(auth_type="none")
     sdk_session = AsyncMock()
-    sdk_session.__aenter__.return_value = sdk_session
-    sdk_session.initialize.return_value = SimpleNamespace(
-        serverInfo=SimpleNamespace(name="validation-server", version="1.0"), protocolVersion="2025-11-25"
-    )
     sdk_session.send_request.return_value = ListToolsResult(
         tools=[
             SdkTool(name="valid", inputSchema={"type": "object"}),
@@ -51,19 +48,14 @@ async def test_discovery_reports_every_invalid_tool_before_catalog_or_provisioni
         ],
         next_cursor=None,
     )
-
-    @asynccontextmanager
-    async def _transport(*_args: Any, **_kwargs: Any):
-        yield (
-            sdk_session,
-            McpSessionInfo(
-                "2025-11-25", Implementation(name="mcp-retail-server", version="1.0.0"), ServerCapabilities()
-            ),
-        )
+    _serve_sdk_session(
+        monkeypatch,
+        sdk_session,
+        McpSessionInfo("2025-11-25", Implementation(name="mcp-retail-server", version="1.0.0"), ServerCapabilities()),
+    )
 
     persist = AsyncMock(side_effect=AssertionError("invalid catalog must not be saved"))
     provision = AsyncMock(side_effect=AssertionError("invalid catalog must not be imported or assigned"))
-    monkeypatch.setattr(mcp_client_module.StreamableHttpMcpClient, "_session", _transport)
     monkeypatch.setattr(mcp_client_module, "assert_url_fetch_allowed", AsyncMock(return_value=server.endpoint_url))
     monkeypatch.setattr(McpService, "get_server", AsyncMock(return_value=server))
     monkeypatch.setattr(McpService, "update_server_catalog", persist)
@@ -76,6 +68,32 @@ async def test_discovery_reports_every_invalid_tool_before_catalog_or_provisioni
     assert "bad_output" in detail and "outputSchema is not a valid JSON schema" in detail
     persist.assert_not_awaited()
     provision.assert_not_awaited()
+
+
+def _serve_sdk_session(
+    monkeypatch: pytest.MonkeyPatch,
+    sdk_session: AsyncMock,
+    info: McpSessionInfo,
+    *,
+    on_headers: Callable[[httpx2.Headers], None] | None = None,
+) -> None:
+    """Answer every MCP client connection with ``sdk_session`` after a handshake that reports ``info``.
+
+    The client's own session plumbing still runs; only the SDK transport, connection and handshake are faked.
+    """
+
+    @asynccontextmanager
+    async def _transport(_endpoint: str, *, http_client: httpx2.AsyncClient) -> AsyncIterator[tuple[None, None]]:
+        if on_headers is not None:
+            on_headers(http_client.headers)
+        yield None, None
+
+    async def _negotiate(_session: Any) -> McpSessionInfo:
+        return info
+
+    monkeypatch.setattr(mcp_client_module, "streamable_http_client", _transport)
+    monkeypatch.setattr(mcp_client_module, "McpConnection", lambda *_args, **_kwargs: sdk_session)
+    monkeypatch.setattr(mcp_client_module, "negotiate", _negotiate)
 
 
 @pytest.fixture(autouse=True)
@@ -581,12 +599,17 @@ async def test_oauth_completion_stores_neutral_catalog_and_user_projection_atomi
         assert kwargs["session"] is session
         calls.append("projection")
 
-    async def _import(**kwargs: Any) -> None:
-        assert kwargs == {"server": server, "actor_user_id": pending.user_id}
+    async def _import(**kwargs: Any) -> list[str]:
+        assert kwargs == {"server": server, "created_by_user_id": pending.user_id}
         calls.append("import")
+        return []
 
-    async def _invalidate(_server_id: str) -> None:
+    def _invalidate() -> None:
         calls.append("invalidate")
+
+    class _FakeAgentRegistry:
+        async def invalidate_cache(self, agent_id: Any = None, global_invalidation: bool = False) -> None:
+            return None
 
     async def _activate(scoped_session, **kwargs: Any) -> McpCredentialRecord:
         assert scoped_session is session and kwargs == {"server": server, "credential": pending}
@@ -599,8 +622,9 @@ async def test_oauth_completion_stores_neutral_catalog_and_user_projection_atomi
     monkeypatch.setattr(McpService, "discover_url", _discover)
     monkeypatch.setattr(McpService, "merge_user_discovery_into_catalog", _catalog)
     monkeypatch.setattr(McpService, "replace_user_tool_access", _projection)
-    monkeypatch.setattr(mcp_oauth_module, "_import_mcp_discovery", _import)
-    monkeypatch.setattr(mcp_oauth_module, "_invalidate_mcp_catalog_caches", _invalidate)
+    monkeypatch.setattr(McpService, "import_catalog_tools", staticmethod(_import))
+    monkeypatch.setattr(mcp_provisioning_module.tool_registry, "invalidate_tenant_state", _invalidate)
+    monkeypatch.setattr(mcp_provisioning_module, "get_agent_registry", lambda: _FakeAgentRegistry())
     monkeypatch.setattr(projection_refresh, "activate_projected_oauth_grant", _activate)
     monkeypatch.setattr("app.endpoints.mcp_server_oauth.activate_projected_oauth_grant", _activate)
 
@@ -833,18 +857,17 @@ async def test_discover_mcp_server_returns_catalog_contract(
     )
     sdk_session.send_request.side_effect = lambda *_a, **_k: ListToolsResult(tools=[remote_tool])
 
-    @asynccontextmanager
-    async def _transport(*_args: Any, **_kwargs: Any):
-        headers = _kwargs["headers"] or {}
+    def _assert_headers(headers: httpx2.Headers) -> None:
         assert "Authorization" not in headers
         if tenant_header:
             assert headers[tenant_header] == "agentflow"
-        yield (
-            sdk_session,
-            McpSessionInfo("2026-07-28" if server_info is None else "2025-11-25", server_info, ServerCapabilities()),
-        )
 
-    monkeypatch.setattr(mcp_client_module.StreamableHttpMcpClient, "_session", _transport)
+    _serve_sdk_session(
+        monkeypatch,
+        sdk_session,
+        McpSessionInfo("2026-07-28" if server_info is None else "2025-11-25", server_info, ServerCapabilities()),
+        on_headers=_assert_headers,
+    )
     monkeypatch.setattr(mcp_client_module, "assert_url_fetch_allowed", AsyncMock(return_value=server.endpoint_url))
     saved_catalogs: list[dict[str, Any]] = []
 
@@ -998,7 +1021,7 @@ async def test_import_mcp_tool_invalidates_registry_before_response(monkeypatch:
         calls.append(("invalidate", reason))
 
     monkeypatch.setattr(McpService, "import_tool", _import_tool)
-    monkeypatch.setattr(mcp_endpoint_module, "_invalidate_tool_registry_after_committed_mcp_mutation", _invalidate)
+    monkeypatch.setattr(mcp_endpoint_module, "invalidate_tool_registry_after_committed_mcp_mutation", _invalidate)
 
     async with _client(_principal()) as client:
         response = await client.post(
@@ -1028,7 +1051,7 @@ async def test_import_mcp_tool_rejects_non_mcp_service_source(monkeypatch: pytes
     monkeypatch.setattr(McpService, "import_tool", _import_tool)
     monkeypatch.setattr(
         mcp_endpoint_module,
-        "_invalidate_tool_registry_after_committed_mcp_mutation",
+        "invalidate_tool_registry_after_committed_mcp_mutation",
         lambda reason: invalidated.append(reason),
     )
 
@@ -1312,11 +1335,6 @@ async def test_patch_mcp_server_oauth_fields_round_trip_without_leaking_secret(
         return served[server_id]
 
     monkeypatch.setattr(McpService, "update_server", _update_server)
-    monkeypatch.setattr(
-        mcp_endpoint_module,
-        "_invalidate_tool_registry_after_committed_mcp_mutation",
-        lambda _reason: None,
-    )
 
     async with _client(_principal()) as client:
         response = await client.patch(
@@ -1381,9 +1399,6 @@ async def test_patch_mcp_server_with_stored_catalog_provisions_active_default_cr
         async def invalidate_cache(self, agent_id: Any = None, global_invalidation: bool = False) -> None:
             agent_cache_invalidated.append("x")
 
-    def _unexpected_registry_invalidation(_reason: str) -> None:
-        raise AssertionError("provisioning already invalidates caches")
-
     monkeypatch.setattr(McpService, "update_server", _update_server)
     monkeypatch.setattr(McpService, "get_runtime_credential", _get_runtime_credential)
     monkeypatch.setattr(McpService, "import_catalog_tools", staticmethod(_provision))
@@ -1393,11 +1408,6 @@ async def test_patch_mcp_server_with_stored_catalog_provisions_active_default_cr
         mcp_provisioning_module.tool_registry, "invalidate_tenant_state", lambda: invalidated.append("x")
     )
     monkeypatch.setattr(mcp_provisioning_module, "get_agent_registry", lambda: _FakeAgentRegistry())
-    monkeypatch.setattr(
-        mcp_endpoint_module,
-        "_invalidate_tool_registry_after_committed_mcp_mutation",
-        _unexpected_registry_invalidation,
-    )
 
     async with _client(_principal()) as client:
         response = await client.patch(
@@ -1642,9 +1652,6 @@ async def test_discover_refreshes_expiring_runtime_oauth_credential(
     monkeypatch.setattr(McpService, "discover_user_tools", _discover_server)
     monkeypatch.setattr(McpService, "list_imported_tools", _list_imported_tools)
     monkeypatch.setattr(McpService, "import_catalog_tools", staticmethod(_provision))
-    monkeypatch.setattr(
-        mcp_endpoint_module, "_invalidate_tool_registry_after_committed_mcp_mutation", lambda _reason: None
-    )
 
     async with _client(_principal(principal_type="user", user_id="oauth-admin")) as client:
         response = await client.post(f"/api/v1/mcp-servers/{server.id}/test")
@@ -1863,7 +1870,7 @@ async def test_user_oauth_connection_updates_only_that_users_tool_projection(
     monkeypatch.setattr(McpService, "get_server", _get_server)
     monkeypatch.setattr(McpService, "discover_user_tools", _discover_user)
     monkeypatch.setattr(McpService, "discover_server", _forbidden)
-    monkeypatch.setattr(mcp_provisioning_module, "_import_mcp_discovery", _forbidden)
+    monkeypatch.setattr(McpService, "import_catalog_tools", _forbidden)
     monkeypatch.setattr(mcp_provisioning_module, "headers_for_credential", lambda *_args, **_kwargs: {})
 
     await mcp_provisioning_module._refresh_mcp_catalog_after_credential_change(

@@ -540,7 +540,7 @@ def test_record_artifact_action_does_not_fail_when_goal_progress_enqueue_fails()
         patch.object(artifacts, "get_database", new=AsyncMock(return_value=object())),
         patch.object(
             artifacts,
-            "_lookup_artifact",
+            "lookup_artifact",
             new=AsyncMock(return_value=_choice_artifact_spec()),
         ) as lookup_artifact_mock,
         patch.object(artifacts, "get_event_actions", return_value=frozenset({"choice_selected"})),
@@ -615,7 +615,7 @@ def test_record_artifact_action_duplicate_event_id_does_not_queue_goal_progress(
         patch.object(artifacts, "get_database", new=AsyncMock(return_value=object())),
         patch.object(
             artifacts,
-            "_lookup_artifact",
+            "lookup_artifact",
             new=AsyncMock(return_value=_choice_artifact_spec()),
         ),
         patch.object(artifacts, "get_event_actions", return_value=frozenset({"choice_selected"})),
@@ -670,7 +670,7 @@ def test_record_artifact_action_duplicate_preserves_follow_up_identity():
         patch.object(artifacts, "get_database", new=AsyncMock(return_value=object())),
         patch.object(
             artifacts,
-            "_lookup_artifact",
+            "lookup_artifact",
             new=AsyncMock(return_value=_choice_artifact_spec()),
         ),
         patch.object(artifacts, "get_event_actions", return_value=frozenset({"choice_selected"})),
@@ -738,10 +738,10 @@ def test_authored_action_enforces_access_snapshot_and_server_owned_summary(mode)
     with (
         patch.object(artifacts.ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)),
         patch.object(artifacts, "get_database", new=AsyncMock(return_value=db)),
-        patch.object(artifacts, "_lookup_artifact", new=AsyncMock(return_value=spec)),
+        patch.object(artifacts, "lookup_artifact", new=AsyncMock(return_value=spec)),
         patch.object(artifacts, "get_event_actions", return_value=frozenset()),
         patch.object(artifacts, "require_conversation_access", new=AsyncMock()) as access,
-        patch.object(artifacts, "_set_request_tool_context", new=AsyncMock()),
+        patch.object(artifacts, "set_request_tool_context", new=AsyncMock()),
         patch.object(
             artifacts, "write_artifact_action_part", new=AsyncMock(return_value=("accepted_response", True))
         ) as write,

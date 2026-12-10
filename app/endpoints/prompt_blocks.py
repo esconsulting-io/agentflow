@@ -29,7 +29,7 @@ from pydantic import (
 from app.api_errors import ApiError, api_error_responses
 from app.authorization import TENANT_ADMIN, authorize
 from app.endpoints.prompt_block_scope import bind_prompt_block_scope, prompt_block_scope_write_errors
-from app.endpoints.request_context import set_request_tool_context as _set_request_tool_context
+from app.endpoints.request_context import set_request_tool_context
 from app.endpoints.shared import get_agent_by_id
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
 from config.settings import MAIN_AGENT_NAME
@@ -1181,7 +1181,7 @@ async def preview_prompt_block(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
 ) -> PromptBlockPreviewResponse:
     """Render one static or local dynamic block for an agent, or a draft static body."""
-    await _set_request_tool_context(current_user=current_user, credentials=credentials)
+    await set_request_tool_context(current_user=current_user, credentials=credentials)
     block_name = prompt_block_id
     preview_agent_name = request.agent_name
     db = await get_database()

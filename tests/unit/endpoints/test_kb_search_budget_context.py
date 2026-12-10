@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from types import SimpleNamespace
@@ -29,10 +30,23 @@ _SCOPE_HEADERS = [
 ]
 
 
+@pytest.fixture
+def budget_contributions() -> Iterator[extensions.BudgetContributionState]:
+    """The registered budget contributions, restored after the test replaces them."""
+    snapshot = extensions.snapshot_budget_contributions()
+    try:
+        yield snapshot
+    finally:
+        extensions.restore_budget_contributions(snapshot)
+
+
 @pytest.mark.parametrize("kb_count", [1, 3])
 @pytest.mark.parametrize("funding", ["tenant", "hq_pool", "sealed"])
 async def test_search_provider_uses_verified_funder_not_generic_authentication(
-    monkeypatch: pytest.MonkeyPatch, kb_count: int, funding: str
+    monkeypatch: pytest.MonkeyPatch,
+    budget_contributions: extensions.BudgetContributionState,
+    kb_count: int,
+    funding: str,
 ) -> None:
     product = ScopeRef(provider="fabrikam", scope_type="product", scope_id="product-a")
     path = ScopePath(segments=(ScopeOption(ref=product, display_name="Product A"),))
@@ -47,9 +61,7 @@ async def test_search_provider_uses_verified_funder_not_generic_authentication(
         enabledGuardrailKinds=(),
     )
     resolve = AsyncMock(return_value=context)
-    monkeypatch.setattr(
-        extensions, "_state", replace(extensions.snapshot_budget_contributions(), primary_context_provider=resolve)
-    )
+    extensions.restore_budget_contributions(replace(budget_contributions, primary_context_provider=resolve))
     principal = authenticated_principal_fixture(user_id="search-owner", tenant_name="tenant-a")
     if funding == "sealed":
         principal = principal.model_copy(

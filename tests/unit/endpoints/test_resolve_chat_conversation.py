@@ -23,7 +23,13 @@ def _kwargs(**overrides):
         "owner_user_id": "user_1",
         "agent": SimpleNamespace(name="MainAgent"),
         "agent_db_id": "agent_1",
-        "request": SimpleNamespace(title="New Conversation", conversation_access=None),
+        "request": SimpleNamespace(
+            title="New Conversation",
+            conversation_access=None,
+            selected_tools=None,
+            tool_choice=None,
+            tool_approval_policies=None,
+        ),
         "conv_metadata": {},
         "origin_type": "user_chat",
         "origin_id": None,
@@ -37,64 +43,65 @@ def _kwargs(**overrides):
     return base
 
 
+def _origin_conversation(conversation_id: str) -> SimpleNamespace:
+    return SimpleNamespace(id=conversation_id, agent_id="agent_1", origin_type="user_chat", metadata={})
+
+
+def _fake_origin_lookup(monkeypatch, *, existing, created=None):
+    """Fake the ConversationService origin lookups the real origin path calls."""
+    find = AsyncMock(return_value=existing)
+    get_or_create = AsyncMock(return_value=(created, True))
+    monkeypatch.setattr(execution.ConversationService, "find_conversation_by_origin", find)
+    monkeypatch.setattr(execution.ConversationService, "get_or_create_conversation_by_origin", get_or_create)
+    monkeypatch.setattr(execution, "require_conversation_access", AsyncMock())
+    return find, get_or_create
+
+
 async def test_origin_keyed_request_returns_the_staged_sync_flag(monkeypatch):
     """The origin path is the only one that can leave a sync pending; losing
     that flag silently skips the origin sync for every origin-keyed turn."""
-    resolved = SimpleNamespace(was_created=True, conversation=SimpleNamespace(id="conv_1"))
-    calls: dict[str, dict] = {}
+    existing = _origin_conversation("conv_1")
+    find, get_or_create = _fake_origin_lookup(monkeypatch, existing=existing)
+    tool_preflight = SimpleNamespace(prepared_active_goal=object(), approval_policy_context=object())
 
-    async def fake_origin_resolve(**kwargs):
-        calls["origin"] = kwargs
-        return resolved
+    result, origin_sync_pending = await execution._resolve_chat_conversation(
+        **_kwargs(origin_id="origin_42", tool_preflight=tool_preflight)
+    )
 
-    monkeypatch.setattr(execution, "_resolve_origin_conversation_before_sync", fake_origin_resolve)
-    monkeypatch.setattr(execution, "_tool_preflight_before_conversation_create", lambda **_kw: None)
-    monkeypatch.setattr(execution, "_stage_existing_origin_sync", lambda _result, **_kw: True)
-
-    result, origin_sync_pending = await execution._resolve_chat_conversation(**_kwargs(origin_id="origin_42"))
-
-    assert result is resolved
+    assert result.conversation is existing
+    assert result.was_created is False
     assert origin_sync_pending is True
-    assert calls["origin"]["origin_id"] == "origin_42"
+    assert find.await_args.kwargs["origin_id"] == "origin_42"
+    get_or_create.assert_not_awaited()
+    # Staging the sync discards preflight state so it is reloaded after serialization.
+    assert tool_preflight.prepared_active_goal is None
+    assert tool_preflight.approval_policy_context is None
 
 
 async def test_origin_path_propagates_a_not_pending_sync(monkeypatch):
     """A hardcoded ``True`` would be as wrong as a hardcoded ``False``."""
-    resolved = SimpleNamespace(was_created=False, conversation=SimpleNamespace(id="conv_1"))
+    created = _origin_conversation("conv_1")
+    _find, get_or_create = _fake_origin_lookup(monkeypatch, existing=None, created=created)
 
-    async def fake_origin_resolve(**_kwargs):
-        return resolved
+    result, origin_sync_pending = await execution._resolve_chat_conversation(**_kwargs(origin_id="origin_42"))
 
-    monkeypatch.setattr(execution, "_resolve_origin_conversation_before_sync", fake_origin_resolve)
-    monkeypatch.setattr(execution, "_tool_preflight_before_conversation_create", lambda **_kw: None)
-    monkeypatch.setattr(execution, "_stage_existing_origin_sync", lambda _result, **_kw: False)
-
-    _result, origin_sync_pending = await execution._resolve_chat_conversation(**_kwargs(origin_id="origin_42"))
-
+    assert result.conversation is created
+    assert result.was_created is True
     assert origin_sync_pending is False
+    assert get_or_create.await_args.kwargs["origin_id"] == "origin_42"
 
 
 async def test_continuation_takes_the_ordinary_resolve_path(monkeypatch):
     """A request carrying a conversation id must never take the origin branch,
     even when an origin id is also present."""
     resolved = SimpleNamespace(was_created=False, conversation=SimpleNamespace(id="conv_existing"))
-    took_origin_path = False
-
-    async def fake_origin_resolve(**_kwargs):
-        nonlocal took_origin_path
-        took_origin_path = True
-        return resolved
+    find, get_or_create = _fake_origin_lookup(monkeypatch, existing=_origin_conversation("conv_origin"))
 
     async def fake_resolve_or_create(**kwargs):
         assert kwargs["requested_conversation_id"] == "conv_existing"
         return resolved
 
-    monkeypatch.setattr(execution, "_resolve_origin_conversation_before_sync", fake_origin_resolve)
     monkeypatch.setattr(execution, "resolve_or_create_conversation", fake_resolve_or_create)
-    # Patched so that taking the origin branch fails on the assertion below
-    # rather than incidentally, on a collaborator this test does not stub.
-    monkeypatch.setattr(execution, "_tool_preflight_before_conversation_create", lambda **_kw: None)
-    monkeypatch.setattr(execution, "_stage_existing_origin_sync", lambda _result, **_kw: True)
 
     result, origin_sync_pending = await execution._resolve_chat_conversation(
         **_kwargs(requested_conversation_id="conv_existing", origin_id="origin_42")
@@ -102,7 +109,8 @@ async def test_continuation_takes_the_ordinary_resolve_path(monkeypatch):
 
     assert result is resolved
     assert origin_sync_pending is False
-    assert took_origin_path is False
+    find.assert_not_awaited()
+    get_or_create.assert_not_awaited()
 
 
 async def test_fresh_non_origin_request_resolves_without_a_pending_sync(monkeypatch):
