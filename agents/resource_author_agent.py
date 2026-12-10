@@ -1,6 +1,6 @@
 """One delegated owner for catalog creation and maintenance."""
 
-from config.settings import MAIN_AGENT_NAME
+from config.agent_identity import MAIN_AGENT_NAME
 from framework.agents.sub_agent import SubAgent
 from framework.decorators import sub_agent
 from framework.prompts.block_registry import static_block

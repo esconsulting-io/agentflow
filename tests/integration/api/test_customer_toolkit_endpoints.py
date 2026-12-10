@@ -45,7 +45,7 @@ from httpx import AsyncClient
 import pytest
 import sqlalchemy as sa
 
-from config.settings import MAIN_AGENT_NAME
+from config.agent_identity import MAIN_AGENT_NAME
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.shared_registry import set_agent_registry
 from framework.database.connection import get_database

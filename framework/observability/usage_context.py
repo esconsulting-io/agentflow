@@ -39,7 +39,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Iterator
 
-from config.settings import MAIN_AGENT_NAME
+from config.agent_identity import MAIN_AGENT_NAME
 from framework.budget.context import BudgetContext, get_current_budget_context
 from framework.context.tool_context import (
     get_agent_id,

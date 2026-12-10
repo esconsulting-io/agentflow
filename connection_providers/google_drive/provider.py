@@ -18,7 +18,7 @@ Operator settings, all required when the provider is enabled:
 
 from __future__ import annotations
 
-from config.settings import MAIN_AGENT_NAME
+from config.agent_identity import MAIN_AGENT_NAME
 from framework.connections.manifest import (
     ConnectionAccountIdentity,
     ConnectionCapability,

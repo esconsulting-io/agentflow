@@ -521,7 +521,7 @@
       "framework.context -> framework.services": 2,
       "framework.context_usage -> framework.llm": 1,
       "framework.conversation_topics -> framework.services": 1,
-      "framework.database -> framework.agents": 4,
+      "framework.database -> framework.agents": 3,
       "framework.database -> framework.artifacts": 2,
       "framework.database -> framework.batch": 2,
       "framework.database -> framework.bootstrap": 1,
@@ -543,7 +543,6 @@
       "framework.database -> framework.tenant_discovery": 3,
       "framework.database -> framework.tools": 1,
       "framework.decisions -> framework.services": 1,
-      "framework.evals -> framework.agents": 1,
       "framework.evals -> framework.extensions": 9,
       "framework.evals -> framework.services": 4,
       "framework.execution -> framework.agents": 1,
@@ -603,7 +602,6 @@
       "framework.agents <-> framework.batch": 1,
       "framework.agents <-> framework.bootstrap": 1,
       "framework.agents <-> framework.database": 1,
-      "framework.agents <-> framework.evals": 1,
       "framework.agents <-> framework.execution": 1,
       "framework.agents <-> framework.extensions": 1,
       "framework.agents <-> framework.integrations": 1,
@@ -846,7 +844,6 @@
       "framework/tools/tool.py": 2643
     },
     "ORG-2/re-export-shim": {
-      "config/settings.py": 1,
       "framework/registry.py": 1
     },
     "ORG-2/re-export-shim-waived": {},

@@ -1,5 +1,5 @@
 from agents.tool_defaults import SYSTEM_AGENT_TOOL_DEFAULTS
-from config.settings import MAIN_AGENT_NAME
+from config.agent_identity import MAIN_AGENT_NAME
 
 _DOMAIN_AGENT_NAMES = frozenset(
     {

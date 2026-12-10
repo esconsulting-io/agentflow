@@ -1,4 +1,4 @@
-from config.settings import MAIN_AGENT_NAME
+from config.agent_identity import MAIN_AGENT_NAME
 from framework.agents.sub_agent import SubAgent
 from framework.artifacts import ProgressPhrase
 from framework.decorators import sub_agent

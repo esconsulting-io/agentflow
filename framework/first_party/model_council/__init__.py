@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from config.settings import MAIN_AGENT_NAME
+from config.agent_identity import MAIN_AGENT_NAME
 from framework.extensions import AgentFlowExtension, register_agent_tool_defaults
 
 

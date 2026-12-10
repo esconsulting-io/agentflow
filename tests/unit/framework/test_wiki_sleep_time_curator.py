@@ -551,7 +551,7 @@ async def test_wiki_curation_propagates_failure_before_provider_dispatch(monkeyp
 
 
 async def test_wiki_curation_attributes_spend_to_main_agent(monkeypatch) -> None:
-    from config.settings import MAIN_AGENT_NAME
+    from config.agent_identity import MAIN_AGENT_NAME
     from framework.context.tool_context import get_agent_id, get_agent_name, set_agent_id, set_agent_name
 
     observed: list[tuple[str | None, str | None]] = []

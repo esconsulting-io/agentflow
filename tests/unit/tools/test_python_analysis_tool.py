@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from agents.tool_defaults import SYSTEM_AGENT_TOOL_DEFAULTS
-from config.settings import MAIN_AGENT_NAME
+from config.agent_identity import MAIN_AGENT_NAME
 from framework.exceptions import ToolValidationError
 from framework.tools.registry import tool_registry
 from tools.data.python_analysis import python_analysis, python_stats

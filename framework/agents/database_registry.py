@@ -15,11 +15,8 @@ from dataclasses import dataclass
 from time import monotonic
 from typing import Any
 
-from config.settings import (
-    AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED,
-    AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED,
-    MAIN_AGENT_NAME,
-)
+from config.agent_identity import MAIN_AGENT_NAME
+from config.settings import AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED, AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED
 from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory, AgentNotFoundError
 from framework.agents.identity import is_main_agent, is_main_agent_name

@@ -10,7 +10,8 @@ from pydantic import ValidationError
 from sqlalchemy import RowMapping, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.settings import AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED, MAIN_AGENT_NAME
+from config.agent_identity import MAIN_AGENT_NAME
+from config.settings import AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED
 from framework.agent_request_options import validate_exact_non_empty_string
 from framework.agents.access import agent_is_accessible
 from framework.agents.agent import Agent

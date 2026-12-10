@@ -407,7 +407,7 @@ def test_parse_tool_input_invalid_json_raises_tool_validation_error():
 def test_ask_question_tool_is_scoped_to_user_facing_agents():
     from agents import register_agent_implementations
     from agents.tool_defaults import SYSTEM_AGENT_TOOL_DEFAULTS
-    from config.settings import MAIN_AGENT_NAME
+    from config.agent_identity import MAIN_AGENT_NAME
     from framework.agents.agent_factory import AgentFactory
     from tools.internal import ask_question as ask_question_module
 

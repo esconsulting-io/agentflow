@@ -1,6 +1,6 @@
 """Public agent authoring contracts."""
 
-from config.settings import MAIN_AGENT_NAME
+from config.agent_identity import MAIN_AGENT_NAME
 from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.shared_registry import get_agent_registry

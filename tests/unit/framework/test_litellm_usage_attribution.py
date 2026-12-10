@@ -23,7 +23,7 @@ import types
 
 import pytest
 
-from config.settings import MAIN_AGENT_NAME
+from config.agent_identity import MAIN_AGENT_NAME
 from framework.billing.usage_recording import (
     _resolve_usage_agent_id,
     _resolve_usage_agent_name,

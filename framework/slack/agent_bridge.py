@@ -6,7 +6,7 @@ from html import escape
 import inspect
 from typing import Any
 
-from config.settings import MAIN_AGENT_NAME
+from config.agent_identity import MAIN_AGENT_NAME
 from framework.artifacts.markers import iter_artifact_markers, split_artifact_markers
 from framework.artifacts.progress import ARTIFACT_PROGRESS_CONTENT_TYPE
 from framework.channels.runtime import ChannelRuntimeRequest, ChannelRuntimeService

@@ -10,7 +10,7 @@ from jsonschema.exceptions import SchemaError
 from jsonschema.validators import validator_for
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictStr, field_validator, model_validator
 
-from framework.agents.identity import MAIN_AGENT_NAME
+from config.agent_identity import MAIN_AGENT_NAME
 from framework.evals.tool_behavior import EvaluationToolMock
 from framework.utils.validation import is_exact_str
 

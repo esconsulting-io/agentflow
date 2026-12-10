@@ -12,7 +12,8 @@ from typing import Any, Self
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, StrictBool, field_validator, model_validator
 
 from config.agent_execution import DEFAULT_MAX_TURNS
-from framework.agents.identity import MAIN_AGENT_NAME, is_main_agent_name
+from config.agent_identity import MAIN_AGENT_NAME
+from framework.agents.identity import is_main_agent_name
 from framework.knowledge.retrieval_mode import DEFAULT_RETRIEVAL_MODE, RetrievalMode
 from framework.llm.llm_config import build_llm_config
 from framework.models.core_models import BaseAgentInfo

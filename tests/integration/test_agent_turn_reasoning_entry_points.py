@@ -119,7 +119,7 @@ async def _set_main_reasoning(
 async def _slack_turn(text: str) -> None:
     from app.channel_runtime import AgentFlowChannelRuntimeService
     from app.middleware.auth0_middleware import _get_dev_user
-    from config.settings import MAIN_AGENT_NAME
+    from config.agent_identity import MAIN_AGENT_NAME
     from framework.slack.agent_bridge import build_runtime_request
     from framework.slack.events import normalize_slack_event
 

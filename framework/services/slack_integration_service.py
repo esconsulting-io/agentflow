@@ -22,7 +22,8 @@ import httpx
 import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError, ProgrammingError
 
-from config.settings import MAIN_AGENT_NAME, settings
+from config.agent_identity import MAIN_AGENT_NAME
+from config.settings import settings
 from framework.database._sqlstate import PG_UNDEFINED_TABLE, constraint_name, sqlstate
 from framework.database.base import json_object_arg
 from framework.database.connection import get_database, tenant_context

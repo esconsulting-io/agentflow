@@ -16,7 +16,8 @@ attachment and mention tools to every agent, sub-agent controls to parents,
 and goal runtime tools to active goal runs.
 """
 
-from config.settings import AGENTFLOW_DATA_VIEW_FIXTURE_TOOLS_ENABLED, MAIN_AGENT_NAME
+from config.agent_identity import MAIN_AGENT_NAME
+from config.settings import AGENTFLOW_DATA_VIEW_FIXTURE_TOOLS_ENABLED
 from framework.connections.providers import enabled_connection_provider_agent_tools
 from framework.extensions.contributions import extension_contribution_registry
 

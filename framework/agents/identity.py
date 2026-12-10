@@ -1,6 +1,6 @@
 """Canonical identities for reserved framework agents."""
 
-MAIN_AGENT_NAME = "MainAgent"
+from config.agent_identity import MAIN_AGENT_NAME
 
 
 def is_main_agent_name(name: object) -> bool:

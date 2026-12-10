@@ -164,7 +164,7 @@ async def test_agent_bootstrap_preserves_saved_model_after_opt_in(monkeypatch, a
 
 @pytest.mark.asyncio
 async def test_agent_bootstrap_rejects_model_opt_in_on_main_agent(monkeypatch):
-    from config.settings import MAIN_AGENT_NAME
+    from config.agent_identity import MAIN_AGENT_NAME
 
     config = AgentConfig(name=MAIN_AGENT_NAME, tenant_configurable_llm=True)
     implementation = SimpleNamespace(_agent_config=config)

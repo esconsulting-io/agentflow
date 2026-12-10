@@ -21,7 +21,7 @@ from app.api_errors import ApiError
 from app.asgi import app
 from app.endpoints import chat_preparation as chat_preparation_endpoints, prompts as prompts_endpoints
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
-from config.settings import MAIN_AGENT_NAME
+from config.agent_identity import MAIN_AGENT_NAME
 from framework.agents.agent import Agent
 import framework.agents.configuration_service as agent_configuration_service
 from framework.agents.sub_agent import SubAgent

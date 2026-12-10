@@ -16,7 +16,7 @@ Operator settings, required when the provider is enabled: ``CONNECTIONS_GITHUB_C
 
 from __future__ import annotations
 
-from config.settings import MAIN_AGENT_NAME
+from config.agent_identity import MAIN_AGENT_NAME
 from framework.connections.manifest import (
     ConnectionAccountIdentity,
     ConnectionCapability,

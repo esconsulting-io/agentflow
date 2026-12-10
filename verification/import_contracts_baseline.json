@@ -2,7 +2,6 @@
   "_comment": "Known import-contract violations (scripts/check_import_contracts.py). Shrink-only: fix an edge, then run --update. Never add edges by hand.",
   "contracts": {
     "config-is-leaf": [
-      "config.settings -> framework.agents.identity",
       "config.settings -> framework.logging.enhanced_logger",
       "config.settings -> framework.plugins.registry",
       "config.tenant_database -> framework.database.base"

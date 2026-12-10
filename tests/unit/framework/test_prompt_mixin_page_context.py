@@ -27,7 +27,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from config.settings import MAIN_AGENT_NAME
+from config.agent_identity import MAIN_AGENT_NAME
 from framework.agents import _prompt_mixin as prompt_mixin_module
 from framework.agents._prompt_mixin import PromptMixin
 from framework.context.tool_context import clear_context, get_memory_enabled, get_memory_policy, set_memory_policy

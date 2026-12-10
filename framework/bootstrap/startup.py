@@ -19,11 +19,8 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from config import environment as envvars
-from config.settings import (
-    AGENTFLOW_ALLOW_NO_DATABASE,
-    AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED,
-    MAIN_AGENT_NAME,
-)
+from config.agent_identity import MAIN_AGENT_NAME
+from config.settings import AGENTFLOW_ALLOW_NO_DATABASE, AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.registry_errors import AgentRegistryUnavailable

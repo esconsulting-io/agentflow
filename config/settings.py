@@ -16,7 +16,6 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from config.env_types import StrictEnvBool, env_bool as _env_bool
 from config.master_key import parse_master_key
-from framework.agents.identity import MAIN_AGENT_NAME as MAIN_AGENT_NAME
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.registry import is_builtin_provider
 

@@ -11,7 +11,7 @@ import re
 import pytest
 
 from agents import register_agent_implementations
-from config.settings import MAIN_AGENT_NAME
+from config.agent_identity import MAIN_AGENT_NAME
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent
 from framework.models.enums import ExecutionType

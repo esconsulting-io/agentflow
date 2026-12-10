@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from app.endpoints import agents
-from config.settings import MAIN_AGENT_NAME
+from config.agent_identity import MAIN_AGENT_NAME
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent
 from framework.decorators.sub_agent import sub_agent

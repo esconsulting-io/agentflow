@@ -34,7 +34,7 @@ from sqlalchemy.orm import Mapped, declarative_base, mapped_column, relationship
 from sqlalchemy.sql import func
 
 from config.agent_execution import DEFAULT_MAX_TURNS
-from framework.agents.identity import MAIN_AGENT_NAME
+from config.agent_identity import MAIN_AGENT_NAME
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     VISIBILITY_SUPPRESSING_FLAGS,

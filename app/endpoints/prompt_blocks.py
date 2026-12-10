@@ -32,7 +32,7 @@ from app.endpoints.prompt_block_scope import bind_prompt_block_scope, prompt_blo
 from app.endpoints.request_context import set_request_tool_context
 from app.endpoints.shared import get_agent_by_id
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
-from config.settings import MAIN_AGENT_NAME
+from config.agent_identity import MAIN_AGENT_NAME
 from framework.context.tool_context import set_agent_id, set_agent_name, set_memory_policy, set_tools
 from framework.database.base import PromptBlockData, PromptBlockReferenced, PromptRevisionConflict
 from framework.database.connection import get_database

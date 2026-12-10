@@ -9,7 +9,7 @@ from pydantic import ValidationError
 import pytest
 
 from agents.tool_defaults import SYSTEM_AGENT_TOOL_DEFAULTS
-from config.settings import MAIN_AGENT_NAME
+from config.agent_identity import MAIN_AGENT_NAME
 from framework.context.tool_context import clear_context, set_knowledge_bases
 from framework.exceptions import ToolError, ToolValidationError
 from framework.models.agent_models import AgentConfig

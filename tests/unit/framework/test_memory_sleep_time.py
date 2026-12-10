@@ -1245,7 +1245,7 @@ async def test_user_scope_memory_creation_attributes_to_main_agent(monkeypatch):
     ("Unattributed") without explicit attribution. It is MainAgent's user-scope
     work, so the call must run under the MainAgent attribution binding (name =
     MAIN_AGENT_NAME, id cleared so a name-only row merges via the rollup)."""
-    from config.settings import MAIN_AGENT_NAME
+    from config.agent_identity import MAIN_AGENT_NAME
     from framework.context.tool_context import get_agent_id, get_agent_name, set_agent_id, set_agent_name
 
     captured = []

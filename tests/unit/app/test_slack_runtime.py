@@ -6,7 +6,7 @@ import pytest
 from starlette.requests import Request
 
 from app.channel_runtime import AgentFlowChannelRuntimeService
-from config.settings import MAIN_AGENT_NAME
+from config.agent_identity import MAIN_AGENT_NAME
 from framework.channels.runtime import ChannelRuntimeRequest
 from framework.identity.principal import PrincipalRef
 from framework.models.inline_prompt_block import InlinePromptBlock

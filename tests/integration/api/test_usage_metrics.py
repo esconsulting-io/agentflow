@@ -1431,7 +1431,7 @@ async def test_usage_metrics_by_agent_keeps_name_only_history_separate_and_exclu
 @pytest.mark.asyncio
 async def test_usage_metrics_by_agent_buckets_main_agent_and_system_attribution(authed_client):
     """Named off-turn work stays separate from an identified turn and platform work."""
-    from config.settings import MAIN_AGENT_NAME
+    from config.agent_identity import MAIN_AGENT_NAME
     from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
 
     db = await get_database()

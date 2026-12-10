@@ -146,7 +146,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, get_args
 from pydantic import ValidationError
 from typing_extensions import NotRequired, ReadOnly, TypedDict
 
-from config.settings import MAIN_AGENT_NAME
+from config.agent_identity import MAIN_AGENT_NAME
 from framework.artifacts.action_specs import (
     ActionSpec,
     ArtifactToolActionConfig,
