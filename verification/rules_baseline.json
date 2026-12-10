@@ -1013,7 +1013,6 @@
       "tests/integration/test_atomic_dispatch_preparation.py": 1,
       "tests/integration/test_bulk_catalog_convergence.py": 2,
       "tests/integration/test_catalog_bulk_and_deletion.py": 1,
-      "tests/integration/test_conversation_system_prompt_frozen.py": 1,
       "tests/integration/test_guardrail_settings_catalog.py": 1,
       "tests/integration/test_kb_creation_jobs.py": 2,
       "tests/integration/test_kb_source_reindex.py": 3,

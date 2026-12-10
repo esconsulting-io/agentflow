@@ -584,7 +584,7 @@ async def test_prepare_request_context_filters_configurable_session_blocks_from_
         )
 
         host = _MixinHost()
-        prepared = await host._prepare_request_context(
+        prepared = await host.prepare_request_context(
             RuntimeContext(
                 memory_enabled=True,
                 memory_policy=MemoryPolicy(),
@@ -625,7 +625,7 @@ async def test_prepare_request_context_rejects_malformed_prompt_config():
     )
 
     with pytest.raises(ValueError, match="block_ids must be a list"):
-        await host._prepare_request_context(
+        await host.prepare_request_context(
             request_context,
             ExecutionContext(call_id="call-1"),
         )
@@ -651,7 +651,7 @@ async def test_prepare_request_context_root_build_has_bounded_timeout(monkeypatc
         stored_system_prompt=StoredSystemPrompt("<agent_prompt>Stored</agent_prompt>", (), ()),
     )
 
-    prepared = await host._prepare_request_context(request_context, execution_context)
+    prepared = await host.prepare_request_context(request_context, execution_context)
 
     assert prepared.runtime_prompt_blocks == {}
     assert prepared.context_snapshots["agent-db-id"] is None
@@ -687,7 +687,7 @@ async def test_prepare_request_context_build_timeout_fails_the_request_that_rend
     )
 
     with pytest.raises(TimeoutError, match="did not render within 0.0s"):
-        await host._prepare_request_context(
+        await host.prepare_request_context(
             request_context, ExecutionContext(call_id="call-1", conversation_id="conv-1", user_id="user-1")
         )
 
@@ -732,7 +732,7 @@ async def test_prepare_request_context_uses_context_scoped_for_child_agent():
         context_snapshots={"TasksAgent": {}},
     ).for_child_agent()
 
-    prepared = await host._prepare_request_context(
+    prepared = await host.prepare_request_context(
         child_context,
         ExecutionContext(call_id="child-call", parent_call_id="parent-call"),
     )
@@ -760,7 +760,7 @@ async def test_prepare_request_context_preserves_delegated_child_memory():
     host.role = ExecutionType.SUB_AGENT
     host._db_agent_id = "ResearchAgent"
 
-    prepared = await host._prepare_request_context(
+    prepared = await host.prepare_request_context(
         RuntimeContext(
             memory_enabled=True,
             memory_policy=MemoryPolicy(),
@@ -818,7 +818,7 @@ async def test_prepare_request_context_omitted_dynamic_ids_disables_configurable
         )
 
         host = _MixinHost()
-        prepared = await host._prepare_request_context(
+        prepared = await host.prepare_request_context(
             RuntimeContext(
                 memory_enabled=True,
                 memory_policy=MemoryPolicy(),
@@ -865,7 +865,7 @@ async def test_prepare_request_context_uses_context_defaults_when_no_prompt_conf
         )
 
         host = _MixinHost()
-        prepared = await host._prepare_request_context(
+        prepared = await host.prepare_request_context(
             RuntimeContext(
                 memory_enabled=True,
                 memory_policy=MemoryPolicy(),
@@ -904,7 +904,7 @@ async def test_prepare_request_context_routes_turn_prompt_blocks_to_user_prefix(
         )
 
         host = _MixinHost()
-        prepared = await host._prepare_request_context(
+        prepared = await host.prepare_request_context(
             RuntimeContext(
                 memory_enabled=True,
                 memory_policy=MemoryPolicy(),
@@ -942,7 +942,7 @@ async def test_prepare_request_context_honors_dynamic_prompt_block_metadata_over
         )
 
         host = _MixinHost()
-        prepared = await host._prepare_request_context(
+        prepared = await host.prepare_request_context(
             RuntimeContext(
                 memory_enabled=True,
                 memory_policy=MemoryPolicy(),
@@ -1008,7 +1008,7 @@ async def test_prepare_request_context_lazily_loads_sub_agent_prompt_block_overr
 
         host = _MixinHost()
         host.role = ExecutionType.SUB_AGENT
-        prepared = await host._prepare_request_context(
+        prepared = await host.prepare_request_context(
             RuntimeContext(
                 memory_enabled=True, memory_policy=MemoryPolicy(), agent_invocation_mode=AgentInvocationMode.DELEGATED
             ),
@@ -1062,7 +1062,7 @@ async def test_prepare_request_context_applies_sub_agent_static_prompt_overrides
                 ]
             )
             request_context.set_context_snapshots({"agent-db-id": {}})
-        prepared = await host._prepare_request_context(request_context, ExecutionContext(call_id="call-1"))
+        prepared = await host.prepare_request_context(request_context, ExecutionContext(call_id="call-1"))
         messages = host._build_system_messages(request_context=prepared)
     finally:
         prompt_block_registry._blocks = snapshot
@@ -1111,7 +1111,7 @@ async def test_delegated_child_rebuilds_only_its_own_and_targeted_static_overrid
 
         child = SubAgent(name="ChildAgent")
         child._db_agent_id = "child-agent-id"
-        prepared = await child._prepare_request_context(
+        prepared = await child.prepare_request_context(
             delegated_context,
             ExecutionContext(call_id="child-call", parent_call_id="parent-call"),
         )
@@ -1150,7 +1150,7 @@ async def test_prepare_request_context_applies_disabled_sub_agent_static_prompt_
             verbosity=None,
             voice=None,
         )
-        prepared = await host._prepare_request_context(
+        prepared = await host.prepare_request_context(
             RuntimeContext(
                 memory_enabled=True, memory_policy=MemoryPolicy(), agent_invocation_mode=AgentInvocationMode.DELEGATED
             ),

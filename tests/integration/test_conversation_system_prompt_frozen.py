@@ -1314,7 +1314,7 @@ async def test_saved_prompt_edits_and_removals_refresh_chat_and_wake_without_ove
     from framework.agents.agent import Agent
 
     prepared_roots = []
-    original_prepare = Agent._prepare_request_context
+    original_prepare = Agent.prepare_request_context
 
     async def capture_prepared(agent, request_context, context):
         prepared = await original_prepare(agent, request_context, context)
@@ -1322,7 +1322,7 @@ async def test_saved_prompt_edits_and_removals_refresh_chat_and_wake_without_ove
             prepared_roots.append(prepared)
         return prepared
 
-    monkeypatch.setattr(Agent, "_prepare_request_context", capture_prepared)
+    monkeypatch.setattr(Agent, "prepare_request_context", capture_prepared)
     conversation = _Conversation(monkeypatch)
     await conversation.start()
     db = await get_database()

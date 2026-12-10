@@ -627,7 +627,7 @@ async def test_direct_custom_agent_chat_uses_own_instructions_and_injects_disclo
         is_new_conversation=True,
         origin_type="agent_chat",
     )
-    runtime_context = await agent._prepare_request_context(
+    runtime_context = await agent.prepare_request_context(
         prepared.request_context,
         ExecutionContext(call_id="root_prompt_ownership", conversation_id="conv_prompt_ownership"),
     )

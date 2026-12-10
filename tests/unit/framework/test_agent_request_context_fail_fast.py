@@ -20,7 +20,7 @@ async def test_prepare_run_binds_tools_before_propagating_request_context_failur
         "_resolve_selected_tool_definitions",
         lambda *_args, **_kwargs: [{"type": "function", "function": {"name": "bound_tool"}}],
     )
-    monkeypatch.setattr(agent, "_prepare_request_context", _raise_context_error)
+    monkeypatch.setattr(agent, "prepare_request_context", _raise_context_error)
 
     with pytest.raises(RuntimeError, match="context snapshot contract drift"):
         await agent._prepare_run(
@@ -72,7 +72,7 @@ async def test_run_bounds_reused_memory_policy_before_building_prompt(monkeypatc
         raise RuntimeError("verified privacy boundary")
 
     monkeypatch.setattr(agent, "_resolve_selected_tool_definitions", lambda *_a, **_k: [])
-    monkeypatch.setattr(agent, "_prepare_request_context", inspect_prompt_context)
+    monkeypatch.setattr(agent, "prepare_request_context", inspect_prompt_context)
     with pytest.raises(RuntimeError, match="verified privacy boundary"):
         await agent._prepare_run(
             input="hello",

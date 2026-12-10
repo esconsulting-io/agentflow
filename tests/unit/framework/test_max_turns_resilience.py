@@ -539,10 +539,10 @@ async def test_do_emits_prepare_failure_trace_events(monkeypatch):
     )
     context = _context(persist_trace_phases=True)
 
-    async def _prepare_request_context(_request_context, _context):  # noqa: ANN001
+    async def prepare_request_context(_request_context, _context):  # noqa: ANN001
         raise RuntimeError("request context failed")
 
-    monkeypatch.setattr(agent, "_prepare_request_context", _prepare_request_context)
+    monkeypatch.setattr(agent, "prepare_request_context", prepare_request_context)
 
     events = []
     with pytest.raises(RuntimeError, match="request context failed"):

@@ -579,7 +579,7 @@ async def test_sub_agent_prompt_block_build_has_bounded_timeout(monkeypatch):
         stored_system_prompt=StoredSystemPrompt("<agent_prompt>Stored</agent_prompt>", (), ()),
     )
 
-    prepared = await sub_agent._prepare_request_context(request_context, execution_context)
+    prepared = await sub_agent.prepare_request_context(request_context, execution_context)
 
     assert prepared.runtime_prompt_blocks == {}
     assert prepared.context_snapshots["MainAgent"] is None

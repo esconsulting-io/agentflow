@@ -989,7 +989,7 @@ async def test_a_headless_run_over_history_images_runs_on_the_vision_model(
         return history
 
     monkeypatch.setattr(agent, "_resolve_selected_tool_definitions", lambda *_a, **_k: [])
-    monkeypatch.setattr(agent, "_prepare_request_context", _request_context)
+    monkeypatch.setattr(agent, "prepare_request_context", _request_context)
     monkeypatch.setattr(agent, "_resolve_and_enforce_prompt_guardrails", _guardrails)
     monkeypatch.setattr(agent, "_build_system_messages", lambda **_kwargs: [])
     monkeypatch.setattr(agent, "_resolve_runtime_context_invariants", lambda _rc: RuntimeContextInvariants())

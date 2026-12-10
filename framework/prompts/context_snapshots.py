@@ -1,7 +1,7 @@
 """Helpers for passing prebuilt prompt-context snapshots to agents.
 
 Snapshots are built for the root agent only. A sub-agent must not be given one:
-``_prepare_request_context`` consumes a snapshot as the *complete* set of its
+``prepare_request_context`` consumes a snapshot as the *complete* set of its
 registry blocks, so publishing the preloadable subset would silently drop the
 real-time and per-user blocks the sub-agent still needs. Publishing a complete
 one would mean a full per-sub-agent build during preparation, for sub-agents

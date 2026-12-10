@@ -324,7 +324,7 @@ async def _warm_sub_agent_prompt_blocks(
     strips them, because a sub-agent has its own assigned set — and nothing
     prebuilds a context snapshot keyed for it. So the first delegated call
     builds its blocks inline, serially, inside the tool-call loop. Cold, that
-    build is slow enough that ``_prepare_request_context`` already wraps it in
+    build is slow enough that ``prepare_request_context`` already wraps it in
     a two-second timeout.
 
     This runs the preloadable subset of those builds ahead of time so the
@@ -340,7 +340,7 @@ async def _warm_sub_agent_prompt_blocks(
     exactly as it does today.
 
     Warming the registry rather than prebuilding snapshots is what keeps that
-    fallback intact: ``_prepare_request_context`` treats a ``None`` snapshot as
+    fallback intact: ``prepare_request_context`` treats a ``None`` snapshot as
     "the endpoint tried and failed, do not retry", so publishing a snapshot for
     a build that timed out would leave the sub-agent with *no* blocks at all.
     """
@@ -2096,7 +2096,7 @@ async def prepare_agent_chat_run(
             }
     if raw_prompt_block_overrides:
         # The context carries RAW template bodies: each consuming agent
-        # (this root agent here, sub-agents in ``_prepare_request_context``)
+        # (this root agent here, sub-agents in ``prepare_request_context``)
         # renders them exactly once with its own name and values.
         request_context.set_prompt_block_overrides(raw_prompt_block_overrides)
     prompt_config_for_agent = _prompt_config_for_agent(prompt_configs, agent)
@@ -2146,7 +2146,7 @@ async def prepare_agent_chat_run(
         runtime_prompt_groups=runtime_prompt_groups,
         registered_prompt_groups=registered_prompt_groups,
     )
-    # Snapshot for the _prepare_request_context cache.
+    # Snapshot for the prepare_request_context cache.
     # None = timed out / failed (mixin skips rebuild); {} = no blocks configured.
     request_context.set_db_prompt_block_rows(all_db_prompt_blocks)
     request_context.set_context_snapshots(build_context_snapshot_map(agent, request_agent_id, context_blocks_snapshot))

@@ -37,7 +37,7 @@ async def test_prepare_request_context_binds_resource_scopes_before_dynamic_bloc
     monkeypatch.setattr(prompt_block_registry, "build_blocks", _build_blocks)
 
     try:
-        await _PromptHost()._prepare_request_context(
+        await _PromptHost().prepare_request_context(
             RuntimeContext(
                 memory_enabled=True,
                 knowledge_bases=[],

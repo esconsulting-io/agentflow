@@ -4,7 +4,7 @@ A sub-agent cannot reuse the root agent's prepared blocks — ``for_child_agent`
 strips them because a sub-agent has its own assigned set — and nothing builds a
 context snapshot keyed for one. The first delegated call therefore builds its
 blocks inline, serially, inside the tool-call loop; cold, that build is slow
-enough that ``_prepare_request_context`` already guards it with a two-second
+enough that ``prepare_request_context`` already guards it with a two-second
 timeout.
 
 These cover the ways the warming can silently stop paying for itself:

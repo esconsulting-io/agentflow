@@ -552,7 +552,7 @@ class PromptMixin:
         lines.append("</response_preferences>")
         return "\n".join(lines)
 
-    async def _prepare_request_context(
+    async def prepare_request_context(
         self, request_context: RuntimeContext | None, context: ExecutionContext
     ) -> RuntimeContext:
         """Prepare per-request prompt context before LLM execution.
@@ -891,7 +891,7 @@ class PromptMixin:
 
         total_ms = (time.perf_counter() - prepare_start) * 1000
         logger.debug(
-            f"_prepare_request_context({self.name}): {total_ms:.0f}ms total [registry={'hit' if cache_hit else 'miss'}]"
+            f"prepare_request_context({self.name}): {total_ms:.0f}ms total [registry={'hit' if cache_hit else 'miss'}]"
         )
         return ctx
 

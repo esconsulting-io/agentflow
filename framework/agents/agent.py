@@ -4190,7 +4190,7 @@ class Agent(PromptMixin, Executable):
             # A delegated run inherits its parent's bound composition; this run
             # binds its own once its exact callable catalog is known.
             set_runtime_resources(None)
-            # Resolve the catalog once. ``_prepare_request_context`` returns a
+            # Resolve the catalog once. ``prepare_request_context`` returns a
             # copy of this runtime context and only rewrites prompt-block state;
             # the two fields the runtime tool filter reads --
             # ``eval_environment`` and ``goal_mode_active`` -- round-trip through
@@ -4254,7 +4254,7 @@ class Agent(PromptMixin, Executable):
                 ]
                 allowed_tool_names = self._tool_names_from_definitions(cached_tools)
             set_tools(allowed_tool_names)
-            request_context = await self._prepare_request_context(request_context, context)
+            request_context = await self.prepare_request_context(request_context, context)
             context.budget_context = request_context.budget_context
             request_context_result["context_blocks_injected"] = request_context.context_blocks_injected
         _record_request_context_custom_metrics(context, request_context)

@@ -69,7 +69,7 @@ async def test_agent_chat_projects_inspection_image_into_provider_messages(monke
         tenant_id="test",
         user_id="owner",
     )
-    prepared = await agent._prepare_request_context(
+    prepared = await agent.prepare_request_context(
         RuntimeContext(
             memory_enabled=True,
             memory_policy=MemoryPolicy(),

@@ -35,7 +35,7 @@ _EXPECTED_PHASES = {
 def prepared_agent(monkeypatch) -> Agent:
     agent = Agent(name="TracePhaseSetupAgent", llm_config={"model": "openai/gpt-5.4"})
 
-    async def _prepare_request_context(request_context, _context):
+    async def prepare_request_context(request_context, _context):
         return request_context
 
     async def _guardrails(**_kwargs):
@@ -45,7 +45,7 @@ def prepared_agent(monkeypatch) -> Agent:
         return SimpleNamespace(model=agent.config.llm_config["model"], fallback_reason=None)
 
     monkeypatch.setattr(agent, "_resolve_selected_tool_definitions", lambda *_a, **_k: [])
-    monkeypatch.setattr(agent, "_prepare_request_context", _prepare_request_context)
+    monkeypatch.setattr(agent, "prepare_request_context", prepare_request_context)
     monkeypatch.setattr(agent, "_resolve_and_enforce_prompt_guardrails", _guardrails)
     monkeypatch.setattr(agent, "_build_system_messages", lambda **_kwargs: [])
     monkeypatch.setattr(
@@ -151,7 +151,7 @@ async def test_prepare_run_resolves_the_tool_catalog_once(prepared_agent, monkey
     each provider name, and consults the runtime resource decisions; the MCP
     filter and the name extraction walk the same list again. The only runtime
     context fields any of that reads are ``eval_environment`` and
-    ``goal_mode_active``, and ``_prepare_request_context`` returns a copy that
+    ``goal_mode_active``, and ``prepare_request_context`` returns a copy that
     carries both through untouched — so the second pass could only ever
     reproduce the first.
     """
