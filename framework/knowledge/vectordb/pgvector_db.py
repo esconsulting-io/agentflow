@@ -86,11 +86,6 @@ def _parse_command_tag_count(result: str | None, command: str) -> int:
     return 0
 
 
-def _vec_to_literal(vec: list[float] | Any) -> str:
-    """Convert an embedding vector to a pgvector-compatible string literal."""
-    return "[" + ", ".join(str(float(x)) for x in vec) + "]"
-
-
 async def _require_iterative_index_scan(conn: asyncpg.Connection) -> None:
     """Raise unless this tenant database's pgvector extension supports iterative HNSW scans (0.8.0+).
 
@@ -231,8 +226,8 @@ class PGVectorDB:
                 details={"first_dim": native_dimension, "document_id": batch.document_id},
             )
 
-        def storage_literal(vector: list[float]) -> str:
-            return _vec_to_literal(pad_to_storage_dimension(vector, native_dimension=native_dimension))
+        def storage_vector(vector: list[float]) -> list[float]:
+            return pad_to_storage_dimension(vector, native_dimension=native_dimension)
 
         document_uuid = _document_uuid(kb_id=self.kb_id, source_file=batch.source_file)
         field_vectors: dict[str, list[list[float] | None]] = {}
@@ -247,8 +242,8 @@ class PGVectorDB:
                     f"{field} vectors ({len(vectors)}) and chunks ({len(batch.chunks)}) count mismatch "
                     f"for document {batch.document_id!r}"
                 )
-        field_literals = {
-            field: [None if vector is None else storage_literal(vector) for vector in vectors]
+        field_storage_vectors = {
+            field: [None if vector is None else storage_vector(vector) for vector in vectors]
             for field, vectors in field_vectors.items()
         }
         records: list[tuple] = []
@@ -268,8 +263,11 @@ class PGVectorDB:
                     batch.source_file,
                     batch.s3_key,
                     batch.file_hash,
-                    storage_literal(embedding),
-                    *(field_literals[field][index] if field in field_literals else None for field in KB_VECTOR_FIELDS),
+                    storage_vector(embedding),
+                    *(
+                        field_storage_vectors[field][index] if field in field_storage_vectors else None
+                        for field in KB_VECTOR_FIELDS
+                    ),
                     self.embedding_model,
                     _chunk_cache_fingerprint(chunk.metadata),
                 )
@@ -312,8 +310,8 @@ class PGVectorDB:
              source_file, s3_key, file_hash, embedding,
              title_embedding, description_embedding, context_embedding,
              embedding_model, kb_cache_fingerprint, created_at)
-            VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10::vector,
-                    $11::vector, $12::vector, $13::vector, $14, $15, COALESCE($16, NOW()))
+            VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10::float4[]::vector,
+                    $11::float4[]::vector, $12::float4[]::vector, $13::float4[]::vector, $14, $15, COALESCE($16, NOW()))
             """,
                 records_with_timestamp,
             )
@@ -1032,10 +1030,8 @@ def _semantic_chunk_cte(
     always probed; at most ``field_probe_budget`` other columns are, heaviest weight first.
     """
     kb_ids = [target.kb_id for target in space_targets]
-    vector = _vec_to_literal(
-        _storage_query_embedding(space_targets[0].kb_id, space_targets[0].query_embeddings[query_index])
-    )
-    vector_ph = f"{binds.bind(vector)}::vector"
+    vector = _storage_query_embedding(space_targets[0].kb_id, space_targets[0].query_embeddings[query_index])
+    vector_ph = f"{binds.bind(vector)}::float4[]::vector"
     # Every probe compares only vectors of this embedding space; a chunk of another model is never ranked by distance.
     # A NULL model is a row the previous release wrote before it recorded one (until CQ-098's NOT NULL step ships); it
     # was written under its KB's model, so it stays in that KB's space.
@@ -1246,14 +1242,9 @@ async def fetch_chunk_embeddings(ids: list[str]) -> dict[str, list[float]]:
     if not ids:
         return {}
     async with tenant_asyncpg_connection() as conn:
-        rows = await conn.fetch("SELECT id, embedding FROM kb_documents WHERE id = ANY($1::text[])", ids)
-    embeddings: dict[str, list[float]] = {}
-    for row in rows:
-        raw_embedding = row["embedding"]
-        if raw_embedding is None:
-            continue
-        parsed = json.loads(raw_embedding) if isinstance(raw_embedding, str) else list(raw_embedding)
-        if not isinstance(parsed, list):
-            raise ValueError(f"Stored embedding for chunk {row['id']!r} is not a list")
-        embeddings[str(row["id"])] = [float(value) for value in parsed]
-    return embeddings
+        rows = await conn.fetch(
+            "SELECT id, embedding::float4[] AS embedding FROM kb_documents "
+            "WHERE id = ANY($1::text[]) AND embedding IS NOT NULL",
+            ids,
+        )
+    return {str(row["id"]): list(row["embedding"]) for row in rows}

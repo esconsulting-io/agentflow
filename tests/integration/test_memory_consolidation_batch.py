@@ -18,7 +18,6 @@ from sqlalchemy import event, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.database._memory_mixin import vector_literal
 from framework.database.base import MemoryData, MemoryMutationData
 from framework.database.connection import parse_database_url
 from framework.database.postgresql import PostgreSQLDatabase
@@ -261,12 +260,12 @@ async def _insert_unlabelled_archival(
                         content_embedding_model, created_at, updated_at
                     ) VALUES (
                         :owner_user_id, 'user', 'archival', :content,
-                        CAST(:embedding AS vector), NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+                        CAST(CAST(:embedding AS real[]) AS vector), NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
                     )
                     RETURNING id::text
                     """
                 ),
-                {"owner_user_id": user_id, "content": content, "embedding": vector_literal(vector)},
+                {"owner_user_id": user_id, "content": content, "embedding": vector},
             )
         ).scalar_one()
         await session.commit()
@@ -290,7 +289,7 @@ async def _insert_archival_with_model(
                         content_embedding_model, created_at, updated_at
                     ) VALUES (
                         :owner_user_id, 'user', 'archival', :content,
-                        CAST(:embedding AS vector), :embedding_model,
+                        CAST(CAST(:embedding AS real[]) AS vector), :embedding_model,
                         CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
                     )
                     RETURNING id::text
@@ -299,7 +298,7 @@ async def _insert_archival_with_model(
                 {
                     "owner_user_id": user_id,
                     "content": content,
-                    "embedding": vector_literal(vector),
+                    "embedding": vector,
                     "embedding_model": embedding_model,
                 },
             )
@@ -1408,7 +1407,7 @@ async def test_filtered_archival_ranking_plan_is_scoped_and_complete(memory_case
 
     database, user_id = memory_case.database, memory_case.user_id
     foreign_owner = f"memory-filtered-other-{uuid4().hex}"
-    near = vector_literal(_vector(0))
+    near = _vector(0)
     target = _vector(0)
     target[1] = 0.3
     original_factory = database.async_session_factory
@@ -1417,7 +1416,8 @@ async def test_filtered_archival_ranking_plan_is_scoped_and_complete(memory_case
             text(
                 "INSERT INTO memories (owner_user_id, scope, kind, content, "
                 "content_embedding, content_embedding_model) "
-                "SELECT :owner, 'user', 'archival', 'unrelated ballast ' || n, CAST(:embedding AS vector), :model "
+                "SELECT :owner, 'user', 'archival', 'unrelated ballast ' || n, "
+                "CAST(CAST(:embedding AS real[]) AS vector), :model "
                 "FROM generate_series(1, 800) n"
             ),
             {"owner": foreign_owner, "embedding": near, "model": DEFAULT_EMBEDDING_MODEL},
@@ -1443,12 +1443,13 @@ async def test_filtered_archival_ranking_plan_is_scoped_and_complete(memory_case
                 text(
                     "INSERT INTO memories (owner_user_id, scope, kind, content, "
                     "content_embedding, content_embedding_model) "
-                    "SELECT :owner, 'user', 'archival', 'owned ballast ' || n, CAST(:embedding AS vector), :model "
+                    "SELECT :owner, 'user', 'archival', 'owned ballast ' || n, "
+                    "CAST(CAST(:embedding AS real[]) AS vector), :model "
                     "FROM generate_series(1, :count) n"
                 ),
                 {
                     "owner": user_id,
-                    "embedding": vector_literal(_vector(1)),
+                    "embedding": _vector(1),
                     "model": DEFAULT_EMBEDDING_MODEL,
                     "count": owned_rows - 1,
                 },

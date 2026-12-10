@@ -103,6 +103,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [QRY-1/session-open](#qry_1_session_open) | function opens its own session | ratchet | visitor |
 | [QRY-3/db-timeout-literal](#qry_3_db_timeout_literal) | hand-set database timeout | block | visitor |
 | [QRY-3/hnsw-without-timeout](#qry_3_hnsw_without_timeout) | hnsw search without a statement bound | block | visitor |
+| [QRY-3/vector-text-bind](#qry_3_vector_text_bind) | embedding bound as pgvector text | block | visitor |
 | [QRY-3/whole-run-embedding-retry](#qry_3_whole_run_embedding_retry) | retry around a whole multi-batch embedding call | block | visitor |
 | [QRY-4/list-route-limit](#qry_4_list_route_limit) | list route without a limit | block | visitor |
 | [QRY-4/offset](#qry_4_offset) | OFFSET pagination | block | visitor |
@@ -4888,6 +4889,60 @@ async def search(session):
 async def search_inline(session):
     await session.execute(text("SET LOCAL statement_timeout = '5s'"))
     await session.execute(text("SET LOCAL hnsw.ef_search = 100"))
+```
+
+<a id="qry_3_vector_text_bind"></a>
+
+## QRY-3/vector-text-bind: embedding bound as pgvector text
+
+- Mode: block
+- Detector: visitor in `rules/qry_3_vector_text_bind.py`
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Waiver: `# allow[QRY-3/vector-text-bind:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
+- Why: A text literal turns every float into ~20 characters that Python formats and Postgres parses: a 2000-dimension chunk costs ~40 KB of text per vector column instead of 8 KB of binary float4, on every row of a KB build.
+- Fix: Bind the vector as a Python list of floats and cast through float4[]: `$1::float4[]::vector` (asyncpg) or `CAST(CAST(:embedding AS real[]) AS vector)` (SQLAlchemy text). Never format `'[0.1, 0.2, ...]'` yourself.
+- Good example in the tree: `framework/knowledge/vectordb/pgvector_db.py:288`
+
+Violation (`framework/rules_fixture.py`):
+
+```python
+def to_literal(vector):
+    return "[" + ",".join(str(float(x)) for x in vector) + "]"
+
+
+INSERT = "INSERT INTO kb_documents (id, embedding) VALUES ($1, $2::vector)"
+
+RECALL = """
+SELECT id
+FROM memories
+ORDER BY content_embedding <=> CAST(:query_embedding AS vector)
+"""
+
+
+def probe(binds, vector):
+    return f"embedding <=> {binds.bind(vector)}::vector"
+```
+
+Compliant (`framework/rules_fixture.py`):
+
+```python
+INSERT = "INSERT INTO kb_documents (id, embedding) VALUES ($1, $2::float4[]::vector)"
+
+RECALL = """
+SELECT id
+FROM memories
+ORDER BY content_embedding <=> CAST(CAST(:query_embedding AS real[]) AS vector)
+"""
+
+STORED = "SELECT embedding::float4[] FROM kb_documents WHERE embedding::vector IS NOT NULL"
+
+
+def probe(binds, vector):
+    return f"embedding <=> {binds.bind(vector)}::float4[]::vector"
+
+
+def label(values):
+    return "[" + ", ".join(str(value) for value in values) + "]"
 ```
 
 <a id="qry_3_whole_run_embedding_retry"></a>

@@ -169,7 +169,7 @@ ARCHIVAL_VECTOR_SQL = f"""
 WITH scoped AS MATERIALIZED (
     SELECT id::text AS id, scope, agent_id, kind, content,
            source_conversation_id, valid_until, updated_at,
-           content_embedding <=> CAST(:query_embedding AS vector) AS distance
+           content_embedding <=> CAST(CAST(:query_embedding AS real[]) AS vector) AS distance
     FROM memories
     WHERE {_ARCHIVAL_SCOPE_FILTER}
       AND content_embedding IS NOT NULL
@@ -190,7 +190,7 @@ WITH scoped AS MATERIALIZED (
     SELECT id::text AS id, owner_user_id, scope, agent_id, kind, content,
            source_conversation_id, scope_partition_key, valid_until,
            content_embedding_model, created_at, updated_at,
-           content_embedding <=> CAST(:query_embedding AS vector) AS distance
+           content_embedding <=> CAST(CAST(:query_embedding AS real[]) AS vector) AS distance
     FROM memories
     WHERE owner_user_id = :user_id
       AND scope_partition_key IS NOT DISTINCT FROM CAST(:scope_partition_key AS TEXT)
@@ -213,15 +213,6 @@ _ARCHIVAL_NEEDS_EMBEDDING_SQL = """
 kind = 'archival'
   AND (content_embedding IS NULL OR content_embedding_model IS DISTINCT FROM :embedding_model)
 """
-
-
-def vector_literal(vector: list[float]) -> str:
-    """Render a vector as a pgvector text literal for ``CAST(... AS vector)`` binds.
-
-    The codebase has no SQLAlchemy vector type, so all vector I/O binds the text
-    literal and casts (mirrors ``framework.knowledge.vectordb.pgvector_db``).
-    """
-    return "[" + ",".join(str(float(component)) for component in vector) + "]"
 
 
 def _memory_duplicate_key(
@@ -363,16 +354,15 @@ class _MemoryMixin(SessionHost):
     ) -> None:
         """Set or clear memory embeddings in one statement in the same session.
 
-        Vectors are written as pgvector text literals cast with
-        ``CAST(... AS vector)`` — the codebase has no SQLAlchemy vector type, so
-        all vector I/O goes through raw casts (mirrors ``pgvector_db``).
+        Each vector travels as a JSON number array, lands as ``real[]`` and is
+        cast to ``vector``; the codebase has no SQLAlchemy vector type.
         """
         if not writes:
             return
         payload = [
             {
                 "memory_id": str(memory.id),
-                "embedding": vector_literal(embedding) if embedding is not None else None,
+                "embedding": embedding,
                 "embedding_model": embedding_model,
             }
             for memory, embedding, embedding_model in writes
@@ -384,7 +374,7 @@ class _MemoryMixin(SessionHost):
                     SELECT memory_id, embedding, embedding_model
                     FROM jsonb_to_recordset(CAST(:payload AS jsonb)) AS item(
                         memory_id text,
-                        embedding text,
+                        embedding real[],
                         embedding_model text
                     )
                 )
@@ -1327,7 +1317,7 @@ class _MemoryMixin(SessionHost):
                     {
                         "user_id": user_id,
                         "agent_id": agent_id,
-                        "query_embedding": vector_literal(query_embedding),
+                        "query_embedding": query_embedding,
                         "embedding_model": query_embedding_model,
                         "scope_partition_key": scope_partition_key,
                         "min_score": min_score,
@@ -1448,7 +1438,7 @@ class _MemoryMixin(SessionHost):
                         "user_id": user_id,
                         "scope": scope,
                         "agent_id": agent_id,
-                        "query_embedding": vector_literal(query_embedding),
+                        "query_embedding": query_embedding,
                         "embedding_model": query_embedding_model,
                         "scope_partition_key": scope_partition_key,
                         "limit": limit,
@@ -1518,7 +1508,7 @@ class _MemoryMixin(SessionHost):
         if not embeddings:
             return 0
         payload = [
-            {"memory_id": memory_id, "embedded_content": content, "embedding": vector_literal(vector)}
+            {"memory_id": memory_id, "embedded_content": content, "embedding": vector}
             for memory_id, content, vector in embeddings
         ]
         try:
@@ -1538,7 +1528,7 @@ class _MemoryMixin(SessionHost):
                             FROM jsonb_to_recordset(CAST(:payload AS jsonb)) AS item(
                                 memory_id text,
                                 embedded_content text,
-                                embedding text
+                                embedding real[]
                             )
                         )
                         UPDATE memories
