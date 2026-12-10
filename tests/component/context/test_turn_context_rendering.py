@@ -4,6 +4,7 @@ The expected text is the model-facing contract: any change to it is a prompt cha
 """
 
 import asyncio
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -175,19 +176,18 @@ def _kb_results() -> dict[str, Any]:
 
 
 @pytest.fixture
-def resolvers(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        entity_resolvers,
-        "_resolvers",
+def resolvers(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setattr(entity_resolvers, "RESOLVER_TIMEOUT_SEC", 0.2)
+    with entity_resolvers.entity_resolvers_for_testing(
         {
             "file": _resolve,
             "knowledge_base": _resolve,
             "crm": _resolve,
             "slack": _resolve,
             "emails": _resolve_too_slowly,
-        },
-    )
-    monkeypatch.setattr(entity_resolvers, "RESOLVER_TIMEOUT_SEC", 0.2)
+        }
+    ):
+        yield
 
 
 @pytest.mark.usefixtures("resolvers")

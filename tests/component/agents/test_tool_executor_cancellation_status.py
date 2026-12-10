@@ -2,7 +2,7 @@ import asyncio
 import contextlib
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
@@ -1122,7 +1122,10 @@ async def test_force_cancel_records_result_even_when_terminal_put_is_blocked(mon
 
 @pytest.mark.asyncio
 async def test_tool_dispatch_failure_before_single_tool_does_not_stall_queue(monkeypatch):
-    monkeypatch.setattr(ToolExecutor, "_run_single_tool", AsyncMock(side_effect=RuntimeError("dispatch unavailable")))
+    # The first step of every single-tool dispatch is the root-turn check; failing it fails dispatch before the tool.
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.check_current_root_turn", Mock(side_effect=RuntimeError("dispatch unavailable"))
+    )
     executor = ToolExecutor(
         tool_manager=_FakeToolManager(),
         memory_manager=_FakeMemoryManager(),

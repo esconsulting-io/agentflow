@@ -212,8 +212,11 @@ def test_non_evictable_tool_is_never_evicted_regardless_of_size():
 
 
 def test_context_usage_snapshot_drops_stubbed_large_tool_payloads(monkeypatch):
-    monkeypatch.setattr("framework.context_usage._count_tokens", lambda _model, text: len(text))
-    monkeypatch.setattr("framework.context_usage._model_context_window", lambda _model: 200_000)
+    def one_token_per_character(*, model: str, text: str) -> int:  # noqa: ARG001 - the counter's keyword signature
+        return len(text)
+
+    monkeypatch.setattr("framework.llm.usage_helpers.count_local_tokens", one_token_per_character)
+    monkeypatch.setattr("framework.context_usage.get_model_context_window", lambda _model: 200_000)
 
     tool_names = ("get_url_context", "retrieval", "get_youtube_transcript")
     history = [_user("gather everything")]
@@ -399,19 +402,8 @@ async def _turn_start(history: list[dict], conversation_id: str, *, model: str =
     )
 
 
-@pytest.fixture
-def _isolated_history_cache(monkeypatch):
-    from framework.utils.shared_cache import SharedCache
-
-    fresh = SharedCache(cache_name="hydration_retention_test", ttl_sec=60)
-    monkeypatch.setattr(history_rebuilder, "_history_cache", fresh)
-    yield
-
-
 @pytest.mark.asyncio
-async def test_persisted_eviction_replays_as_a_retrievable_stub_and_preserves_audit(
-    _isolated_history_cache, owned_agent_runtime
-):
+async def test_persisted_eviction_replays_as_a_retrievable_stub_and_preserves_audit(owned_agent_runtime):
     """Fails when a result under the scope's watermark replays in full, cannot be re-fetched, or is mutated."""
     from framework.tools.builtins.cached_result import get_cached_result
 
@@ -544,7 +536,7 @@ async def test_persisted_eviction_replays_as_a_retrievable_stub_and_preserves_au
 
 @pytest.mark.usefixtures("requires_database")
 @pytest.mark.asyncio
-async def test_pre_llm_eviction_keeps_payload_within_same_user_turn(_isolated_history_cache):
+async def test_pre_llm_eviction_keeps_payload_within_same_user_turn():
     base_ts = utc_now_aware()
     payload_body = "y" * (EVICTION_SIZE_THRESHOLD + 4096)
     full_output = {"hits": [{"text": payload_body}]}
@@ -618,7 +610,7 @@ async def test_pre_llm_eviction_keeps_payload_within_same_user_turn(_isolated_hi
 
 @pytest.mark.usefixtures("requires_database")
 @pytest.mark.asyncio
-async def test_rebuild_cache_snapshot_is_not_polluted_by_eviction(_isolated_history_cache):
+async def test_rebuild_cache_snapshot_is_not_polluted_by_eviction():
     base_ts = utc_now_aware()
     payload_body = "z" * (EVICTION_SIZE_THRESHOLD + 4096)
     full_output = {"skill_id": "bar", "body": payload_body}
@@ -800,9 +792,7 @@ def _tool_contents(messages: list[dict]) -> dict[str, str]:
 
 @pytest.mark.usefixtures("requires_database")
 @pytest.mark.asyncio
-async def test_tool_heavy_conversation_evicts_once_in_one_batch_when_removed_tokens_pay(
-    _isolated_history_cache, monkeypatch
-):
+async def test_tool_heavy_conversation_evicts_once_in_one_batch_when_removed_tokens_pay(monkeypatch):
     """Fails when eviction runs before pending stale tokens reach the threshold, evicts one result at a
     time, rewrites history before the earliest evicted result, or re-renders evicted turns afterwards."""
     from framework.agents import hydration_retention
@@ -865,7 +855,7 @@ async def test_tool_heavy_conversation_evicts_once_in_one_batch_when_removed_tok
 
 @pytest.mark.usefixtures("requires_database")
 @pytest.mark.asyncio
-async def test_conversation_persisted_before_batching_replays_unchanged(_isolated_history_cache):
+async def test_conversation_persisted_before_batching_replays_unchanged():
     """Fails when an existing conversation's older user turns re-render or its results are evicted
     without a batch decision."""
     conversation = await ConversationService.create_conversation(title="pre-batching conversation")
@@ -1215,7 +1205,7 @@ async def test_only_cache_eligible_dispatch_evidence_keeps_results_warm(
 
 @pytest.mark.usefixtures("requires_database")
 @pytest.mark.asyncio
-async def test_regenerating_an_earlier_turn_keeps_evicted_results_stubbed(_isolated_history_cache):
+async def test_regenerating_an_earlier_turn_keeps_evicted_results_stubbed():
     """Fails when a regenerate that leaves an evicted result young makes it replay in full (changing bytes
     before the regenerate point), or when it re-stubs later without a batch."""
     conversation = await ConversationService.create_conversation(title="regenerate after eviction")

@@ -222,14 +222,15 @@ async def test_recovered_guardrail_worker_cannot_later_replace_the_answer(
     (segment,) = await persist_answer_parts(turn.conversation_id, job.root_call_id, [(seq + 1, "Original answer")])
     reached_replace = asyncio.Event()
     allow_replace = asyncio.Event()
-    replace = prompt_block._replace_or_insert_blocked_assistant_part
+    wait_for_call_inactive = prompt_block.wait_for_call_inactive
 
-    async def delayed_replace(*args, **kwargs):
+    async def delayed_settle(*args, **kwargs):
+        # The worker has claimed the block and waits here for the answer to stop, right before it replaces it.
         reached_replace.set()
         await allow_replace.wait()
-        return await replace(*args, **kwargs)
+        return await wait_for_call_inactive(*args, **kwargs)
 
-    monkeypatch.setattr(prompt_block, "_replace_or_insert_blocked_assistant_part", delayed_replace)
+    monkeypatch.setattr(prompt_block, "wait_for_call_inactive", delayed_settle)
     worker = asyncio.create_task(turn.settle(job))
     try:
         await asyncio.wait_for(reached_replace.wait(), timeout=10)

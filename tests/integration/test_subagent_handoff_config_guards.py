@@ -327,14 +327,14 @@ async def test_main_agent_configuration_is_editable_but_always_available(monkeyp
         await _delete_agents(db, [agent_id])
 
 
-async def test_non_main_system_subagent_can_change_parents(monkeypatch) -> None:
+async def test_non_main_system_subagent_can_change_parents() -> None:
     from framework.agents.agent_factory import AgentFactory
     from framework.agents.sub_agent import SubAgent
 
     class HandoffSystemSubAgent(SubAgent):
         pass
 
-    monkeypatch.setattr(AgentFactory, "_implementations", dict(AgentFactory._implementations))
+    registered = AgentFactory.list_implementations()
     db = await get_database()
     suffix = uuid4().hex[:12]
     AgentFactory.register_implementation(f"HandoffSysChild{suffix}", HandoffSystemSubAgent)
@@ -364,6 +364,9 @@ async def test_non_main_system_subagent_can_change_parents(monkeypatch) -> None:
         assert await AgentConfigurationService.list_active_parent_ids_by_child([child_id]) == {child_id: [parent_b_id]}
     finally:
         await _delete_agents(db, [child_id, parent_a_id, parent_b_id])
+        AgentFactory.clear_registrations_for_testing()
+        for name, implementation in registered.items():
+            AgentFactory.register_implementation(name, implementation)
 
 
 async def test_evaluated_agent_clone_preserves_behavior_without_mutating_source_or_adding_unselected_tools(

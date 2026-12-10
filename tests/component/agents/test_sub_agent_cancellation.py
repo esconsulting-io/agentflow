@@ -216,7 +216,7 @@ async def test_execute_as_tool_cancels_sync_tool_called_by_sub_agent_without_wai
     release = threading.Event()
     finished = asyncio.Event()
     monkeypatch.setattr(
-        "framework.agents._prompt_mixin.load_db_prompt_blocks",
+        "framework.prompts.db_blocks.load_db_prompt_blocks",
         AsyncMock(return_value=[]),
     )
 

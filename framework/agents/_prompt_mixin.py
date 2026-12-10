@@ -41,7 +41,7 @@ from framework.personalization import (
     response_preference_lines,
     response_preferences_override_block,
 )
-from framework.prompts import PromptBuilder
+from framework.prompts import PromptBuilder, db_blocks
 from framework.prompts.agent_blocks import (
     get_agent_blocks_with_overrides,
     get_agent_static_content_overrides,
@@ -61,7 +61,6 @@ from framework.prompts.company_context_deltas import (
 from framework.prompts.db_blocks import (
     PromptBlockRowsLoadError,
     filter_db_prompt_blocks_for_agent,
-    load_db_prompt_blocks,
     registered_prompt_block_overrides,
     runtime_db_prompt_blocks,
 )
@@ -86,16 +85,13 @@ from framework.prompts.user_templates import (
     render_runtime_prompt_block_bodies,
 )
 from framework.security.redaction import exception_log_data
+from framework.services import conversation_system_prompts
 from framework.services.artifact_view_service import get_viewer
 from framework.services.conversation_system_prompts import (
     PROMPT_CONFIGURATION_COMPONENT,
     SystemPromptScope,
-    core_memory_withdrawal_revision,
-    load_conversation_system_prompt,
-    load_latest_root_system_prompt,
     memory_access_digest,
     prompt_configuration_digest,
-    store_conversation_system_prompt,
     system_prompt_scope,
 )
 
@@ -440,7 +436,7 @@ class PromptMixin:
                         sha256=request_context.system_prompt_configuration_sha256,
                     )
                 )
-            stored = await store_conversation_system_prompt(
+            stored = await conversation_system_prompts.store_conversation_system_prompt(
                 context.conversation_id,
                 self._conversation_scope(context, request_context),
                 StoredSystemPrompt.from_system_message(
@@ -615,7 +611,9 @@ class PromptMixin:
 
                 ctx.prompt_configs, rows = await asyncio.gather(
                     load_prompt_configs(context.user_id),
-                    load_db_prompt_blocks(None, include_unavailable=True, include_all_dynamic_overrides=False),
+                    db_blocks.load_db_prompt_blocks(
+                        None, include_unavailable=True, include_all_dynamic_overrides=False
+                    ),
                 )
                 ctx.strip_prepared_prompt_state()
                 blocks = dict(ctx.runtime_prompt_blocks)
@@ -654,7 +652,7 @@ class PromptMixin:
         # parent's prepared state before dispatching a sub-agent, which then
         # builds its own scoped composition below.
         if context.conversation_id and ctx.core_memory_withdrawal_revision is None:
-            ctx.core_memory_withdrawal_revision = await core_memory_withdrawal_revision(
+            ctx.core_memory_withdrawal_revision = await conversation_system_prompts.core_memory_withdrawal_revision(
                 user_id=context.user_id, agent_id=self._db_agent_id, policy=ctx.require_memory_policy()
             )
         if ctx.prepared_runtime_prompt_block_names:
@@ -673,13 +671,13 @@ class PromptMixin:
             ctx.add_runtime_prompt_block("response_preferences_override", override_block)
             blocks["response_preferences_override"] = override_block
         if ctx.stored_system_prompt is None and context.conversation_id and ctx.stores_system_prompt:
-            ctx.stored_system_prompt = await load_conversation_system_prompt(
+            ctx.stored_system_prompt = await conversation_system_prompts.load_conversation_system_prompt(
                 context.conversation_id, self._conversation_scope(context, ctx)
             )
         elif ctx.stored_system_prompt is None and context.conversation_id and not context.parent_call_id:
             # A root run without the chat request's scope (wake, follow-up, background completion) sends the
             # conversation's newest root prompt for its user; with none stored it renders its own and stores nothing.
-            ctx.stored_system_prompt = await load_latest_root_system_prompt(
+            ctx.stored_system_prompt = await conversation_system_prompts.load_latest_root_system_prompt(
                 context.conversation_id,
                 user_id=context.user_id,
                 agent=self,
@@ -705,7 +703,7 @@ class PromptMixin:
                 if ctx.db_prompt_block_rows:
                     db_prompt_blocks = agent_db_prompt_blocks
                 else:
-                    db_prompt_blocks = await load_db_prompt_blocks(
+                    db_prompt_blocks = await db_blocks.load_db_prompt_blocks(
                         self.name,
                         owner_agent_id=self._db_agent_id,
                         include_unavailable=True,

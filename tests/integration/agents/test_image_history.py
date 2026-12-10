@@ -9,7 +9,7 @@ Everything between runs as in production.
 from __future__ import annotations
 
 import base64
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 import copy
 from datetime import datetime, timezone
 import hashlib
@@ -70,6 +70,7 @@ from framework.services import llm_request_snapshot_service
 from framework.services.conversation_service import ConversationService
 from framework.services.llm_request_snapshot_service import get_request_snapshot, record_llm_request_snapshot
 from framework.services.s3_service import get_s3_service
+from framework.services.service_registry import ServiceRegistry
 from framework.services.tenant_llm_service import resolve_vision_model
 from framework.utils.async_tasks import drain_background_tasks
 from framework.vision import attachment_images, file_views
@@ -172,6 +173,21 @@ async def image_chat(image_history_client: AsyncClient) -> AsyncIterator[dict[st
         async with (await get_database()).async_session_factory() as session:
             await session.execute(text("DELETE FROM agents WHERE id = :id"), {"id": agent_id})
             await session.commit()
+
+
+class _ScriptedLLM:
+    """An LLM service whose completion text comes from ``reply``, called with the request's messages."""
+
+    def __init__(self, reply: Callable[[list[dict[str, Any]]], str]) -> None:
+        self._reply = reply
+
+    async def create_chat_completion(self, *, messages: list[dict[str, Any]], **_kwargs: Any) -> Any:
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=self._reply(messages)))])
+
+
+def _serve_llm(monkeypatch: pytest.MonkeyPatch, service: _ScriptedLLM) -> None:
+    """Make ``service`` the registered LLM service (what vision captions call) for this test."""
+    monkeypatch.setitem(ServiceRegistry.all(), "llm_service", service)
 
 
 def _bind_context(image_chat: dict[str, str]) -> None:
@@ -335,12 +351,11 @@ async def test_after_compaction_drops_the_turn_the_summary_points_to_view_file_w
 
     prompts: list[str] = []
 
-    async def _summarizer(self, prompt: str, **_kwargs: Any) -> str:
-        prompts.append(prompt)
+    def _summarizer(messages: list[dict[str, Any]]) -> str:
+        prompts.append(messages[-1]["content"])
         return "The user shared a chart and the assistant described it."
 
-    monkeypatch.setattr(ConversationMemoryManager, "_run_summary_prompt", _summarizer)
-    manager = ConversationMemoryManager(MemoryConfig(keep_messages=2), llm_service=object())
+    manager = ConversationMemoryManager(MemoryConfig(keep_messages=2), llm_service=_ScriptedLLM(_summarizer))
     _bind_context(image_chat)
     compacted = await manager.compact_history(
         [{"role": "system", "content": "You are helpful."}, *history],
@@ -455,11 +470,11 @@ async def test_a_caption_is_added_to_the_search_query(
     file_id = await _upload(image_history_client, image_chat, _png())
     seen: list[list[dict[str, Any]]] = []
 
-    async def _caption(self, content, *, model: str, context) -> str:
-        seen.append(content)
+    def _caption(messages: list[dict[str, Any]]) -> str:
+        seen.append(messages[-1]["content"])
         return "a red rectangle"
 
-    monkeypatch.setattr(VisionAnalyzer, "_complete", _caption)
+    _serve_llm(monkeypatch, _ScriptedLLM(_caption))
 
     outcome, queries = await _search_with_images(image_chat, monkeypatch, [file_id], _VISION_MODEL)
 
@@ -473,10 +488,10 @@ async def test_a_caption_failure_warns_and_still_searches_the_text(
 ) -> None:
     file_id = await _upload(image_history_client, image_chat, _png())
 
-    async def _provider_down(self, content, *, model: str, context) -> str:
+    def _provider_down(_messages: list[dict[str, Any]]) -> str:
         raise ConnectionError("vision provider unreachable")
 
-    monkeypatch.setattr(VisionAnalyzer, "_complete", _provider_down)
+    _serve_llm(monkeypatch, _ScriptedLLM(_provider_down))
 
     outcome, queries = await _search_with_images(image_chat, monkeypatch, [file_id], _VISION_MODEL)
 
@@ -862,11 +877,10 @@ async def test_a_refreshed_checkpoint_after_an_image_compaction_persists(
     await _user_turn(image_chat, 3, "Thanks.")
     await _assistant_turn(image_chat, 4, "You're welcome.")
 
-    async def _summarizer(self, prompt: str, **_kwargs: Any) -> str:
-        return f"Summary of {prompt.count('User:')} user messages."
+    def _summarizer(messages: list[dict[str, Any]]) -> str:
+        return f"Summary of {messages[-1]['content'].count('User:')} user messages."
 
-    monkeypatch.setattr(ConversationMemoryManager, "_run_summary_prompt", _summarizer)
-    manager = ConversationMemoryManager(MemoryConfig(keep_messages=2), llm_service=object())
+    manager = ConversationMemoryManager(MemoryConfig(keep_messages=2), llm_service=_ScriptedLLM(_summarizer))
     _bind_context(image_chat)
     await manager.compact_history(
         [

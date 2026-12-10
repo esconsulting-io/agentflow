@@ -137,7 +137,7 @@ def isolated_registry(monkeypatch):
     original = ServiceRegistry._services.copy()
     ServiceRegistry._services.clear()
     monkeypatch.setattr(
-        "framework.agents._prompt_mixin.load_db_prompt_blocks",
+        "framework.prompts.db_blocks.load_db_prompt_blocks",
         AsyncMock(return_value=[]),
     )
     monkeypatch.setattr(

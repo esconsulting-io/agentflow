@@ -742,12 +742,18 @@ async def test_claim_and_completion_sql_count_is_independent_of_transcript_size(
     assert len(statements) == 8
 
 
+def _no_archival_candidates(monkeypatch):
+    """No archived memory resembles the slice, so the review weighs core memories only and embeds nothing."""
+    monkeypatch.setattr(sleep_time, "resolve_memory_embedding_model", AsyncMock(return_value="test-embedding-model"))
+    monkeypatch.setattr(sleep_time, "embed_memory_query", AsyncMock(return_value=[0.0]))
+    monkeypatch.setattr(sleep_time, "select_archival_candidates", AsyncMock(return_value=[]))
+
+
 def _runtime(monkeypatch, captured):
     # The memory review and wiki curator resolve a strict-JSON chat model through the real model waterfall.
     use_tenant_model_policy(monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4-mini"}))
     monkeypatch.setattr(sleep_time, "CREATION_DELAY_SECONDS", 0)
-    monkeypatch.setattr(sleep_time, "_get_redis", AsyncMock(return_value=None))
-    monkeypatch.setattr(sleep_time, "_memory_learning_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(sleep_time, "get_shared_redis", AsyncMock(return_value=None))
     monkeypatch.setattr(sleep_time, "validate_memory_embedding_pricing", AsyncMock())
     monkeypatch.setattr(sleep_time, "fire_and_forget", lambda coro, **_kwargs: captured.append(coro))
     monkeypatch.setattr(sleep_time.settings, "AGENTFLOW_SLEEP_TIME_ENABLED", True)
@@ -778,7 +784,7 @@ async def test_worker_model_input_is_bound_to_the_claimed_conversation_owner(
     foreign_marker = f"FOREIGN_PROMPT_{uuid4().hex}"
     captured = []
     _runtime(monkeypatch, captured)
-    monkeypatch.setattr(sleep_time, "_select_archival_candidates", AsyncMock(return_value=([], [])))
+    _no_archival_candidates(monkeypatch)
 
     async with db.async_session_factory() as session:
         await session.execute(
@@ -939,7 +945,7 @@ async def test_crash_boundaries_do_not_automatically_repeat_paid_work(
     db, identity, user = maintenance_conversation
     captured = []
     _runtime(monkeypatch, captured)
-    monkeypatch.setattr(sleep_time, "_select_archival_candidates", AsyncMock(return_value=([], [])))
+    _no_archival_candidates(monkeypatch)
     payload = {
         "operations": [
             {
@@ -1187,7 +1193,7 @@ async def test_failure_after_prepare_but_before_provider_dispatch_releases_claim
     captured = []
     _runtime(monkeypatch, captured)
     monkeypatch.setattr(
-        sleep_time, "_memory_learning_enabled", AsyncMock(side_effect=RuntimeError("settings unavailable"))
+        sleep_time.SettingsService, "get_settings", AsyncMock(side_effect=RuntimeError("settings unavailable"))
     )
 
     sleep_time.schedule_memory_creation(identity, user, processing_tenant)
@@ -1427,7 +1433,7 @@ async def test_explicit_save_preserves_other_facts_in_the_same_review_window(
     db, identity, user = maintenance_conversation
     captured = []
     _runtime(monkeypatch, captured)
-    monkeypatch.setattr(sleep_time, "_select_archival_candidates", AsyncMock(return_value=([], [])))
+    _no_archival_candidates(monkeypatch)
     flight = "My flight is Tuesday."
     correction = "Correction: the report is due Monday."
     preference = "Use metric units for project estimates."
@@ -1491,7 +1497,7 @@ async def test_rejected_model_response_is_retried_after_backoff_and_then_complet
     db, identity, user = maintenance_conversation
     captured = []
     _runtime(monkeypatch, captured)
-    monkeypatch.setattr(sleep_time, "_select_archival_candidates", AsyncMock(return_value=([], [])))
+    _no_archival_candidates(monkeypatch)
     if rejected_outcome == "skipped_oversize":
         # Fill the user core scope close to its token budget, so the review's one extra core row exceeds it.
         from framework.memory.core_budget import CORE_MEMORY_SCOPE_MAX_TOKENS, core_memory_scope_tokens
@@ -1530,7 +1536,7 @@ async def test_repeatedly_rejected_model_response_suspends_with_its_outcome_reco
     db, identity, user = maintenance_conversation
     captured = []
     _runtime(monkeypatch, captured)
-    monkeypatch.setattr(sleep_time, "_select_archival_candidates", AsyncMock(return_value=([], [])))
+    _no_archival_candidates(monkeypatch)
     llm = _model_responses(monkeypatch, ["not json"] * MAX_NO_PROGRESS_STREAK)
 
     for _ in range(MAX_NO_PROGRESS_STREAK):
@@ -1575,21 +1581,21 @@ async def test_validated_wiki_no_op_completes_and_only_a_real_error_keeps_the_cl
     real_wiki = sleep_time.run_sleep_time_wiki_curation
     _runtime(monkeypatch, captured)
     monkeypatch.setattr(sleep_time, "run_sleep_time_wiki_curation", real_wiki)
-    monkeypatch.setattr(sleep_time, "_select_archival_candidates", AsyncMock(return_value=([], [])))
+    _no_archival_candidates(monkeypatch)
     llm = _model_responses(monkeypatch, [json.dumps({"operations": []}), wiki_decision])
     recorded = []
-    real_record = sleep_time._record_outcome
+    real_increment = sleep_time.safe_increment
 
-    def record(run, operation, name, **fields):
-        recorded.append((operation, name))
-        real_record(run, operation, name, **fields)
+    def increment(metric: str, tags: list[str] | None = None, **kwargs):
+        recorded.extend((metric, tag) for tag in tags or [] if tag.startswith("outcome:"))
+        real_increment(metric, tags, **kwargs)
 
-    monkeypatch.setattr(sleep_time, "_record_outcome", record)
+    monkeypatch.setattr(sleep_time, "safe_increment", increment)
 
     await _run_maintenance(identity, user, processing_tenant, captured)
 
     assert llm.create_chat_completion.await_count == 2
-    assert ("wiki", outcome) in recorded
+    assert ("sleep_time_wiki_curation", f"outcome:{outcome}") in recorded
     async with db.async_session_factory() as session:
         wiki = dict(
             (
@@ -1614,7 +1620,7 @@ async def test_validated_wiki_no_op_completes_and_only_a_real_error_keeps_the_cl
     else:
         assert wiki["claim_token"] is not None
         assert (wiki["completed_seq"], wiki["application_outcome"]) == (-1, None)
-        assert ("wiki", "needs_reconciliation") in recorded
+        assert ("sleep_time_wiki_curation", "outcome:needs_reconciliation") in recorded
 
 
 async def _settle_conversation(db, identity):

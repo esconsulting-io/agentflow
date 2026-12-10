@@ -211,8 +211,6 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent, *, persisted_
     monkeypatch.setattr(exec_mod, "init_authenticated_request", _fake_init_auth)
     if not persisted_conversation:
         monkeypatch.setattr(exec_mod, "resolve_or_create_conversation", _fake_resolve_or_create_conversation)
-        monkeypatch.setattr(exec_mod, "_existing_chat_response_payload", AsyncMock(return_value=None))
-        monkeypatch.setattr(exec_mod, "_agent_text_response_payload", AsyncMock(return_value={}))
     monkeypatch.setattr(
         exec_mod,
         "prepare_prompt_guardrails",
@@ -427,6 +425,18 @@ async def test_new_chat_uses_prompt_override_owned_by_the_requested_agent(monkey
     )
 
 
+@pytest.fixture
+def empty_prompt_block_registry():
+    """Start with no registered prompt blocks; restore the process-wide registrations afterwards."""
+    from framework.prompts.block_registry import prompt_block_registry
+
+    registered = prompt_block_registry.snapshot()
+    prompt_block_registry.restore({})
+    yield
+    prompt_block_registry.restore(registered)
+
+
+@pytest.mark.usefixtures("empty_prompt_block_registry")
 @pytest.mark.parametrize("eval_environment", ["generic", None], ids=["fixture-candidate", "judge"])
 @pytest.mark.parametrize("scoped_admission", [False, True], ids=["dedup-first", "scoped-first"])
 async def test_evaluation_retains_native_owner_without_personal_context(
@@ -465,8 +475,6 @@ async def test_evaluation_retains_native_owner_without_personal_context(
     past_conversations = AsyncMock()
     prompt_configs = AsyncMock(return_value={})
     private_enrichment = AsyncMock(return_value="PRIVATE_ENRICHMENT_CANARY")
-    monkeypatch.setattr(prompt_block_registry, "_blocks", {})
-    monkeypatch.setattr(prompt_block_registry, "_cache", {})
     prompt_block_registry._register(
         PromptBlockRegistration(name="private_enrichment", agents=[agent.name], builder=private_enrichment)
     )
@@ -483,13 +491,13 @@ async def test_evaluation_retains_native_owner_without_personal_context(
     monkeypatch.setattr(exec_mod, "schedule_memory_creation", memory_creation)
     monkeypatch.setattr(prep_mod, "fetch_user_profile", profile)
     monkeypatch.setattr(prep_mod, "auto_recall_archival_memory", archival)
-    monkeypatch.setattr(prep_mod, "_build_conversation_recall_body", past_conversations)
+    monkeypatch.setattr(prep_mod, "auto_recall_conversations", past_conversations)
     monkeypatch.setattr(prep_mod, "load_prompt_configs", prompt_configs)
     monkeypatch.setattr(exec_mod.agent_chat_runtime, "start_conversation_run", AsyncMock(return_value="eval-test-run"))
+    monkeypatch.setattr(exec_mod.ConversationService, "find_conversation_by_origin", AsyncMock(return_value=None))
     origin_resolution = AsyncMock(
-        return_value=exec_mod.ConversationResolveResult(
-            was_created=True,
-            conversation=SimpleNamespace(
+        return_value=(
+            SimpleNamespace(
                 agent_id=None,
                 id="conv_test",
                 title="Evaluation",
@@ -497,9 +505,10 @@ async def test_evaluation_retains_native_owner_without_personal_context(
                 origin_metadata={},
                 metadata={},
             ),
+            True,
         )
     )
-    monkeypatch.setattr(exec_mod, "_resolve_origin_conversation_before_sync", origin_resolution)
+    monkeypatch.setattr(exec_mod.ConversationService, "get_or_create_conversation_by_origin", origin_resolution)
 
     request = exec_mod.BaseAgentRequest(
         message="Inspect this synthetic case",
@@ -519,7 +528,6 @@ async def test_evaluation_retains_native_owner_without_personal_context(
 
     context = agent.last_runtime_kwargs["request_context"]
     assert agent.last_runtime_kwargs["user_id"] == TEST_USER.user_id
-    assert origin_resolution.call_args.kwargs["current_user"] is TEST_USER
     assert origin_resolution.call_args.kwargs["owner_user_id"] == exec_mod.EVALUATION_SERVICE_IDENTITY.user_id
     assert request.conversation_access.shares[-1].user_id == TEST_USER.user_id
     assert context.user_name == DEFAULT_EVAL_ACTOR_NAME
@@ -547,6 +555,7 @@ async def test_evaluation_retains_native_owner_without_personal_context(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("empty_prompt_block_registry")
 async def test_direct_custom_agent_chat_uses_own_instructions_and_injects_disclosures_once(monkeypatch):
     """Same-named owned blocks must not leak across agents or repeat after chat preparation."""
     from types import SimpleNamespace
@@ -577,7 +586,6 @@ async def test_direct_custom_agent_chat_uses_own_instructions_and_injects_disclo
         observed_timezones.append(context.user_timezone)
         return f"<request_timezone>{context.user_timezone}</request_timezone>"
 
-    monkeypatch.setattr(prompt_block_registry, "_blocks", {})
     prompt_block_registry._register(
         PromptBlockRegistration(name="qa_disclosure", builder=disclosure, configurable=True, no_cache=True)
     )
@@ -597,9 +605,6 @@ async def test_direct_custom_agent_chat_uses_own_instructions_and_injects_disclo
         AsyncMock(
             return_value={agent._db_agent_id: {"block_ids": ["instructions", "qa_disclosure", "timezone_context"]}}
         ),
-    )
-    monkeypatch.setattr(
-        prep_mod, "_rebuild_chat_history_for_request", AsyncMock(return_value=([], "agent_chat", False, None))
     )
     prepared = await prep_mod.prepare_agent_chat_run(
         request=exec_mod.BaseAgentRequest(

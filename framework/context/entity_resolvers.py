@@ -17,7 +17,8 @@ Usage:
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Coroutine, Mapping, Sequence
+from collections.abc import Callable, Coroutine, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 import inspect
 import json
@@ -126,6 +127,19 @@ def register_entity_resolver(system: str, resolver: EntityResolverFn) -> None:
         )
     _resolvers[system] = resolver
     logger.debug(f"Registered entity resolver for system '{system}'")
+
+
+@contextmanager
+def entity_resolvers_for_testing(resolvers: Mapping[str, EntityResolverFn]) -> Iterator[None]:
+    """Resolve refs with exactly ``resolvers`` inside the block, then restore the registered resolvers."""
+    registered = dict(_resolvers)
+    _resolvers.clear()
+    _resolvers.update(resolvers)
+    try:
+        yield
+    finally:
+        _resolvers.clear()
+        _resolvers.update(registered)
 
 
 def entity_resolver(system: str) -> Callable[[_ResolverFn], _ResolverFn]:

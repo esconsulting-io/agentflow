@@ -67,15 +67,15 @@ async def test_execution_graph_uses_one_read_phase_and_preserves_live_policy(pro
         assert engine.pool.checkedout() == 0, "Configuration validation held a DB lease"
         return original_mapping(row)
 
-    from framework.services import agent_relationship_authority_service
+    from framework.services import agent_build_snapshot
 
-    original_fingerprint = agent_relationship_authority_service._relationship_fingerprint
+    original_relationships = agent_build_snapshot.sub_agent_relationships_from_rows
 
-    def fingerprint_without_lease(row):
+    def relationships_without_lease(parent_ids, rows):
         assert engine.pool.checkedout() == 0, "Relationship policy validation held a DB lease"
-        return original_fingerprint(row)
+        return original_relationships(parent_ids, rows)
 
-    monkeypatch.setattr(agent_relationship_authority_service, "_relationship_fingerprint", fingerprint_without_lease)
+    monkeypatch.setattr(agent_build_snapshot, "sub_agent_relationships_from_rows", relationships_without_lease)
     monkeypatch.setattr(db, "_agent_to_data", map_without_lease)
     monkeypatch.setattr(assigned_catalog, "filter_required_integration_tools", availability)
     event.listen(engine, "before_cursor_execute", query)
@@ -259,31 +259,37 @@ async def test_snapshot_relationship_fingerprints_equal_the_live_recheck(process
 
 async def test_cancelled_root_drains_its_snapshot_query(processing_tenant, monkeypatch):
     db = await get_database()
+    root_id = str(uuid4())
+    async with db.async_session_factory() as session:
+        session.add(Agent(id=root_id, name=f"DrainedSnapshot{uuid4().hex}", is_system_agent=False))
+        await session.commit()
     query_started = asyncio.Event()
 
-    async def slow_snapshot(_db, _root_id, **_kwargs):
-        async with db.async_session_factory() as session:
-            query_started.set()
-            await session.execute(text("SELECT pg_sleep(30)"))
+    async def slow_snapshot_read(_agent_ids, *, session):
+        # The snapshot's own read lease runs a query that would outlive the cancelled build.
+        query_started.set()
+        await session.execute(text("SELECT pg_sleep(30)"))
         raise AssertionError("Cancelled snapshot completed")
 
-    from framework.services import agent_build_snapshot
-
-    monkeypatch.setattr(agent_build_snapshot, "_read_agent_build_snapshot", slow_snapshot)
-    task = asyncio.create_task(AgentFactory.create_from_db(str(uuid4())))
-    await query_started.wait()
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(task, timeout=5)
-    assert db.engine.sync_engine.pool.checkedout() == 0
-    async with db.async_session_factory() as session:
-        assert await session.scalar(text("SELECT 1")) == 1
+    monkeypatch.setattr(db, "get_knowledge_bases_by_agent_ids", slow_snapshot_read)
+    try:
+        task = asyncio.create_task(AgentFactory.create_from_db(root_id))
+        await query_started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=5)
+        assert db.engine.sync_engine.pool.checkedout() == 0
+        async with db.async_session_factory() as session:
+            assert await session.scalar(text("SELECT 1")) == 1
+    finally:
+        async with db.async_session_factory() as session:
+            await session.execute(text("DELETE FROM agents WHERE id = :id"), {"id": root_id})
+            await session.commit()
 
 
 async def test_overlapping_builds_share_only_snapshot_work_and_one_cancel_does_not_abort_another(
     processing_tenant, monkeypatch
 ):
-    from framework.services import agent_build_snapshot
 
     db = await get_database()
     root_id = str(uuid4())
@@ -292,15 +298,16 @@ async def test_overlapping_builds_share_only_snapshot_work_and_one_cancel_does_n
         await session.commit()
     started, release = asyncio.Event(), asyncio.Event()
     reads = []
-    original_read = agent_build_snapshot._read_agent_build_snapshot
+    original_read = db.get_knowledge_bases_by_agent_ids
 
-    async def blocked_read(database, agent_id, **kwargs):
+    async def blocked_read(agent_ids, **kwargs):
+        # One snapshot read reaches the knowledge-base read once, on its own lease.
         reads.append(1)
         started.set()
         await release.wait()
-        return await original_read(database, agent_id, **kwargs)
+        return await original_read(agent_ids, **kwargs)
 
-    monkeypatch.setattr(agent_build_snapshot, "_read_agent_build_snapshot", blocked_read)
+    monkeypatch.setattr(db, "get_knowledge_bases_by_agent_ids", blocked_read)
     first = asyncio.create_task(AgentFactory.create_from_db(root_id))
     second = asyncio.create_task(AgentFactory.create_from_db(root_id))
     await started.wait()
@@ -343,24 +350,24 @@ async def test_snapshot_copy_is_avoided_for_a_single_owner_and_overlapping_owner
         session.add(AgentTools(agent_id=root_id, tool_id=tool_id, config={"nested": {"value": 2}}))
         await session.commit()
     started, release = asyncio.Event(), asyncio.Event()
-    original_read, original_copy = agent_build_snapshot._read_agent_build_snapshot, agent_build_snapshot.deepcopy
+    original_read, original_copy = db.get_knowledge_bases_by_agent_ids, agent_build_snapshot.deepcopy
     copies = []
 
     def copy_snapshot(value):
         copies.append(1)
         return original_copy(value)
 
-    async def paused_read(database, agent_id, **kwargs):
+    async def paused_read(agent_ids, **kwargs):
         started.set()
         await release.wait()
-        return await original_read(database, agent_id, **kwargs)
+        return await original_read(agent_ids, **kwargs)
 
     monkeypatch.setattr(agent_build_snapshot, "deepcopy", copy_snapshot)
     first = second = None
     try:
         single = await agent_build_snapshot.load_agent_build_snapshot(db, root_id)
         assert copies == [], "The only builder must not recursively copy a detached snapshot"
-        monkeypatch.setattr(agent_build_snapshot, "_read_agent_build_snapshot", paused_read)
+        monkeypatch.setattr(db, "get_knowledge_bases_by_agent_ids", paused_read)
         first = asyncio.create_task(agent_build_snapshot.load_agent_build_snapshot(db, root_id))
         await started.wait()
         second = asyncio.create_task(agent_build_snapshot.load_agent_build_snapshot(db, root_id))
@@ -619,8 +626,6 @@ async def test_all_build_callers_work_without_catalog_revision_selection(owned_t
 
 async def test_sub_agent_attached_between_the_snapshot_reads_does_not_fail_the_build(processing_tenant, monkeypatch):
     """Agents and relationships come from one repeatable-read snapshot."""
-    import framework.services.agent_build_snapshot as snapshot_module
-
     db = await get_database()
     root, child = str(uuid4()), str(uuid4())
     async with db.async_session_factory() as session:
@@ -631,23 +636,23 @@ async def test_sub_agent_attached_between_the_snapshot_reads_does_not_fail_the_b
             ]
         )
         await session.commit()
-    load_tool_rows = snapshot_module._load_active_agent_tool_rows
+    load_knowledge_bases = db.get_knowledge_bases_by_agent_ids
     isolation = []
 
-    async def attach_then_load(db_, ids, *, session, include_catalog):
+    async def attach_then_load(ids, *, session):
         isolation.append((await session.execute(text("SHOW transaction_isolation"))).scalar())
 
-        # Another request (its own task) attaches an existing agent after the agents read
-        # and before the relationships read.
+        # Another request (its own task) attaches an existing agent after the agents-and-relationships read
+        # and before the snapshot's later reads.
         async def attach() -> None:
             async with db.async_session_factory() as other:
                 other.add(AgentSubagents(parent_id=root, child_id=child))
                 await other.commit()
 
         await asyncio.create_task(attach())
-        return await load_tool_rows(db_, ids, session=session, include_catalog=include_catalog)
+        return await load_knowledge_bases(ids, session=session)
 
-    monkeypatch.setattr(snapshot_module, "_load_active_agent_tool_rows", attach_then_load)
+    monkeypatch.setattr(db, "get_knowledge_bases_by_agent_ids", attach_then_load)
     try:
         agent = await AgentFactory.create_from_db(root)
         assert agent.id == root
