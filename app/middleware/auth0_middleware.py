@@ -77,6 +77,7 @@ from framework.plugins.registry import (
 )
 from framework.security.jwks import AsyncJwksCache
 from framework.security.jwks_clients import jwks_clients as _jwks
+from framework.security.redaction import redact_text
 from framework.services.tenant_config_service import get_tenant_service_tier
 from framework.utils.validation import is_exact_str
 
@@ -406,7 +407,7 @@ async def _verify_auth_service_token(token: str, *, unverified_claims: dict | No
     except jwt.InvalidTokenError as exc:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid auth-service token") from exc
     except Exception as exc:
-        logger.error(f"Auth-service token verification failed: {exc}")
+        logger.error(f"Auth-service token verification failed: {redact_text(str(exc), max_chars=500)}")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Unable to verify auth-service token at this time.",
@@ -458,7 +459,7 @@ async def _verify_machine_token(token: str) -> dict:
     except jwt.InvalidTokenError as exc:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid machine token") from exc
     except Exception as exc:
-        logger.error(f"Machine token verification failed: {exc}")
+        logger.error(f"Machine token verification failed: {redact_text(str(exc), max_chars=500)}")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Unable to verify machine token at this time.",
@@ -496,7 +497,7 @@ async def _verify_user_token(token: str) -> dict:
     except jwt.InvalidTokenError as exc:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid user token") from exc
     except Exception as exc:
-        logger.error(f"User token verification failed: {exc}")
+        logger.error(f"User token verification failed: {redact_text(str(exc), max_chars=500)}")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Unable to verify user token at this time.",
@@ -880,7 +881,7 @@ def _apply_tenant_context(tenant_name: str, *, invalid_detail: str) -> str:
         set_current_tenant(tenant_name)
         set_tenant_context(tenant_name)
     except ValueError as exc:
-        logger.error(f"Failed to set tenant context for tenant {tenant_name}: {exc}")
+        logger.error(f"Failed to set tenant context for tenant {tenant_name}: {redact_text(str(exc), max_chars=500)}")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Unable to initialize tenant context for this request.",
@@ -892,10 +893,10 @@ async def _apply_tenant_service_tier_context() -> None:
     try:
         service_tier = await get_tenant_service_tier()
     except RuntimeError as exc:
-        logger.debug(f"Skipping tenant service_tier context: {exc}")
+        logger.debug(f"Skipping tenant service_tier context: {redact_text(str(exc), max_chars=500)}")
         service_tier = None
     except Exception as exc:  # noqa: BLE001 - service tier context must not block auth fallback paths
-        logger.warning(f"Failed to load tenant service_tier context, continuing without it: {exc}")
+        logger.warning(f"Failed to load tenant service_tier context, continuing without it: {redact_text(str(exc))}")
         service_tier = None
     set_tenant_service_tier(service_tier)
 
@@ -1193,13 +1194,13 @@ async def _validate_runtime_snapshot_scope(
             detail="Runtime session scope authority is stale or invalid.",
         ) from exc
     except (PluginProviderNotFoundError, PluginProviderUnavailableError) as exc:
-        logger.error(f"Runtime scope authority provider is unavailable: {exc}", exc_info=True)
+        logger.error(f"Runtime scope authority provider is unavailable: {redact_text(str(exc))}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Runtime session scope verification is temporarily unavailable.",
         ) from exc
     except Exception as exc:  # noqa: BLE001 - dependency outages are retryable, never authorization fallbacks
-        logger.error(f"Runtime scope authority verification failed: {exc}", exc_info=True)
+        logger.error(f"Runtime scope authority verification failed: {redact_text(str(exc))}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Runtime session scope verification is temporarily unavailable.",
@@ -1297,7 +1298,7 @@ async def _build_runtime_session_principal(claims: dict) -> AuthenticatedPrincip
             detail="Runtime session is stale or invalid.",
         ) from exc
     except Exception as exc:  # noqa: BLE001 - storage outage is not an invalid credential
-        logger.error(f"Runtime policy snapshot lookup failed: {exc}", exc_info=True)
+        logger.error(f"Runtime policy snapshot lookup failed: {redact_text(str(exc), max_chars=500)}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Runtime session verification is temporarily unavailable.",
@@ -1563,13 +1564,13 @@ async def _resolve_verified_user_tenant_override(
         provider = plugin_registry.get_tenant_mapping_provider(configured_provider_id)
         mapping = await provider.resolve_tenant_mapping(principal=plugin_principal, scope=mapping_scope)
     except PluginProviderNotFoundError as exc:
-        logger.warning(f"Tenant mapping provider unavailable for scoped user tenant override: {exc}")
+        logger.warning(f"Tenant mapping provider unavailable for scoped user tenant override: {redact_text(str(exc))}")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Tenant mapping provider is unavailable.",
         ) from exc
     except Exception as exc:
-        logger.warning(f"Scoped user tenant override verification failed: {exc}", exc_info=True)
+        logger.warning(f"Scoped user tenant override verification failed: {redact_text(str(exc))}", exc_info=True)
         raise auth_rejection(exc, status_code=403, detail="Requested tenant override could not be verified.") from exc
 
     if mapping is None or mapping.tenant_name != requested_tenant:

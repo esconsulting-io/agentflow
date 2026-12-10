@@ -1426,7 +1426,7 @@ class Agent(PromptMixin, Executable):
                 return None
 
             except Exception as e:  # noqa: BLE001 — load failures are distinct from not-found
-                logger.error(f"Failed to load sub-agent {lookup}: {e}", exc_info=True)
+                logger.error(f"Failed to load sub-agent {lookup}: {redact_text(str(e), max_chars=500)}", exc_info=True)
                 raise RuntimeError(f"Failed to load sub-agent {lookup}") from e
 
     def list_sub_agent_ids(self) -> list[str]:
@@ -2015,7 +2015,7 @@ class Agent(PromptMixin, Executable):
                 )
             except Exception as exc:  # noqa: BLE001 - diagnostics must never block a response
                 logger.warning(
-                    f"Failed to build context usage snapshot for call_id={getattr(context, 'call_id', None)}: {exc}",
+                    f"Failed to build context usage snapshot: {redact_text(str(exc), max_chars=500)}",
                     event="agent.context_usage_snapshot_failed",
                     data={"call_id": getattr(context, "call_id", None), "model": model},
                 )
@@ -2991,7 +2991,7 @@ class Agent(PromptMixin, Executable):
                         tool_calls_buffer[buffer_key]["function"]["arguments"] += delta.function.arguments
 
             except (ValueError, TypeError, KeyError) as e:
-                logger.warning(f"Error processing tool call delta: {e}")
+                logger.warning(f"Error processing tool call delta: {redact_text(str(e), max_chars=500)}")
                 continue
         return updated_buffer_keys
 
@@ -3072,7 +3072,7 @@ class Agent(PromptMixin, Executable):
             tool_obj = self.tool_manager.get_tool(resolved_tool_name)
         except (AttributeError, KeyError, TypeError, ValueError) as exc:
             logger.warning(
-                f"Failed to resolve display metadata for streamed tool call {tool_name!r}: {exc}",
+                f"Failed to resolve display metadata for streamed tool call {tool_name!r}: {redact_text(str(exc))}",
                 event="agent.tool_call_preparing_metadata_failed",
                 data={"tool_name": tool_name},
             )
@@ -4296,7 +4296,7 @@ class Agent(PromptMixin, Executable):
                     history_result["message_count"] = len(context.conversation_history)
             except (ConnectionError, RuntimeError, OSError) as e:
                 logger.warning(
-                    f"Failed to rebuild LLM history from parts for conversation '{context.conversation_id}': {e}"
+                    f"LLM history rebuild from parts failed for '{context.conversation_id}': {redact_text(str(e))}"
                 )
                 raise RuntimeError(f"Failed to rebuild LLM history for conversation '{context.conversation_id}'") from e
 
@@ -5121,7 +5121,7 @@ class Agent(PromptMixin, Executable):
                 input_error = exc
             except Exception as exc:  # noqa: BLE001 — record the failed boundary read in the trace
                 input_error = exc
-                logger.warning(f"Pending message check failed (conversation={context.conversation_id}): {exc}")
+                logger.warning(f"Pending message check failed ({context.conversation_id}): {redact_text(str(exc))}")
             yield (
                 await _complete_trace_phase(
                     context,
@@ -6742,7 +6742,7 @@ class Agent(PromptMixin, Executable):
         except Exception as e:  # noqa: BLE001 — metrics are best-effort
             _record_context_error(context, "Agent._log_final_metrics", e)
             logger.error(
-                f"log_execution_metrics failed for agent call: {e} | "
+                f"log_execution_metrics failed for agent call: {redact_text(str(e), max_chars=500)} | "
                 f"call={context.call_id} conversation={context.conversation_id}",
                 exc_info=True,
             )
@@ -6794,7 +6794,7 @@ class Agent(PromptMixin, Executable):
                 },
             )
         except Exception as e:  # noqa: BLE001 — observability must never break _do's finally
-            logger.warning(f"LLMObs completion annotation failed for agent '{self.name}': {e}")
+            logger.warning(f"LLMObs completion annotation failed for agent '{self.name}': {redact_text(str(e))}")
         run_state.llmobs_handle.close()
 
     # --- Persistence helpers: history rebuild + segment recording ---
@@ -6857,7 +6857,7 @@ class Agent(PromptMixin, Executable):
             )
         except Exception as e:
             logger.error(
-                f"record_agent_text_segment ({phase}) failed: {e} | "
+                f"record_agent_text_segment ({phase}) failed: {redact_text(str(e), max_chars=500)} | "
                 f"conv={context.conversation_id} call={context.call_id} "
                 f"seq={seq} len={len(content)}",
                 exc_info=True,

@@ -13,6 +13,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import validate_approval_timeout_seconds
 from framework.models.enums import ExecutionType
 from framework.models.executable import Executable
+from framework.security.redaction import exception_log_data
 from framework.tools.argument_locks import ArgumentOwner, configured_locked_arguments
 
 if TYPE_CHECKING:
@@ -119,8 +120,9 @@ class ToolManager:
             except Exception as e:  # noqa: BLE001 — invalid policy data must fail closed per tool.
                 self.remove_tool(tool_name)
                 self.logger.error(
-                    f"Disabled tool '{tool_name}' for agent {agent_id} because its catalog config is invalid: {e}",
+                    "Disabled tool because its catalog config is invalid",
                     event="tool.manager.catalog_config_invalid",
+                    data={"tool_name": tool_name, "agent_id": agent_id, **exception_log_data(e)},
                 )
 
     def apply_assignment_policies(self, agent_id: str, tool_configs: dict[str, Any]) -> None:
@@ -138,8 +140,9 @@ class ToolManager:
             except Exception as e:  # noqa: BLE001 — invalid policy data must fail closed per tool
                 self.remove_tool(tool_name)
                 self.logger.error(
-                    f"Disabled tool '{tool_name}' for agent {agent_id} because its assignment config is invalid: {e}",
+                    "Disabled tool because its assignment config is invalid",
                     event="tool.manager.assignment_config_invalid",
+                    data={"tool_name": tool_name, "agent_id": agent_id, **exception_log_data(e)},
                 )
 
     def set_approval_override(self, tool_name: str, config: ApprovalConfig | None) -> None:

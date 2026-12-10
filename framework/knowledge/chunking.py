@@ -36,6 +36,7 @@ from framework.knowledge.document import Document
 from framework.knowledge.exceptions import ChunkingError
 from framework.knowledge.metadata_extractor import DocumentMetadata
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import exception_log_data
 from framework.utils.token_count import count_text_tokens, fixed_tokenizer
 
 # Page markers emitted by the PDF reader (framework/knowledge/sources/pdf.py).
@@ -920,7 +921,11 @@ def _load_chunking_configs() -> dict[str, ChunkingConfig]:
         return configs
 
     except Exception as e:
-        logger.error(f"Failed to load chunking config from {config_path}: {e}", event="kb.chunking.config_load_failed")
+        logger.error(
+            "Failed to load chunking config",
+            event="kb.chunking.config_load_failed",
+            data={"config_path": str(config_path), **exception_log_data(e)},
+        )
         raise RuntimeError(f"Failed to load chunking configuration: {e}") from e
 
 

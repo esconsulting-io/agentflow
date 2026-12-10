@@ -33,6 +33,7 @@ from typing import Any
 
 from framework.artifacts.markers import HTML_ATTRIBUTE_PATTERN, RESULT_CACHE_ID_PATTERN, json_for_xml
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import exception_log_data
 
 logger = get_logger()
 
@@ -474,9 +475,9 @@ def render_chart(chart_type: str, data: Any) -> str | None:
         return renderer(data)
     except (ValueError, KeyError, TypeError) as exc:
         logger.warning(
-            f"Failed to render {chart_type} chart: {exc}",
+            f"Failed to render {chart_type} chart",
             event="magazine.chart.render_failed",
-            data={"chart_type": chart_type, "reason": str(exc)},
+            data={"chart_type": chart_type, **exception_log_data(exc)},
         )
         return None
 

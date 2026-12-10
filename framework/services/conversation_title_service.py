@@ -14,6 +14,7 @@ from framework.llm.reasoning import background_reasoning_for_model
 from framework.llm.service_tier import get_background_service_tier
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import LLMUsageContext
+from framework.security.redaction import exception_log_data
 from framework.services import conversation_title_store
 from framework.services.tenant_llm_service import get_tenant_llm_service
 
@@ -228,9 +229,10 @@ class ConversationTitleService:
 
         except Exception as e:
             logger.error(
-                f"Error generating conversation title for {conversation_id}: {e}",
+                "Error generating conversation title",
                 exc_info=True,
                 event="conversation_title_generation_failed",
+                data={"conversation_id": conversation_id, **exception_log_data(e)},
             )
             if force:
                 # Failed refreshes retain the title and checkpoint so the next human send can retry.

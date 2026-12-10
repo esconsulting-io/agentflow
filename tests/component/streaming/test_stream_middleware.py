@@ -1106,7 +1106,7 @@ class TestStreamingArtifacts:
             content={"title": "Partial"},
         )
 
-        assert warnings == ["Failed to persist partial draft_plan payload: write cancelled"]
+        assert warnings == ["Partial draft_plan not saved: write cancelled"]
 
     @pytest.mark.asyncio
     async def test_partial_artifact_write_propagates_cancellation_of_its_task(self, middleware, monkeypatch):

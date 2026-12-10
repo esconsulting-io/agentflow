@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 from framework.database.connection import require_resolved_tenant_name
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
+from framework.security.redaction import exception_log_data
 
 if TYPE_CHECKING:
     from framework.knowledge.knowledge_base import KnowledgeBase
@@ -170,7 +171,11 @@ async def evict(kb_id: str, kb_name: str) -> None:
     try:
         await knowledge_base.close()
     except Exception as e:  # noqa: BLE001 — cache eviction must survive cleanup failures
-        logger.warning(f"Failed to close evicted KB {kb_id} ({kb_name}): {e}", event="kb.registry.evicted_close_failed")
+        logger.warning(
+            "Failed to close evicted KB",
+            event="kb.registry.evicted_close_failed",
+            data={"kb_id": kb_id, "kb_name": kb_name, **exception_log_data(e)},
+        )
 
 
 def _lookup_by_id(tenant: str, id: str) -> KnowledgeBase | None:

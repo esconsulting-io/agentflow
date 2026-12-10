@@ -17,7 +17,7 @@ import uuid
 from config import environment as envvars
 from framework.database.base import parse_env_int
 from framework.logging.enhanced_logger import get_logger
-from framework.security.redaction import redact_known_secrets
+from framework.security.redaction import exception_log_data, redact_known_secrets
 from framework.tools.sandbox.bundle import materialize_sandbox_bundle
 from framework.tools.sandbox.channel import (
     ChannelLimits,
@@ -306,7 +306,9 @@ class SandboxWorkerPool:
                     self._evict_idle_workers()
             except Exception as exc:  # noqa: BLE001 - log one eviction failure and keep the maintenance loop alive
                 logger.warning(
-                    f"Sandbox worker idle eviction sweep failed: {exc}", event="tool.sandbox.idle_sweep_failed"
+                    "Sandbox worker idle eviction sweep failed",
+                    event="tool.sandbox.idle_sweep_failed",
+                    data=exception_log_data(exc),
                 )
 
     def _materialize_bundle(self, *, source: str, source_hash: str) -> str:

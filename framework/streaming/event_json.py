@@ -204,6 +204,15 @@ def _log_invalid_primary_custom_metric(key: str, value: Any) -> None:
     )
 
 
+def error_frame(*, call_id: str, content: dict[str, Any], **fields: Any) -> dict[str, Any]:
+    """Wrap error content that is already public in the stream's ``{"type": "error"}`` frame.
+
+    ``create_error_event`` builds a frame from a live exception. Detached and replayed frames start from saved,
+    redacted error info instead, so they use this envelope to keep one frame shape (ERR-2).
+    """
+    return {"type": "error", "call_id": call_id, **fields, "content": content}
+
+
 def create_error_event(error: Exception, call_id: str | None = None) -> dict[str, Any]:
     """
     Create a standardized error event.

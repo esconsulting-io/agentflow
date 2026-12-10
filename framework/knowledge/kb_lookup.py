@@ -24,7 +24,7 @@ from framework.database.migration_models import AgentKnowledgeBases, KnowledgeBa
 from framework.knowledge import kb_registry
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.logging.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
+from framework.security.redaction import exception_log_data, redact_text
 from framework.utils.async_tasks import await_cancellation_safe, bounded_gather
 from framework.utils.loop_local import LoopKeyed
 
@@ -104,7 +104,11 @@ async def _close_kb(kb: KnowledgeBase) -> None:
     try:
         await await_cancellation_safe(kb.close())
     except Exception as e:  # noqa: BLE001 — cleanup must not mask lookup fallback/replacement
-        logger.warning(f"Failed to close KB {kb.id} ({kb.name}): {e}", event="kb.lookup.close_failed")
+        logger.warning(
+            "Failed to close KB",
+            event="kb.lookup.close_failed",
+            data={"kb_id": kb.id, "kb_name": kb.name, **exception_log_data(e)},
+        )
 
 
 async def _evict_cached(kb: KnowledgeBase) -> None:

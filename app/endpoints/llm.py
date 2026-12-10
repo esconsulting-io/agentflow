@@ -40,6 +40,7 @@ from app.middleware.auth0_middleware import (
     get_current_principal,
     get_current_user,
 )
+from app.sse_admission import acquire_sse_slot_or_503
 from config.settings import (
     DEFAULT_RECOMMENDER_SYSTEM_PROMPT,
 )
@@ -133,7 +134,6 @@ from framework.services.tenant_llm_service import (
     resolve_chat_model_from_policy,
     resolve_model_access_availability,
 )
-from framework.streaming.capacity import acquire_sse_slot_or_503
 from framework.streaming.response import create_sse_response
 from framework.streaming.run_contract import RUN_SSE_MEDIA
 from framework.utils.kwargs_utils import build_call_id

@@ -45,7 +45,7 @@ from framework.extensions.loader import load_configured_extensions
 from framework.extensions.migrations import build_migration_plan
 from framework.llm.model_registry import get_default_enabled_model_ids, get_image_generation_model_ids
 from framework.logging.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
+from framework.security.redaction import exception_log_data, redact_text
 from framework.services.s3_service import get_s3_service
 from framework.tenant_discovery import excluded_tenant_database_names, register_migrated_tenant
 from framework.utils.async_tasks import await_cancellation_safe
@@ -325,8 +325,9 @@ class TenantProvisioner:
 
         except ImportError as e:
             logger.warning(
-                f"Bootstrap module not available for tenant '{tenant}': {e}",
+                "Bootstrap module not available for tenant",
                 event="tenant.provision.bootstrap_unavailable",
+                data={"tenant": tenant, **exception_log_data(e)},
             )
             raise
 

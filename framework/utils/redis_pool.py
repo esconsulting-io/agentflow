@@ -22,6 +22,7 @@ import redis.asyncio as aioredis
 
 from config import settings
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import exception_log_data
 from framework.utils.async_tasks import fire_and_forget
 
 logger = get_logger()
@@ -197,7 +198,11 @@ def _build_from_settings(name: str, limits: Callable[[], RedisClientLimits]) -> 
     try:
         client = build_redis_client(redis_url, limits())
     except ValueError as e:
-        logger.warning(f"REDIS_URL is invalid, {name} Redis client disabled: {e}", event="redis.url_invalid")
+        logger.warning(
+            f"REDIS_URL is invalid, {name} Redis client disabled",
+            event="redis.url_invalid",
+            data=exception_log_data(e),
+        )
         return None
     logger.info(f"Redis {name} client configured ({redis_url.split('@')[-1]})")
     return client

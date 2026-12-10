@@ -2389,7 +2389,7 @@ class McpService:
                             f"MCP tool '{remote.remote_tool_name}' cannot be imported: {exc}"
                         ) from exc
                     logger.warning(
-                        f"Skipped MCP tool '{remote.remote_tool_name}' on server '{current.name}': {exc}",
+                        "Skipped MCP tool with a reserved parameter",
                         event="mcp.catalog_tool_reserved_parameter",
                         data={"server_id": current.id, "remote_tool_name": remote.remote_tool_name},
                     )

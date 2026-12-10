@@ -61,6 +61,7 @@ import uuid
 from config import settings as config_settings
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
+from framework.security.redaction import exception_log_data
 from framework.utils.redis_pool import get_shared_redis
 
 logger = get_logger()
@@ -176,7 +177,11 @@ async def _release_lock(tenant_id: str, conversation_id: str, message_id: str, *
                 # request's lock (lost mutual exclusion → double-process).
                 await _compare_and_delete_redis_lock(redis_client, key, owner_token)
             except Exception as e:  # noqa: BLE001 — tolerate Redis hiccups
-                logger.debug(f"Request-dedup: Redis release failed ({key}): {e}")
+                logger.debug(
+                    "Request-dedup: Redis release failed",
+                    event="request_lock.release_failed",
+                    data={"key": key, **exception_log_data(e)},
+                )
     finally:
         _local_release(key, owner_token)
 
@@ -261,18 +266,24 @@ async def try_acquire_request_lock(
                 await _compare_and_delete_redis_lock(redis_client, key, owner_token)
             except Exception as cleanup_error:  # noqa: BLE001 — the Redis TTL remains the cancellation backstop.
                 logger.warning(
-                    f"Request-dedup: cancelled acquire cleanup failed ({key}): {cleanup_error}",
+                    "Request-dedup: cancelled acquire cleanup failed",
                     event="request_lock.cancelled_acquire_cleanup_failed",
+                    data={"key": key, **exception_log_data(cleanup_error)},
                 )
             raise
         except Exception as e:
-            logger.warning(f"Request-dedup: Redis acquire failed ({key}): {e}", event="request_lock.acquire_failed")
+            logger.warning(
+                "Request-dedup: Redis acquire failed",
+                event="request_lock.acquire_failed",
+                data={"key": key, **exception_log_data(e)},
+            )
             try:
                 await _compare_and_delete_redis_lock(redis_client, key, owner_token)
             except Exception as cleanup_error:  # noqa: BLE001 — an unconfirmed lock must report its full TTL.
                 logger.warning(
-                    f"Request-dedup: Redis ambiguous acquire cleanup failed ({key}): {cleanup_error}",
+                    "Request-dedup: Redis ambiguous acquire cleanup failed",
                     event="request_lock.ambiguous_acquire_cleanup_failed",
+                    data={"key": key, **exception_log_data(cleanup_error)},
                 )
                 raise RequestLockUnavailable(retry_after_seconds=max(1, math.ceil(ttl_sec))) from e
             raise RequestLockUnavailable from e

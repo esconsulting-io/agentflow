@@ -36,7 +36,7 @@ from framework.models.executable import (
 from framework.models.question_models import QuestionPermissionError
 from framework.observability.llm_stream_diagnostics import summarize_llm_stream_diagnostics
 from framework.observability.llmobs import mark_llmobs_span_error, resolve_ml_app, start_llmobs_span
-from framework.security.redaction import error_payload_from_exception, redact_text
+from framework.security.redaction import error_payload_from_exception, exception_log_data, redact_text
 from framework.services.agent_chat_error_classifier import classification_from_error_info, enrich_error_info
 from framework.services.chat_event_fields import event_call_ids, event_metadata, event_type_value
 from framework.services.child_notice_receipts import (
@@ -170,8 +170,9 @@ async def auto_skip_pending_question_requests(*, conversation_id: str, user_id: 
         )
     except Exception as exc:  # noqa: BLE001 - log independent stale-question cleanup failures without rejecting new input
         logger.warning(
-            f"Failed to list pending question markers for conversation_id={conversation_id}: {exc}",
+            "Failed to list pending question markers",
             event="chat.question_markers.list_failed",
+            data={"conversation_id": conversation_id, **exception_log_data(exc)},
         )
         return
     if not markers:
@@ -192,15 +193,17 @@ async def auto_skip_pending_question_requests(*, conversation_id: str, user_id: 
             )
         except QuestionPermissionError as exc:
             logger.warning(
-                f"Not auto-skipping question {request_id} for conversation_id={conversation_id}: {exc}",
+                "Not auto-skipping question",
                 event="chat.question.auto_skip_rejected",
+                data={"request_id": request_id, "conversation_id": conversation_id, **exception_log_data(exc)},
             )
             continue
         except Exception as exc:  # noqa: BLE001 - log independent stale-question cleanup failures without rejecting new input
             logger.warning(
-                f"Failed to auto-skip question {request_id}: {exc}",
+                "Failed to auto-skip question",
                 exc_info=True,
                 event="chat.question.auto_skip_failed",
+                data={"request_id": request_id, "conversation_id": conversation_id, **exception_log_data(exc)},
             )
             continue
         if not accepted:
@@ -210,9 +213,10 @@ async def auto_skip_pending_question_requests(*, conversation_id: str, user_id: 
             await ConversationService.resolve_marker(marker.id)
         except Exception as exc:  # noqa: BLE001 - log independent stale-question cleanup failures without rejecting new input
             logger.warning(
-                f"Failed to resolve question marker {marker.id}: {exc}",
+                "Failed to resolve question marker",
                 exc_info=True,
                 event="chat.question_marker.resolve_failed",
+                data={"marker_id": marker.id, "conversation_id": conversation_id, **exception_log_data(exc)},
             )
 
 
@@ -609,7 +613,11 @@ async def refresh_conversation_run_activity_best_effort(run_id: str | None) -> N
     try:
         await ConversationService.refresh_run_activity(run_id)
     except Exception as e:  # noqa: BLE001 - log heartbeat failure while the execution owner retains its lease
-        logger.warning(f"Failed to refresh conversation run {run_id}: {e}", event="chat.run_activity.refresh_failed")
+        logger.warning(
+            "Failed to refresh conversation run",
+            event="chat.run_activity.refresh_failed",
+            data={"run_id": run_id, **exception_log_data(e)},
+        )
 
 
 async def _refresh_conversation_run_until_stopped(
@@ -845,10 +853,15 @@ class _StreamConsumption:
         except Exception as sink_exc:  # noqa: BLE001 - record delivery failure while canonical execution finalization continues
             self.sink_failed = True
             logger.warning(
-                f"Agent chat event sink failed while publishing {during} error "
-                f"for conversation_id={self.conversation_id} root_call_id={self.root_call_id}: {sink_exc}",
+                "Agent chat event sink failed while publishing root error",
                 exc_info=True,
                 event="chat.event_sink.root_error_publish_failed",
+                data={
+                    "during": during,
+                    "conversation_id": self.conversation_id,
+                    "root_call_id": self.root_call_id,
+                    **exception_log_data(sink_exc),
+                },
             )
 
 
@@ -902,8 +915,9 @@ async def _with_budget_warning(
             state.budget_warning_attached = True
     except Exception as warning_exc:  # noqa: BLE001 - warnings never fail a completed turn
         logger.warning(
-            f"Failed to project budget warning for conversation_id={state.conversation_id}: {warning_exc}",
+            "Failed to project budget warning",
             event="budget_warning.stream_projection_failed",
+            data={"conversation_id": state.conversation_id, **exception_log_data(warning_exc)},
         )
     return event
 
@@ -928,10 +942,14 @@ async def _publish_stream_event(state: _StreamConsumption, event: Any, *, varian
     except Exception as sink_exc:  # noqa: BLE001 - record delivery failure while canonical execution finalization continues
         state.sink_failed = True
         logger.warning(
-            f"Agent chat event sink failed for conversation_id={state.conversation_id} "
-            f"root_call_id={root_call_id}: {sink_exc}",
+            "Agent chat event sink failed",
             exc_info=True,
             event="chat.event_sink.publish_failed",
+            data={
+                "conversation_id": state.conversation_id,
+                "root_call_id": root_call_id,
+                **exception_log_data(sink_exc),
+            },
         )
 
 
@@ -1004,9 +1022,10 @@ async def _publish_compare_terminal_event(state: _StreamConsumption) -> None:
     except Exception as sink_exc:  # noqa: BLE001 - final delivery cannot undo a durable outcome
         state.sink_failed = True
         logger.warning(
-            f"Compare terminal event sink failed for conversation_id={state.conversation_id}: {sink_exc}",
+            "Compare terminal event sink failed",
             exc_info=True,
             event="chat.event_sink.compare_terminal_failed",
+            data={"conversation_id": state.conversation_id, **exception_log_data(sink_exc)},
         )
 
 
@@ -1056,8 +1075,9 @@ async def _release_consumed_run(
             await lock_lease.release()
         except Exception as e:  # noqa: BLE001 - log lease cleanup failure without replacing the terminal outcome
             logger.warning(
-                f"Failed to release request lock for detached chat {state.conversation_id}: {e}",
+                "Failed to release request lock for detached chat",
                 event="chat.detached_run.lock_release_failed",
+                data={"conversation_id": state.conversation_id, **exception_log_data(e)},
             )
     if schedule_memory and state.final_status == "completed" and user_id:
         schedule_memory_creation(
@@ -1085,15 +1105,17 @@ def _close_consume_workflow_span(state: _StreamConsumption, workflow_llmobs_hand
         )
     except Exception as e:  # noqa: BLE001 - optional trace teardown must preserve the completed execution outcome
         logger.warning(
-            f"LLMObs workflow annotation failed for conversation {state.conversation_id}: {e}",
+            "LLMObs workflow annotation failed",
             event="chat.llmobs.workflow_annotate_failed",
+            data={"conversation_id": state.conversation_id, **exception_log_data(e)},
         )
     try:
         workflow_llmobs_handle.close()
     except Exception as e:  # noqa: BLE001 - optional trace teardown must preserve the completed execution outcome
         logger.warning(
-            f"LLMObs workflow span close failed for conversation {state.conversation_id}: {e}",
+            "LLMObs workflow span close failed",
             event="chat.llmobs.workflow_close_failed",
+            data={"conversation_id": state.conversation_id, **exception_log_data(e)},
         )
 
 

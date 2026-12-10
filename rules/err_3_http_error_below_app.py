@@ -20,7 +20,7 @@ def check(file: SourceFile):
 RULE = Rule(
     id="ERR-3/http-error-below-app",
     title="HTTP error built below the app layer",
-    mode="ratchet",
+    mode="block",
     detector=Visitor(check),
     scope=PRODUCTION.but(exclude=["app/**", "main.py"]),
     fix=(

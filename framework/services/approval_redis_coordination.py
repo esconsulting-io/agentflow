@@ -16,6 +16,7 @@ from framework.database.connection import require_resolved_tenant_name, tenant_c
 from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalRequest, ApprovalResponse, ApprovalStatus
+from framework.security.redaction import exception_log_data
 
 logger = get_logger()
 
@@ -161,8 +162,9 @@ class ApprovalRedisCoordinator:
             return True
         except Exception as exc:  # noqa: BLE001 - registration decides whether a missing mirror is fatal
             logger.warning(
-                f"Failed to persist approval request {request.id} to Redis: {exc}",
+                "Failed to persist approval request to Redis",
                 event="approval.redis.request_persist_failed",
+                data={"request_id": request.id, **exception_log_data(exc)},
             )
             return False
 
@@ -176,8 +178,9 @@ class ApprovalRedisCoordinator:
             redis = await self.get_redis()
         except Exception as exc:  # noqa: BLE001 - durable state can still settle the local waiter
             logger.warning(
-                f"Failed to access Redis response for approval {request_id}: {exc}",
+                "Failed to access Redis response for approval",
                 event="approval.redis.response_access_failed",
+                data={"request_id": request_id, **exception_log_data(exc)},
             )
             return None, False
         if redis is None:
@@ -187,8 +190,9 @@ class ApprovalRedisCoordinator:
             raw_response = await redis.get(self.response_key(request_id, request_tenant))
         except Exception as exc:  # noqa: BLE001 - durable state can still settle the local waiter
             logger.warning(
-                f"Failed to peek Redis response for approval {request_id}: {exc}",
+                "Failed to peek Redis response for approval",
                 event="approval.redis.response_peek_failed",
+                data={"request_id": request_id, **exception_log_data(exc)},
             )
             return None, False
         if not raw_response:
@@ -226,7 +230,11 @@ class ApprovalRedisCoordinator:
         try:
             redis = await self.get_redis()
         except Exception as exc:  # noqa: BLE001 - unavailable liveness must fail closed
-            logger.warning(f"Failed to access Redis approval leases: {exc}", event="approval.redis.lease_access_failed")
+            logger.warning(
+                "Failed to access Redis approval leases",
+                event="approval.redis.lease_access_failed",
+                data={"request_count": len(requests), **exception_log_data(exc)},
+            )
             return {request.id: None for request in requests}
         if redis is None:
             value = None if self.coordination_required() else False
@@ -241,7 +249,9 @@ class ApprovalRedisCoordinator:
                 raise ValueError(f"Redis returned {len(results)} approval leases for {len(requests)} requests")
         except Exception as exc:  # noqa: BLE001 - unavailable liveness must fail closed
             logger.warning(
-                f"Failed checking Redis approval request leases: {exc}", event="approval.redis.lease_check_failed"
+                "Failed checking Redis approval request leases",
+                event="approval.redis.lease_check_failed",
+                data={"request_count": len(requests), **exception_log_data(exc)},
             )
             return {request.id: None for request in requests}
         return {request.id: bool(exists) for request, exists in zip(requests, results, strict=True)}
@@ -255,7 +265,11 @@ class ApprovalRedisCoordinator:
         try:
             redis = await self.get_redis()
         except Exception as exc:  # noqa: BLE001 - durable state can still settle local waiters
-            logger.warning(f"Failed to access Redis approval leases: {exc}", event="approval.redis.lease_access_failed")
+            logger.warning(
+                "Failed to access Redis approval leases",
+                event="approval.redis.lease_access_failed",
+                data={"request_count": len(requests), **exception_log_data(exc)},
+            )
             return {request.id: None for request in requests}
         if redis is None:
             return {request.id: None for request in requests}
@@ -275,7 +289,9 @@ class ApprovalRedisCoordinator:
                 raise ValueError(f"Redis refreshed {len(results)} approval leases for {len(requests)} requests")
         except Exception as exc:  # noqa: BLE001 - Redis failure is distinct from confirmed lease absence
             logger.warning(
-                f"Failed to refresh approval request leases: {exc}", event="approval.redis.lease_refresh_failed"
+                "Failed to refresh approval request leases",
+                event="approval.redis.lease_refresh_failed",
+                data={"request_count": len(requests), **exception_log_data(exc)},
             )
             return {request.id: None for request in requests}
         try:
@@ -298,7 +314,11 @@ class ApprovalRedisCoordinator:
         try:
             redis = await self.get_redis()
         except Exception as exc:  # noqa: BLE001 - unavailable liveness must fail closed
-            logger.warning(f"Failed to access Redis approval leases: {exc}", event="approval.redis.lease_access_failed")
+            logger.warning(
+                "Failed to access Redis approval leases",
+                event="approval.redis.lease_access_failed",
+                data={"request_count": len(requests), **exception_log_data(exc)},
+            )
             return {request.id: None for request in requests}
         if redis is None:
             claimed = None if self.coordination_required() else True
@@ -318,7 +338,9 @@ class ApprovalRedisCoordinator:
                 raise ValueError(f"Redis claimed {len(results)} approval leases for {len(requests)} requests")
         except Exception as exc:  # noqa: BLE001 - unavailable liveness must fail closed
             logger.warning(
-                f"Failed to claim orphaned approval requests: {exc}", event="approval.redis.orphan_claim_failed"
+                "Failed to claim orphaned approval requests",
+                event="approval.redis.orphan_claim_failed",
+                data={"request_count": len(requests), **exception_log_data(exc)},
             )
             return {request.id: None for request in requests}
         return {request.id: bool(claimed) for request, claimed in zip(requests, results, strict=True)}
@@ -534,8 +556,9 @@ class ApprovalRedisCoordinator:
             )
         except Exception as exc:  # noqa: BLE001 - caller must not see false success
             logger.warning(
-                f"Failed to persist Redis approval response {request.id}: {exc}",
+                "Failed to persist Redis approval response",
                 event="approval.redis.response_persist_failed",
+                data={"request_id": request.id, **exception_log_data(exc)},
             )
             return RemoteApprovalOutcome.UNAVAILABLE
         outcome = RemoteApprovalOutcome(result)
@@ -558,4 +581,8 @@ class ApprovalRedisCoordinator:
                 self.response_key(request_id, request_tenant),
             )
         except Exception as exc:  # noqa: BLE001 - cleanup is best effort
-            logger.debug(f"Failed to delete Redis approval state {request_id}: {exc}")
+            logger.debug(
+                "Failed to delete Redis approval state",
+                event="approval.redis.state_delete_failed",
+                data={"request_id": request_id, **exception_log_data(exc)},
+            )

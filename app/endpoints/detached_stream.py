@@ -25,7 +25,7 @@ from framework.execution import detached_run_state
 from framework.execution.request_lock import RequestLockLease
 from framework.execution.root_turn_authority import current_root_turn
 from framework.json_types import JsonObject
-from framework.security.redaction import redact_text, redact_value
+from framework.security.redaction import exception_log_data, redact_text, redact_value
 from framework.services import agent_chat_runtime
 from framework.services.agent_chat_error_classifier import classification_from_error_info, enrich_error_info
 from framework.services.budget_warning_service import (
@@ -36,6 +36,7 @@ from framework.services.budget_warning_service import (
 from framework.services.foreground_approvals import is_foreground_approval_event
 from framework.streaming.agent_events import AgentDelivery, AgentEventStream
 from framework.streaming.capacity import SseSlotLease
+from framework.streaming.event_json import error_frame
 from framework.streaming.response import create_sse_response
 from framework.streaming.run_contract import CallbackChatAccepted
 from framework.streaming.run_event_journal import RunEventJournal
@@ -399,8 +400,9 @@ class _DetachedSseRelay:
                     subscriber_token = await detached_run_subscriber_attached(self._root_call_id)
                 except Exception as exc:  # noqa: BLE001 - relay delivery can continue without watchdog presence.
                     logger.warning(
-                        f"Detached SSE relay subscriber attach failed for {self._root_call_id}: {exc}",
+                        "Detached SSE relay subscriber attach failed",
                         event="detached_stream.relay.subscriber_attach_failed",
+                        data={"root_call_id": self._root_call_id, **exception_log_data(exc)},
                     )
             while True:
                 if self._closed and self._queue.empty():
@@ -418,8 +420,9 @@ class _DetachedSseRelay:
                     await detached_run_subscriber_detached(self._root_call_id, subscriber_token)
                 except Exception as exc:  # noqa: BLE001 - close must still run after watchdog cleanup failure.
                     logger.warning(
-                        f"Detached SSE relay subscriber detach failed for {self._root_call_id}: {exc}",
+                        "Detached SSE relay subscriber detach failed",
                         event="detached_stream.relay.subscriber_detach_failed",
+                        data={"root_call_id": self._root_call_id, **exception_log_data(exc)},
                     )
             self._close()
 
@@ -450,11 +453,10 @@ class _DetachedSseRelay:
 def _detached_stream_error_payload(root_call_id: str, error_info: dict[str, Any]) -> dict[str, Any]:
     safe_error_info = redact_value(error_info)
     classification = classification_from_error_info(safe_error_info) if isinstance(safe_error_info, dict) else {}
-    return {
-        "type": "error",
-        "call_id": root_call_id,
-        "root_call_id": root_call_id,
-        "content": {
+    return error_frame(
+        call_id=root_call_id,
+        root_call_id=root_call_id,
+        content={
             "error_type": safe_error_info.get("error_type", "ExecutionError")
             if isinstance(safe_error_info, dict)
             else "ExecutionError",
@@ -463,8 +465,8 @@ def _detached_stream_error_payload(root_call_id: str, error_info: dict[str, Any]
             else "Execution failed",
             **classification,
         },
-        "timestamp": utc_event_timestamp(),
-    }
+        timestamp=utc_event_timestamp(),
+    )
 
 
 async def consume_detached_chat_stream(
@@ -622,10 +624,14 @@ async def _finish_preflight_detached_stream(
                 await lock_lease.release()
             except Exception as exc:  # noqa: BLE001 - terminal stream cleanup still needs to finish.
                 logger.warning(
-                    "Failed to release preflight detached request lock "
-                    f"tenant={lock_lease.tenant_id} conversation_id={lock_lease.conversation_id} "
-                    f"message_id={lock_lease.message_id}: {exc}",
+                    "Failed to release preflight detached request lock",
                     event="detached_stream.preflight.lock_release_failed",
+                    data={
+                        "tenant": lock_lease.tenant_id,
+                        "conversation_id": lock_lease.conversation_id,
+                        "message_id": lock_lease.message_id,
+                        **exception_log_data(exc),
+                    },
                 )
     finally:
         await relay.finish()
@@ -663,8 +669,9 @@ async def _fail_preflight_detached_stream(
             )
         except Exception as persist_exc:  # noqa: BLE001 - preserve the stream failure path.
             logger.warning(
-                f"Failed to persist preflight stream error for conversation_id={conversation_id}: {persist_exc}",
+                "Failed to persist preflight stream error",
                 event="detached_stream.preflight.error_persist_failed",
+                data={"conversation_id": conversation_id, **exception_log_data(persist_exc)},
             )
 
     try:

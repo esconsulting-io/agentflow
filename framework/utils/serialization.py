@@ -7,6 +7,7 @@ import re
 from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import exception_log_data
 
 logger = get_logger()
 
@@ -28,8 +29,11 @@ def safe_json_loads(json_str: str | Any, context: str | None = None) -> Any:
     try:
         return json.loads(cleanup_json_response(json_str))
     except json.JSONDecodeError as e:
-        context_msg = f" (context: {context})" if context else ""
-        logger.debug(f"JSON parsing failed{context_msg}: {e}. Returning the input unchanged.")
+        logger.debug(
+            "JSON parsing failed; returning the input unchanged",
+            event="serialization.json_parse_failed",
+            data={"context": context, **exception_log_data(e)},
+        )
         return json_str
 
 

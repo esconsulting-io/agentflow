@@ -1989,7 +1989,7 @@ class ArtifactMiddleware:
                 )
                 self.artifact_execution_marked = True
             except (TypeError, RuntimeError, SQLAlchemyError) as e:
-                logger.warning(f"Failed to mark streaming artifact as executing: {e}")
+                logger.warning(f"Failed to mark streaming artifact as executing: {redact_text(str(e), max_chars=500)}")
 
         if renderable_unit_count < self.last_partial_renderable_unit_count:
             return ""
@@ -2107,7 +2107,7 @@ class ArtifactMiddleware:
             task = asyncio.current_task()
             if isinstance(e, asyncio.CancelledError) and task is not None and task.cancelling():
                 raise  # this task was cancelled; a CancelledError raised by the write itself is a failed write
-            logger.warning(f"Failed to persist partial {artifact_type} payload: {e}", event="artifact.partial.failed")
+            logger.warning(f"Partial {artifact_type} not saved: {redact_text(str(e))}", event="artifact.partial.failed")
 
     def _schedule_partial_artifact_write(
         self,
@@ -2199,7 +2199,7 @@ class ArtifactMiddleware:
                 state=state_update,
             )
         except (TypeError, RuntimeError, ValueError, SQLAlchemyError) as e:
-            logger.warning(f"Failed to persist {self.tag_type} artifact progress: {e}")
+            logger.warning(f"Failed to persist {self.tag_type} artifact progress: {redact_text(str(e), max_chars=500)}")
             return ""
 
         self._queue_artifact_progress(artifact_default=artifact_default, index=next_index)
@@ -2248,7 +2248,7 @@ class ArtifactMiddleware:
         except ValueError as transition_error:
             logger.warning(
                 f"Skipping incomplete streaming artifact {stream_status} transition for "
-                f"{artifact_type}:{artifact_id} ({reason}): {transition_error}"
+                f"{artifact_type}:{artifact_id} ({reason}): {redact_text(str(transition_error), max_chars=500)}"
             )
             return ""
 
@@ -2317,7 +2317,7 @@ class ArtifactMiddleware:
             partial_content = self._parse_partial_streaming_artifact_content(artifact_type, synthetic_xml)
         except (ValueError, TypeError, RuntimeError) as e:
             logger.warning(
-                f"Failed to parse partial {artifact_type}:{artifact_id} payload during rescue ({failure_reason}): {e}"
+                f"Rescue parse failed for partial {artifact_type}:{artifact_id} ({failure_reason}): {type(e).__name__}"
             )
             return
         if not partial_content:
@@ -2522,7 +2522,7 @@ class ArtifactMiddleware:
                 validate_content=False,
             )
         except (ValueError, TypeError, RuntimeError, SQLAlchemyError) as e:
-            logger.warning(f"Failed to initialize streaming artifact: {e}")
+            logger.warning(f"Failed to initialize streaming artifact: {redact_text(str(e), max_chars=500)}")
             return ""
 
         self._assert_stream_status_transition("in_progress")
@@ -2702,7 +2702,7 @@ class ArtifactMiddleware:
                         return await self._complete_deliverable_partial_artifact(deliverable)
                     except (ValueError, TypeError, RuntimeError) as exc:
                         logger.warning(
-                            f"Failed to complete deliverable {self.tag_type} on stream end: {exc}",
+                            f"Failed to complete deliverable {self.tag_type} on stream end: {redact_text(str(exc))}",
                             event="artifact.stream.deliverable_complete_failed",
                             data={
                                 "conversation_id": self.conversation_id,

@@ -959,9 +959,9 @@ async def process_batch_job(
             await _deliver_batch_webhook_quietly(job_id, webhook_request, request_payload, "failed", tenant_id)
     except Exception as exc:
         logger.error(
-            f"Batch job {job_id} failed: {exc}",
+            "Batch job failed",
             exc_info=True,
-            data={"job_id": job_id, "tenant_id": tenant_id, "error": str(exc)},
+            data={"job_id": job_id, "tenant_id": tenant_id, "error": redact_text(str(exc), max_chars=500)},
             event="batch_job.failed",
         )
         if await mark_failed(ownership, str(exc)):
@@ -1329,9 +1329,9 @@ async def process_provider_batch_submission(
             )
             return
         logger.error(
-            f"Provider batch submission failed for job {job_id}: {exc}",
+            "Provider batch submission failed",
             event="provider_batch.submission_failed",
-            data={"job_id": job_id, "tenant_id": tenant_id, "error": str(exc)},
+            data={"job_id": job_id, "tenant_id": tenant_id, "error": redact_text(str(exc), max_chars=500)},
             exc_info=True,
         )
         await _record_unsent_provider_batch_attempt_if_admitted(
@@ -1398,9 +1398,9 @@ async def _poll_owned_provider_batch_job(
         request = _completion_request_with_fallback_item(None, request_payload)
     except Exception as exc:
         logger.error(
-            f"Submitted provider batch has an invalid durable request for job {job_id}: {exc}",
+            "Submitted provider batch has an invalid durable request",
             exc_info=True,
-            data={"job_id": job_id, "tenant_id": tenant_id, "error": str(exc)},
+            data={"job_id": job_id, "tenant_id": tenant_id, "error": redact_text(str(exc), max_chars=500)},
             event="provider_batch.durable_request_invalid",
         )
         return await fail_provider_batch_poll(ownership, str(exc))
@@ -1523,17 +1523,17 @@ async def _poll_owned_provider_batch_job(
         return await release_provider_poll_lease(ownership)
     except ProviderBatchError as exc:
         logger.error(
-            f"Provider batch polling evidence is incomplete for job {job_id}; releasing for retry: {exc}",
+            "Provider batch polling evidence is incomplete; releasing for retry",
             exc_info=True,
-            data={"job_id": job_id, "tenant_id": tenant_id, "error": str(exc)},
+            data={"job_id": job_id, "tenant_id": tenant_id, "error": redact_text(str(exc), max_chars=500)},
             event="provider_batch.poll_evidence_incomplete",
         )
         return await release_provider_poll_lease(ownership)
     except Exception as exc:
         logger.error(
-            f"Provider batch polling failed transiently for job {job_id}; releasing for retry: {exc}",
+            "Provider batch polling failed transiently; releasing for retry",
             exc_info=True,
-            data={"job_id": job_id, "tenant_id": tenant_id, "error": str(exc)},
+            data={"job_id": job_id, "tenant_id": tenant_id, "error": redact_text(str(exc), max_chars=500)},
             event="provider_batch.poll_failed_transient",
         )
         return await release_provider_poll_lease(ownership)
@@ -3214,7 +3214,7 @@ async def _run_background_producer(
             )
         except (ConnectionError, TimeoutError, ValueError) as e:
             logger.warning(
-                f"Failed to save cancellation result for {role} job {job_id}: {e}",
+                f"Failed to save cancellation result for {role} job {job_id}: {type(e).__name__}",
                 event="background_job.cancellation_result_save_failed",
             )
     except asyncio.TimeoutError:
@@ -3229,7 +3229,7 @@ async def _run_background_producer(
             await save_results(ownership, _single_result(False, outcome.background_result))
         except (ValueError, TypeError, RuntimeError) as e:
             logger.warning(
-                f"Failed to save timeout result for {role} job {job_id}: {e}",
+                f"Failed to save timeout result for {role} job {job_id}: {type(e).__name__}",
                 event="background_job.timeout_result_save_failed",
             )
     except asyncio.CancelledError:
@@ -3378,7 +3378,7 @@ async def _execute_background_job(
                 )
         except (ValueError, TypeError, RuntimeError) as e:
             logger.warning(
-                f"Failed to mark {role} job as running (tool_call_id={tool_call_id}): {e}",
+                f"Failed to mark {role} job as running (tool_call_id={tool_call_id}): {type(e).__name__}",
                 event="background_job.mark_running_failed",
             )
         heartbeat_task = _start_processing_lease_heartbeat(ownership=ownership, role=role, stop_event=heartbeat_stop)

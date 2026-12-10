@@ -85,6 +85,7 @@ from framework.prompts.user_templates import (
     render_prompt_block_templates,
     render_runtime_prompt_block_bodies,
 )
+from framework.security.redaction import exception_log_data
 from framework.services.artifact_view_service import get_viewer
 from framework.services.conversation_system_prompts import (
     PROMPT_CONFIGURATION_COMPONENT,
@@ -874,8 +875,9 @@ class PromptMixin:
             if renders_system_prompt:
                 raise
             logger.warning(
-                f"Prompt block registry failed for agent '{self.name}': {exc}",
+                "Prompt block registry failed",
                 event="agent.prompt_block_registry.failed",
+                data={"agent_name": self.name, **exception_log_data(exc)},
             )
             # Surface degradation in execution metrics so dashboards catch
             # silent context loss instead of masking it behind warm-path latency.

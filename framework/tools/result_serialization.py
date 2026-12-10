@@ -28,7 +28,7 @@ from framework.llm.model_registry import get_model_context_window
 from framework.llm.usage_helpers import count_local_tokens
 from framework.logging.enhanced_logger import get_logger
 from framework.models.core_models import ToolResponse
-from framework.security.redaction import redact_text
+from framework.security.redaction import exception_log_data, redact_text
 from framework.tools.result_bounding import (
     STORED_RESULT_MAX_CHARS,
     bound_result,
@@ -250,9 +250,9 @@ def model_visible_tool_result(result: Any, *, tool_name: str | None) -> Any:
         raise
     except Exception as exc:  # noqa: BLE001 - the raw result is always a valid rendering
         logger.warning(
-            f"KB search model view failed; rendering the raw result: {exc}",
+            "KB search model view failed; rendering the raw result",
             event="tool_result.kb_model_view_failed",
-            data={"tool_name": tool_name, "error_type": type(exc).__name__},
+            data={"tool_name": tool_name, **exception_log_data(exc)},
         )
         return jsonable
 
@@ -512,9 +512,10 @@ def tool_result_to_json_string(
     except Exception as e:
         safe_error = redact_text(str(e))
         logger.error(
-            f"Tool result serialization failed for tool '{tool_name or 'unknown'}': {e}",
+            "Tool result serialization failed",
             event="tool.result.serialization_failed",
             exc_info=True,
+            data={"tool_name": tool_name or "unknown", "error_type": type(e).__name__, "error": safe_error},
         )
         return json.dumps(
             {"error_message": f"Serialization failed unexpectedly: {safe_error}", "error_type": "SerializationError"},

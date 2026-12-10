@@ -81,7 +81,7 @@ from framework.models.approval_models import (
     ApprovalTimeoutSeconds,
     validate_approval_timeout_seconds,
 )
-from framework.security.redaction import redact_text
+from framework.security.redaction import exception_log_data, redact_text
 from framework.services.agent_tool_requirements import RequiredToolError, read_skill_dependency_graph
 from framework.services.approval_manager import get_approval_manager
 from framework.services.approval_statistics import ApprovalStatisticsUnavailable
@@ -637,8 +637,9 @@ async def _mcp_server_names(rows: Sequence[ToolCatalogRow], *, session: AsyncSes
         return await McpService.list_server_display_names(session=session)
     except Exception as exc:  # noqa: BLE001 - display enrichment must never break the tool catalog
         logger.warning(
-            f"Could not resolve MCP server names for tool catalog: {exc}",
+            "Could not resolve MCP server names for tool catalog",
             event="tool_catalog.mcp_server_names.resolve_failed",
+            data=exception_log_data(exc),
         )
         return {}
 

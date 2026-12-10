@@ -30,6 +30,7 @@ from config import settings as config_settings
 from config.settings import settings
 from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import exception_log_data
 from framework.services.execution_contract import (
     TERMINAL_OUTCOME_INCOMPLETE,
     TERMINAL_OUTCOME_USER_STOPPED,
@@ -401,7 +402,11 @@ async def _scan_distributed_active_calls() -> list[tuple[str, _ActiveCall]]:
             if active is not None:
                 calls.append((call_id, active))
     except Exception as exc:  # noqa: BLE001 — Redis visibility is best-effort
-        logger.debug(f"Distributed active call scan failed: {exc}")
+        logger.debug(
+            "Distributed active call scan failed",
+            event="cancellation.distributed_scan_failed",
+            data=exception_log_data(exc),
+        )
     return calls
 
 
@@ -511,7 +516,11 @@ async def _poll_distributed_cancellations() -> None:
                                 active.token.set()
                                 logger.info(f"Distributed cancellation observed for call: {call_id}")
         except Exception as exc:  # noqa: BLE001 — local cancellation survives; shared leases expire below
-            logger.debug(f"Distributed cancellation poll failed: {exc}")
+            logger.debug(
+                "Distributed cancellation poll failed",
+                event="cancellation.distributed_poll_failed",
+                data=exception_log_data(exc),
+            )
         async with active_calls.lock:
             expired = [
                 (call_id, active)
@@ -579,8 +588,9 @@ async def register_call(
         except Exception as exc:  # noqa: BLE001 — optional mirror for foreground; leased calls fail closed below
             distributed_active = False
             logger.warning(
-                f"Distributed active-call registration failed for {call_id}: {exc}",
+                "Distributed active-call registration failed",
                 event="cancellation.distributed_registration_failed",
+                data={"call_id": call_id, **exception_log_data(exc)},
             )
         if require_distributed and config_settings.REDIS_URL and not distributed_active:
             registration.terminal_outcome = TERMINAL_OUTCOME_INCOMPLETE
@@ -605,8 +615,9 @@ async def register_call(
             except Exception as exc:  # noqa: BLE001 — the poller retries the lookup
                 terminal_outcome = None
                 logger.warning(
-                    f"Queued cancellation lookup failed for {call_id}; continuing with poller: {exc}",
+                    "Queued cancellation lookup failed; continuing with poller",
                     event="cancellation.queued_lookup_failed",
+                    data={"call_id": call_id, **exception_log_data(exc)},
                 )
             if require_distributed and time.monotonic() >= lease_deadline:
                 await _lose_activity_lease(call_id, cancellation_token, "expired during registration")
@@ -690,7 +701,11 @@ async def cancel_call(
         try:
             distributed_active = await _read_distributed_active_call(call_id)
         except Exception as exc:  # noqa: BLE001 — Redis visibility is best-effort
-            logger.debug(f"Distributed active call lookup failed for {call_id}: {exc}")
+            logger.debug(
+                "Distributed active call lookup failed",
+                event="cancellation.distributed_lookup_failed",
+                data={"call_id": call_id, **exception_log_data(exc)},
+            )
             distributed_active = None
         if distributed_active is None:
             logger.warning(f"Attempted to cancel unknown call: {call_id}", event="cancellation.unknown_call")
@@ -708,8 +723,9 @@ async def cancel_call(
             )
         except Exception as exc:  # noqa: BLE001 — remote cancellation has no local fallback
             logger.warning(
-                f"Distributed cancellation delivery failed for {call_id}: {exc}",
+                "Distributed cancellation delivery failed",
                 event="cancellation.distributed_delivery_failed",
+                data={"call_id": call_id, **exception_log_data(exc)},
             )
             return False
         if not delivered:
@@ -815,8 +831,9 @@ async def cancel_all_calls(
             )
         except Exception as exc:  # noqa: BLE001 — remote cancellation has no local fallback
             logger.warning(
-                f"Distributed cancellation delivery failed for {call_id}: {exc}",
+                "Distributed cancellation delivery failed",
                 event="cancellation.distributed_delivery_failed",
+                data={"call_id": call_id, **exception_log_data(exc)},
             )
             continue
         if not delivered:
@@ -861,7 +878,11 @@ async def is_call_active(call_id: str) -> bool:
     try:
         return await _read_distributed_active_call(call_id) is not None
     except Exception as exc:  # noqa: BLE001 — Redis visibility is best-effort
-        logger.debug(f"Distributed active call lookup failed for {call_id}: {exc}")
+        logger.debug(
+            "Distributed active call lookup failed",
+            event="cancellation.distributed_lookup_failed",
+            data={"call_id": call_id, **exception_log_data(exc)},
+        )
         return False
 
 
@@ -875,7 +896,11 @@ async def _call_activity_state(call_id: str, *, require_visibility: bool) -> boo
             return None
         return await _read_distributed_active_call(call_id) is not None
     except Exception as exc:  # noqa: BLE001 — unknown state must remain conservative for settlement waits
-        logger.debug(f"Distributed active call lookup failed for {call_id}: {exc}")
+        logger.debug(
+            "Distributed active call lookup failed",
+            event="cancellation.distributed_lookup_failed",
+            data={"call_id": call_id, **exception_log_data(exc)},
+        )
         return None
 
 

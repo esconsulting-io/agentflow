@@ -22,6 +22,7 @@ from framework.database.nested_leases import enter_lease, exit_lease
 from framework.database.schema_readiness import require_tenant_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_gauge, safe_histogram, safe_increment
+from framework.security.redaction import exception_log_data
 from framework.utils.async_tasks import await_cancellation_safe, every
 
 logger = get_logger()
@@ -449,9 +450,9 @@ class TenantDatabaseRegistry:
                 await entry.database.close()
             except Exception as exc:  # noqa: BLE001 -- one failed dispose must not strand the remaining engines
                 logger.warning(
-                    f"Failed disposing tenant database: {exc}",
+                    "Failed disposing tenant database",
                     event="database.registry.dispose_failed",
-                    data={"reason": reason},
+                    data={"reason": reason, **exception_log_data(exc)},
                 )
             else:
                 safe_increment("database.registry.dispose", tags=[f"reason:{reason}"], include_tenant=False)
@@ -477,8 +478,9 @@ class TenantDatabaseRegistry:
                 raise
             except Exception as exc:  # noqa: BLE001 -- a transient sweep failure must not disable future eviction
                 logger.error(
-                    f"Tenant database registry reaper sweep failed: {exc}",
+                    "Tenant database registry reaper sweep failed",
                     event="database.registry.reaper_failed",
+                    data=exception_log_data(exc),
                     exc_info=True,
                 )
 

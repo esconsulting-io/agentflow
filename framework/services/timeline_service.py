@@ -43,6 +43,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalStatus, ApprovalTimelineState
 from framework.models.enums import CACHED_TOOL_RESULT_KEY
 from framework.models.events import Event, is_nonblocking_question_content
+from framework.security.redaction import exception_log_data
 from framework.services.agent_chat_error_classifier import classification_from_error_info, project_public_error_content
 from framework.services.chat_configuration_events import chat_configuration_event_part_id
 from framework.services.child_notice_receipts import is_root_receipt
@@ -61,6 +62,7 @@ from framework.services.system_events import (
     project_system_event_timeline_metadata,
     system_event_timeline_position,
 )
+from framework.streaming.event_json import error_frame
 from framework.tools.argument_locks import FILLED_ARGUMENTS_KEY
 from framework.tools.progress import get_live_stream_content_type
 from framework.tools.result_serialization import tool_result_from_storage
@@ -1508,8 +1510,9 @@ class TimelineBuilder:
             return build_assistant_metadata(metric, root_call_id)
         except ValueError as e:
             logger.warning(
-                f"Missing execution metric for assistant turn (call_id={root_call_id}): {e}",
+                "Missing execution metric for assistant turn",
                 event="timeline.execution_metric.missing",
+                data={"root_call_id": root_call_id, **exception_log_data(e)},
             )
             return {}
 
@@ -1649,30 +1652,29 @@ class TimelineBuilder:
 
     @staticmethod
     def _error_event(ep, terminal_part, dm, display_label, call_type, is_non_blocking, execution_status, seq):  # noqa: ARG004 — shared shape with _end_event/_cancelled_event; ``dm`` is part of the unified tuple.
-        return {
-            "type": "error",
-            "call_id": ep.call_id,
-            "parent_call_id": ep.parent_call_id,
-            "root_call_id": ep.root_call_id or ep.call_id,
-            "content": _execution_error_content(terminal_part.error_info, terminal_part.output_data),
-            "display_config": {
+        return error_frame(
+            call_id=ep.call_id,
+            parent_call_id=ep.parent_call_id,
+            root_call_id=ep.root_call_id or ep.call_id,
+            content=_execution_error_content(terminal_part.error_info, terminal_part.output_data),
+            display_config={
                 "icon": "error",
                 "title": display_label if call_type == "tool" else ep.tool_name,
                 "duration_ms": terminal_part.duration_ms,
             },
-            "metadata": {
+            metadata={
                 "display_name": display_label,
                 "non_blocking": is_non_blocking,
                 "execution_status": execution_status,
                 **_trace_phase_metadata(terminal_part.extra_metadata),
             },
-            "timestamp": (terminal_part.completed_at or terminal_part.started_at).isoformat()
+            timestamp=(terminal_part.completed_at or terminal_part.started_at).isoformat()
             if (terminal_part.completed_at or terminal_part.started_at)
             else None,
-            "call_type": call_type,
-            "call_name": ep.tool_name,
-            "seq": seq,
-        }
+            call_type=call_type,
+            call_name=ep.tool_name,
+            seq=seq,
+        )
 
     @staticmethod
     def _cancelled_event(ep, terminal_part, dm, display_label, call_type, is_non_blocking, execution_status, seq):

@@ -3213,7 +3213,7 @@ async def get_usage_latency_stages(
         raise
     except (RuntimeError, SQLAlchemyError) as exc:
         logger.error(
-            f"Failed to load usage latency stages: {exc}",
+            f"Failed to load usage latency stages: {type(exc).__name__}",
             event="usage_latency_stages_query_failed",
             data={"range": range_},
         )

@@ -19,6 +19,7 @@ from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.maintenance_progress import OutcomeRecorder, WikiCurationOutcome, maintenance_usage_context
 from framework.observability.usage_context import main_agent_usage_attribution
+from framework.security.redaction import exception_log_data
 from framework.services import tenant_llm_service
 from framework.services.service_registry import ServiceRegistry
 from framework.services.system_events import OpenWikiPageSystemEventAction, SystemEventKind, write_system_event
@@ -253,9 +254,9 @@ async def _record_wiki_update_event(*, conversation_id: str, path: str, action: 
         )
     except (RuntimeError, ValueError, OSError, SQLAlchemyError) as e:
         logger.warning(
-            f"Failed to record Wiki update event for {conversation_id}:{path}: {e}",
+            "Failed to record Wiki update event",
             event="wiki_update_event_write_failed",
-            data={"conversation_id": conversation_id, "path": path, "action": action, "error": str(e)},
+            data={"conversation_id": conversation_id, "path": path, "action": action, **exception_log_data(e)},
         )
 
 

@@ -39,6 +39,7 @@ from framework.prompts.block_registry import (
     prompt_block_registry,
     static_block,
 )
+from framework.security.redaction import exception_log_data
 
 logger = get_logger()
 
@@ -105,7 +106,11 @@ def discover_prompts(
                 )
             except Exception as exc:  # noqa: BLE001 — want every folder's failure captured
                 result.errors[str(folder)] = str(exc)
-                logger.warning(f"Failed to load prompt at {folder}: {exc}", event="prompt.discovery.load_failed")
+                logger.warning(
+                    "Failed to load prompt",
+                    event="prompt.discovery.load_failed",
+                    data={"folder": str(folder), **exception_log_data(exc)},
+                )
                 if raise_on_failure:
                     raise
                 continue

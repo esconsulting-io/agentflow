@@ -10,6 +10,7 @@ from pydantic import BaseModel
 from typing_extensions import NotRequired, Required, is_typeddict
 
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import exception_log_data
 
 _LIST_ORIGINS = {list, Sequence}
 _SET_ORIGINS = {set, frozenset}
@@ -93,8 +94,9 @@ def _model_fields_for(annotation: Any) -> dict[str, Any] | None:
             return get_type_hints(annotation, include_extras=True)
         except (NameError, TypeError, ValueError) as exc:
             logger.warning(
-                f"Failed to resolve type hints for TypedDict {annotation!r}: {exc}",
+                "Failed to resolve type hints for TypedDict",
                 event="tool.parameter_type_hints_unresolved",
+                data={"annotation": repr(annotation), **exception_log_data(exc)},
             )
             return dict(getattr(annotation, "__annotations__", {}) or {})
 

@@ -64,7 +64,7 @@ from framework.execution.scoped_runtime import runtime_model_policy_overlay
 from framework.listing_cursor import decode_timestamp_cursor, encode_timestamp_cursor, listing_context
 from framework.logging.enhanced_logger import get_logger
 from framework.models.legacy_paging import DeprecatedOffset
-from framework.security.redaction import redact_text
+from framework.security.redaction import exception_log_data, redact_text
 from framework.services.artifact_review_markers import artifact_review_marker_projection
 from framework.services.artifact_service import (
     ARTIFACT_WRITE_ACCESS_LEVEL,
@@ -768,8 +768,9 @@ async def download_artifact(
             media_type = "application/pdf"
     except Exception as e:  # noqa: BLE001 - convert arbitrary converter failures to the correlated HTTP error boundary
         logger.error(
-            f"Failed to convert artifact {artifact_id} to {output_format.upper()}: {e}",
+            "Failed to convert artifact",
             event="artifact.download.convert_failed",
+            data={"artifact_id": artifact_id, "output_format": output_format, **exception_log_data(e)},
             exc_info=True,
         )
         raise ApiError(500, ErrorCode.SERVER_ERROR, f"Failed to convert artifact to {output_format.upper()}") from e

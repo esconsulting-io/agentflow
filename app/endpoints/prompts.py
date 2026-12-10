@@ -137,6 +137,7 @@ from framework.prompts.user_templates import (
     render_prompt_block_templates,
     render_runtime_prompt_block_bodies,
 )
+from framework.security.redaction import exception_log_data
 from framework.services.agent_catalog_service import (
     AgentCatalogEntry,
     agent_catalog_entry,
@@ -760,8 +761,9 @@ async def _preview_system_prompt_for_agent(
                 return await resolve_entities(request.context_refs, db=await get_database())
             except Exception as exc:  # noqa: BLE001 - optional preview hydration may fail independently of prompt authoring
                 logger.warning(
-                    f"Context reference resolution failed for preview: {exc}",
+                    "Context reference resolution failed for preview",
                     event="prompt_preview.context_refs.resolve_failed",
+                    data=exception_log_data(exc),
                 )
                 return ContextRefResolution([], [])
 
@@ -857,8 +859,9 @@ async def _preview_system_prompt_for_agent(
                 if not is_saved_prompt_config:
                     raise
                 logger.warning(
-                    f"Prompt preview rejected an invalid saved prompt composition for agent {id}: {exc}",
+                    "Prompt preview rejected an invalid saved prompt composition",
                     event="prompt_preview.composition.invalid",
+                    data={"agent_id": id, **exception_log_data(exc)},
                 )
                 raise _saved_prompt_configuration_invalid(exc) from exc
 
@@ -897,8 +900,9 @@ async def _preview_system_prompt_for_agent(
         except ValueError as exc:
             if is_saved_prompt_config:
                 logger.warning(
-                    f"Prompt preview rejected an invalid saved prompt composition for agent {id}: {exc}",
+                    "Prompt preview rejected an invalid saved prompt composition",
                     event="prompt_preview.composition.invalid",
+                    data={"agent_id": id, **exception_log_data(exc)},
                 )
                 raise _saved_prompt_configuration_invalid(exc) from exc
             raise _composition_invalid("Invalid prompt composition.", exc) from exc

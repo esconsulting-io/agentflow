@@ -38,6 +38,7 @@ from framework.database.tenant_registry import TenantDatabaseRegistry, TenantDat
 from framework.database_endpoint import DatabaseEndpoint, validate_tenant_name
 from framework.extensions.migrations import ExtensionMigrationError, build_migration_plan
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import exception_log_data
 from framework.utils.db_session import require_open_transaction
 
 logger = get_logger()
@@ -243,7 +244,9 @@ class ReadinessDatabase:
             await instance.close()
         except DATABASE_CONNECTIVITY_ERRORS as e:
             logger.warning(
-                f"Failed closing readiness database connection: {e}", event="database.readiness_connection.close_failed"
+                "Failed closing readiness database connection",
+                event="database.readiness_connection.close_failed",
+                data=exception_log_data(e),
             )
         logger.info("Readiness database connection closed")
 
@@ -446,23 +449,36 @@ async def health_check_database() -> bool:
     except RuntimeError as e:
         if not _is_missing_tenant_error(e):
             logger.error(
-                f"Database hard fault (config/capacity), surfacing instead of reporting unhealthy: {e}",
+                "Database hard fault (config/capacity), surfacing instead of reporting unhealthy",
                 event="database.health_check.hard_fault",
+                data=exception_log_data(e),
             )
             raise
         try:
             return await _health_check_unscoped_database()
         except DATABASE_CONNECTIVITY_ERRORS as fallback_error:
-            logger.warning(f"Database health check failed: {fallback_error}", event="database.health_check.failed")
+            logger.warning(
+                "Database health check failed",
+                event="database.health_check.failed",
+                data=exception_log_data(fallback_error),
+            )
             return False
     except DATABASE_CONNECTIVITY_ERRORS as e:
-        logger.warning(f"Database health check failed: {e}", event="database.health_check.failed")
+        logger.warning(
+            "Database health check failed",
+            event="database.health_check.failed",
+            data=exception_log_data(e),
+        )
         return False
 
     try:
         return await db.health_check()
     except DATABASE_CONNECTIVITY_ERRORS as e:
-        logger.warning(f"Database health check failed: {e}", event="database.health_check.failed")
+        logger.warning(
+            "Database health check failed",
+            event="database.health_check.failed",
+            data=exception_log_data(e),
+        )
         return False
 
 
@@ -472,8 +488,9 @@ async def _readiness_database() -> PostgreSQLDatabase:
     except RuntimeError as exc:
         if not _is_missing_tenant_error(exc):
             logger.error(
-                f"Database hard fault (config/capacity) during readiness check, surfacing instead of masking: {exc}",
+                "Database hard fault (config/capacity) during readiness check, surfacing instead of masking",
                 event="database.readiness_check.hard_fault",
+                data=exception_log_data(exc),
             )
             raise
         return await _healthcheck_database()
@@ -499,11 +516,17 @@ async def check_migrations_current() -> bool:
             return await database_migrations_current(session, plan)
     except ExtensionMigrationError as exc:
         logger.error(
-            f"Migration readiness configuration is invalid: {exc}", event="database.migration_readiness.config_invalid"
+            "Migration readiness configuration is invalid",
+            event="database.migration_readiness.config_invalid",
+            data=exception_log_data(exc),
         )
         return False
     except DATABASE_CONNECTIVITY_ERRORS as exc:
-        logger.warning(f"Migration readiness check failed: {exc}", event="database.migration_readiness.failed")
+        logger.warning(
+            "Migration readiness check failed",
+            event="database.migration_readiness.failed",
+            data=exception_log_data(exc),
+        )
         return False
 
 

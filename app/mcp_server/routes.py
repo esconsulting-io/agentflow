@@ -42,6 +42,7 @@ from framework.agent_mcp.tokens import McpAccessClaims, McpTokenError, agent_mcp
 from framework.context.tool_context import set_auth_principal
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import exception_log_data
 
 logger = get_logger()
 
@@ -141,9 +142,9 @@ def _verify(request: Request, *, public_id: str, resource: str) -> McpAccessClai
         claims = verify_access_token(token, resource=resource)
     except McpTokenError as exc:
         logger.info(
-            f"Agent MCP access token rejected: {exc}",
+            "Agent MCP access token rejected",
             event="agent_mcp.token_rejected",
-            data={"public_id": public_id},
+            data={"public_id": public_id, **exception_log_data(exc)},
         )
         return _invalid_token(public_id)
     if claims.public_id != public_id:

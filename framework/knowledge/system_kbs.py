@@ -47,6 +47,7 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.processing_status import get_processing_status, with_processing_status, write_processing_status
 from framework.llm.litellm_errors import litellm_exception_types
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import exception_log_data
 from framework.services.agent_tool_requirements import sync_agent_tool_requirements
 from framework.services.tenant_llm_service import resolve_tenant_model
 
@@ -634,7 +635,9 @@ async def reindex_system_kb_sources(
                         await session.commit()
                 stats["source_kbs_failed"] += 1
                 logger.warning(
-                    f"Failed to reindex '{spec.source_path}' for '{spec.name}': {e}", event="kb.system.reindex_failed"
+                    "Failed to reindex system KB source",
+                    event="kb.system.reindex_failed",
+                    data={"source_path": str(spec.source_path), "kb_name": spec.name, **exception_log_data(e)},
                 )
 
         if stats["source_kbs_indexed"]:

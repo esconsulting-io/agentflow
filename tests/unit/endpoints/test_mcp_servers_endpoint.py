@@ -1093,9 +1093,14 @@ async def test_import_mcp_tool_invalidation_failure_returns_server_error_and_log
     assert response.json()["code"] == "tool_registry_invalidation_failed"
     assert len(errors) == 1
     message, kwargs = errors[0]
-    assert "Failed to invalidate tool registry tenant state after committed mcp tool import" in message
+    assert message == "Failed to invalidate tool registry tenant state after committed MCP change"
+    assert "registry unavailable" not in message
     assert kwargs["event"] == "mcp.tool_registry_invalidation_failed"
-    assert kwargs["data"] == {"operation": "mcp tool import"}
+    assert kwargs["data"] == {
+        "operation": "mcp tool import",
+        "error_type": "RuntimeError",
+        "error": "registry unavailable",
+    }
     assert kwargs["exc_info"] is True
 
 

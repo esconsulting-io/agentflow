@@ -35,6 +35,7 @@ from framework.extensions.catalog_exposure import exposed_tool_name_count
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
 from framework.observability.tracing import start_span
+from framework.security.redaction import exception_log_data
 from framework.services.agent_relationship_authority_service import (
     ActiveSubAgentRelationship,
     get_active_sub_agent_child_ids,
@@ -304,8 +305,9 @@ class DatabaseBackedRegistry:
                     ) from exc
                 except _DATABASE_UNAVAILABLE_ERRORS as exc:
                     logger.error(
-                        f"Tenant bootstrap failed unexpectedly for '{tenant_key}': {exc}",
+                        "Tenant bootstrap failed unexpectedly",
                         event="agent_registry.tenant_bootstrap.failed",
+                        data={"tenant_key": tenant_key, **exception_log_data(exc)},
                     )
                     raise TenantRegistryUnavailable(
                         "Agent registry tenant initialization failed during tenant bootstrap.",
@@ -335,8 +337,9 @@ class DatabaseBackedRegistry:
                 logger.info(f"Registry initialized for tenant '{tenant_key}' with {agent_count} agents")
             except _DATABASE_UNAVAILABLE_ERRORS as exc:
                 logger.error(
-                    f"Failed to initialize registry for tenant '{tenant_key}': {exc}",
+                    "Failed to initialize agent registry for tenant",
                     event="agent_registry.tenant_init.failed",
+                    data={"tenant_key": tenant_key, **exception_log_data(exc)},
                 )
                 raise TenantRegistryUnavailable(
                     "Agent registry tenant initialization failed while loading agent names.",
@@ -643,10 +646,18 @@ class DatabaseBackedRegistry:
             return agent
 
         except AgentNotFoundError as e:
-            logger.warning(f"Agent {agent_id} not found: {e}", event="agent_registry.agent.not_found")
+            logger.warning(
+                "Agent not found",
+                event="agent_registry.agent.not_found",
+                data={"agent_id": agent_id, **exception_log_data(e)},
+            )
             return None
         except ValueError as exc:
-            logger.error(f"Error building agent {agent_id}: {exc}", event="agent_registry.agent.build_failed")
+            logger.error(
+                "Error building agent",
+                event="agent_registry.agent.build_failed",
+                data={"agent_id": agent_id, **exception_log_data(exc)},
+            )
             raise AgentRegistryUnavailable(
                 "Agent registry could not build the requested agent.",
                 tenant_key=tenant_key,
@@ -656,7 +667,11 @@ class DatabaseBackedRegistry:
         except TenantBootstrapDeferred:
             raise
         except _DATABASE_UNAVAILABLE_ERRORS as exc:
-            logger.error(f"Error loading agent {agent_id}: {exc}", event="agent_registry.agent.load_failed")
+            logger.error(
+                "Error loading agent",
+                event="agent_registry.agent.load_failed",
+                data={"agent_id": agent_id, **exception_log_data(exc)},
+            )
             raise AgentRegistryUnavailable(
                 "Agent registry could not load the requested agent.",
                 tenant_key=tenant_key,
@@ -702,8 +717,9 @@ class DatabaseBackedRegistry:
                 agent_data = await db.get_agent_by_name(name)
             except _DATABASE_UNAVAILABLE_ERRORS as exc:
                 logger.error(
-                    f"Error looking up agent by name '{name}': {exc}",
+                    "Error looking up agent by name",
                     event="agent_registry.agent_by_name.lookup_failed",
+                    data={"agent_name": name, **exception_log_data(exc)},
                 )
                 raise AgentRegistryUnavailable(
                     "Agent registry could not look up the requested agent name.",
@@ -836,7 +852,11 @@ class DatabaseBackedRegistry:
         try:
             return await db.count_agents()
         except _DATABASE_UNAVAILABLE_ERRORS as exc:
-            logger.error(f"Error getting agent count: {exc}", event="agent_registry.agent_count.failed")
+            logger.error(
+                "Error getting agent count",
+                event="agent_registry.agent_count.failed",
+                data=exception_log_data(exc),
+            )
             raise AgentRegistryUnavailable(
                 "Agent registry could not count agents.",
                 tenant_key=self._tenant_key(),

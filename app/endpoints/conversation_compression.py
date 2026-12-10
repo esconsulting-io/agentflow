@@ -24,6 +24,7 @@ from app.endpoints.execution import router
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.shared import get_agent_by_id, logger
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.sse_admission import acquire_sse_slot_or_503
 from framework.agents.agent import Agent
 from framework.agents.conversation_memory import SummaryRequest
 from framework.batch.job_store import BatchJobOwnership, run_with_processing_lease
@@ -32,14 +33,13 @@ from framework.execution.request_preparation import load_run_memory_capabilities
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
 from framework.models.executable import Event, EventMetadata, ExecutionContext
 from framework.models.memory_policy import effective_memory_policy
-from framework.security.redaction import redact_text
+from framework.security.redaction import exception_log_data, redact_text
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_system_prompts import (
     core_memory_withdrawal_revision,
     load_latest_root_system_prompt,
 )
 from framework.services.tenant_llm_service import resolve_tenant_model
-from framework.streaming.capacity import acquire_sse_slot_or_503
 from framework.streaming.response import SSE_RESPONSE, create_sse_response
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.kwargs_utils import build_call_id
@@ -279,8 +279,9 @@ async def compress_conversation_history(
 
         except Exception as e:  # noqa: BLE001 — SSE generator must yield error event, not crash
             logger.error(
-                f"Error compressing conversation {conversation_id}: {e}",
+                "Error compressing conversation",
                 event="conversation.compression.failed",
+                data={"conversation_id": conversation_id, **exception_log_data(e)},
                 exc_info=True,
             )
             if compaction_task is None:

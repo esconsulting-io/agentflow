@@ -232,6 +232,14 @@ def error_payload_from_exception(exc: BaseException) -> dict[str, str]:
     }
 
 
+def exception_log_data(exc: BaseException, *, max_chars: int = 500) -> dict[str, str]:
+    """The ``data=`` fields for a log line about a caught exception: its type and a redacted, bounded copy of its text.
+
+    Log messages stay fixed text (ERR-4/exception-text-log); the exception's own text goes here instead.
+    """
+    return {"error_type": type(exc).__name__, "error": redact_text(str(exc), max_chars=max_chars)}
+
+
 def redact_value(
     value: Any,
     *,

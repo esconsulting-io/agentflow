@@ -397,9 +397,9 @@ def _tool_result_retrieval_source_or_none(tool_call_id: str, result: dict[str, A
         return validate_retrieval_source(retrieval_source)
     except ValueError as exc:
         logger.warning(
-            f"Tool result for call_id {tool_call_id!r} has invalid retrieval_source: {exc}; skipping retrieval hint",
+            "Tool result has invalid retrieval_source; skipping retrieval hint",
             event="tool_result.invalid_retrieval_source",
-            data={"tool_call_id": tool_call_id, "retrieval_source": retrieval_source},
+            data={"tool_call_id": tool_call_id, "retrieval_source": retrieval_source, "error_type": type(exc).__name__},
         )
         return None
 
@@ -2224,7 +2224,7 @@ class ToolExecutor:
                                     request_messages, model=active_model
                                 )
                             except Exception as exc:  # noqa: BLE001 - return a compact error instead of unmeasured source text
-                                logger.warning(f"Unable to determine KB document context budget: {exc}")
+                                logger.warning(f"KB document context budget unavailable ({type(exc).__name__})")
                                 history_result = kb_document_context_budget_unavailable()
                             else:
                                 history_result = await asyncio.to_thread(
@@ -3525,11 +3525,11 @@ class ToolExecutor:
                             tags={**tool_llmobs_tags, "status": dispatch_outcome.kind},
                         )
                     except Exception as _llmobs_err:  # noqa: BLE001 — observability must never crash the tool path
-                        logger.warning(f"LLMObs output annotation failed for tool '{tool_name}': {_llmobs_err}")
+                        logger.warning(f"LLMObs output annotation failed ({tool_name}): {type(_llmobs_err).__name__}")
                     try:
                         tool_llmobs_handle.close()
                     except Exception as _llmobs_err:  # noqa: BLE001 — observability must never wedge tool completion
-                        logger.warning(f"LLMObs span close failed for tool '{tool_name}': {_llmobs_err}")
+                        logger.warning(f"LLMObs span close failed ({tool_name}): {type(_llmobs_err).__name__}")
             except BaseException as exc:
                 finalize_error = exc
                 if not isinstance(exc, (OperationCancelled, asyncio.CancelledError, GeneratorExit)):
@@ -3608,7 +3608,7 @@ class ToolExecutor:
                     tags={**tool_llmobs_tags, "tool.blocking": str(tool_blocking).lower()},
                 )
             except Exception as _llmobs_err:  # noqa: BLE001 — observability must never crash the tool path
-                logger.warning(f"LLMObs input annotation failed for tool '{tool_name}': {_llmobs_err}")
+                logger.warning(f"LLMObs input annotation failed ({tool_name}): {type(_llmobs_err).__name__}")
 
             # Resolve sub-agent-vs-tool dispatch constants once. The non-blocking
             # start event surfaces ``require_approval`` for approval-gated

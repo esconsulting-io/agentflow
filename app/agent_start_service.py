@@ -111,6 +111,7 @@ from app.middleware.auth0_middleware import (
 )
 from app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY
 from app.runtime_call_ids import ensure_runtime_call_id_available
+from app.sse_admission import acquire_sse_slot_or_503
 from config import settings as config_settings
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.conversation_memory import (
@@ -239,7 +240,7 @@ from framework.services.tenant_llm_service import resolve_tenant_model
 from framework.services.tool_pre_authorization import effective_pre_authorized_tools
 from framework.streaming.agent_events import AgentDelivery, AgentEventStream
 from framework.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort
-from framework.streaming.capacity import SseSlotLease, acquire_sse_slot_or_503
+from framework.streaming.capacity import SseSlotLease
 from framework.streaming.event_collection import collect_events_to_json
 from framework.streaming.response import DEFAULT_SSE_CONNECTION_TIMEOUT
 from framework.streaming.run_contract import CallbackChatAccepted
@@ -1312,7 +1313,7 @@ class _ExecutionLifecycle:
         try:
             await lease.release()
         except Exception as exc:  # noqa: BLE001 — cleanup must never mask the turn outcome
-            logger.warning(f"Failed to release conversation-turn lock for {lease.conversation_id}: {exc}")
+            logger.warning(f"Turn lock release failed for {lease.conversation_id}: {redact_text(str(exc))}")
 
     async def release_lock_if_unhanded(self) -> None:
         try:
@@ -2153,9 +2154,7 @@ async def _execute_non_stream_run(
                 try:
                     await lock_lease.release()
                 except Exception as release_exc:  # noqa: BLE001 — cleanup must not mask the run outcome
-                    logger.warning(
-                        f"Failed to release request lock for non-stream chat {conversation_id}: {release_exc}"
-                    )
+                    logger.warning(f"Chat lock release failed for {conversation_id}: {redact_text(str(release_exc))}")
 
 
 async def execute_prepared_run(

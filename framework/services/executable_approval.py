@@ -38,7 +38,7 @@ from framework.models.approval_models import (
     ToolApprovalEvidence,
 )
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
-from framework.security.redaction import redact_text, redact_value
+from framework.security.redaction import exception_log_data, redact_text, redact_value
 from framework.services.approval_manager import DurableDispatchApproval, get_approval_manager
 from framework.services.execution_contract import (
     TERMINAL_OUTCOME_APPROVAL_DENIED,
@@ -255,8 +255,8 @@ async def _restamp_execution_start_after_approval(
         )
     except Exception as e:  # noqa: BLE001 — a trace-row correction must never break an approval gate
         logger.warning(
-            f"Failed to restamp execution start after approval (call_id={call_id!r}): {e}",
-            data={"call_id": call_id, "conversation_id": context.conversation_id},
+            "Failed to restamp execution start after approval",
+            data={"call_id": call_id, "conversation_id": context.conversation_id, **exception_log_data(e)},
             event="execution.approval_restamp_failed",
         )
 

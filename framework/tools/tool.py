@@ -878,7 +878,7 @@ class Tool(Executable):
                 return type_str
 
         except (ValueError, TypeError, RuntimeError) as e:
-            logger.debug(f"Failed to infer content type for tool '{self.name}': {e}")
+            logger.debug(f"Failed to infer content type for tool '{self.name}': {redact_text(str(e), max_chars=500)}")
             return None
 
     def validate_parameters(self, args: dict[str, Any]) -> dict[str, Any]:

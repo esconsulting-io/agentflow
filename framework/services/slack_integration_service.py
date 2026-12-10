@@ -51,7 +51,7 @@ from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.oauth.flow_states import consume_flow_state, new_flow_state
 from framework.security.fingerprints import credential_fingerprint
-from framework.security.redaction import redact_text, redact_value
+from framework.security.redaction import exception_log_data, redact_text, redact_value
 from framework.slack import event_receipts
 from framework.slack.provisioning_models import PROVISIONING_KEY, SlackProvisioningStatus
 from framework.slack.user_link_store import WorkspaceIdentityConflict, bind_workspace_identity
@@ -456,8 +456,9 @@ class SlackIntegrationService:
                 self._encryption = get_encryption_service()
             except ValueError as exc:
                 logger.warning(
-                    f"Encryption service not available for Slack installation storage: {exc}",
+                    "Encryption service not available for Slack installation storage",
                     event="slack_integration.encryption_unavailable",
+                    data=exception_log_data(exc),
                 )
                 raise ValueError(
                     "ENCRYPTION_KEY environment variable must be set to store Slack installation tokens."

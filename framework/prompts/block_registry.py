@@ -57,6 +57,7 @@ from framework.prompts.metadata_overrides import (
     prompt_block_registrations_with_overrides,
     prompt_block_ttl,
 )
+from framework.security.redaction import exception_log_data
 from framework.utils import redis_pool
 from framework.utils.async_tasks import bounded_gather, fire_and_forget
 from framework.utils.prompt_read_budget import prompt_database_reads
@@ -867,8 +868,9 @@ class PromptBlockRegistry:
                 extra = reg.scope_key()
             except Exception as e:  # noqa: BLE001 — scope_key must not break cache reads
                 logger.warning(
-                    f"Prompt block '{reg.name}' scope_key raised {e!r}; treating as no-cache for this call",
+                    "Prompt block scope_key raised; treating as no-cache for this call",
                     event="prompt.block.scope_key_failed",
+                    data={"block": reg.name, **exception_log_data(e)},
                 )
                 return None
         return PromptBlockCacheKey(
@@ -930,8 +932,9 @@ class PromptBlockRegistry:
                 self._cache[cache_key] = (wrapped or "", write_now, write_now)
             except Exception as exc:  # noqa: BLE001 - background SWR must never break the request that served stale.
                 logger.warning(
-                    f"Prompt block '{reg.name}' stale cache refresh failed: {exc}",
+                    "Prompt block stale cache refresh failed",
                     event="prompt.block.cache_refresh_failed",
+                    data={"block": reg.name, **exception_log_data(exc)},
                 )
             finally:
                 if self._refresh_tasks.get(cache_key) is current_task:

@@ -30,6 +30,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from config.settings import AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED
 from framework.database.connection import require_resolved_tenant_name
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import exception_log_data
 from framework.services.agent_resource_tool_requirements import lock_catalog_resource_assignments
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.execution_locks import acquire_locks, agent_lock_key, tool_lock_key
@@ -211,7 +212,11 @@ class TenantToolState:
                     await ToolService.record_runtime_load_results(observations)
                     logger.debug(f"Loaded {len(self._user_tools)} user-created tools for tenant")
             except (ValueError, TypeError, RuntimeError, SQLAlchemyError) as e:
-                logger.warning(f"Error loading user tools: {e}", event="tool.registry.user_tools_load_failed")
+                logger.warning(
+                    "Error loading user tools",
+                    event="tool.registry.user_tools_load_failed",
+                    data=exception_log_data(e),
+                )
                 raise
 
             self._loaded = True
@@ -503,7 +508,11 @@ class TenantToolState:
                 logger.debug(f"Auto-synced tools to DB: {', '.join(parts)}")
             return sync_count
         except (ValueError, TypeError, RuntimeError, SQLAlchemyError) as e:
-            logger.warning(f"Failed to sync system tools to DB: {e}", event="tool.registry.sync_failed")
+            logger.warning(
+                "Failed to sync system tools to DB",
+                event="tool.registry.sync_failed",
+                data=exception_log_data(e),
+            )
             if raise_on_error:
                 raise
             return 0

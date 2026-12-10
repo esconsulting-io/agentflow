@@ -15,7 +15,7 @@ from typing import Any
 from framework.llm import usage_helpers
 from framework.llm.model_registry import get_model_context_window
 from framework.logging.enhanced_logger import get_logger
-from framework.security.redaction import is_sensitive_key, redact_text
+from framework.security.redaction import exception_log_data, is_sensitive_key, redact_text
 
 logger = get_logger()
 
@@ -648,7 +648,11 @@ def _model_context_window(model: str) -> int | None:
     try:
         return get_model_context_window(model)
     except Exception as exc:  # noqa: BLE001 - diagnostics can fall back without a context-window hint
-        logger.debug(f"Context usage model window lookup failed for model={model}: {exc}")
+        logger.debug(
+            "Context usage model window lookup failed",
+            event="context_usage.model_window_lookup_failed",
+            data={"model": model, **exception_log_data(exc)},
+        )
         return None
 
 

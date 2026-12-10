@@ -45,7 +45,7 @@ from framework.knowledge.upload_staging import (
     save_temp_file,
 )
 from framework.knowledge.utils import get_document_type_from_extension
-from framework.security.redaction import redact_text
+from framework.security.redaction import exception_log_data, redact_text
 from framework.security.url_safety import UnsafeUrlError, assert_url_fetch_allowed
 from framework.utils.async_tasks import await_cancellation_safe
 
@@ -114,8 +114,9 @@ async def _materialize_uploads(files: list[UploadFile]) -> tuple[list[dict[str, 
                     )
             except OSError as e:
                 logger.warning(
-                    f"Failed to handle preview upload '{getattr(f, 'filename', 'unknown')}': {e}",
+                    "Failed to handle preview upload",
                     event="kb_preview.upload.materialize_failed",
+                    data={"filename": getattr(f, "filename", "unknown"), **exception_log_data(e)},
                 )
         return paths, temp_files, temp_dirs
     except Exception:
@@ -276,7 +277,11 @@ async def preview_knowledge_base(
                     if count >= MAX_CHUNKS_PER_FILE:
                         break
             except (IndexingError, RuntimeError, OSError) as e:
-                logger.warning(f"Preview loading failed for {file_path}: {e}", event="kb_preview.file.load_failed")
+                logger.warning(
+                    "Preview loading failed",
+                    event="kb_preview.file.load_failed",
+                    data={"file_path": str(file_path), **exception_log_data(e)},
+                )
                 load_error = redact_text(str(e))
                 warnings.append(f"Failed to extract '{original_name or Path(file_path).name}': {load_error}")
 

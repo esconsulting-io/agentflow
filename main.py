@@ -11,6 +11,7 @@ if __name__ == "__main__":
     import os
 
     from framework.logging.enhanced_logger import LogEventType, get_logger
+    from framework.security.redaction import exception_log_data
 
     logger = get_logger()
 
@@ -29,8 +30,9 @@ if __name__ == "__main__":
                     os.kill(pid, signal.SIGKILL)
         except (OSError, ValueError) as kill_err:
             logger.warning(
-                f"Could not kill process on port {port}: {kill_err}",
+                "Could not kill process on port",
                 event=LogEventType.SYSTEM_WARNING,
+                data={"port": port, **exception_log_data(kill_err)},
             )
 
     import uvicorn
@@ -44,4 +46,8 @@ if __name__ == "__main__":
         )
         uvicorn.run("main:app", host="0.0.0.0", port=port, reload=False, log_config=_UVICORN_LOG_CONFIG_PATH)
     except Exception as e:
-        logger.exception(f"Error starting server: {e}", event=LogEventType.SYSTEM_ERROR)
+        logger.exception(
+            "Error starting server",
+            event=LogEventType.SYSTEM_ERROR,
+            data={"port": port, **exception_log_data(e)},
+        )

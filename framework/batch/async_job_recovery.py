@@ -32,6 +32,7 @@ from framework.batch.job_store import (
 )
 from framework.database.connection import get_current_tenant, get_database
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import exception_log_data
 from framework.services.background_follow_up_jobs import (
     BackgroundCompletion,
     persist_background_completion_receipt_in_session,
@@ -270,8 +271,9 @@ def _parse_stale_job_metadata(
                 metadata = json.loads(metadata)
             except json.JSONDecodeError as e:
                 logger.warning(
-                    f"Skipping stale job with invalid metadata JSON (job_id={row.id}): {e}",
+                    "Skipping stale job with invalid metadata JSON",
                     event="batch_job.stale_metadata_invalid",
+                    data={"job_id": row.id, **exception_log_data(e)},
                 )
                 continue
         if not isinstance(metadata, dict):

@@ -294,9 +294,9 @@ class S3Service:
                     error_code = str(error.response.get("Error", {}).get("Code", ""))
                     if is_local_unsupported(error):
                         logger.warning(
-                            f"Local S3 endpoint does not support {operation}; bucket={self.bucket_name}, "
-                            f"error_code={error_code}",
+                            "Local S3 endpoint does not support bucket hardening operation",
                             event="s3.local_endpoint.hardening_unsupported",
+                            data={"operation": operation, "bucket": self.bucket_name, "error_code": error_code},
                         )
                         return
                     raise
@@ -315,9 +315,9 @@ class S3Service:
                         return None
                     if is_local_unsupported(error):
                         logger.warning(
-                            f"Local S3 endpoint does not support inspecting {operation}; "
-                            f"bucket={self.bucket_name}, error_code={error_code}",
+                            "Local S3 endpoint does not support inspecting bucket hardening",
                             event="s3.local_endpoint.hardening_inspect_unsupported",
+                            data={"operation": operation, "bucket": self.bucket_name, "error_code": error_code},
                         )
                         return False
                     raise

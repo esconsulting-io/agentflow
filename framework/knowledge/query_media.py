@@ -21,6 +21,7 @@ from config.settings import (
 )
 from framework.llm.model_registry import supports_vision
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import exception_log_data
 from framework.services.tenant_llm_service import TenantModelPolicyError, resolve_task_model
 from framework.vision.analyzer import VisionAnalyzer
 from framework.vision.attachment_images import attachment_image_part, resolve_attachment_images
@@ -46,7 +47,9 @@ async def _resolve_caption_model(model: str | None) -> str | None:
         return (await resolve_task_model("image captioning for retrieval", require_vision=True)).model
     except TenantModelPolicyError as exc:
         logger.warning(
-            f"No vision-capable model for retrieval captioning: {exc}", event="kb.query_media.no_vision_model"
+            "No vision-capable model for retrieval captioning",
+            event="kb.query_media.no_vision_model",
+            data=exception_log_data(exc),
         )
         return None
 

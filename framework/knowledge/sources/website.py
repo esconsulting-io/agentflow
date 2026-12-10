@@ -11,7 +11,7 @@ from framework.document_parsing.native_parser import run_native_parser_bytes
 from framework.knowledge.base import BaseKnowledgeSource, Document, EnrichmentFailedError
 from framework.knowledge.chunking import ChunkingConfig
 from framework.logging.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
+from framework.security.redaction import exception_log_data, redact_text
 from framework.security.url_safety import (
     PublicNetworkResolver,
     UnsafeUrlError,
@@ -175,14 +175,20 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
         except (UrlHostResolutionError, aiohttp.ClientError, TimeoutError) as e:
             reason = str(e) or type(e).__name__
             logger.warning(
-                f"Could not reach {robots_url} ({reason}); treating the host as disallowed",
+                "Could not reach robots.txt; treating the host as disallowed",
                 event="kb.website.robots_unreachable",
+                data={
+                    "robots_url": robots_url,
+                    "error_type": type(e).__name__,
+                    "error": redact_text(reason, max_chars=500),
+                },
             )
             return _RobotsUnreachable(robots_url, reason)
         except UnsafeUrlError as e:
             logger.warning(
-                f"Refused to fetch {robots_url} ({e}); crawling without robots.txt rules",
+                "Refused to fetch robots.txt; crawling without robots.txt rules",
                 event="kb.website.robots_refused",
+                data={"robots_url": robots_url, **exception_log_data(e)},
             )
             return None
 
@@ -298,7 +304,11 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
         except UnsafeUrlError as e:
             if raise_unsafe:
                 raise
-            logger.warning(f"Skipping unsafe URL {url}: {e}", event="kb.website.unsafe_url")
+            logger.warning(
+                "Skipping unsafe URL",
+                event="kb.website.unsafe_url",
+                data={"url": url, **exception_log_data(e)},
+            )
             return "", {
                 "url": url,
                 "status_code": 0,
@@ -307,7 +317,11 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
                 "success": False,
             }
         except Exception as e:  # noqa: BLE001 — HTTP fetch; various network errors
-            logger.warning(f"Error fetching {url}: {e}", event="knowledge.website.fetch_failed", data={"url": url})
+            logger.warning(
+                "Error fetching website URL",
+                event="knowledge.website.fetch_failed",
+                data={"url": url, **exception_log_data(e)},
+            )
             return "", {
                 "url": url,
                 "status_code": 0,

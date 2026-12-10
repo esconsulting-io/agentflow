@@ -24,7 +24,7 @@ from framework.mcp.token_refresh import (
     refresh_oauth_credential,
 )
 from framework.prompts.block_registry import invalidate_prompt_block_cache
-from framework.security.redaction import redact_text
+from framework.security.redaction import exception_log_data, redact_text
 from framework.tools.registry import tool_registry
 
 logger = get_logger()
@@ -37,9 +37,9 @@ def _invalidate_tool_registry_after_committed_mcp_mutation(operation: str) -> No
         invalidate_prompt_block_cache("integration_directory", tenant_id=require_resolved_tenant_name())
     except Exception as exc:
         logger.error(
-            f"Failed to invalidate tool registry tenant state after committed {operation}: {exc}",
+            "Failed to invalidate tool registry tenant state after committed MCP change",
             event="mcp.tool_registry_invalidation_failed",
-            data={"operation": operation},
+            data={"operation": operation, **exception_log_data(exc)},
             exc_info=True,
         )
         raise ApiError(

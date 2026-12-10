@@ -22,6 +22,7 @@ from framework.personalization import (
     validate_timezone,
 )
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache, invalidate_user_prompt_block_cache
+from framework.security.redaction import exception_log_data
 from framework.services.chat_background_css import validate_chat_background_css
 from framework.services.tenant_config_service import get_tenant_chat_settings, update_tenant_chat_settings
 from framework.utils.async_tasks import fire_and_forget
@@ -251,8 +252,9 @@ class SettingsService:
         except (ValueError, TypeError, RuntimeError) as e:
             if app_settings.DEV_AUTH_BYPASS:
                 logger.warning(
-                    f"Dev mode: returning default settings without persistence (error: {e})",
+                    "Dev mode: returning default settings without persistence",
                     event="settings.get.dev_default_fallback",
+                    data={"user_id": user_id, **exception_log_data(e)},
                 )
                 return self._complete_settings({})
             raise
@@ -294,12 +296,17 @@ class SettingsService:
             # In dev mode, just return merged settings without persisting
             if app_settings.DEV_AUTH_BYPASS:
                 logger.warning(
-                    f"Dev mode: returning merged settings without persisting (error: {e})",
+                    "Dev mode: returning merged settings without persisting",
                     event="settings.update.dev_unpersisted",
+                    data={"user_id": user_id, **exception_log_data(e)},
                 )
                 merged = self._complete_settings(incoming_settings)
             else:
-                logger.error(f"Error updating user settings for {user_id}: {e}", event="settings.update_failed")
+                logger.error(
+                    "Error updating user settings",
+                    event="settings.update_failed",
+                    data={"user_id": user_id, **exception_log_data(e)},
+                )
                 raise
         else:
             merged = self._complete_settings(updated.settings)
@@ -311,8 +318,9 @@ class SettingsService:
             invalidate_user_prompt_block_cache(tenant_id=tenant, user_id=user_id)
         except ValueError as e:
             logger.warning(
-                f"Failed to invalidate prompt-block cache for {user_id}: {e}",
+                "Failed to invalidate prompt-block cache",
                 event="settings.prompt_block_cache.invalidate_failed",
+                data={"user_id": user_id, **exception_log_data(e)},
             )
 
         return merged
@@ -343,8 +351,9 @@ class SettingsService:
             invalidate_user_prompt_block_cache(tenant_id=tenant, user_id=user_id)
         except ValueError as e:
             logger.warning(
-                f"Failed to invalidate prompt-block cache for {user_id}: {e}",
+                "Failed to invalidate prompt-block cache",
                 event="settings.prompt_block_cache.invalidate_failed",
+                data={"user_id": user_id, **exception_log_data(e)},
             )
 
         return merged

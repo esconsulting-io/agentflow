@@ -40,6 +40,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.mcp.oauth_config import explicit_mcp_oauth_configuration, validate_mcp_oauth_configuration
 from framework.mentions.defaults import load_mention_definitions
 from framework.prompts.blocks import discover_extension_prompts
+from framework.security.redaction import exception_log_data
 from framework.services import ServiceRegistry
 from framework.tools.discovery import import_tool_modules
 from framework.tools.registry import tool_registry
@@ -342,7 +343,11 @@ class Application:
             self._record_tenant_failed(tenant_name, f"tenant bootstrap failed at step '{e.step}'")
         except (AgentRegistryUnavailable, ImportError, RuntimeError, ValueError, OSError, SQLAlchemyError) as e:
             self._record_tenant_failed(tenant_name, str(e))
-            logger.error(f"Pre-warming failed for tenant '{tenant_name}': {e}", event="startup.prewarm.tenant_failed")
+            logger.error(
+                "Pre-warming failed for tenant",
+                event="startup.prewarm.tenant_failed",
+                data={"tenant": tenant_name, **exception_log_data(e)},
+            )
 
     def _create_litellm_service(self) -> None:
         """Create and register LiteLLM service and BatchLLMService."""

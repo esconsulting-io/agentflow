@@ -19,6 +19,7 @@ from framework.database.connection import get_async_session, get_database, tenan
 from framework.database.migration_models import BudgetWarningDelivery
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import exception_log_data
 from framework.services.conversation_service import ConversationService
 from framework.utils.db_session import session_scope, write_scope
 
@@ -105,8 +106,9 @@ async def capture_preflight(principal: AuthenticatedPrincipal) -> BudgetWarningP
         snapshot = await _read_snapshot(funding)
     except Exception as exc:  # noqa: BLE001 - warnings must never block a turn
         logger.warning(
-            f"Budget warning preflight unavailable for tenant={principal.tenant_name}: {exc}",
+            "Budget warning preflight unavailable",
             event="budget_warning.preflight_failed",
+            data={"tenant": principal.tenant_name, **exception_log_data(exc)},
         )
         return None
     return BudgetWarningPreflight(
@@ -224,8 +226,9 @@ async def project_completed_turn(
         return None
     except Exception as exc:  # noqa: BLE001 - warnings must never fail a completed turn
         logger.warning(
-            f"Budget warning projection failed for conversation={conversation_id}: {exc}",
+            "Budget warning projection failed",
             event="budget_warning.projection_failed",
+            data={"conversation_id": conversation_id, **exception_log_data(exc)},
         )
         return None
 
@@ -260,8 +263,9 @@ async def list_for_viewer(
         return {cast(str, row.assistant_part_id): _delivery_payload(row) for row in rows}
     except Exception as exc:  # noqa: BLE001 - missing warning state must not hide the conversation
         logger.warning(
-            f"Budget warning delivery lookup failed for conversation={conversation_id}: {exc}",
+            "Budget warning delivery lookup failed",
             event="budget_warning.delivery_lookup_failed",
+            data={"conversation_id": conversation_id, **exception_log_data(exc)},
         )
         return {}
 
@@ -286,7 +290,8 @@ async def get_for_turn(
         return _delivery_payload(row) if row is not None else None
     except Exception as exc:  # noqa: BLE001 - recovery remains available without optional warning state
         logger.warning(
-            f"Budget warning turn lookup failed for conversation={conversation_id}: {exc}",
+            "Budget warning turn lookup failed",
             event="budget_warning.turn_lookup_failed",
+            data={"conversation_id": conversation_id, **exception_log_data(exc)},
         )
         return None

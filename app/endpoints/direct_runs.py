@@ -72,6 +72,7 @@ from framework.extensions.tool_runtime_policy import require_tool_runtime_enable
 from framework.models.executable import Event, EventType
 from framework.models.memory_policy import MEMORY_TOOL_NAMES, MemoryPolicy, effective_memory_policy
 from framework.observability.request_debug import request_debug_capture
+from framework.security.redaction import exception_log_data
 from framework.services import agent_chat_runtime
 from framework.services.agent_tool_assignment_service import (
     AgentToolAuthorityError,
@@ -313,8 +314,9 @@ async def _direct_tool_persisting_stream(
                 )
             except Exception as record_exc:  # noqa: BLE001 - preserve the original execution or cancellation failure during finalization
                 logger.warning(
-                    f"record_completion failed during cancellation: {record_exc}",
+                    "record_completion failed during cancellation",
                     event="direct_run.record_completion.failed_on_cancel",
+                    data=exception_log_data(record_exc),
                 )
         raise
     except Exception as exc:  # noqa: BLE001 - preserve the original execution or cancellation failure during finalization
@@ -329,8 +331,9 @@ async def _direct_tool_persisting_stream(
                 )
             except Exception as record_exc:  # noqa: BLE001 - preserve the original execution or cancellation failure during finalization
                 logger.warning(
-                    f"record_completion failed during error handling: {record_exc}",
+                    "record_completion failed during error handling",
                     event="direct_run.record_completion.failed_on_error",
+                    data=exception_log_data(record_exc),
                 )
         raise
     else:

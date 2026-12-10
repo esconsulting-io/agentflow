@@ -92,7 +92,7 @@ from framework.knowledge.vectordb.pgvector_db import DocumentChunkBatch, PGVecto
 from framework.llm.embedding_dimensions import EMBEDDING_STORAGE_DIMENSION
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import ScopeRef
-from framework.security.redaction import redact_value
+from framework.security.redaction import exception_log_data, redact_value
 from framework.services.tenant_llm_service import (
     TenantModelPolicyError,
     resolve_tenant_model,
@@ -669,7 +669,11 @@ class KnowledgeBase:
                 if inspect.isawaitable(result):
                     await result
             except Exception as e:  # noqa: BLE001 — teardown must not mask registry replacement
-                logger.warning(f"Failed to close KB resource for '{self.name}': {e}", event="kb.close_failed")
+                logger.warning(
+                    "Failed to close KB resource",
+                    event="kb.close_failed",
+                    data={"kb_name": self.name, **exception_log_data(e)},
+                )
 
     async def build_or_load(
         self,
@@ -1095,8 +1099,9 @@ class KnowledgeBase:
                     await mark_enrichment_completed(self._id, self.enrichment_completed_at)
                 except (SQLAlchemyError, RuntimeError) as e:
                     logger.warning(
-                        f"Failed to persist enrichment completion timestamp for KB '{self._id}': {e}",
+                        "Failed to persist enrichment completion timestamp",
                         event="kb.enrichment.timestamp_persist_failed",
+                        data={"kb_id": self._id, **exception_log_data(e)},
                     )
         self._force_rebuild_after_failure = False
         self._index_stale = False

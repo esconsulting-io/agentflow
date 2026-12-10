@@ -29,6 +29,7 @@ from framework.artifacts.defaults import get_artifact_default, load_artifact_def
 from framework.database.connection import get_database, resolved_tenant_name
 from framework.extensions import contributions
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import exception_log_data
 from framework.utils.async_tasks import fire_and_forget
 
 logger = get_logger()
@@ -163,8 +164,9 @@ async def _refresh_tenant_artifact_types_best_effort(tenant_id: str) -> None:
             await refresh_tenant_artifact_types(tenant_id)
     except (TimeoutError, RuntimeError, OSError, asyncpg.PostgresError, SQLAlchemyError) as exc:
         logger.warning(
-            f"Failed to prime artifact-type cache for tenant {tenant_id!r}: {exc}",
+            "Failed to prime artifact-type cache for tenant",
             event="artifact.type_cache.prime_failed",
+            data={"tenant_id": tenant_id, **exception_log_data(exc)},
         )
 
 
@@ -918,6 +920,10 @@ def parse_artifact_xml(artifact_type: str, xml_content: str, *, partial: bool = 
         return {"value": data}
 
     except (ExpatError, OSError, ValueError) as e:
-        logger.error(f"Failed to parse {artifact_type} artifact: {e}", event="artifact.parse_failed")
+        logger.error(
+            "Failed to parse artifact",
+            event="artifact.parse_failed",
+            data={"artifact_type": artifact_type, **exception_log_data(e)},
+        )
         # Return raw content on parse error
         return {"raw_xml": xml_content, "parse_error": str(e)}

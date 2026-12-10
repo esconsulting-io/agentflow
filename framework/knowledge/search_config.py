@@ -14,6 +14,7 @@ from typing import Any
 import yaml
 
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import exception_log_data
 
 logger = get_logger()
 MAX_NEIGHBORING_CHUNKS = 10
@@ -78,7 +79,9 @@ def _load_search_config() -> SearchConfig:
 
     except Exception as e:  # noqa: BLE001 — config load fallback to defaults
         logger.warning(
-            f"Failed to load search config from {_SEARCH_CONFIG_PATH}: {e}", event="kb.search_config.load_failed"
+            "Failed to load search config",
+            event="kb.search_config.load_failed",
+            data={"config_path": str(_SEARCH_CONFIG_PATH), **exception_log_data(e)},
         )
         # Fallback to minimal default config
         return _create_fallback_config()

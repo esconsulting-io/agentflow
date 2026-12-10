@@ -435,7 +435,7 @@ async def _build_prompt_block_sources_for_agent(
     except (PromptBlockRowsLoadError, PromptBlockContractError):
         raise
     except Exception as exc:  # noqa: BLE001 - user-placed block failures degrade with a model warning
-        logger.warning(f"Prompt block preload failed for agent {agent.name!r}: {exc}")
+        logger.warning(f"Prompt block preload failed for agent {agent.name!r}: {type(exc).__name__}")
         return None, fallback_db_prompt_blocks
 
 
@@ -474,7 +474,7 @@ async def _persist_conversation_start_prompt_snapshots(
         await db.merge_conversation_metadata(conversation_id, metadata, preserve_existing=True)
     except Exception as exc:  # noqa: BLE001 - prompt snapshot persistence must not break chat preparation
         safe_increment("conversation_start_prompt_snapshot_persist_failed")
-        logger.warning(f"Failed to persist conversation-start prompt snapshots: {exc}")
+        logger.warning(f"Failed to persist conversation-start prompt snapshots: {type(exc).__name__}")
 
 
 async def _persist_user_message(
@@ -765,7 +765,7 @@ async def _resolve_context_refs(
         resolution = await resolve_entities(context_refs, db=await get_database())
         return ContextResolutionOutcome(resolution.entities, resolution.unavailable, [])
     except Exception as e:  # noqa: BLE001 — non-fatal; entity resolution can fail for many reasons
-        logger.warning(f"{failure_label} failed (non-fatal): {e}")
+        logger.warning(f"{failure_label} failed (non-fatal): {type(e).__name__}")
         return ContextResolutionOutcome(
             [],
             _all_context_refs_unavailable(context_refs, "error"),
@@ -811,7 +811,7 @@ async def search_knowledge_bases_best_effort(
         # selected. The agent's own configured KBs degrade just as silently
         # as an explicit request.knowledge_bases selection — without the
         # warning the model answers confidently with no retrieval.
-        logger.warning(f"{failure_label} failed (non-fatal): {e}")
+        logger.warning(f"{failure_label} failed (non-fatal): {type(e).__name__}")
         return KnowledgeSearchOutcome(
             None,
             [

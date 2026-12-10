@@ -39,7 +39,7 @@ from typing import Any, TypedDict
 import aiohttp
 
 from framework.logging.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
+from framework.security.redaction import exception_log_data, redact_text
 from framework.security.url_safety import PublicNetworkResolver
 
 logger = get_logger()
@@ -350,7 +350,11 @@ async def _warm_single_provider(client: Any, url: str, provider: str) -> None:
         await client.head(url, timeout=5.0)
         logger.info(f"Prewarmed {provider} connection")
     except Exception as e:  # noqa: BLE001 — prewarm is best-effort
-        logger.debug(f"Prewarm failed for {provider} ({url}): {e}")
+        logger.debug(
+            "Provider connection prewarm failed",
+            event="llm.http.prewarm_failed",
+            data={"provider": provider, "url": url, **exception_log_data(e)},
+        )
 
 
 async def prewarm_provider_connections(
@@ -446,7 +450,11 @@ async def close_shared_http_client() -> None:
     try:
         await pool.client.aclose()
     except Exception as e:  # noqa: BLE001 — tolerate any close error
-        logger.debug(f"Shared HTTP client close raised: {e}")
+        logger.debug(
+            "Shared HTTP client close raised",
+            event="llm.http.shared_client_close_failed",
+            data=exception_log_data(e),
+        )
     finally:
         # LiteLLM caches AsyncOpenAI instances constructed with
         # ``aclient_session``. Clearing only the module-level handle is not
@@ -459,7 +467,11 @@ async def close_shared_http_client() -> None:
                     cache.flush_cache()
                     logger.info("Cleared LiteLLM in-memory client cache during shared HTTP client shutdown")
                 except Exception as e:  # noqa: BLE001 — cache cleanup must not block shutdown
-                    logger.debug(f"Could not clear LiteLLM in-memory client cache: {e}")
+                    logger.debug(
+                        "Could not clear LiteLLM in-memory client cache",
+                        event="llm.http.litellm_client_cache_clear_failed",
+                        data=exception_log_data(e),
+                    )
         pool.client = None
         # The Responses handler is a wrapper over the httpx just closed;
         # dropping it here is the whole cleanup (closing it again would
@@ -469,7 +481,11 @@ async def close_shared_http_client() -> None:
             try:
                 pool.litellm_module.aclient_session = None
             except Exception as e:  # noqa: BLE001 — best-effort clear
-                logger.debug(f"Could not clear litellm.aclient_session: {e}")
+                logger.debug(
+                    "Could not clear litellm.aclient_session",
+                    event="llm.http.litellm_session_clear_failed",
+                    data=exception_log_data(e),
+                )
             pool.litellm_module = None
 
 

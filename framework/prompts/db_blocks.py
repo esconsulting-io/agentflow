@@ -17,6 +17,7 @@ from framework.prompts.block_registry import (
 from framework.prompts.configuration import validate_prompt_block_ids
 from framework.prompts.metadata_overrides import prompt_block_registrations_with_overrides
 from framework.prompts.runtime_blocks import configured_dynamic_block_names
+from framework.security.redaction import exception_log_data
 from framework.services.catalog_scope_policy import can_read_catalog_owner
 
 logger = get_logger()
@@ -105,8 +106,9 @@ async def load_db_prompt_blocks(
         )
     except Exception as exc:  # noqa: BLE001 - caller decides whether row-load failure aborts the turn
         logger.warning(
-            f"Failed to load DB-backed prompt blocks for agent {agent_name!r}: {exc}",
+            "Failed to load DB-backed prompt blocks",
             event="prompt.db_blocks.load_failed",
+            data={"agent_name": agent_name, **exception_log_data(exc)},
         )
         raise PromptBlockRowsLoadError("Failed to load DB-backed prompt blocks") from exc
 

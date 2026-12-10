@@ -8,12 +8,11 @@ import time
 from typing import Any
 import uuid
 
-from fastapi import HTTPException
-
 from config import settings
 from config.settings import production_like_environment
 from framework.logging.enhanced_logger import get_logger
 from framework.observability import metrics
+from framework.security.redaction import exception_log_data
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.redis_pool import get_shared_redis
 
@@ -203,7 +202,11 @@ async def _release_distributed_sse_slot(lease_token: _SSELeaseToken) -> bool:
     try:
         await redis.zrem(key, lease_id)
     except Exception as exc:  # noqa: BLE001 — caller may need to fail closed
-        logger.warning(f"Distributed SSE slot release failed: {exc}", event="sse.distributed_slot_release_failed")
+        logger.warning(
+            "Distributed SSE slot release failed",
+            event="sse.distributed_slot_release_failed",
+            data=exception_log_data(exc),
+        )
         return False
     try:
         active_count = int(await redis.zcard(key))
@@ -213,7 +216,9 @@ async def _release_distributed_sse_slot(lease_token: _SSELeaseToken) -> bool:
             await redis.expire(key, _DISTRIBUTED_SSE_SLOT_TTL_SECONDS)
     except Exception as exc:  # noqa: BLE001 — stale-lease cleanup is the backstop
         logger.warning(
-            f"Distributed SSE slot cleanup failed after release: {exc}", event="sse.distributed_slot_cleanup_failed"
+            "Distributed SSE slot cleanup failed after release",
+            event="sse.distributed_slot_cleanup_failed",
+            data=exception_log_data(exc),
         )
     return True
 
@@ -311,14 +316,3 @@ async def try_acquire_sse_slot(
         semaphore=acquired_semaphore,
         distributed_tokens=lease_ids or (),
     )
-
-
-async def acquire_sse_slot_or_503(
-    *,
-    tenant_id: str | None,
-    user_id: str | None,
-) -> SseSlotLease:
-    lease = await try_acquire_sse_slot(tenant_id=tenant_id, user_id=user_id)
-    if lease is None:
-        raise HTTPException(status_code=503, detail="Server at streaming capacity", headers={"Retry-After": "1"})
-    return lease

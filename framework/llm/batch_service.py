@@ -12,7 +12,7 @@ from framework.cancellation import OperationCancelled
 from framework.llm.reasoning import ReasoningConfig
 from framework.llm.utils import parse_batch_json_response
 from framework.logging.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
+from framework.security.redaction import exception_log_data, redact_text
 
 logger = get_logger()
 
@@ -181,7 +181,11 @@ class BatchLLMService:
                     if isinstance(content, str):
                         content = parse_batch_json_response(content)
                 except json.JSONDecodeError as e:
-                    logger.warning(f"Failed to parse JSON response: {e}", event="llm.batch.json_parse_failed")
+                    logger.warning(
+                        "Failed to parse JSON response",
+                        event="llm.batch.json_parse_failed",
+                        data=exception_log_data(e),
+                    )
                     results.append({"success": False, "result": None, "error": f"Invalid JSON response: {e}"})
                     continue
 

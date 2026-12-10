@@ -25,7 +25,7 @@ from typing import Any, Literal, TypeVar
 
 from framework.logging.enhanced_logger import get_logger
 from framework.mentions.defaults import get_builtin_mention_definitions
-from framework.security.redaction import redact_text
+from framework.security.redaction import exception_log_data, redact_text
 from framework.utils.async_tasks import bounded_gather
 
 logger = get_logger()
@@ -252,9 +252,14 @@ async def resolve_entities(refs: list[dict[str, Any]], *, db: Any) -> ContextRef
             ]
         except (KeyError, ValueError) as exc:
             logger.warning(
-                f"{system} entity resolver returned a malformed entity: {exc}",
+                "Entity resolver returned a malformed entity",
                 event="entity_resolver.unavailable",
-                data={"system": system, "reason": "malformed", "ref_count": len(system_refs)},
+                data={
+                    "system": system,
+                    "reason": "malformed",
+                    "ref_count": len(system_refs),
+                    **exception_log_data(exc),
+                },
             )
             unavailable.extend(UnavailableContextRef.for_ref(ref, "error") for ref in system_refs)
             continue

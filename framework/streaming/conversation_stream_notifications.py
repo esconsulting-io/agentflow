@@ -11,6 +11,7 @@ import inspect
 from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import exception_log_data
 from framework.utils.loop_local import LoopLocal
 from framework.utils.redis_pool import get_blocking_redis, get_shared_redis, redis_key_segment
 
@@ -95,7 +96,11 @@ async def _redis_generation(redis: Any, key: str) -> int | None:
     try:
         value = await redis.get(_redis_counter_key(key))
     except Exception as exc:  # noqa: BLE001 - DB polling remains the source of truth.
-        logger.debug(f"Conversation stream wake generation read failed for {key}: {exc}")
+        logger.debug(
+            "Conversation stream wake generation read failed",
+            event="conversation_stream.wake_generation_read_failed",
+            data={"key": key, **exception_log_data(exc)},
+        )
         return None
     try:
         return int(value or 0)
@@ -175,7 +180,11 @@ async def notify_conversation_streams_changed(
                 )
             await pipeline.execute()
     except Exception as exc:  # noqa: BLE001 - wake delivery should not fail the committed write.
-        logger.debug(f"Conversation stream wake publish failed for {len(keys)} key(s): {exc}")
+        logger.debug(
+            "Conversation stream wake publish failed",
+            event="conversation_stream.wake_publish_failed",
+            data={"key_count": len(keys), **exception_log_data(exc)},
+        )
 
 
 async def wait_for_conversation_stream_change(
@@ -256,7 +265,11 @@ async def _wait_redis(cursor: ConversationStreamWakeCursor, timeout_seconds: flo
             if message is not None:
                 return True
     except Exception as exc:  # noqa: BLE001 - local wait/DB token still protect correctness.
-        logger.debug(f"Conversation stream wake subscribe failed for {cursor.key}: {exc}")
+        logger.debug(
+            "Conversation stream wake subscribe failed",
+            event="conversation_stream.wake_subscribe_failed",
+            data={"key": cursor.key, **exception_log_data(exc)},
+        )
         return False
     finally:
         if pubsub is not None:

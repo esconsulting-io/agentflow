@@ -66,6 +66,7 @@ from framework.knowledge.upload_staging import (
 )
 from framework.llm.litellm_service import LLMRateLimitExceeded
 from framework.plugins.contracts import PluginProviderUnavailableError
+from framework.security.redaction import exception_log_data, redact_text
 from framework.services.catalog_draft_service import CatalogDraftError
 from framework.services.catalog_scope_policy import catalog_owner_path
 from framework.services.resource_drafts import ResourceDraftAlreadyCreated
@@ -155,11 +156,23 @@ async def _append_archive_bytes(
         )
     except ZipExtractionError as e:
         if e.detail == INVALID_ZIP_ARCHIVE_DETAIL:
-            logger.warning(f"Failed to process {label}: {e.detail}", event="kb_create.archive.invalid")
+            logger.warning(
+                "Failed to process archive",
+                event="kb_create.archive.invalid",
+                data={
+                    "label": label,
+                    "error_type": type(e).__name__,
+                    "error": redact_text(str(e.detail), max_chars=500),
+                },
+            )
             raise HTTPException(status_code=400, detail="Invalid or unsupported archive") from e
         raise HTTPException(status_code=e.status_code, detail=e.detail) from e
     except OSError as e:
-        logger.warning(f"Failed to process {label}: {e}", event="kb_create.archive.read_failed")
+        logger.warning(
+            "Failed to process archive",
+            event="kb_create.archive.read_failed",
+            data={"label": label, **exception_log_data(e)},
+        )
         raise HTTPException(status_code=400, detail="Invalid or unsupported archive") from e
 
 
@@ -401,8 +414,9 @@ async def _collect_uploaded_files(
                     zip_bytes = await file_obj.read()
                 except OSError as e:
                     logger.warning(
-                        f"Error handling file '{getattr(file_obj, 'filename', 'unknown')}': {e}",
+                        "Error reading uploaded zip file",
                         event="kb_create.upload.zip_read_failed",
+                        data={"filename": getattr(file_obj, "filename", "unknown"), **exception_log_data(e)},
                     )
                     raise HTTPException(
                         status_code=400,
@@ -429,8 +443,9 @@ async def _collect_uploaded_files(
                 data_bytes = await archive.read()
             except OSError as e:
                 logger.warning(
-                    f"Error reading uploaded archive '{getattr(archive, 'filename', 'unknown')}': {e}",
+                    "Error reading uploaded archive",
                     event="kb_create.upload.archive_read_failed",
+                    data={"filename": getattr(archive, "filename", "unknown"), **exception_log_data(e)},
                 )
                 raise HTTPException(status_code=400, detail="Failed to read uploaded archive") from e
 

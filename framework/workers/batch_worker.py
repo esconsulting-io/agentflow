@@ -48,7 +48,7 @@ from framework.knowledge.legacy_extraction_backfill import process_legacy_extrac
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.reembed_job import process_memory_reembed_job
 from framework.observability.metrics import MetricsClient
-from framework.security.redaction import redact_text
+from framework.security.redaction import exception_log_data, redact_text
 from framework.services import (
     agent_lab_recommendation_jobs,
     approval_manager,
@@ -393,10 +393,10 @@ class BatchJobWorker:
                     await self._poll_provider_job(claim)
                 except Exception as exc:  # noqa: BLE001 - one provider job must not stop the others.
                     logger.error(
-                        f"Submitted provider batch job failed in worker polling: {exc}",
+                        "Submitted provider batch job failed in worker polling",
                         event="batch_provider_job_poll_failed",
                         exc_info=True,
-                        data={"job_id": claim.ownership.job_id, "tenant": self.tenant},
+                        data={"job_id": claim.ownership.job_id, "tenant": self.tenant, **exception_log_data(exc)},
                     )
                     _metrics.increment(
                         "worker.batch.provider_jobs_poll_failed",
@@ -588,13 +588,7 @@ class BatchJobWorker:
                 "Batch job failed before dispatch",
                 event="batch_job_predispatch_failed",
                 exc_info=True,
-                data={
-                    "job_id": job_id,
-                    "operation": operation,
-                    "tenant": self.tenant,
-                    "error_type": type(exc).__name__,
-                    "error": redact_text(str(exc), max_chars=500),
-                },
+                data={"job_id": job_id, "operation": operation, "tenant": self.tenant, **exception_log_data(exc)},
             )
             _metrics.increment("worker.batch.jobs_failed", tags=[f"tenant:{self.tenant}", "reason:predispatch"])
             await self._mark_dispatch_failed(job_id, str(exc), claim_generation, on_preclaim_failure)
@@ -617,10 +611,10 @@ class BatchJobWorker:
                 )
         except _DISPATCH_FAILURE_ERRORS as exc:
             logger.error(
-                f"Batch job {job_id} failed in worker dispatch: {exc}",
+                "Batch job failed in worker dispatch",
                 event="batch_job_dispatch_failed",
                 exc_info=True,
-                data={"job_id": job_id, "operation": operation, "tenant": self.tenant},
+                data={"job_id": job_id, "operation": operation, "tenant": self.tenant, **exception_log_data(exc)},
             )
             _metrics.increment("worker.batch.jobs_failed", tags=[f"tenant:{self.tenant}", "reason:error"])
             await self._mark_dispatch_failed(job_id, str(exc), claim_generation, on_preclaim_failure)

@@ -678,7 +678,7 @@ def test_timeline_does_not_warn_for_missing_metrics_while_root_run_is_open(monke
 
 
 def test_timeline_warns_for_missing_metrics_after_root_run_is_terminal(monkeypatch):
-    warnings: list[str] = []
+    warnings: list[tuple[str, dict]] = []
     started_at = utc_now_aware()
     parts = [
         _part("user", 0, part_id="message_complete", content="Do the thing", started_at=started_at),
@@ -696,14 +696,23 @@ def test_timeline_warns_for_missing_metrics_after_root_run_is_terminal(monkeypat
     )
     monkeypatch.setattr(
         "framework.services.timeline_service.logger.warning",
-        lambda message, **_kwargs: warnings.append(str(message)),
+        lambda message, **kwargs: warnings.append((str(message), kwargs)),
     )
 
     _build_timeline_from_parts(parts=parts, metrics=[], runs=[run])
 
     assert warnings == [
-        "Missing execution metric for assistant turn (call_id=agent_complete): "
-        "Missing execution metric for assistant message metadata (call_id=agent_complete)"
+        (
+            "Missing execution metric for assistant turn",
+            {
+                "event": "timeline.execution_metric.missing",
+                "data": {
+                    "root_call_id": "agent_complete",
+                    "error_type": "ValueError",
+                    "error": "Missing execution metric for assistant message metadata (call_id=agent_complete)",
+                },
+            },
+        )
     ]
 
 

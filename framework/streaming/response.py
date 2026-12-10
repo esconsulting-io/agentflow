@@ -15,6 +15,7 @@ from framework import cancellation
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import Event
 from framework.observability.metrics import MetricsClient as _SSEMetrics
+from framework.security.redaction import exception_log_data
 from framework.services.artifact_draft_projection import LiveDraftWithholder
 from framework.streaming.capacity import SseSlotLease
 from framework.streaming.event_json import create_error_event, event_to_public_dict, is_trace_phase_event
@@ -196,9 +197,9 @@ class _SseEventStream:
             logger.info(f"Cancelled agent execution {root_call_id} on client disconnect")
         except (ValueError, TypeError, RuntimeError) as exc:
             logger.warning(
-                f"SSE disconnect could not cancel root call: {exc}",
+                "SSE disconnect could not cancel root call",
                 event="sse.disconnect_cancel_failed",
-                data={"root_call_id": root_call_id},
+                data={"root_call_id": root_call_id, **exception_log_data(exc)},
             )
 
     def _record_emitted_seq(self, value: Any) -> None:
@@ -217,7 +218,11 @@ class _SseEventStream:
             self.sse_metrics = _SSEMetrics.get()
             self._record_sse_metric("increment", "sse.connections_opened")
         except Exception as metrics_exc:  # noqa: BLE001 — metrics must never affect stream cleanup
-            logger.debug(f"SSE metrics unavailable: {metrics_exc}")
+            logger.debug(
+                "SSE metrics unavailable",
+                event="sse.metrics_unavailable",
+                data=exception_log_data(metrics_exc),
+            )
 
     async def _pump_events(self, queue: asyncio.Queue[Any]) -> None:
         try:
@@ -356,7 +361,12 @@ class _SseEventStream:
             await self._handle_stream_disconnect()
             raise
         except Exception as e:
-            logger.error(f"Error in SSE event stream: {e}", exc_info=True, event="sse.stream_failed")
+            logger.error(
+                "Error in SSE event stream",
+                exc_info=True,
+                event="sse.stream_failed",
+                data={"root_call_id": self.last_root_call_id, **exception_log_data(e)},
+            )
             self._record_sse_metric("increment", "sse.disconnects", tags=["reason:error"])
 
             # Send standardized error event using the tracked root call_id so the

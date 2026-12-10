@@ -41,6 +41,7 @@ from framework.llm.usage_helpers import embedding_input_cost_per_token
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import RetryStrategy
 from framework.observability.metrics import safe_increment
+from framework.security.redaction import exception_log_data
 from framework.services.tenant_llm_service import (
     ResolvedLiteLLMCredentials,
     ResolvedTenantModel,
@@ -278,9 +279,9 @@ class LiteLLMEmbedder:
             if success or provider_outcome_uncertain:
                 raise LLMUsageAccountingError("Embedding usage could not be durably recorded") from exc
             logger.warning(
-                f"Failed embedding attempt could not be recorded (non-fatal): {exc}",
+                "Failed embedding attempt could not be recorded (non-fatal)",
                 event="embedding.usage_recording_failed",
-                data={"model": resolved_model, "tenant": tenant_id},
+                data={"model": resolved_model, "tenant": tenant_id, **exception_log_data(exc)},
             )
 
     async def embed_documents(self, documents: list[str], batch_size: int = 256) -> list[list[float]]:
@@ -355,7 +356,12 @@ class LiteLLMEmbedder:
             # Timeout) and framework budget errors (BudgetLimitReached etc.,
             # which subclass RuntimeError) must reach the caller unchanged.
             # Transient errors were already retried per batch in _embed_batch.
-            logger.error(f"LiteLLM embedding failed: {e}", event="kb.embed.failed", exc_info=True)
+            logger.error(
+                "LiteLLM embedding failed",
+                event="kb.embed.failed",
+                data={"model": self.model, **exception_log_data(e)},
+                exc_info=True,
+            )
             if is_litellm_exception(e):
                 raise
             raise RuntimeError(f"Failed to generate embeddings with {self.model}: {e}") from e
@@ -615,7 +621,12 @@ class LiteLLMEmbedder:
         except RuntimeError:
             raise  # BYOK / budget errors must reach the caller
         except Exception as e:
-            logger.error(f"LiteLLM query embedding failed: {e}", event="kb.embed.query_failed", exc_info=True)
+            logger.error(
+                "LiteLLM query embedding failed",
+                event="kb.embed.query_failed",
+                data={"model": self.model, **exception_log_data(e)},
+                exc_info=True,
+            )
             if is_litellm_exception(e):
                 raise
             raise RuntimeError(f"Failed to embed query with {self.model}: {e}") from e
@@ -699,12 +710,16 @@ class LiteLLMEmbedder:
         except Exception as e:  # noqa: BLE001 — degrade to per-query on ordinary batched-call failures
             if is_litellm_exception(e):
                 logger.error(
-                    f"LiteLLM batched query embedding failed: {e}", event="kb.embed.batch_failed", exc_info=True
+                    "LiteLLM batched query embedding failed",
+                    event="kb.embed.batch_failed",
+                    data={"model": self.model, **exception_log_data(e)},
+                    exc_info=True,
                 )
                 raise
             logger.warning(
-                f"Batched query embedding failed ({self.model}); falling back to per-query: {e}",
+                "Batched query embedding failed; falling back to per-query",
                 event="kb.embed.batch_fallback",
+                data={"model": self.model, **exception_log_data(e)},
             )
             fallback_results = await bounded_gather(
                 *(

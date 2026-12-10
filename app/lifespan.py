@@ -40,6 +40,7 @@ from framework.llm.provider_metadata_http import close_provider_metadata_client
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp.session_pool import close_mcp_sessions
 from framework.observability.backend import start_observability
+from framework.security.redaction import exception_log_data
 from framework.services import ServiceRegistry
 from framework.services.approval_manager import get_approval_manager
 from framework.services.outbox_service import OutboxQueue
@@ -344,8 +345,9 @@ async def lifespan(app: FastAPI):
             await shutdown_tool_pools(timeout=SHUTDOWN_TASK_TIMEOUT)
         except Exception as tool_pool_error:  # noqa: BLE001 — shutdown must not raise
             logger.error(
-                f"Error shutting down tool threadpools: {tool_pool_error}",
+                "Error shutting down tool threadpools",
                 event="lifespan.shutdown.tool_threadpools_failed",
+                data=exception_log_data(tool_pool_error),
                 exc_info=True,
             )
 
@@ -370,8 +372,9 @@ async def lifespan(app: FastAPI):
             await _cleanup_services()
         except Exception as cleanup_error:
             logger.error(
-                f"Error during shutdown cleanup: {cleanup_error}",
+                "Error during shutdown cleanup",
                 event="lifespan.shutdown.cleanup_failed",
+                data=exception_log_data(cleanup_error),
                 exc_info=True,
             )
 
@@ -380,8 +383,9 @@ async def lifespan(app: FastAPI):
             await close_llm_counter_redis()
         except Exception as redis_close_error:  # noqa: BLE001 — shutdown must not raise
             logger.error(
-                f"Error closing LiteLLM Redis clients: {redis_close_error}",
+                "Error closing LiteLLM Redis clients",
                 event="lifespan.shutdown.litellm_redis_close_failed",
+                data=exception_log_data(redis_close_error),
                 exc_info=True,
             )
 
@@ -395,8 +399,9 @@ async def lifespan(app: FastAPI):
             await _close_shared_http_client()
         except Exception as http_close_error:  # noqa: BLE001 — shutdown must not raise
             logger.error(
-                f"Error closing shared HTTP client: {http_close_error}",
+                "Error closing shared HTTP client",
                 event="lifespan.shutdown.http_client_close_failed",
+                data=exception_log_data(http_close_error),
                 exc_info=True,
             )
 
@@ -439,7 +444,10 @@ async def _cleanup_knowledge_bases():
         logger.debug("Knowledge base cleanup completed")
     except Exception as e:
         logger.error(
-            f"Error cleaning up knowledge bases: {e}", event="lifespan.shutdown.kb_cleanup_failed", exc_info=True
+            "Error cleaning up knowledge bases",
+            event="lifespan.shutdown.kb_cleanup_failed",
+            data=exception_log_data(e),
+            exc_info=True,
         )
 
 
@@ -465,23 +473,36 @@ async def _close_shared_http_client() -> None:
         await close_provider_metadata_client()
     except Exception as e:  # noqa: BLE001 — attempt the other independent cleanup owners
         logger.warning(
-            f"Error closing shared model inventory HTTP client: {e}",
+            "Error closing shared model inventory HTTP client",
             event="lifespan.shutdown.model_inventory_client_close_failed",
+            data=exception_log_data(e),
         )
     try:
         await close_shared_http_client()
     except Exception as e:  # noqa: BLE001 — shutdown path must not raise
-        logger.debug(f"Error closing shared LiteLLM HTTP client: {e}")
+        logger.debug(
+            "Error closing shared LiteLLM HTTP client",
+            event="lifespan.shutdown.litellm_http_client_close_failed",
+            data=exception_log_data(e),
+        )
     try:
         if search_web_module := sys.modules.get("framework.integrations.web_search_client"):
             await search_web_module.close_web_search_http_clients()
     except Exception as e:  # noqa: BLE001 — shutdown path must not raise
-        logger.debug(f"Error closing shared web search HTTP client: {e}")
+        logger.debug(
+            "Error closing shared web search HTTP client",
+            event="lifespan.shutdown.web_search_http_client_close_failed",
+            data=exception_log_data(e),
+        )
     try:
         if url_context_module := sys.modules.get("tools.research.url_context"):
             await url_context_module.close_url_context_sessions()
     except Exception as e:  # noqa: BLE001 — shutdown path must not raise
-        logger.debug(f"Error closing shared URL context sessions: {e}")
+        logger.debug(
+            "Error closing shared URL context sessions",
+            event="lifespan.shutdown.url_context_sessions_close_failed",
+            data=exception_log_data(e),
+        )
 
 
 def _get_all_tenant_names() -> set[str]:
@@ -866,8 +887,9 @@ async def _cleanup_services():
                         service.cleanup()
             except Exception as service_error:
                 logger.error(
-                    f"Error cleaning up service '{service_name}': {service_error}",
+                    "Error cleaning up service",
                     event="lifespan.shutdown.service_cleanup_failed",
+                    data={"service_name": service_name, **exception_log_data(service_error)},
                     exc_info=True,
                 )
 
@@ -875,5 +897,8 @@ async def _cleanup_services():
         logger.debug("Service cleanup completed")
     except Exception as e:
         logger.error(
-            f"Error cleaning up services: {e}", event="lifespan.shutdown.services_cleanup_failed", exc_info=True
+            "Error cleaning up services",
+            event="lifespan.shutdown.services_cleanup_failed",
+            data=exception_log_data(e),
+            exc_info=True,
         )

@@ -284,9 +284,9 @@ class _ConversationPartsMixin(ConversationPartsHost):
             encoded = encode_trace_phase_payload(payload.payload)
         except (OSError, TypeError, ValueError) as exc:
             logger.error(
-                f"Failed to encode trace phase payload for part {payload.part_id}: {exc}",
+                "Failed to encode trace phase payload",
                 event="trace_phase_payload.encode_failed",
-                data={"part_id": payload.part_id, "error": str(exc)},
+                data={"part_id": payload.part_id, "error_type": type(exc).__name__},
             )
             raise ValueError("trace phase payload must be JSON-serializable") from exc
 
@@ -432,9 +432,9 @@ class _ConversationPartsMixin(ConversationPartsHost):
                 )
             except (OSError, ValueError, TypeError) as exc:
                 logger.warning(
-                    f"Failed to hydrate compressed trace phase payload for part_id={part_id}: {exc}",
+                    "Failed to hydrate compressed trace phase payload",
                     event="trace_phase_payload.hydrate_failed",
-                    data={"part_id": part_id, "error": str(exc)},
+                    data={"part_id": part_id, "error_type": type(exc).__name__},
                 )
 
         if not payloads_by_part_id:
@@ -621,7 +621,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
             # outbox handler so the row DELETEs cleanly. DEBUG, not ERROR
             # — a per-row stack trace flooded logs whenever a crashed
             # stream left behind dead outbox rows.
-            logger.debug(f"Integrity error creating conversation part {part.id}: {e}")
+            logger.debug(f"Integrity error creating conversation part {part.id}: {type(e).__name__}")
             raise
         except SQLAlchemyError as e:
             e.add_note(f"Failed to create conversation part {part.id}")
@@ -680,7 +680,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
             await notify_conversation_stream_changed(part.conversation_id)
             return created
         except IntegrityError as e:
-            logger.debug(f"Integrity error creating conversation part {part.id} with attachments: {e}")
+            logger.debug(f"Integrity error creating conversation part {part.id} with attachments: {type(e).__name__}")
             raise
         except AttachmentLinkingError:
             raise

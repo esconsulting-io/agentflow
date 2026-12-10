@@ -54,7 +54,7 @@ RULES = [
     Rule(
         id="ERR-4/exception-text-log",
         title="caught exception text interpolated into a log message",
-        mode="ratchet",
+        mode="block",
         detector=Visitor(_once_per_line(log_leaks)),
         fixtures="err_4_exception_text_log",
         fix=(

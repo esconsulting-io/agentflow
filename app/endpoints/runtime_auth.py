@@ -31,6 +31,7 @@ from framework.plugins.contracts import (
     ScopeRef,
 )
 from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
+from framework.security.redaction import exception_log_data
 from framework.services import runtime_session_service as runtime_sessions
 from framework.services.scoped_config_effective_service import (
     ScopedConfigEffectiveService,
@@ -177,7 +178,10 @@ async def _authenticate_runtime_principal(
         if _looks_like_provider_configuration_error(exc):
             raise _http_unavailable_from_provider_error(exc) from exc
         logger.warning(
-            f"Runtime authentication failed: {exc}", event="runtime_auth.authenticate.rejected", exc_info=True
+            "Runtime authentication failed",
+            event="runtime_auth.authenticate.rejected",
+            data=exception_log_data(exc),
+            exc_info=True,
         )
         raise auth_rejection(
             exc,
@@ -185,7 +189,12 @@ async def _authenticate_runtime_principal(
             detail="Runtime authentication failed.",
         ) from exc
     except Exception as exc:
-        logger.warning(f"Runtime authentication failed: {exc}", event="runtime_auth.authenticate.failed", exc_info=True)
+        logger.warning(
+            "Runtime authentication failed",
+            event="runtime_auth.authenticate.failed",
+            data=exception_log_data(exc),
+            exc_info=True,
+        )
         raise auth_rejection(
             exc,
             status_code=status.HTTP_401_UNAUTHORIZED,

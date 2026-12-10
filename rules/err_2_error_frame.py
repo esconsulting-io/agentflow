@@ -22,7 +22,7 @@ def check(file: SourceFile):
 RULE = Rule(
     id="ERR-2/error-frame",
     title='hand-built {"type": "error"} stream frame',
-    mode="ratchet",
+    mode="block",
     detector=Visitor(check),
     scope=PRODUCTION.but(exclude=["framework/streaming/event_json.py"]),
     fix=(

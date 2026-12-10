@@ -42,6 +42,7 @@ from framework.llm.reasoning import background_reasoning_for_model
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
+from framework.security.redaction import exception_log_data
 from framework.security.url_safety import (
     URL_MAX_REDIRECTS,
     URL_MAX_RESPONSE_BYTES,
@@ -599,9 +600,9 @@ async def suggest_brand_profile_from_url(url: str) -> WebsiteSuggestion:
         )
     except Exception as exc:  # noqa: BLE001 - log provider/parsing failures, then preserve caller behavior
         logger.warning(
-            f"Brand profile LLM extraction failed for {final_url}: {exc}",
+            "Brand profile LLM extraction failed",
             event="website_to_brand.llm_extract.failed",
-            data={"url": final_url, "error_type": type(exc).__name__},
+            data={"url": final_url, **exception_log_data(exc)},
         )
         raise
 
@@ -1462,16 +1463,16 @@ async def _fetch_stylesheet_text(
         )
     except (UnsafeUrlError, aiohttp.ClientError, asyncio.TimeoutError) as exc:
         logger.info(
-            f"Stylesheet skipped during brand autofill: {exc}",
+            "Stylesheet skipped during brand autofill",
             event="website_to_brand.stylesheet_skipped",
-            data={"url": url, "error_type": type(exc).__name__},
+            data={"url": url, **exception_log_data(exc)},
         )
         return None
     except Exception as exc:  # noqa: BLE001 - stylesheet fetching is best-effort evidence gathering
         logger.warning(
-            f"Stylesheet skipped during brand autofill after unexpected fetch error: {exc}",
+            "Stylesheet skipped during brand autofill after unexpected fetch error",
             event="website_to_brand.stylesheet_skipped",
-            data={"url": url, "error_type": type(exc).__name__},
+            data={"url": url, **exception_log_data(exc)},
         )
         return None
     return response.text
@@ -1625,9 +1626,9 @@ async def _fetch_brand_search_context(*, company_information: CompanyInformation
         context = _format_search_context(result)
     except Exception as exc:  # noqa: BLE001 - search is optional enrichment
         logger.info(
-            f"Brand web-search enrichment skipped: {exc}",
+            "Brand web-search enrichment skipped",
             event="website_to_brand.search_context_skipped",
-            data={"error": str(exc), "source_url": company_information.source_url},
+            data={"source_url": company_information.source_url, **exception_log_data(exc)},
         )
         return None
 

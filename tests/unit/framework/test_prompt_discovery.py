@@ -217,14 +217,20 @@ def test_non_raising_discovery_logs_errors(tmp_path: Path, monkeypatch: pytest.M
 
     from framework.prompts import discovery
 
-    warnings: list[str] = []
-    monkeypatch.setattr(discovery.logger, "warning", lambda message, **_kwargs: warnings.append(message))
+    warnings: list[tuple[str, dict]] = []
+    monkeypatch.setattr(discovery.logger, "warning", lambda message, **kwargs: warnings.append((message, kwargs)))
 
     result = discovery.discover_prompts(tmp_path, raise_on_failure=False)
 
     assert result.static == []
     assert any("Unexpected frontmatter fields" in msg for msg in result.errors.values())
-    assert any("Failed to load prompt at" in message for message in warnings)
+    assert any(
+        message == "Failed to load prompt"
+        and kwargs["event"] == "prompt.discovery.load_failed"
+        and kwargs["data"]["folder"] in result.errors
+        and "Unexpected frontmatter fields" in kwargs["data"]["error"]
+        for message, kwargs in warnings
+    )
 
 
 def test_underscore_folder_is_skipped(tmp_path: Path):

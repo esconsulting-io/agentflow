@@ -2292,10 +2292,10 @@ class GoalService:
             await GoalService._add_goal_completed_system_event(goal)
         except Exception as exc:  # noqa: BLE001 - completion already committed; do not fail checkpoint
             logger.error(
-                f"Failed to persist goal completion event for goal {goal.id}: {exc}",
+                "Failed to persist goal completion event",
                 exc_info=True,
                 event="goal_completion_event_failed",
-                data={"goal_id": goal.id, "conversation_id": goal.conversation_id},
+                data={"goal_id": goal.id, "conversation_id": goal.conversation_id, "error_type": type(exc).__name__},
             )
 
     @staticmethod

@@ -15,6 +15,7 @@ from framework.database.base import (
     ConversationMarkerData,
 )
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import exception_log_data
 from framework.utils.datetime_utils import utc_now_aware
 
 logger = get_logger()
@@ -149,9 +150,10 @@ def _artifact_preview(summarizer_name: str | None, content: Any) -> dict[str, An
         preview = get_summarizer(summarizer_name)(content)
     except Exception as e:  # noqa: BLE001 - preview is marker decoration only
         logger.warning(
-            f"Failed to summarize review artifact {summarizer_name!r}: {e}",
+            "Failed to summarize review artifact",
             exc_info=True,
             event="artifact.review.summarize_failed",
+            data={"summarizer": summarizer_name, **exception_log_data(e)},
         )
         return None
     return preview if isinstance(preview, dict) else None

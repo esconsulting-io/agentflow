@@ -22,6 +22,7 @@ from framework.error_codes import ErrorCode
 from framework.first_party import BRAND_MODULE, first_party_enabled
 from framework.first_party.brand import BrandUnavailableError
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import exception_log_data
 from framework.security.url_safety import UnsafeUrlError
 from framework.services.brand_profile_service import (
     get_brand_profile,
@@ -206,9 +207,9 @@ async def regenerate_brand_profile_endpoint(
         raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from None
     except Exception as exc:  # noqa: BLE001 — surface upstream HTTP / parser failures as 502
         logger.warning(
-            f"Brand regenerate failed: {exc}",
+            "Brand regenerate failed",
             event="brand_profile.regenerate.failed",
-            data={"error": str(exc)},
+            data=exception_log_data(exc),
         )
         raise ApiError(502, ErrorCode.SERVER_ERROR, "Could not regenerate brand profile.") from None
 

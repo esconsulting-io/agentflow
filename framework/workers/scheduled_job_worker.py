@@ -23,6 +23,7 @@ from framework.database.connection import get_async_session, tenant_context
 from framework.database.queue_claim import skip_locked_claim
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import MetricsClient
+from framework.security.redaction import exception_log_data
 from framework.utils.scheduled_job_time import calculate_next_run
 
 logger = get_logger()
@@ -449,9 +450,14 @@ async def poll_tenant(tenant_id: str, *, lane: ScheduledJobLane = ScheduledJobLa
                 error_msg = str(e)
                 result = None
                 logger.error(
-                    f"Scheduled job {job_type} failed (tenant {tenant_id}, key {execution_key}): {e}",
+                    "Scheduled job handler failed",
                     event="worker.scheduled.handler_failed",
-                    data={"tenant_id": tenant_id, "job_type": job_type, "execution_key": execution_key},
+                    data={
+                        "tenant_id": tenant_id,
+                        "job_type": job_type,
+                        "execution_key": execution_key,
+                        **exception_log_data(e),
+                    },
                     exc_info=True,
                 )
 

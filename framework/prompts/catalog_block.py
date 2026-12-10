@@ -24,6 +24,7 @@ from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.prompts.block_registry import PromptBlockEmpty, SkipPromptBlockCache
+from framework.security.redaction import exception_log_data
 from framework.utils.prompt_read_budget import prompt_database_read
 
 logger = get_logger()
@@ -152,9 +153,9 @@ async def render_catalog_block(
     except Exception as e:  # noqa: BLE001 — block must render even if the DB is partial/unavailable
         safe_increment("prompt_block.catalog_fetch_failed", tags=[f"resource:{resource_label}"])
         logger.warning(
-            f"Prompt catalog fetch failed for {resource_label}; rendering without it: {e}",
+            "Prompt catalog fetch failed; rendering without it",
             event="prompt_block.catalog_fetch_failed",
-            data={"resource": resource_label, "agent_id": agent_id},
+            data={"resource": resource_label, "agent_id": agent_id, **exception_log_data(e)},
         )
         raise SkipPromptBlockCache("", reason=f"{resource_label} catalog fetch failed") from e
     if runtime_resource_type is not None:

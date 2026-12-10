@@ -11,6 +11,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from config.master_key import master_key_bytes
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import exception_log_data
 
 logger = get_logger()
 
@@ -88,7 +89,11 @@ class EncryptionService:
         try:
             data = json.loads(encrypted_json)
         except json.JSONDecodeError as e:
-            logger.error(f"Invalid JSON format in encrypted data: {e}", event="encryption.decrypt.invalid_json")
+            logger.error(
+                "Invalid JSON format in encrypted data",
+                event="encryption.decrypt.invalid_json",
+                data=exception_log_data(e),
+            )
             raise ValueError("Invalid encrypted data format: not valid JSON") from e
 
         if "nonce" not in data or "ciphertext" not in data:
@@ -99,7 +104,11 @@ class EncryptionService:
             nonce = b64decode(data["nonce"])
             ciphertext = b64decode(data["ciphertext"])
         except (binascii.Error, ValueError) as e:
-            logger.error(f"Invalid base64 encoding in encrypted data: {e}", event="encryption.decrypt.invalid_base64")
+            logger.error(
+                "Invalid base64 encoding in encrypted data",
+                event="encryption.decrypt.invalid_base64",
+                data=exception_log_data(e),
+            )
             raise ValueError("Invalid encrypted data format: invalid base64 encoding") from e
 
         try:

@@ -58,6 +58,7 @@ from framework.observability.usage_context import RESERVED_USAGE_AGENT_NAMES
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.prompts.catalog import build_agent_prompt_block_catalog, default_prompt_block_ids, prompt_block_snapshots
 from framework.prompts.configuration import validate_prompt_block_ids
+from framework.security.redaction import exception_log_data
 from framework.services import brand_profile_service
 from framework.services.agent_tool_requirements import sync_agent_tool_requirements
 from framework.services.brand_profile_service import validate_brand_rendering
@@ -852,9 +853,9 @@ async def bootstrap_tenant(db: PostgreSQLDatabase) -> BootstrapResult:
             outcomes[step] = await run()
         except Exception as exc:  # noqa: BLE001 - every step failure is re-raised naming the step
             logger.error(
-                f"Tenant bootstrap for '{tenant}' failed at step '{step}': {exc}",
+                "Tenant bootstrap step failed",
                 event="tenant_bootstrap.step_failed",
-                data={"tenant": tenant, "step": step, "error_type": type(exc).__name__},
+                data={"tenant": tenant, "step": step, **exception_log_data(exc)},
             )
             raise TenantBootstrapError(tenant, step, exc) from exc
 

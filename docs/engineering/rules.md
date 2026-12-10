@@ -59,11 +59,11 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [ERR-1/error-code-header-read](#err_1_error_code_header_read) | X-AgentFlow-Error-Code read as input | block | visitor |
 | [ERR-1/generic-code](#err_1_generic_code) | error raised without a specific error code | ratchet | visitor |
 | [ERR-1/HTTPException](#err_1_httpexception) | new HTTPException | ratchet | visitor |
-| [ERR-2/error-frame](#err_2_error_frame) | hand-built {"type": "error"} stream frame | ratchet | visitor |
-| [ERR-3/http-error-below-app](#err_3_http_error_below_app) | HTTP error built below the app layer | ratchet | visitor |
+| [ERR-2/error-frame](#err_2_error_frame) | hand-built {"type": "error"} stream frame | block | visitor |
+| [ERR-3/http-error-below-app](#err_3_http_error_below_app) | HTTP error built below the app layer | block | visitor |
 | [ERR-4/engine-hide-parameters](#err_4_engine_hide_parameters) | database engine that puts bound parameters in exception text | block | visitor |
 | [ERR-4/exception-text-response](#err_4_exception_text_response) | caught exception text in an error response | ratchet | visitor |
-| [ERR-4/exception-text-log](#err_4_exception_text_log) | caught exception text interpolated into a log message | ratchet | visitor |
+| [ERR-4/exception-text-log](#err_4_exception_text_log) | caught exception text interpolated into a log message | block | visitor |
 | [ERR-5/broad-catch-4xx](#err_5_broad_catch_4xx) | broad except turns any failure into a 4xx | block | visitor |
 | [ERR-5/broad-catch-no-traceback](#err_5_broad_catch_no_traceback) | broad except that neither re-raises nor logs a traceback | ratchet | visitor |
 | [LAYER-1/cold-imports](#layer_1_cold_imports) | module fails to import cold, or joins an import cycle | external | external |
@@ -2710,10 +2710,10 @@ def get(agent_id: str, agents: dict):
 
 ## ERR-2/error-frame: hand-built {"type": "error"} stream frame
 
-- Mode: ratchet
+- Mode: block
 - Detector: visitor in `rules/err_2_error_frame.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/streaming/event_json.py
-- Waiver: `# allow[ERR-2/error-frame:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Waiver: `# allow[ERR-2/error-frame:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Build error frames with `create_error_event(...)` in framework/streaming/event_json.py so live, replayed and saved frames share one redacted, public shape.
 - Good example in the tree: `framework/streaming/event_json.py:230`
 
@@ -2738,10 +2738,10 @@ def on_failure(exc: Exception) -> dict:
 
 ## ERR-3/http-error-below-app: HTTP error built below the app layer
 
-- Mode: ratchet
+- Mode: block
 - Detector: visitor in `rules/err_3_http_error_below_app.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, app/**, main.py
-- Waiver: `# allow[ERR-3/http-error-below-app:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Waiver: `# allow[ERR-3/http-error-below-app:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: Services and framework code are reused by workers, CLIs and other transports that have no HTTP status.
 - Fix: Raise a domain error (framework/domain_errors.py or the module's own error type) and map it to ApiError in an app/ endpoint or exception handler.
 - Good example in the tree: `framework/domain_errors.py:17`
@@ -3018,10 +3018,10 @@ class ProviderError(Exception):
 
 ## ERR-4/exception-text-log: caught exception text interpolated into a log message
 
-- Mode: ratchet
+- Mode: block
 - Detector: visitor in `rules/err_4_exception_text.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# allow[ERR-4/exception-text-log:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Waiver: `# allow[ERR-4/exception-text-log:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: Raw exception text can carry row values, prompts and tokens into log storage, and a message that varies per failure cannot be grouped or alerted on.
 - Fix: Log an authored message with `event=` and put the exception in `data=`: `data={"error_type": type(exc).__name__, "error": redact_text(str(exc), max_chars=500)}`, or pass `exc_info=True`. Or wrap the interpolation in `redact_text(...)`.
 - Good example in the tree: `framework/streaming/response.py:304`

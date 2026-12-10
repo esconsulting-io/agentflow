@@ -19,6 +19,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig
 from framework.models.enums import ExecutionType
 from framework.observability.tracing import start_span
+from framework.security.redaction import exception_log_data
 from framework.services.agent_build_snapshot import AgentBuildSnapshot, load_agent_build_snapshot
 from framework.services.agent_relationship_authority_service import get_active_sub_agent_relationships
 from framework.services.agent_tool_assignment_service import active_tool_authority
@@ -369,8 +370,9 @@ class AgentFactory:
                 rows = result.fetchall()
         except Exception as e:  # noqa: BLE001 — policy hydration must fail closed on infrastructure errors.
             logger.error(
-                f"Failed to load tool catalog approval defaults for agent {agent_id}: {e}",
+                "Failed to load tool catalog approval defaults",
                 event="agent_factory.tool_catalog_policies.load_failed",
+                data={"agent_id": agent_id, **exception_log_data(e)},
             )
             raise RuntimeError(f"Could not hydrate tool catalog approval policy for agent '{agent_id}'") from e
 
@@ -393,7 +395,9 @@ class AgentFactory:
             )
         except Exception as e:  # noqa: BLE001 — policy hydration must fail closed on infrastructure errors.
             logger.error(
-                f"Failed to load tool configs for agent {agent_id}: {e}", event="agent_factory.tool_configs.load_failed"
+                "Failed to load tool configs",
+                event="agent_factory.tool_configs.load_failed",
+                data={"agent_id": agent_id, **exception_log_data(e)},
             )
             raise RuntimeError(f"Could not hydrate assigned tool policy for agent '{agent_id}'") from e
 

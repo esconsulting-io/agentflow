@@ -33,6 +33,7 @@ from framework.prompts.system_context import (
     wrap_turn_context,
 )
 from framework.prompts.utils import xml_attr
+from framework.security.redaction import exception_log_data
 from framework.utils.token_count import count_text_tokens
 from framework.vision.types import VISION_FILE_TYPES
 
@@ -365,9 +366,9 @@ def _group_kb_results(
             chunk, document = build_kb_chunk_model_view(hit)
         except ValueError as exc:
             logger.warning(
-                f"Skipping KB result without a readable chunk: {exc}",
+                "Skipping KB result without a readable chunk",
                 event="context_aggregation.kb_result_skipped",
-                data={"kb_id": kb_id},
+                data={"kb_id": kb_id, **exception_log_data(exc)},
             )
             continue
         result = named_context_block(

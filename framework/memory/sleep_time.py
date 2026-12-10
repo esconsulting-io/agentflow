@@ -71,6 +71,7 @@ from framework.memory.memory_service import (
 )
 from framework.observability.metrics import safe_increment
 from framework.observability.usage_context import agent_usage_attribution, main_agent_usage_attribution
+from framework.security.redaction import exception_log_data
 from framework.services.service_registry import ServiceRegistry
 from framework.services.settings_service import SettingsService
 from framework.services.tenant_llm_service import resolve_task_model
@@ -990,9 +991,14 @@ async def _run_sleep_time_creation(
                 rejected = operations.pop(e.operation_index)
                 rejected_operations += 1
                 logger.warning(
-                    f"Sleep-time dropped a memory operation that broke the shorthand contract: {e}",
+                    "Sleep-time dropped a memory operation that broke the shorthand contract",
                     event="sleep_time.shorthand_operation_rejected",
-                    data={"conversation": conversation_id, "action": rejected.action, "memory_id": rejected.id},
+                    data={
+                        "conversation": conversation_id,
+                        "action": rejected.action,
+                        "memory_id": rejected.id,
+                        **exception_log_data(e),
+                    },
                 )
                 if not operations:
                     outcome("skipped_invariant", level=logging.WARNING, scope_tag=scope_tag, error=repr(str(e)))

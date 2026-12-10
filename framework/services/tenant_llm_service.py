@@ -620,7 +620,7 @@ class TenantLLMService:
             try:
                 self._encryption = get_encryption_service()
             except ValueError as e:
-                logger.warning(f"Encryption service not available: {e}. Tenant-provided API keys will not work.")
+                logger.warning(f"Encryption service unavailable ({type(e).__name__}); tenant API keys will not work.")
                 raise ValueError(
                     "ENCRYPTION_KEY environment variable must be set to use tenant-provided API keys. "
                     "Set ENCRYPTION_KEY to a 64-character hex string (32 bytes)."
@@ -2270,11 +2270,11 @@ class TenantLLMService:
             return self._get_encryption().decrypt(encrypted_api_key)
         except ValueError as e:
             logger.warning(
-                f"Cannot decrypt tenant API key for {tenant_id}/{provider}: {e}. Tenant BYO key cannot be used."
+                f"Cannot decrypt tenant API key for {tenant_id}/{provider} ({type(e).__name__}); BYO key unusable."
             )
             return None
         except (TypeError, RuntimeError) as e:
-            logger.error(f"Failed to decrypt API key for {tenant_id}/{provider}: {e}")
+            logger.error(f"Failed to decrypt API key for {tenant_id}/{provider}: {type(e).__name__}")
             return None
 
     async def _fetch_active_provider_config(
@@ -2341,10 +2341,10 @@ class TenantLLMService:
             decrypted = self._get_encryption().decrypt(encrypted_api_key)
             return decode_bedrock_payload(decrypted)
         except ValueError as e:
-            logger.warning(f"Cannot decrypt tenant Bedrock credentials for {tenant_id}: {e}.")
+            logger.warning(f"Cannot decrypt tenant Bedrock credentials for {tenant_id}: {type(e).__name__}.")
             return None
         except (TypeError, RuntimeError) as e:
-            logger.error(f"Failed to decrypt Bedrock credentials for {tenant_id}: {e}")
+            logger.error(f"Failed to decrypt Bedrock credentials for {tenant_id}: {type(e).__name__}")
             return None
 
     async def get_tenant_bedrock_discovered_model_ids(

@@ -232,7 +232,7 @@ from framework.observability.usage_context import (
     get_usage_principal_id,
     llm_metrics_context,
 )
-from framework.security.redaction import redact_text
+from framework.security.redaction import exception_log_data, redact_text
 from framework.services import llm_request_snapshot_service
 from framework.services.llm_parameter_receipts import dispatched_generation_parameters
 from framework.services.service_registry import ServiceRegistry
@@ -1332,7 +1332,7 @@ async def _close_async_resource(resource: Any) -> None:
                 await maybe_awaitable
         except Exception as exc:  # noqa: BLE001 — closing a finished stream must not mask the caller's outcome
             logger.warning(
-                f"Closing LLM stream resource failed: {exc}",
+                "Closing LLM stream resource failed",
                 event="llm.stream.close_failed",
                 data={"resource_type": type(resource).__name__, "error_type": type(exc).__name__},
             )
@@ -1497,9 +1497,9 @@ class _ManagedStream:
                     # The metrics iterator transfers provider accounting to its
                     # finalizer before propagating cooperative cancellation.
                     pass
-                except Exception as exc:  # noqa: BLE001 - cleanup must continue.
+                except Exception:  # noqa: BLE001 - cleanup must continue.
                     logger.error(
-                        f"Failed to run unstarted LLM stream cleanup callback: {exc}",
+                        "Failed to run unstarted LLM stream cleanup callback",
                         exc_info=True,
                         event="llm.stream_unstarted_close.failed",
                     )
@@ -1579,9 +1579,9 @@ def _emit_llm_histograms_async(
                     client.increment(name, value, tags=tags)
         except Exception as exc:  # noqa: BLE001 — metrics failure must not bubble
             logger.warning(
-                f"LLM metrics emission failed for model {model}: {exc}",
+                "LLM metrics emission failed",
                 event="llm.metrics.emit_failed",
-                data={"model": model, "error_type": type(exc).__name__},
+                data={"model": model, **exception_log_data(exc)},
             )
 
     coro = _emit()
@@ -1911,8 +1911,8 @@ async def _rate_limit_retry_after_from_redis(key: str, fallback: int) -> int:
     r = _require_budget_redis()
     try:
         ttl = int(await r.ttl(key))
-    except Exception as e:  # noqa: BLE001 - retry-after refinement must not break rollback
-        logger.warning(f"Redis LLM rate-limit ttl lookup failed for over-limit key: {e}")
+    except Exception:  # noqa: BLE001 - retry-after refinement must not break rollback
+        logger.warning("Redis LLM rate-limit TTL lookup failed", event="llm.rate_limit.ttl_failed", exc_info=True)
         return fallback
     if ttl > 0:
         return max(1, ttl)
@@ -1985,9 +1985,9 @@ async def _check_llm_rate_limit_for_user(tenant_id: str | None, user_id: str | N
                 await _decrement_rate_limit_counter(key)
             except Exception as cleanup_exc:  # noqa: BLE001 - preserve the original failure
                 logger.error(
-                    f"Failed to roll back Redis rate-limit reservation for key={key}: {cleanup_exc}",
+                    "Failed to roll back Redis rate-limit reservation",
                     event="llm.rate_limit.rollback_failed",
-                    data={"key": key},
+                    data={"key": key, "error_type": type(cleanup_exc).__name__},
                     exc_info=True,
                 )
         raise

@@ -11,6 +11,7 @@ from typing import Any
 
 from framework.first_party.brand import BrandUnavailableError
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import exception_log_data
 
 try:
     import extruct
@@ -55,9 +56,9 @@ def extract_semantic_metadata(html: str, base_url: str) -> dict[str, Any]:
         )
     except Exception as exc:  # noqa: BLE001 - malformed structured data should not block scraping
         logger.info(
-            f"Structured metadata extraction skipped: {exc}",
+            "Structured metadata extraction skipped",
             event="website_to_brand.semantic_metadata_skipped",
-            data={"url": base_url, "error_type": type(exc).__name__},
+            data={"url": base_url, **exception_log_data(exc)},
             exc_info=True,
         )
         return {}

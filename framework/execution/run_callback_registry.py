@@ -19,6 +19,7 @@ from config.settings import settings
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
+from framework.security.redaction import exception_log_data
 from framework.utils.encryption import get_encryption_service
 from framework.utils.redis_pool import get_shared_redis, redis_key_segment
 
@@ -272,4 +273,8 @@ async def clear_legacy_run_callback(run_id: str) -> None:
         redis = await _require_redis()
         await redis.delete(_key(run_id))
     except _REGISTRY_ERRORS as exc:  # the TTL reclaims the key regardless
-        logger.debug(f"Failed to clear completion callback for run {run_id}: {exc}")
+        logger.debug(
+            "Failed to clear completion callback",
+            event="run_callback.clear_failed",
+            data={"run_id": run_id, **exception_log_data(exc)},
+        )

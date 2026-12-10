@@ -22,6 +22,7 @@ from app.endpoints.batch_helpers import MAX_RESULTS_LIMIT, submit_async_operatio
 from app.endpoints.files import UPLOAD_FORMATS_DESCRIPTION, submit_uploaded_batch_file
 from app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_next_offset, legacy_offset
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.sse_admission import acquire_sse_slot_or_503
 from framework.batch.job_listing import JobListPosition, list_jobs
 from framework.batch.job_metadata import parse_metadata_dict
 from framework.batch.job_store import (
@@ -60,8 +61,8 @@ from framework.listing_cursor import (
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.models.legacy_paging import DeprecatedNextOffset, DeprecatedOffset
+from framework.security.redaction import exception_log_data
 from framework.services.conversation_service import ConversationService
-from framework.streaming.capacity import acquire_sse_slot_or_503
 from framework.streaming.response import SSE_RESPONSE, create_sse_response
 
 router = APIRouter(
@@ -291,7 +292,9 @@ async def _active_background_markers_by_job_id(
         )
     except Exception as exc:  # noqa: BLE001 - marker decoration must not make task listing unavailable.
         logger.warning(
-            f"Failed to load background sub-agent task markers: {exc}", event="batch.list.task_markers_load_failed"
+            "Failed to load background sub-agent task markers",
+            event="batch.list.task_markers_load_failed",
+            data=exception_log_data(exc),
         )
         return {}
     priority = {"needs_approval": 0, "needs_reply": 1}

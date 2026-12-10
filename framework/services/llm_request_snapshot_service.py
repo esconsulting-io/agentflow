@@ -49,7 +49,7 @@ from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import MessageRole, normalize_role
 from framework.prompts.context_aggregation import replay_turn_content
-from framework.security.redaction import redact_value
+from framework.security.redaction import exception_log_data, redact_value
 from framework.services.llm_parameter_receipts import retain_parameters
 from framework.services.outbox_handler_names import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
 from framework.services.outbox_service import enqueue_outbox
@@ -292,9 +292,9 @@ async def _rebuild_capture_reason(
         )
     except Exception as exc:  # noqa: BLE001 - a rebuilder fault/timeout must not drop the snapshot
         logger.warning(
-            f"Capture-time rebuild fidelity check failed for conversation_id={conversation_id}: {exc}",
+            "Capture-time rebuild fidelity check failed",
             event="llm_request_snapshot.capture_rebuild_failed",
-            data={"conversation_id": conversation_id, "error": str(exc)},
+            data={"conversation_id": conversation_id, **exception_log_data(exc)},
         )
         return "rebuild_error"
 
@@ -426,7 +426,7 @@ async def record_llm_request_snapshot(
         return True
     except Exception as exc:  # noqa: BLE001 - snapshot telemetry must not break LLM calls
         logger.warning(
-            f"Failed to capture LLM request snapshot for tenant={tenant_id} usage_event_key={usage_event_key}: {exc}",
+            "Failed to capture LLM request snapshot",
             event="llm_request_snapshot.capture_failed",
             data={
                 "tenant": tenant_id,
