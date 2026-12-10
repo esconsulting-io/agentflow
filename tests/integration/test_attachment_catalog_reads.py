@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 import pytest
+import sqlalchemy as sa
 from sqlalchemy import delete, event, update
 
 from app.endpoints import attachments, document_viewer
@@ -144,7 +145,7 @@ async def test_attachment_catalog_bounded_reads_and_fresh_visibility(attachment_
         await list_page(user, agent_id, suffix, conversation_id=conversation_id)
     assert denied.value.status_code == 404
     async with db.async_session_factory() as session:
-        await session.execute(update(Agent).where(Agent.id == agent_id).values(is_active=False))
+        await session.execute(update(Agent).where(Agent.id == agent_id).values(archived_at=sa.func.now()))
         await session.commit()
     with pytest.raises(HTTPException) as inactive:
         await list_page(user, agent_id, suffix)

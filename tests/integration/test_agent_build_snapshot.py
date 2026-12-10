@@ -138,7 +138,7 @@ async def test_snapshot_preserves_shared_edges_and_excludes_inactive_nodes_and_e
                     id=agent_id,
                     name=f"SharedEdges{uuid4().hex}",
                     is_system_agent=False,
-                    is_active=agent_id != inactive,
+                    archived_at=None if agent_id != inactive else datetime.now(UTC),
                     extra_metadata={"policy": {"version": 1}},
                 )
                 for agent_id in ids

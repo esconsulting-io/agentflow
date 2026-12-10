@@ -422,7 +422,7 @@ class SlackIntegrationService:
     ) -> SlackBot:
         async with self._database_for_tenant(tenant_id) as db, write_scope(db, session) as session:
             agent = await session.get(Agent, agent_id)
-            if agent is None or not bool(agent.is_active):
+            if agent is None or not agent.is_live:
                 raise ValueError("Select an active agent in this tenant.")
             bot = await session.get(SlackBot, self.bot_id, with_for_update=True)
             required_scopes = [scope for scope in bot_scopes if scope != "commands" or commands]

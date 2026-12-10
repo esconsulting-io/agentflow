@@ -278,7 +278,7 @@ class TenantToolState:
             system_agent_tool_defaults = extension_contribution_registry.agent_tool_defaults()
 
             async with db.async_session_factory() as session:
-                result = await session.execute(text("SELECT id, name FROM agents WHERE is_active = true"))
+                result = await session.execute(text("SELECT id, name FROM agents WHERE archived_at IS NULL"))
                 agent_name_to_id = {row.name: str(row.id) for row in result.fetchall()}
                 default_consumers_by_tool = {
                     tool_name: {

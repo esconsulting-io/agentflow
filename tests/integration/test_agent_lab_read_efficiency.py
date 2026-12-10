@@ -1,11 +1,12 @@
 """Protect Lab catalog visibility, bounded lane reads and fresh availability on PostgreSQL."""
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 import pytest
+import sqlalchemy as sa
 from sqlalchemy import delete, select, update
 
 from app import agent_lab_sessions
@@ -63,7 +64,7 @@ async def test_lab_catalog_keeps_visibility_and_direct_counts_without_payload_fa
             [
                 Agent(id=parent, name=parent, is_system_agent=False),
                 Agent(id=orphan, name=orphan, is_system_agent=False, extra_metadata={"ui_created": True}),
-                Agent(id=inactive, name=inactive, is_system_agent=False, is_active=False),
+                Agent(id=inactive, name=inactive, is_system_agent=False, archived_at=datetime.now(UTC)),
                 Agent(id=internal, name=internal, is_system_agent=True),
                 Agent(id=text_flag, name=text_flag, is_system_agent=False, extra_metadata={"ui_created": "true"}),
                 *[
@@ -139,7 +140,7 @@ async def test_lab_catalog_keeps_visibility_and_direct_counts_without_payload_fa
         orphan: 0,
     }
     async with db.async_session_factory() as session:
-        await session.execute(update(Agent).where(Agent.id == parent).values(is_active=False))
+        await session.execute(update(Agent).where(Agent.id == parent).values(archived_at=sa.func.now()))
         await session.commit()
     assert await list_available_agent_lab_agent_ids({internal}) == {text_flag, *adopted}
 

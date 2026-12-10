@@ -148,7 +148,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
         session: AsyncSession, current: Agent | None, llm_config: dict[str, Any], is_active: bool
     ) -> None:
         model = llm_config.get("model")
-        if is_active and (current is None or not bool(current.is_active) or model != current.llm_config.get("model")):
+        if is_active and (current is None or not current.is_live or model != current.llm_config.get("model")):
             # Import at the call boundary: tenant routing also imports this catalog.
             from framework.services.tenant_llm_service import (  # noqa: PLC0415  # LAYER-1: services.tenant_llm_service imports framework.database back (cycle)
                 get_tenant_llm_service,
@@ -241,7 +241,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
             },
             created_at=agent.created_at,
             updated_at=agent.updated_at,
-            is_active=agent.is_active,
+            archived_at=None if agent.is_active else utc_now_aware(),
             available=agent.available,
         )
         session.add(db_agent)
@@ -281,7 +281,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
                 agent_name = _validate_agent_name(name)
                 stmt = select(Agent).where(
                     func.lower(Agent.name) == agent_name.lower(),
-                    Agent.is_active,
+                    Agent.live(),
                 )
                 result = await scoped.execute(stmt)
                 db_agent = result.scalar_one_or_none()
@@ -334,7 +334,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
             session,
             db_agent,
             updates.get("llm_config", db_agent.llm_config),
-            updates.get("is_active", db_agent.is_active),
+            updates.get("is_active", db_agent.is_live),
         )
         remember_overrides = admin_settings_update and cast(bool, db_agent.is_system_agent)
         if metadata_patch or remember_overrides:
@@ -349,6 +349,9 @@ class _AgentCatalogMixin(AgentCatalogHost):
             if clear_label:
                 del metadata["label"]
             updates = {**updates, "metadata": metadata}
+        updates = dict(updates)
+        if "is_active" in updates:
+            db_agent.set_live(bool(updates.pop("is_active")))
         self._apply_updates(db_agent, updates)
         retain_agent_definition_change(session, db_agent, before_definition, actor_user_id)
         db_agent.updated_at = utc_now_aware()
@@ -551,7 +554,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
         """Read active names and IDs without hydrating executable agent configuration."""
         async with session_scope(self, session) as scoped:
             rows = await scoped.execute(
-                select(Agent.id, Agent.name).where(Agent.is_active).order_by(desc(Agent.updated_at))
+                select(Agent.id, Agent.name).where(Agent.live()).order_by(desc(Agent.updated_at))
             )
             return [(row.id, row.name) for row in rows]
 
@@ -564,7 +567,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
                 stmt = select(Agent)
 
                 if active_only:
-                    stmt = stmt.where(Agent.is_active)
+                    stmt = stmt.where(Agent.live())
 
                 stmt = stmt.order_by(desc(Agent.updated_at))
                 if limit is not None:
@@ -682,10 +685,12 @@ class _AgentCatalogMixin(AgentCatalogHost):
                     # Keep the policy lock so bootstrap and removal still serialize.
                     # Update existing agent
                     before_definition = agent_definition_document(db_agent)
+                    if agent_data.get("is_active") is not None:
+                        db_agent.set_live(bool(agent_data["is_active"]))
                     self._apply_updates(
                         db_agent,
                         agent_data,
-                        skip_keys={"agent_id", "created_at"},
+                        skip_keys={"agent_id", "created_at", "is_active"},
                         skip_none=True,
                         allow_none_keys=clear_none_keys,
                     )
@@ -724,7 +729,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
                         extra_metadata=agent_data.get("metadata"),
                         created_at=now,
                         updated_at=now,
-                        is_active=agent_data.get("is_active", True),
+                        archived_at=None if agent_data.get("is_active", True) else now,
                     )
                     session.add(db_agent)
                     logger.debug(f"Created agent '{db_agent.name}' (ID: {db_agent.id})")
@@ -814,7 +819,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
                     :assignment_source
                 FROM agents a
                 JOIN tools t ON t.id = CAST(:tool_id AS uuid) AND (t.available = true AND t.archived_at IS NULL)
-                WHERE a.id = ANY(CAST(:agent_ids AS text[])) AND a.is_active = true
+                WHERE a.id = ANY(CAST(:agent_ids AS text[])) AND a.archived_at IS NULL
                 ON CONFLICT (agent_id, tool_id) DO UPDATE SET
                     config = (COALESCE(agent_tools.config, '{}'::jsonb) - 'disabled_reason'
                               - '_managed_by_tool_requirement' - '_user_disabled_before_requirement'
@@ -873,7 +878,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
                             :assignment_source
                         FROM agents a
                         JOIN tools t ON t.id = CAST(:tool_id AS uuid)
-                        WHERE a.id = :agent_id AND a.is_active = true
+                        WHERE a.id = :agent_id AND a.archived_at IS NULL
                         ON CONFLICT (agent_id, tool_id) DO UPDATE SET
                             config = COALESCE(agent_tools.config, '{}'::jsonb) - 'disabled_reason',
                             archived_at = COALESCE(agent_tools.archived_at, CURRENT_TIMESTAMP),
@@ -936,7 +941,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
                 raise InvalidToolAssignmentsError(f"Tool ids not found or inactive: {', '.join(missing_ids)}")
 
         agent_result = await session.execute(
-            text("SELECT id FROM agents WHERE id = :agent_id AND is_active = true"),
+            text("SELECT id FROM agents WHERE id = :agent_id AND archived_at IS NULL"),
             {"agent_id": agent_id},
         )
         if agent_result.scalar_one_or_none() is None:
@@ -1632,7 +1637,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
                         "SELECT g.slug, a.id::text, a.name "
                         "FROM agent_guardrails j JOIN agents a ON a.id = j.agent_id "
                         "JOIN guardrails g ON g.id = j.guardrail_id AND g.archived_at IS NULL "
-                        "WHERE j.archived_at IS NULL AND a.is_active = true "
+                        "WHERE j.archived_at IS NULL AND a.archived_at IS NULL "
                         "AND g.slug = ANY(:slugs) "
                         "ORDER BY g.slug, a.name"
                     ),
@@ -1675,7 +1680,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
                     text(
                         f"SELECT j.{resource_col}::text, a.id::text, a.name "  # noqa: S608  # QRY-5[fixed-identifier]: table/column checked by _assignment_identifiers
                         f"FROM {table} j JOIN agents a ON a.id = j.agent_id "
-                        f"WHERE {_link_lifecycle(table).live('j')} AND a.is_active = true "
+                        f"WHERE {_link_lifecycle(table).live('j')} AND a.archived_at IS NULL "
                         f"AND j.{resource_col} = ANY(:ids) "
                         f"ORDER BY j.{resource_col}, a.name"
                     ),

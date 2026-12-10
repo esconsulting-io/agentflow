@@ -1,7 +1,7 @@
 # path: framework/services/example.py
 import sqlalchemy as sa
 
-from framework.database.migration_models import LLMConfigurationModel, SlackInstallation
+from framework.database.migration_models import Agent, LLMConfigurationModel, SlackInstallation
 
 
 def live_configs():
@@ -13,3 +13,7 @@ def live_configs():
 
 def enabled_installations():
     return sa.select(SlackInstallation).where(SlackInstallation.is_enabled)  # expect: DATA-5/raw-liveness-predicate
+
+
+def live_agents():
+    return sa.select(Agent).where(Agent.is_active)  # expect: DATA-5/raw-liveness-predicate

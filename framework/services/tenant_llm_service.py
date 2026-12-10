@@ -1389,7 +1389,7 @@ class TenantLLMService:
             return
         # One tenant-scoped query covers main agents and sub-agents alike.
         result = await session.execute(
-            sa.select(Agent.id, Agent.name, Agent.llm_config).where(Agent.is_active.is_(True)).order_by(Agent.id)
+            sa.select(Agent.id, Agent.name, Agent.llm_config).where(Agent.live()).order_by(Agent.id)
         )
 
         def removed(model: str) -> bool:

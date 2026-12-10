@@ -7,6 +7,7 @@ from uuid import uuid4
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 import pytest
+import sqlalchemy as sa
 from sqlalchemy import delete, event, select, update
 
 from app.api_errors import ApiError, api_error_handler
@@ -66,7 +67,12 @@ async def relationship_catalog(processing_tenant, monkeypatch):
         async with db.async_session_factory() as session, session.begin():
             session.add_all(
                 [
-                    Agent(id=id_, name=name, is_system_agent=id_ in hidden, is_active=id_ != ids["inactive_parent"])
+                    Agent(
+                        id=id_,
+                        name=name,
+                        is_system_agent=id_ in hidden,
+                        archived_at=None if id_ != ids["inactive_parent"] else datetime.now(UTC),
+                    )
                     for id_, name in names.items()
                 ]
             )
@@ -137,7 +143,11 @@ async def test_sub_agent_list_reads_one_snapshot_without_roundtrip_growth(relati
                 await session.execute(
                     update(Agent)
                     .where(Agent.id.in_([*public, *private]))
-                    .values(is_active=Agent.id.in_([*public[:count], *private[:count]]))
+                    .values(
+                        archived_at=sa.case(
+                            (Agent.id.in_([*public[:count], *private[:count]]), None), else_=sa.func.now()
+                        )
+                    )
                 )
             queries.clear()
             leases.clear()

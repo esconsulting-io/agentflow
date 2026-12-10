@@ -156,7 +156,8 @@ def test_agent_mapping_preserves_exact_user_owned_configuration(model: str, resp
         extra_metadata={},
         created_at=None,
         updated_at=None,
-        is_active=True,
+        archived_at=None,
+        is_live=True,
         available=True,
     )
 

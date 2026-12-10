@@ -60,6 +60,6 @@ def agent_model_to_config(db_agent: AgentModel) -> AgentConfig:
         icon_color=metadata.get("icon_color"),
         created_at=db_agent.created_at,
         updated_at=db_agent.updated_at,
-        is_active=db_agent.is_active,
+        is_active=db_agent.is_live,
         available=db_agent.available,
     )

@@ -4,6 +4,7 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 import pytest
+import sqlalchemy as sa
 from sqlalchemy import event, text, update
 
 from app.api_errors import ApiError, api_error_handler
@@ -103,7 +104,7 @@ async def test_editor_read_is_bounded_and_consistent_across_concurrent_publish(p
         # Missing snapshots and deactivated targets retain visible errors and release the connection.
         async with db.async_session_factory() as writer:
             await writer.execute(text("DELETE FROM prompt_configs WHERE agent_id=:id"), {"id": ids[2]})
-            await writer.execute(update(Agent).where(Agent.id == ids[1]).values(is_active=False))
+            await writer.execute(update(Agent).where(Agent.id == ids[1]).values(archived_at=sa.func.now()))
             await writer.commit()
         with pytest.raises(ApiError) as exc:
             await prompts.get_agent_prompt_blocks(ids[2], admin)

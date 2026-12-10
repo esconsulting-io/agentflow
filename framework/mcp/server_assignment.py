@@ -42,7 +42,7 @@ async def load_assigned_mcp_server(
             await scoped.execute(
                 text(
                     f"SELECT s.* FROM mcp_servers s JOIN agents a ON a.id = :agent_id "  # noqa: S608  # QRY-5[literal-fragment]: `predicate` is an id-or-name literal (value binds as :server); `_EFFECTIVE_SERVER_ASSIGNMENT` is a module CTE
-                    f"WHERE a.is_active AND a.available AND s.available AND {predicate} "
+                    f"WHERE a.archived_at IS NULL AND a.available AND s.available AND {predicate} "
                     f"AND ({_EFFECTIVE_SERVER_ASSIGNMENT})"
                 ),
                 {"agent_id": agent_id, "server": server_id if server_id is not None else server_name},
@@ -64,7 +64,8 @@ async def list_assigned_mcp_server_ids(
             await scoped.execute(
                 text(
                     f"SELECT a.id AS agent_id, s.id::text AS server_id FROM agents a CROSS JOIN mcp_servers s "  # noqa: S608  # QRY-5[module-constant]: `_EFFECTIVE_SERVER_ASSIGNMENT` is a module-level CTE
-                    f"WHERE a.id = ANY(CAST(:agent_ids AS text[])) AND a.is_active AND a.available AND s.available "
+                    f"WHERE a.id = ANY(CAST(:agent_ids AS text[])) AND a.archived_at IS NULL "
+                    f"AND a.available AND s.available "
                     f"AND ({_EFFECTIVE_SERVER_ASSIGNMENT})"
                 ),
                 {"agent_ids": sorted(set(agent_ids))},
@@ -85,7 +86,7 @@ async def require_agent_mcp_manager(
 ) -> None:
     agent = (
         await session.execute(
-            text("SELECT created_by_user_id FROM agents WHERE id = :id AND is_active"), {"id": agent_id}
+            text("SELECT created_by_user_id FROM agents WHERE id = :id AND archived_at IS NULL"), {"id": agent_id}
         )
     ).first()
     if agent is None:

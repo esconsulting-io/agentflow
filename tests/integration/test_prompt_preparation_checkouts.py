@@ -144,7 +144,7 @@ async def preparation_fixture(monkeypatch, count):
         registry._register(replace(prompt_block_registry.get_block(name)))
     try:
         async with db.async_session_factory() as session:
-            session.add(Agent(id=agent_id, name=suffix, is_system_agent=False, is_active=True))
+            session.add(Agent(id=agent_id, name=suffix, is_system_agent=False))
             await session.flush()
             for index, ident in enumerate(ids):
                 name = f"prompt_{suffix}_{index:03}"

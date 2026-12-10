@@ -329,18 +329,18 @@ async def test_closed_progress_exposes_bounded_effects_and_authorized_descendant
         # Current worker/catalog binding cannot prove retired, renamed or
         # unassigned targets; keep the known anchor activity but exclude edges.
         async with get_async_session() as session, session.begin():
-            await session.execute(sa.update(Agent).where(Agent.id == agent_id).values(is_active=False))
+            await session.execute(sa.update(Agent).where(Agent.id == agent_id).values(archived_at=sa.func.now()))
         retired_dispatcher = await get_agent_progress(task_id, runtime=runtime)
         assert retired_dispatcher["recorded_activity"] == large["recorded_activity"]
         assert retired_dispatcher["completed_descendant_tool_executions"] == []
         async with get_async_session() as session, session.begin():
-            await session.execute(sa.update(Agent).where(Agent.id == agent_id).values(is_active=True))
-            await session.execute(sa.update(Agent).where(Agent.id == analyst).values(is_active=False))
+            await session.execute(sa.update(Agent).where(Agent.id == agent_id).values(archived_at=None))
+            await session.execute(sa.update(Agent).where(Agent.id == analyst).values(archived_at=sa.func.now()))
         retired = await get_agent_progress(task_id, runtime=runtime)
         assert retired["recorded_activity"] == large["recorded_activity"]
         assert retired["completed_descendant_tool_executions"] == []
         async with get_async_session() as session, session.begin():
-            await session.execute(sa.update(Agent).where(Agent.id == analyst).values(is_active=True))
+            await session.execute(sa.update(Agent).where(Agent.id == analyst).values(archived_at=None))
             await session.execute(sa.update(Agent).where(Agent.id == research).values(name=research + "_renamed"))
         renamed = await get_agent_progress(task_id, runtime=runtime)
         assert renamed["recorded_activity"] == large["recorded_activity"]

@@ -107,7 +107,7 @@ async def test_emits_join_against_active_agents_with_uuid_array_binding() -> Non
     sql = str(captured["stmt"])
     assert "FROM agent_skills j JOIN agents a ON a.id = j.agent_id" in sql
     assert "j.archived_at IS NULL" in sql
-    assert "a.is_active = true" in sql
+    assert "a.archived_at IS NULL" in sql
     assert "j.skill_id = ANY(:ids)" in sql
     assert "ORDER BY j.skill_id, a.name" in sql
 

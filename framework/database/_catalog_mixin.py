@@ -613,7 +613,9 @@ class _ContentCatalogMixin(ContentCatalogHost):
         active = set(
             (
                 await session.execute(
-                    text("SELECT id FROM agents WHERE id = ANY(CAST(:ids AS text[])) AND is_active = true FOR SHARE"),
+                    text(
+                        "SELECT id FROM agents WHERE id = ANY(CAST(:ids AS text[])) AND archived_at IS NULL FOR SHARE"
+                    ),
                     {"ids": list(agent_ids)},
                 )
             ).scalars()
@@ -1557,7 +1559,7 @@ class _ContentCatalogMixin(ContentCatalogHost):
                         """
                         SELECT id::text, name, extra_metadata
                         FROM agents
-                        WHERE is_active = true
+                        WHERE archived_at IS NULL
                           AND (CAST(:agent_id AS text) IS NULL OR id = :agent_id)
                         ORDER BY lower(name), id
                         """
@@ -1594,7 +1596,7 @@ class _ContentCatalogMixin(ContentCatalogHost):
         update: Callable[[list[str] | None], list[str] | None],
     ) -> bool:
         result = await session.execute(
-            text("SELECT extra_metadata FROM agents WHERE id = :agent_id AND is_active = true FOR UPDATE"),
+            text("SELECT extra_metadata FROM agents WHERE id = :agent_id AND archived_at IS NULL FOR UPDATE"),
             {"agent_id": agent_id},
         )
         row = result.first()

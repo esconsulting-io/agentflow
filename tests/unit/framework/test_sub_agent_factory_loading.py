@@ -162,7 +162,9 @@ async def test_user_created_agent_loads_child_sub_agents_and_reuses_eager_instan
     assert eager_child is not None
     assert lazy_child is eager_child
     assert lazy_child._db_agent_id == "child"
-    assert any("is_active = true" in sql for sql in db.session.sql_seen)
+    assert any(
+        "child.archived_at IS NULL" in sql and "parent.archived_at IS NULL" in sql for sql in db.session.sql_seen
+    )
 
 
 async def test_main_agent_registers_ui_created_sub_agent_as_callable_tool(monkeypatch):

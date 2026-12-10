@@ -44,7 +44,7 @@ async def list_user_connections(principal: AuthenticatedPrincipal) -> list[McpUs
                  AND credential.user_id = :user_id
                 WHERE s.auth_type = 'oauth'
                   AND (credential.id IS NOT NULL OR (s.available AND EXISTS (
-                    SELECT 1 FROM agents a WHERE a.available AND a.is_active
+                    SELECT 1 FROM agents a WHERE a.available AND a.archived_at IS NULL
                     AND a.name <> ALL(CAST(:excluded_agents AS text[]))
                     AND ({_EFFECTIVE_SERVER_ASSIGNMENT})
                   )))
@@ -63,7 +63,7 @@ async def member_can_connect_server(server_id: str, principal: AuthenticatedPrin
                 await session.execute(
                     sa.text(f"""
             SELECT a.name FROM agents a JOIN mcp_servers s ON s.id = CAST(:server_id AS uuid)
-            WHERE a.available AND a.is_active AND s.available AND ({_EFFECTIVE_SERVER_ASSIGNMENT})
+            WHERE a.available AND a.archived_at IS NULL AND s.available AND ({_EFFECTIVE_SERVER_ASSIGNMENT})
         """),  # noqa: S608  # QRY-5[module-constant]: `_EFFECTIVE_SERVER_ASSIGNMENT` is a module-level CTE
                     {"server_id": server_id},
                 )

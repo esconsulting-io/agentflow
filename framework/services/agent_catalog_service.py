@@ -176,12 +176,55 @@ def _skip_reason(exc: Exception) -> str:
     return type(exc).__name__
 
 
+# Each assignment aggregate is a MATERIALIZED CTE so it runs once for the whole catalog. Inlined, the planner can
+# rescan it once per agent when it underestimates live agents (archived_at has no statistics until agents is analyzed,
+# and small tenant tables may never reach the autovacuum threshold). The CTEs sit in a subquery so the statement stays
+# a plain SELECT.
 _AGENT_CATALOG_SQL = """
+                SELECT catalog.* FROM (
+                WITH
+                tool_agg AS MATERIALIZED (
+                        SELECT at.agent_id, jsonb_agg(jsonb_build_object(
+                                   'name', t.name, 'source', t.source,
+                                   'assignment_valid', jsonb_typeof(at.config) = 'object',
+                                   'catalog_valid', t.configuration IS NULL
+                                       OR jsonb_typeof(t.configuration) IN ('object', 'null'),
+                                   'mcp', CASE WHEN t.source = 'mcp_server' THEN t.configuration ELSE NULL END
+                               ) ORDER BY t.name) AS tool_rows
+                        FROM agent_tools at
+                        JOIN tools t ON t.id = at.tool_id AND (t.available = true AND t.archived_at IS NULL)
+                        JOIN agents visible ON visible.id = at.agent_id AND visible.archived_at IS NULL
+                        WHERE at.archived_at IS NULL GROUP BY at.agent_id
+                ),
+                kb_agg AS MATERIALIZED (
+                        SELECT ak.agent_id, count(*) AS kb_count FROM agent_knowledge_bases ak
+                        JOIN agents visible ON visible.id = ak.agent_id AND visible.archived_at IS NULL
+                        WHERE ak.archived_at IS NULL GROUP BY ak.agent_id
+                ),
+                skill_agg AS MATERIALIZED (
+                        SELECT sk.agent_id, count(*) AS skill_count FROM agent_skills sk
+                        JOIN skills s ON s.id = sk.skill_id AND s.archived_at IS NULL AND s.available = true
+                        JOIN agents visible ON visible.id = sk.agent_id AND visible.archived_at IS NULL
+                        WHERE sk.archived_at IS NULL GROUP BY sk.agent_id
+                ),
+                child_agg AS MATERIALIZED (
+                        SELECT rel.parent_id, array_agg(child.name ORDER BY rel.child_id) AS child_names
+                        FROM agent_subagents rel
+                        JOIN agents child ON child.id = rel.child_id AND child.archived_at IS NULL
+                        JOIN agents visible ON visible.id = rel.parent_id AND visible.archived_at IS NULL
+                        WHERE rel.archived_at IS NULL GROUP BY rel.parent_id
+                ),
+                parent_agg AS MATERIALIZED (
+                        SELECT rel.child_id, array_agg(rel.parent_id ORDER BY rel.parent_id) AS parent_ids
+                        FROM agent_subagents rel
+                        JOIN agents parent ON parent.id = rel.parent_id AND parent.archived_at IS NULL
+                        WHERE rel.archived_at IS NULL GROUP BY rel.child_id
+                )
                 SELECT a.id, a.revision, a.name, a.description, a.icon, a.is_system_agent,
                        a.llm_config, a.memory_policy, a.prompt_chips,
                        a.retrieval_mode, a.kb_retrieval_options, a.max_turns, a.voice, a.style, a.verbosity,
                        a.keep_messages, a.created_by_user_id, a.sub_agent_count,
-                       a.created_at, a.updated_at, a.is_active, a.available,
+                       a.created_at, a.updated_at, a.archived_at IS NULL AS is_active, a.available,
                        CASE WHEN a.id = :detail_agent_id THEN a.additional_context
                             WHEN jsonb_typeof(a.additional_context) = 'object'
                             THEN '{}'::jsonb ELSE a.additional_context END AS additional_context,
@@ -191,50 +234,19 @@ _AGENT_CATALOG_SQL = """
                             WHERE key IN ('label', 'icon_color', 'require_approval')
                                OR (a.id = :detail_agent_id AND key = 'animation_type'))
                            ELSE a.extra_metadata END AS metadata,
-                       COALESCE(t.tool_rows, '[]'::jsonb) AS tool_rows,
-                       COALESCE(k.kb_count, 0) AS kb_count,
-                       COALESCE(s.skill_count, 0) AS skill_count,
-                       COALESCE(c.child_names, ARRAY[]::text[]) AS child_names,
-                       COALESCE(p.parent_ids, ARRAY[]::text[]) AS parent_ids
+                       COALESCE(tool_agg.tool_rows, '[]'::jsonb) AS tool_rows,
+                       COALESCE(kb_agg.kb_count, 0) AS kb_count,
+                       COALESCE(skill_agg.skill_count, 0) AS skill_count,
+                       COALESCE(child_agg.child_names, ARRAY[]::text[]) AS child_names,
+                       COALESCE(parent_agg.parent_ids, ARRAY[]::text[]) AS parent_ids
                 FROM agents a
-                LEFT JOIN (
-                    SELECT at.agent_id, jsonb_agg(jsonb_build_object(
-                               'name', t.name, 'source', t.source,
-                               'assignment_valid', jsonb_typeof(at.config) = 'object',
-                               'catalog_valid', t.configuration IS NULL
-                                   OR jsonb_typeof(t.configuration) IN ('object', 'null'),
-                               'mcp', CASE WHEN t.source = 'mcp_server' THEN t.configuration ELSE NULL END
-                           ) ORDER BY t.name) AS tool_rows
-                    FROM agent_tools at
-                    JOIN tools t ON t.id = at.tool_id AND (t.available = true AND t.archived_at IS NULL)
-                    JOIN agents visible ON visible.id = at.agent_id AND visible.is_active = true
-                    WHERE at.archived_at IS NULL GROUP BY at.agent_id
-                ) t ON t.agent_id = a.id
-                LEFT JOIN (
-                    SELECT ak.agent_id, count(*) AS kb_count FROM agent_knowledge_bases ak
-                    JOIN agents visible ON visible.id = ak.agent_id AND visible.is_active = true
-                    WHERE ak.archived_at IS NULL GROUP BY ak.agent_id
-                ) k ON k.agent_id = a.id
-                LEFT JOIN (
-                    SELECT sk.agent_id, count(*) AS skill_count FROM agent_skills sk
-                    JOIN skills s ON s.id = sk.skill_id AND s.archived_at IS NULL AND s.available = true
-                    JOIN agents visible ON visible.id = sk.agent_id AND visible.is_active = true
-                    WHERE sk.archived_at IS NULL GROUP BY sk.agent_id
-                ) s ON s.agent_id = a.id
-                LEFT JOIN (
-                    SELECT rel.parent_id, array_agg(child.name ORDER BY rel.child_id) AS child_names
-                    FROM agent_subagents rel
-                    JOIN agents child ON child.id = rel.child_id AND child.is_active = true
-                    JOIN agents visible ON visible.id = rel.parent_id AND visible.is_active = true
-                    WHERE rel.archived_at IS NULL GROUP BY rel.parent_id
-                ) c ON c.parent_id = a.id
-                LEFT JOIN (
-                    SELECT rel.child_id, array_agg(rel.parent_id ORDER BY rel.parent_id) AS parent_ids
-                    FROM agent_subagents rel
-                    JOIN agents parent ON parent.id = rel.parent_id AND parent.is_active = true
-                    WHERE rel.archived_at IS NULL GROUP BY rel.child_id
-                ) p ON p.child_id = a.id
-                WHERE a.is_active = true ORDER BY a.updated_at DESC, a.id DESC
+                LEFT JOIN tool_agg ON tool_agg.agent_id = a.id
+                LEFT JOIN kb_agg ON kb_agg.agent_id = a.id
+                LEFT JOIN skill_agg ON skill_agg.agent_id = a.id
+                LEFT JOIN child_agg ON child_agg.parent_id = a.id
+                LEFT JOIN parent_agg ON parent_agg.child_id = a.id
+                WHERE a.archived_at IS NULL
+                ) catalog ORDER BY catalog.updated_at DESC, catalog.id DESC
             """
 
 

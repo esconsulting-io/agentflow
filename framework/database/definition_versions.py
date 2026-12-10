@@ -87,7 +87,7 @@ class AuthoredAgent:
 
     @property
     def is_active(self) -> bool:
-        return cast(bool, self._row.is_active)
+        return self._row.is_live
 
     @property
     def is_system_agent(self) -> bool:

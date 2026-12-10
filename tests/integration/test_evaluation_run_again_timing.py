@@ -227,7 +227,6 @@ async def test_created_agent_handoff_is_read_back_by_origin_without_crossing_exp
                     id=agent_id,
                     name="Durable handoff",
                     description="Preserved result",
-                    is_active=True,
                     extra_metadata={
                         "agent_lab_origin": {"session_id": experiment_id, "candidate_id": "recommendation-1"}
                     },

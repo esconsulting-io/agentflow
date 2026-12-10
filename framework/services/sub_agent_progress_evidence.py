@@ -105,14 +105,14 @@ def _eligible_tasks_cte(*, conversation_id: str, root_call_id: str, user_id: str
         .join(Conversation, Conversation.id == job_config["conversation_id"].astext)
         .outerjoin(
             dispatcher,
-            sa.and_(dispatcher.id == job_config["agent_id"].astext, dispatcher.is_active.is_(True)),
+            sa.and_(dispatcher.id == job_config["agent_id"].astext, dispatcher.archived_at.is_(None)),
         )
         .outerjoin(
             target,
             sa.and_(
                 operation == "sub_agent_async",
                 target.name == job_config["tool_name"].astext,
-                target.is_active.is_(True),
+                target.archived_at.is_(None),
             ),
         )
         .outerjoin(

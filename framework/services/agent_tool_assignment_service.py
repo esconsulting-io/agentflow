@@ -210,7 +210,7 @@ async def _load_active_agent_tool_rows(
                 LEFT JOIN tools t
                   ON t.id = at.tool_id
                  AND (t.available = true AND t.archived_at IS NULL)
-                WHERE a.is_active = true
+                WHERE a.archived_at IS NULL
                   AND (
                     CAST(:agent_ids AS text[]) IS NULL
                     OR a.id = ANY(CAST(:agent_ids AS text[]))
@@ -285,7 +285,7 @@ async def require_active_run_tools(
         return
     async with session_scope(db, session) as scoped:
         active_agent = await scoped.scalar(
-            text("SELECT id FROM agents WHERE id = :id AND is_active = true"), {"id": agent_id}
+            text("SELECT id FROM agents WHERE id = :id AND archived_at IS NULL"), {"id": agent_id}
         )
         tools = await ToolService.list_tools_by_names(sorted(expected), session=scoped)
     live = {
@@ -352,7 +352,7 @@ async def get_active_agent_tool_counts(
                 LEFT JOIN tools t
                   ON t.id = at.tool_id AND t.available = true AND t.archived_at IS NULL
                  AND t.name <> ALL(CAST(:hidden_tool_names AS text[]))
-                WHERE a.is_active = true
+                WHERE a.archived_at IS NULL
                   AND (CAST(:agent_ids AS text[]) IS NULL OR a.id = ANY(CAST(:agent_ids AS text[])))
                 GROUP BY a.id
             """),

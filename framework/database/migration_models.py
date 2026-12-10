@@ -6,7 +6,7 @@ runtime paths. A table belongs here even when its runtime access intentionally
 uses bound raw SQL; ORM coverage does not require rewriting those query paths.
 """
 
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 import json
 from typing import Any, Literal, get_args
@@ -373,11 +373,28 @@ class Agent(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=func.now(), server_default=func.now(), onupdate=func.now(), nullable=False
     )
-    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=sa.true(), nullable=False)
+    # NULL = live; set = retired (a migration or a catalog write that marks the agent inactive). Deleting an agent is a
+    # hard delete, not an archive. Migration 0504 keeps the legacy is_active column derived from it until the contract
+    # revision drops it; nothing reads or writes it.
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    legacy_is_active: Mapped[bool] = mapped_column("is_active", Boolean, nullable=False, server_default=sa.true())
     available: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=sa.true())
 
     # Relationships
     conversations = orm_relationship("Conversation", back_populates="agent", passive_deletes=True)
+
+    @classmethod
+    def live(cls) -> sa.ColumnElement[bool]:
+        """The one liveness predicate: an agent is live until it is retired."""
+        return cls.archived_at.is_(None)
+
+    @property
+    def is_live(self) -> bool:
+        return self.archived_at is None
+
+    def set_live(self, live: bool) -> None:
+        """Retire or restore the row; retiring again keeps the first retirement time."""
+        self.archived_at = None if live else (self.archived_at or datetime.now(UTC))
 
     # Indexes
     __table_args__ = (
@@ -395,7 +412,6 @@ class Agent(Base):
         ),
         Index("idx_agents_name", "name"),
         Index("idx_agents_icon_type", "icon_type"),
-        Index("idx_agents_is_active", "is_active"),
         Index("idx_agents_created_at", "created_at"),
         Index("idx_agents_system_agent", "is_system_agent"),
         Index("idx_agents_created_by", "created_by_user_id"),

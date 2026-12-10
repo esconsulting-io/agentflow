@@ -2137,7 +2137,7 @@ Violation (`framework/services/example.py`):
 ```python
 import sqlalchemy as sa
 
-from framework.database.migration_models import LLMConfigurationModel, SlackInstallation
+from framework.database.migration_models import Agent, LLMConfigurationModel, SlackInstallation
 
 
 def live_configs():
@@ -2149,6 +2149,10 @@ def live_configs():
 
 def enabled_installations():
     return sa.select(SlackInstallation).where(SlackInstallation.is_enabled)
+
+
+def live_agents():
+    return sa.select(Agent).where(Agent.is_active)
 ```
 
 Violation (`framework/database/example_store.py`):
@@ -2191,7 +2195,7 @@ Compliant (`framework/services/example.py`):
 ```python
 import sqlalchemy as sa
 
-from framework.database.migration_models import Agent, LLMConfigurationModel
+from framework.database.migration_models import LLMConfigurationModel, SlackBot
 
 
 def live_configs():
@@ -2203,8 +2207,8 @@ def soft_delete(config):
     return config.deleted_at is None
 
 
-def active_agents():
-    return sa.select(Agent).where(Agent.is_active)  # not a paired-flag entity
+def active_bots():
+    return sa.select(SlackBot).where(SlackBot.is_active)  # not a paired-flag entity
 ```
 
 Compliant (`framework/database/example_store.py`):
@@ -2221,11 +2225,11 @@ SELECT jsonb_build_object(
                FROM unpaired_links WHERE child_id=:id AND is_active))
 """)
 
-# An unqualified flag belongs to the innermost query: here the agents table, not the paired subquery's table.
-_AGENTS = text("""
-SELECT a.id FROM agents a
-WHERE EXISTS (SELECT 1 FROM agent_tools t WHERE t.agent_id = a.id AND t.archived_at IS NULL) AND is_active
-UNION ALL SELECT id FROM agents WHERE is_active
+# An unqualified flag belongs to the innermost query: here the slack_bots table, not the paired subquery's table.
+_BOTS = text("""
+SELECT b.id FROM slack_bots b
+WHERE EXISTS (SELECT 1 FROM agent_tools t WHERE t.agent_id = b.id AND t.archived_at IS NULL) AND is_active
+UNION ALL SELECT id FROM slack_bots WHERE is_active
 """)
 
 # ON CONFLICT ... DO UPDATE SET writes the INSERT target (unpaired here), not the table the SELECT read.

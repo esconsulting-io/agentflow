@@ -1,6 +1,7 @@
 """Removing model access must preserve active agents' selected models."""
 
 import contextlib
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -9,6 +10,8 @@ import sqlalchemy as sa
 
 from framework.database.migration_models import TenantConfigModel
 from framework.services.tenant_llm_service import ModelAccessReferenced, TenantLLMService, _TenantModelPolicyState
+
+_RETIRED = datetime(2026, 1, 1, tzinfo=UTC)
 
 
 @pytest.mark.parametrize("removal", ["model", "provider"])
@@ -28,7 +31,7 @@ async def test_availability_removal_rejects_selected_models_without_writing(remo
         sa.Column("id", sa.String, primary_key=True),
         sa.Column("name", sa.String),
         sa.Column("llm_config", sa.JSON),
-        sa.Column("is_active", sa.Boolean),
+        sa.Column("archived_at", sa.DateTime(timezone=True)),
     )
     metadata.create_all(engine)
     try:
@@ -40,7 +43,7 @@ async def test_availability_removal_rejects_selected_models_without_writing(remo
                         "id": f"agent-{index:02}",
                         "name": f"Agent {index}",
                         "llm_config": {"model": model},
-                        "is_active": True,
+                        "archived_at": None,
                     }
                     for index in range(agent_count)
                 ],
@@ -48,12 +51,12 @@ async def test_availability_removal_rejects_selected_models_without_writing(remo
             connection.execute(
                 agents.insert(),
                 [
-                    {"id": "inactive", "name": "Inactive", "llm_config": {"model": model}, "is_active": False},
+                    {"id": "inactive", "name": "Inactive", "llm_config": {"model": model}, "archived_at": _RETIRED},
                     {
                         "id": "unaffected",
                         "name": "Unaffected",
                         "llm_config": {"model": "anthropic/claude-haiku-4-5-20251001"},
-                        "is_active": True,
+                        "archived_at": None,
                     },
                 ],
             )
@@ -109,7 +112,7 @@ async def test_availability_removal_rejects_selected_models_without_writing(remo
             session.commit.assert_not_awaited()
 
             # Once all references are inactive, removing access is permitted.
-            connection.execute(agents.update().where(agents.c.id != "unaffected").values(is_active=False))
+            connection.execute(agents.update().where(agents.c.id != "unaffected").values(archived_at=_RETIRED))
             await service.set_model_availability(
                 "tenant-a",
                 disabled_providers=["openai"] if removal == "provider" else [],

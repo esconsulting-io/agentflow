@@ -38,7 +38,7 @@ async def list_available_agent_lab_agent_ids(
     active_parent = (
         select(AgentSubagents.child_id)
         .join(parent, parent.id == AgentSubagents.parent_id)
-        .where(AgentSubagents.child_id == Agent.id, AgentSubagents.live(), parent.is_active.is_(True))
+        .where(AgentSubagents.child_id == Agent.id, AgentSubagents.live(), parent.archived_at.is_(None))
         .exists()
     )
     db = await get_database()
@@ -53,7 +53,7 @@ async def list_available_agent_lab_agent_ids(
                     Agent.extra_metadata["agent_lab_origin"].label("agent_lab_origin"),
                     Agent.extra_metadata["evaluation_origin"].label("evaluation_origin"),
                     active_parent.label("has_parent"),
-                ).where(Agent.is_active.is_(True))
+                ).where(Agent.live())
             )
         ).all()
     return {
@@ -164,7 +164,7 @@ async def load_agent_lab_candidate_data(*, session: "AsyncSession | None" = None
     anchor_parent = (
         select(func.min(AgentSubagents.parent_id))
         .join(parent, parent.id == AgentSubagents.parent_id)
-        .where(AgentSubagents.child_id == Agent.id, AgentSubagents.live(), parent.is_active.is_(True))
+        .where(AgentSubagents.child_id == Agent.id, AgentSubagents.live(), parent.archived_at.is_(None))
         .correlate(Agent)
         .scalar_subquery()
     )
@@ -187,7 +187,7 @@ async def load_agent_lab_candidate_data(*, session: "AsyncSession | None" = None
                     Agent.extra_metadata["evaluation_origin"].label("evaluation_origin"),
                     anchor_parent.label("parent_id"),
                 )
-                .where(Agent.is_active.is_(True))
+                .where(Agent.live())
                 .order_by(Agent.updated_at.desc())
             )
         ).all()

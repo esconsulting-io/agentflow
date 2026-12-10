@@ -286,7 +286,7 @@ async def _report_reserved_attribution_name_collisions(db: PostgreSQLDatabase, t
         rows = (
             await session.execute(
                 text(
-                    "SELECT id, name, is_active FROM agents "
+                    "SELECT id, name, archived_at IS NULL AS is_active FROM agents "
                     "WHERE lower(name) = ANY(:reserved_lookup_keys) ORDER BY name"
                 ),
                 {"reserved_lookup_keys": reserved_lookup_keys},
@@ -331,7 +331,8 @@ async def _sync_relationships(db: PostgreSQLDatabase) -> int:
     async with db.async_session_factory() as session:
         rows = await session.execute(
             text(
-                "SELECT name, id FROM agents WHERE name = ANY(:names) AND is_system_agent = true AND is_active = true"
+                "SELECT name, id FROM agents "
+                "WHERE name = ANY(:names) AND is_system_agent = true AND archived_at IS NULL"
             ),
             {"names": list(implementations)},
         )
@@ -473,7 +474,7 @@ _PROMPT_SNAPSHOT_CANDIDATES = text("""
     SELECT agents.id, agents.name, agents.is_system_agent, prompt_configs.block_ids,
            prompt_configs.configuration_source
     FROM agents LEFT JOIN prompt_configs ON prompt_configs.agent_id = agents.id AND prompt_configs.user_id IS NULL
-    WHERE agents.is_active = true
+    WHERE agents.archived_at IS NULL
       AND (agents.is_system_agent IS NOT TRUE OR agents.name = ANY(:system_names))
 """)
 # The same projection, reread for the changed agents once their locks are held.
@@ -481,7 +482,7 @@ _PROMPT_SNAPSHOT_AGENTS = text("""
     SELECT agents.id, agents.name, agents.is_system_agent, prompt_configs.block_ids,
            prompt_configs.configuration_source
     FROM agents LEFT JOIN prompt_configs ON prompt_configs.agent_id = agents.id AND prompt_configs.user_id IS NULL
-    WHERE agents.is_active = true AND agents.id = ANY(:agent_ids)
+    WHERE agents.archived_at IS NULL AND agents.id = ANY(:agent_ids)
     ORDER BY agents.id
 """)
 
@@ -523,7 +524,7 @@ async def _sync_prompt_defaults(db: PostgreSQLDatabase, tenant: str) -> int:
         # Publication and concurrent bootstrap must finish before deriving any changed agent's desired state.
         await session.execute(
             text(
-                "SELECT agents.id FROM agents WHERE agents.id = ANY(:agent_ids) AND agents.is_active = true "
+                "SELECT agents.id FROM agents WHERE agents.id = ANY(:agent_ids) AND agents.archived_at IS NULL "
                 "ORDER BY agents.id FOR UPDATE"
             ),
             {"agent_ids": agent_ids},
@@ -662,7 +663,8 @@ async def _grant_default_resources(
     async with db.async_session_factory() as session:
         rows = await session.execute(
             text(
-                "SELECT name, id FROM agents WHERE name = ANY(:names) AND is_system_agent = true AND is_active = true"
+                "SELECT name, id FROM agents "
+                "WHERE name = ANY(:names) AND is_system_agent = true AND archived_at IS NULL"
             ),
             {"names": sorted(agent_names)},
         )

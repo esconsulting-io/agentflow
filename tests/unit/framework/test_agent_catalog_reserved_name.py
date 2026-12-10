@@ -176,7 +176,8 @@ async def test_bootstrap_reports_existing_legacy_maintenance_name(monkeypatch):
     assert await _report_reserved_attribution_name_collisions(db, "tenant-a") == 1
     assert db.session.params == {"reserved_lookup_keys": ["maintenance", "system"]}
     assert db.session.statements == [
-        "SELECT id, name, is_active FROM agents WHERE lower(name) = ANY(:reserved_lookup_keys) ORDER BY name"
+        "SELECT id, name, archived_at IS NULL AS is_active FROM agents "
+        "WHERE lower(name) = ANY(:reserved_lookup_keys) ORDER BY name"
     ]
     assert db.session.committed is False
     increment.assert_called_once_with(

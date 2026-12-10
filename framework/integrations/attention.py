@@ -82,7 +82,8 @@ async def list_integration_attention(
             sa.text("""
         SELECT ledger.*, agent.name AS agent_name, agent.extra_metadata->>'label' AS agent_label,
                agent.created_by_user_id AS agent_owner
-        FROM integration_failure_ledger ledger JOIN agents agent ON agent.id = ledger.agent_id AND agent.is_active
+        FROM integration_failure_ledger ledger
+        JOIN agents agent ON agent.id = ledger.agent_id AND agent.archived_at IS NULL
         WHERE ledger.user_id = :user_id
           AND (ledger.reason NOT IN ('transport', 'protocol') OR
                (ledger.consecutive_failures >= 3 AND ledger.last_failure_at > now() - interval '5 minutes'))

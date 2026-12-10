@@ -1470,7 +1470,7 @@ async def _missing_agent_ids(session: AsyncSession, agent_ids: list[str]) -> lis
     found = set(
         (
             await session.execute(
-                text("SELECT id FROM agents WHERE id = ANY(CAST(:ids AS text[])) AND is_active = true"),
+                text("SELECT id FROM agents WHERE id = ANY(CAST(:ids AS text[])) AND archived_at IS NULL"),
                 {"ids": agent_ids},
             )
         ).scalars()

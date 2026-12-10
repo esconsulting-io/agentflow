@@ -78,8 +78,8 @@ async def get_active_sub_agent_relationships(
                     child.extra_metadata AS child_metadata,
                     child.updated_at AS child_updated_at
                 FROM agent_subagents rel
-                JOIN agents parent ON parent.id = rel.parent_id AND parent.is_active = true
-                JOIN agents child ON child.id = rel.child_id AND child.is_active = true
+                JOIN agents parent ON parent.id = rel.parent_id AND parent.archived_at IS NULL
+                JOIN agents child ON child.id = rel.child_id AND child.archived_at IS NULL
                 WHERE rel.parent_id = ANY(CAST(:parent_ids AS text[]))
                   AND rel.archived_at IS NULL
                 ORDER BY rel.parent_id, rel.child_id

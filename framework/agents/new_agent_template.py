@@ -136,9 +136,7 @@ async def build_new_agent_template(db: Any, *, session: AsyncSession | None = No
             )
         ).all()
         main_agent_id = (
-            await scoped.execute(
-                select(AgentModel.id).where(AgentModel.name == MAIN_AGENT_NAME, AgentModel.is_active.is_(True))
-            )
+            await scoped.execute(select(AgentModel.id).where(AgentModel.name == MAIN_AGENT_NAME, AgentModel.live()))
         ).scalar_one()
         mention_types = await list_mention_types(db, include_unavailable=False, session=scoped)
     available_artifact_ids = {str(row.id) for row in artifact_rows if is_artifact_exposed_in_catalog(row.name)}

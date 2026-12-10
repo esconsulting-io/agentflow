@@ -20,7 +20,7 @@ async def list_lab_created_agents(session: AsyncSession, lab_session_id: str) ->
                 select(Agent)
                 .where(
                     Agent.extra_metadata["agent_lab_origin"]["session_id"].as_string() == lab_session_id,
-                    Agent.is_active.is_(True),
+                    Agent.live(),
                 )
                 .order_by(Agent.created_at.desc())
             )

@@ -620,7 +620,7 @@ class CustomApiIntegrationService:
             found = set(
                 (
                     await session.execute(
-                        sa.text("SELECT id FROM agents WHERE id = ANY(:agent_ids) AND is_active = true"),
+                        sa.text("SELECT id FROM agents WHERE id = ANY(:agent_ids) AND archived_at IS NULL"),
                         {"agent_ids": agent_ids},
                     )
                 ).scalars()

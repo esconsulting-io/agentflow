@@ -817,7 +817,7 @@ class AgentConfigurationService:
                             await session.execute(
                                 select(AgentModel.name).where(
                                     AgentModel.name.in_(target_names),
-                                    AgentModel.is_active.is_(True),
+                                    AgentModel.live(),
                                     AgentModel.available.is_(True),
                                 )
                             )
@@ -1126,7 +1126,7 @@ class AgentConfigurationService:
         rows = (
             await session.execute(
                 select(AgentModel.id, AgentModel.name, AgentModel.is_system_agent).where(
-                    AgentModel.id.in_(child_ids), AgentModel.is_active.is_(True), AgentModel.available.is_(True)
+                    AgentModel.id.in_(child_ids), AgentModel.live(), AgentModel.available.is_(True)
                 )
             )
         ).all()
@@ -1220,7 +1220,7 @@ class AgentConfigurationService:
         result = await session.execute(
             select(AgentModel.id).where(
                 AgentModel.id.in_(parent_ids),
-                AgentModel.is_active.is_(True),
+                AgentModel.live(),
             )
         )
         existing_parent_ids = {str(parent_id) for parent_id in result.scalars().all()}

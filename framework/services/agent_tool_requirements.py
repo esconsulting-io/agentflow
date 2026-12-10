@@ -191,7 +191,7 @@ async def get_agent_tool_requirements(
         text("""
             WITH RECURSIVE targets AS (
                 SELECT id FROM agents
-                WHERE (CAST(:agent_ids AS text[]) IS NULL AND is_active = true)
+                WHERE (CAST(:agent_ids AS text[]) IS NULL AND archived_at IS NULL)
                    OR id = ANY(CAST(:agent_ids AS text[]))
             ), dependencies AS (
                 SELECT owner_kind, owner, kind, name, reason
@@ -238,12 +238,12 @@ async def get_agent_tool_requirements(
                 SELECT a.id, name, 'Sub-agents'
                 FROM targets a CROSS JOIN unnest(CAST(:sub_agent_tools AS text[])) required(name)
                 WHERE EXISTS (SELECT 1 FROM agent_subagents r JOIN agents child ON child.id = r.child_id
-                              WHERE r.parent_id = a.id AND r.archived_at IS NULL AND child.is_active = true)
+                              WHERE r.parent_id = a.id AND r.archived_at IS NULL AND child.archived_at IS NULL)
                 UNION ALL
                 SELECT a.id, name, 'Parent agents' FROM targets a
                 CROSS JOIN unnest(CAST(:parent_tools AS text[])) required(name)
                 WHERE EXISTS (SELECT 1 FROM agent_subagents r JOIN agents parent ON parent.id = r.parent_id
-                              WHERE r.child_id = a.id AND r.archived_at IS NULL AND parent.is_active = true)
+                              WHERE r.child_id = a.id AND r.archived_at IS NULL AND parent.archived_at IS NULL)
                 UNION ALL
                 SELECT a.id, reader.name, 'MCP servers' FROM targets a
                 CROSS JOIN unnest(CAST(:mcp_readers AS text[])) reader(name)
@@ -414,7 +414,7 @@ async def sync_agent_tool_requirements(
             return changed
     tenant_convergence = agent_ids is None
     if agent_ids is None:
-        agent_ids = list((await session.execute(text("SELECT id FROM agents WHERE is_active = true"))).scalars())
+        agent_ids = list((await session.execute(text("SELECT id FROM agents WHERE archived_at IS NULL"))).scalars())
     if not agent_ids:
         return 0
     await acquire_locks(session, [agent_lock_key(agent_id) for agent_id in agent_ids])

@@ -3097,7 +3097,7 @@ async def test_one_model_compares_reasoning_shapes_and_unrunnable_models_are_ref
         async with database.async_session_factory() as session:
             selected = {
                 config.get("model")
-                for (config,) in (await session.execute(select(Agent.llm_config).where(Agent.is_active.is_(True))))
+                for (config,) in (await session.execute(select(Agent.llm_config).where(Agent.live())))
                 if isinstance(config, dict) and isinstance(config.get("model"), str)
             }
         await tenant_llm.set_model_availability(

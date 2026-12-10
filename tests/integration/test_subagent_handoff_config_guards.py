@@ -224,7 +224,7 @@ async def test_inactive_hidden_tool_assignment_cannot_be_reactivated() -> None:
         async with db.async_session_factory() as session:
             session.add_all(
                 [
-                    Agent(id=agent_id, name=f"InactiveHiddenAgent{suffix}", is_system_agent=False, is_active=True),
+                    Agent(id=agent_id, name=f"InactiveHiddenAgent{suffix}", is_system_agent=False),
                     ToolModel(
                         id=hidden_tool_id,
                         name=hidden_tool_name,
@@ -288,7 +288,6 @@ async def test_agent_update_preserves_bundled_registration_name() -> None:
                     name=f"HandoffSystem{suffix}",
                     description="Bundled sub-agent",
                     is_system_agent=True,
-                    is_active=True,
                 )
             )
             await session.commit()
@@ -346,9 +345,9 @@ async def test_non_main_system_subagent_can_change_parents() -> None:
         async with db.async_session_factory() as session:
             session.add_all(
                 [
-                    Agent(id=child_id, name=f"HandoffSysChild{suffix}", is_system_agent=True, is_active=True),
-                    Agent(id=parent_a_id, name=f"HandoffSysParentA{suffix}", is_system_agent=True, is_active=True),
-                    Agent(id=parent_b_id, name=f"HandoffSysParentB{suffix}", is_system_agent=True, is_active=True),
+                    Agent(id=child_id, name=f"HandoffSysChild{suffix}", is_system_agent=True),
+                    Agent(id=parent_a_id, name=f"HandoffSysParentA{suffix}", is_system_agent=True),
+                    Agent(id=parent_b_id, name=f"HandoffSysParentB{suffix}", is_system_agent=True),
                 ]
             )
             await session.flush()

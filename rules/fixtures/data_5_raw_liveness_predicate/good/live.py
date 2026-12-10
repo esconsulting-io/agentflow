@@ -1,7 +1,7 @@
 # path: framework/services/example.py
 import sqlalchemy as sa
 
-from framework.database.migration_models import Agent, LLMConfigurationModel
+from framework.database.migration_models import LLMConfigurationModel, SlackBot
 
 
 def live_configs():
@@ -13,5 +13,5 @@ def soft_delete(config):
     return config.deleted_at is None
 
 
-def active_agents():
-    return sa.select(Agent).where(Agent.is_active)  # not a paired-flag entity
+def active_bots():
+    return sa.select(SlackBot).where(SlackBot.is_active)  # not a paired-flag entity

@@ -236,7 +236,8 @@ async def resolve_integration_states(
     agent = (
         (
             await session.execute(
-                sa.text("SELECT name, created_by_user_id, is_active FROM agents WHERE id = :id"), {"id": agent_id}
+                sa.text("SELECT name, created_by_user_id, archived_at IS NULL AS is_active FROM agents WHERE id = :id"),
+                {"id": agent_id},
             )
         )
         .mappings()

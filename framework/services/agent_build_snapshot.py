@@ -33,11 +33,11 @@ if TYPE_CHECKING:
 _REACHABLE_AGENT_IDS = (
     text("""
     WITH RECURSIVE reachable(id) AS (
-        SELECT id FROM agents WHERE id = :root_id AND is_active = true
+        SELECT id FROM agents WHERE id = :root_id AND archived_at IS NULL
         UNION
         SELECT child.id FROM reachable parent
         JOIN agent_subagents rel ON rel.parent_id = parent.id AND rel.archived_at IS NULL
-        JOIN agents child ON child.id = rel.child_id AND child.is_active = true
+        JOIN agents child ON child.id = rel.child_id AND child.archived_at IS NULL
     ) SELECT id FROM reachable
 """)
     .columns(id=String)
@@ -52,7 +52,7 @@ _ACTIVE_CHILD_IDS = (
     .join(_CHILD_AGENT, _CHILD_AGENT.id == AgentSubagents.child_id)
     .where(
         AgentSubagents.live(),
-        _CHILD_AGENT.is_active,
+        _CHILD_AGENT.archived_at.is_(None),
         AgentSubagents.parent_id.in_(select(_REACHABLE_AGENT_IDS.c.id)),
     )
     .group_by(AgentSubagents.parent_id)

@@ -280,7 +280,8 @@ async def _assign_system_kb_agents(session: Any, spec: SystemKBSpec, agent_id_ca
         if agent_name not in agent_id_cache:
             agent_id_cache[agent_name] = await session.scalar(
                 text(
-                    "SELECT id FROM agents WHERE name = :name AND is_system_agent = true AND is_active = true LIMIT 1"
+                    "SELECT id FROM agents "
+                    "WHERE name = :name AND is_system_agent = true AND archived_at IS NULL LIMIT 1"
                 ),
                 {"name": agent_name},
             )

@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import uuid
@@ -73,7 +74,7 @@ async def seed_agent(factory, *, model=SELECTED, active=True):
                 id=agent_id,
                 name=f"Model access {agent_id}",
                 llm_config={"model": model},
-                is_active=active,
+                archived_at=None if active else datetime.now(UTC),
                 is_system_agent=False,
             )
         )
@@ -251,7 +252,7 @@ async def test_removal_winning_race_rejects_unavailable_selection(model_access_d
     async with factory() as session:
         assert (await session.execute(sa.select(TenantConfigModel.llm_enabled_models))).scalar_one() == [RETAINED]
         agent = await session.get(Agent, agent_id)
-        assert (agent.llm_config["model"], agent.is_active) == (
+        assert (agent.llm_config["model"], agent.is_live) == (
             (SELECTED, False) if writer == "reactivate" else (RETAINED, True)
         )
 
