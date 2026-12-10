@@ -2,8 +2,10 @@
 
 A grant is one user's consent for one client to use one exposed agent URL. It starts with a single-use authorization
 code and, once that code is redeemed, holds a rotating refresh token. Every function here runs against the tenant
-database the caller has already bound with ``set_current_tenant``. Grant lifecycle operations own their sessions;
-upstream refresh primitives share the caller's transaction so its row lock covers the external token rotation.
+database the caller has already bound with ``set_current_tenant``. Reads and single-statement writes join a caller's
+session when given one (QRY-1). Code redemption and refresh rotation own their transaction, because a revocation must
+commit before they raise. Upstream refresh primitives share the caller's transaction so its row lock covers the
+external token rotation.
 
 A redeemed code keeps its hash (with ``code_challenge`` cleared) so a replay is recognised and revokes the grant
 (RFC 6749 §4.1.2). A rotated refresh token is kept as ``previous_refresh_token_hash`` so presenting it again revokes
@@ -24,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.agent_mcp.exposure_service import AgentMcpExposure, _row_to_exposure
 from framework.agent_mcp.tokens import pkce_s256_matches
-from framework.database.connection import get_async_session
+from framework.database.connection import tenant_session_scope, tenant_write_scope
 from framework.database.legacy_offset import legacy_offset_sql
 from framework.logging.enhanced_logger import get_logger
 
@@ -114,11 +116,11 @@ def _row_to_grant(row: Any) -> AgentMcpGrant:
 
 
 async def get_active_grant_for_exposure(
-    *, public_id: str, grant_id: str
+    *, public_id: str, grant_id: str, session: AsyncSession | None = None
 ) -> tuple[AgentMcpExposure, AgentMcpGrant] | None:
     """The enabled exposure at ``public_id`` and its unrevoked grant ``grant_id``, in one read-only query."""
-    async with get_async_session() as session:
-        result = await session.execute(
+    async with tenant_session_scope(session) as scoped:
+        result = await scoped.execute(
             sa_text(
                 f"SELECT e.*, {_GRANT_SELECT} "  # nosec B608 - column list is a module constant  # noqa: S608  # QRY-5[module-constant]: `_GRANT_SELECT` is the module column list built from the fixed `_GRANT_COLUMNS` tuple
                 "FROM agent_mcp_grants g JOIN agent_mcp_exposures e ON e.agent_id = g.agent_id "
@@ -133,9 +135,11 @@ async def get_active_grant_for_exposure(
     return _row_to_exposure(row), _row_to_grant(row)
 
 
-async def get_enabled_exposure_by_public_id(public_id: str) -> AgentMcpExposure | None:
-    async with get_async_session() as session:
-        result = await session.execute(
+async def get_enabled_exposure_by_public_id(
+    public_id: str, *, session: AsyncSession | None = None
+) -> AgentMcpExposure | None:
+    async with tenant_session_scope(session) as scoped:
+        result = await scoped.execute(
             sa_text("SELECT * FROM agent_mcp_exposures WHERE public_id = :public_id AND enabled"),
             {"public_id": public_id},
         )
@@ -159,14 +163,15 @@ async def create_grant_with_code(
     code_challenge: str,
     code_ttl_seconds: int,
     upstream_refresh_token_encrypted: str | None = None,
+    session: AsyncSession | None = None,
 ) -> str | None:
     """Insert a grant holding a fresh authorization code.
 
     The insert only happens while ``agent_id`` is still enabled at ``public_id``, so consent cannot outlive a
     disable or re-create that raced it. Returns the grant id, or ``None`` when the exposure no longer matches.
     """
-    async with get_async_session() as session, session.begin():
-        result = await session.execute(
+    async with tenant_write_scope(session) as scoped:
+        result = await scoped.execute(
             sa_text(
                 "INSERT INTO agent_mcp_grants "
                 "(id, agent_id, public_id, user_id, user_email, user_name, user_permissions, client_id, client_name, "
@@ -228,7 +233,8 @@ async def redeem_authorization_code(
     ``GrantAuthorizationError`` after upstream credential updates or revocation commit.
     """
     authorization_error: GrantAuthorizationError | None = None
-    async with get_async_session() as session, session.begin():
+    # Owns its transaction: a revocation must commit before this raises.
+    async with tenant_write_scope(None) as session:
         result = await session.execute(
             sa_text(_LOCK_GRANT_WITH_EXPOSURE + "WHERE g.code_hash = :code_hash FOR UPDATE OF g"),
             {"code_hash": code_hash},
@@ -294,7 +300,7 @@ async def redeem_authorization_code(
     if authorization_error is not None:
         raise authorization_error
     assert reason is not None
-    # Raise only after the transaction commits: raising inside ``session.begin()`` would roll back the revocation.
+    # Raise only after the transaction commits: raising inside the write scope would roll back the revocation.
     logger.warning(
         f"Agent MCP authorization code rejected: {reason}",
         event="agent_mcp.oauth.code_rejected",
@@ -321,7 +327,8 @@ async def rotate_refresh_token(
     upstream credential. Authority failures raise ``GrantAuthorizationError`` after the transaction commits.
     """
     authorization_error: GrantAuthorizationError | None = None
-    async with get_async_session() as session, session.begin():
+    # Owns its transaction: a revocation must commit before this raises.
+    async with tenant_write_scope(None) as session:
         result = await session.execute(
             sa_text(
                 _LOCK_GRANT_WITH_EXPOSURE
@@ -389,7 +396,7 @@ async def rotate_refresh_token(
     if authorization_error is not None:
         raise authorization_error
     assert reason is not None
-    # Raise only after the transaction commits: raising inside ``session.begin()`` would roll back the revocation.
+    # Raise only after the transaction commits: raising inside the write scope would roll back the revocation.
     logger.warning(
         f"Agent MCP refresh token rejected: {reason}",
         event="agent_mcp.oauth.refresh_rejected",
@@ -413,9 +420,11 @@ _REVOKE_RETURNING_OLD_UPSTREAM = (
 )
 
 
-async def _revoke_where(where: str, params: dict[str, Any]) -> RevokedGrant | None:
-    async with get_async_session() as session, session.begin():
-        result = await session.execute(
+async def _revoke_where(
+    where: str, params: dict[str, Any], *, session: AsyncSession | None = None
+) -> RevokedGrant | None:
+    async with tenant_write_scope(session) as scoped:
+        result = await scoped.execute(
             sa_text(_REVOKE_RETURNING_OLD_UPSTREAM.format(where=where)),  # nosec B608 - fixed module predicates
             params,
         )
@@ -486,15 +495,20 @@ _CONNECTED_APPS_AFTER_SQL = (
 
 
 async def list_user_connected_apps(
-    *, user_id: str, limit: int, after: tuple[datetime, str] | None = None, legacy_offset: int = 0
+    *,
+    user_id: str,
+    limit: int,
+    after: tuple[datetime, str] | None = None,
+    legacy_offset: int = 0,
+    session: AsyncSession | None = None,
 ) -> list[AgentMcpConnectedApp]:
     """One bounded keyset query, newest first; no OAuth credentials or other users' grants leave this boundary."""
     params: dict[str, object] = {"user_id": user_id, "limit": limit, "legacy_offset": legacy_offset}
     if after is not None:
         params.update({"after_created_at": after[0], "after_id": after[1]})
-    async with get_async_session() as session:
+    async with tenant_session_scope(session) as scoped:
         rows = (
-            await session.execute(
+            await scoped.execute(
                 sa_text(
                     (_CONNECTED_APPS_SQL if after is None else _CONNECTED_APPS_AFTER_SQL)
                     + legacy_offset_sql(legacy_offset)

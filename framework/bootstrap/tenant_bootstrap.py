@@ -8,6 +8,9 @@ Follows the Kubernetes reconciliation loop pattern (level-triggered, idempotent)
 
 Called on every startup for the pre-warmed tenant and lazily on first request
 for all other tenants. Safe to call repeatedly.
+
+Every step owns its transactions (QRY-1 boundary): a step commits before the next one
+starts, so a failing step leaves the earlier steps' convergence in place.
 """
 
 from __future__ import annotations
@@ -71,6 +74,7 @@ from framework.services.tenant_llm_service import (
 from framework.skills.defaults import SkillDefault, load_skill_defaults, skill_id_for
 from framework.tools.discovery import import_tool_modules
 from framework.tools.registry import tool_registry
+from framework.utils.db_session import session_scope
 from framework.utils.scheduled_job_time import calculate_next_run
 from framework.workers.scheduled_job_handlers import get_scheduled_job_specs
 
@@ -212,7 +216,7 @@ async def _assert_tenant_database(db: PostgreSQLDatabase, tenant: str) -> None:
     the tenant name), so tenant tables carry no tenant_id column and every
     bootstrap query relies on this connection being the tenant's own.
     """
-    async with db.async_session_factory() as session:
+    async with session_scope(db, None) as session:
         database_name = await session.scalar(text("SELECT current_database()"))
     if database_name != tenant:
         raise RuntimeError(f"Tenant bootstrap received database {database_name!r} while current tenant is {tenant!r}")
@@ -233,7 +237,7 @@ async def _upsert_system_agents(db: PostgreSQLDatabase) -> int:
             raise ValueError(f"System agent {name!r} cannot opt into tenant-configurable llm_config")
         configs[name] = agent_config
 
-    async with db.async_session_factory() as session:
+    async with session_scope(db, None) as session:
         rows = await session.execute(
             text(
                 "SELECT name, is_system_agent, extra_metadata AS metadata, llm_config, retrieval_mode "
@@ -282,7 +286,7 @@ async def _report_reserved_attribution_name_collisions(db: PostgreSQLDatabase, t
     """Report existing agents that collide with current or historical usage bars."""
     reserved_by_lookup_key = {name.lower(): name for name in RESERVED_USAGE_AGENT_NAMES}
     reserved_lookup_keys = sorted(reserved_by_lookup_key)
-    async with db.async_session_factory() as session:
+    async with session_scope(db, None) as session:
         rows = (
             await session.execute(
                 text(
@@ -328,7 +332,7 @@ async def _sync_relationships(db: PostgreSQLDatabase) -> int:
     implementations = AgentFactory.list_implementations()
     parent_children = composed_agent_relationships(implementations)
 
-    async with db.async_session_factory() as session:
+    async with session_scope(db, None) as session:
         rows = await session.execute(
             text(
                 "SELECT name, id FROM agents "
@@ -384,7 +388,7 @@ async def _sync_relationships(db: PostgreSQLDatabase) -> int:
 
 async def _sync_sub_agent_counts(db: PostgreSQLDatabase) -> int:
     """Recompute denormalized sub-agent relationship counts on system agents; returns the number changed."""
-    async with db.async_session_factory() as session:
+    async with session_scope(db, None) as session:
         rows = await session.execute(text("SELECT id FROM agents WHERE is_system_agent = true"))
         agent_ids = [row.id for row in rows]
         if not agent_ids:
@@ -495,7 +499,7 @@ async def _sync_prompt_defaults(db: PostgreSQLDatabase, tenant: str) -> int:
         for name, agent_cls in implementations.items()
     }
     # One coherent, nonlocking snapshot is the no-op linearization point. Changed candidates are reread below.
-    async with db.async_session_factory() as session:
+    async with session_scope(db, None) as session:
         await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
         agent_rows = (
             await session.execute(
@@ -519,7 +523,8 @@ async def _sync_prompt_defaults(db: PostgreSQLDatabase, tenant: str) -> int:
         ]
     if not agent_ids:
         return 0
-    async with db.async_session_factory() as session:
+    # Prompt caches are invalidated only after this transaction commits.
+    async with session_scope(db, None) as session:
         await acquire_locks(session, [agent_lock_key(agent_id) for agent_id in agent_ids])
         # Publication and concurrent bootstrap must finish before deriving any changed agent's desired state.
         await session.execute(
@@ -566,7 +571,7 @@ async def _seed_scheduled_jobs(db: PostgreSQLDatabase, tenant: str) -> int:
         }
         for spec in specs
     ]
-    async with db.async_session_factory() as session:
+    async with session_scope(db, None) as session:
         result = await session.execute(
             text(
                 "INSERT INTO scheduled_jobs "
@@ -660,7 +665,7 @@ async def _grant_default_resources(
         if artifact_name in artifact_ids_by_name
     }
     agent_names = {agent_name for agent_name, _ in skill_grants | artifact_grants}
-    async with db.async_session_factory() as session:
+    async with session_scope(db, None) as session:
         rows = await session.execute(
             text(
                 "SELECT name, id FROM agents "
@@ -745,7 +750,7 @@ async def _retire_removed_system_skills(
     if not active_skill_ids and not unavailable_skill_ids:
         return 0
 
-    async with db.async_session_factory() as session:
+    async with session_scope(db, None) as session:
         result = await session.execute(
             text(
                 """
@@ -783,7 +788,7 @@ async def _retire_removed_system_skills(
 
 async def _initialize_budget_policies(db: PostgreSQLDatabase) -> None:
     defaults = snapshot_budget_policy_defaults()
-    async with db.async_session_factory() as session:
+    async with session_scope(db, None) as session:
         await initialize_budget_policies_in_session(session, defaults)
         await session.commit()
 
@@ -807,7 +812,7 @@ async def _sync_knowledge_bases(db: PostgreSQLDatabase, tenant: str) -> dict[str
 
 async def _sync_platform_api_keys(db: PostgreSQLDatabase, tenant: str) -> tuple[list[str], list[str]]:
     """Offer the workspace each API-key provider's platform key exactly while this deployment configures it."""
-    async with db.async_session_factory() as session:
+    async with session_scope(db, None) as session:
         added, removed = await converge_platform_api_keys(session)
         await session.commit()
     if added or removed:

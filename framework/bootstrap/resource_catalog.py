@@ -13,6 +13,7 @@ from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.logging.enhanced_logger import get_logger
 from framework.services.execution_locks import acquire_locks
 from framework.skills.defaults import SkillDefault
+from framework.utils.db_session import session_scope
 from framework.utils.sql_identifiers import require_sql_identifiers
 
 if TYPE_CHECKING:
@@ -147,7 +148,9 @@ async def _sync_resource_defaults(
         }
         for default in artifacts
     ]
-    async with db.async_session_factory() as session:
+    # Boundary (QRY-1): owns its transaction so the lock releases before resource grants/provider work, and so
+    # ``sync_resource_defaults`` can retry after a unique violation.
+    async with session_scope(db, None) as session:
         # Serialize competing resource convergers; release before resource
         # grants/provider work. CRUD writers remain protected by unique names.
         await acquire_locks(session, ["catalog:resources"])

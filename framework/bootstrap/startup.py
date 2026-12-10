@@ -44,6 +44,7 @@ from framework.security.redaction import exception_log_data
 from framework.services import ServiceRegistry
 from framework.tools.discovery import import_tool_modules
 from framework.tools.registry import tool_registry
+from framework.utils.db_session import session_scope
 
 logger = get_logger()
 
@@ -295,7 +296,7 @@ class Application:
                     )
                     return
 
-                async with tenant_db.async_session_factory() as session:
+                async with session_scope(tenant_db, None) as session:  # boundary: startup pre-warm read
                     installed_oauth = await session.scalar(
                         text("SELECT EXISTS (SELECT 1 FROM mcp_servers WHERE available AND auth_type = 'oauth')")
                     )

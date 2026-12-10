@@ -13,13 +13,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 import hashlib
 import json
-from typing import Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 import uuid
 
 from sqlalchemy import text as sa_text
 
-from framework.database.connection import get_async_session
+from framework.database.connection import tenant_session_scope, tenant_write_scope
 from framework.database.queue_claim import skip_locked_claim
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 RunStatus = Literal["running", "completed", "failed"]
 
@@ -72,7 +75,12 @@ def _row_to_run(row: Any) -> AgentMcpRun:
 
 
 async def start_or_reuse_run(
-    *, grant_id: str, request_key: str, conversation_id: str | None, owner_id: str = _PROCESS_OWNER_ID
+    *,
+    grant_id: str,
+    request_key: str,
+    conversation_id: str | None,
+    owner_id: str = _PROCESS_OWNER_ID,
+    session: AsyncSession | None = None,
 ) -> tuple[AgentMcpRun, bool]:
     """Return ``(run, created)``. Reuse unfinished and recently completed runs; failures are retried.
 
@@ -81,12 +89,12 @@ async def start_or_reuse_run(
 
     A transaction-scoped advisory lock on ``(grant, key)`` makes two concurrent identical calls agree on one run.
     """
-    async with get_async_session() as session, session.begin():
-        await session.execute(
+    async with tenant_write_scope(session) as scoped:
+        await scoped.execute(
             sa_text("SELECT pg_advisory_xact_lock(hashtextextended(:lock_key, 0))"),
             {"lock_key": f"agent_mcp_run:{grant_id}:{request_key}"},
         )
-        existing = await session.execute(
+        existing = await scoped.execute(
             sa_text(
                 _RUN_SELECT + "WHERE grant_id = :grant_id AND request_key = :request_key "
                 "AND (status = 'running' OR (status = 'failed' AND result->>'completion_uncertain' = 'true') "
@@ -103,7 +111,7 @@ async def start_or_reuse_run(
         if row is not None:
             return _row_to_run(row), False
         run_id = str(uuid.uuid4())
-        await session.execute(
+        await scoped.execute(
             sa_text(
                 "INSERT INTO agent_mcp_runs (id, grant_id, request_key, conversation_id, status, "
                 "lease_owner_id, lease_expires_at) "
@@ -134,13 +142,14 @@ async def finish_run(
     conversation_id: str | None,
     result: dict[str, Any],
     owner_id: str = _PROCESS_OWNER_ID,
+    session: AsyncSession | None = None,
 ) -> bool:
-    async with get_async_session() as session, session.begin():
+    async with tenant_write_scope(session) as scoped:
         # Lock first: UPDATE predicates can be evaluated before a tuple-lock wait.
-        locked = await session.execute(sa_text("SELECT id FROM agent_mcp_runs WHERE id=:id FOR UPDATE"), {"id": run_id})
+        locked = await scoped.execute(sa_text("SELECT id FROM agent_mcp_runs WHERE id=:id FOR UPDATE"), {"id": run_id})
         if locked.scalar_one_or_none() is None:
             return False
-        updated = await session.execute(
+        updated = await scoped.execute(
             sa_text(
                 "UPDATE agent_mcp_runs SET status = :status, result = CAST(:result AS jsonb), "
                 "conversation_id = COALESCE(:conversation_id, conversation_id), updated_at = now() "
@@ -159,10 +168,10 @@ async def finish_run(
         return updated.scalar_one_or_none() is not None
 
 
-async def get_run(*, run_id: str, grant_id: str) -> AgentMcpRun | None:
+async def get_run(*, run_id: str, grant_id: str, session: AsyncSession | None = None) -> AgentMcpRun | None:
     """A run, only if it belongs to ``grant_id`` (a client can never read another grant's runs)."""
-    async with get_async_session() as session:
-        result = await session.execute(
+    async with tenant_session_scope(session) as scoped:
+        result = await scoped.execute(
             sa_text(_RUN_SELECT + "WHERE id = :run_id AND grant_id = :grant_id"),
             {"run_id": run_id, "grant_id": grant_id},
         )
@@ -170,14 +179,16 @@ async def get_run(*, run_id: str, grant_id: str) -> AgentMcpRun | None:
     return _row_to_run(row) if row is not None else None
 
 
-async def renew_run_lease(*, run_id: str, owner_id: str = _PROCESS_OWNER_ID) -> bool:
+async def renew_run_lease(
+    *, run_id: str, owner_id: str = _PROCESS_OWNER_ID, session: AsyncSession | None = None
+) -> bool:
     """Renew only this process's live lease; an expired owner cannot reclaim a run."""
-    async with get_async_session() as session, session.begin():
+    async with tenant_write_scope(session) as scoped:
         # Lock first: UPDATE predicates can be evaluated before a tuple-lock wait.
-        locked = await session.execute(sa_text("SELECT id FROM agent_mcp_runs WHERE id=:id FOR UPDATE"), {"id": run_id})
+        locked = await scoped.execute(sa_text("SELECT id FROM agent_mcp_runs WHERE id=:id FOR UPDATE"), {"id": run_id})
         if locked.scalar_one_or_none() is None:
             return False
-        renewed = await session.execute(
+        renewed = await scoped.execute(
             sa_text(
                 "UPDATE agent_mcp_runs SET lease_expires_at=clock_timestamp()+make_interval(secs=>:lease_seconds), "
                 "updated_at=now() "
@@ -189,7 +200,7 @@ async def renew_run_lease(*, run_id: str, owner_id: str = _PROCESS_OWNER_ID) -> 
         return renewed.scalar_one_or_none() is not None
 
 
-async def maintain_runs(*, limit: int = MAINTENANCE_BATCH_SIZE) -> tuple[int, int]:
+async def maintain_runs(*, limit: int = MAINTENANCE_BATCH_SIZE, session: AsyncSession | None = None) -> tuple[int, int]:
     """Fence expired owners and prune ordinary results in bounded, replica-safe batches.
 
     Uncertain failures retain a compact dedupe marker until their grant is revoked. Removing that identity would
@@ -197,8 +208,8 @@ async def maintain_runs(*, limit: int = MAINTENANCE_BATCH_SIZE) -> tuple[int, in
     """
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 5000:
         raise ValueError("limit must be an integer between 1 and 5000")
-    async with get_async_session() as session, session.begin():
-        expired = await session.execute(
+    async with tenant_write_scope(session) as scoped:
+        expired = await scoped.execute(
             skip_locked_claim("""
             WITH expired AS (
                 SELECT id FROM agent_mcp_runs WHERE status='running' AND lease_expires_at<=now()
@@ -212,7 +223,7 @@ async def maintain_runs(*, limit: int = MAINTENANCE_BATCH_SIZE) -> tuple[int, in
             {"limit": limit, "error": UNCERTAIN_RUN_ERROR},
         )
         expired_count = len(expired.all())
-        deleted = await session.execute(
+        deleted = await scoped.execute(
             skip_locked_claim("""
             WITH retained AS (
                 SELECT run.id FROM agent_mcp_runs run JOIN agent_mcp_grants grant_row ON grant_row.id=run.grant_id

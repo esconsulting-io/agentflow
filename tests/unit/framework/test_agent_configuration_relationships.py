@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import namedtuple
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
 from unittest.mock import AsyncMock
@@ -300,6 +301,15 @@ class _FakeSession:
 
     async def commit(self):
         self._committed = True
+
+    @asynccontextmanager
+    async def begin(self):
+        # An owned transaction commits on a clean exit; a raise leaves it uncommitted for _SessionContext to undo.
+        yield self
+        await self.commit()
+
+    def in_transaction(self) -> bool:
+        return True
 
     async def flush(self):
         return None

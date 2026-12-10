@@ -11,12 +11,15 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import text as sa_text
 
 from framework.agent_mcp.contract import AGENT_MCP_TOOL_NAMES, SERVER_NAME_RE, AgentMcpToolName, new_public_id
-from framework.database.connection import get_async_session
+from framework.database.connection import tenant_session_scope, tenant_write_scope
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,10 +80,12 @@ class AgentMcpExposureView:
     exposure: AgentMcpExposure | None
 
 
-async def load_agent_mcp_exposure_view(agent_ref: str) -> AgentMcpExposureView | None:
+async def load_agent_mcp_exposure_view(
+    agent_ref: str, *, session: AsyncSession | None = None
+) -> AgentMcpExposureView | None:
     """Resolve ``agent_ref`` (DB id or case-insensitive name) and its exposure in one query and one checkout."""
-    async with get_async_session() as session:
-        result = await session.execute(
+    async with tenant_session_scope(session) as scoped:
+        result = await scoped.execute(
             sa_text(
                 "SELECT a.id AS resolved_agent_id, a.name AS resolved_agent_name, e.* "
                 "FROM agents a LEFT JOIN agent_mcp_exposures e ON e.agent_id = a.id "
@@ -108,9 +113,10 @@ async def upsert_agent_mcp_exposure(
     server_name: str,
     instructions: str | None,
     user_id: str,
+    session: AsyncSession | None = None,
 ) -> AgentMcpExposure:
-    async with get_async_session() as session, session.begin():
-        result = await session.execute(
+    async with tenant_write_scope(session) as scoped:
+        result = await scoped.execute(
             sa_text(
                 "INSERT INTO agent_mcp_exposures "
                 "(agent_id, public_id, enabled, enabled_tools, server_name, instructions, created_by_user_id, "
@@ -138,9 +144,9 @@ async def upsert_agent_mcp_exposure(
     return _row_to_exposure(row)
 
 
-async def delete_agent_mcp_exposure(agent_id: str) -> bool:
-    async with get_async_session() as session, session.begin():
-        result = await session.execute(
+async def delete_agent_mcp_exposure(agent_id: str, *, session: AsyncSession | None = None) -> bool:
+    async with tenant_write_scope(session) as scoped:
+        result = await scoped.execute(
             sa_text("DELETE FROM agent_mcp_exposures WHERE agent_id = :agent_id RETURNING agent_id"),
             {"agent_id": agent_id},
         )

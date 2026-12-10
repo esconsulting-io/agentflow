@@ -35,6 +35,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.memory.embedding import embed_memory_contents, resolve_memory_embedding_model
 from framework.security.redaction import redact_text
 from framework.services.tenant_llm_service import TenantModelPolicyError
+from framework.utils.db_session import write_scope
 
 logger = get_logger()
 
@@ -79,7 +80,7 @@ async def enqueue_memory_reembed_in_session(session: AsyncSession, *, tenant_id:
     return job_id
 
 
-async def queue_memory_reembed_if_needed(tenant_id: str) -> bool:
+async def queue_memory_reembed_if_needed(tenant_id: str, *, session: AsyncSession | None = None) -> bool:
     """Queue a re-embed job when any archival row is not embedded with the current model; return whether it did.
 
     A tenant with no enabled embedding model has no model to re-embed with, so nothing is queued.
@@ -96,9 +97,8 @@ async def queue_memory_reembed_if_needed(tenant_id: str) -> bool:
     db = await get_database()
     if not await db.has_archival_memories_to_embed(embedding_model):
         return False
-    async with db.async_session_factory() as session:
-        await enqueue_memory_reembed_in_session(session, tenant_id=tenant_id)
-        await session.commit()
+    async with write_scope(db, session) as scoped:
+        await enqueue_memory_reembed_in_session(scoped, tenant_id=tenant_id)
     return True
 
 

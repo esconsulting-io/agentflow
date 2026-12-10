@@ -109,7 +109,7 @@ from framework.context.tool_context import (
 )
 from framework.context_usage import attach_context_usage_snapshot, build_context_usage_snapshot
 from framework.database.base import WORKFLOW_CHAT_ORIGIN_TYPE, ArtifactData, ConversationPartData
-from framework.database.connection import get_async_session, get_database
+from framework.database.connection import get_database, tenant_write_scope
 from framework.evals.reference import eval_environment_now
 from framework.execution.approval_dispatch import ApprovalDispatchParked
 from framework.execution.background_turn_priority import BackgroundTurnDeferred, yield_to_foreground
@@ -1076,8 +1076,8 @@ class Agent(PromptMixin, Executable):
                 if conversation_id is not None:
                     from framework.services.response_write_fences import fence_generated_writer_in_session
 
-                    with bound_to_response_root():
-                        async with get_async_session() as session, session.begin():
+                    with bound_to_response_root():  # the writer fence commits before the agent runs
+                        async with tenant_write_scope(None) as session:
                             await fence_generated_writer_in_session(
                                 session,
                                 conversation_id,
@@ -4979,7 +4979,7 @@ class Agent(PromptMixin, Executable):
                     # Input admission takes this same lock. Close intake atomically with the last read,
                     # before teardown: later messages start another ordinary turn, even while the worker
                     # is still persisting diagnostics and its terminal result.
-                    async with get_async_session() as session, session.begin():
+                    async with tenant_write_scope(None) as session:
                         await lock_processing_claim_in_session(session, claim)
                         if await self._pending_conversation_inputs(
                             context, conversation_part_ids_appended_as_continuations

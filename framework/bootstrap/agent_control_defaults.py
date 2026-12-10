@@ -1,18 +1,25 @@
 """Preserve user settings and approval requirements when agent coordination tools are renamed."""
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 from sqlalchemy import text
 
-from framework.database.connection import get_async_session
+from framework.database.connection import tenant_write_scope
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 
-async def converge_agent_control_approvals() -> int:
+async def converge_agent_control_approvals(*, session: AsyncSession | None = None) -> int:
     """Carry the strictest existing approval into a seed-owned canonical assignment, preserving user choices.
 
     Direct replay entries retain their settings. Explicit canonical choices win; one-to-one renames inherit
     earlier user choices, and consolidated messaging retains the strictest earlier approval requirement.
     """
-    async with get_async_session() as session:
-        copied = await session.execute(
+    async with tenant_write_scope(session) as scoped:
+        copied = await scoped.execute(
             text("""
             UPDATE agent_tools current SET
                 config = current.config || jsonb_strip_nulls(jsonb_build_object(
@@ -30,7 +37,7 @@ async def converge_agent_control_approvals() -> int:
             RETURNING current.agent_id
         """)
         )
-        changed = await session.execute(
+        changed = await scoped.execute(
             text("""
             WITH names(legacy_name, canonical_name) AS (
                 VALUES ('message_parent', 'message_agent'), ('message_sub_agent', 'message_agent'),
@@ -61,6 +68,4 @@ async def converge_agent_control_approvals() -> int:
             RETURNING current.agent_id
         """)
         )
-        count = len(copied.all()) + len(changed.all())
-        await session.commit()
-        return count
+        return len(copied.all()) + len(changed.all())

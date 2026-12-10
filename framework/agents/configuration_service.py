@@ -75,7 +75,7 @@ from framework.services.prompt_config_service import (
 from framework.services.resource_drafts import ResourceDraftCreation
 from framework.tools.assignment import USER_ASSIGNMENT_SOURCE, ToolAssignmentOverrides
 from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.db_session import session_scope
+from framework.utils.db_session import session_scope, write_scope
 from framework.utils.invariants import present
 
 logger = get_logger()
@@ -168,14 +168,16 @@ def _parse_catalog_resource_ids(raw_ids: list[str] | None, label: str) -> tuple[
     return validated_ids, uuid_ids
 
 
-async def _validate_catalog_resource_ids(db: Any, raw_ids: list[str] | None, model: Any, label: str) -> list[str]:
+async def _validate_catalog_resource_ids(
+    db: Any, raw_ids: list[str] | None, model: Any, label: str, *, session: AsyncSession | None = None
+) -> list[str]:
     """Validate exact, unique, active catalog UUIDs before assignment."""
     validated_ids, uuid_ids = _parse_catalog_resource_ids(raw_ids, label)
     if not validated_ids:
         return []
 
-    async with db.async_session_factory() as session:
-        rows = await session.execute(
+    async with session_scope(db, session) as scoped:
+        rows = await scoped.execute(
             sa.select(model.id).where(
                 model.id.in_(uuid_ids),
                 model.live(),
@@ -218,6 +220,7 @@ async def validate_artifact_ids(
     *,
     agent_id: str | None = None,
     clone_source_agent_id: str | None = None,
+    session: AsyncSession | None = None,
 ) -> list[str]:
     """Retain assigned unavailable artifacts on edits; clones inherit only selected active resources."""
     if agent_id is not None and clone_source_agent_id is not None:
@@ -227,9 +230,9 @@ async def validate_artifact_ids(
     if not validated_ids and agent_id is None:
         return []
 
-    async with db.async_session_factory() as session:
+    async with session_scope(db, session) as scoped:
         if assignment_owner_id is None:
-            rows = await session.execute(
+            rows = await scoped.execute(
                 select(ArtifactModel.id, ArtifactModel.name, ArtifactModel.available).where(
                     ArtifactModel.id.in_(uuid_ids),
                     ArtifactModel.live(),
@@ -237,7 +240,7 @@ async def validate_artifact_ids(
                 )
             )
         else:
-            rows = await session.execute(
+            rows = await scoped.execute(
                 text("""
                     SELECT
                         a.id::text AS id,
@@ -293,6 +296,7 @@ async def validate_tool_ids(
     *,
     agent_id: str | None = None,
     clone_source_agent_id: str | None = None,
+    session: AsyncSession | None = None,
 ) -> list[str]:
     """Validate exact, unique tool catalog IDs.
 
@@ -315,15 +319,15 @@ async def validate_tool_ids(
     canonical_ids = validate_tool_assignment_ids(tool_ids)
     parsed_ids = [uuid.UUID(tool_id) for tool_id in canonical_ids]
 
-    async with db.async_session_factory() as session:
+    async with session_scope(db, session) as scoped:
         if assignment_owner_id is None:
-            rows = await session.execute(
+            rows = await scoped.execute(
                 select(ToolModel.id, ToolModel.name).where(
                     ToolModel.id.in_(parsed_ids), ToolModel.available.is_(True), ToolModel.archived_at.is_(None)
                 )
             )
         else:
-            rows = await session.execute(
+            rows = await scoped.execute(
                 text("""
                     SELECT
                         t.id::text AS id,
@@ -695,7 +699,8 @@ class AgentConfigurationService:
             )
             block_ids = default_prompt_block_ids(prompt_catalog, agent_name=name)
             prompt_snapshot = prompt_block_snapshots(prompt_catalog, block_ids)
-        async with db.async_session_factory() as session:
+        # Boundary (QRY-1): caches are invalidated only after this transaction commits.
+        async with session_scope(db, None) as session:
             origin_draft = None
             if draft_creation is not None:
                 origin_draft = await draft_creation.lock(session)
@@ -946,7 +951,8 @@ class AgentConfigurationService:
         if "label" in metadata and not metadata["label"]:
             metadata["label"] = None
 
-        async with db.async_session_factory() as session:
+        # Boundary (QRY-1): caches are invalidated only after this transaction commits.
+        async with session_scope(db, None) as session:
             if "llm_config" in updates:
                 await db.lock_agent_model_policy_in_session(session)
             await acquire_locks(session, [agent_lock_key(agent_id)])
@@ -1004,32 +1010,34 @@ class AgentConfigurationService:
         return updated
 
     @staticmethod
-    async def delete_agent(agent_id: str, *, audit_principal: AuthenticatedPrincipal | None = None) -> bool:
+    async def delete_agent(
+        agent_id: str, *, audit_principal: AuthenticatedPrincipal | None = None, session: AsyncSession | None = None
+    ) -> bool:
         """Delete a tenant agent and refresh its parents' sub-agent counts and required tools."""
         _require_agent_audit_actor(audit_principal)
         db = await get_database()
-        async with db.async_session_factory() as session:
-            await AgentConfigurationService._acquire_graph_lock(session)
-            agent = await db.get_agent(agent_id, session=session, for_update=True)
+        async with write_scope(db, session) as scoped:
+            await AgentConfigurationService._acquire_graph_lock(scoped)
+            agent = await db.get_agent(agent_id, session=scoped, for_update=True)
             if agent is None or (audit_principal is not None and not agent.is_active):
                 return False
             if is_main_agent(agent) or agent.is_system_agent:
                 raise PermissionError("Cannot delete code-defined agents")
-            parent_result = await session.execute(
+            parent_result = await scoped.execute(
                 select(AgentSubagents.parent_id)
                 .where(AgentSubagents.child_id == agent_id, AgentSubagents.live())
                 .order_by(AgentSubagents.parent_id)
             )
             parent_ids = [str(parent_id) for parent_id in parent_result.scalars().all()]
-            delete_result = await session.execute(sa.delete(AgentModel).where(AgentModel.id == agent_id))
+            delete_result = await scoped.execute(sa.delete(AgentModel).where(AgentModel.id == agent_id))
             success = bool(cast(sa.CursorResult[Any], delete_result).rowcount)
             if success:
                 for active_parent_id in parent_ids:
-                    await AgentConfigurationService._write_parent_sub_agent_count(session, active_parent_id)
-                await sync_agent_tool_requirements(db, agent_ids=parent_ids, session=session)
+                    await AgentConfigurationService._write_parent_sub_agent_count(scoped, active_parent_id)
+                await sync_agent_tool_requirements(db, agent_ids=parent_ids, session=scoped)
                 if audit_principal is not None:
                     await record_catalog_mutation(
-                        session,
+                        scoped,
                         audit_principal,
                         action="agent.delete",
                         kind="agent",
@@ -1037,7 +1045,6 @@ class AgentConfigurationService:
                         before=agent.model_dump(mode="json"),
                         after=None,
                     )
-            await session.commit()
         if success:
             logger.info(f"Deleted agent '{agent.name}' (ID: {agent_id})")
         return success
@@ -1056,26 +1063,26 @@ class AgentConfigurationService:
         await AgentConfigurationService._change_parent(child_id, parent_id, assigned=False)
 
     @staticmethod
-    async def _change_parent(child_id: str, parent_id: str, *, assigned: bool) -> None:
+    async def _change_parent(
+        child_id: str, parent_id: str, *, assigned: bool, session: AsyncSession | None = None
+    ) -> None:
         db = await get_database()
-        async with db.async_session_factory() as session:
-            await AgentConfigurationService._acquire_graph_lock(session)
+        async with write_scope(db, session) as scoped:
+            await AgentConfigurationService._acquire_graph_lock(scoped)
             if assigned:
-                child = await db.get_agent(child_id, session=session)
+                child = await db.get_agent(child_id, session=scoped)
                 if child is None or not child.is_active:
                     raise AgentConfigurationTargetMissing(f"Agent '{child_id}' not found")
                 if is_main_agent(child) or (child.is_system_agent and not AgentFactory.is_sub_agent(child.name)):
                     raise AgentNotAssignableError(f"{child.name} cannot be assigned as a sub-agent.")
-            current = (
-                await AgentConfigurationService.list_active_parent_ids_by_child([child_id], session=session)
-            ).get(child_id, [])
+            current = (await AgentConfigurationService.list_active_parent_ids_by_child([child_id], session=scoped)).get(
+                child_id, []
+            )
             if (parent_id in current) == assigned:
-                await session.commit()
                 return
             desired = [*current, parent_id] if assigned else [pid for pid in current if pid != parent_id]
-            await AgentConfigurationService._set_parent_agent_ids_in_session(session, child_id, desired)
-            await sync_agent_tool_requirements(db, agent_ids=[child_id], session=session)
-            await session.commit()
+            await AgentConfigurationService._set_parent_agent_ids_in_session(scoped, child_id, desired)
+            await sync_agent_tool_requirements(db, agent_ids=[child_id], session=scoped)
 
     @staticmethod
     async def list_active_parent_ids_by_child(

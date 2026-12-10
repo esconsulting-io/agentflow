@@ -5,8 +5,10 @@ This is the ONLY way agents should be instantiated.
 The factory maintains a mapping between agent names and Python implementation classes.
 """
 
+from __future__ import annotations
+
 import asyncio
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import text
 
@@ -26,6 +28,10 @@ from framework.services.agent_tool_assignment_service import active_tool_authori
 from framework.tools.catalog import AGENT_MESSAGE_TOOL_NAME
 from framework.tools.tool import Tool
 from framework.utils.async_tasks import bounded_gather, cancel_and_drain
+from framework.utils.db_session import session_scope
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = get_logger(__name__)
 
@@ -118,7 +124,7 @@ class AgentFactory:
         agent_id: str,
         llm_service: Any = None,
         _loading_path: tuple[str, ...] | None = None,
-        _build_cache: dict[str, "asyncio.Future[Agent]"] | None = None,
+        _build_cache: dict[str, asyncio.Future[Agent]] | None = None,
         _snapshot: AgentBuildSnapshot | None = None,
     ) -> Agent:
         """
@@ -191,8 +197,8 @@ class AgentFactory:
     @staticmethod
     async def _await_shared_build(
         agent_id: str,
-        build_task: "asyncio.Future[Agent]",
-        build_cache: dict[str, "asyncio.Future[Agent]"],
+        build_task: asyncio.Future[Agent],
+        build_cache: dict[str, asyncio.Future[Agent]],
     ) -> Agent:
         """Await a per-tree build task without letting caller cancellation cancel it."""
         try:
@@ -215,7 +221,7 @@ class AgentFactory:
         agent_id: str,
         llm_service: Any,
         loading_path: tuple[str, ...],
-        build_cache: dict[str, "asyncio.Future[Agent]"],
+        build_cache: dict[str, asyncio.Future[Agent]],
         snapshot: AgentBuildSnapshot | None = None,
     ) -> Agent:
         """Construct one agent (and recurse into its sub-agents).
@@ -352,10 +358,12 @@ class AgentFactory:
         cls._apply_tool_catalog_policies(agent, agent_id, rows)
 
     @staticmethod
-    async def _read_tool_catalog_policies(db: Any, agent_id: str, tool_names: list[str]):
+    async def _read_tool_catalog_policies(
+        db: Any, agent_id: str, tool_names: list[str], *, session: AsyncSession | None = None
+    ):
         try:
-            async with db.async_session_factory() as session:
-                result = await session.execute(
+            async with session_scope(db, session) as scoped:
+                result = await scoped.execute(
                     text("""
                         SELECT t.name, t.configuration
                         FROM tools t
@@ -456,7 +464,7 @@ class AgentFactory:
         parent_agent: Agent,
         parent_id: str,
         loading_path: tuple[str, ...] | None = None,
-        build_cache: dict[str, "asyncio.Future[Agent]"] | None = None,
+        build_cache: dict[str, asyncio.Future[Agent]] | None = None,
         snapshot: AgentBuildSnapshot | None = None,
     ) -> None:
         """

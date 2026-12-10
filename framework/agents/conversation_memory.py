@@ -32,7 +32,7 @@ from config.settings import (
 from framework.agents.message_seq import message_seq, strip_seq_keys
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.citations.egress import expand_citation_arguments, expand_owned_citation_messages
-from framework.database.connection import get_async_session
+from framework.database.connection import tenant_session_scope
 from framework.llm.message_metadata import NATIVE_COMPACTION_KEY, REASONING_PROVENANCE_KEY
 from framework.llm.model_registry import get_model_context_window, get_model_spec, model_max_output_tokens
 from framework.llm.providers.reasoning import message_for_local_token_count
@@ -1042,7 +1042,7 @@ class ConversationMemoryManager:
 
             from framework.services.response_write_fences import WriterIntentTarget, capture_current_writer_in_session
 
-            async with get_async_session() as session:
+            async with tenant_session_scope(None) as session:  # boundary: commits before summarization I/O
                 issuer = await capture_current_writer_in_session(
                     session,
                     WriterIntentTarget(kind="scope", conversation_id=conversation_id, root_call_id=root_call_id),

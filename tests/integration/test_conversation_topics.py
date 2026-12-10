@@ -422,16 +422,16 @@ async def test_haiku_preflight_preserves_unpaid_conversation(topic_conversation,
 async def test_interrupted_claim_acquisition_releases_only_unpaid_claim(topic_conversation, monkeypatch, interruption):
     from contextlib import asynccontextmanager
 
-    real_sessions = store.get_async_session
+    real_scope = store.tenant_session_scope
     committed = asyncio.Event()
     release_commit = asyncio.Event()
     session_count = 0
 
     @asynccontextmanager
-    async def interrupted_sessions():
+    async def interrupted_sessions(session_arg):
         nonlocal session_count
         session_count += 1
-        async with real_sessions() as session:
+        async with real_scope(session_arg) as session:
             if session_count == 1:
                 real_commit = session.commit
 
@@ -446,7 +446,7 @@ async def test_interrupted_claim_acquisition_releases_only_unpaid_claim(topic_co
                 session.commit = interrupted_commit
             yield session
 
-    monkeypatch.setattr(store, "get_async_session", interrupted_sessions)
+    monkeypatch.setattr(store, "tenant_session_scope", interrupted_sessions)
     provider = AsyncMock()
     task = asyncio.create_task(
         runner.classify_one(

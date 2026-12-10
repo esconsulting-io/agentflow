@@ -10,8 +10,7 @@ from framework.prompts.block_registry import prompt_block_registry
 
 
 class _NoPersistenceSession:
-    def begin(self):
-        return nullcontext()
+    pass
 
 
 @contextmanager
@@ -23,8 +22,8 @@ def nonpersistent_agent_admission() -> Iterator[None]:
             new=lambda **_kwargs: nullcontext(),
         ),
         patch(
-            "framework.agents.agent.get_async_session",
-            new=lambda: nullcontext(_NoPersistenceSession()),
+            "framework.agents.agent.tenant_write_scope",
+            new=lambda _session: nullcontext(_NoPersistenceSession()),
         ),
         patch(
             "framework.services.response_write_fences.fence_generated_writer_in_session",

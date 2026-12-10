@@ -21,7 +21,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import text
 
 from config import settings
-from framework.database.connection import get_async_session
+from framework.database.connection import tenant_session_scope, tenant_write_scope
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, capture_current_runtime_scope_snapshot
 from framework.logging.enhanced_logger import get_logger
@@ -36,6 +36,8 @@ from framework.utils.background_retry import (
 )
 
 if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
     from framework.observability.usage_context import LLMUsageContext
 
 Operation = Literal["memory", "wiki"]
@@ -384,7 +386,8 @@ async def claim_maintenance(
     }
     claim: MaintenanceClaim | None = None
     try:
-        async with get_async_session() as session:
+        # Boundary (QRY-1): these commit on their own, before provider I/O or as a standalone marker.
+        async with tenant_session_scope(None) as session:
             await session.execute(
                 text(_ENROLL_MAINTENANCE_SQL),
                 params,
@@ -460,7 +463,8 @@ async def prepare_maintenance(claim: MaintenanceClaim, *, reviewed_parts: list[A
     if not claim.after_seq < seq <= claim.through_seq:
         raise ValueError("Review must stay within the claimed sequence interval")
     digest = review_fingerprint(reviewed_parts)
-    async with get_async_session() as session:
+    # Boundary (QRY-1): these commit on their own, before provider I/O or as a standalone marker.
+    async with tenant_session_scope(None) as session:
         result = await session.execute(
             text("""
             UPDATE conversation_maintenance_progress p
@@ -489,7 +493,7 @@ async def prepare_maintenance(claim: MaintenanceClaim, *, reviewed_parts: list[A
     return replace(claim, through_seq=seq, review_digest=digest)
 
 
-async def abandon_maintenance(claim: MaintenanceClaim, *, outcome: str) -> bool:
+async def abandon_maintenance(claim: MaintenanceClaim, *, outcome: str, session: AsyncSession | None = None) -> bool:
     """Release a token-fenced claim only while provider dispatch is known not to have started.
 
     Abandonment moves no cursor, so it carries the same no-progress accounting a
@@ -498,8 +502,8 @@ async def abandon_maintenance(claim: MaintenanceClaim, *, outcome: str) -> bool:
     re-fail on every conversation event, which is the exact spin the streak and
     backoff exist to stop.
     """
-    async with get_async_session() as session:
-        result = await session.execute(
+    async with tenant_write_scope(session) as scoped:
+        result = await scoped.execute(
             text(
                 """
                 UPDATE conversation_maintenance_progress p
@@ -524,7 +528,6 @@ async def abandon_maintenance(claim: MaintenanceClaim, *, outcome: str) -> bool:
             },
         )
         released = result.scalar_one_or_none() is not None
-        await session.commit()
     return released
 
 
@@ -533,16 +536,16 @@ async def abandon_maintenance_safely(claim: MaintenanceClaim, *, outcome: str) -
     return await await_cancellation_safe(abandon_maintenance(claim, outcome=outcome))
 
 
-async def has_claimable_maintenance(conversation_id: str, user_id: str) -> bool:
+async def has_claimable_maintenance(conversation_id: str, user_id: str, *, session: AsyncSession | None = None) -> bool:
     """Return whether an enrolled operation has unclaimed source beyond its durable cursor.
 
     One conversation's answer to the question ``select_pending_maintenance``
     asks of the whole tenant, over the same ``_CLAIMABLE_WORK`` predicate,
     including the no-progress suspension and backoff bounds.
     """
-    async with get_async_session() as session:
+    async with tenant_session_scope(session) as scoped:
         return bool(
-            await session.scalar(
+            await scoped.scalar(
                 text(f"""
                     SELECT EXISTS (
                         SELECT 1
@@ -557,18 +560,20 @@ async def has_claimable_maintenance(conversation_id: str, user_id: str) -> bool:
         )
 
 
-async def finish_maintenance(claim: MaintenanceClaim, *, completed_seq: int | None, outcome: str) -> bool:
+async def finish_maintenance(
+    claim: MaintenanceClaim, *, completed_seq: int | None, outcome: str, session: AsyncSession | None = None
+) -> bool:
     """Advance an applied interval, or release an attempt with no recorded application."""
     if completed_seq is not None and not claim.after_seq < completed_seq <= claim.through_seq:
         raise ValueError("Completion must cover only the claimed sequence interval")
-    async with get_async_session() as session:
+    async with tenant_write_scope(session) as scoped:
         if completed_seq is not None:
             if claim.review_digest is None or completed_seq != claim.through_seq:
                 raise ValueError("Completion requires the frozen reviewed interval")
-            await session.execute(
+            await scoped.execute(
                 text("SELECT id FROM conversations WHERE id = :id FOR UPDATE"), {"id": claim.conversation_id}
             )
-            source = await session.execute(
+            source = await scoped.execute(
                 text("""
                 SELECT id, seq, part_type, content, status, started_at
                 FROM conversation_parts
@@ -585,7 +590,7 @@ async def finish_maintenance(claim: MaintenanceClaim, *, completed_seq: int | No
             )
             if review_fingerprint([dict(row) for row in source.mappings()]) != claim.review_digest:
                 return False
-        result = await session.execute(
+        result = await scoped.execute(
             text(
                 """
                 UPDATE conversation_maintenance_progress p
@@ -621,7 +626,6 @@ async def finish_maintenance(claim: MaintenanceClaim, *, completed_seq: int | No
             },
         )
         completed = result.scalar_one_or_none() is not None
-        await session.commit()
     return completed
 
 
@@ -673,7 +677,8 @@ async def record_maintenance_application(claim: MaintenanceClaim, *, outcome: st
     token- and digest-fenced record committed first. A missing marker never
     authorizes redispatch or completion.
     """
-    async with get_async_session() as session:
+    # Boundary (QRY-1): these commit on their own, before provider I/O or as a standalone marker.
+    async with tenant_session_scope(None) as session:
         recorded = await _execute_application_record(session, claim, outcome=outcome)
         await session.commit()
     return recorded
@@ -831,7 +836,7 @@ def classify_parked_claim(claim: ParkedClaim, evidence: ClaimEvidence) -> ClaimD
     return "unresolved"
 
 
-async def load_parked_claims(*, limit: int) -> list[ParkedClaim]:
+async def load_parked_claims(*, limit: int, session: AsyncSession | None = None) -> list[ParkedClaim]:
     """Read the least-observed interrupted claims in one bounded statement.
 
     Ordering by ``reconcile_attempts`` first, and only then by park time, is
@@ -846,8 +851,8 @@ async def load_parked_claims(*, limit: int) -> list[ParkedClaim]:
     """
     if limit < 1:
         raise ValueError("A reconciliation batch must read at least one claim")
-    async with get_async_session() as session:
-        result = await session.execute(
+    async with tenant_session_scope(session) as scoped:
+        result = await scoped.execute(
             text("""
                 SELECT p.conversation_id, p.operation, p.claim_token, p.completed_seq,
                        p.claimed_through_seq, p.review_digest, p.application_outcome,
@@ -883,7 +888,9 @@ async def load_parked_claims(*, limit: int) -> list[ParkedClaim]:
     return claims
 
 
-async def load_claim_evidence(claims: list[ParkedClaim]) -> dict[UUID, ClaimEvidence]:
+async def load_claim_evidence(
+    claims: list[ParkedClaim], *, session: AsyncSession | None = None
+) -> dict[UUID, ClaimEvidence]:
     """Correlate terminal provider outcomes to claim tokens in one statement.
 
     Reads the retained attempt lifecycle; it does not create or infer any
@@ -892,8 +899,8 @@ async def load_claim_evidence(claims: list[ParkedClaim]) -> dict[UUID, ClaimEvid
     if not claims:
         return {}
     conversation_by_token = {claim.token: claim.conversation_id for claim in claims}
-    async with get_async_session() as session:
-        result = await session.execute(
+    async with tenant_session_scope(session) as scoped:
+        result = await scoped.execute(
             text("""
                 SELECT t.payload->>'call_id' AS call_id, t.payload->>'conversation_id' AS conversation_id,
                        t.phase AS phase, count(*) AS attempts
@@ -924,7 +931,7 @@ async def load_claim_evidence(claims: list[ParkedClaim]) -> dict[UUID, ClaimEvid
     return evidence
 
 
-async def release_undispatched_claims(claims: list[ParkedClaim]) -> int:
+async def release_undispatched_claims(claims: list[ParkedClaim], *, session: AsyncSession | None = None) -> int:
     """Release pre-freeze crash residue in one token- and digest-fenced statement.
 
     This is narrow on purpose. The in-process ``abandon_maintenance`` paths
@@ -946,8 +953,8 @@ async def release_undispatched_claims(claims: list[ParkedClaim]) -> int:
     """
     if not claims:
         return 0
-    async with get_async_session() as session:
-        result = await session.execute(
+    async with tenant_write_scope(session) as scoped:
+        result = await scoped.execute(
             text(
                 """
                 UPDATE conversation_maintenance_progress p
@@ -974,16 +981,15 @@ async def release_undispatched_claims(claims: list[ParkedClaim]) -> int:
             },
         )
         released = len(result.fetchall())
-        await session.commit()
     return released
 
 
-async def record_unresolved_claims(claims: list[ParkedClaim]) -> None:
+async def record_unresolved_claims(claims: list[ParkedClaim], *, session: AsyncSession | None = None) -> None:
     """Count one more unresolved observation per still-claimed row."""
     if not claims:
         return
-    async with get_async_session() as session:
-        await session.execute(
+    async with tenant_write_scope(session) as scoped:
+        await scoped.execute(
             text("""
                 UPDATE conversation_maintenance_progress p
                 SET reconcile_attempts = p.reconcile_attempts + 1
@@ -1001,10 +1007,9 @@ async def record_unresolved_claims(claims: list[ParkedClaim]) -> None:
                 "scope_partitions": [claim.scope_partition_key for claim in claims],
             },
         )
-        await session.commit()
 
 
-async def count_suspended_operations() -> int:
+async def count_suspended_operations(*, session: AsyncSession | None = None) -> int:
     """Count operations the no-progress bound has stopped admitting.
 
     This runs on every pass, including the early return when nothing is parked,
@@ -1013,8 +1018,8 @@ async def count_suspended_operations() -> int:
     off the whole table; its predicate deliberately does not encode
     ``MAX_NO_PROGRESS_STREAK``, so changing that constant cannot invalidate it.
     """
-    async with get_async_session() as session:
-        result = await session.execute(
+    async with tenant_session_scope(session) as scoped:
+        result = await scoped.execute(
             text("""
                 SELECT count(*) FROM conversation_maintenance_progress
                 WHERE claim_token IS NULL AND failure_streak >= :max_streak
@@ -1148,7 +1153,9 @@ class PendingMaintenance:
     runtime_scope_snapshot: RuntimeScopeSnapshot | None = None
 
 
-async def select_pending_maintenance(*, settle_delay_seconds: int, limit: int) -> list[PendingMaintenance]:
+async def select_pending_maintenance(
+    *, settle_delay_seconds: int, limit: int, session: AsyncSession | None = None
+) -> list[PendingMaintenance]:
     """Return settled conversations that actually have unclaimed maintenance work, one row per conversation.
 
     Pending is ``_CLAIMABLE_WORK``: the same predicate ``claim_maintenance``
@@ -1169,8 +1176,8 @@ async def select_pending_maintenance(*, settle_delay_seconds: int, limit: int) -
     tick. This is one statement whose result is capped at ``limit`` regardless
     of how many conversations the tenant has.
     """
-    async with get_async_session() as session:
-        result = await session.execute(
+    async with tenant_session_scope(session) as scoped:
+        result = await scoped.execute(
             text(f"""
                 SELECT conversation_id, owner_user_id, agent_id, runtime_scope_snapshot
                 FROM (

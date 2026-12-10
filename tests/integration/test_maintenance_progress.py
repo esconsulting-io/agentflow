@@ -1113,16 +1113,16 @@ async def test_claim_acquisition_interruption_after_commit_releases_claim(
     maintenance_conversation, monkeypatch, interruption
 ):
     db, identity, user = maintenance_conversation
-    real_sessions = progress.get_async_session
+    real_scope = progress.tenant_session_scope
     committed = asyncio.Event()
     release_commit = asyncio.Event()
     session_count = 0
 
     @asynccontextmanager
-    async def interrupted_sessions():
+    async def interrupted_sessions(session_arg):
         nonlocal session_count
         session_count += 1
-        async with real_sessions() as session:
+        async with real_scope(session_arg) as session:
             if session_count == 1:
                 real_commit = session.commit
 
@@ -1137,7 +1137,7 @@ async def test_claim_acquisition_interruption_after_commit_releases_claim(
                 session.commit = interrupted_commit
             yield session
 
-    monkeypatch.setattr(progress, "get_async_session", interrupted_sessions)
+    monkeypatch.setattr(progress, "tenant_session_scope", interrupted_sessions)
     task = asyncio.create_task(progress.claim_maintenance(identity, user, "memory"))
     await committed.wait()
     if interruption == "cancel":

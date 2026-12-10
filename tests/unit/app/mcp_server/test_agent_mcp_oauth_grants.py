@@ -1,6 +1,6 @@
 """Grant lifecycle decisions: single-use PKCE-bound codes and rotating refresh tokens whose reuse revokes the grant.
 
-The database is replaced by a scripted session at the ``get_async_session`` boundary: each test supplies the locked
+The database is replaced by a scripted session at the ``tenant_write_scope`` boundary: each test supplies the locked
 grant row the service reads and asserts the write it issues (revoke vs. issue/rotate). The SQL itself needs a real
 Postgres integration test once migration 0375 lands.
 """
@@ -98,10 +98,11 @@ def scripted_session(monkeypatch: pytest.MonkeyPatch):
         session = _ScriptedSession(list(results))
 
         @asynccontextmanager
-        async def fake_session() -> AsyncIterator[_ScriptedSession]:
-            yield session
+        async def fake_write_scope(_session: object) -> AsyncIterator[_ScriptedSession]:
+            async with session.begin():
+                yield session
 
-        monkeypatch.setattr(grant_service, "get_async_session", fake_session)
+        monkeypatch.setattr(grant_service, "tenant_write_scope", fake_write_scope)
         holder["session"] = session
         return session
 

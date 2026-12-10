@@ -7,7 +7,7 @@ from sqlalchemy import text
 
 from framework.conversation_topics.population import TOPIC_POPULATION_SQL
 from framework.database.bounded_transaction import TimeoutProfile, apply_profile
-from framework.database.connection import get_async_session
+from framework.database.connection import tenant_session_scope
 from framework.database.migration_models import visible_root_message_sql
 
 
@@ -48,7 +48,8 @@ async def analytics(start: date, end: date) -> TopicAnalytics:
     predicate = f"""{TOPIC_POPULATION_SQL}
         AND c.created_at >= :start AND c.created_at < :end"""
     params = {"start": start, "end": end}
-    async with get_async_session() as session:
+    # Boundary: the diagnostic timeout profile is transaction-local, so this read never joins a caller's session.
+    async with tenant_session_scope(None) as session:
         await apply_profile(session, TimeoutProfile.DIAGNOSTIC_READ)
         aggregate_rows = (
             (
