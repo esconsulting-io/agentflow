@@ -22,7 +22,7 @@ import httpx
 import jwt
 
 from app.mcp_server.oauth.config import OAuthServerConfig
-from app.middleware.auth0_middleware import _build_user_principal, _extract_token_scopes, verify_token_for_request
+from app.middleware.auth0_middleware import _extract_token_scopes, build_user_principal, verify_token_for_request
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
@@ -33,7 +33,7 @@ AUTH0_SCOPE: Final = "openid profile email offline_access"
 AUTH0_TIMEOUT_SECONDS: Final = 10.0
 
 # Test seam: an ``httpx`` transport used for the Auth0 code exchange instead of the network.
-_auth0_transport: httpx.AsyncBaseTransport | None = None
+auth0_transport: httpx.AsyncBaseTransport | None = None
 
 
 class UpstreamLoginError(Exception):
@@ -80,7 +80,7 @@ async def exchange_auth0_code(config: OAuthServerConfig, code: str) -> Auth0Toke
     """Exchange an Auth0 authorization code for the user's Auth0 access token and OIDC ID token."""
     try:
         async with httpx.AsyncClient(
-            transport=_auth0_transport, timeout=AUTH0_TIMEOUT_SECONDS, follow_redirects=False
+            transport=auth0_transport, timeout=AUTH0_TIMEOUT_SECONDS, follow_redirects=False
         ) as client:
             response = await client.post(
                 f"{config.auth0_issuer}oauth/token",
@@ -136,7 +136,7 @@ async def refresh_auth0_tokens(config: OAuthServerConfig, refresh_token: str) ->
     """
     try:
         async with httpx.AsyncClient(
-            transport=_auth0_transport, timeout=AUTH0_TIMEOUT_SECONDS, follow_redirects=False
+            transport=auth0_transport, timeout=AUTH0_TIMEOUT_SECONDS, follow_redirects=False
         ) as client:
             response = await client.post(
                 f"{config.auth0_issuer}oauth/token",
@@ -192,7 +192,7 @@ async def revoke_auth0_refresh_token(config: OAuthServerConfig, refresh_token: s
     """Best effort: end the upstream Auth0 session behind a grant that is being revoked."""
     try:
         async with httpx.AsyncClient(
-            transport=_auth0_transport, timeout=AUTH0_TIMEOUT_SECONDS, follow_redirects=False
+            transport=auth0_transport, timeout=AUTH0_TIMEOUT_SECONDS, follow_redirects=False
         ) as client:
             response = await client.post(
                 f"{config.auth0_issuer}oauth/revoke",
@@ -248,7 +248,7 @@ def _id_token_profile(
 async def resolve_upstream_user(config: OAuthServerConfig, tokens: Auth0Tokens) -> UpstreamUser:
     """Verify an Auth0 access token and bind its tenant, exactly as an AgentFlow API request would.
 
-    Uses ``verify_token_for_request`` (user trust) and ``_build_user_principal`` with no request, so no tenant
+    Uses ``verify_token_for_request`` (user trust) and ``build_user_principal`` with no request, so no tenant
     override headers apply. The permission snapshot is the token's permission claims (top-level ``permissions`` and
     the namespaced ``https://useagentflow.co/permissions``), read with the middleware's own extractor.
     """
@@ -258,7 +258,7 @@ async def resolve_upstream_user(config: OAuthServerConfig, tokens: Auth0Tokens) 
         kind, claims = await verify_token_for_request(None, access_token, purpose="user")
         if kind != "user":
             raise UpstreamLoginError("This sign-in method cannot be used to connect MCP clients.")
-        principal = await _build_user_principal(claims, raw_token=access_token, request=None)
+        principal = await build_user_principal(claims, raw_token=access_token, request=None)
     except HTTPException as exc:
         logger.warning(
             f"Auth0 user token rejected for agent MCP login: HTTP {exc.status_code}",

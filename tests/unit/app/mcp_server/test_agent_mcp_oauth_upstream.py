@@ -35,8 +35,8 @@ def auth0_user(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(auth0_middleware, "verify_token_for_request", verify)
     monkeypatch.setattr("app.mcp_server.oauth.upstream.verify_token_for_request", verify)
-    monkeypatch.setattr(auth0_middleware, "_build_user_principal", build)
-    monkeypatch.setattr("app.mcp_server.oauth.upstream._build_user_principal", build)
+    monkeypatch.setattr(auth0_middleware, "build_user_principal", build)
+    monkeypatch.setattr("app.mcp_server.oauth.upstream.build_user_principal", build)
 
 
 async def test_grant_subject_is_the_raw_auth0_subject_so_mcp_and_rest_share_one_identity(auth0_user: None) -> None:

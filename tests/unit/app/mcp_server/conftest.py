@@ -24,7 +24,7 @@ def oauth_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "AGENT_MCP_REFRESH_TOKEN_TTL_SECONDS", 3600)
     monkeypatch.setattr(
         clients,
-        "_cimd_cache",
+        "cimd_cache",
         clients.TtlLruCache(max_entries=clients.CIMD_CACHE_MAX_ENTRIES, ttl_seconds=clients.CIMD_CACHE_TTL_SECONDS),
     )
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)

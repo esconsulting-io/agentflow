@@ -45,8 +45,8 @@ _KNOWN_DESTINATIONS: Final = {
 }
 
 # Test seam: an ``httpx`` transport used for CIMD fetches instead of the network.
-_cimd_transport: httpx.AsyncBaseTransport | None = None
-_cimd_cache: TtlLruCache[str, ClientRegistration] = TtlLruCache(
+cimd_transport: httpx.AsyncBaseTransport | None = None
+cimd_cache: TtlLruCache[str, ClientRegistration] = TtlLruCache(
     max_entries=CIMD_CACHE_MAX_ENTRIES, ttl_seconds=CIMD_CACHE_TTL_SECONDS
 )
 
@@ -238,7 +238,7 @@ def _is_public_address(address: str) -> bool:
     return ip.is_global and not ip.is_multicast
 
 
-async def _resolve_host(hostname: str) -> list[str]:
+async def resolve_host(hostname: str) -> list[str]:
     infos = await asyncio.get_running_loop().getaddrinfo(hostname, 443, type=socket.SOCK_STREAM)
     return [str(info[4][0]) for info in infos]
 
@@ -246,7 +246,7 @@ async def _resolve_host(hostname: str) -> list[str]:
 async def _fetch_cimd_document(url: str) -> Any:
     hostname = _validate_cimd_url(url)
     try:
-        addresses = await asyncio.wait_for(_resolve_host(hostname), timeout=CIMD_TIMEOUT_SECONDS)
+        addresses = await asyncio.wait_for(resolve_host(hostname), timeout=CIMD_TIMEOUT_SECONDS)
     except (OSError, TimeoutError) as exc:
         raise ClientError("The client metadata document host could not be resolved.") from exc
     if not addresses or not all(_is_public_address(address) for address in addresses):
@@ -258,7 +258,7 @@ async def _fetch_cimd_document(url: str) -> Any:
     try:
         async with (
             httpx.AsyncClient(
-                transport=_cimd_transport, follow_redirects=False, timeout=CIMD_TIMEOUT_SECONDS, trust_env=False
+                transport=cimd_transport, follow_redirects=False, timeout=CIMD_TIMEOUT_SECONDS, trust_env=False
             ) as client,
             client.stream(
                 "GET",
@@ -283,7 +283,7 @@ async def _fetch_cimd_document(url: str) -> Any:
 
 
 async def _cimd_client(client_id: str, allowed_redirect_uris: frozenset[str]) -> ClientRegistration:
-    cached = _cimd_cache.get(client_id)
+    cached = cimd_cache.get(client_id)
     if cached is not MISSING:
         return cached
     document = await _fetch_cimd_document(client_id)
@@ -296,7 +296,7 @@ async def _cimd_client(client_id: str, allowed_redirect_uris: frozenset[str]) ->
     registration = ClientRegistration(
         client_id=client_id, client_name=client_name, redirect_uris=redirect_uris, kind="cimd"
     )
-    _cimd_cache.set(client_id, registration)
+    cimd_cache.set(client_id, registration)
     return registration
 
 

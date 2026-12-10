@@ -91,6 +91,7 @@ from framework.execution.runtime_context import AgentInvocationMode, RuntimeCont
 from framework.execution.scoped_runtime import merge_runtime_effective_settings, runtime_resource_is_enabled
 from framework.extensions import RequestUserProfile
 from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
+from framework.json_types import JsonObject
 from framework.knowledge.catalog import list_knowledge_bases
 from framework.knowledge.retrieval_mode import resolve_retrieval_mode
 from framework.knowledge.scope_policy import runtime_principal_can_read_owner
@@ -445,7 +446,7 @@ async def preview_agent_prompt(
     """The outbound LLM messages for a request to this agent, optionally with a draft composition or definition."""
     await _load_agent(agent_id, current_user)
     agent = await get_agent_by_id(agent_id)
-    return await _preview_system_prompt_for_agent(
+    return await preview_system_prompt_for_agent(
         request,
         id=agent_id,
         agent=agent,
@@ -486,7 +487,7 @@ async def preview_prospective_agent_prompt(
         client_timezone=request.client_timezone,
         token_count_mode=request.token_count_mode,
     )
-    return await _preview_system_prompt_for_agent(
+    return await preview_system_prompt_for_agent(
         preview_request,
         id=draft_id,
         agent=agent,
@@ -639,13 +640,13 @@ async def _build_draft_preview_agent(
     return agent, prospective_context_blocks
 
 
-async def _preview_system_prompt_for_agent(
+async def preview_system_prompt_for_agent(
     request: SystemPromptPreviewRequest,
     *,
     id: str,
     agent: Agent,
     current_user: AuthenticatedPrincipal,
-    user_settings: dict[str, Any],
+    user_settings: JsonObject,
     credentials: HTTPAuthorizationCredentials | None,
     http_request: Request | None = None,
     prospective_agent: AgentPromptPreviewDefinition | None = None,

@@ -21,7 +21,7 @@ from app.endpoints.request_context import resolve_request_tool_context_admin, se
 from app.endpoints.shared import get_agent_by_id
 from app.mcp_server.context import AGENT_MCP_SCOPE_KEY, AgentMcpRequestContext, bind_agent_mcp_runtime
 from app.mcp_server.server import agent_mcp_session_manager
-from app.middleware.auth0_middleware import _apply_tenant_context, _build_user_principal
+from app.middleware.auth0_middleware import _apply_tenant_context, build_user_principal
 from config.settings import AUTH0_CLAIM_NAMESPACE, settings
 from framework.agent_mcp.contract import (
     ASK_AGENT_TOOL,
@@ -175,7 +175,7 @@ def _user_claims(claims: McpAccessClaims) -> dict[str, Any]:
 
 
 async def _user_principal(claims: McpAccessClaims) -> AuthenticatedPrincipal:
-    principal = await _build_user_principal(_user_claims(claims), raw_token="", request=None)
+    principal = await build_user_principal(_user_claims(claims), raw_token="", request=None)
     # The MCP access token is audience-bound to this endpoint: it must never reach a downstream service.
     principal = principal.model_copy(update={"raw_token": None})
     set_auth_principal(principal)

@@ -135,10 +135,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return ("agents:read",)
 
     monkeypatch.setattr(routes, "current_grant_permissions", current_permissions)
-    monkeypatch.setattr(upstream, "_auth0_transport", httpx.MockTransport(auth0_token_endpoint))
+    monkeypatch.setattr(upstream, "auth0_transport", httpx.MockTransport(auth0_token_endpoint))
     monkeypatch.setattr(routes, "resolve_upstream_user", resolve_user)
     monkeypatch.setattr(routes, "get_enabled_exposure_by_public_id", exposure_by_public_id)
-    monkeypatch.setattr(routes, "_agent_name_if_accessible", agent_name)
+    monkeypatch.setattr(routes, "agent_name_if_accessible", agent_name)
     monkeypatch.setattr(routes, "create_grant_with_code", state.store.create_grant_with_code)
     monkeypatch.setattr(routes, "redeem_authorization_code", state.store.redeem_authorization_code)
     monkeypatch.setattr(routes, "rotate_refresh_token", state.store.rotate_refresh_token)

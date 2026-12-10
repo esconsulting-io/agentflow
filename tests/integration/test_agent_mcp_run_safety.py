@@ -303,11 +303,11 @@ async def test_mcp_token_issuance_uses_current_authority_and_preserves_retryable
         set_current_tenant(tenant)
         return authenticated_principal_fixture(user_id=claims["sub"], tenant_name=tenant)
 
-    monkeypatch.setattr(upstream, "_auth0_transport", httpx.MockTransport(auth0))
+    monkeypatch.setattr(upstream, "auth0_transport", httpx.MockTransport(auth0))
     monkeypatch.setattr(auth0_middleware, "verify_token_for_request", verify)
     monkeypatch.setattr("app.mcp_server.oauth.upstream.verify_token_for_request", verify)
-    monkeypatch.setattr(auth0_middleware, "_build_user_principal", build)
-    monkeypatch.setattr("app.mcp_server.oauth.upstream._build_user_principal", build)
+    monkeypatch.setattr(auth0_middleware, "build_user_principal", build)
+    monkeypatch.setattr("app.mcp_server.oauth.upstream.build_user_principal", build)
     request_data = {"grant_type": grant_type, "client_id": "safety-client", "resource": f"{base_url}/mcp/x/{public_id}"}
     if grant_type == "authorization_code":
         request_data.update(code=code, redirect_uri="http://localhost/callback", code_verifier=verifier)

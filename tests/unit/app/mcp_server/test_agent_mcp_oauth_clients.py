@@ -57,8 +57,8 @@ class _Fetcher:
             self.requests.append(request)
             return response
 
-        monkeypatch.setattr(clients, "_resolve_host", resolve)
-        monkeypatch.setattr(clients, "_cimd_transport", httpx.MockTransport(handler))
+        monkeypatch.setattr(clients, "resolve_host", resolve)
+        monkeypatch.setattr(clients, "cimd_transport", httpx.MockTransport(handler))
 
 
 async def test_cimd_client_is_fetched_over_a_connection_pinned_to_the_vetted_address(monkeypatch) -> None:

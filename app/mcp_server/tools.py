@@ -24,7 +24,7 @@ import mcp_types as types
 
 from app.agent_start_service import execute_agent_chat
 from app.api_errors import ApiError
-from app.endpoints.prompts import _preview_system_prompt_for_agent
+from app.endpoints.prompts import preview_system_prompt_for_agent
 from app.endpoints.shared import BaseAgentRequest, SystemPromptPreviewRequest, get_agent_by_id
 from app.mcp_server.context import AgentMcpRequestContext
 from app.mcp_server.delegation import delegated_user
@@ -280,7 +280,7 @@ async def _get_prompt(context: AgentMcpRequestContext, _arguments: dict[str, Any
     """The agent's system prompt as it renders for this caller, with the caller's own authority."""
 
     principal = context.principal
-    preview = await _preview_system_prompt_for_agent(
+    preview = await preview_system_prompt_for_agent(
         SystemPromptPreviewRequest(),
         id=context.agent_id,
         agent=await get_agent_by_id(context.agent_id),
@@ -297,7 +297,7 @@ async def _get_prompt(context: AgentMcpRequestContext, _arguments: dict[str, Any
     }
 
 
-async def _available_skills(context: AgentMcpRequestContext) -> list[Any]:
+async def available_skills(context: AgentMcpRequestContext) -> list[Any]:
     if "load_skill" not in context.available_tool_names:
         return []
     db = await get_database()
@@ -313,7 +313,7 @@ async def _available_skills(context: AgentMcpRequestContext) -> list[Any]:
 
 
 async def _list_skills(context: AgentMcpRequestContext, arguments: dict[str, Any]) -> dict[str, Any]:
-    skills = await _available_skills(context)
+    skills = await available_skills(context)
     tag = arguments.get("tag")
     if tag is not None:
         skills = [skill for skill in skills if tag in skill.tags]

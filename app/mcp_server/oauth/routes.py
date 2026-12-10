@@ -290,7 +290,7 @@ async def authorize(request: Request) -> Response:
     return response
 
 
-async def _agent_name_if_accessible(principal: AuthenticatedPrincipal, agent_id: str) -> str | None:
+async def agent_name_if_accessible(principal: AuthenticatedPrincipal, agent_id: str) -> str | None:
     """Apply the normal API agent-access rule for this user; ``None`` when the agent is hidden from them."""
 
     is_tenant_admin = await resolve_request_tool_context_admin(principal)
@@ -347,7 +347,7 @@ async def auth0_callback(request: Request) -> Response:
         return deny(exc.description)
 
     exposure = await get_enabled_exposure_by_public_id(txn["public_id"])
-    agent_name = await _agent_name_if_accessible(user.principal, exposure.agent_id) if exposure else None
+    agent_name = await agent_name_if_accessible(user.principal, exposure.agent_id) if exposure else None
     if exposure is None or agent_name is None:
         logger.info(
             "Agent MCP authorization denied: agent not available to user",

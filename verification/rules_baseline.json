@@ -422,7 +422,6 @@
       "framework/tools/sandbox/host_bridge.py": 5,
       "framework/tools/tool.py": 29,
       "framework/tools/tool_manager.py": 1,
-      "framework/tools/tool_pool.py": 1,
       "tools/attachments/save_as_file.py": 1,
       "tools/conversations/message_agent.py": 1,
       "tools/data/forecast.py": 1,
@@ -867,7 +866,7 @@
       "framework/services/response_write_fences.py": 2367,
       "framework/services/tenant_llm_service.py": 3486,
       "framework/streaming/artifact_middleware.py": 2715,
-      "framework/tools/tool.py": 2669
+      "framework/tools/tool.py": 2643
     },
     "ORG-2/re-export-shim": {
       "config/settings.py": 1,
@@ -1072,7 +1071,7 @@
       "tests/integration/test_agent_lab_candidate_writes.py": 3,
       "tests/integration/test_agent_lab_post_promotion.py": 1,
       "tests/integration/test_agent_lab_source_changes.py": 1,
-      "tests/integration/test_agent_mcp_run_safety.py": 4,
+      "tests/integration/test_agent_mcp_run_safety.py": 1,
       "tests/integration/test_agent_mention_reads.py": 1,
       "tests/integration/test_atomic_dispatch_preparation.py": 1,
       "tests/integration/test_background_completion_coalescing.py": 1,
@@ -1124,7 +1123,7 @@
       "tests/integration/test_resource_draft_creation.py": 1,
       "tests/integration/test_retire_bedrock_claude_eol_models_migration.py": 2,
       "tests/integration/test_root_turn_ownership.py": 4,
-      "tests/integration/test_sandbox_credential_cutover.py": 3,
+      "tests/integration/test_sandbox_credential_cutover.py": 2,
       "tests/integration/test_scope_write_guard_postgres.py": 1,
       "tests/integration/test_scoped_kb_ownership_migration.py": 1,
       "tests/integration/test_settings_catalog_read_leases.py": 2,
@@ -1148,13 +1147,7 @@
       "tests/integration/tools/test_message_agent_stop.py": 1,
       "tests/integration/tools/test_removed_tools.py": 1,
       "tests/integration/tools/test_retrieval.py": 2,
-      "tests/integration/verify_oauth_refresh.py": 1,
-      "tests/unit/app/mcp_server/conftest.py": 1,
-      "tests/unit/app/mcp_server/test_agent_mcp_ask_agent.py": 1,
-      "tests/unit/app/mcp_server/test_agent_mcp_oauth_clients.py": 2,
-      "tests/unit/app/mcp_server/test_agent_mcp_oauth_flow.py": 2,
-      "tests/unit/app/mcp_server/test_agent_mcp_oauth_upstream.py": 2,
-      "tests/unit/app/mcp_server/test_agent_mcp_read_tools.py": 3
+      "tests/integration/verify_oauth_refresh.py": 1
     },
     "TEST-3/private-patch-waived": {},
     "TEST-3/shared-fixture": {

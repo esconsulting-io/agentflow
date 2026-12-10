@@ -1512,7 +1512,7 @@ async def _resolve_verified_user_tenant_override(
     return requested_tenant
 
 
-async def _build_user_principal(
+async def build_user_principal(
     claims: dict,
     *,
     raw_token: str,
@@ -1787,7 +1787,7 @@ async def _principal_from_verified(
         principal = AuthPrincipal.model_validate(claims)
         # Provider identity is authoritative; arbitrary token claim names are not.
         identity_claims = {**principal.claims, "iss": principal.issuer}
-        return await _build_user_principal(
+        return await build_user_principal(
             identity_claims, raw_token=token, request=request, verified_principal=principal
         )
     if kind == "auth_service":
@@ -1797,7 +1797,7 @@ async def _principal_from_verified(
     if kind == "machine":
         return await _get_machine_principal(request, token, claims=claims)
 
-    return await _build_user_principal(claims, raw_token=token, request=request)
+    return await build_user_principal(claims, raw_token=token, request=request)
 
 
 def _tenant_from_verified_claims(kind: TokenKind, claims: dict) -> str | None:

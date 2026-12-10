@@ -254,7 +254,7 @@ def stored(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(delegation, "get_upstream_refresh_token", get_upstream_refresh_token)
     monkeypatch.setattr(delegation, "replace_upstream_refresh_token", replace_upstream_refresh_token)
     monkeypatch.setattr(delegation, "resolve_upstream_user", resolve)
-    monkeypatch.setattr(upstream, "_auth0_transport", httpx.MockTransport(auth0))
+    monkeypatch.setattr(upstream, "auth0_transport", httpx.MockTransport(auth0))
     return state
 
 
