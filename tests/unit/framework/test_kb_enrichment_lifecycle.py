@@ -8,6 +8,8 @@ Pins behaviors that are easy to break in a refactor:
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 import hashlib
 from pathlib import Path
 from types import SimpleNamespace
@@ -426,6 +428,18 @@ async def test_save_to_database_marks_kb_as_persisted_only_after_commit(monkeypa
         async def commit(self) -> None:
             if self.commit_error is not None:
                 raise self.commit_error
+
+        async def rollback(self) -> None:
+            return None
+
+        @asynccontextmanager
+        async def begin(self) -> AsyncIterator[None]:
+            try:
+                yield
+            except BaseException:
+                await self.rollback()
+                raise
+            await self.commit()
 
     class SessionContext:
         def __init__(self, session: Session) -> None:

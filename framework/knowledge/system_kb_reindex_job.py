@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 import sqlalchemy as sa
@@ -28,6 +28,10 @@ from framework.execution.runtime_scope_snapshot import capture_current_runtime_s
 from framework.knowledge.system_kbs import SystemKBCatalogBusy, load_tenant_system_kb_specs, reindex_system_kb_sources
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
+from framework.utils.db_session import write_scope
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = get_logger()
 
@@ -85,6 +89,7 @@ async def enqueue_system_kb_reindex(
     *,
     tenant_id: str,
     force_rebuild: bool = False,
+    session: AsyncSession | None = None,
 ) -> SystemKBReindexSubmission:
     """Create or deduplicate one durable reindex job for a tenant."""
     force_rebuild = _validate_force_rebuild(force_rebuild)
@@ -106,24 +111,22 @@ async def enqueue_system_kb_reindex(
     db = await get_database()
     if db is None:
         raise RuntimeError(f"Tenant database unavailable for system KB reindex: {tenant_id}")
-    async with db.async_session_factory() as session:
-        await session.execute(
+    async with write_scope(db, session) as scoped:
+        await scoped.execute(
             sa.text("SELECT pg_advisory_xact_lock(hashtextextended(:lock_key, 0))"),
             {"lock_key": lock_key},
         )
-        existing = await _active_reindex_job(session, tenant_id=tenant_id)
+        existing = await _active_reindex_job(scoped, tenant_id=tenant_id)
         if existing is not None:
-            await session.commit()
             return SystemKBReindexSubmission(job_id=existing[0], status=existing[1], deduplicated=True)
 
         await create_job_in_session(
-            session,
+            scoped,
             job_id=job_id,
             user_id=None,
             items=[{"force_rebuild": force_rebuild}],
             metadata=metadata,
         )
-        await session.commit()
 
     return SystemKBReindexSubmission(job_id=job_id, status="queued", deduplicated=False)
 

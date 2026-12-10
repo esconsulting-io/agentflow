@@ -38,6 +38,7 @@ from sqlalchemy.exc import DBAPIError
 from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.content_layout import validate_agent_names
 from framework.database.bounded_transaction import lock_wait
+from framework.database.dml_result import affected_rows
 from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
 from framework.knowledge.exceptions import KnowledgeBaseError
 from framework.knowledge.kb_config import KnowledgeBaseSettings
@@ -50,6 +51,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data
 from framework.services.agent_tool_requirements import sync_agent_tool_requirements
 from framework.services.tenant_llm_service import resolve_tenant_model
+from framework.utils.db_session import session_scope, write_scope
 
 logger = get_logger()
 
@@ -399,7 +401,7 @@ async def sync_system_kb_catalog(db: Any, specs: list[SystemKBSpec], *, tenant: 
         "skipped_locked": 1,
     }
     # The model waterfall takes its own session, so a new KB's default model is resolved before the catalog lock.
-    async with db.async_session_factory() as session:
+    async with session_scope(db, None) as session:
         existing_rows = await _system_kb_rows(session, specs)
     default_embedding_model: str | None = None
     if any(existing_rows.get(spec.id, (None, {}))[0] is None for spec in specs):
@@ -407,7 +409,8 @@ async def sync_system_kb_catalog(db: Any, specs: list[SystemKBSpec], *, tenant: 
             await resolve_tenant_model(tenant, DEFAULT_EMBEDDING_MODEL, allow_fallback=True)
         ).model
 
-    async with db.async_session_factory() as session:
+    # Owns its transaction: the lock helper rolls back on timeout, and a lost model rolls back the partial upserts.
+    async with session_scope(db, None) as session:
         if not await _acquire_catalog_lock(session):
             return skipped
         existing_rows = await _system_kb_rows(session, specs)
@@ -474,7 +477,7 @@ async def sync_system_kb_catalog(db: Any, specs: list[SystemKBSpec], *, tenant: 
                 """),
                 params,
             )
-            if result.rowcount:
+            if affected_rows(result):
                 kbs_upserted += 1
 
             assignments_created += await _assign_system_kb_agents(session, spec, agent_id_cache)
@@ -537,7 +540,7 @@ async def reindex_system_kb_sources(
 
         # Single query: get doc counts for all system KB IDs at once
         spec_ids = [s.id for s in specs_with_sources]
-        async with db.async_session_factory() as session:
+        async with session_scope(db, None) as session:
             result = await session.execute(
                 text(
                     "SELECT CAST(kb_id AS text), COUNT(*)"
@@ -569,9 +572,8 @@ async def reindex_system_kb_sources(
                     if not force_rebuild and await kb._is_cache_valid():
                         stats["source_kbs_skipped"] += 1
                         continue
-                async with db.async_session_factory() as session:
+                async with write_scope(db, None) as session:
                     await write_processing_status(session, spec.id, "processing")
-                    await session.commit()
                 processing_started = True
                 if spec.config.get("source_type") == "website":
                     # source_paths/source_config were rehydrated by
@@ -581,18 +583,16 @@ async def reindex_system_kb_sources(
                     indexed_document_ids = await kb.build_or_load(force_rebuild=force_rebuild)
                     chunk_count = kb._last_build_chunk_count
                     if indexed_document_ids and chunk_count:
-                        async with db.async_session_factory() as session:
+                        async with write_scope(db, None) as session:
                             await write_processing_status(session, spec.id, "ready")
-                            await session.commit()
                         stats["source_kbs_indexed"] += 1
                         logger.info(
                             f"Reindexed website '{spec.source_path}' into '{spec.name}' "
                             f"({len(indexed_document_ids)} documents, {chunk_count} chunks)"
                         )
                     else:
-                        async with db.async_session_factory() as session:
+                        async with write_scope(db, None) as session:
                             await write_processing_status(session, spec.id, "failed")
-                            await session.commit()
                         stats["source_kbs_failed"] += 1
                         logger.warning(
                             f"Reindexing website '{spec.source_path}' for '{spec.name}' produced no searchable index; "
@@ -603,9 +603,8 @@ async def reindex_system_kb_sources(
 
                 source_file = project_root / spec.source_path
                 if not source_file.exists():
-                    async with db.async_session_factory() as session:
+                    async with write_scope(db, None) as session:
                         await write_processing_status(session, spec.id, "failed")
-                        await session.commit()
                     stats["source_kbs_missing"] += 1
                     logger.warning(f"System KB source not found: {source_file}", event="kb.system.source_missing")
                     continue
@@ -615,15 +614,13 @@ async def reindex_system_kb_sources(
                 await kb.replace_files([str(source_file)])
                 chunk_count = kb._last_build_chunk_count
                 if chunk_count:
-                    async with db.async_session_factory() as session:
+                    async with write_scope(db, None) as session:
                         await write_processing_status(session, spec.id, "ready")
-                        await session.commit()
                     stats["source_kbs_indexed"] += 1
                     logger.info(f"Reindexed '{spec.source_path}' into '{spec.name}' ({chunk_count} chunks)")
                 else:
-                    async with db.async_session_factory() as session:
+                    async with write_scope(db, None) as session:
                         await write_processing_status(session, spec.id, "failed")
-                        await session.commit()
                     stats["source_kbs_failed"] += 1
                     logger.warning(
                         f"Reindexing '{spec.source_path}' for '{spec.name}' produced no chunks",
@@ -631,9 +628,8 @@ async def reindex_system_kb_sources(
                     )
             except _best_effort_reindex_exception_types() as e:
                 if processing_started:
-                    async with db.async_session_factory() as session:
+                    async with write_scope(db, None) as session:
                         await write_processing_status(session, spec.id, "failed")
-                        await session.commit()
                 stats["source_kbs_failed"] += 1
                 logger.warning(
                     "Failed to reindex system KB source",

@@ -98,6 +98,7 @@ from framework.services.tenant_llm_service import (
     resolve_tenant_model,
     validate_tenant_embedding_model,
 )
+from framework.utils.db_session import session_scope, write_scope
 
 if TYPE_CHECKING:
     from framework.batch.job_store import BatchJobOwnership
@@ -1537,13 +1538,9 @@ class KnowledgeBase:
                 )
             )
 
-        if session is None:
-            db = await get_database()
-            async with db.async_session_factory() as own_session:
-                await write(own_session)
-                await own_session.commit()
-        else:
-            await write(session)
+        db = await get_database() if session is None else None
+        async with write_scope(db, session) as scoped:
+            await write(scoped)
 
         self._db_backed = True
         self.source_config = config["source_config"]
@@ -1576,6 +1573,7 @@ class KnowledgeBase:
         include_unavailable: bool = False,
         include_inactive: bool = False,
         include_empty: bool = False,
+        session: AsyncSession | None = None,
     ) -> KnowledgeBase | None:
         """Load KB from PostgreSQL by UUID.
 
@@ -1588,13 +1586,13 @@ class KnowledgeBase:
         if tenant is None:
             raise RuntimeError("Loading a knowledge base requires a bound tenant database")
         db = await get_database()
-        async with db.async_session_factory() as session:
+        async with session_scope(db, session) as scoped:
             query = sa.select(KnowledgeBaseModel).where(KnowledgeBaseModel.id == kb_id)
             if not include_inactive:
                 query = query.where(KnowledgeBaseModel.manageable() if include_empty else KnowledgeBaseModel.live())
             if not include_unavailable:
                 query = query.where(KnowledgeBaseModel.available.is_(True))
-            result = await session.execute(query)
+            result = await scoped.execute(query)
             record = result.scalar_one_or_none()
 
             if not record:

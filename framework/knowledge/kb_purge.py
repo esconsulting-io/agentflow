@@ -25,6 +25,7 @@ from framework.knowledge.kb_storage_writes import KBStorageWrite, _process_ident
 from framework.knowledge.upload_staging import cleanup_kb_data, cleanup_legacy_kb_source_paths
 from framework.services.response_write_fences import fence_active_job_claim_in_session
 from framework.services.s3_service import get_s3_service
+from framework.utils.db_session import write_scope
 
 KB_PURGE_OPERATION = "kb_purge"
 
@@ -90,11 +91,11 @@ async def request_purge_in_session(
     return str(deletion_id)
 
 
-async def _prepare_purge(deletion_id: UUID, ownership: BatchJobOwnership):
+async def _prepare_purge(deletion_id: UUID, ownership: BatchJobOwnership, *, session: AsyncSession | None = None):
     db = await get_database()
-    async with db.async_session_factory() as session:
-        await fence_active_job_claim_in_session(session, ownership)
-        receipt = await session.scalar(
+    async with write_scope(db, session) as scoped:
+        await fence_active_job_claim_in_session(scoped, ownership)
+        receipt = await scoped.scalar(
             sa.select(KnowledgeBaseDeletion)
             .where(KnowledgeBaseDeletion.id == deletion_id, KnowledgeBaseDeletion.job_id == ownership.job_id)
             .with_for_update()
@@ -102,55 +103,52 @@ async def _prepare_purge(deletion_id: UUID, ownership: BatchJobOwnership):
         if receipt is None:
             raise KBPurgePending("purge_receipt_missing")
         if receipt.completed_at is not None:
-            await mark_completed_in_session(session, ownership)
-            await session.commit()
+            await mark_completed_in_session(scoped, ownership)
             return None
         receipt.attempts += 1
-        live = await session.scalar(sa.select(KnowledgeBaseModel.id).where(KnowledgeBaseModel.id == receipt.kb_id))
-        pending = await session.scalar(
+        live = await scoped.scalar(sa.select(KnowledgeBaseModel.id).where(KnowledgeBaseModel.id == receipt.kb_id))
+        pending = await scoped.scalar(
             sa.select(sa.func.count())
             .select_from(KnowledgeBaseStorageWrite)
             .where(KnowledgeBaseStorageWrite.kb_id == receipt.kb_id)
         )
         reason = "live_kb_identity" if live is not None else "storage_writes_unsettled" if pending else None
         if reason is not None:
-            receipt.last_error_code = reason
-            await session.commit()
-            raise KBPurgePending(reason)
-        if receipt.kb_name is None:
+            receipt.last_error_code = reason  # commits with the attempt; raised after the block
+        elif receipt.kb_name is None:
             raise KBPurgePending("purge_metadata_missing")
-        pid, process_id, started = _process_identity()
-        ticket = KBStorageWrite(uuid4(), require_resolved_tenant_name(), receipt.kb_id, process_id)
-
-        session.add(
-            KnowledgeBaseStorageWrite(
-                id=ticket.id,
-                kb_id=receipt.kb_id,
-                kb_created_at=receipt.kb_created_at,
-                object_key=f"knowledge_bases/{receipt.kb_id}/",
-                operation="purge",
-                writer_process_id=process_id,
-                writer_instance=socket.gethostname(),
-                writer_pid=pid,
-                writer_started_at=started,
-                writer_job_id=ownership.job_id,
+        else:
+            pid, process_id, started = _process_identity()
+            ticket = KBStorageWrite(uuid4(), require_resolved_tenant_name(), receipt.kb_id, process_id)
+            scoped.add(
+                KnowledgeBaseStorageWrite(
+                    id=ticket.id,
+                    kb_id=receipt.kb_id,
+                    kb_created_at=receipt.kb_created_at,
+                    object_key=f"knowledge_bases/{receipt.kb_id}/",
+                    operation="purge",
+                    writer_process_id=process_id,
+                    writer_instance=socket.gethostname(),
+                    writer_pid=pid,
+                    writer_started_at=started,
+                    writer_job_id=ownership.job_id,
+                )
             )
-        )
-        state = (ticket, receipt.kb_name, list(receipt.source_paths), receipt.include_legacy_uploads)
-        await session.commit()
-        return state
+            return (ticket, receipt.kb_name, list(receipt.source_paths), receipt.include_legacy_uploads)
+    raise KBPurgePending(reason)
 
 
-async def _record_failure(deletion_id: UUID, code: str, ownership: BatchJobOwnership) -> None:
+async def _record_failure(
+    deletion_id: UUID, code: str, ownership: BatchJobOwnership, *, session: AsyncSession | None = None
+) -> None:
     db = await get_database()
-    async with db.async_session_factory() as session:
-        await fence_active_job_claim_in_session(session, ownership)
-        await session.execute(
+    async with write_scope(db, session) as scoped:
+        await fence_active_job_claim_in_session(scoped, ownership)
+        await scoped.execute(
             sa.update(KnowledgeBaseDeletion)
             .where(KnowledgeBaseDeletion.id == deletion_id, KnowledgeBaseDeletion.completed_at.is_(None))
             .values(last_error_code=code)
         )
-        await session.commit()
 
 
 async def _run_purge(deletion_id: UUID, ownership: BatchJobOwnership) -> None:
@@ -165,7 +163,7 @@ async def _run_purge(deletion_id: UUID, ownership: BatchJobOwnership) -> None:
     if include_legacy and not cleanup_legacy_kb_source_paths(kb_name=kb_name, source_paths=source_paths):
         raise KBPurgePending("tracked_local_cleanup_unverified")
     db = await get_database()
-    async with db.async_session_factory() as session:
+    async with write_scope(db, None) as session:
         await fence_active_job_claim_in_session(session, ownership)
         await session.execute(
             sa.update(KnowledgeBaseDeletion)
@@ -181,7 +179,6 @@ async def _run_purge(deletion_id: UUID, ownership: BatchJobOwnership) -> None:
             {"kb_id": ticket.kb_id},
         )
         await mark_completed_in_session(session, ownership)
-        await session.commit()
 
 
 async def process_kb_purge_job(*, job_id: str, request_payload: dict[str, Any], tenant_id: str) -> None:

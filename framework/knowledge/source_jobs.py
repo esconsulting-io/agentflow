@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.batch.job_store import BatchJobAlreadyExists, JobMetadata, create_job_in_session
 from framework.budget.context import BudgetContext
-from framework.database.connection import get_async_session, get_current_tenant
+from framework.database.connection import get_current_tenant, tenant_write_scope
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
 from framework.knowledge.creation_publication import fail_created_knowledge_base_in_session, is_creation_job
 from framework.knowledge.source_files import (
@@ -159,14 +159,15 @@ async def submit_uploaded_source_job(
     budget_context: BudgetContext,
     denied_document_ids: tuple[str, ...],
     denied_file_names: tuple[str, ...],
+    session: AsyncSession | None = None,
 ) -> SourceJobSubmission:
     """Admit retained originals and their worker checkpoints in one transaction."""
     if tenant_id != get_current_tenant():
         raise ValueError("Source upload tenant differs from the active database tenant")
     job_id = str(uuid4())
-    async with get_async_session() as session:
+    async with tenant_write_scope(session) as scoped:
         versions = await register_source_files_in_session(
-            session,
+            scoped,
             kb_id=kb_id,
             sources=sources,
             state="queued",
@@ -174,10 +175,10 @@ async def submit_uploaded_source_job(
             denied_document_ids=denied_document_ids,
             denied_file_names=denied_file_names,
         )
-        await _reject_other_pending_sources(session, kb_id=kb_id, versions=versions)
+        await _reject_other_pending_sources(scoped, kb_id=kb_id, versions=versions)
         # A populated legacy index must be reconciled explicitly. Registering
         # only the new files would silently take custody of an incomplete KB.
-        if await session.scalar(
+        if await scoped.scalar(
             sa.text(
                 "SELECT EXISTS (SELECT 1 FROM kb_documents d WHERE d.kb_id=:kb_id "
                 "AND NOT EXISTS (SELECT 1 FROM kb_source_files s "
@@ -190,7 +191,7 @@ async def submit_uploaded_source_job(
                 "Recreate the knowledge base to change its files."
             )
         existing = await create_job_in_session(
-            session,
+            scoped,
             job_id=job_id,
             user_id=user_id,
             items=[SourceIngestItem(source_version=version).model_dump(mode="json") for version in versions],
@@ -203,7 +204,6 @@ async def submit_uploaded_source_job(
         )
         if existing is not None:
             raise BatchJobAlreadyExists("Source upload job identity is already in use")
-        await session.commit()
     return SourceJobSubmission(job_id=job_id, versions=tuple(versions))
 
 
@@ -216,6 +216,7 @@ async def submit_failed_source_retry_job(
     budget_context: BudgetContext,
     denied_document_ids: tuple[str, ...],
     denied_file_names: tuple[str, ...],
+    session: AsyncSession | None = None,
 ) -> SourceJobSubmission:
     """Retry exactly failed, authorized originals without accepting new uploaded bytes.
 
@@ -227,18 +228,18 @@ async def submit_failed_source_retry_job(
     if not 1 <= len(versions) <= 1000:
         raise ValueError("Source retry requires between 1 and 1000 sources")
     job_id = str(uuid4())
-    async with get_async_session() as session:
+    async with tenant_write_scope(session) as scoped:
         admitted = await advance_source_generations_in_session(
-            session,
+            scoped,
             kb_id=kb_id,
             versions=versions,
             failed_only=True,
             denied_document_ids=denied_document_ids,
             denied_file_names=denied_file_names,
         )
-        await _reject_other_pending_sources(session, kb_id=kb_id, versions=admitted)
+        await _reject_other_pending_sources(scoped, kb_id=kb_id, versions=admitted)
         existing = await create_job_in_session(
-            session,
+            scoped,
             job_id=job_id,
             user_id=user_id,
             items=[SourceIngestItem(source_version=version).model_dump(mode="json") for version in admitted],
@@ -251,5 +252,4 @@ async def submit_failed_source_retry_job(
         )
         if existing is not None:
             raise BatchJobAlreadyExists("Source retry job identity is already in use")
-        await session.commit()
     return SourceJobSubmission(job_id=job_id, versions=tuple(admitted))

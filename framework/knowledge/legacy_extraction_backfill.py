@@ -4,7 +4,7 @@ import asyncio
 from datetime import datetime
 import hashlib
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -22,7 +22,7 @@ from framework.batch.job_store import (
     run_with_processing_lease,
     save_results_in_session,
 )
-from framework.database.connection import get_async_session, require_resolved_tenant_name
+from framework.database.connection import require_resolved_tenant_name, tenant_session_scope, tenant_write_scope
 from framework.knowledge.kb_object_purge import request_object_purge_on_connection
 from framework.knowledge.kb_purge import KBPurgePending, lock_kb_identity
 from framework.knowledge.kb_source_objects import (
@@ -35,6 +35,9 @@ from framework.knowledge.source_text import SourceTextReference, validate_source
 from framework.knowledge.sources.file import extract_file_bytes
 from framework.services.response_write_fences import fence_active_job_claim_in_session
 from framework.services.s3_service import get_s3_service
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 OPERATION = "kb_legacy_extraction"
 MAX_BYTES = settings.AGENTFLOW_FILE_TOOL_MAX_KB_DOCUMENT_BYTES
@@ -115,12 +118,14 @@ async def _inventory(session, kb_id: str, *, document_id=None, after=None, limit
     return kb.created_at, candidates
 
 
-async def inventory_legacy_extractions(kb_id: str, *, after: str | None = None, limit: int = 100) -> dict[str, Any]:
+async def inventory_legacy_extractions(
+    kb_id: str, *, after: str | None = None, limit: int = 100, session: "AsyncSession | None" = None
+) -> dict[str, Any]:
     """Metadata-only bounded inventory; no source keys, names, text or credentials leave this API."""
     if type(limit) is not int or not 1 <= limit <= 100:
         raise ValueError("Inventory limit must be between 1 and 100")
-    async with get_async_session() as session:
-        identity, rows = await _inventory(session, kb_id, after=after, limit=limit)
+    async with tenant_session_scope(session) as scoped:
+        identity, rows = await _inventory(scoped, kb_id, after=after, limit=limit)
     counts: dict[str, int] = {}
     for _, reason, _ in rows:
         counts[reason] = counts.get(reason, 0) + 1
@@ -133,18 +138,20 @@ async def inventory_legacy_extractions(kb_id: str, *, after: str | None = None, 
     }
 
 
-async def _enqueue_extractions(kb_id: str, *, document_id=None, after=None, limit=100) -> dict[str, Any]:
+async def _enqueue_extractions(
+    kb_id: str, *, document_id=None, after=None, limit=100, session: "AsyncSession | None" = None
+) -> dict[str, Any]:
     require_resolved_tenant_name()
-    async with get_async_session() as session:
-        await lock_kb_identity(session, kb_id)
-        await session.execute(sa.text("SELECT id FROM knowledge_bases WHERE id=:id FOR UPDATE"), {"id": UUID(kb_id)})
-        identity, rows = await _inventory(session, kb_id, document_id=document_id, after=after, limit=limit)
+    async with tenant_write_scope(session) as scoped:
+        await lock_kb_identity(scoped, kb_id)
+        await scoped.execute(sa.text("SELECT id FROM knowledge_bases WHERE id=:id FOR UPDATE"), {"id": UUID(kb_id)})
+        identity, rows = await _inventory(scoped, kb_id, document_id=document_id, after=after, limit=limit)
         if document_id is not None and (not rows or rows[0][1] != "eligible"):
             raise ValueError("Document has no eligible verified legacy extraction")
         existing = {
             row[0]: row[1]
             for row in (
-                await session.execute(
+                await scoped.execute(
                     sa.text("""
                 SELECT DISTINCT ON (metadata->'config'->>'document_id')
                        metadata->'config'->>'document_id',id
@@ -167,7 +174,7 @@ async def _enqueue_extractions(kb_id: str, *, document_id=None, after=None, limi
             if job_id is None:
                 job_id = f"kb_legacy_extract_{uuid4().hex}"
                 await create_job_in_session(
-                    session,
+                    scoped,
                     job_id=job_id,
                     user_id=None,
                     items=[snapshot.model_dump(mode="json")],
@@ -178,7 +185,6 @@ async def _enqueue_extractions(kb_id: str, *, document_id=None, after=None, limi
                     ),
                 )
             admitted.append({"document_id": doc_id, "status": "admitted", "job_id": job_id})
-        await session.commit()
     return {
         "kb_id": kb_id,
         "exists": identity is not None,
@@ -200,11 +206,11 @@ async def enqueue_legacy_extraction_page(kb_id: str, *, after: str | None = None
     return await _enqueue_extractions(kb_id, after=after, limit=limit)
 
 
-async def legacy_extraction_status(job_id: str) -> dict[str, Any]:
+async def legacy_extraction_status(job_id: str, *, session: "AsyncSession | None" = None) -> dict[str, Any]:
     """Operator receipt projection deliberately omits input paths and pending object references."""
-    async with get_async_session() as session:
+    async with tenant_session_scope(session) as scoped:
         row = (
-            await session.execute(
+            await scoped.execute(
                 sa.text("""
             SELECT j.status,j.error,j.metadata->'config'->>'kb_id' AS kb_id,
                    j.metadata->'config'->>'document_id' AS document_id,i.result,
@@ -230,11 +236,11 @@ async def legacy_extraction_status(job_id: str) -> dict[str, Any]:
     }
 
 
-async def request_legacy_extraction_cancel(job_id: str, *, kb_id: str) -> None:
+async def request_legacy_extraction_cancel(job_id: str, *, kb_id: str, session: "AsyncSession | None" = None) -> None:
     """Cancel means finish/hand off planned object cleanup, never discard the receipt."""
-    async with get_async_session() as session:
+    async with tenant_write_scope(session) as scoped:
         row = (
-            await session.execute(
+            await scoped.execute(
                 sa.text("""
             UPDATE batch_jobs SET metadata=jsonb_set(metadata,'{config,cancel_requested}','true'::jsonb),
                 run_after=NOW(), status=CASE WHEN status='failed' THEN 'queued' ELSE status END,
@@ -247,7 +253,6 @@ async def request_legacy_extraction_cancel(job_id: str, *, kb_id: str) -> None:
         ).first()
         if row is None:
             raise ValueError("No active legacy extraction job")
-        await session.commit()
 
 
 def _cancel_requested(value: object) -> bool:
@@ -258,9 +263,9 @@ def _cancel_requested(value: object) -> bool:
     return value
 
 
-async def _require_settled_upload(job_id: str, object_key: str) -> None:
-    async with get_async_session() as session:
-        pending = await session.scalar(
+async def _require_settled_upload(job_id: str, object_key: str, *, session: "AsyncSession | None" = None) -> None:
+    async with tenant_session_scope(session) as scoped:
+        pending = await scoped.scalar(
             sa.text("""
             SELECT EXISTS(SELECT 1 FROM knowledge_base_storage_writes
             WHERE writer_job_id=:id AND operation='put' AND object_key=:key)
@@ -271,11 +276,11 @@ async def _require_settled_upload(job_id: str, object_key: str) -> None:
         raise KBPurgePending("legacy_extraction_upload_outcome_unknown_cancel_and_reconcile")
 
 
-async def _state(ownership):
-    async with get_async_session() as session:
-        await fence_active_job_claim_in_session(session, ownership)
+async def _state(ownership, *, session: "AsyncSession | None" = None):
+    async with tenant_write_scope(session) as scoped:
+        await fence_active_job_claim_in_session(scoped, ownership)
         row = (
-            await session.execute(
+            await scoped.execute(
                 sa.text("""
             SELECT i.item_data,i.result,i.status,j.metadata->'config'->'cancel_requested' AS cancel
             FROM batch_job_items i JOIN batch_jobs j ON j.id=i.job_id WHERE i.job_id=:id AND i.item_index=0
@@ -283,20 +288,26 @@ async def _state(ownership):
                 {"id": ownership.job_id},
             )
         ).one()
-        await session.commit()
         return row
 
 
-async def _finish(ownership, snapshot: LegacyExtraction, reference: SourceTextReference | None, *, cancel=False):
-    async with get_async_session() as session:
-        await fence_active_job_claim_in_session(session, ownership)
-        await lock_kb_identity(session, snapshot.kb_id)
-        await session.execute(
+async def _finish(
+    ownership,
+    snapshot: LegacyExtraction,
+    reference: SourceTextReference | None,
+    *,
+    cancel=False,
+    session: "AsyncSession | None" = None,
+):
+    async with tenant_write_scope(session) as scoped:
+        await fence_active_job_claim_in_session(scoped, ownership)
+        await lock_kb_identity(scoped, snapshot.kb_id)
+        await scoped.execute(
             sa.text("SELECT id FROM knowledge_bases WHERE id=:id FOR UPDATE"), {"id": UUID(snapshot.kb_id)}
         )
-        identity, rows = await _inventory(session, snapshot.kb_id, document_id=snapshot.document_id, limit=1)
+        identity, rows = await _inventory(scoped, snapshot.kb_id, document_id=snapshot.document_id, limit=1)
         cancelled = cancel or _cancel_requested(
-            await session.scalar(
+            await scoped.scalar(
                 sa.text("SELECT metadata->'config'->'cancel_requested' FROM batch_jobs WHERE id=:id"),
                 {"id": ownership.job_id},
             )
@@ -306,7 +317,7 @@ async def _finish(ownership, snapshot: LegacyExtraction, reference: SourceTextRe
         cleanup_ids = []
         if publish:
             assert reference is not None
-            await session.execute(
+            await scoped.execute(
                 sa.text("""
                 UPDATE kb_documents SET chunk_metadata=
                     jsonb_set(chunk_metadata,'{kb_source_text}',CAST(:reference AS jsonb))
@@ -320,7 +331,7 @@ async def _finish(ownership, snapshot: LegacyExtraction, reference: SourceTextRe
             )
         elif reference is not None:
             if identity is not None and identity == snapshot.kb_created_at:
-                raw = await (await session.connection()).get_raw_connection()
+                raw = await (await scoped.connection()).get_raw_connection()
                 cleanup_ids = await request_object_purge_on_connection(
                     raw.driver_connection,
                     kb_id=snapshot.kb_id,
@@ -328,7 +339,7 @@ async def _finish(ownership, snapshot: LegacyExtraction, reference: SourceTextRe
                     removed_document_ids=[],
                 )
             else:
-                covered = await session.scalar(
+                covered = await scoped.scalar(
                     sa.text("""
                     SELECT EXISTS(SELECT 1 FROM knowledge_base_deletions WHERE kb_id=:id AND kb_created_at=:created)
                 """),
@@ -337,7 +348,7 @@ async def _finish(ownership, snapshot: LegacyExtraction, reference: SourceTextRe
                 if not covered:
                     raise KBPurgePending("legacy_extraction_retirement_receipt_missing")
         await save_results_in_session(
-            session,
+            scoped,
             ownership,
             [
                 {
@@ -351,17 +362,15 @@ async def _finish(ownership, snapshot: LegacyExtraction, reference: SourceTextRe
                 }
             ],
         )
-        await mark_completed_in_session(session, ownership)
-        await session.commit()
+        await mark_completed_in_session(scoped, ownership)
 
 
 async def _run(ownership, tenant: str) -> None:
     state = await _state(ownership)
     if state.status == "completed":
-        async with get_async_session() as session:
+        async with tenant_write_scope(None) as session:
             await fence_active_job_claim_in_session(session, ownership)
             await mark_completed_in_session(session, ownership)
-            await session.commit()
         return
     snapshot = LegacyExtraction.model_validate_json(json.dumps(state.item_data))
     checkpoint = (
@@ -379,7 +388,7 @@ async def _run(ownership, tenant: str) -> None:
     output_key = f"knowledge_bases/{snapshot.kb_id}/extracted-backfill-{ownership.job_id}.txt"
     if checkpoint is not None and checkpoint.object_key != output_key:
         raise ValueError("Legacy extraction checkpoint is not owned by this job")
-    async with get_async_session() as session:
+    async with tenant_session_scope(None) as session:
         _, rows = await _inventory(session, snapshot.kb_id, document_id=snapshot.document_id, limit=1)
     cancelled = _cancel_requested(state.cancel)
     if cancelled or not rows or rows[0][2] != snapshot:
@@ -426,7 +435,7 @@ async def _run(ownership, tenant: str) -> None:
             checksum_sha256=hashlib.sha256(payload).hexdigest(),
             size_bytes=len(payload),
         )
-        async with get_async_session() as session:
+        async with tenant_write_scope(None) as session:
             await fence_active_job_claim_in_session(session, ownership)
             await session.execute(
                 sa.text(
@@ -434,7 +443,6 @@ async def _run(ownership, tenant: str) -> None:
                 ),
                 {"reference": checkpoint.model_dump_json(), "id": ownership.job_id},
             )
-            await session.commit()
     if checkpoint.checksum_sha256 != hashlib.sha256(payload).hexdigest() or checkpoint.size_bytes != len(payload):
         raise KBPurgePending("legacy_extraction_parser_output_changed_cancel_before_retry")
     await get_s3_service(tenant).upload_bytes_if_absent(
@@ -461,7 +469,7 @@ async def process_legacy_extraction_job(*, job_id: str, request_payload: dict[st
     del request_payload  # Durable item and current tenant, rather than an unfenced payload, own publication.
     if tenant_id != require_resolved_tenant_name():
         raise ValueError("Legacy extraction tenant differs from the active database")
-    async with get_async_session() as session:
+    async with tenant_write_scope(None) as session:
         metadata = await session.scalar(
             sa.text("SELECT metadata FROM batch_jobs WHERE id=:id FOR UPDATE"), {"id": job_id}
         )
@@ -470,7 +478,6 @@ async def process_legacy_extraction_job(*, job_id: str, request_payload: dict[st
         if metadata.get("operation") != OPERATION:
             raise ValueError("Legacy extraction job has a different operation")
         ownership = await claim_job_in_session(session, job_id)
-        await session.commit()
     if ownership is None:
         return
     try:

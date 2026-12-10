@@ -1,10 +1,16 @@
 """Resolve retained originals independently of searchable chunks."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
 
-from framework.database.connection import get_database
+from framework.database.connection import tenant_session_scope
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 
 @dataclass(frozen=True)
@@ -21,13 +27,14 @@ class KBOriginalReference:
     legacy: bool
 
 
-async def lookup_kb_original_reference(*, kb_id: str, document_id: str) -> KBOriginalReference | None:
+async def lookup_kb_original_reference(
+    *, kb_id: str, document_id: str, session: AsyncSession | None = None
+) -> KBOriginalReference | None:
     """Custody owns a managed KB, including tombstones; only wholly untracked KBs use legacy metadata."""
-    db = await get_database()
-    async with db.async_session_factory() as session:
+    async with tenant_session_scope(session) as scoped:
         row = (
             (
-                await session.execute(
+                await scoped.execute(
                     sa.text(
                         """
                     WITH custody AS MATERIALIZED (

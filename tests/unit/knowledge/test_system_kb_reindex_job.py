@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -17,6 +18,16 @@ class _Session:
     def __init__(self) -> None:
         self.execute = AsyncMock()
         self.commit = AsyncMock()
+        self.rollback = AsyncMock()
+
+    @asynccontextmanager
+    async def begin(self):  # noqa: ANN201
+        try:
+            yield
+        except BaseException:
+            await self.rollback()
+            raise
+        await self.commit()
 
     async def __aenter__(self):  # noqa: ANN204
         return self

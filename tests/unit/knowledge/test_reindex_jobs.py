@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
@@ -42,6 +43,11 @@ async def test_index_submission_without_funding_does_not_queue(monkeypatch, oper
 
 class _OwnedStatusSession:
     commit = AsyncMock()
+
+    @asynccontextmanager
+    async def begin(self):  # noqa: ANN201
+        yield
+        await self.commit()
 
     async def __aenter__(self):  # noqa: ANN204
         return self

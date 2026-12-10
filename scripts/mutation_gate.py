@@ -293,10 +293,10 @@ MUTATIONS: tuple[Mutation, ...] = (
         "M71-refresh-completion-and-projection-commit-together",
         "framework/knowledge/refresh.py",
         "        written_changes = await _write_website_status(\n"
-        '            session, kb, status="ready", clear_refresh_flags=True, searchable_index=validated\n',
-        "        await session.commit()\n"
+        '            scoped, kb, status="ready", clear_refresh_flags=True, searchable_index=validated\n',
+        "        await scoped.commit()\n"
         "        written_changes = await _write_website_status(\n"
-        '            session, kb, status="ready", clear_refresh_flags=True, searchable_index=validated\n',
+        '            scoped, kb, status="ready", clear_refresh_flags=True, searchable_index=validated\n',
         "A failed KB projection leaves a completed refresh job that the worker cannot reclaim.",
         ("tests/integration/test_refresh_finalization.py",),
         requires_database=True,

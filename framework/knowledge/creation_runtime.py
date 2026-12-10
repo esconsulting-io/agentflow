@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.batch.job_store import BatchJobAlreadyExists, JobMetadata, create_job_in_session
 from framework.budget.context import BudgetContext
-from framework.database.connection import get_async_session, get_current_tenant
+from framework.database.connection import get_current_tenant, tenant_write_scope
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
 from framework.knowledge.creation_publication import CREATION_JOB_CONFIG_KEY
 from framework.knowledge.kb_config import KnowledgeBaseSettings
@@ -223,16 +223,17 @@ async def _insert_queued_row(session: AsyncSession, kb: KnowledgeBase, creation_
         )
 
 
-async def insert_file_creation_row(*, kb: KnowledgeBase, creation_scope: ScopeRef | None) -> None:
+async def insert_file_creation_row(
+    *, kb: KnowledgeBase, creation_scope: ScopeRef | None, session: AsyncSession | None = None
+) -> None:
     """Commit the inactive, queued KB row before its originals are uploaded.
 
     Every KB storage write is fenced on the live row (``begin_kb_storage_write`` refuses a KB without one), so the
     row must exist before ``upload_kb_file``; ``submit_file_creation_job`` then admits the stored originals and
     queues the job. If the upload or submission fails, the route deletes the row with the rest of the KB's resources.
     """
-    async with get_async_session() as session:
-        await _insert_queued_row(session, kb, creation_scope)
-        await session.commit()
+    async with tenant_write_scope(session) as scoped:
+        await _insert_queued_row(scoped, kb, creation_scope)
 
 
 async def submit_file_creation_job(
@@ -243,6 +244,7 @@ async def submit_file_creation_job(
     tenant_id: str,
     budget_context: BudgetContext,
     draft_creation: ResourceDraftCreation | None = None,
+    session: AsyncSession | None = None,
 ) -> SourceJobSubmission:
     """Admit the stored originals of a KB inserted by ``insert_file_creation_row`` and queue its ``kb_reindex`` job.
 
@@ -250,11 +252,11 @@ async def submit_file_creation_job(
     multi-vector field embeddings are produced and the index publishes atomically.
     """
     job_id = str(uuid.uuid4())
-    async with get_async_session() as session:
+    async with tenant_write_scope(session) as scoped:
         if draft_creation is not None:
-            await draft_creation.lock(session)
+            await draft_creation.lock(scoped)
         versions = await admit_initial_source_files_in_session(
-            session,
+            scoped,
             kb_id=uuid.UUID(kb.id),
             sources=sources,
             processing_fingerprint=build_kb_cache_fingerprint(kb),
@@ -267,13 +269,12 @@ async def submit_file_creation_job(
             source_versions=[version.model_dump(mode="json") for version in versions],
         )
         existing = await create_job_in_session(
-            session, job_id=job_id, user_id=user_id, items=[{"kb_id": kb.id}], metadata=metadata
+            scoped, job_id=job_id, user_id=user_id, items=[{"kb_id": kb.id}], metadata=metadata
         )
         if existing is not None:
             raise BatchJobAlreadyExists("Knowledge-base creation job identity is already in use")
         if draft_creation is not None:
-            await draft_creation.finish(session, kb.id, job_id=job_id)
-        await session.commit()
+            await draft_creation.finish(scoped, kb.id, job_id=job_id)
     return SourceJobSubmission(job_id=job_id, versions=tuple(versions))
 
 
@@ -285,22 +286,22 @@ async def submit_website_creation_job(
     budget_context: BudgetContext,
     creation_scope: ScopeRef | None,
     draft_creation: ResourceDraftCreation | None = None,
+    session: AsyncSession | None = None,
 ) -> str:
     """Insert the inactive website KB and queue the ``kb_refresh`` job that crawls it, in one transaction."""
     metadata = _creation_job_metadata(
         operation="kb_refresh", kb_id=kb.id, tenant_id=tenant_id, budget_context=budget_context
     )
     job_id = str(uuid.uuid4())
-    async with get_async_session() as session:
+    async with tenant_write_scope(session) as scoped:
         if draft_creation is not None:
-            await draft_creation.lock(session)
-        await _insert_queued_row(session, kb, creation_scope)
+            await draft_creation.lock(scoped)
+        await _insert_queued_row(scoped, kb, creation_scope)
         existing = await create_job_in_session(
-            session, job_id=job_id, user_id=user_id, items=[{"kb_id": kb.id}], metadata=metadata
+            scoped, job_id=job_id, user_id=user_id, items=[{"kb_id": kb.id}], metadata=metadata
         )
         if existing is not None:
             raise BatchJobAlreadyExists("Knowledge-base creation job identity is already in use")
         if draft_creation is not None:
-            await draft_creation.finish(session, kb.id, job_id=job_id)
-        await session.commit()
+            await draft_creation.finish(scoped, kb.id, job_id=job_id)
     return job_id

@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
 
-from framework.database.connection import get_database
+from framework.database.connection import tenant_session_scope
 from framework.knowledge.kb_source_objects import KBSourceObjectIntegrityError
 from framework.knowledge.source_text import validate_source_text
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 
 async def lookup_kb_document_reference(
@@ -17,14 +21,14 @@ async def lookup_kb_document_reference(
     document_id: str | None,
     file_path: str | None,
     source_is_readable: Callable[[str, str], bool] | None = None,
+    session: AsyncSession | None = None,
 ) -> dict[str, str] | None:
     """Resolve a KB document reference from indexed document metadata."""
     if not document_id:
         return None
 
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        result = await session.execute(
+    async with tenant_session_scope(session) as scoped:
+        result = await scoped.execute(
             sa.text(
                 """
                 SELECT document_id,

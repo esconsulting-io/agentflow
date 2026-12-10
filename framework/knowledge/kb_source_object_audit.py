@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from botocore.exceptions import BotoCoreError, ClientError
 import sqlalchemy as sa
@@ -16,6 +16,10 @@ from framework.knowledge.kb_source_objects import (
 )
 from framework.services.s3_service import get_s3_service, is_s3_object_missing_error
 from framework.utils.async_tasks import bounded_gather
+from framework.utils.db_session import session_scope
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 KBSourceObjectAuditStatus = Literal[
     "ok",
@@ -66,10 +70,11 @@ async def _load_source_page(
     after_kb_id: str | None,
     after_document_id: str | None,
     limit: int,
+    session: AsyncSession | None = None,
 ) -> list[_PersistedDocumentSource]:
     db = await get_database()
-    async with db.async_session_factory() as session:
-        result = await session.execute(
+    async with session_scope(db, session) as scoped:
+        result = await scoped.execute(
             sa.text(
                 """
                 SELECT d.kb_id::text AS kb_id,

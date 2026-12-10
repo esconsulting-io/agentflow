@@ -13,7 +13,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import AsyncIterator, Sequence
+from typing import TYPE_CHECKING, AsyncIterator, Sequence
 import uuid
 
 import sqlalchemy as sa
@@ -26,7 +26,11 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data, redact_text
 from framework.utils.async_tasks import await_cancellation_safe, bounded_gather
+from framework.utils.db_session import session_scope
 from framework.utils.loop_local import LoopKeyed
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = get_logger()
 
@@ -143,6 +147,7 @@ async def load_knowledge_base_for_runtime(
     kb_id: str,
     *,
     include_unavailable: bool = False,
+    session: AsyncSession | None = None,
 ) -> KnowledgeBase | None:
     """Load the KB with UUID ``kb_id`` with only the connection and search runtime initialized.
 
@@ -156,8 +161,8 @@ async def load_knowledge_base_for_runtime(
     if not include_unavailable:
         query = query.where(KnowledgeBaseModel.available.is_(True))
     db = await get_database()
-    async with db.async_session_factory() as session:
-        record = (await session.execute(query)).scalar_one_or_none()
+    async with session_scope(db, session) as scoped:
+        record = (await scoped.execute(query)).scalar_one_or_none()
 
     if not record:
         return None
@@ -193,6 +198,7 @@ async def list_agent_knowledge_base_records(
     *,
     agent_id: str | None,
     kb_ids: Sequence[str] | None,
+    session: AsyncSession | None = None,
 ) -> list[KnowledgeBaseModel]:
     """Return active, available KB rows by exact UUID, in one query, ordered by id.
 
@@ -220,8 +226,8 @@ async def list_agent_knowledge_base_records(
     if kb_ids is not None:
         query = query.where(KnowledgeBaseModel.id.in_([uuid.UUID(kb_id) for kb_id in kb_ids]))
     db = await get_database()
-    async with db.async_session_factory() as session:
-        result = await session.execute(query.order_by(KnowledgeBaseModel.id))
+    async with session_scope(db, session) as scoped:
+        result = await scoped.execute(query.order_by(KnowledgeBaseModel.id))
         return list(result.scalars().all())
 
 

@@ -21,6 +21,7 @@ from framework.knowledge.sources.slide_asset_keys import slide_asset_original_ke
 from framework.services.response_write_fences import fence_active_job_claim_in_session
 from framework.services.s3_service import S3PurgeIncomplete
 from framework.utils.async_tasks import await_cancellation_safe
+from framework.utils.db_session import session_scope
 
 
 class _ProcessIdentity:
@@ -52,11 +53,12 @@ class KBStorageWrite:
 
 @asynccontextmanager
 async def _storage_session(tenant: str):
+    """Own a session: an intent commits on its own, before or after the object-store I/O, never in a caller's."""
     if get_current_tenant() not in (None, tenant):
         raise ValueError("KB storage tenant differs from the active database tenant")
     async with tenant_context(tenant):
         db = await get_database()
-        async with db.async_session_factory() as session:
+        async with session_scope(db, None) as session:
             yield session
 
 

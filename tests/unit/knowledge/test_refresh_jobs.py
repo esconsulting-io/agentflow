@@ -105,11 +105,11 @@ def row_writes(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
         return object()
 
     @asynccontextmanager
-    async def session() -> AsyncIterator[AsyncMock]:
+    async def session(_joined: object = None) -> AsyncIterator[AsyncMock]:
         yield AsyncMock()
 
     monkeypatch.setattr(refresh, "update_knowledge_base_row_in_session", write_row)
-    monkeypatch.setattr(refresh, "get_async_session", session)
+    monkeypatch.setattr(refresh, "tenant_write_scope", session)
     return writes
 
 
@@ -258,6 +258,11 @@ async def test_duplicate_refresh_submit_returns_active_durable_job(monkeypatch: 
 
         async def commit(self) -> None:
             return None
+
+        @asynccontextmanager
+        async def begin(self) -> AsyncIterator[None]:
+            yield
+            await self.commit()
 
         async def __aenter__(self) -> _Session:
             return self

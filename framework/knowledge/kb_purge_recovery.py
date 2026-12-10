@@ -2,7 +2,7 @@
 
 import hashlib
 import json
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -17,6 +17,10 @@ from framework.database.migration_models import (
 )
 from framework.knowledge.kb_purge import lock_kb_identity
 from framework.knowledge.sources.slide_asset_keys import slide_asset_original_key
+from framework.utils.db_session import session_scope, write_scope
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 
 class StoppedWriter(BaseModel):
@@ -123,32 +127,35 @@ async def _inventory(session, deletion_id: UUID, *, kind: str = "knowledge_base"
 
 
 async def inventory_kb_purge(
-    deletion_id: UUID, *, kind: Literal["knowledge_base", "objects"] = "knowledge_base"
+    deletion_id: UUID,
+    *,
+    kind: Literal["knowledge_base", "objects"] = "knowledge_base",
+    session: "AsyncSession | None" = None,
 ) -> dict:
     db = await get_database()
-    async with db.async_session_factory() as session:
-        return await _inventory(session, deletion_id, kind=kind)
+    async with session_scope(db, session) as scoped:
+        return await _inventory(scoped, deletion_id, kind=kind)
 
 
-async def reconcile_kb_purge(verification: OrphanVerification) -> dict:
+async def reconcile_kb_purge(verification: OrphanVerification, *, session: "AsyncSession | None" = None) -> dict:
     """A privileged operator attests external quiescence; code never infers it from age or process IDs."""
     if verification.tenant != require_resolved_tenant_name():
         raise ValueError("Verification tenant differs from active database tenant")
     db = await get_database()
-    async with db.async_session_factory() as session:
+    async with write_scope(db, session) as scoped:
         model = KnowledgeBaseObjectDeletion if verification.kind == "objects" else KnowledgeBaseDeletion
-        receipt = await session.get(model, verification.deletion_id)
+        receipt = await scoped.get(model, verification.deletion_id)
         if receipt is None:
             raise ValueError("KB deletion receipt was not found")
         job = (
-            await session.execute(
+            await scoped.execute(
                 sa.text("SELECT status FROM batch_jobs WHERE id=:id FOR UPDATE"), {"id": receipt.job_id}
             )
         ).scalar_one_or_none()
         if job != "queued":
             raise ValueError("Purge must be queued after stopped-worker lease recovery before reconciliation")
-        await lock_kb_identity(session, str(receipt.kb_id))
-        receipt = await session.scalar(
+        await lock_kb_identity(scoped, str(receipt.kb_id))
+        receipt = await scoped.scalar(
             sa.select(model)
             .where(model.id == verification.deletion_id)
             .with_for_update()
@@ -158,16 +165,16 @@ async def reconcile_kb_purge(verification: OrphanVerification) -> dict:
             raise ValueError("KB deletion receipt disappeared")
         if receipt.completed_at is not None:
             raise ValueError("KB deletion is already complete")
-        if verification.kind == "knowledge_base" and await session.scalar(
+        if verification.kind == "knowledge_base" and await scoped.scalar(
             sa.select(KnowledgeBaseModel.id).where(KnowledgeBaseModel.id == receipt.kb_id)
         ):
             raise ValueError("Live knowledge base storage cannot be reconciled as orphaned")
-        await session.execute(
+        await scoped.execute(
             sa.select(KnowledgeBaseStorageWrite.id)
             .where(KnowledgeBaseStorageWrite.kb_id == receipt.kb_id)
             .with_for_update()
         )
-        current = await _inventory(session, verification.deletion_id, kind=verification.kind)
+        current = await _inventory(scoped, verification.deletion_id, kind=verification.kind)
         if current["inventory_sha256"] != verification.inventory_sha256:
             raise ValueError("Storage intent inventory changed; inspect a fresh inventory")
         writers = {str(writer.writer_process_id) for writer in verification.writers}
@@ -175,11 +182,10 @@ async def reconcile_kb_purge(verification: OrphanVerification) -> dict:
         if writers != expected or len(writers) != len(verification.writers):
             raise ValueError("Verification must cover every distinct writer process exactly once")
         ids = [UUID(item["id"]) for item in current["pending_operations"]]
-        await session.execute(sa.delete(KnowledgeBaseStorageWrite).where(KnowledgeBaseStorageWrite.id.in_(ids)))
+        await scoped.execute(sa.delete(KnowledgeBaseStorageWrite).where(KnowledgeBaseStorageWrite.id.in_(ids)))
         receipt.orphan_verification_digest = _sha256(verification.model_dump(mode="json"))
-        await session.execute(
+        await scoped.execute(
             sa.text("UPDATE batch_jobs SET run_after=NOW() WHERE id=:id AND status='queued'"),
             {"id": receipt.job_id},
         )
-        await session.commit()
-    return await inventory_kb_purge(verification.deletion_id, kind=verification.kind)
+    return await inventory_kb_purge(verification.deletion_id, kind=verification.kind, session=session)

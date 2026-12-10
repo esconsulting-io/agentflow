@@ -34,7 +34,12 @@ from framework.batch.job_store import (
 )
 from framework.budget.context import BudgetContext
 from framework.context.tool_context import set_tenant_context
-from framework.database.connection import get_async_session, get_current_tenant, get_database, set_current_tenant
+from framework.database.connection import (
+    get_current_tenant,
+    get_database,
+    set_current_tenant,
+    tenant_write_scope,
+)
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
 from framework.knowledge.creation_publication import is_creation_job, publish_created_knowledge_base_in_session
 from framework.knowledge.kb_persistence import (
@@ -58,6 +63,7 @@ from framework.knowledge.source_jobs import admit_reindex_sources_in_session
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.s3_service import get_s3_service
+from framework.utils.db_session import write_scope
 
 logger = get_logger()
 
@@ -165,10 +171,11 @@ async def _persist_website_status(
     require_refresh_on_failure: bool = False,
     finalization: dict[str, Any] | None = None,
     searchable_index: dict[str, Any] | None = None,
+    session: AsyncSession | None = None,
 ) -> None:
-    async with get_async_session() as session:
+    async with tenant_write_scope(session) as scoped:
         written_changes = await _write_website_status(
-            session,
+            scoped,
             kb,
             status=status,
             error=error,
@@ -177,7 +184,6 @@ async def _persist_website_status(
             finalization=finalization,
             searchable_index=searchable_index,
         )
-        await session.commit()
     kb.source_config = apply_config_changes(kb.source_config, written_changes)
 
 
@@ -266,6 +272,7 @@ async def _submit_index_job(
     budget_context: BudgetContext,
     denied_document_ids: tuple[str, ...] = (),
     denied_file_names: tuple[str, ...] = (),
+    session: AsyncSession | None = None,
 ) -> tuple[RefreshJobSubmission, bool]:
     """Create or deduplicate one durable index-mutating job; returns (submission, created).
 
@@ -290,19 +297,18 @@ async def _submit_index_job(
     )
 
     db = await get_database()
-    async with db.async_session_factory() as session:
-        await session.execute(
+    async with write_scope(db, session) as scoped:
+        await scoped.execute(
             sa.text("SELECT pg_advisory_xact_lock(hashtextextended(:lock_key, 0))"),
             {"lock_key": lock_key},
         )
         existing = await _active_index_job(
-            session,
+            scoped,
             tenant_id=tenant_id,
             kb_id=kb_id,
         )
         if existing is not None:
             existing_id, existing_status, existing_operation = existing
-            await session.commit()
             if existing_operation != operation:
                 raise IndexJobConflictError(
                     f"An active '{existing_operation}' job already owns this knowledge base's index; "
@@ -312,7 +318,7 @@ async def _submit_index_job(
 
         if operation == KB_REINDEX_OPERATION:
             versions = await admit_reindex_sources_in_session(
-                session,
+                scoped,
                 kb_id=UUID(kb_id),
                 denied_document_ids=denied_document_ids,
                 denied_file_names=denied_file_names,
@@ -322,7 +328,7 @@ async def _submit_index_job(
                 config={"kb_id": kb_id, "source_versions": [version.model_dump(mode="json") for version in versions]},
             )
         collision = await create_job_in_session(
-            session,
+            scoped,
             job_id=job_id,
             user_id=user_id,
             items=[{"kb_id": kb_id}],
@@ -330,8 +336,7 @@ async def _submit_index_job(
         )
         if collision is not None:
             raise BatchJobAlreadyExists("Index job identity is already in use")
-        await write_processing_status(session, kb_id, "queued")
-        await session.commit()
+        await write_processing_status(scoped, kb_id, "queued")
 
     return RefreshJobSubmission(job_id=job_id, status="queued"), True
 
@@ -448,19 +453,19 @@ async def _finalize_refresh_marker(
     *,
     ownership: BatchJobOwnership,
     marker: dict[str, Any],
+    session: AsyncSession | None = None,
 ) -> None:
     validated = _validated_finalization_marker(marker, job_id=ownership.job_id)
     result = {"documents_indexed": validated["documents_indexed"], "chunks_indexed": validated["chunks_indexed"]}
-    async with get_async_session() as session:
+    async with tenant_write_scope(session) as scoped:
         await save_results_in_session(
-            session, ownership, [{"index": 0, "success": True, "result": result, "error": None}]
+            scoped, ownership, [{"index": 0, "success": True, "result": result, "error": None}]
         )
-        if not await mark_completed_in_session(session, ownership):
+        if not await mark_completed_in_session(scoped, ownership):
             raise BatchJobClaimLost(f"Batch job {ownership.job_id!r} lost its claim before refresh could finish")
         written_changes = await _write_website_status(
-            session, kb, status="ready", clear_refresh_flags=True, searchable_index=validated
+            scoped, kb, status="ready", clear_refresh_flags=True, searchable_index=validated
         )
-        await session.commit()
     kb.source_config = apply_config_changes(kb.source_config, written_changes)
 
 
@@ -469,6 +474,7 @@ async def _publish_created_website(
     *,
     ownership: BatchJobOwnership,
     marker: dict[str, Any],
+    session: AsyncSession | None = None,
 ) -> None:
     """Record the crawl result, complete the creation job and activate its KB in one transaction."""
     validated = _validated_finalization_marker(marker, job_id=ownership.job_id)
@@ -484,15 +490,14 @@ async def _publish_created_website(
         ),
     )
     result = {"documents_indexed": validated["documents_indexed"], "chunks_indexed": validated["chunks_indexed"]}
-    async with get_async_session() as session:
+    async with tenant_write_scope(session) as scoped:
         await save_results_in_session(
-            session, ownership, [{"index": 0, "success": True, "result": result, "error": None}]
+            scoped, ownership, [{"index": 0, "success": True, "result": result, "error": None}]
         )
-        if not await publish_created_knowledge_base_in_session(session, kb_id=kb.id, source_config=source_config):
+        if not await publish_created_knowledge_base_in_session(scoped, kb_id=kb.id, source_config=source_config):
             raise ValueError("Website crawl produced no searchable content")
-        if not await mark_completed_in_session(session, ownership):
+        if not await mark_completed_in_session(scoped, ownership):
             raise BatchJobClaimLost(f"Batch job {ownership.job_id!r} lost its claim before creation could finish")
-        await session.commit()
     kb.source_config = source_config
 
 
@@ -656,24 +661,29 @@ async def _reindex_files(
             Path(local_path).unlink(missing_ok=True)  # noqa: ASYNC240  # ASYNC-1: unlink managed_sources in finally synchronously so a re-cancel cannot skip it
 
 
-async def _publish_created_files(kb: KnowledgeBase, *, ownership: BatchJobOwnership, result: dict[str, int]) -> None:
+async def _publish_created_files(
+    kb: KnowledgeBase,
+    *,
+    ownership: BatchJobOwnership,
+    result: dict[str, int],
+    session: AsyncSession | None = None,
+) -> None:
     """Record the build result and terminalize the creation job and its KB in one transaction."""
 
-    async with get_async_session() as session:
+    async with tenant_write_scope(session) as scoped:
         await save_results_in_session(
-            session, ownership, [{"index": 0, "success": True, "result": result, "error": None}]
+            scoped, ownership, [{"index": 0, "success": True, "result": result, "error": None}]
         )
         if await publish_created_knowledge_base_in_session(
-            session, kb_id=kb.id, source_config=with_processing_status(kb.source_config, "ready")
+            scoped, kb_id=kb.id, source_config=with_processing_status(kb.source_config, "ready")
         ):
-            applied = await mark_completed_in_session(session, ownership)
+            applied = await mark_completed_in_session(scoped, ownership)
         else:
             applied = await mark_failed_in_session(
-                session, ownership, "No uploaded file produced searchable content. Check each file's error."
+                scoped, ownership, "No uploaded file produced searchable content. Check each file's error."
             )
         if not applied:
             raise BatchJobClaimLost(f"Batch job {ownership.job_id!r} lost its claim before creation could finish")
-        await session.commit()
 
 
 async def process_kb_reindex_job(
@@ -759,12 +769,13 @@ async def process_kb_reindex_job(
         )
 
 
-async def _write_owned_reindex_status(ownership: BatchJobOwnership, kb_id: str, status: str) -> None:
+async def _write_owned_reindex_status(
+    ownership: BatchJobOwnership, kb_id: str, status: str, *, session: AsyncSession | None = None
+) -> None:
     db = await get_database()
-    async with db.async_session_factory() as session:
-        await lock_processing_claim_in_session(session, ownership)
-        await write_processing_status(session, kb_id, status)
-        await session.commit()
+    async with write_scope(db, session) as scoped:
+        await lock_processing_claim_in_session(scoped, ownership)
+        await write_processing_status(scoped, kb_id, status)
 
 
 __all__ = [

@@ -15,7 +15,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.batch.job_store import lock_processing_claim_in_session
-from framework.database.connection import get_async_session
+from framework.database.connection import tenant_session_scope, tenant_write_scope
 from framework.database.migration_models import KBSourceFileModel
 from framework.knowledge.kb_source_objects import validate_kb_source_object_key
 from framework.security.redaction import redact_text
@@ -322,6 +322,7 @@ async def begin_source_processing(
     versions: list[SourceVersion],
     processing_fingerprint: str,
     job_ownership: BatchJobOwnership | None = None,
+    session: AsyncSession | None = None,
 ) -> list[SourceFileRecord]:
     """Claim one job page before any object download, extraction, or provider work.
 
@@ -331,15 +332,15 @@ async def begin_source_processing(
     """
     if not versions or len({version.document_id for version in versions}) != len(versions):
         raise ValueError("Source versions must be non-empty and refer to unique documents")
-    async with get_async_session() as session:
+    async with tenant_write_scope(session) as scoped:
         if job_ownership is not None:
-            await lock_processing_claim_in_session(session, job_ownership)
-        current_fingerprint = await lock_kb_source_custody_in_session(session, kb_id=kb_id)
+            await lock_processing_claim_in_session(scoped, job_ownership)
+        current_fingerprint = await lock_kb_source_custody_in_session(scoped, kb_id=kb_id)
         if processing_fingerprint != current_fingerprint:
             raise SourceGenerationConflict("Worker processing settings differ from the current knowledge base")
         rows = (
             (
-                await session.execute(
+                await scoped.execute(
                     sa.text(
                         f"""
                         WITH locked AS (
@@ -399,14 +400,13 @@ async def begin_source_processing(
         }
         pending_ids = [row["document_id"] for row in rows if row["state"] not in {"indexed", "empty"}]
         if pending_ids:
-            await session.execute(
+            await scoped.execute(
                 sa.text(
                     "UPDATE kb_source_files SET state = 'processing', error_message = NULL, updated_at = NOW() "
                     "WHERE kb_id = :kb_id AND document_id = ANY(CAST(:ids AS text[]))"
                 ),
                 {"kb_id": kb_id, "ids": pending_ids},
             )
-        await session.commit()
     pending = set(pending_ids)
     return [
         records[version.document_id].model_copy(update={"state": "processing", "error_message": None})
@@ -421,16 +421,17 @@ async def fail_source_processing(
     kb_id: UUID,
     failures: list[SourceProcessingFailure],
     job_ownership: BatchJobOwnership | None = None,
+    session: AsyncSession | None = None,
 ) -> None:
     """Persist bounded safe diagnostics only for attempts that still own their source."""
     if not failures:
         return
     if len({failure.document_id for failure in failures}) != len(failures):
         raise ValueError("Source failures must refer to unique documents")
-    async with get_async_session() as session:
+    async with tenant_write_scope(session) as scoped:
         if job_ownership is not None:
-            await lock_processing_claim_in_session(session, job_ownership)
-        await session.execute(
+            await lock_processing_claim_in_session(scoped, job_ownership)
+        await scoped.execute(
             sa.text(
                 "UPDATE kb_source_files s SET state = 'failed', error_message = failed.message, updated_at = NOW() "
                 "FROM unnest(CAST(:ids AS text[]), CAST(:generations AS uuid[]), CAST(:messages AS text[])) "
@@ -445,7 +446,6 @@ async def fail_source_processing(
                 "messages": [redact_text(failure.error_message) for failure in failures],
             },
         )
-        await session.commit()
 
 
 async def read_source_file_page(
@@ -456,6 +456,7 @@ async def read_source_file_page(
     denied_document_ids: tuple[str, ...] = (),
     denied_file_names: tuple[str, ...] = (),
     filename_query: str | None = None,
+    session: AsyncSession | None = None,
 ) -> SourceFilePage:
     """Apply file decisions before pagination and totals in one read-only database query."""
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
@@ -478,10 +479,10 @@ async def read_source_file_page(
         if filename_query is not None
         else None
     )
-    async with get_async_session() as session:
+    async with tenant_session_scope(session) as scoped:
         rows = (
             (
-                await session.execute(
+                await scoped.execute(
                     sa.text(
                         f"""
                     WITH visible AS (

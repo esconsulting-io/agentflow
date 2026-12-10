@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 import sqlalchemy as sa
@@ -18,6 +19,10 @@ from framework.plugins.contracts import ScopeRef
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.services.agent_tool_requirements import sync_agent_tool_requirements
 from framework.services.execution_locks import RESOURCE_DEPENDENCY_EDIT_LOCK, acquire_locks, agent_lock_key
+from framework.utils.db_session import session_scope, write_scope
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = get_logger()
 
@@ -40,16 +45,21 @@ class KBCleanupResult:
 
 
 async def _delete_kb_database_state(
-    kb_id: str, kb_name: str, *, requested_by_user_id: str | None = None, include_legacy_uploads: bool = True
+    kb_id: str,
+    kb_name: str,
+    *,
+    requested_by_user_id: str | None = None,
+    include_legacy_uploads: bool = True,
+    session: AsyncSession | None = None,
 ) -> str:
     """Remove KB ownership and its managed capabilities in one transaction."""
     db = await get_database()
-    async with db.async_session_factory() as session:
-        await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
+    async with write_scope(db, session) as scoped:
+        await acquire_locks(scoped, [RESOURCE_DEPENDENCY_EDIT_LOCK])
 
-        await lock_kb_identity(session, kb_id)
+        await lock_kb_identity(scoped, kb_id)
         row = (
-            await session.execute(
+            await scoped.execute(
                 sa.select(KnowledgeBaseModel.created_at, KnowledgeBaseModel.config)
                 .where(KnowledgeBaseModel.id == kb_id)
                 .with_for_update()
@@ -57,7 +67,7 @@ async def _delete_kb_database_state(
         ).one_or_none()
         # User deletion is a hard delete plus purge, not an archive: archived_at only marks retired system KBs.
         deletion_id = await request_purge_in_session(
-            session,
+            scoped,
             kb_id=kb_id,
             kb_name=kb_name,
             kb_created_at=row.created_at if row is not None else None,
@@ -67,7 +77,7 @@ async def _delete_kb_database_state(
         )
         agent_ids = list(
             (
-                await session.execute(
+                await scoped.execute(
                     sa.text(
                         "SELECT r.agent_id FROM agent_knowledge_bases r JOIN agents a ON a.id = r.agent_id "
                         "WHERE r.knowledge_base_id = CAST(:id AS uuid) "
@@ -77,9 +87,9 @@ async def _delete_kb_database_state(
                 )
             ).scalars()
         )
-        await acquire_locks(session, [agent_lock_key(agent_id) for agent_id in agent_ids])
+        await acquire_locks(scoped, [agent_lock_key(agent_id) for agent_id in agent_ids])
         binding_rows = (
-            await session.execute(
+            await scoped.execute(
                 sa.delete(ScopedResourceBindingModel)
                 .where(
                     ScopedResourceBindingModel.resource_type == "knowledge_base",
@@ -103,19 +113,18 @@ async def _delete_kb_database_state(
 
         for scope in affected_scopes.values():
             await revoke_runtime_snapshots_for_scope_in_session(
-                session,
+                scoped,
                 provider=scope.provider,
                 scope_type=scope.scope_type,
                 scope_id=scope.scope_id,
             )
-        await session.execute(sa.text("DELETE FROM kb_documents WHERE kb_id = :kb_id"), {"kb_id": kb_id})
-        await session.execute(
+        await scoped.execute(sa.text("DELETE FROM kb_documents WHERE kb_id = :kb_id"), {"kb_id": kb_id})
+        await scoped.execute(
             sa.text("DELETE FROM agent_knowledge_bases WHERE knowledge_base_id = CAST(:kb_id AS uuid)"),
             {"kb_id": kb_id},
         )
-        await session.execute(sa.delete(KnowledgeBaseModel).where(KnowledgeBaseModel.id == kb_id))
-        await sync_agent_tool_requirements(db, agent_ids=agent_ids, session=session)
-        await session.commit()
+        await scoped.execute(sa.delete(KnowledgeBaseModel).where(KnowledgeBaseModel.id == kb_id))
+        await sync_agent_tool_requirements(db, agent_ids=agent_ids, session=scoped)
     logger.info(
         "Committed logical KB deletion",
         event="kb_logical_deletion_committed",
@@ -149,13 +158,13 @@ async def delete_kb_resources_by_identity(
     complete = False
     if wait_for_purge:
         db = await get_database()
-        async with db.async_session_factory() as session:
+        async with session_scope(db, None) as session:
             receipt = await session.get(KnowledgeBaseDeletion, UUID(deletion_id))
             if receipt is None or receipt.job_id is None:
                 raise RuntimeError("Committed KB deletion has no durable purge job")
             job_id = receipt.job_id
         await process_kb_purge_job(job_id=job_id, request_payload={"deletion_id": deletion_id}, tenant_id=tenant)
-        async with db.async_session_factory() as session:
+        async with session_scope(db, None) as session:
             receipt = await session.get(KnowledgeBaseDeletion, UUID(deletion_id))
             if receipt is None:
                 raise RuntimeError("Committed KB deletion receipt is missing")

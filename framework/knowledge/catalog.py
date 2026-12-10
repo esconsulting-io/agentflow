@@ -103,10 +103,12 @@ async def list_knowledge_bases(
     return catalog
 
 
-async def get_knowledge_base(db, id_or_name: str) -> KnowledgeBaseCatalogEntry | None:
+async def get_knowledge_base(
+    db, id_or_name: str, *, session: AsyncSession | None = None
+) -> KnowledgeBaseCatalogEntry | None:
     """Look up a knowledge base by id (UUID) or name."""
-    async with db.async_session_factory() as session:
-        row = await session.execute(
+    async with session_scope(db, session) as scoped_session:
+        row = await scoped_session.execute(
             sa_text(
                 "SELECT id::text, name, description, available, "
                 "owner_provider, owner_scope_type, owner_scope_id FROM knowledge_bases "

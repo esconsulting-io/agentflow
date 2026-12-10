@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, Final, cast
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.connection import get_async_session, get_database
+from framework.database.connection import get_database, tenant_write_scope
 from framework.database.migration_models import KnowledgeBaseModel
 from framework.knowledge.chunking import (
     ChunkingOverrides,
@@ -30,6 +30,7 @@ from framework.knowledge.processing_status import get_processing_status, with_pr
 from framework.knowledge.scope_policy import owner_scope_from_columns, validate_knowledge_base_owner_in_session
 from framework.llm.embedding_dimensions import EMBEDDING_STORAGE_DIMENSION
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.db_session import write_scope
 
 if TYPE_CHECKING:
     from framework.knowledge.knowledge_base import KnowledgeBase
@@ -117,6 +118,7 @@ async def update_knowledge_base_row(
     *,
     expected_updated_at: datetime | None,
     description: str | None = None,
+    session: AsyncSession | None = None,
 ) -> KnowledgeBaseRowWrite | None:
     """Write one writer's config keys onto the current row; ``None`` when the row no longer exists.
 
@@ -127,12 +129,10 @@ async def update_knowledge_base_row(
     scope accepts writes (``KnowledgeBaseOwnerError`` otherwise).
     """
 
-    async with get_async_session() as session:
-        written = await update_knowledge_base_row_in_session(
-            session, kb_id, changes, expected_updated_at=expected_updated_at, description=description
+    async with tenant_write_scope(session) as scoped:
+        return await update_knowledge_base_row_in_session(
+            scoped, kb_id, changes, expected_updated_at=expected_updated_at, description=description
         )
-        await session.commit()
-    return written
 
 
 async def update_knowledge_base_row_in_session(
@@ -282,7 +282,7 @@ def build_kb_config_dict(kb: "KnowledgeBase") -> dict[str, Any]:
     return config
 
 
-async def update_kb_description(kb_id: str, description: str) -> None:
+async def update_kb_description(kb_id: str, description: str, *, session: AsyncSession | None = None) -> None:
     """Persist a freshly generated KB description without rewriting the full row.
 
     The create-from-files path moves description generation off the request
@@ -291,14 +291,13 @@ async def update_kb_description(kb_id: str, description: str) -> None:
     """
 
     db = await get_database()
-    async with db.async_session_factory() as session:
-        await session.execute(
+    async with write_scope(db, session) as scoped:
+        await scoped.execute(
             sa.update(KnowledgeBaseModel).where(KnowledgeBaseModel.id == kb_id).values(description=description)
         )
-        await session.commit()
 
 
-async def mark_enrichment_completed(kb_id: str, completed_at: Any) -> None:
+async def mark_enrichment_completed(kb_id: str, completed_at: Any, *, session: AsyncSession | None = None) -> None:
     """Set ``enrichment_completed_at`` on a single KB row without rewriting siblings.
 
     Used after ``build_or_load`` ran chunk enrichment. It updates only that
@@ -306,10 +305,9 @@ async def mark_enrichment_completed(kb_id: str, completed_at: Any) -> None:
     """
 
     db = await get_database()
-    async with db.async_session_factory() as session:
-        await session.execute(
+    async with write_scope(db, session) as scoped:
+        await scoped.execute(
             sa.update(KnowledgeBaseModel)
             .where(KnowledgeBaseModel.id == kb_id)
             .values(enrichment_completed_at=completed_at)
         )
-        await session.commit()
