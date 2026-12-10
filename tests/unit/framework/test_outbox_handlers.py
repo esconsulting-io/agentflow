@@ -78,6 +78,37 @@ class _DialectWrapper(Exception):
 _SESSION = object()
 
 
+def _artifact_action_database(monkeypatch: pytest.MonkeyPatch, *, has_access: bool) -> list[dict[str, object]]:
+    """Serve the handlers' action-user check from a database where the user has *has_access*; return its checks."""
+    access_checks: list[dict[str, object]] = []
+
+    class _FakeDB:
+        async def verify_conversation_access(
+            self, conversation_id: str, user_id: str, *, required_access_level: str, session: object
+        ) -> bool:
+            access_checks.append(
+                {
+                    "conversation_id": conversation_id,
+                    "user_id": user_id,
+                    "required_access_level": required_access_level,
+                    "session": session,
+                }
+            )
+            return has_access
+
+        async def get_conversation_part(self, part_id: str, *, session: object):
+            assert part_id == "ctx_action_art_1_email_sent_evt_1"
+            assert session is _SESSION
+            return SimpleNamespace(
+                conversation_id="conv_1",
+                part_type="system_event",
+                extra_metadata={"trigger_type": "artifact_action"},
+            )
+
+    monkeypatch.setattr("framework.services.outbox_handlers.get_database", AsyncMock(return_value=_FakeDB()))
+    return access_checks
+
+
 def _wrap_asyncpg(asyncpg_exc: Exception, *, constraint_name: str | None = None) -> IntegrityError:
     """Build a SQLAlchemy IntegrityError whose ``.orig`` is the dialect
     wrapper, matching what asyncpg-via-SQLAlchemy produces in production.
@@ -137,9 +168,8 @@ async def test_artifact_action_follow_up_handler_enqueues_batch_job(monkeypatch)
     from framework.budget.providers import tenant_budget_context
 
     enqueue_follow_up = AsyncMock()
-    validate_action_user = AsyncMock()
     monkeypatch.setattr(follow_up, "enqueue_artifact_action_follow_up_job", enqueue_follow_up)
-    monkeypatch.setattr("framework.services.outbox_handlers._validate_artifact_action_user", validate_action_user)
+    access_checks = _artifact_action_database(monkeypatch, has_access=True)
 
     knowledge_base_scope = KnowledgeBaseScopeProjection(
         authority=KnowledgeBaseScopeAuthority(
@@ -174,12 +204,14 @@ async def test_artifact_action_follow_up_handler_enqueues_batch_job(monkeypatch)
         session=_SESSION,
     )
 
-    validate_action_user.assert_awaited_once_with(
-        conversation_id="conv_1",
-        user_id="auth0|user_1",
-        artifact_action_part_id="ctx_action_art_1_email_sent_evt_1",
-        session=_SESSION,
-    )
+    assert access_checks == [
+        {
+            "conversation_id": "conv_1",
+            "user_id": "auth0|user_1",
+            "required_access_level": ARTIFACT_WRITE_ACCESS_LEVEL,
+            "session": _SESSION,
+        }
+    ]
     enqueue_follow_up.assert_awaited_once_with(
         conversation_id="conv_1",
         user_id="auth0|user_1",
@@ -205,9 +237,8 @@ async def test_goal_progress_artifact_action_handler_enqueues_batch_job(monkeypa
     from framework.budget.providers import tenant_budget_context
 
     enqueue_goal_progress = AsyncMock()
-    validate_action_user = AsyncMock()
     monkeypatch.setattr(follow_up, "enqueue_goal_progress_after_artifact_action_job", enqueue_goal_progress)
-    monkeypatch.setattr("framework.services.outbox_handlers._validate_artifact_action_user", validate_action_user)
+    access_checks = _artifact_action_database(monkeypatch, has_access=True)
 
     knowledge_base_scope = KnowledgeBaseScopeProjection(
         authority=KnowledgeBaseScopeAuthority(
@@ -235,12 +266,14 @@ async def test_goal_progress_artifact_action_handler_enqueues_batch_job(monkeypa
         session=_SESSION,
     )
 
-    validate_action_user.assert_awaited_once_with(
-        conversation_id="conv_1",
-        user_id="auth0|user_1",
-        artifact_action_part_id="ctx_action_art_1_email_sent_evt_1",
-        session=_SESSION,
-    )
+    assert access_checks == [
+        {
+            "conversation_id": "conv_1",
+            "user_id": "auth0|user_1",
+            "required_access_level": ARTIFACT_WRITE_ACCESS_LEVEL,
+            "session": _SESSION,
+        }
+    ]
     enqueue_goal_progress.assert_awaited_once_with(
         conversation_id="conv_1",
         user_id="auth0|user_1",
@@ -259,12 +292,9 @@ async def test_goal_progress_artifact_action_handler_rejects_invalid_action_user
 
     enqueue_goal_progress = AsyncMock()
     monkeypatch.setattr(follow_up, "enqueue_goal_progress_after_artifact_action_job", enqueue_goal_progress)
-    monkeypatch.setattr(
-        "framework.services.outbox_handlers._validate_artifact_action_user",
-        AsyncMock(side_effect=PermissionError("no access")),
-    )
+    _artifact_action_database(monkeypatch, has_access=False)
 
-    with pytest.raises(PermissionError, match="no access"):
+    with pytest.raises(PermissionError, match="cannot access the conversation"):
         await _goal_progress_after_artifact_action(
             {
                 "conversation_id": "conv_1",
@@ -283,12 +313,9 @@ async def test_artifact_action_follow_up_handler_rejects_user_without_conversati
 
     enqueue_follow_up = AsyncMock()
     monkeypatch.setattr(follow_up, "enqueue_artifact_action_follow_up_job", enqueue_follow_up)
-    monkeypatch.setattr(
-        "framework.services.outbox_handlers._validate_artifact_action_user",
-        AsyncMock(side_effect=PermissionError("no access")),
-    )
+    _artifact_action_database(monkeypatch, has_access=False)
 
-    with pytest.raises(PermissionError, match="no access"):
+    with pytest.raises(PermissionError, match="cannot access the conversation"):
         await _artifact_action_follow_up(
             {
                 "conversation_id": "conv_1",

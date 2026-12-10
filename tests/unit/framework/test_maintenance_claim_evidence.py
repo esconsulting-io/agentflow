@@ -244,7 +244,6 @@ async def test_no_paid_provider_call_is_dispatched_before_the_review_digest_is_f
     fake_db = SimpleNamespace(get_conversation_parts=AsyncMock(return_value=parts))
 
     monkeypatch.setattr(sleep_time.settings, "AGENTFLOW_SLEEP_TIME_ENABLED", True)
-    monkeypatch.setattr(sleep_time, "_schedule_counter", {})
     monkeypatch.setattr(sleep_time, "fire_and_forget", lambda coro, **_kwargs: scheduled.append(coro))
     monkeypatch.setattr(sleep_time.asyncio, "sleep", AsyncMock(return_value=None))
     monkeypatch.setattr(sleep_time, "get_shared_redis", AsyncMock(return_value=None))
@@ -365,7 +364,6 @@ async def test_only_a_failure_before_the_first_paid_call_hands_its_claim_back(
     fake_db = SimpleNamespace(get_conversation_parts=AsyncMock(return_value=parts))
 
     monkeypatch.setattr(sleep_time.settings, "AGENTFLOW_SLEEP_TIME_ENABLED", True)
-    monkeypatch.setattr(sleep_time, "_schedule_counter", {})
     monkeypatch.setattr(sleep_time, "fire_and_forget", lambda coro, **_kwargs: scheduled.append(coro))
     monkeypatch.setattr(sleep_time.asyncio, "sleep", AsyncMock(return_value=None))
     monkeypatch.setattr(sleep_time, "get_shared_redis", AsyncMock(return_value=None))

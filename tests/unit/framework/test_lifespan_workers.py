@@ -10,6 +10,28 @@ from app import lifespan as lifespan_module
 from framework.database.connection import set_current_tenant as real_set_current_tenant
 
 
+def _worker_tenants_are(monkeypatch: pytest.MonkeyPatch, *snapshots: set[str]) -> None:
+    """Serve each worker pass the next tenant set through the real cache: nothing discovered, all initialized here."""
+    remaining = iter(snapshots)
+    monkeypatch.setattr(lifespan_module._worker_tenants, "discovered", frozenset())
+    monkeypatch.setattr(lifespan_module._worker_tenants, "removed", frozenset())
+    monkeypatch.setattr("app.lifespan.get_initialized_tenants", lambda: next(remaining))
+
+
+def _tenant_resolution(monkeypatch: pytest.MonkeyPatch, resolve) -> None:
+    """Back worker tenant discovery with *resolve*, the public business-tenant resolver it runs off the loop."""
+    monkeypatch.setattr("app.lifespan.database_configured", lambda: True)
+    monkeypatch.setattr("app.lifespan.resolve_business_tenants", resolve)
+    monkeypatch.setattr(lifespan_module._worker_tenants, "task", None)
+
+
+def _raise(error: Exception):
+    def resolve() -> list[str]:
+        raise error
+
+    return resolve
+
+
 async def test_expired_cache_cleanup_processes_all_tenants_with_context_reset(monkeypatch):
     sleep_calls = 0
     current_tenant: str | None = None
@@ -34,7 +56,7 @@ async def test_expired_cache_cleanup_processes_all_tenants_with_context_reset(mo
             return 1
 
     monkeypatch.setattr(lifespan_module.asyncio, "sleep", fake_sleep)
-    monkeypatch.setattr(lifespan_module, "_get_all_tenant_names", lambda: {"tenant-z", "tenant-a"})
+    _worker_tenants_are(monkeypatch, {"tenant-z", "tenant-a"})
     monkeypatch.setattr("framework.database.connection.set_current_tenant", fake_set_current_tenant)
     monkeypatch.setattr("app.middleware.auth0_middleware.set_current_tenant", fake_set_current_tenant)
     monkeypatch.setattr("framework.tools.result_cache.get_result_cache", lambda: FakeCache())
@@ -74,7 +96,7 @@ async def test_expired_cache_cleanup_isolates_tenant_errors_and_continues(monkey
             return 1
 
     monkeypatch.setattr(lifespan_module.asyncio, "sleep", fake_sleep)
-    monkeypatch.setattr(lifespan_module, "_get_all_tenant_names", lambda: {"tenant-c", "tenant-a", "tenant-b"})
+    _worker_tenants_are(monkeypatch, {"tenant-c", "tenant-a", "tenant-b"})
     monkeypatch.setattr("framework.database.connection.set_current_tenant", fake_set_current_tenant)
     monkeypatch.setattr("app.middleware.auth0_middleware.set_current_tenant", fake_set_current_tenant)
     monkeypatch.setattr("framework.tools.result_cache.get_result_cache", lambda: FakeCache())
@@ -158,7 +180,7 @@ async def test_worker_tenant_discovery_times_out(monkeypatch):
     monkeypatch.setattr("framework.tenant_discovery.resolve_business_tenants", lambda: ["tenant-a"])
     monkeypatch.setattr("app.lifespan.resolve_business_tenants", lambda: ["tenant-a"])
     monkeypatch.setattr(lifespan_module.asyncio, "to_thread", delayed_discovery)
-    monkeypatch.setattr(lifespan_module, "_WORKER_TENANT_DISCOVERY_TIMEOUT_SECONDS", 0.001)
+    monkeypatch.setattr(lifespan_module, "WORKER_TENANT_DISCOVERY_TIMEOUT_SECONDS", 0.001)
     monkeypatch.setattr(lifespan_module._worker_tenants, "task", None)
 
     with pytest.raises(TimeoutError):
@@ -175,10 +197,7 @@ async def test_worker_tenant_discovery_times_out(monkeypatch):
 async def test_initial_worker_tenant_discovery_failure_starts_empty_and_retries(monkeypatch):
     logger_warning = Mock()
 
-    async def discover() -> frozenset[str]:
-        raise OSError("database unavailable")
-
-    monkeypatch.setattr(lifespan_module, "_discover_worker_tenant_names", discover)
+    _tenant_resolution(monkeypatch, _raise(OSError("database unavailable")))
     monkeypatch.setattr(lifespan_module._worker_tenants, "discovered", frozenset({"stale-tenant"}))
     monkeypatch.setattr(lifespan_module._worker_tenants, "removed", frozenset({"removed-tenant"}))
     monkeypatch.setattr(lifespan_module.logger, "warning", logger_warning)
@@ -195,21 +214,15 @@ async def test_initial_worker_tenant_discovery_failure_starts_empty_and_retries(
 
 
 async def test_initial_worker_tenant_discovery_rejects_invalid_explicit_config(monkeypatch):
-    async def discover() -> frozenset[str]:
-        raise ValueError("invalid explicit tenant")
-
     monkeypatch.setenv("TENANT_NAMES", "invalid tenant!")
-    monkeypatch.setattr(lifespan_module, "_discover_worker_tenant_names", discover)
+    _tenant_resolution(monkeypatch, _raise(ValueError("invalid explicit tenant")))
 
     with pytest.raises(ValueError, match="invalid explicit tenant"):
         await lifespan_module._initialize_worker_tenant_names()
 
 
 async def test_initial_worker_tenant_discovery_does_not_mask_programming_errors(monkeypatch):
-    async def discover() -> frozenset[str]:
-        raise RuntimeError("unexpected resolver defect")
-
-    monkeypatch.setattr(lifespan_module, "_discover_worker_tenant_names", discover)
+    _tenant_resolution(monkeypatch, _raise(RuntimeError("unexpected resolver defect")))
 
     with pytest.raises(RuntimeError, match="unexpected resolver defect"):
         await lifespan_module._initialize_worker_tenant_names()
@@ -224,11 +237,8 @@ async def test_worker_tenant_discovery_refreshes_the_shared_cache(monkeypatch):
         if sleep_calls > 1:
             raise asyncio.CancelledError
 
-    async def discover() -> frozenset[str]:
-        return frozenset({"tenant-b"})
-
     monkeypatch.setattr(lifespan_module.asyncio, "sleep", fake_sleep)
-    monkeypatch.setattr(lifespan_module, "_discover_worker_tenant_names", discover)
+    _tenant_resolution(monkeypatch, lambda: ["tenant-b"])
     monkeypatch.setattr(lifespan_module._worker_tenants, "discovered", frozenset({"tenant-a"}))
     monkeypatch.setattr(lifespan_module._worker_tenants, "removed", frozenset())
     monkeypatch.setattr(
@@ -258,11 +268,8 @@ async def test_worker_tenant_discovery_refresh_retains_last_good_cache(monkeypat
         if sleep_calls > 1:
             raise asyncio.CancelledError
 
-    async def discover() -> frozenset[str]:
-        raise RuntimeError("database unavailable")
-
     monkeypatch.setattr(lifespan_module.asyncio, "sleep", fake_sleep)
-    monkeypatch.setattr(lifespan_module, "_discover_worker_tenant_names", discover)
+    _tenant_resolution(monkeypatch, _raise(RuntimeError("database unavailable")))
     monkeypatch.setattr(lifespan_module._worker_tenants, "discovered", frozenset({"tenant-a"}))
     monkeypatch.setattr(lifespan_module.logger, "warning", logger_warning)
 
@@ -287,11 +294,8 @@ async def test_worker_tenant_discovery_reenables_a_readded_tenant(monkeypatch):
         if sleep_calls > 1:
             raise asyncio.CancelledError
 
-    async def discover() -> frozenset[str]:
-        return frozenset({"tenant-a", "tenant-b"})
-
     monkeypatch.setattr(lifespan_module.asyncio, "sleep", fake_sleep)
-    monkeypatch.setattr(lifespan_module, "_discover_worker_tenant_names", discover)
+    _tenant_resolution(monkeypatch, lambda: ["tenant-a", "tenant-b"])
     monkeypatch.setattr(lifespan_module._worker_tenants, "discovered", frozenset({"tenant-b"}))
     monkeypatch.setattr(lifespan_module._worker_tenants, "removed", frozenset({"tenant-a"}))
     monkeypatch.setattr("framework.database.connection.get_initialized_tenants", lambda: {"tenant-a"})
@@ -305,7 +309,6 @@ async def test_worker_tenant_discovery_reenables_a_readded_tenant(monkeypatch):
 
 
 async def test_batch_worker_stops_workers_for_removed_tenants(monkeypatch):
-    tenant_snapshots = iter(({"tenant-a", "tenant-b"}, set()))
     sleep_calls = 0
     polled_tenants: list[str] = []
     stopped_tenants: list[str] = []
@@ -333,7 +336,7 @@ async def test_batch_worker_stops_workers_for_removed_tenants(monkeypatch):
             await asyncio.wait_for(all_shutdowns_started.wait(), timeout=0.1)
 
     monkeypatch.setattr(lifespan_module.asyncio, "sleep", fake_sleep)
-    monkeypatch.setattr(lifespan_module, "_get_all_tenant_names", lambda: next(tenant_snapshots))
+    _worker_tenants_are(monkeypatch, {"tenant-a", "tenant-b"}, set())
     monkeypatch.setattr("framework.workers.batch_worker.BatchJobWorker", FakeWorker)
     monkeypatch.setattr("app.lifespan.BatchJobWorker", FakeWorker)
     monkeypatch.setattr("framework.workers.batch_worker.batch_worker_poll_interval_seconds", lambda: 1)

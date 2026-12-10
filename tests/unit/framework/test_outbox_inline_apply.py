@@ -194,13 +194,21 @@ async def test_enqueue_and_apply_awaits_the_application(monkeypatch: pytest.Monk
         order.append("enqueue")
         return "row_1"
 
-    async def _fake_apply(outbox_id: str, handler_name: str, payload: dict[str, Any]) -> None:
+    db = _FakeDB()
+
+    async def _get_database() -> _FakeDB:
+        return db
+
+    async def _handler(_payload: dict[str, Any]) -> None:
         order.append("apply")
 
     monkeypatch.setattr(outbox_service, "enqueue_outbox", _fake_enqueue)
-    monkeypatch.setattr(outbox_service, "_apply_with_claim", _fake_apply)
+    monkeypatch.setattr(outbox_service, "get_database", _get_database)
+    monkeypatch.setitem(outbox_service._handlers, "lease_test", _handler)
 
     result = await outbox_service.enqueue_outbox_and_apply("lease_test", {"ok": True})
 
     assert result == "row_1"
     assert order == ["enqueue", "apply"]
+    # Applied under its claim and released before the caller reads.
+    assert any("DELETE FROM persistence_outbox" in stmt for stmt in db.sessions[0].statements)

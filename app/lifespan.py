@@ -76,7 +76,7 @@ from framework.workers.tenant_provisioning_worker import run_tenant_provisioning
 logger = get_logger()
 
 _WORKER_TENANT_DISCOVERY_INTERVAL_SECONDS = 60
-_WORKER_TENANT_DISCOVERY_TIMEOUT_SECONDS = 10
+WORKER_TENANT_DISCOVERY_TIMEOUT_SECONDS = 10
 
 
 class _WorkerTenantDiscovery:
@@ -532,7 +532,7 @@ async def _discover_worker_tenant_names() -> frozenset[str]:
     try:
         tenant_names = await asyncio.wait_for(
             asyncio.shield(discovery_task),
-            timeout=_WORKER_TENANT_DISCOVERY_TIMEOUT_SECONDS,
+            timeout=WORKER_TENANT_DISCOVERY_TIMEOUT_SECONDS,
         )
     finally:
         if discovery_task.done():

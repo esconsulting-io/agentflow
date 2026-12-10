@@ -2015,7 +2015,7 @@ def _record_agent_run_dispatch_latency(request_context: RuntimeContext, *, reque
     return request_to_agent_run_ms
 
 
-async def _execute_non_stream_run(
+async def execute_non_stream_run(
     *,
     event_generator: Any,
     conversation_id: str,
@@ -2225,7 +2225,7 @@ async def execute_prepared_run(
     # cancellation: a client disconnect (e.g. the caller's HTTP timeout) must
     # not cancel the run mid-flight. Explicit cancels are unaffected.
     execution_task = asyncio.create_task(
-        _execute_non_stream_run(
+        execute_non_stream_run(
             event_generator=event_generator,
             conversation_id=conversation_id,
             message_id=message_id,

@@ -356,7 +356,7 @@ async def test_uncertain_run_hold_is_kept_until_the_actual_charge_replaces_it_ex
         monkeypatch.setattr(worker, "get_async_session", sessions)
         token = worker._authority.set(authority)
         try:
-            assert await worker._reconcile_run_counters("budget-disposable", only_missing=True)
+            assert await worker.reconcile_run_counters("budget-disposable", only_missing=True)
         finally:
             worker._authority.reset(token)
         assert (await runs.read(run))[1:] == (Decimal("0.25"), 0)

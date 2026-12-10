@@ -16,6 +16,7 @@ the bump fires with the correct conversation_id and visibility flag.
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -27,6 +28,20 @@ from sqlalchemy.dialects import postgresql
 
 from framework.database.base import ConversationPartData
 from tests.utils.postgresql_helpers import make_postgresql_db
+
+
+def _observe_stream_wakes(monkeypatch: pytest.MonkeyPatch, notify: Callable[[str], Awaitable[None]]) -> None:
+    """Report each conversation-stream wake to *notify*, at the public wake every single-conversation notify uses."""
+
+    async def _wake(conversation_ids: Iterable[str], *, tenant_id: str | None = None) -> None:
+        for conversation_id in conversation_ids:
+            await notify(conversation_id)
+
+    monkeypatch.setattr(
+        "framework.streaming.conversation_stream_notifications.notify_conversation_streams_changed",
+        _wake,
+    )
+
 
 pytestmark = pytest.mark.usefixtures("tenant_a_environment")
 
@@ -300,10 +315,7 @@ async def test_create_conversation_part_bumps_parent_updated_at(monkeypatch: pyt
     async def _notify(conversation_id: str) -> None:
         notifications.append((conversation_id, any(entry.get("op") == "commit" for entry in captured)))
 
-    monkeypatch.setattr(
-        "framework.database._conversation_parts_mixin.notify_conversation_stream_changed",
-        _notify,
-    )
+    _observe_stream_wakes(monkeypatch, _notify)
 
     part = ConversationPartData(
         id="part_1",
@@ -1198,10 +1210,7 @@ async def test_part_write_wakes_streams_after_releasing_the_db_session(monkeypat
         order.append(f"notify:{conversation_id}")
         captured.append({"op": "notify"})
 
-    monkeypatch.setattr(
-        "framework.database._conversation_parts_mixin.notify_conversation_stream_changed",
-        _notify,
-    )
+    _observe_stream_wakes(monkeypatch, _notify)
 
     part = ConversationPartData(
         id="part_order_1",
@@ -1229,10 +1238,7 @@ async def test_part_update_wakes_streams_after_releasing_the_db_session(monkeypa
     async def _notify(conversation_id: str) -> None:
         captured.append({"op": "notify", "conversation_id": conversation_id})
 
-    monkeypatch.setattr(
-        "framework.database._conversation_parts_mixin.notify_conversation_stream_changed",
-        _notify,
-    )
+    _observe_stream_wakes(monkeypatch, _notify)
 
     await db.update_conversation_part("part_update_1", {"status": "completed"})
 
@@ -1260,10 +1266,7 @@ async def test_execution_completion_wakes_streams_after_releasing_the_db_session
     async def _notify(conversation_id: str) -> None:
         captured.append({"op": "notify", "conversation_id": conversation_id})
 
-    monkeypatch.setattr(
-        "framework.database._conversation_parts_mixin.notify_conversation_stream_changed",
-        _notify,
-    )
+    _observe_stream_wakes(monkeypatch, _notify)
 
     await db.complete_execution_part_atomic(
         request_part_id="call_wake",
@@ -1294,10 +1297,7 @@ async def test_execution_completion_does_not_wake_streams_when_nothing_was_updat
     async def _notify(conversation_id: str) -> None:
         captured.append({"op": "notify", "conversation_id": conversation_id})
 
-    monkeypatch.setattr(
-        "framework.database._conversation_parts_mixin.notify_conversation_stream_changed",
-        _notify,
-    )
+    _observe_stream_wakes(monkeypatch, _notify)
 
     result = await db.complete_execution_part_atomic(
         request_part_id="call_missing",

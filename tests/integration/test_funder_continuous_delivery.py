@@ -54,10 +54,10 @@ async def test_settlements_drain_while_scheduled_reconciliation_is_blocked(monke
         async def projection_wait(*_args):
             await asyncio.Future()
 
-        monkeypatch.setattr(worker, "_projection_loop", projection_wait)
+        monkeypatch.setattr(worker, "run_financial_projection_worker", projection_wait)
         # recovery_stack has already initialized the real human Redis baseline.
-        monkeypatch.setattr(worker, "_reconcile_user_counters", AsyncMock(return_value=True))
-        monkeypatch.setattr(worker, "_reconcile_run_counters", AsyncMock(return_value=True))
+        monkeypatch.setattr(worker, "reconcile_user_counters", AsyncMock(return_value=True))
+        monkeypatch.setattr(worker, "reconcile_run_counters", AsyncMock(return_value=True))
         monkeypatch.setattr(worker, "deliver_funder_events", observed_delivery)
         task = asyncio.create_task(worker.run_funder_recovery_worker("redis://unused", lambda: ["budget-disposable"]))
         try:

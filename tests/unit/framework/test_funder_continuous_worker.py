@@ -37,8 +37,8 @@ async def test_idle_financial_lane_bounds_sweeps_across_twelve_tenants(monkeypat
     monkeypatch.setattr(asyncio, "sleep", sleep)
     monkeypatch.setattr(outbox_worker, "poll_tenant", project)
     monkeypatch.setattr(worker, "deliver_funder_events", deliver)
-    monkeypatch.setattr(worker, "_reconcile_user_counters", AsyncMock(return_value=True))
-    monkeypatch.setattr(worker, "_reconcile_run_counters", AsyncMock(return_value=True))
+    monkeypatch.setattr(worker, "reconcile_user_counters", AsyncMock(return_value=True))
+    monkeypatch.setattr(worker, "reconcile_run_counters", AsyncMock(return_value=True))
     run_lane = worker._delivery_loop if lane == "settlement" else outbox_worker.run_financial_projection_worker
     token = worker._authority.set(object())
     try:
@@ -80,14 +80,14 @@ async def test_delivery_isolates_tenant_failure_and_cancels_owned_work(monkeypat
             cancelled.set()
 
     monkeypatch.setattr(worker.FunderRedisAuthority, "connect", connect)
-    monkeypatch.setattr(worker, "_reconcile_user_counters", AsyncMock(return_value=True))
-    monkeypatch.setattr(worker, "_reconcile_run_counters", AsyncMock(return_value=True))
+    monkeypatch.setattr(worker, "reconcile_user_counters", AsyncMock(return_value=True))
+    monkeypatch.setattr(worker, "reconcile_run_counters", AsyncMock(return_value=True))
     monkeypatch.setattr(worker, "poll_tenant", AsyncMock())
 
     async def projection_wait(*_args):
         await asyncio.Future()
 
-    monkeypatch.setattr(worker, "_projection_loop", projection_wait)
+    monkeypatch.setattr(worker, "run_financial_projection_worker", projection_wait)
     monkeypatch.setattr(worker, "deliver_funder_events", delivery)
     async with tenant_context("outer-tenant"):
         task = asyncio.create_task(

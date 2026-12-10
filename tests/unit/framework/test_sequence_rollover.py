@@ -71,7 +71,7 @@ def owned_sequence_store(monkeypatch):
     monkeypatch.setattr(ConversationService, "reserve_conversation_part_seq_block", reserve)
     # Persistence is a separate ownership boundary; the real worker, stream,
     # allocator checks, backpressure and cancellation remain in this test.
-    monkeypatch.setattr(Tool, "_persist_live_output_delta", AsyncMock())
+    monkeypatch.setattr("framework.tools.tool.persist_live_stream_delta", AsyncMock())
     return state
 
 

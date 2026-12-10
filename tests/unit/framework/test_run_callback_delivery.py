@@ -149,21 +149,18 @@ def test_signature_changes_with_the_body() -> None:
 
 
 async def test_delivery_signs_the_body_it_posts(monkeypatch: pytest.MonkeyPatch) -> None:
-    sent: dict[str, Any] = {}
-
-    async def _capture(url: str, secret: str, body: bytes) -> None:
-        sent.update({"url": url, "secret": secret, "body": body})
-
+    calls, _closed = _fake_transport(monkeypatch, 200)
     monkeypatch.setattr(delivery_mod, "assert_url_fetch_allowed", AsyncMock(side_effect=lambda url: url))
-    monkeypatch.setattr(delivery_mod, "_deliver", _capture)
 
     await deliver_run_callback(_payload())
 
+    assert len(calls) == 1
+    sent = calls[0]
     assert sent["url"] == "https://example.com/hook"
     # The receiver verifies against the bytes it reads, so the signature must
     # be over exactly what went on the wire.
-    assert json.loads(sent["body"]) == _BODY
-    assert sign_callback_body(_SECRET, sent["body"]).startswith("sha256=")
+    assert json.loads(sent["data"]) == _BODY
+    assert sent["headers"][CALLBACK_SIGNATURE_HEADER] == sign_callback_body(_SECRET, sent["data"])
     assert CALLBACK_SIGNATURE_HEADER == "X-AgentFlow-Signature"
 
 
@@ -190,14 +187,13 @@ async def test_a_secret_bound_to_another_run_is_never_sent(monkeypatch: pytest.M
     counted: list[str] = []
     payload = await _registered_outbox_payload(monkeypatch, run_id="run-2")
     payload["body"] = dict(_BODY)
-    transport = AsyncMock()
+    posts, _closed = _fake_transport(monkeypatch, 200)
     monkeypatch.setattr(delivery_mod, "assert_url_fetch_allowed", AsyncMock(side_effect=lambda url: url))
-    monkeypatch.setattr(delivery_mod, "_deliver", transport)
     monkeypatch.setattr(delivery_mod, "safe_increment", lambda name, *_args, **_kwargs: counted.append(name))
 
     await deliver_run_callback(payload)
 
-    transport.assert_not_awaited()
+    assert posts == []
     assert counted == ["run_callback.secret_undecryptable"]
 
 
@@ -205,13 +201,12 @@ async def test_a_secret_under_a_different_key_is_never_sent(monkeypatch: pytest.
     payload = _payload()
     monkeypatch.setenv("ENCRYPTION_KEY", "1" * 64)
     get_encryption_service.cache_clear()
-    transport = AsyncMock()
+    posts, _closed = _fake_transport(monkeypatch, 200)
     monkeypatch.setattr(delivery_mod, "assert_url_fetch_allowed", AsyncMock(side_effect=lambda url: url))
-    monkeypatch.setattr(delivery_mod, "_deliver", transport)
 
     await deliver_run_callback(payload)
 
-    transport.assert_not_awaited()
+    assert posts == []
 
 
 async def test_plaintext_registration_is_refused_without_clearing_or_copying_it(monkeypatch):
@@ -233,8 +228,7 @@ async def test_plaintext_registration_is_refused_without_clearing_or_copying_it(
 
 @pytest.mark.parametrize("mixed", [False, True])
 async def test_plaintext_outbox_payload_requires_review_and_is_never_sent(monkeypatch, mixed):
-    transport = AsyncMock()
-    monkeypatch.setattr(delivery_mod, "_deliver", transport)
+    posts, _closed = _fake_transport(monkeypatch, 200)
     payload = _payload(callback_secret=_SECRET)
     if not mixed:
         del payload["callback_secret_enc"]
@@ -243,28 +237,27 @@ async def test_plaintext_outbox_payload_requires_review_and_is_never_sent(monkey
         await deliver_run_callback(payload)
     assert _SECRET not in str(error.value)
     assert payload == original
-    transport.assert_not_awaited()
+    assert posts == []
 
 
 async def test_delivery_does_not_contact_a_rejected_destination(monkeypatch: pytest.MonkeyPatch) -> None:
     """A URL that fails the SSRF gate must never be reached, and must not retry."""
-    transport = AsyncMock()
+    posts, _closed = _fake_transport(monkeypatch, 200)
     monkeypatch.setattr(
         delivery_mod,
         "assert_url_fetch_allowed",
         AsyncMock(side_effect=UnsafeUrlError("URL host resolves to a non-public address")),
     )
-    monkeypatch.setattr(delivery_mod, "_deliver", transport)
 
     await deliver_run_callback(_payload(callback_url="http://169.254.169.254/latest/meta-data"))
 
-    transport.assert_not_awaited()
+    assert posts == []
 
 
 async def test_delivery_raises_so_the_outbox_retries(monkeypatch: pytest.MonkeyPatch) -> None:
     """A transient transport failure must propagate — the outbox owns the retry."""
     monkeypatch.setattr(delivery_mod, "assert_url_fetch_allowed", AsyncMock(side_effect=lambda url: url))
-    monkeypatch.setattr(delivery_mod, "_deliver", AsyncMock(side_effect=ConnectionError("connection reset")))
+    _fake_transport(monkeypatch, error=ConnectionError("connection reset"))
 
     with pytest.raises(ConnectionError):
         await deliver_run_callback(_payload())
@@ -273,9 +266,12 @@ async def test_delivery_raises_so_the_outbox_retries(monkeypatch: pytest.MonkeyP
 async def test_delivery_swallows_a_redirect_instead_of_retrying(monkeypatch: pytest.MonkeyPatch) -> None:
     """Following a redirect would escape the SSRF gate; retrying re-hits it."""
     monkeypatch.setattr(delivery_mod, "assert_url_fetch_allowed", AsyncMock(side_effect=lambda url: url))
-    monkeypatch.setattr(delivery_mod, "_deliver", AsyncMock(side_effect=UnsafeUrlError("redirected with status 302")))
+    calls, _closed = _fake_transport(monkeypatch, 302)
 
     await deliver_run_callback(_payload())
+
+    assert len(calls) == 1
+    assert calls[0]["allow_redirects"] is False
 
 
 async def test_an_unresolvable_host_is_retried_rather_than_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -286,28 +282,23 @@ async def test_an_unresolvable_host_is_retried_rather_than_dropped(monkeypatch: 
     is swallowed — means a momentary resolver blip silently costs a parked
     caller its entire deadline.
     """
-    transport = AsyncMock()
+    posts, _closed = _fake_transport(monkeypatch, 200)
     monkeypatch.setattr(
         delivery_mod,
         "assert_url_fetch_allowed",
         AsyncMock(side_effect=UrlHostResolutionError("URL host could not be resolved")),
     )
-    monkeypatch.setattr(delivery_mod, "_deliver", transport)
 
     with pytest.raises(UrlHostResolutionError):
         await deliver_run_callback(_payload())
 
-    transport.assert_not_awaited()
+    assert posts == []
 
 
 async def test_a_resolver_blip_at_connect_time_is_also_retried(monkeypatch: pytest.MonkeyPatch) -> None:
     """The destination is re-resolved when the socket opens, so it can fail there too."""
     monkeypatch.setattr(delivery_mod, "assert_url_fetch_allowed", AsyncMock(side_effect=lambda url: url))
-    monkeypatch.setattr(
-        delivery_mod,
-        "_deliver",
-        AsyncMock(side_effect=UrlHostResolutionTimeoutError("URL host resolution timed out")),
-    )
+    _fake_transport(monkeypatch, error=UrlHostResolutionTimeoutError("URL host resolution timed out"))
 
     with pytest.raises(UrlHostResolutionError):
         await deliver_run_callback(_payload())
@@ -337,9 +328,10 @@ class _FakeResponse:
 
 
 class _FakeSession:
-    def __init__(self, response: _FakeResponse, calls: list[dict[str, Any]]) -> None:
+    def __init__(self, response: _FakeResponse, calls: list[dict[str, Any]], error: BaseException | None) -> None:
         self._response = response
         self._calls = calls
+        self._error = error
 
     async def __aenter__(self) -> _FakeSession:
         return self
@@ -349,11 +341,15 @@ class _FakeSession:
 
     def post(self, url: str, *, data: bytes, headers: dict[str, str], allow_redirects: bool) -> _FakeResponse:
         self._calls.append({"url": url, "data": data, "headers": headers, "allow_redirects": allow_redirects})
+        if self._error is not None:
+            raise self._error
         return self._response
 
 
-def _fake_transport(monkeypatch: pytest.MonkeyPatch, status: int) -> tuple[list[dict[str, Any]], list[str]]:
-    """Point ``_deliver`` at a fake aiohttp that answers with *status*."""
+def _fake_transport(
+    monkeypatch: pytest.MonkeyPatch, status: int = 200, *, error: BaseException | None = None
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Point delivery at a fake aiohttp that answers with *status*, or raises *error* when it posts."""
     calls: list[dict[str, Any]] = []
     closed: list[str] = []
 
@@ -368,7 +364,7 @@ def _fake_transport(monkeypatch: pytest.MonkeyPatch, status: int) -> tuple[list[
         SimpleNamespace(
             TCPConnector=lambda **_kwargs: object(),
             ClientTimeout=lambda **_kwargs: object(),
-            ClientSession=lambda **_kwargs: _FakeSession(_FakeResponse(status), calls),
+            ClientSession=lambda **_kwargs: _FakeSession(_FakeResponse(status), calls, error),
         ),
     )
     return calls, closed
@@ -825,7 +821,7 @@ async def test_a_registered_callback_returns_accepted_run_without_waiting_for_th
         finished.set()
         return {"status": "completed"}
 
-    monkeypatch.setattr(execution_mod, "_execute_non_stream_run", _fake_execution)
+    monkeypatch.setattr(execution_mod, "execute_non_stream_run", _fake_execution)
 
     lifecycle = execution_mod._ExecutionLifecycle(tenant_name="tenant-1")
     lifecycle.run_id = "run-1"
@@ -872,7 +868,7 @@ async def test_the_accepted_path_wins_over_the_automated_in_progress_payload(
     """An automated caller that also registered a callback is not reading this response."""
     from app import agent_start_service as execution_mod
 
-    monkeypatch.setattr(execution_mod, "_execute_non_stream_run", AsyncMock(return_value={}))
+    monkeypatch.setattr(execution_mod, "execute_non_stream_run", AsyncMock(return_value={}))
     in_progress = AsyncMock(return_value={"run_status": "running", "from": "in_progress"})
 
     lifecycle = execution_mod._ExecutionLifecycle(tenant_name="tenant-1")
@@ -911,7 +907,7 @@ async def test_a_turn_without_a_callback_still_blocks_for_its_answer(
 
     monkeypatch.setattr(
         execution_mod,
-        "_execute_non_stream_run",
+        "execute_non_stream_run",
         AsyncMock(return_value={"run_status": "completed", "message": "the answer"}),
     )
 

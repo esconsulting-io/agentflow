@@ -78,8 +78,10 @@ async def test_user_projection_refresh_merges_catalog_and_projection_in_one_tran
         assert kwargs["expected_credential_updated_at"] == credential.updated_at
         calls.append("replace")
 
-    async def _provision(**_kwargs):  # noqa: ANN003, ANN202
+    async def _import_catalog_tools(**kwargs):  # noqa: ANN003, ANN202
+        assert kwargs == {"server": server, "created_by_user_id": "user-a"}
         calls.append("provision")
+        return []
 
     monkeypatch.setattr(projection_refresh, "get_database", _database)
     monkeypatch.setattr(
@@ -90,7 +92,7 @@ async def test_user_projection_refresh_merges_catalog_and_projection_in_one_tran
     monkeypatch.setattr(McpService, "discover_url", _discover)
     monkeypatch.setattr(McpService, "merge_user_discovery_into_catalog", _merge)
     monkeypatch.setattr(McpService, "replace_user_tool_access", _replace)
-    monkeypatch.setattr(projection_refresh, "_provision_new_neutral_definitions", _provision)
+    monkeypatch.setattr(McpService, "import_catalog_tools", _import_catalog_tools)
 
     assert (
         await projection_refresh.refresh_user_projection(

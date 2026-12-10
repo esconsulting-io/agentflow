@@ -5,7 +5,35 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from framework.models.agent_lab_recommendations import AgentLabAutoState, AgentLabRecommendationAttempt
 from framework.services import agent_lab_recommendation_jobs as jobs
+
+
+def _queued_lab_attempt(monkeypatch, *, first_load_error: Exception | None = None) -> AsyncMock:
+    """A lab session whose auto state holds queued attempt-1; returns the fake that saves its next state.
+
+    With *first_load_error*, the first conversation load fails and later ones succeed.
+    """
+    conversation = SimpleNamespace(id="lab-session")
+    auto = AgentLabAutoState(
+        mode="auto", attempt=AgentLabRecommendationAttempt(id="attempt-1", job_id="job-1", status="queued")
+    )
+    loads = [first_load_error, conversation] if first_load_error else None
+    get_conversation = AsyncMock(side_effect=loads) if loads else AsyncMock(return_value=conversation)
+    monkeypatch.setattr(jobs.ConversationService, "get_conversation", get_conversation)
+    monkeypatch.setattr(jobs, "is_agent_lab_session_conversation", lambda _: True)
+    monkeypatch.setattr(jobs, "agent_lab_auto_state", lambda _: auto)
+    save_state = AsyncMock()
+    monkeypatch.setattr(jobs, "update_agent_lab_auto_state", save_state)
+    return save_state
+
+
+def _published_failure(save_state: AsyncMock) -> str | None:
+    """The error the attempt was published as failed with."""
+    save_state.assert_awaited_once()
+    attempt = save_state.await_args.args[1].attempt
+    assert attempt.id == "attempt-1" and attempt.status == "failed"
+    return attempt.error
 
 
 @pytest.mark.parametrize("status", ["completed", "failed", "cancelled"])
@@ -27,11 +55,10 @@ async def test_active_batch_job_blocks_retry(monkeypatch, status):
 async def test_malformed_recommendation_job_fails_without_leaving_attempt_queued(monkeypatch):
     ownership = SimpleNamespace(job_id="job-1")
     mark_failed = AsyncMock()
-    fail_attempt = AsyncMock()
+    save_state = _queued_lab_attempt(monkeypatch)
     remove_evidence = AsyncMock()
     monkeypatch.setattr(jobs, "mark_processing", AsyncMock(return_value=ownership))
     monkeypatch.setattr(jobs, "mark_failed", mark_failed)
-    monkeypatch.setattr(jobs, "_fail_attempt", fail_attempt)
     monkeypatch.setattr(jobs, "remove_agent_lab_recommendation_evidence", remove_evidence)
 
     await jobs.process_agent_lab_recommendation_job(
@@ -43,26 +70,16 @@ async def test_malformed_recommendation_job_fails_without_leaving_attempt_queued
         tenant_id="tenant-1",
     )
 
-    fail_attempt.assert_awaited_once_with(
-        "lab-session",
-        "attempt-1",
-        "Recommendation job metadata is invalid",
-    )
+    assert _published_failure(save_state) == "Recommendation job metadata is invalid"
     mark_failed.assert_awaited_once_with(ownership, "Recommendation job metadata is invalid")
     remove_evidence.assert_not_awaited()
 
 
 async def test_recommendation_failure_publishes_safe_provider_error(monkeypatch):
     ownership = SimpleNamespace(job_id="job-1")
-    fail_attempt = AsyncMock()
     mark_failed = AsyncMock()
     monkeypatch.setattr(jobs, "mark_processing", AsyncMock(return_value=ownership))
-    monkeypatch.setattr(
-        jobs.ConversationService,
-        "get_conversation",
-        AsyncMock(side_effect=RuntimeError("provider credentials unavailable")),
-    )
-    monkeypatch.setattr(jobs, "_fail_attempt", fail_attempt)
+    save_state = _queued_lab_attempt(monkeypatch, first_load_error=RuntimeError("provider credentials unavailable"))
     monkeypatch.setattr(jobs, "mark_failed", mark_failed)
     monkeypatch.setattr(jobs, "remove_agent_lab_recommendation_evidence", AsyncMock())
 
@@ -77,17 +94,14 @@ async def test_recommendation_failure_publishes_safe_provider_error(monkeypatch)
         tenant_id="tenant-1",
     )
 
-    fail_attempt.assert_awaited_once_with(
-        "lab-session",
-        "attempt-1",
-        "provider credentials unavailable",
-    )
+    assert _published_failure(save_state) == "provider credentials unavailable"
     mark_failed.assert_awaited_once_with(ownership, "provider credentials unavailable")
 
 
 async def test_recommendation_job_failure_marks_batch_job_failed_when_attempt_publish_fails(monkeypatch):
     ownership = SimpleNamespace(job_id="job-1")
-    monkeypatch.setattr(jobs, "_fail_attempt", AsyncMock(side_effect=RuntimeError("state store unavailable")))
+    save_state = _queued_lab_attempt(monkeypatch)
+    save_state.side_effect = RuntimeError("state store unavailable")
     mark_failed = AsyncMock()
     monkeypatch.setattr(jobs, "mark_failed", mark_failed)
 
@@ -99,6 +113,7 @@ async def test_recommendation_job_failure_marks_batch_job_failed_when_attempt_pu
         "Recommendation generation timed out",
     )
 
+    assert _published_failure(save_state) == "Recommendation generation timed out"
     mark_failed.assert_awaited_once_with(ownership, "Recommendation generation timed out")
 
 
@@ -109,11 +124,7 @@ async def test_recommendation_worker_preserves_trusted_funding_and_refuses_unfun
     from framework.budget.context import get_current_budget_context
     from framework.budget.providers import tenant_budget_context
     from framework.context.tool_context import get_tenant_id
-    from framework.models.agent_lab_recommendations import (
-        AgentLabAutoState,
-        AgentLabRecommendationAttempt,
-        AgentLabRecommendationResult,
-    )
+    from framework.models.agent_lab_recommendations import AgentLabRecommendationResult
 
     funding = tenant_budget_context("tenant-1")
     auto = AgentLabAutoState(
@@ -131,7 +142,7 @@ async def test_recommendation_worker_preserves_trusted_funding_and_refuses_unfun
     updated = AsyncMock()
     monkeypatch.setattr(jobs, "update_agent_lab_auto_state", updated)
     failed = AsyncMock()
-    monkeypatch.setattr(jobs, "_finalize_failed_recommendation", failed)
+    monkeypatch.setattr(jobs, "mark_failed", failed)
     monkeypatch.setattr(jobs, "mark_completed", AsyncMock())
     monkeypatch.setattr(jobs.ConversationService, "add_system_event_part", AsyncMock())
     monkeypatch.setattr(jobs, "remove_agent_lab_recommendation_evidence", AsyncMock())
@@ -186,6 +197,7 @@ async def test_recommendation_worker_preserves_trusted_funding_and_refuses_unfun
     else:
         provider.assert_not_awaited()
         failed.assert_awaited_once()
+        assert updated.await_args.args[1].attempt.status == "failed"
 
 
 async def test_recommendation_queue_persists_the_verified_budget_snapshot(monkeypatch):

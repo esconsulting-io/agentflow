@@ -46,7 +46,7 @@ async def test_historical_scope_converges_without_operator_repair(monkeypatch, k
         instant = datetime.now(timezone.utc)
         with pytest.raises(AuthorityUnavailable, match="Existing accounting requires recovery"):
             await ensure_runtime_fence(sessions, authority, context=context, instant=instant)
-        monkeypatch.setattr(worker, "_reconcile_user_counters", AsyncMock(return_value=True))
+        monkeypatch.setattr(worker, "reconcile_user_counters", AsyncMock(return_value=True))
         token = worker._authority.set(authority)
         try:
             await worker.handle_funder_hourly_reconciliation("budget-disposable", {})
@@ -377,7 +377,7 @@ async def test_normal_worker_provisions_only_registered_missing_scoped_policies(
         await requests.request_funder_enrollment(sessions, context=context, period_start=original.period_start)
         async with sessions() as session:
             assert await session.scalar(sa.text("SELECT count(*) FROM funder_enrollment_requests")) == 1
-        monkeypatch.setattr(worker, "_reconcile_user_counters", AsyncMock(return_value=True))
+        monkeypatch.setattr(worker, "reconcile_user_counters", AsyncMock(return_value=True))
         token = worker._authority.set(authority)
         try:
             result = await worker.handle_funder_hourly_reconciliation("budget-disposable", {})

@@ -7,7 +7,6 @@ import time
 
 import pytest
 
-import framework.tools.sandbox.worker_pool as worker_pool
 from framework.tools.sandbox.worker_pool import SandboxWorker, SandboxWorkerPool, WorkerPoolKey
 
 
@@ -33,9 +32,11 @@ class _TerminableProcess:
         return 0 if self._exited.is_set() else None
 
     def wait(self, timeout: float | None = None) -> int:
-        if self._exited.wait(timeout=timeout):
+        # Only terminate() or kill() on the closing thread ends this process, so a wait
+        # that finds it running would time out: report that at once instead of sleeping.
+        if self._exited.is_set():
             return 0
-        raise subprocess.TimeoutExpired(cmd="fake-deno", timeout=timeout)
+        raise subprocess.TimeoutExpired(cmd="fake-deno", timeout=timeout or 0)
 
     def terminate(self) -> None:
         self.terminated = True
@@ -73,9 +74,7 @@ def _pool_without_background_sweeper(*, idle_ttl: float = 300.0) -> SandboxWorke
     return pool
 
 
-def test_worker_close_terminates_running_process(monkeypatch) -> None:
-    monkeypatch.setattr(worker_pool, "_SHUTDOWN_RPC_TIMEOUT_SECONDS", 0.01)
-    monkeypatch.setattr(worker_pool, "_TERMINATE_TIMEOUT_SECONDS", 0.01)
+def test_worker_close_terminates_running_process() -> None:
     process = _TerminableProcess()
     worker = _worker_for_process(process)
 
@@ -86,9 +85,7 @@ def test_worker_close_terminates_running_process(monkeypatch) -> None:
     assert worker._process is None
 
 
-def test_worker_close_kills_when_terminate_times_out(monkeypatch) -> None:
-    monkeypatch.setattr(worker_pool, "_SHUTDOWN_RPC_TIMEOUT_SECONDS", 0.01)
-    monkeypatch.setattr(worker_pool, "_TERMINATE_TIMEOUT_SECONDS", 0.01)
+def test_worker_close_kills_when_terminate_times_out() -> None:
     process = _TerminableProcess(exit_on_terminate=False)
     worker = _worker_for_process(process)
 

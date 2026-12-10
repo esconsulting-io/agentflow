@@ -4866,7 +4866,7 @@ async def test_non_stream_run_closes_source_when_marker_projection_is_cancelled(
     )
 
     execution_task = asyncio.create_task(
-        exec_mod._execute_non_stream_run(
+        exec_mod.execute_non_stream_run(
             event_generator=event_generator,
             conversation_id="conv-approval",
             message_id="msg-approval",
@@ -4953,7 +4953,7 @@ async def test_non_stream_run_response_build_failure_after_finalize_does_not_cor
         raise build_error
 
     with pytest.raises(RuntimeError) as exc_info:
-        await exec_mod._execute_non_stream_run(
+        await exec_mod.execute_non_stream_run(
             event_generator=_event_generator(),
             conversation_id="conv-finalized",
             message_id="msg-finalized",
@@ -5016,7 +5016,7 @@ async def test_non_stream_run_event_finalized_failure_persists_error_message(mon
     async def _build_response(_events, final_status, response_error_info):
         return {"run_status": final_status, "error": response_error_info}
 
-    response = await exec_mod._execute_non_stream_run(
+    response = await exec_mod.execute_non_stream_run(
         event_generator=_event_generator(),
         conversation_id="conv-failed",
         message_id="msg-failed",

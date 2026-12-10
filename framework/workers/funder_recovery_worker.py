@@ -36,7 +36,7 @@ from framework.database.connection import get_async_session
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.security.redaction import redact_text
-from framework.workers.outbox_worker import IDLE_POLL_SECONDS, run_financial_projection_worker as _projection_loop
+from framework.workers.outbox_worker import IDLE_POLL_SECONDS, run_financial_projection_worker
 from framework.workers.scheduled_job_worker import ScheduledJobLane, poll_tenant, register_job_handler
 from framework.workers.supervision import PerTenantPoller, run_per_tenant_poller, supervise
 
@@ -73,8 +73,8 @@ async def handle_funder_reservation_recovery(tenant_id: str, _config: dict[str, 
 
 async def handle_funder_settlement_delivery(tenant_id: str, _config: dict[str, Any]) -> dict[str, Any]:
     """Rebuild missing user and run counters, then deliver pending funder events."""
-    await _reconcile_user_counters(tenant_id, only_missing=True)
-    await _reconcile_run_counters(tenant_id, only_missing=True)
+    await reconcile_user_counters(tenant_id, only_missing=True)
+    await reconcile_run_counters(tenant_id, only_missing=True)
     count = await deliver_funder_events(get_async_session, _authority.get(), tenant_id=tenant_id)
     return {"delivered": count}
 
@@ -88,7 +88,7 @@ async def _recovery_requested(counter_reader: Callable[[], Any], recovery_key: s
         return True
 
 
-async def _reconcile_user_counters(tenant_id: str, *, only_missing: bool = False) -> bool:
+async def reconcile_user_counters(tenant_id: str, *, only_missing: bool = False) -> bool:
     """Rebuild the tenant's per-user Redis counters for the current and pending-delivery periods.
 
     Returns whether every period reconciled. With ``only_missing``, a period whose counter exists and is not
@@ -147,7 +147,7 @@ async def _reconcile_user_counters(tenant_id: str, *, only_missing: bool = False
         return False
 
 
-async def _reconcile_run_counters(tenant_id: str, *, only_missing: bool = False) -> bool:
+async def reconcile_run_counters(tenant_id: str, *, only_missing: bool = False) -> bool:
     """Rebuild the tenant's run-budget Redis counter.
 
     With ``only_missing``, an existing counter that is not flagged for recovery is left alone. Failures are logged
@@ -184,8 +184,8 @@ async def handle_funder_hourly_reconciliation(tenant_id: str, _config: dict[str,
     generations = await retire_due_funder_generations(get_async_session, _authority.get())
     if generations == "reclaiming":
         return {"generation_retirement": generations}
-    users = await _reconcile_user_counters(tenant_id)
-    runs = await _reconcile_run_counters(tenant_id)
+    users = await reconcile_user_counters(tenant_id)
+    runs = await reconcile_run_counters(tenant_id)
     try:
         async with asyncio.timeout(INITIALIZATION_TIMEOUT_SECONDS):
             enrollment = await reconcile_missing_tenant_budget(get_async_session, _authority.get())
@@ -253,8 +253,8 @@ async def handle_funder_hourly_reconciliation(tenant_id: str, _config: dict[str,
 
 
 async def _deliver_tenant(name: str) -> int:
-    await _reconcile_user_counters(name, only_missing=True)
-    await _reconcile_run_counters(name, only_missing=True)
+    await reconcile_user_counters(name, only_missing=True)
+    await reconcile_run_counters(name, only_missing=True)
     return await deliver_funder_events(get_async_session, _authority.get(), tenant_id=name)
 
 
@@ -337,7 +337,7 @@ async def run_funder_recovery_worker(
     async with asyncio.TaskGroup() as tasks:
         tasks.create_task(redis_lanes())
         if project_financial_outbox:
-            tasks.create_task(_projection_loop(tenant_names), name="funder-financial-projection")
+            tasks.create_task(run_financial_projection_worker(tenant_names), name="funder-financial-projection")
 
 
 async def _run_funder_redis_lanes(redis_url: str, tenant_names: Callable[[], Collection[str]]) -> NoReturn:
