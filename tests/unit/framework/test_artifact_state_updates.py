@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import json
@@ -37,7 +37,10 @@ from framework.database.postgresql import PostgreSQLDatabase
 from framework.exceptions import ArtifactActionEventLimitError, OptimisticLockError
 from framework.models.agent_models import PlanOperation, StepStatus
 from framework.models.approval_models import ApprovalRequest, ApprovalStatus
-from framework.services import artifact_service as artifact_service_module
+from framework.services import (
+    artifact_review_markers as artifact_review_markers_module,
+    artifact_service as artifact_service_module,
+)
 from framework.services.artifact_service import (
     APPROVAL_ARTIFACT_TYPE,
     ArtifactContentPermissionError,
@@ -54,10 +57,13 @@ pytestmark = pytest.mark.usefixtures("tenant_a_environment")
 get_artifact_default(PLAN_ARTIFACT_TYPE)
 
 
+_CATALOG_UPDATED_AT = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+
 def _review_projection(*, artifact_type: str, projector=None) -> ArtifactReviewMarkerProjection:
     return ArtifactReviewMarkerProjection(
         artifact_type=artifact_type,
-        catalog_updated_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        catalog_updated_at=_CATALOG_UPDATED_AT,
         review_resolves_on=frozenset({"sent"}) if projector is not None else frozenset(),
         projector=projector,
     )
@@ -77,20 +83,29 @@ def _context_spec(
         is_active=True,
         review_resolves_on=(),
         mdx_source=None,
-        updated_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        summarizer_name=None,
+        updated_at=_CATALOG_UPDATED_AT,
     )
 
 
-@pytest.fixture(autouse=True)
-def _accept_review_projection_lock(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def _lock(_session, projection: ArtifactReviewMarkerProjection, *, include_archived: bool = False):
-        return projection.projector
+def _no_summary(_content: dict[str, Any]) -> dict[str, Any]:
+    return {}
 
-    monkeypatch.setattr(
-        PostgreSQLDatabase,
-        "_lock_artifact_review_marker_projection",
-        staticmethod(_lock),
-    )
+
+def _fake_artifact_catalog(
+    monkeypatch: pytest.MonkeyPatch,
+    spec_for: Callable[[str], Any],
+    *,
+    summarizer: Callable[[dict[str, Any]], dict[str, Any]] = _no_summary,
+) -> None:
+    """Serve artifact types from a fake catalog: the service and review-marker lookups, and the type's summarizer."""
+
+    async def lookup(_db: object, name: str, **_options: object) -> Any:
+        return spec_for(name)
+
+    monkeypatch.setattr(artifact_service_module, "get_artifact", lookup)
+    monkeypatch.setattr(artifact_review_markers_module, "get_artifact", lookup)
+    monkeypatch.setattr(artifact_service_module, "get_summarizer", lambda _name: summarizer)
 
 
 async def test_load_artifact_context_spec_reads_retired_custom_renderer(
@@ -388,24 +403,8 @@ def _patch_artifact_service_database(monkeypatch: pytest.MonkeyPatch, db: _FakeA
     async def _get_database() -> _FakeArtifactDatabase:
         return db
 
-    async def _build_review_marker_projection(
-        _db: _FakeArtifactDatabase,
-        _name: str,
-        **_kwargs,
-    ):
-        return _review_projection(artifact_type=_name)
-
-    async def _load_artifact_context_spec(_db: _FakeArtifactDatabase, _name: str):
-        return _context_spec(label=_name, actions={}, artifact_type=_name), None
-
     monkeypatch.setattr(artifact_service_module, "get_database", _get_database)
-    monkeypatch.setattr(artifact_service_module, "_load_artifact_context_spec", _load_artifact_context_spec)
-    monkeypatch.setattr(artifact_service_module, "_build_artifact_summary_events", AsyncMock(return_value=[]))
-    monkeypatch.setattr(
-        ArtifactService,
-        "_build_review_marker_projection",
-        staticmethod(_build_review_marker_projection),
-    )
+    _fake_artifact_catalog(monkeypatch, lambda name: _context_spec(label=name, actions={}, artifact_type=name))
 
 
 async def test_list_approval_requests_surfaces_malformed_approval_artifact(
@@ -578,11 +577,7 @@ async def test_artifact_service_action_state_records_transition_events(monkeypat
     )
     _patch_artifact_service_database(monkeypatch, db)
     spec = _context_spec()
-
-    async def _load_artifact_context_spec(_db: _FakeArtifactDatabase, _name: str):
-        return spec, lambda _content: {"subject": "Hello"}
-
-    monkeypatch.setattr(artifact_service_module, "_load_artifact_context_spec", _load_artifact_context_spec)
+    _fake_artifact_catalog(monkeypatch, lambda _name: spec, summarizer=lambda _content: {"subject": "Hello"})
 
     updated = await ArtifactService.update_artifact_state_and_record_action_events(
         "art_1",
@@ -663,11 +658,7 @@ async def test_artifact_service_conditional_action_state_records_events_when_sta
     )
     _patch_artifact_service_database(monkeypatch, db)
     spec = _context_spec()
-
-    async def _load_artifact_context_spec(_db: _FakeArtifactDatabase, _name: str):
-        return spec, lambda _content: {"subject": "Hello"}
-
-    monkeypatch.setattr(artifact_service_module, "_load_artifact_context_spec", _load_artifact_context_spec)
+    _fake_artifact_catalog(monkeypatch, lambda _name: spec, summarizer=lambda _content: {"subject": "Hello"})
 
     artifact, previous, updated = await ArtifactService.update_artifact_state_and_record_action_events_if_matches(
         "art_1",
@@ -699,11 +690,7 @@ async def test_artifact_service_conditional_action_state_returns_recorded_events
     db.artifact = _artifact({"sent": False, "sending": True}, artifact_type="draft_email")
     _patch_artifact_service_database(monkeypatch, db)
     spec = _context_spec()
-
-    async def _load_artifact_context_spec(_db: _FakeArtifactDatabase, _name: str):
-        return spec, lambda _content: {"subject": "Hello"}
-
-    monkeypatch.setattr(artifact_service_module, "_load_artifact_context_spec", _load_artifact_context_spec)
+    _fake_artifact_catalog(monkeypatch, lambda _name: spec, summarizer=lambda _content: {"subject": "Hello"})
 
     (
         artifact,
@@ -753,11 +740,7 @@ async def test_artifact_service_action_state_skips_unchanged_action(monkeypatch:
     )
     _patch_artifact_service_database(monkeypatch, db)
     spec = _context_spec()
-
-    async def _load_artifact_context_spec(_db: _FakeArtifactDatabase, _name: str):
-        return spec, lambda _content: {"subject": "Hello"}
-
-    monkeypatch.setattr(artifact_service_module, "_load_artifact_context_spec", _load_artifact_context_spec)
+    _fake_artifact_catalog(monkeypatch, lambda _name: spec, summarizer=lambda _content: {"subject": "Hello"})
 
     await ArtifactService.update_artifact_state_and_record_action_events(
         "art_1",
@@ -836,11 +819,7 @@ async def test_artifact_service_action_state_rejects_non_boolean_transition(
     db.artifact = _artifact({"sent": False}, artifact_type="draft_email")
     _patch_artifact_service_database(monkeypatch, db)
     spec = _context_spec()
-
-    async def _load_artifact_context_spec(_db: _FakeArtifactDatabase, _name: str):
-        return spec, lambda _content: {"subject": "Hello"}
-
-    monkeypatch.setattr(artifact_service_module, "_load_artifact_context_spec", _load_artifact_context_spec)
+    _fake_artifact_catalog(monkeypatch, lambda _name: spec, summarizer=lambda _content: {"subject": "Hello"})
 
     with pytest.raises(ArtifactStateValidationError) as exc_info:
         await ArtifactService.update_artifact_state_and_record_action_events("art_1", {"sent": "false"})
@@ -1107,7 +1086,15 @@ class _FakeSession:
     async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
         return None
 
-    async def execute(self, _stmt: object, *_args: object, **_kwargs: object) -> _ScalarResult:
+    async def execute(self, stmt: object, *args: object, **_kwargs: object) -> _ScalarResult:
+        # The catalog-version lock reads the artifact type's catalog ``updated_at``. Every catalog
+        # type here is at the version the module's projections were built against; approval
+        # requests have no catalog row.
+        if "FROM artifacts WHERE name" in str(stmt):
+            params = args[0] if args else {}
+            assert isinstance(params, dict)
+            is_catalog_type = params["artifact_type"] != APPROVAL_ARTIFACT_TYPE
+            return _ScalarResult(_CATALOG_UPDATED_AT if is_catalog_type else None)
         return _ScalarResult(self.artifact)
 
     async def commit(self) -> None:
@@ -1930,13 +1917,7 @@ async def test_authored_revision_checks_managed_fields_against_the_locked_snapsh
     )
     monkeypatch.setattr(artifact_service_module, "get_database", AsyncMock(return_value=db))
     monkeypatch.setattr(artifact_service_module, "artifact_server_managed_content_keys", lambda _type: {"server_id"})
-    monkeypatch.setattr(
-        artifact_service_module,
-        "_validate_content_for_persistence",
-        AsyncMock(side_effect=lambda _db, _type, content, **_options: content),
-    )
-    monkeypatch.setattr(artifact_service_module, "_load_artifact_context_spec", AsyncMock(return_value=(None, None)))
-    monkeypatch.setattr(ArtifactService, "_build_review_marker_projection", AsyncMock(return_value=None))
+    _fake_artifact_catalog(monkeypatch, lambda name: _context_spec(artifact_type=name, actions={}))
     with pytest.raises(ArtifactContentPermissionError):
         await ArtifactService.update_artifact_content_state_with_context(
             current.id,
@@ -2048,10 +2029,7 @@ def test_describe_plan_delta_returns_none_for_malformed_steps() -> None:
 
 
 def _patch_plan_context_spec(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def _load_artifact_context_spec(_db: Any, _name: str):
-        return _context_spec(label="Plan", artifact_type=PLAN_ARTIFACT_TYPE), None
-
-    monkeypatch.setattr(artifact_service_module, "_load_artifact_context_spec", _load_artifact_context_spec)
+    _fake_artifact_catalog(monkeypatch, lambda _name: _context_spec(label="Plan", artifact_type=PLAN_ARTIFACT_TYPE))
     monkeypatch.setitem(artifact_specs._CONTENT_SCHEMAS, PLAN_ARTIFACT_TYPE, DraftPlanContent)
 
 

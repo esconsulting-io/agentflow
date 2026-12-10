@@ -103,7 +103,7 @@ async def test_pdf_view_distinguishes_worker_failure_from_encryption(monkeypatch
         "get_s3_service",
         lambda _tenant: SimpleNamespace(download_bytes=AsyncMock(return_value=b"ordinary fixture")),
     )
-    monkeypatch.setattr(file_views, "_pdf_page_count", AsyncMock(side_effect=failure))
+    monkeypatch.setattr(file_views, "run_native_parser_bytes", AsyncMock(side_effect=failure))
     source = file_views.ViewSource(tenant="fixture", kind="pdf", key="ordinary.pdf", original_hash=None)
     with pytest.raises(ToolError) as raised:
         await file_views.load_view(source, prepare=False)

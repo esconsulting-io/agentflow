@@ -779,8 +779,8 @@ async def test_suggest_brand_profile_passes_website_identity_without_forcing_com
         ),
         patch("framework.first_party.brand.website.fetch_text_with_safe_redirects", side_effect=fake_fetch),
         patch(
-            "framework.first_party.brand.website._fetch_brand_search_context",
-            new=AsyncMock(return_value=None),
+            "framework.integrations.web_search_client.search_web_text",
+            new=AsyncMock(return_value={"sources": []}),
         ),
         patch(
             "framework.first_party.brand.website.get_llm_service",
@@ -845,26 +845,24 @@ async def test_suggest_brand_profile_passes_typography_hints_from_page_and_style
         ),
         patch("framework.first_party.brand.website.fetch_text_with_safe_redirects", side_effect=fake_fetch),
         patch(
-            "framework.first_party.brand.website._fetch_brand_search_context",
-            new=AsyncMock(return_value=None),
+            "framework.integrations.web_search_client.search_web_text",
+            new=AsyncMock(return_value={"sources": []}),
         ),
-        patch(
-            "framework.first_party.brand.website._extract_profile_with_llm",
-            new=AsyncMock(return_value=BrandSuggestion()),
-        ) as mock_llm,
+        patch("framework.first_party.brand.website.get_llm_service") as get_service,
+        patch("framework.first_party.brand.website.get_tenant_id", return_value="test-tenant"),
     ):
+        get_service.return_value.create_chat_completion = AsyncMock(return_value=_fake_llm_response({}))
         await suggest_brand_profile_from_url("https://contoso.com/")
 
-    hints = mock_llm.await_args.kwargs["typography_hints"]
-    assert hints[0].family == "Open Sans"
-    assert hints[0].weights == ["300", "400", "700"]
-    assert [link.model_dump() for link in mock_llm.await_args.kwargs["social_links"]] == [
-        {"label": "LinkedIn", "url": "https://www.linkedin.com/company/contoso"},
-    ]
-    assert [link.label for link in mock_llm.await_args.kwargs["company_links"]] == ["About Contoso"]
-    assert mock_llm.await_args.kwargs["hero_image_url"] == "https://contoso.com/hero.png"
-    assert mock_llm.await_args.kwargs["design_tokens"].radius_px == [8]
-    assert mock_llm.await_args.kwargs["design_tokens"].spacing_px == [16]
+    prompt = get_service.return_value.create_chat_completion.await_args.kwargs["messages"][1]["content"]
+    assert "Typography hints from HTML/CSS:\n- Open Sans: role=" in prompt
+    assert "weights=300, 400, 700" in prompt
+    assert "- Social: LinkedIn — https://www.linkedin.com/company/contoso" in prompt
+    assert "- Company: About Contoso — " in prompt
+    assert "Hero image candidate from website metadata/HTML:\nhttps://contoso.com/hero.png" in prompt
+    design_tokens = json.loads(prompt.split("CSS design token hints:\n", 1)[1].splitlines()[0])
+    assert design_tokens["radius_px"] == [8]
+    assert design_tokens["spacing_px"] == [16]
 
 
 async def test_suggest_brand_profile_passes_search_context_to_llm() -> None:
@@ -886,24 +884,38 @@ async def test_suggest_brand_profile_passes_search_context_to_llm() -> None:
         ),
         patch("framework.first_party.brand.website.fetch_text_with_safe_redirects", side_effect=fake_fetch),
         patch(
-            "framework.first_party.brand.website._fetch_brand_search_context",
-            new=AsyncMock(return_value="Search says Contoso helps post-sales teams."),
+            "framework.integrations.web_search_client.search_web_text",
+            new=AsyncMock(
+                return_value={
+                    "sources": [
+                        {
+                            "citation": {
+                                "title": "Contoso",
+                                "url": "https://news.example/contoso",
+                                "description": "Search says Contoso helps post-sales teams.",
+                            }
+                        }
+                    ]
+                }
+            ),
         ) as mock_search,
-        patch(
-            "framework.first_party.brand.website._extract_profile_with_llm",
-            new=AsyncMock(return_value=BrandSuggestion(company_name="Contoso")),
-        ) as mock_llm,
+        patch("framework.first_party.brand.website.get_llm_service") as get_service,
+        patch("framework.first_party.brand.website.get_tenant_id", return_value="test-tenant"),
     ):
+        get_service.return_value.create_chat_completion = AsyncMock(
+            return_value=_fake_llm_response({"company_name": "Contoso"})
+        )
         await suggest_brand_profile_from_url("https://contoso.com/")
 
-    mock_search.assert_awaited_once_with(
-        company_information=CompanyInformation(
-            source_url="https://contoso.com/",
-            domain="contoso.com",
-            company_name_candidate="Contoso",
-        )
+    query = mock_search.await_args.kwargs["query"]
+    assert query.startswith(
+        "Find the company profile for Contoso. Official website: https://contoso.com/. Domain: contoso.com. "
     )
-    assert mock_llm.await_args.kwargs["web_context"] == "Search says Contoso helps post-sales teams."
+    prompt = get_service.return_value.create_chat_completion.await_args.kwargs["messages"][1]["content"]
+    assert (
+        "External web-search context for identity/overview/official links only:\n"
+        "Source: Contoso | https://news.example/contoso\nSearch says Contoso helps post-sales teams."
+    ) in prompt
 
 
 # ---------------------------------------------------------------------------

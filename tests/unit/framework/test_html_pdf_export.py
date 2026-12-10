@@ -5,6 +5,7 @@ import base64
 from contextlib import closing
 from io import BytesIO
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 from pypdf import PdfReader
 import pytest
@@ -74,11 +75,14 @@ def test_repeated_resources_share_one_bounded_fetch(monkeypatch: pytest.MonkeyPa
 
     calls = []
 
-    async def fetch(_self, url):
+    async def fetch(_session, url, **_limits):
         calls.append(url)
-        return b"asset", {"Content-Type": "text/plain"}, url
+        return SimpleNamespace(status=200, url=url, body=b"asset", headers={"Content-Type": "text/plain"})
 
-    monkeypatch.setattr(html_pdf.PdfResourceFetcher, "_fetch_https", fetch)
+    monkeypatch.setattr(
+        html_pdf, "create_public_resource_session", AsyncMock(return_value=SimpleNamespace(close=AsyncMock()))
+    )
+    monkeypatch.setattr(html_pdf, "fetch_text_with_safe_redirects", fetch)
     monkeypatch.setattr(html_pdf, "MAX_PDF_RESOURCES", 2)
     fetcher = html_pdf.PdfResourceFetcher(runner=native_runner)
     for _ in range(10):

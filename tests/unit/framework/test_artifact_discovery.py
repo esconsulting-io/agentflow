@@ -676,7 +676,7 @@ def summarize(content):
         enabled = [roots[0]]
         monkeypatch.setattr(content_paths, "base_content_roots", lambda _kind: ())
         monkeypatch.setattr(content_paths, "extension_content_roots", lambda _kind: enabled)
-        monkeypatch.setattr(defaults, "_default_artifacts_root", lambda: tmp_path / "empty")
+        monkeypatch.setattr(defaults, "default_artifacts_root", lambda: tmp_path / "empty")
         defaults.load_artifact_defaults()
         defaults.load_artifact_defaults()
         enabled.append(roots[1])
@@ -743,13 +743,7 @@ def summarize(content):
         # the shadow path fires.
         # Block the real framework scan so only the extension root runs during
         # this test — otherwise the real framework directory pollutes _DEFAULTS.
-        monkeypatch.setattr(
-            artifact_defaults_module,
-            "_scan_artifact_root",
-            lambda base, *, layer="framework": (
-                None if base == artifact_defaults_module._default_artifacts_root() else _real_scan(base, layer=layer)
-            ),
-        )
+        monkeypatch.setattr(artifact_defaults_module, "default_artifacts_root", lambda: tmp_path / "empty_framework")
         monkeypatch.setattr(content_paths, "extension_content_roots", lambda _kind: [extension_root])
 
         load_artifact_defaults()
@@ -788,13 +782,7 @@ def summarize(content):
         )
 
         # Block the real framework scan so we only exercise the extension branch.
-        monkeypatch.setattr(
-            artifact_defaults_module,
-            "_scan_artifact_root",
-            lambda base, *, layer="framework": (
-                None if base == artifact_defaults_module._default_artifacts_root() else _real_scan(base, layer=layer)
-            ),
-        )
+        monkeypatch.setattr(artifact_defaults_module, "default_artifacts_root", lambda: tmp_path / "empty_framework")
         monkeypatch.setattr(content_paths, "extension_content_roots", lambda _kind: [extension_root])
 
         warnings = _spy_on_logger_warnings(monkeypatch, artifact_defaults_module)
@@ -838,7 +826,7 @@ def summarize(content):
         from framework.artifacts.defaults import _DEFAULTS, load_artifact_defaults
 
         monkeypatch.setattr(content_paths, "base_content_roots", lambda _kind: [base_root])
-        monkeypatch.setattr(artifact_defaults_module, "_default_artifacts_root", lambda: framework_root)
+        monkeypatch.setattr(artifact_defaults_module, "default_artifacts_root", lambda: framework_root)
         monkeypatch.setattr(content_paths, "extension_content_roots", lambda _kind: [extension_root])
 
         warnings = _spy_on_logger_warnings(monkeypatch, artifact_defaults_module)
@@ -867,29 +855,22 @@ def summarize(content):
         from framework.artifacts import defaults as artifact_defaults_module
         from framework.artifacts.defaults import _DEFAULTS, load_artifact_defaults
 
-        monkeypatch.setattr(content_paths, "base_content_roots", lambda _kind: [base_root])
-        monkeypatch.setattr(
-            artifact_defaults_module,
-            "_scan_artifact_root",
-            lambda base, *, layer="framework": (
-                _real_scan(base, layer=layer)
-                if base == base_root
-                else (
-                    _DEFAULTS.setdefault(
-                        "shadowed_type",
-                        artifact_defaults_module.ArtifactDefault(
-                            name="shadowed_type",
-                            description="Framework version.",
-                            body="Framework body.",
-                            label="Framework",
-                            icon="",
-                        ),
-                    )
-                    if base == artifact_defaults_module._default_artifacts_root()
-                    else None
-                )
-            ),
+        framework_root = tmp_path / "framework" / "artifacts"
+        _write_artifact_py(
+            framework_root / "shadowed_type",
+            '''
+from framework.artifacts import artifact
+
+
+@artifact(description="Fixture artifact.", name="shadowed_type", label="Framework")
+def summarize(content):
+    """Framework artifact the base content replaces."""
+    return {"framework": True}
+''',
         )
+        monkeypatch.setattr(content_paths, "base_content_roots", lambda _kind: [base_root])
+        monkeypatch.setattr(artifact_defaults_module, "default_artifacts_root", lambda: framework_root)
+        monkeypatch.setattr(content_paths, "extension_content_roots", lambda _kind: ())
 
         load_artifact_defaults()
 
@@ -903,7 +884,7 @@ def summarize(content):
         monkeypatch.setattr(content_paths, "extension_content_roots", lambda _kind: ())
 
         framework_only = {
-            d.name for d in load_artifact_defaults(root=artifact_defaults_module._default_artifacts_root())
+            d.name for d in load_artifact_defaults(root=artifact_defaults_module.default_artifacts_root())
         }
         default_call = {d.name for d in load_artifact_defaults()}
 
@@ -911,16 +892,11 @@ def summarize(content):
 
 
 def test_core_draft_email_artifact_is_owned_by_main_agent(isolated_registries):
-    from framework.artifacts.defaults import _DEFAULTS, _default_artifacts_root, load_artifact_defaults
+    from framework.artifacts.defaults import _DEFAULTS, default_artifacts_root, load_artifact_defaults
 
-    load_artifact_defaults(root=_default_artifacts_root())
+    load_artifact_defaults(root=default_artifacts_root())
 
     assert _DEFAULTS["draft_email"].default_agents == ["MainAgent"]
-
-
-# Bound at test-collection time so the monkeypatched lambda can still reach the
-# real scanner without recursing into itself.
-from framework.artifacts.defaults import _scan_artifact_root as _real_scan  # noqa: E402
 
 
 def test_unknown_artifact_reads_bound_discovery_and_notice_new_roots(isolated_registries, monkeypatch, tmp_path):
@@ -936,16 +912,16 @@ def test_unknown_artifact_reads_bound_discovery_and_notice_new_roots(isolated_re
     extension_root = tmp_path / "extension"
     monkeypatch.setattr(defaults._discovery, "roots", None)
     monkeypatch.setattr(content_paths, "base_content_roots", lambda _kind: [])
-    monkeypatch.setattr(defaults, "_default_artifacts_root", lambda: framework_root)
+    monkeypatch.setattr(defaults, "default_artifacts_root", lambda: framework_root)
     monkeypatch.setattr(content_paths, "extension_content_roots", lambda _kind: [])
     scanned = []
-    original = defaults._scan_artifact_root
+    original = defaults.scan_artifact_root
 
     def scan(root, **kwargs):
         scanned.append(root)
         return original(root, **kwargs)
 
-    monkeypatch.setattr(defaults, "_scan_artifact_root", scan)
+    monkeypatch.setattr(defaults, "scan_artifact_root", scan)
     row = Artifact(
         id="tenant-id",
         name="example",

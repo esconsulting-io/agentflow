@@ -67,7 +67,7 @@ class SkillDefault:
     is_templated: bool  # True when body + files are Jinja templates rendered per-tenant at bootstrap
 
 
-def _default_skills_root() -> Path:
+def default_skills_root() -> Path:
     return Path(__file__).resolve().parents[2] / "skills"
 
 
@@ -86,7 +86,7 @@ def load_skill_defaults() -> list[SkillDefault]:
     """
     layers: tuple[SkillLayer, ...] = tuple(
         (source.layer, source.root)
-        for source in content_sources("skills", framework_root=_default_skills_root())
+        for source in content_sources("skills", framework_root=default_skills_root())
         if source.root is not None
     )
     return [

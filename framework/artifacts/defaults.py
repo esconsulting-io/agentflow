@@ -244,7 +244,7 @@ class _ArtifactDiscovery:
 _discovery = _ArtifactDiscovery()
 
 
-def _default_artifacts_root() -> Path:
+def default_artifacts_root() -> Path:
     """Repo-root ``artifacts/`` directory scanned for ``<type>/ARTIFACT.py`` files."""
     return Path(__file__).resolve().parents[2] / "artifacts"
 
@@ -299,7 +299,7 @@ def _import_artifact_module(name: str, path: Path) -> None:
 def _artifact_discovery_roots() -> tuple[tuple[Path, ContentLayer], ...]:
     return tuple(
         (source.root, source.layer)
-        for source in content_sources("artifacts", framework_root=_default_artifacts_root())
+        for source in content_sources("artifacts", framework_root=default_artifacts_root())
         if source.root is not None
     )
 
@@ -319,12 +319,12 @@ def load_artifact_defaults(root: Path | None = None) -> list[ArtifactDefault]:
     from framework.extensions.contributions import extension_contribution_registry
 
     if root is not None:
-        _scan_artifact_root(root)
+        scan_artifact_root(root)
         return list(_DEFAULTS.values())
 
     roots = _artifact_discovery_roots()
     for artifact_root, layer in roots:
-        _scan_artifact_root(artifact_root, layer=layer)
+        scan_artifact_root(artifact_root, layer=layer)
     _discovery.roots = roots
     return [
         replace(default, default_agents=list(policy.default_agents))
@@ -386,7 +386,7 @@ def is_llm_authored_artifact_type(name: str) -> bool:
     return default.llm_authored if default else True
 
 
-def _scan_artifact_root(base: Path, *, layer: ContentLayer = "framework") -> None:
+def scan_artifact_root(base: Path, *, layer: ContentLayer = "framework") -> None:
     """Walk ``<base>/<type>/ARTIFACT.py`` and fire each ``@artifact`` decorator.
 
     Underscore-prefixed folders are treated as templates and skipped. This

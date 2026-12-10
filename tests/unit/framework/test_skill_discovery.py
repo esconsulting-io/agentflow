@@ -172,7 +172,7 @@ def test_podcast_skill_requires_only_the_authored_podcast_artifact():
     from framework.skills import defaults as skill_defaults_module
     from framework.skills.defaults import scan_skill_root
 
-    skills = {skill.name: skill for skill in scan_skill_root(skill_defaults_module._default_skills_root())}
+    skills = {skill.name: skill for skill in scan_skill_root(skill_defaults_module.default_skills_root())}
 
     assert skills["podcast-production"].required_tools == ()
     assert skills["podcast-production"].required_artifacts == ("podcast_episode",)
@@ -189,7 +189,7 @@ class TestContentRoots:
         enabled = [roots[0]]
         monkeypatch.setattr(content_paths, "base_content_roots", lambda _kind: ())
         monkeypatch.setattr(content_paths, "extension_content_roots", lambda _kind: enabled)
-        monkeypatch.setattr(defaults, "_default_skills_root", lambda: tmp_path / "empty")
+        monkeypatch.setattr(defaults, "default_skills_root", lambda: tmp_path / "empty")
         first = defaults.load_skill_defaults()
         assert defaults.load_skill_defaults() == first
         enabled.append(roots[1])
@@ -235,7 +235,7 @@ class TestContentRoots:
             "scan_skill_root",
             lambda base: (
                 [framework_skill]
-                if base == skill_defaults_module._default_skills_root()
+                if base == skill_defaults_module.default_skills_root()
                 else [
                     build_skill_default(
                         id=skill_id_for("shared-name"),
@@ -270,7 +270,7 @@ class TestContentRoots:
         _write_skill(roots["extension"], "extension-only", "Additional skill.", body="Additional body.")
         monkeypatch.setattr(content_paths, "base_content_roots", lambda _kind: [roots["base"]])
         monkeypatch.setattr(content_paths, "extension_content_roots", lambda _kind: [roots["extension"]])
-        monkeypatch.setattr(skill_defaults_module, "_default_skills_root", lambda: roots["framework"])
+        monkeypatch.setattr(skill_defaults_module, "default_skills_root", lambda: roots["framework"])
         scans = []
 
         def counted_scan(root):
@@ -314,7 +314,7 @@ class TestContentRoots:
         monkeypatch.setattr(content_paths, "extension_content_roots", lambda _kind: ())
         monkeypatch.setattr("framework.first_party.default_content_roots", lambda: ())
 
-        framework_only = scan_skill_root(skill_defaults_module._default_skills_root())
+        framework_only = scan_skill_root(skill_defaults_module.default_skills_root())
         default_call = load_skill_defaults()
 
         assert {s.name for s in framework_only} == {s.name for s in default_call}
@@ -530,9 +530,9 @@ class TestTagsField:
 
 class TestShippedSkillRuntimeCatalog:
     def test_html_template_registry_is_discoverable(self):
-        from framework.skills.defaults import _default_skills_root, scan_skill_root
+        from framework.skills.defaults import default_skills_root, scan_skill_root
 
-        skills = scan_skill_root(_default_skills_root())
+        skills = scan_skill_root(default_skills_root())
         skill = next(s for s in skills if s.name == "html-template-registry")
         template_files = sorted(path for path in skill.files if path.startswith("templates/") and path.endswith(".md"))
 
@@ -548,9 +548,9 @@ class TestShippedSkillRuntimeCatalog:
         assert len([path for path in skill.files if path.endswith("/template.html")]) == 32
 
     def test_customer_agent_playbooks_are_not_shipped_as_on_demand_skills(self):
-        from framework.skills.defaults import _default_skills_root, scan_skill_root
+        from framework.skills.defaults import default_skills_root, scan_skill_root
 
-        skills = scan_skill_root(_default_skills_root())
+        skills = scan_skill_root(default_skills_root())
         by_name = {skill.name: skill for skill in skills}
 
         assert "tasks-agent-playbook" not in by_name

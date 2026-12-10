@@ -119,7 +119,7 @@ def _base_content_dirs() -> tuple[Path, ...]:
     return tuple(roots)
 
 
-def _bundled_content_pack_dirs() -> tuple[Path, ...]:
+def bundled_content_pack_dirs() -> tuple[Path, ...]:
     """Return bundled content-pack roots under ``content_packs/`` when enabled.
 
     Each non-underscore/dot directory under ``content_packs/`` is a pack; a fork
@@ -170,7 +170,7 @@ def base_content_roots(kind: ContentKind) -> tuple[Path, ...]:
 
 def bundled_pack_content_roots(kind: ContentKind) -> tuple[Path, ...]:
     """Return ``<pack>/<kind>`` for each bundled content pack."""
-    return _roots(_bundled_content_pack_dirs(), kind)
+    return _roots(bundled_content_pack_dirs(), kind)
 
 
 def extension_content_roots(kind: ContentKind) -> tuple[Path, ...]:

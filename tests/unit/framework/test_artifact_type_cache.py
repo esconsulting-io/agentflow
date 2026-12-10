@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterator
 import time
+from types import SimpleNamespace
 
 import asyncpg
 import pytest
@@ -39,7 +40,9 @@ def isolated_cache(monkeypatch) -> Iterator[None]:
 
 
 def _set_defaults(monkeypatch, defaults: dict[str, bool]) -> None:
-    monkeypatch.setattr(artifact_parsers, "_load_defaults", lambda: defaults)
+    """Serve these code defaults (``name -> supports_streaming``) in place of the discovered artifacts."""
+    discovered = [SimpleNamespace(name=name, supports_streaming=streams) for name, streams in defaults.items()]
+    monkeypatch.setattr(artifact_parsers, "load_artifact_defaults", lambda: discovered)
 
 
 def _set_tenant_types(tenant_id: str, types: dict[str, bool]) -> None:

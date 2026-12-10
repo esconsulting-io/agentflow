@@ -12,7 +12,7 @@ for all other tenants. Safe to call repeatedly.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 import json
 from typing import TYPE_CHECKING, Any, cast
@@ -817,7 +817,18 @@ async def _sync_platform_api_keys(db: PostgreSQLDatabase, tenant: str) -> tuple[
     return added, removed
 
 
-async def bootstrap_tenant(db: PostgreSQLDatabase) -> BootstrapResult:
+BootstrapStep = Callable[[], Awaitable[Any]]
+"""One tenant bootstrap step, already bound to its database and tenant."""
+
+RESERVED_NAME_REPORT_STEP = "reserved-name report"
+"""Name of the best-effort report that runs after the bootstrap steps; its failure is logged, not raised."""
+
+
+async def bootstrap_tenant(
+    db: PostgreSQLDatabase,
+    *,
+    step_overrides: Mapping[str, BootstrapStep] | None = None,
+) -> BootstrapResult:
     """Ensure a tenant DB contains current system agents, tools, KBs, and relationships.
 
     Idempotent. Level-triggered (compares desired vs actual, not events).
@@ -826,6 +837,10 @@ async def bootstrap_tenant(db: PostgreSQLDatabase) -> BootstrapResult:
     remaining steps do not run. When another catalog converger held the tenant's
     KB lock, the remaining steps still run and ``TenantBootstrapDeferred`` is
     raised at the end so the caller retries.
+
+    ``step_overrides`` replaces steps by the name ``TenantBootstrapError`` reports
+    (or ``RESERVED_NAME_REPORT_STEP``) so a caller can isolate the steps it is
+    exercising. An unknown name raises ``ValueError``. Production callers pass none.
     """
     tenant = get_current_tenant()
     if tenant is None:
@@ -847,10 +862,14 @@ async def bootstrap_tenant(db: PostgreSQLDatabase) -> BootstrapResult:
         ("scheduled jobs", lambda: _seed_scheduled_jobs(db, tenant)),
         ("memory embeddings", lambda: queue_memory_reembed_if_needed(tenant)),
     )
+    overrides: Mapping[str, BootstrapStep] = step_overrides if step_overrides is not None else {}
+    unknown_steps = set(overrides) - {step for step, _run in steps} - {RESERVED_NAME_REPORT_STEP}
+    if unknown_steps:
+        raise ValueError(f"Unknown tenant bootstrap steps: {sorted(unknown_steps)}")
     outcomes: dict[str, Any] = {}
     for step, run in steps:
         try:
-            outcomes[step] = await run()
+            outcomes[step] = await overrides.get(step, run)()
         except Exception as exc:  # noqa: BLE001 - every step failure is re-raised naming the step
             logger.error(
                 "Tenant bootstrap step failed",
@@ -878,7 +897,10 @@ async def bootstrap_tenant(db: PostgreSQLDatabase) -> BootstrapResult:
     )
 
     try:
-        result.reserved_name_collisions = await _report_reserved_attribution_name_collisions(db, tenant)
+        report = overrides.get(
+            RESERVED_NAME_REPORT_STEP, lambda: _report_reserved_attribution_name_collisions(db, tenant)
+        )
+        result.reserved_name_collisions = await report()
     except Exception as exc:  # noqa: BLE001 - reporting must never block tenant bootstrap
         logger.warning(
             "Tenant bootstrap: reserved-name collision report unavailable",

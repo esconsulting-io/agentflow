@@ -169,8 +169,8 @@ def _mock_embedding_io(admitted_budget_context):
             new=AsyncMock(return_value=None),
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.LiteLLMEmbedder._require_embedding_pricing",
-            lambda _self_or_cls, _model: None,
+            "framework.knowledge.embedders.litellm_embedder.embedding_input_cost_per_token",
+            return_value=0.00000002,
         ),
         patch(
             "framework.knowledge.embedders.litellm_embedder.record_raw_embedding_usage",
@@ -647,10 +647,21 @@ async def test_batched_query_embedding_fallback_only_retries_uncached_non_empty_
             new=AsyncMock(return_value=None),
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.LiteLLMEmbedder._require_embedding_pricing",
-            lambda _self_or_cls, _model: None,
+            "framework.knowledge.embedders.litellm_embedder.embedding_input_cost_per_token",
+            return_value=0.00000002,
         ),
-        patch.object(LiteLLMEmbedder, "_safe_record_embedding_usage", new=AsyncMock()),
+        patch(
+            "framework.knowledge.embedders.litellm_embedder.record_raw_embedding_usage",
+            new=AsyncMock(return_value=True),
+        ),
+        patch(
+            "framework.knowledge.embedders.litellm_embedder.record_provider_attempt_failure",
+            new=AsyncMock(),
+        ),
+        patch(
+            "framework.knowledge.embedders.litellm_embedder.record_llm_usage_event",
+            new=AsyncMock(),
+        ),
         patch(
             "framework.knowledge.embedders.litellm_embedder.arm_provider_dispatch_accounting",
             new=AsyncMock(return_value=None),

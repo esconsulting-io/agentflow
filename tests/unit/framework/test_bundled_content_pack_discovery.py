@@ -34,7 +34,7 @@ def test_bundled_content_pack_discovers_arbitrary_pack(monkeypatch: pytest.Monke
         "    return 'example'\n",
         encoding="utf-8",
     )
-    monkeypatch.setattr(content_paths, "_bundled_content_pack_dirs", lambda: (pack,))
+    monkeypatch.setattr(content_paths, "bundled_content_pack_dirs", lambda: (pack,))
 
     assert content_paths.bundled_pack_content_roots("mentions") == (pack / "mentions",)
     assert content_paths.bundled_pack_content_roots("entity_resolvers") == (pack / "entity_resolvers",)

@@ -20,8 +20,8 @@ def probe(mode: str) -> dict:
         if mode == "isolated":
             # Remove Core's default content roots, then use the actual supported extension loader.
             content_paths._first_party_content_roots = lambda *_args: ()
-            artifacts._default_artifacts_root = lambda: Path(empty)
-            skills._default_skills_root = lambda: Path(empty)
+            artifacts.default_artifacts_root = lambda: Path(empty)
+            skills.default_skills_root = lambda: Path(empty)
             load_extensions(["framework.first_party.brand", "framework.first_party.model_council"])
         else:
             if mode == "overlap":

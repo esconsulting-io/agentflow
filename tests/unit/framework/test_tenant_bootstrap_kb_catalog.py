@@ -9,7 +9,12 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from framework.bootstrap import tenant_bootstrap
-from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred, bootstrap_tenant
+from framework.bootstrap.tenant_bootstrap import (
+    RESERVED_NAME_REPORT_STEP,
+    BootstrapStep,
+    TenantBootstrapDeferred,
+    bootstrap_tenant,
+)
 from framework.knowledge.system_kbs import SystemKBSpec
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
@@ -76,22 +81,25 @@ def _llm_guardrail_definition(default_model: str | None) -> SimpleNamespace:
     )
 
 
-def _stub_bootstrap_steps(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Stub every step except KB catalog sync, which each test supplies."""
-    monkeypatch.setattr(tenant_bootstrap, "_assert_tenant_database", AsyncMock())
-    monkeypatch.setattr(tenant_bootstrap, "_register_code_definitions", AsyncMock())
-    monkeypatch.setattr(tenant_bootstrap, "_upsert_system_agents", AsyncMock(return_value=0))
-    monkeypatch.setattr(tenant_bootstrap, "_initialize_budget_policies", AsyncMock())
-    monkeypatch.setattr(tenant_bootstrap, "_sync_relationships", AsyncMock(return_value=0))
-    monkeypatch.setattr(tenant_bootstrap.tool_registry, "sync_system_tools_to_db", AsyncMock(return_value=0))
-    monkeypatch.setattr(tenant_bootstrap, "_sync_platform_api_keys", AsyncMock(return_value=([], [])))
-    monkeypatch.setattr(tenant_bootstrap, "_sync_resource_catalog", AsyncMock(return_value=(0, 0)))
-    monkeypatch.setattr(tenant_bootstrap, "_sync_guardrail_catalog", AsyncMock(return_value=0))
-    monkeypatch.setattr(tenant_bootstrap, "_sync_sub_agent_counts", AsyncMock(return_value=0))
-    monkeypatch.setattr(tenant_bootstrap, "_sync_prompt_defaults", AsyncMock(return_value=0))
-    monkeypatch.setattr(tenant_bootstrap, "_seed_scheduled_jobs", AsyncMock(return_value=0))
-    monkeypatch.setattr(tenant_bootstrap, "queue_memory_reembed_if_needed", AsyncMock(return_value=False))
-    monkeypatch.setattr(tenant_bootstrap, "_report_reserved_attribution_name_collisions", AsyncMock(return_value=0))
+def _stub_bootstrap_steps(**overrides: BootstrapStep) -> dict[str, BootstrapStep]:
+    """Stub every bootstrap step except KB catalog sync; ``overrides`` replace stubs by step name."""
+    stubs: dict[str, BootstrapStep] = {
+        "tenant database": AsyncMock(),
+        "code definitions": AsyncMock(),
+        "system agents": AsyncMock(return_value=0),
+        "budget policies": AsyncMock(),
+        "relationships": AsyncMock(return_value=0),
+        "tools": AsyncMock(return_value=0),
+        "platform keys": AsyncMock(return_value=([], [])),
+        "resource catalog": AsyncMock(return_value=(0, 0)),
+        "guardrails": AsyncMock(return_value=0),
+        "sub-agent counts": AsyncMock(return_value=0),
+        "prompt snapshots": AsyncMock(return_value=0),
+        "scheduled jobs": AsyncMock(return_value=0),
+        "memory embeddings": AsyncMock(return_value=False),
+        RESERVED_NAME_REPORT_STEP: AsyncMock(return_value=0),
+    }
+    return {**stubs, **overrides}
 
 
 async def test_bootstrap_tenant_syncs_system_kb_catalog_without_reindex(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -107,7 +115,6 @@ async def test_bootstrap_tenant_syncs_system_kb_catalog_without_reindex(monkeypa
     )
     observed: dict[str, Any] = {}
 
-    _stub_bootstrap_steps(monkeypatch)
     monkeypatch.setattr(tenant_bootstrap, "load_tenant_system_kb_specs", AsyncMock(return_value=[source_spec]))
     monkeypatch.setattr(tenant_bootstrap, "get_current_tenant", lambda: "contoso")
 
@@ -129,7 +136,7 @@ async def test_bootstrap_tenant_syncs_system_kb_catalog_without_reindex(monkeypa
     monkeypatch.setattr(tenant_bootstrap, "sync_system_kb_catalog", sync_catalog)
     monkeypatch.setattr("framework.knowledge.system_kbs.reindex_system_kb_sources", fail_reindex)
 
-    result = await bootstrap_tenant(db)
+    result = await bootstrap_tenant(db, step_overrides=_stub_bootstrap_steps())
 
     assert result.kbs_synced == 1
     assert observed == {"db": db, "specs": [source_spec], "tenant": "contoso"}
@@ -139,7 +146,6 @@ async def test_bootstrap_tenant_raises_deferred_when_catalog_convergence_skipped
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     db = object()
-    _stub_bootstrap_steps(monkeypatch)
     monkeypatch.setattr(tenant_bootstrap, "load_tenant_system_kb_specs", AsyncMock(return_value=[]))
     monkeypatch.setattr(tenant_bootstrap, "get_current_tenant", lambda: "contoso")
     monkeypatch.setattr(
@@ -157,7 +163,7 @@ async def test_bootstrap_tenant_raises_deferred_when_catalog_convergence_skipped
     )
 
     with pytest.raises(TenantBootstrapDeferred) as raised:
-        await bootstrap_tenant(db)
+        await bootstrap_tenant(db, step_overrides=_stub_bootstrap_steps())
 
     assert raised.value.tenant == "contoso"
 
@@ -165,24 +171,32 @@ async def test_bootstrap_tenant_raises_deferred_when_catalog_convergence_skipped
 async def test_bootstrap_tenant_survives_a_failing_reserved_name_report(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    _stub_bootstrap_steps(monkeypatch)
     monkeypatch.setattr(tenant_bootstrap, "get_current_tenant", lambda: "contoso")
-    monkeypatch.setattr(
-        tenant_bootstrap,
-        "_sync_knowledge_bases",
-        AsyncMock(return_value={"kbs_upserted": 0, "skipped_locked": 0}),
-    )
-    monkeypatch.setattr(
-        tenant_bootstrap,
-        "_report_reserved_attribution_name_collisions",
-        AsyncMock(side_effect=AttributeError("agents probe unavailable")),
+    steps = _stub_bootstrap_steps(
+        **{
+            "knowledge bases": AsyncMock(return_value={"kbs_upserted": 0, "skipped_locked": 0}),
+            RESERVED_NAME_REPORT_STEP: AsyncMock(side_effect=AttributeError("agents probe unavailable")),
+        }
     )
 
-    result = await bootstrap_tenant(object())
+    result = await bootstrap_tenant(object(), step_overrides=steps)
 
     assert result.reserved_name_collisions is None
     assert "reserved-name collision report unavailable" in caplog.text
     assert "agents probe unavailable" not in caplog.text
+
+
+async def test_bootstrap_tenant_rejects_an_unknown_step_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tenant_bootstrap, "get_current_tenant", lambda: "contoso")
+    tenant_database = AsyncMock()
+
+    with pytest.raises(ValueError, match="Unknown tenant bootstrap steps: \\['knowledge base'\\]"):
+        await bootstrap_tenant(
+            object(),
+            step_overrides={"tenant database": tenant_database, "knowledge base": AsyncMock()},
+        )
+
+    tenant_database.assert_not_awaited()
 
 
 async def test_guardrail_bootstrap_uses_waterfall_model_for_unavailable_declared_model(
