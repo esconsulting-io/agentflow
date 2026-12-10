@@ -120,6 +120,13 @@ class _SharedEmbedders:
 
 
 _embedders = _SharedEmbedders()
+
+
+def clear_shared_embedders_for_testing() -> None:
+    """Forget every shared embedder, as a fresh worker process starts with none prepared."""
+    _embedders.by_key.clear()
+
+
 # Re-sends of one failed provider batch during a build; a blip never re-embeds the batches that succeeded.
 _EMBEDDING_BATCH_RETRIES = 3
 

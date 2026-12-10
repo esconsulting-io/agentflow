@@ -99,7 +99,7 @@ async def test_experiment_deletion_commits_children_parent_and_cleanup_together(
     history_rebuilder._sub_agent_history_cache.set_local(sub_key, {"history": ["owned child"]})
     history_rebuilder._history_cache.set_local(other_key, {"history": ["other conversation"]})
     scheduled = []
-    apply_inline = outbox_service._apply_with_claim
+    apply_inline = outbox_service.schedule_outbox_apply
 
     async def defer_cleanup(outbox_id, handler, payload):
         if handler == outbox_handler_names.HANDLER_CLEANUP_DELETED_CONVERSATIONS:
@@ -107,7 +107,7 @@ async def test_experiment_deletion_commits_children_parent_and_cleanup_together(
         else:
             await apply_inline(outbox_id, handler, payload)
 
-    monkeypatch.setattr(outbox_service, "_apply_with_claim", defer_cleanup)
+    monkeypatch.setattr(conversation_service, "schedule_outbox_apply", defer_cleanup)
     enqueue = outbox_service.enqueue_outbox_in_session
     if fail_after_delete:
 

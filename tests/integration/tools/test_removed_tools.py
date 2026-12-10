@@ -27,7 +27,6 @@ from framework.services.conversation_service import ConversationService
 from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE, USER_ASSIGNMENT_SOURCE
 from framework.tools.registry import tool_registry
 from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.shared_cache import SharedCache
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -44,15 +43,6 @@ REMOVED_TOOLS = (
 )
 
 
-@pytest.fixture
-def _isolated_history_cache(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        history_rebuilder,
-        "_history_cache",
-        SharedCache(cache_name="removed_tool_replay_test", ttl_sec=60),
-    )
-
-
 def _call_events(node: Any, call_id: str) -> Iterator[dict[str, Any]]:
     if isinstance(node, dict):
         if node.get("call_id") == call_id and "call_name" in node:
@@ -67,7 +57,6 @@ def _call_events(node: Any, call_id: str) -> Iterator[dict[str, Any]]:
 @pytest.mark.parametrize("removed_tool", REMOVED_TOOLS)
 async def test_removed_tool_history_replays_and_sync_retires_tenant_rows(
     processing_tenant: str,
-    _isolated_history_cache: None,
     removed_tool: str,
 ) -> None:
     assert tool_registry.get_tool(removed_tool) is None

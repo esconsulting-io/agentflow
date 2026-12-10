@@ -6,7 +6,7 @@ tenant-scoped PostgreSQL connections. Database is required for all operations.
 """
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 import contextlib
 from contextvars import ContextVar, Token
 from typing import cast
@@ -40,6 +40,7 @@ from framework.extensions.migrations import ExtensionMigrationError, build_migra
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data
 from framework.utils.db_session import require_open_transaction
+from framework.utils.startup_slot import StartupSlot
 
 logger = get_logger()
 
@@ -96,7 +97,7 @@ async def tenant_context(tenant_name: str):
 
 def get_initialized_tenants() -> list[str]:
     """Return a snapshot of tenant names with initialized database instances in this process."""
-    return list(_tenant_database_registry.instances.copy())
+    return list(_active_tenant_database_registry().instances.copy())
 
 
 def _build_tenant_database_url(tenant_name: str) -> str:
@@ -205,8 +206,26 @@ _tenant_database_registry = TenantDatabaseRegistry(
 )
 
 
+# A test can serve tenant databases from its own bounded registry instead of the process registry.
+_tenant_database_registry_override: StartupSlot[TenantDatabaseRegistry] = StartupSlot(
+    missing="No tenant database registry override is installed."
+)
+
+
+def _active_tenant_database_registry() -> TenantDatabaseRegistry:
+    override = _tenant_database_registry_override.value
+    return _tenant_database_registry if override is None else override
+
+
 def _reset_tenant_registry_for_testing() -> None:
     _tenant_database_registry.reset_for_testing()
+
+
+@contextlib.contextmanager
+def use_tenant_database_registry_for_testing(registry: TenantDatabaseRegistry) -> Iterator[TenantDatabaseRegistry]:
+    """Serve tenant databases from ``registry`` inside the block, then go back to the process registry."""
+    with _tenant_database_registry_override.override(registry):
+        yield registry
 
 
 def _parse_healthcheck_database_config() -> DatabaseConfig:
@@ -345,7 +364,8 @@ async def get_database() -> PostgreSQLDatabase:
 
     try:
         return cast(
-            PostgreSQLDatabase, await acquire_with_retry(lambda: _tenant_database_registry.get_or_create(tenant_name))
+            PostgreSQLDatabase,
+            await acquire_with_retry(lambda: _active_tenant_database_registry().get_or_create(tenant_name)),
         )
     except Exception as e:
         e.add_note(f"Failed to initialize database for tenant {tenant_name}")
@@ -415,8 +435,8 @@ async def tenant_asyncpg_connection() -> AsyncIterator[asyncpg.Connection]:
 
 async def close_database() -> None:
     """Close all database connections (tenant-scoped)."""
-    await _tenant_database_registry.shutdown()
-    registry_reset = await _tenant_database_registry.reset_after_shutdown()
+    await _active_tenant_database_registry().shutdown()
+    registry_reset = await _active_tenant_database_registry().reset_after_shutdown()
     logger.info(
         "Tenant database connections closed",
         event="database.registry.closed",

@@ -51,14 +51,16 @@ async def test_parent_consuming_a_result_before_delivery_does_not_get_a_late_ack
     child_finish = asyncio.Event()
     delivery_started = asyncio.Event()
     release_delivery = asyncio.Event()
-    persist = background_follow_up_jobs._persist_completion_receipt
+    route_to_manager = background_follow_up_jobs.deliver_to_delegated_manager
 
     async def delayed_delivery(*args, **kwargs):
+        # The root has no delegating manager, so delivery next persists the completion receipt.
+        delivered = await route_to_manager(*args, **kwargs)
         delivery_started.set()
         await release_delivery.wait()
-        return await persist(*args, **kwargs)
+        return delivered
 
-    monkeypatch.setattr(background_follow_up_jobs, "_persist_completion_receipt", delayed_delivery)
+    monkeypatch.setattr(background_follow_up_jobs, "deliver_to_delegated_manager", delayed_delivery)
 
     async def script(call: ProviderCall) -> list[Any]:
         if call.agent != "MainAgent":

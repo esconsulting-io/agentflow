@@ -493,14 +493,15 @@ async def test_result_publication_serializes_concurrent_cancellation(
     assert claim is not None
     publication_locked = asyncio.Event()
     release_publication = asyncio.Event()
-    write_results = job_store._write_results_in_session
+    lock_claim = job_store.lock_processing_claim_in_session
 
-    async def paused_write_results(*args, **kwargs):
+    async def paused_after_claim_lock(*args, **kwargs):
+        # Publication has locked its claim and not yet written results.
+        await lock_claim(*args, **kwargs)
         publication_locked.set()
         await release_publication.wait()
-        await write_results(*args, **kwargs)
 
-    monkeypatch.setattr(job_store, "_write_results_in_session", paused_write_results)
+    monkeypatch.setattr(job_store, "lock_processing_claim_in_session", paused_after_claim_lock)
     publication = asyncio.create_task(
         save_results(claim, [{"index": 0, "success": True, "result": {"published": True}, "error": None}])
     )

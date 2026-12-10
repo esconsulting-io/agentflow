@@ -364,8 +364,9 @@ async def test_worker_crash_mid_creation_is_recovered_by_the_batch_store(cleanup
     payload = response.json()
     kb_id, job_id = payload["knowledge_base_id"], payload["job_id"]
     cleanup.created.append(kb_id)
-    finish = refresh._publish_created_files
-    monkeypatch.setattr(refresh, "_publish_created_files", AsyncMock(side_effect=_WorkerDied()))
+    # The worker dies as it starts the publication transaction that records the result and activates the KB.
+    publish = refresh.save_results_in_session
+    monkeypatch.setattr(refresh, "save_results_in_session", AsyncMock(side_effect=_WorkerDied()))
 
     with pytest.raises(_WorkerDied):
         await run_creation_job(job_id)
@@ -382,7 +383,7 @@ async def test_worker_crash_mid_creation_is_recovered_by_the_batch_store(cleanup
         await session.commit()
     assert await recover_stale_batch_jobs() == 1
     assert (await get_status(job_id))["status"] == "queued"
-    monkeypatch.setattr(refresh, "_publish_created_files", finish)
+    monkeypatch.setattr(refresh, "save_results_in_session", publish)
 
     await run_creation_job(job_id)
 

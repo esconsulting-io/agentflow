@@ -21,6 +21,7 @@ from starlette.responses import Response
 from app.endpoints.knowledge_bases import authorization as kb_authorization, list_get as kb_catalog
 from framework.database import connection as database_connection
 from framework.database._catalog_mixin import _ContentCatalogMixin
+from framework.database.bounded_transaction import lock_wait
 from framework.database.connection import parse_database_url
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.knowledge import system_kbs as system_kbs_module
@@ -131,7 +132,8 @@ async def test_system_kb_catalog_sync_serializes_the_entire_transaction(monkeypa
             contender = asyncio.create_task(sync_system_kb_catalog(database, specs=[spec], tenant="kb-owner-migration"))
             await asyncio.wait_for(reached_transaction_tail.wait(), timeout=10)
 
-            monkeypatch.setattr(system_kbs_module, "_SYSTEM_KB_CATALOG_LOCK_TIMEOUT_SECONDS", 0.1)
+            # The catalog lock wait is shortened from its production bound so a held lock is skipped quickly.
+            monkeypatch.setattr(system_kbs_module, "lock_wait", lambda session, _seconds: lock_wait(session, 0.1))
             skipped = await sync_system_kb_catalog(database, specs=[skipped_spec], tenant="kb-owner-migration")
             assert skipped["skipped_locked"] == 1
 

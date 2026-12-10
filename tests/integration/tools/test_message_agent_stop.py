@@ -135,15 +135,15 @@ async def test_stopping_the_sender_cancels_its_update_at_every_point_of_delivery
 
     monkeypatch.setattr(message_tool, "queue_agent_message", send_and_stay_running)
 
-    real_fence = subtree_cancellation._fence_subtree
+    real_cancel = subtree_cancellation.cancel_background_descendants
 
-    async def late_fence(*args: Any, **kwargs: Any) -> list[str]:
+    async def late_fence(*args: Any, **kwargs: Any) -> None:
         # The worst case for the Stop job: it fences only after the delivery attempt has finished.
         await attempt_done.wait()
-        return await real_fence(*args, **kwargs)
+        await real_cancel(*args, **kwargs)
 
     if stop_job == "late":
-        monkeypatch.setattr(subtree_cancellation, "_fence_subtree", late_fence)
+        monkeypatch.setattr(subtree_cancellation, "cancel_background_descendants", late_fence)
 
     real_run = agent_message_service.run_internal_wake_job
 

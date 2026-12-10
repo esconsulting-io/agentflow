@@ -1116,21 +1116,21 @@ async def test_unsealed_replay_hint_can_observe_actual_normal_seal_and_release(p
 
     hint_read = asyncio.Event()
     continue_replay = asyncio.Event()
-    original_live_root = response_write_fences._live_root
+    original_fence = response_write_fences.fence_root_turn_transaction
     replay_task = None
 
-    async def pause_after_unsealed_hint(session, issuer):
-        # guard_saved calls this only after reading its actual sealed=False hint.
-        # The producer's real finalization remains free to validate its own lease.
+    async def pause_after_unsealed_hint(session, authority):
+        # The replay holds no live lease, so its only root fence is the one guard_saved takes after reading
+        # its actual sealed=False hint. The producer's real finalization remains free to validate its own lease.
         if asyncio.current_task() is replay_task:
             hint_read.set()
             await continue_replay.wait()
-        await original_live_root(session, issuer)
+        await original_fence(session, authority)
 
     try:
         async with protected_writer() as writer:
             row_id, target = await _queue_protected_intent(writer, "text", monkeypatch)
-            monkeypatch.setattr(response_write_fences, "_live_root", pause_after_unsealed_hint)
+            monkeypatch.setattr(response_write_fences, "fence_root_turn_transaction", pause_after_unsealed_hint)
             replay_task = asyncio.create_task(drain_outbox(limit=1))
             await asyncio.wait_for(hint_read.wait(), timeout=10)
             await ConversationService.finalize_run(writer.run_id, status="completed")

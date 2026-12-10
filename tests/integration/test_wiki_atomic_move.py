@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta, timezone
 import os
-from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
@@ -307,17 +306,17 @@ async def test_wiki_save_advances_cas_when_application_clock_moves_backward() ->
             )
             await session.commit()
 
-        with patch("framework.database._wiki_mixin.utc_now_aware", return_value=created_at):
-            status, saved = await database.upsert_wiki_page(
-                owner_user_id,
-                path,
-                "# Updated",
-                expected_updated_at=future_updated_at,
-                scope_partition_key=None,
-                maintenance_claim=None,
-                history_op="replaced",
-                agent_id=None,
-            )
+        # The stored token is decades ahead of the application clock, as after the clock moves backward.
+        status, saved = await database.upsert_wiki_page(
+            owner_user_id,
+            path,
+            "# Updated",
+            expected_updated_at=future_updated_at,
+            scope_partition_key=None,
+            maintenance_claim=None,
+            history_op="replaced",
+            agent_id=None,
+        )
 
         assert status == "saved"
         assert saved is not None

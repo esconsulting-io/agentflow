@@ -18,6 +18,7 @@ import sqlalchemy as sa
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.bootstrap import tenant_bootstrap
 from framework.bootstrap.startup import Application
+from framework.database.bounded_transaction import lock_wait
 from framework.database.connection import get_database
 from framework.knowledge import system_kbs
 
@@ -28,7 +29,8 @@ pytestmark = [
 
 
 async def test_deferred_startup_tenant_converges_without_a_stale_cooldown(owned_tenant, monkeypatch):
-    monkeypatch.setattr(system_kbs, "_SYSTEM_KB_CATALOG_LOCK_TIMEOUT_SECONDS", 0.2)
+    # The catalog lock wait is shortened from its production bound so a held lock is skipped quickly.
+    monkeypatch.setattr(system_kbs, "lock_wait", lambda session, _seconds: lock_wait(session, 0.2))
     application = Application()
     application.registry = DatabaseBackedRegistry()
     db = await get_database()

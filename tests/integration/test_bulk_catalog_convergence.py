@@ -17,7 +17,7 @@ from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import Agent, PromptBlock, PromptConfig, SkillModel
 from framework.models.enums import ExecutionType
 from framework.services.execution_locks import acquire_locks, agent_lock_key
-from framework.tools.registry import TenantToolState, tool_registry
+from framework.tools.registry import CodeToolSnapshot, TenantToolState, tool_registry
 from framework.tools.tool import Tool
 from tests.fixtures.skills import build_skill_default
 
@@ -413,7 +413,9 @@ async def test_concurrent_same_name_tenant_create_skips_only_the_colliding_defau
             await session.commit()
 
 
-async def test_bulk_tool_defaults_are_bounded_and_preserve_user_opt_out(processing_tenant, monkeypatch):
+async def test_bulk_tool_defaults_are_bounded_and_preserve_user_opt_out(
+    processing_tenant, monkeypatch, isolate_tool_registry
+):
     from types import SimpleNamespace
 
     db = await get_database()
@@ -422,14 +424,19 @@ async def test_bulk_tool_defaults_are_bounded_and_preserve_user_opt_out(processi
     monkeypatch.setattr(
         "framework.tools.discovery.import_tool_modules", lambda *_args, **_kwargs: SimpleNamespace(failed_modules={})
     )
-    # Migrations can seed system tools. Retire those against the controlled
-    # empty catalog before measuring only this test's 300-tool bulk delta.
-    monkeypatch.setattr(tool_registry, "_code_tool_snapshot", lambda: {})
+    # Sync the real system tools first, so the measured syncs below see only this test's 300-tool bulk delta.
+    isolate_tool_registry()
+    system_tools = tool_registry.snapshot()
     monkeypatch.setattr(
         "framework.extensions.contributions.extension_contribution_registry.agent_tool_defaults", lambda: {}
     )
     await TenantToolState().sync_system_tools_to_db(db)
-    monkeypatch.setattr(tool_registry, "_code_tool_snapshot", lambda: tools)
+    tool_registry.restore(
+        CodeToolSnapshot(
+            by_name={**system_tools.by_name, **tools},
+            by_id={**system_tools.by_id, **{tool.id: tool for tool in tools.values()}},
+        )
+    )
     monkeypatch.setattr(
         "framework.extensions.contributions.extension_contribution_registry.agent_tool_defaults",
         lambda: {"MainAgent": frozenset(tools)},
@@ -446,10 +453,13 @@ async def test_bulk_tool_defaults_are_bounded_and_preserve_user_opt_out(processi
     try:
         state = TenantToolState()
         assert await state.sync_system_tools_to_db(db) == 600
-        assert len(statements) == 6 + 2 * math.ceil(len(tools) / 256)
+        # A fixed set of reads and writes (including the real catalog's requirement checks) plus two statements
+        # per 256-tool batch of the whole code catalog, however many tools it holds.
+        bounded_statements = 8 + 2 * math.ceil((len(system_tools.by_name) + len(tools)) / 256)
+        assert len(statements) == bounded_statements
         statements.clear()
         assert await state.sync_system_tools_to_db(db) == 0
-        assert len(statements) == 10
+        assert len(statements) == bounded_statements
         async with db.async_session_factory() as session:
             await session.execute(
                 text(
@@ -461,7 +471,7 @@ async def test_bulk_tool_defaults_are_bounded_and_preserve_user_opt_out(processi
             await session.commit()
         assert await state.sync_system_tools_to_db(db) == 0
         assert state.active_tool_assignment_count() == 299
-        tools.clear()
+        tool_registry.restore(system_tools)
         monkeypatch.setattr(
             "framework.extensions.contributions.extension_contribution_registry.agent_tool_defaults", lambda: {}
         )

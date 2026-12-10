@@ -17,7 +17,7 @@ from framework.artifacts.json_contract import canonical_json_hash
 from framework.artifacts.specs import ArtifactContentValidationError
 from framework.database.base import ArtifactData
 from framework.exceptions import ToolError
-from framework.services import artifact_service as service
+from framework.services import artifact_review_markers as review_markers, artifact_service as service
 from framework.services.artifact_service import ArtifactService
 from framework.spreadsheets.export import workbook_csv
 from framework.tools.result_bounding import tool_result_budget_tokens
@@ -108,27 +108,20 @@ async def test_shared_agent_and_native_edits_recalculate_and_failed_candidates_n
     monkeypatch.setattr(
         editor, "list_artifacts", AsyncMock(return_value=[SimpleNamespace(id="sheet", name="spreadsheet")])
     )
-    monkeypatch.setattr(
-        service,
-        "_load_artifact_context_spec",
-        AsyncMock(
-            return_value=(
-                Artifact(
-                    id="sheet",
-                    name="spreadsheet",
-                    description="Workbook",
-                    label="Spreadsheet",
-                    icon="table_cells",
-                    body="",
-                    default_status="Ready",
-                    in_progress_status="Calculating",
-                    updated_at=datetime.now(timezone.utc),
-                ),
-                None,
-            )
-        ),
+    catalog = Artifact(
+        id="sheet",
+        name="spreadsheet",
+        description="Workbook",
+        label="Spreadsheet",
+        icon="table_cells",
+        body="",
+        default_status="Ready",
+        in_progress_status="Calculating",
+        updated_at=datetime.now(timezone.utc),
     )
-    monkeypatch.setattr(ArtifactService, "_build_review_marker_projection", AsyncMock(return_value=None))
+    # The write path reads the spreadsheet's catalog entry for its summary and its review-marker version.
+    monkeypatch.setattr(service, "get_artifact", AsyncMock(return_value=catalog))
+    monkeypatch.setattr(review_markers, "get_artifact", AsyncMock(return_value=catalog))
     runtime = build_tool_runtime_context(
         call_id="call_sheet",
         conversation_id="conv_sheet",

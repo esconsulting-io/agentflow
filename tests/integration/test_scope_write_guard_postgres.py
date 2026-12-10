@@ -839,8 +839,9 @@ async def test_artifact_http_guard_errors_are_safe_and_write_nothing(
     guard = AsyncMock(side_effect=failure("private-provider-token"))
     monkeypatch.setattr(guard_store.guard, "validate_scope_writes_in_session", guard)
     monkeypatch.setattr(artifact_types, "get_database", AsyncMock(return_value=guard_store.prompt_database()))
-    invalidate = Mock()
-    monkeypatch.setattr(artifact_types, "_invalidate_artifact_catalog_caches", invalidate)
+    invalidate_types, invalidate_prompts = Mock(), Mock()
+    monkeypatch.setattr(artifact_types, "invalidate_tenant_artifact_type_cache", invalidate_types)
+    monkeypatch.setattr(artifact_types, "invalidate_tenant_prompt_block_cache", invalidate_prompts)
     principal = authenticated_principal_fixture(
         user_id="catalog-admin",
         tenant_name="scope_guard",
@@ -885,7 +886,8 @@ async def test_artifact_http_guard_errors_are_safe_and_write_nothing(
         "detail": expected_message,
     }
     assert "private-provider-token" not in caplog.text
-    invalidate.assert_not_called()
+    invalidate_types.assert_not_called()
+    invalidate_prompts.assert_not_called()
     async with guard_store.sessions() as session:
         assert not await guard_store.has_reference(session)
 

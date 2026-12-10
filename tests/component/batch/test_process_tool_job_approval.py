@@ -15,13 +15,17 @@ def mocked_worker_persistence():
     """Keep these event/policy components at their existing mocked worker boundary.
 
     A typed claim is a component return value only, never a real DB grant.
-    Marker behavior has its own focused cases below; terminal writer ownership
-    and lease heartbeats belong to the real PostgreSQL worker/outbox flows.
+    Marker behavior has its own focused cases below, so the marker store is a no-op here; terminal writer
+    ownership and lease heartbeats belong to the real PostgreSQL worker/outbox flows, so the lease monitor
+    returns at once as if the work finished first.
     """
     with (
         patch("framework.batch.processor.ExecutionService.begin_queued_execution_part", new=AsyncMock()),
-        patch("framework.batch.processor._start_processing_lease_heartbeat", return_value=None),
-        patch("framework.batch.processor._sync_background_interaction_marker", new=AsyncMock()),
+        patch("framework.batch.processor.monitor_job_lease", new=AsyncMock(return_value=None)),
+        patch("framework.batch.processor.ConversationService.get_marker", new=AsyncMock(return_value=None)),
+        patch("framework.batch.processor.ConversationService.create_marker", new=AsyncMock()),
+        patch("framework.batch.processor.ConversationService.update_marker", new=AsyncMock()),
+        patch("framework.batch.processor.ConversationService.resolve_marker", new=AsyncMock()),
     ):
         yield
 

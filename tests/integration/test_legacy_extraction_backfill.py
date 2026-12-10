@@ -188,17 +188,27 @@ async def test_stale_and_cancelled_backfill_hands_planned_objects_to_durable_cle
     with in_memory_s3(processing_tenant) as storage:
         storage.objects["/" + key] = payload
         job = await backfill.enqueue_legacy_extraction(kb.id, "legacy")
-        original_finish = backfill._finish
+        read_object = backfill.read_kb_source_object
 
-        async def change_source_before_publication(*args, **kwargs):
+        def before_publication(action):
+            """Run ``action`` once the job has verified its uploaded extraction, before it publishes it."""
+
+            async def verified_read(*args, **kwargs):
+                result = await read_object(*args, **kwargs)
+                if "extracted-backfill-" in kwargs["s3_key"]:
+                    await action()
+                return result
+
+            return verified_read
+
+        async def change_source():
             async with get_async_session() as session, session.begin():
                 await session.execute(
                     sa.text("UPDATE kb_documents SET file_hash=:sha WHERE kb_id=:id"),
                     {"sha": "c" * 64, "id": UUID(kb.id)},
                 )
-            await original_finish(*args, **kwargs)
 
-        monkeypatch.setattr(backfill, "_finish", change_source_before_publication)
+        monkeypatch.setattr(backfill, "read_kb_source_object", before_publication(change_source))
         await _run(job, processing_tenant)
         status = await backfill.legacy_extraction_status(job)
         assert status["stage"] == "superseded" and len(status["cleanup_receipt_ids"]) == 1
@@ -216,16 +226,14 @@ async def test_stale_and_cancelled_backfill_hands_planned_objects_to_durable_cle
                 == 0
             )
         # A separate user cancellation follows the same handoff, even after a known completed PUT.
-        monkeypatch.setattr(backfill, "_finish", original_finish)
         payload2, key2 = await _legacy(kb, document_id="cancel-me")
         storage.objects["/" + key2] = payload2
         cancel_job = await backfill.enqueue_legacy_extraction(kb.id, "cancel-me")
 
-        async def cancel_before_publication(ownership, snapshot, reference, **kwargs):
-            await backfill.request_legacy_extraction_cancel(ownership.job_id, kb_id=kb.id)
-            return await original_finish(ownership, snapshot, reference, **kwargs)
+        async def cancel():
+            await backfill.request_legacy_extraction_cancel(cancel_job, kb_id=kb.id)
 
-        monkeypatch.setattr(backfill, "_finish", cancel_before_publication)
+        monkeypatch.setattr(backfill, "read_kb_source_object", before_publication(cancel))
         await _run(cancel_job, processing_tenant)
         status = await backfill.legacy_extraction_status(cancel_job)
         assert status["stage"] == "cancelled" and len(status["cleanup_receipt_ids"]) == 1

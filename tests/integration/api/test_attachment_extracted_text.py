@@ -29,10 +29,9 @@ from app.asgi import app
 from app.endpoints import shared as shared_endpoint
 from app.middleware.auth0_middleware import get_current_user
 from framework.agents.database_registry import DatabaseBackedRegistry
-from framework.attachments import get_attachment_metadata, reader as attachment_reader
+from framework.attachments import get_attachment_metadata, parsers as attachment_parsers, reader as attachment_reader
 from framework.attachments.extracted_text import extracted_text_key
 from framework.attachments.ingestion import ingest_file
-from framework.attachments.parsers import PDFParser
 from framework.attachments.reader import ATTACHMENT_READER_TOOL_NAME, read_attachment_page
 from framework.context.tool_context import clear_context
 from framework.database.connection import close_database, get_database, set_current_tenant
@@ -41,7 +40,6 @@ from framework.execution.attachments import gather_attachment_contents
 from framework.models.agent_models import AgentConfig
 from framework.services.conversation_service import ConversationService
 from framework.services.s3_service import get_s3_service
-from framework.utils.lru_cache import LruCache
 from framework.vision.analyzer import VisionAnalyzer
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 from tests.integration.tools.kb_files_world import InMemoryS3, in_memory_s3, isolated_provider_environment
@@ -298,14 +296,14 @@ async def test_pdf_pages_are_read_from_the_stored_text_without_reparsing(
     metadata = await get_attachment_metadata(file_id, tenant=extracted_text_world.tenant)
     assert metadata is not None
 
-    parses: list[Any] = []
-    real_parse = PDFParser._parse
+    parses: list[str] = []
+    real_parser = attachment_parsers.run_native_parser
 
-    async def _counting_parse(self: PDFParser, file_path: str, max_length: int | None) -> dict[str, Any]:
-        parses.append(max_length)
-        return await real_parse(self, file_path, max_length)
+    async def _counting_parser(kind: str, file_path: str, **options: Any) -> dict[str, Any]:
+        parses.append(kind)
+        return await real_parser(kind, file_path, **options)
 
-    monkeypatch.setattr(PDFParser, "_parse", _counting_parse)
+    monkeypatch.setattr(attachment_parsers, "run_native_parser", _counting_parser)
     original_reads = extracted_text_world.s3.operations["GetObject"]
 
     original_bytes = extracted_text_world.s3.downloaded_bytes
@@ -379,55 +377,53 @@ async def test_first_failed_extraction_is_unavailable_instead_of_an_empty_reader
 
 
 async def test_reader_cache_bounds_retained_text_and_never_crosses_tenant_or_checksum(
-    extracted_text_world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    extracted_text_world: World, tmp_path: Path
 ) -> None:
     """Pages reuse immutable text only within one tenant/version and within the retained byte budget."""
-    monkeypatch.setattr(
-        attachment_reader, "_TEXT_CACHE", LruCache(max_weight=4096, weigh=attachment_reader._text_cache_entry_bytes)
-    )
-    files = []
-    for name, content in (("first.txt", "A" * 2500), ("second.txt", "B" * 2500), ("oversized.txt", "C" * 5000)):
-        path = tmp_path / name
-        path.write_text(content)
-        files.append((await _ingest(extracted_text_world, path), content))
-    first_id, first = files[0]
-    second_id, second = files[1]
-    large_id, large = files[2]
-    before = extracted_text_world.s3.downloaded_bytes
-    assert first[:1024] in await _read_page(extracted_text_world, first_id)
-    assert second[:1024] in await _read_page(extracted_text_world, second_id)
-    assert first[:1024] in await _read_page(extracted_text_world, first_id)
-    assert extracted_text_world.s3.downloaded_bytes - before == len(first) * 2 + len(second)
-    warm_bytes = extracted_text_world.s3.downloaded_bytes
-    assert first[:1024] in await _read_page(extracted_text_world, first_id)
-    assert extracted_text_world.s3.downloaded_bytes == warm_bytes
-    for _ in range(2):
-        assert large[:1024] in await _read_page(extracted_text_world, large_id)
-    assert extracted_text_world.s3.downloaded_bytes - warm_bytes == len(large) * 2
+    with attachment_reader.use_text_cache_budget_for_testing(4096):
+        files = []
+        for name, content in (("first.txt", "A" * 2500), ("second.txt", "B" * 2500), ("oversized.txt", "C" * 5000)):
+            path = tmp_path / name
+            path.write_text(content)
+            files.append((await _ingest(extracted_text_world, path), content))
+        first_id, first = files[0]
+        second_id, second = files[1]
+        large_id, large = files[2]
+        before = extracted_text_world.s3.downloaded_bytes
+        assert first[:1024] in await _read_page(extracted_text_world, first_id)
+        assert second[:1024] in await _read_page(extracted_text_world, second_id)
+        assert first[:1024] in await _read_page(extracted_text_world, first_id)
+        assert extracted_text_world.s3.downloaded_bytes - before == len(first) * 2 + len(second)
+        warm_bytes = extracted_text_world.s3.downloaded_bytes
+        assert first[:1024] in await _read_page(extracted_text_world, first_id)
+        assert extracted_text_world.s3.downloaded_bytes == warm_bytes
+        for _ in range(2):
+            assert large[:1024] in await _read_page(extracted_text_world, large_id)
+        assert extracted_text_world.s3.downloaded_bytes - warm_bytes == len(large) * 2
 
-    metadata = await get_attachment_metadata(first_id, tenant=extracted_text_world.tenant)
-    assert metadata is not None
-    # A new checksum must not serve the old snapshot even if the storage path is reused upstream.
-    replacement = b"replacement version content"
-    original_path = next(key for key in extracted_text_world.s3.objects if key.endswith(metadata["s3_key"]))
-    extracted_text_world.s3.objects[original_path] = replacement
-    different_version = {**metadata, "content_hash": hashlib.sha256(replacement).hexdigest()}
-    version_bytes = extracted_text_world.s3.downloaded_bytes
-    assert (
-        await attachment_reader.load_attachment_text(
-            different_version, tenant_id=extracted_text_world.tenant, tool_name="read_attachment"
-        )
-        == replacement.decode()
-    )
-    assert extracted_text_world.s3.downloaded_bytes - version_bytes == len(replacement)
-    other_tenant = f"missing-attachment-{uuid4().hex[:12]}"
-    with in_memory_s3(other_tenant) as other_bucket:
-        with pytest.raises(ToolError) as failure:
+        metadata = await get_attachment_metadata(first_id, tenant=extracted_text_world.tenant)
+        assert metadata is not None
+        # A new checksum must not serve the old snapshot even if the storage path is reused upstream.
+        replacement = b"replacement version content"
+        original_path = next(key for key in extracted_text_world.s3.objects if key.endswith(metadata["s3_key"]))
+        extracted_text_world.s3.objects[original_path] = replacement
+        different_version = {**metadata, "content_hash": hashlib.sha256(replacement).hexdigest()}
+        version_bytes = extracted_text_world.s3.downloaded_bytes
+        assert (
             await attachment_reader.load_attachment_text(
-                different_version, tenant_id=other_tenant, tool_name="read_attachment"
+                different_version, tenant_id=extracted_text_world.tenant, tool_name="read_attachment"
             )
-        assert failure.value.error_type == "ATTACHMENT_UNAVAILABLE"
-        assert other_bucket.downloaded_bytes == 0
+            == replacement.decode()
+        )
+        assert extracted_text_world.s3.downloaded_bytes - version_bytes == len(replacement)
+        other_tenant = f"missing-attachment-{uuid4().hex[:12]}"
+        with in_memory_s3(other_tenant) as other_bucket:
+            with pytest.raises(ToolError) as failure:
+                await attachment_reader.load_attachment_text(
+                    different_version, tenant_id=other_tenant, tool_name="read_attachment"
+                )
+            assert failure.value.error_type == "ATTACHMENT_UNAVAILABLE"
+            assert other_bucket.downloaded_bytes == 0
 
 
 async def test_cancelled_text_read_does_not_publish_a_partial_or_failed_cache_entry(

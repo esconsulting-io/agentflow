@@ -392,16 +392,17 @@ async def test_definition_audit_uses_locked_state_after_another_admin_changes_li
     created = await create(client)
     endpoint = f"/api/v1/tools/{created['id']}"
     prepared, release = threading.Event(), threading.Event()
-    prepare = tools._definition_patch
+    prepare = tools.resolve_sandbox_runtime
 
-    def pause_after_preparing(tool, request):
-        result = prepare(tool, request)
+    def pause_after_preparing(**kwargs):
+        # The definition update resolves its runtime before it locks the tool row.
+        result = prepare(**kwargs)
         prepared.set()
         if not release.wait(5):
             raise TimeoutError("The concurrent policy update did not complete")
         return result
 
-    monkeypatch.setattr(tools, "_definition_patch", pause_after_preparing)
+    monkeypatch.setattr(tools, "resolve_sandbox_runtime", pause_after_preparing)
     updating = asyncio.create_task(
         client.patch(endpoint, json={"expected_revision": 1, "description": "Revised guidance"})
     )

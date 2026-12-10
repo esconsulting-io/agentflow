@@ -4,6 +4,7 @@ from uuid import UUID
 import pytest
 import sqlalchemy as sa
 
+from framework.agents import agent_factory
 from framework.agents.agent_factory import AgentFactory
 from framework.batch.job_store import run_with_processing_lease, run_with_provider_poll_lease
 from framework.database.connection import get_async_session
@@ -34,10 +35,11 @@ async def test_repeated_cancellation_finishes_owned_database_cleanup(source_kb, 
 
     if owner == "agent_tree":
 
-        async def build(*_args, **_kwargs):
+        async def build_step():
+            # The agent build's first step (its database lookup) runs the owned child work instead.
             return await work()
 
-        monkeypatch.setattr(AgentFactory, "_build_from_db", staticmethod(build))
+        monkeypatch.setattr(agent_factory, "get_database", build_step)
         operation = AgentFactory.create_from_db("cleanup-probe")
     elif owner == "processing_lease":
         operation = run_with_processing_lease(work(), make_batch_job_ownership("cleanup-probe"), interval_seconds=3600)

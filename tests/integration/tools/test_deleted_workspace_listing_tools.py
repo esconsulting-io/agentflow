@@ -25,7 +25,6 @@ from framework.services.conversation_service import ConversationService
 from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE, USER_ASSIGNMENT_SOURCE
 from framework.tools.registry import tool_registry
 from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.shared_cache import SharedCache
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -43,15 +42,6 @@ DELETED_TOOLS: dict[str, tuple[dict[str, Any], dict[str, Any], str]] = {
         '"total_count": 1',
     ),
 }
-
-
-@pytest.fixture
-def _isolated_history_cache(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        history_rebuilder,
-        "_history_cache",
-        SharedCache(cache_name="deleted_listing_tools_replay_test", ttl_sec=60),
-    )
 
 
 def _call_events(node: Any, call_id: str) -> Iterator[dict[str, Any]]:
@@ -78,7 +68,6 @@ async def _seeded_rows_cleanup(processing_tenant: str) -> AsyncIterator[None]:
 
 async def test_deleted_listing_tools_replay_and_sync_retires_tenant_rows(
     processing_tenant: str,
-    _isolated_history_cache: None,
     _seeded_rows_cleanup: None,
 ) -> None:
     assert [tool_registry.get_tool(name) for name in DELETED_TOOLS] == [None, None]

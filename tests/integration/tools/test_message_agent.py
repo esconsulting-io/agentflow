@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from dataclasses import replace
 import json
 import re
@@ -398,7 +399,7 @@ async def test_normal_child_question_resumes_from_parent_answer_in_the_same_conv
 
 @pytest.mark.parametrize("at_finish_boundary", [False, True])
 async def test_child_question_and_parent_answer_are_asynchronous_conversation_inputs(
-    children, monkeypatch, at_finish_boundary
+    children, request, at_finish_boundary
 ):
     """A child asks, ends its turn, and resumes from its parent's answer without a wait handshake."""
     from tests.integration.tools.background_children import block_text
@@ -408,18 +409,16 @@ async def test_child_question_and_parent_answer_are_asynchronous_conversation_in
     input_closed = asyncio.Event()
     release_worker = asyncio.Event()
     if at_finish_boundary:
-        from framework.agents.agent import Agent
+        from framework.agents.sub_agent_intake import observe_sub_agent_intake_closure_for_testing
 
-        check_completion = Agent._has_pending_continuation_parts
-
-        async def hold_teardown(self, *, context, **kwargs):
-            result = await check_completion(self, context=context, **kwargs)
-            if context.parent_call_id is not None and not result[0] and not input_closed.is_set():
+        async def hold_teardown(_context):
+            if not input_closed.is_set():
                 input_closed.set()
                 await asyncio.wait_for(release_worker.wait(), SETTLE_TIMEOUT_SECONDS)
-            return result
 
-        monkeypatch.setattr(Agent, "_has_pending_continuation_parts", hold_teardown)
+        observing = contextlib.ExitStack()
+        request.addfinalizer(observing.close)
+        observing.enter_context(observe_sub_agent_intake_closure_for_testing(hold_teardown))
 
     async def script(call: ProviderCall):
         nonlocal answered, final_replies

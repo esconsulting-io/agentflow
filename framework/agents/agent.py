@@ -61,6 +61,7 @@ from framework.agents.hydration_retention import (
 )
 from framework.agents.latency_stages import build_latency_stage_summary_ms
 from framework.agents.message_seq import SEQ_KEY, message_seq, strip_seq_keys
+from framework.agents.sub_agent_intake import close_sub_agent_intake_in_session, sub_agent_intake_closed
 from framework.agents.tool_executor import ToolExecutor, _record_context_error
 from framework.agents.trace_phases import (
     EnclosingTracePhase,
@@ -266,6 +267,7 @@ from framework.workflow_output import (
 )
 
 logger = get_logger()
+
 
 DURABLE_TEXT_CHECKPOINT_MIN_CHARS = 256
 # Throttle conversation-row locks during streaming. The terminal checkpoint flushes any remaining text.
@@ -4974,8 +4976,6 @@ class Agent(PromptMixin, Executable):
                 if claim is not None and claim.job_id == sub_agent_async_job_id(
                     context.conversation_id, context.call_id
                 ):
-                    from sqlalchemy import text
-
                     # Input admission takes this same lock. Close intake atomically with the last read,
                     # before teardown: later messages start another ordinary turn, even while the worker
                     # is still persisting diagnostics and its terminal result.
@@ -4985,13 +4985,8 @@ class Agent(PromptMixin, Executable):
                             context, conversation_part_ids_appended_as_continuations
                         ):
                             return True, None
-                        await session.execute(
-                            text(
-                                "UPDATE batch_jobs SET metadata = jsonb_set(metadata, '{config,input_closed}', "
-                                "'true'::jsonb) WHERE id = :job_id"
-                            ),
-                            {"job_id": claim.job_id},
-                        )
+                        await close_sub_agent_intake_in_session(session, claim.job_id)
+                    await sub_agent_intake_closed(context)
                     return False, None
             if await self._pending_conversation_inputs(context, conversation_part_ids_appended_as_continuations):
                 return True, None

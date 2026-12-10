@@ -6,7 +6,6 @@ import asyncio
 from collections.abc import AsyncIterator
 import uuid
 
-import pytest
 import pytest_asyncio
 
 from framework.database import connection
@@ -35,7 +34,7 @@ async def worker_tenants(requires_database) -> AsyncIterator[list[str]]:  # noqa
 
 
 @pytest_asyncio.fixture
-async def bounded_registry(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[TenantDatabaseRegistry]:
+async def bounded_registry() -> AsyncIterator[TenantDatabaseRegistry]:
     registry = TenantDatabaseRegistry(
         create_database=connection._create_tenant_database,
         max_instances=_CACHE_SLOTS,
@@ -47,11 +46,11 @@ async def bounded_registry(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Ten
             idle_eviction_enabled=True,
         ),
     )
-    monkeypatch.setattr(connection, "_tenant_database_registry", registry)
-    try:
-        yield registry
-    finally:
-        await registry.shutdown()
+    with connection.use_tenant_database_registry_for_testing(registry):
+        try:
+            yield registry
+        finally:
+            await registry.shutdown()
 
 
 async def test_outbox_poll_fan_out_wider_than_the_cache_completes_for_every_tenant(

@@ -37,7 +37,7 @@ async def test_create_read_update_delete(author, monkeypatch, kind):
 
     from framework.guardrails import catalog as guardrail_catalog
 
-    monkeypatch.setattr(guardrail_catalog, "_probe_submitted_model", AsyncMock())
+    monkeypatch.setattr(guardrail_catalog, "probe_guardrail_model", AsyncMock())
     name = f"author_{uuid4().hex[:12]}"
     definitions = {
         "skill": {

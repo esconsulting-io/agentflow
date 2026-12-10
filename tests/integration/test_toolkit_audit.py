@@ -1,5 +1,6 @@
 """Toolkit imports and removals require a durable signed-actor audit event."""
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import uuid
 
@@ -19,7 +20,8 @@ async def test_toolkit_audit_failure_preserves_previous_catalog(processing_tenan
     module = f"test-{suffix}"
     principal = authenticated_principal_fixture(user_id="toolkit-admin", tenant_name=processing_tenant)
     set_full_context_fixture(None, processing_tenant, principal.user_id, auth_principal=principal)
-    monkeypatch.setattr(service, "_archive_module_source", AsyncMock(return_value=f"test/{module}"))
+    archive = AsyncMock(return_value=f"test/{module}")
+    monkeypatch.setattr(service, "get_s3_service", lambda _tenant: SimpleNamespace(upload_bytes=archive))
     source = f"""/**
  * @tool
  * @name {name}
@@ -38,7 +40,7 @@ export async function {name}(value) {{ return value; }}
     foreign = principal.model_copy(update={"tenant_name": "another-tenant"})
     with pytest.raises(RuntimeError, match="active database tenant"):
         await service.import_customer_toolkit(**{**args, "principal": foreign})
-    service._archive_module_source.assert_not_awaited()
+    archive.assert_not_awaited()
 
     async def state():
         async with get_async_session() as session:

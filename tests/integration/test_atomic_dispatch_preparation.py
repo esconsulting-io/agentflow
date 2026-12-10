@@ -98,16 +98,16 @@ async def test_new_dispatch_commits_enrollment_with_one_checkout_before_redis(mo
 async def test_failed_preparation_rolls_back_intent_binding_and_observer_without_reserving(monkeypatch):
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
         key = uuid.uuid4().hex
-        capture = funder_admission._capture_admission_in_session
+        enroll = funder_admission.enroll_locked_funder_attempt_in_session
 
         async def fail_after_enrollment(*args):
-            await capture(*args)
+            await enroll(*args)
             raise AuthorityUnavailable("Injected failure before the preparation commit")
 
         async def forbidden_reserve(*_args):
             raise AssertionError("An uncommitted intent reached Redis admission")
 
-        monkeypatch.setattr(funder_admission, "_capture_admission_in_session", fail_after_enrollment)
+        monkeypatch.setattr(funder_admission, "enroll_locked_funder_attempt_in_session", fail_after_enrollment)
         monkeypatch.setattr(authority, "reserve", forbidden_reserve)
         with (
             observe_provider_dispatch_attempts() as observed,

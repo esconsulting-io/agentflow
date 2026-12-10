@@ -24,7 +24,7 @@ RULE = Rule(
     id="TEST-3/private-patch",
     title="test patches a leading-underscore production member",
     detector=Visitor(check),
-    mode="ratchet",
+    mode="block",
     scope=TEST_FILES,
     fix=(
         "Fake at the seam: patch the public function, inject a fake through the constructor or a fixture, or drive "

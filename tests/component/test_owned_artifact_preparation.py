@@ -78,7 +78,7 @@ async def test_owner_preparation_recomputes_read_only_fields_and_rejects_native_
         in_progress_status="Preparing",
         updated_at=datetime.now(timezone.utc),
     )
-    monkeypatch.setattr(service, "_load_artifact_context_spec", AsyncMock(return_value=(catalog, None)))
+    monkeypatch.setattr(service, "get_artifact", AsyncMock(return_value=catalog))
     saved = await service.ArtifactService.update_artifact_content_for_user(
         current.id, {"text": "four five", "word_count": 999}, "user-edit", "writer"
     )
@@ -238,7 +238,7 @@ async def test_visual_snapshots_rebind_only_authorized_sources_and_preserve_pres
         in_progress_status="",
         updated_at=current.updated_at,
     )
-    monkeypatch.setattr(service, "_load_artifact_context_spec", AsyncMock(return_value=(catalog, None)))
+    monkeypatch.setattr(service, "get_artifact", AsyncMock(return_value=catalog))
     for candidate in (
         {**presentation, "dataset": forged},
         {**presentation, "rows": rows},

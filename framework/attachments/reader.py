@@ -7,6 +7,8 @@ other type are read through their parser.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 import sys
 from typing import TYPE_CHECKING, Any
 
@@ -23,6 +25,7 @@ from framework.tools.content_trust import UNTRUSTED_DOCUMENT, content_trust_head
 from framework.tools.line_pages import render_line_page, select_line_page, split_page_lines
 from framework.utils.local_ttl_cache import MISSING
 from framework.utils.lru_cache import LruCache
+from framework.utils.startup_slot import StartupSlot
 
 if TYPE_CHECKING:
     from framework.tools.runtime_context import ToolRuntimeContext
@@ -52,6 +55,21 @@ def _text_cache_entry_bytes(key: tuple[str, ...], text: str) -> int:
 
 
 _TEXT_CACHE: LruCache[tuple[str, ...], str] = LruCache(max_weight=_TEXT_CACHE_MAX_BYTES, weigh=_text_cache_entry_bytes)
+_text_cache_override: StartupSlot[LruCache[tuple[str, ...], str]] = StartupSlot(
+    missing="No attachment text cache override is installed."
+)
+
+
+def _active_text_cache() -> LruCache[tuple[str, ...], str]:
+    override = _text_cache_override.value
+    return _TEXT_CACHE if override is None else override
+
+
+@contextmanager
+def use_text_cache_budget_for_testing(max_bytes: int) -> Iterator[None]:
+    """Read attachment text through an empty cache that retains at most ``max_bytes``."""
+    with _text_cache_override.override(LruCache(max_weight=max_bytes, weigh=_text_cache_entry_bytes)):
+        yield
 
 
 _STORAGE_ERRORS = (BotoCoreError, ClientError, TenantStorageNotProvisioned, TenantStorageUnavailable, TimeoutError)
@@ -130,11 +148,11 @@ async def load_attachment_text(metadata: dict[str, Any], *, tenant_id: str, tool
         if metadata["content_hash"] is not None
         else None
     )
-    if cache_key is not None and (cached := _TEXT_CACHE.get(cache_key)) is not MISSING:
+    if cache_key is not None and (cached := _active_text_cache().get(cache_key)) is not MISSING:
         return cached
     text = await _load_attachment_text(metadata, tenant_id=tenant_id, tool_name=tool_name, uploaded_html=uploaded_html)
     if cache_key is not None:
-        _TEXT_CACHE.set(cache_key, text)
+        _active_text_cache().set(cache_key, text)
     return text
 
 

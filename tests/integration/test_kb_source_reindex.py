@@ -29,6 +29,7 @@ from framework.knowledge import refresh
 from framework.knowledge.base import Document
 from framework.knowledge.chunking import BaseChunker
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+from framework.knowledge.knowledge_base import clear_shared_embedders_for_testing
 from framework.knowledge.source_files import SourceGenerationConflict, SourceVersion, read_source_file_page
 from tests.fixtures.knowledge_base_rows import write_kb_row
 from tests.fixtures.principals import canonical_test_user_id
@@ -255,7 +256,7 @@ async def test_managed_reindex_preserves_or_atomically_rebuilds_exact_originals(
         kb.embedding_model = "openai/text-embedding-3-large"
         kb._embedder = None
         await write_kb_row(kb)
-        monkeypatch.setattr("framework.knowledge.knowledge_base._embedders.by_key", {})
+        clear_shared_embedders_for_testing()
     contents = {
         "one": b"Supplier Alpha requires quarterly incident exercises.",
         "two": b"Supplier Beta requires annual evidence review.",
@@ -574,14 +575,15 @@ async def test_reindex_replay_after_publication_does_not_repeat_downloads_or_pro
     monkeypatch.setattr("framework.services.s3_service.get_s3_service", lambda _tenant: Store())
     monkeypatch.setattr("framework.knowledge.refresh.get_s3_service", lambda _tenant: Store())
     monkeypatch.setattr(LiteLLMEmbedder, "embed_documents", embed)
-    complete = refresh._complete_index_job
+    save_results = refresh.save_results
     interrupted_claims = []
 
-    async def lose_checkpoint(ownership, _result):
+    async def lose_checkpoint(ownership, _results):
+        # The rebuild published its generation; the job's result checkpoint is lost before the job completes.
         interrupted_claims.append(ownership)
         raise BatchJobClaimLost("Checkpoint response was lost")
 
-    monkeypatch.setattr(refresh, "_complete_index_job", lose_checkpoint)
+    monkeypatch.setattr(refresh, "save_results", lose_checkpoint)
     submission = await refresh.submit_reindex_job(
         kb=kb, user_id=canonical_test_user_id("reindex-owner"), tenant_id=processing_tenant, budget_context=context
     )
@@ -602,7 +604,7 @@ async def test_reindex_replay_after_publication_does_not_repeat_downloads_or_pro
                 {"id": submission.job_id},
             )
             await session.commit()
-        monkeypatch.setattr(refresh, "_complete_index_job", complete)
+        monkeypatch.setattr(refresh, "save_results", save_results)
         await process_kb_index_job(
             job_id=submission.job_id,
             request_payload={"kb_id": kb.id},

@@ -24,7 +24,9 @@ async def test_async_operator_acceptance_retry_and_multiple_workers_use_only_dur
 ):
     prefix = f"provision-async-test-{uuid4().hex[:12]}"
     tenant, second = prefix + "a", prefix + "b"
-    provisioner = TenantProvisioner()
+    connections = []
+    # This provisioner records each connection it opens to the maintenance database.
+    provisioner = TenantProvisioner(on_maintenance_connect=lambda: connections.append("maintenance"))
     principal = [
         authenticated_principal_fixture(
             user_id="operator",
@@ -38,13 +40,8 @@ async def test_async_operator_acceptance_retry_and_multiple_workers_use_only_dur
     app.include_router(router, prefix="/api/v1")
     app.dependency_overrides[get_current_principal] = lambda: principal[0]
     monkeypatch.setattr(settings, "AGENTFLOW_TENANT_PROVISIONING_WORKER_ENABLED", True)
-    calls, connections = [], []
+    calls = []
     entered, release = asyncio.Event(), asyncio.Event()
-    original_connect = TenantProvisioner._connect_admin_database
-
-    async def counted_connect(self):
-        connections.append(self.admin_database)
-        return await original_connect(self)
 
     async def storage(self, target):
         calls.append(target)
@@ -54,7 +51,6 @@ async def test_async_operator_acceptance_retry_and_multiple_workers_use_only_dur
         await release.wait()
         return "fixture-bucket", True
 
-    monkeypatch.setattr(TenantProvisioner, "_connect_admin_database", counted_connect)
     monkeypatch.setattr(TenantProvisioner, "provision_s3_bucket", storage)
     task = None
     options = {"run_migrations": False, "seed_data": False, "provision_s3_bucket": True}
@@ -81,11 +77,11 @@ async def test_async_operator_acceptance_retry_and_multiple_workers_use_only_dur
             await jobs.enqueue_provisioning(provisioner, second, {**options, "provision_s3_bucket": False})
             connections.clear()
             page = await jobs.discover_provisioning_page(provisioner, after=prefix, limit=1)
-            assert connections == [provisioner.admin_database]
+            assert connections == ["maintenance"]
             assert page.pending == ((tenant, ticket["operation_id"], options),) and page.next_cursor == tenant
             connections.clear()
             next_page = await jobs.discover_provisioning_page(provisioner, after=page.next_cursor, limit=1)
-            assert connections == [provisioner.admin_database] and next_page.pending[0][0] == second
+            assert connections == ["maintenance"] and next_page.pending[0][0] == second
             await jobs.process_provisioning_page(provisioner, after=prefix, limit=1)
             failed = await client.get(response.headers["location"])
             assert failed.json()["status"] == "failed"

@@ -22,18 +22,10 @@ from framework.database.connection import get_async_session, get_database
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.shared_cache import SharedCache
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
-
-
-@pytest.fixture
-def _isolated_history_cache(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        history_rebuilder, "_history_cache", SharedCache(cache_name="stored_revision_replay_test", ttl_sec=60)
-    )
 
 
 def _marker(artifact_id: str, stream_status: str, failure_reason: str | None = None) -> str:
@@ -65,7 +57,6 @@ async def _review_markers(conversation_id: str) -> dict[str, Any]:
 
 async def test_stored_supersede_and_failed_in_place_revisions_replay_render_and_stay_resolved(
     bootstrapped_tenant: str,  # noqa: ARG001 - binds the tenant
-    _isolated_history_cache: None,
 ) -> None:
     """Fails when a conversation holding pre-removal revision data stops rebuilding into history or rendering as a
     timeline, when its saved artifacts stop reading, or when an interaction reopens a review a supersede retired."""

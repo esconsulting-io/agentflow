@@ -41,7 +41,7 @@ async def test_reviewed_creation_is_atomic_and_concurrent_retries_share_a_receip
     from framework.guardrails import catalog
 
     use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY", "ANTHROPIC_API_KEY")
-    monkeypatch.setattr(catalog, "_probe_submitted_model", AsyncMock())
+    monkeypatch.setattr(catalog, "probe_guardrail_model", AsyncMock())
     monkeypatch.setattr(create_from_url, "assert_url_fetch_allowed", AsyncMock(side_effect=lambda url: url))
     monkeypatch.setattr(ingestion, "get_s3_service", lambda _tenant: pipeline.storage)
     principal = authenticated_principal_fixture(

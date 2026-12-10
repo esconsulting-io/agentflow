@@ -169,7 +169,7 @@ async def test_incompatible_code_model_preserves_saved_reasoning_and_blocks_all_
             )
         ),
     }
-    monkeypatch.setattr(AgentFactory, "_implementations", implementations)
+    monkeypatch.setattr(AgentFactory, "list_implementations", classmethod(lambda _cls: dict(implementations)))
 
     with pytest.raises(ValueError, match="ReasoningSecond.*saved reasoning incompatible"):
         await tenant_bootstrap._upsert_system_agents(db)

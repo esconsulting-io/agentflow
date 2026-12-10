@@ -1086,16 +1086,28 @@ async def test_a_catastrophic_regex_stops_at_the_time_budget_without_blocking_th
     )
     loop = asyncio.get_running_loop()
     entered, release = asyncio.Event(), threading.Event()
-    original = attachment_tools._find_matches
+    regex_engine = attachment_tools.regex_engine
 
-    def observed_worker(*args, **kwargs):
-        # The event loop must receive this notification while the actual matching worker is waiting.
-        loop.call_soon_threadsafe(entered.set)
-        if not release.wait(10):
-            raise AssertionError("matching did not release the event loop to acknowledge its worker")
-        return original(*args, **kwargs)
+    class ObservedPattern:
+        def __init__(self, pattern: regex_engine.Pattern[str]) -> None:
+            self._pattern = pattern
 
-    monkeypatch.setattr(attachment_tools, "_find_matches", observed_worker)
+        def search(self, *args, **kwargs):
+            # The event loop must receive this notification while the actual matching worker is waiting.
+            if not entered.is_set():
+                loop.call_soon_threadsafe(entered.set)
+                if not release.wait(10):
+                    raise AssertionError("matching did not release the event loop to acknowledge its worker")
+            return self._pattern.search(*args, **kwargs)
+
+    class ObservedRegexEngine:
+        def __getattr__(self, name: str) -> object:
+            return getattr(regex_engine, name)
+
+        def compile(self, *args, **kwargs) -> ObservedPattern:
+            return ObservedPattern(regex_engine.compile(*args, **kwargs))
+
+    monkeypatch.setattr(attachment_tools, "regex_engine", ObservedRegexEngine())
     entered_waiter = asyncio.create_task(entered.wait())
     search = asyncio.create_task(
         _search_text(attachment_world, {"pattern": "(a|aa)+$", "regex": True}, conversation_id=conversation_id)

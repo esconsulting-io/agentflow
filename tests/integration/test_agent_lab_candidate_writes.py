@@ -45,20 +45,20 @@ async def child_ids(parent_id):
 
 async def test_concurrent_candidate_adds_conflict_without_lost_slots_or_orphan_children(processing_tenant, monkeypatch):
     owner, saved, ids = await experiment(processing_tenant)
-    original = agent_lab._require_configurable_agent_lab_session
+    original = agent_lab.commit_candidate_change
     both_read = asyncio.Event()
     readers = 0
 
-    async def same_snapshot(*args):
+    async def same_snapshot(*args, **kwargs):
+        # Both requests have read the same session snapshot before either commits its change.
         nonlocal readers
-        snapshot = await original(*args)
         readers += 1
         if readers == 2:
             both_read.set()
         await asyncio.wait_for(both_read.wait(), 5)
-        return snapshot
+        return await original(*args, **kwargs)
 
-    monkeypatch.setattr(agent_lab, "_require_configurable_agent_lab_session", same_snapshot)
+    monkeypatch.setattr(agent_lab, "commit_candidate_change", same_snapshot)
     results = await asyncio.gather(
         *[
             agent_lab.add_agent_lab_candidate(
@@ -172,19 +172,19 @@ async def test_seed_failure_rolls_back_child_grant_then_add_replace_remove_prese
 
 async def test_prompt_committed_after_candidate_read_prevents_structural_edit(processing_tenant, monkeypatch):
     owner, saved, ids = await experiment(processing_tenant)
-    original = agent_lab._require_configurable_agent_lab_session
+    original = agent_lab.commit_candidate_change
 
-    async def prompt_wins(*args):
-        snapshot = await original(*args)
+    async def prompt_wins(*args, **kwargs):
+        # A comparison prompt commits after the candidate edit read the session, before the edit commits.
         await ConversationService.add_system_event_part(
             conversation_id=saved.id,
             part_id=f"prompt_{uuid4().hex}",
             content="Now compare",
             extra_metadata={"agent_lab_event": "message", "responses": []},
         )
-        return snapshot
+        return await original(*args, **kwargs)
 
-    monkeypatch.setattr(agent_lab, "_require_configurable_agent_lab_session", prompt_wins)
+    monkeypatch.setattr(agent_lab, "commit_candidate_change", prompt_wins)
     with pytest.raises(HTTPException) as error:
         await agent_lab.add_agent_lab_candidate(
             agent_lab.AgentLabCandidateMutationRequest(candidate_id=ids[1]), saved.id, owner
@@ -241,15 +241,13 @@ async def test_initial_session_child_failure_rolls_back_parent_grants_then_prese
         assert child.owner_user_id == owner.user_id
 
 
-async def test_evaluation_source_and_seed_overrides_publish_together_or_rollback(processing_tenant, monkeypatch):
-    from unittest.mock import AsyncMock
-
+async def test_evaluation_source_and_seed_overrides_publish_together_or_rollback(processing_tenant):
     from framework.evals.tool_behavior import EvaluationToolMock, tool_contract_hash
     from framework.llm.reasoning import ReasoningConfig
     from framework.models.evaluation_lab import EvaluationLabSource
     from tools.basic.calculator import calculator
 
-    owner, existing, ids = await experiment(processing_tenant)
+    owner, _, ids = await experiment(processing_tenant)
     calculator_tool = calculator.get()
     from framework.tools.registry import tool_registry
 
@@ -260,16 +258,37 @@ async def test_evaluation_source_and_seed_overrides_publish_together_or_rollback
         contract_hash=tool_contract_hash(calculator_tool),
         response="Explicit saved calculation",
     )
-    seed = agent_lab.AgentLabSeed(
-        source_conversation_id=existing.id,
-        source_assistant_part_id="observed-answer",
-        source_user_part_id="observed-prompt",
-        source_agent_id=ids[0],
-        prompt="Observed prompt",
-        response="Observed answer",
+    # The seed is read from a real source conversation: the observed exchange plus tool failures from its own
+    # turn, a concurrent turn and a later turn.
+    source_conversation = await ConversationService.create_conversation(
+        owner_user_id=owner.user_id, agent_id=ids[0], title="Observed source"
     )
-    # Source authorization/copy is covered separately; this test owns its validated snapshot's SQL publication.
-    monkeypatch.setattr(agent_lab, "_load_agent_lab_seed", AsyncMock(return_value=seed))
+    part_ids = {name: f"{name}-{uuid4().hex[:12]}" for name in ("prompt", "own", "other", "answer", "later")}
+    db = await get_database()
+    async with db.async_session_factory() as session, session.begin():
+        session.add_all(
+            ConversationPart(
+                id=part_ids[name],
+                conversation_id=source_conversation.id,
+                part_type=kind,
+                seq=seq,
+                root_call_id=root,
+                status="completed",
+                content=content,
+                tool_name="read" if error else None,
+                output_data={"error": error} if error else None,
+            )
+            for seq, (name, kind, root, content, error) in enumerate(
+                [
+                    ("prompt", "user", "focus", "Observed prompt", None),
+                    ("own", "tool_response", "focus", None, "customer-visible failure"),
+                    ("other", "tool_response", "concurrent", None, "other concurrent failure"),
+                    ("answer", "agent_text", "focus", "Observed answer", None),
+                    ("later", "tool_response", "later", None, "later failure"),
+                ],
+                start=100,
+            )
+        )
     source = EvaluationLabSource(
         run_id="eval-source",
         attempt_id="eval-attempt",
@@ -287,10 +306,12 @@ async def test_evaluation_source_and_seed_overrides_publish_together_or_rollback
         candidate_ids=[ids[0]],
         title="Evaluation fixture",
         seed=agent_lab.AgentLabSeedRequest(
-            **seed.model_dump(exclude={"prompt", "response", "attachments", "source_runtime_defaults"})
+            source_conversation_id=source_conversation.id,
+            source_assistant_part_id=part_ids["answer"],
+            source_user_part_id=part_ids["prompt"],
+            source_agent_id=ids[0],
         ),
     )
-    db = await get_database()
     async with db.async_session_factory() as session, session.begin():
         before_count = await session.scalar(select(func.count()).select_from(Conversation))
         await session.execute(
@@ -315,35 +336,13 @@ async def test_evaluation_source_and_seed_overrides_publish_together_or_rollback
         async with db.async_session_factory() as session, session.begin():
             await session.execute(text("DROP TRIGGER reject_initial_seed ON conversation_parts"))
             await session.execute(text("DROP FUNCTION reject_initial_seed()"))
-    async with db.async_session_factory() as session, session.begin():
-        session.add_all(
-            ConversationPart(
-                id=part_id,
-                conversation_id=existing.id,
-                part_type=kind,
-                seq=seq,
-                root_call_id=root,
-                tool_name="read" if error else None,
-                output_data={"error": error} if error else None,
-            )
-            for seq, (part_id, kind, root, error) in enumerate(
-                [
-                    ("observed-prompt", "user", "focus", None),
-                    ("own-error", "tool_response", "focus", "customer-visible failure"),
-                    ("other-error", "tool_response", "concurrent", "other concurrent failure"),
-                    ("observed-answer", "agent_text", "focus", None),
-                    ("later-error", "tool_response", "later", "later failure"),
-                ],
-                start=100,
-            )
-        )
     created = await agent_lab.start_agent_lab_session(request, owner, evaluation_source=source)
     assert "read: customer-visible failure" in created.execution_issues
     assert not any(
         "other concurrent failure" in issue or "later failure" in issue for issue in created.execution_issues
     )
     async with db.async_session_factory() as session, session.begin():
-        original = await session.get(ConversationPart, "own-error")
+        original = await session.get(ConversationPart, part_ids["own"])
         original.output_data = {"error": "source changed after seeding"}
     reloaded = await agent_lab.get_agent_lab_session(created.id, owner)
     assert reloaded.execution_issues == created.execution_issues

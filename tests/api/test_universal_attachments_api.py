@@ -6,6 +6,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
+import tempfile
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -860,22 +861,15 @@ async def test_artifact_document_reads_authorize_before_loading_content(
 async def test_inspection_upload_rejects_oversize_and_cleans_temporary_file(
     asgi_client: AsyncClient, universal_attachments_harness, monkeypatch, tmp_path
 ):
-    temporary = tmp_path / "inspection-upload"
-    temporary.mkdir()
-    image = temporary / "large.png"
-    image.write_bytes(b"x" * 5_000_001)
-
-    async def write_upload(_file, _name):
-        return str(temporary), str(image)
-
-    monkeypatch.setattr(attachments_endpoints, "_write_upload_to_temp", write_upload)
+    # Uploads are staged under the temporary directory; this one holds only what the request creates.
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     response = await asgi_client.post(
         "/api/v1/attachments",
-        files={"file": ("large.png", b"pixels", "image/png")},
+        files={"file": ("large.png", b"x" * 5_000_001, "image/png")},
         data={"source": "artifact_image", "conversation_id": "conv-1"},
     )
     assert response.status_code == 413
     assert response.json()["code"] == "request_too_large"
     assert response.json()["detail"] == "Inspection images must not exceed 5 MB."
     assert universal_attachments_harness["ingest_calls"] == []
-    assert not temporary.exists()
+    assert list(tmp_path.iterdir()) == []

@@ -36,7 +36,6 @@ from app.middleware.auth0_middleware import (
     get_current_user,
 )
 from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.execution import request_lock as request_dedup_module
 from framework.knowledge import kb_registry
 from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
 from framework.knowledge.base import Document as KBDocument
@@ -55,7 +54,7 @@ from framework.services.scoped_resource_binding_service import ScopedResourceBin
 from tests.fixtures.knowledge_base_detail import knowledge_base_detail_fixture
 from tests.fixtures.knowledge_bases import make_knowledge_base, stored_config
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
-from tests.fixtures.request_lock import TEST_LOCK_OWNER, grant_request_lock
+from tests.fixtures.request_lock import TEST_LOCK_OWNER, grant_request_lock, record_request_lock_releases
 from tests.fixtures.settings import user_settings_fixture
 
 pytestmark = [
@@ -877,7 +876,7 @@ def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]
         AsyncMock(return_value=AutoRecallOutcome(())),
     )
     monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(side_effect=grant_request_lock))
-    monkeypatch.setattr(request_dedup_module, "_release_lock", release_lock)
+    record_request_lock_releases(monkeypatch, release_lock)
     monkeypatch.setattr(chat_preparation_endpoints, "automatic_knowledge_search", search_knowledge_bases)
     return {
         "agent": fake_agent,

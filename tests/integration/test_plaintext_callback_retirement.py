@@ -16,8 +16,9 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 async def test_persisted_plaintext_callback_is_parked_with_exact_pending_evidence(processing_tenant, monkeypatch):
     set_full_context_fixture(None, processing_tenant, canonical_test_user_id("legacy-callback-review"))
+    # Every delivery resolves its URL through the SSRF guard first, so an unawaited guard proves nothing was sent.
     transport = AsyncMock()
-    monkeypatch.setattr(delivery, "_deliver", transport)
+    monkeypatch.setattr(delivery, "assert_url_fetch_allowed", transport)
     payload = {
         "callback_url": "https://callbacks.example.test/legacy",
         "callback_secret": "disposable-legacy-secret",

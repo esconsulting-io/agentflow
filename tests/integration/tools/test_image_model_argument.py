@@ -382,12 +382,12 @@ async def test_byo_key_workspace_without_a_usable_image_key_still_lists_its_tool
     import sqlalchemy as sa
 
     from framework.database.migration_models import LLMConfigurationModel
-    from framework.services.tenant_llm_service import TenantLLMService
+    from framework.services import tenant_llm_service
 
     def undecryptable(_value: str) -> str:
         raise ValueError("key material does not decrypt")
 
-    monkeypatch.setattr(TenantLLMService, "_get_encryption", lambda _self: SimpleNamespace(decrypt=undecryptable))
+    monkeypatch.setattr(tenant_llm_service, "get_encryption_service", lambda: SimpleNamespace(decrypt=undecryptable))
     use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY")
     db = await get_database()
     await bootstrap_tenant(db)

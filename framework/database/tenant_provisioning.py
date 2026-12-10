@@ -16,7 +16,7 @@ Usage:
 """
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, replace
 import json
@@ -89,8 +89,13 @@ class TenantProvisioner:
     _admin_asyncpg_connect = staticmethod(asyncpg.connect)
     _admin_psycopg_async_connect = staticmethod(psycopg.AsyncConnection.connect)
 
-    def __init__(self):
-        """Initialize the provisioner with connection parameters."""
+    def __init__(self, *, on_maintenance_connect: Callable[[], None] | None = None):
+        """Initialize the provisioner with connection parameters.
+
+        ``on_maintenance_connect`` is called each time this provisioner opens a connection to the maintenance
+        database, so a caller can observe how many it opens.
+        """
+        self._on_maintenance_connect = on_maintenance_connect
         self._endpoint = DatabaseEndpoint.from_env()
         url = self._endpoint.url
         self.host = url.host
@@ -111,6 +116,8 @@ class TenantProvisioner:
 
     async def _connect_admin_database(self) -> psycopg.AsyncConnection:
         """Open an autocommit admin connection for database-level DDL."""
+        if self._on_maintenance_connect is not None:
+            self._on_maintenance_connect()
         return await self._admin_psycopg_async_connect(
             host=self.host,
             port=self.port,

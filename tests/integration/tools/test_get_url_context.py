@@ -11,7 +11,7 @@ real DNS and reads a live page.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field
 from io import BytesIO
 import logging
@@ -283,15 +283,25 @@ async def test_get_url_context_keeps_followable_links_and_drops_fragment_and_rel
     )
 
 
+@pytest.fixture
+def empty_public_fetch_policies() -> Iterator[None]:
+    """Run with no registered public fetch policies, then restore the registered ones."""
+    registered = public_fetch_policy.snapshot_public_fetch_policies()
+    public_fetch_policy.restore_public_fetch_policies({})
+    try:
+        yield
+    finally:
+        public_fetch_policy.restore_public_fetch_policies(registered)
+
+
 async def test_get_url_context_reports_each_failed_page_beside_the_readable_ones(
     url_context_tenants: tuple[str, str],
     site: RecordedSite,
     caplog: pytest.LogCaptureFixture,
-    monkeypatch: pytest.MonkeyPatch,
+    empty_public_fetch_policies: None,
 ) -> None:
     """Fails when a 404, an SSRF target, or an undecodable page is reported as success, opens a connection to a
     refused target, or fails the whole batch."""
-    monkeypatch.setattr(public_fetch_policy, "_policies", {})
 
     async def deny_access():
         raise PublicFetchPolicyError("RATE_LIMITED", "Public source access is busy.", retryable=True)

@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import event, text
 
-from app.endpoints import artifact_types, mcp_servers, skills
+from app.endpoints import artifact_types, mcp_server_contracts, mcp_servers, skills
 from framework.artifacts.catalog import get_artifact
 from framework.context.tool_context import get_auth_principal, set_auth_principal
 from framework.database.connection import parse_database_url, set_current_tenant
@@ -43,9 +43,9 @@ async def catalog_fixture(monkeypatch, count):
 
     for module in (skills, artifact_types, mcp_servers, mcp_service):
         monkeypatch.setattr(module, "get_database", database)
-    monkeypatch.setattr(skills, "_require_skill_admin", permitted)
+    # Admin checks pass, and must run before any catalog read takes a database connection.
     monkeypatch.setattr(artifact_types, "is_tenant_admin_principal", permitted)
-    monkeypatch.setattr(mcp_servers, "_require_mcp_admin", permitted)
+    monkeypatch.setattr(mcp_server_contracts, "is_tenant_admin_principal", permitted)
     set_current_tenant(os.environ["TENANT"])
     try:
         async with db.async_session_factory() as session:

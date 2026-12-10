@@ -1,5 +1,7 @@
 """The guardrail settings list is one query that never resolves model choices; detail reads resolve them on demand."""
 
+from types import SimpleNamespace
+
 import pytest
 from sqlalchemy import event, text
 
@@ -19,12 +21,19 @@ async def test_settings_list_is_one_query_and_unavailable_rows_remain_readable(m
             await session.commit()
         model_reads = []
 
-        async def models(tenant):
+        policy = object()
+
+        async def model_policy(tenant):
             assert db.engine.sync_engine.pool.checkedout() == 0
             model_reads.append(tenant)
-            return (llm.default_model,)
+            return policy
 
-        monkeypatch.setattr(service, "_available_guardrail_models", models)
+        monkeypatch.setattr(service, "get_tenant_llm_service", lambda: SimpleNamespace(get_model_policy=model_policy))
+        monkeypatch.setattr(
+            service,
+            "get_available_guardrail_model_ids",
+            lambda read: {llm.default_model} if read is policy else pytest.fail("unexpected model policy"),
+        )
         statements, checkouts = [], []
 
         def query(_conn, _cursor, statement, *_args):

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, call, patch
@@ -17,6 +19,7 @@ from framework.evals import run_job as evaluation_run_job
 from framework.execution.model_policy_snapshot import require_runtime_model_policy_overlay
 from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, require_runtime_scope_snapshot
+from framework.observability.metrics import MetricsClient
 from framework.services.evaluation_run_service import EvaluationRunService
 from framework.services.goal_continuation_jobs import GOAL_CONTINUATION_FOLLOW_UP_OPERATION
 from framework.services.goal_progress_jobs import GOAL_PROGRESS_FOLLOW_UP_OPERATION
@@ -29,6 +32,16 @@ from framework.workers.batch_worker import (
 )
 from tests.fixtures.batch_jobs import make_provider_poll_ownership
 from tests.fixtures.process_settings import configure_process_settings, reset_process_settings
+
+
+@contextmanager
+def _recorded_metrics() -> Iterator[SimpleNamespace]:
+    """Record the counters and histograms the worker emits through the public metrics client."""
+    with (
+        patch.object(MetricsClient, "increment") as increment,
+        patch.object(MetricsClient, "histogram") as histogram,
+    ):
+        yield SimpleNamespace(increment=increment, histogram=histogram)
 
 
 def test_batch_worker_uses_short_configurable_poll_interval(monkeypatch):
@@ -112,7 +125,19 @@ async def test_batch_worker_strips_trusted_scope_metadata_before_slack_request_v
     request = SlackTurnJob(
         bot_id=UUID("00000000-0000-4000-8000-000000000001"),
         kind="event",
-        payload={"type": "event_callback"},
+        payload={
+            "type": "event_callback",
+            "team_id": "T1",
+            "event_id": "Ev1",
+            "event": {
+                "type": "message",
+                "channel_type": "im",
+                "channel": "D1",
+                "user": "U1",
+                "text": "hi",
+                "ts": "1.0",
+            },
+        },
         linked_principal_id="auth0|slack-user",
     )
     request_payload = request.model_dump(mode="json")
@@ -124,6 +149,9 @@ async def test_batch_worker_strips_trusted_scope_metadata_before_slack_request_v
     )
     dispatched: dict[str, object] = {}
     slack_dispatcher = SimpleNamespace(dispatch_event_callback=AsyncMock(return_value=None))
+    slack_links = SimpleNamespace(
+        find_user_link_by_slack_user=AsyncMock(return_value=SimpleNamespace(principal_id="auth0|slack-user"))
+    )
     monkeypatch.setattr(worker, "_dispatch_background_job", lambda **kwargs: dispatched.update(kwargs) or True)
     job = {
         "id": "slack-turn-1",
@@ -141,7 +169,7 @@ async def test_batch_worker_strips_trusted_scope_metadata_before_slack_request_v
 
     with (
         patch("framework.slack.jobs.mark_processing", new=AsyncMock(return_value=object())),
-        patch("framework.slack.jobs._linked_principal_id", new=AsyncMock(return_value="auth0|slack-user")),
+        patch("framework.slack.jobs.get_slack_integration_service", return_value=slack_links),
         patch("framework.slack.http_dispatcher.get_slack_http_dispatcher", return_value=slack_dispatcher),
         patch("framework.slack.jobs.run_with_processing_lease", new=AsyncMock(side_effect=run_operation)),
         patch("framework.slack.jobs.mark_failed", new=AsyncMock()),
@@ -176,7 +204,7 @@ async def test_batch_worker_polls_pending_jobs_with_tenant_scope(recovered):
             "framework.workers.batch_worker.get_pending_jobs",
             new=AsyncMock(return_value=[]),
         ) as get_pending_jobs_mock,
-        patch("framework.workers.batch_worker._metrics") as metrics,
+        _recorded_metrics() as metrics,
     ):
         await worker.poll()
 
@@ -212,7 +240,7 @@ async def test_batch_worker_dispatches_pending_jobs_and_records_queue_age(oldest
         patch("framework.workers.batch_worker.claim_submitted_provider_jobs", new=AsyncMock(return_value=[])),
         patch("framework.workers.batch_worker.get_pending_jobs", new=AsyncMock(return_value=pending)),
         patch("framework.workers.batch_worker.utc_now_aware", return_value=now),
-        patch("framework.workers.batch_worker._metrics") as metrics,
+        _recorded_metrics() as metrics,
         patch.object(worker, "_process_job", new=AsyncMock(side_effect=_process_job)),
     ):
         await worker.poll()
@@ -371,7 +399,7 @@ async def test_batch_worker_logs_when_recovery_mark_failed_raises():
             new=AsyncMock(side_effect=RuntimeError("write failed")),
         ) as fail_queued_mock,
         patch("framework.workers.batch_worker.logger.error") as logger_error_mock,
-        patch("framework.workers.batch_worker._metrics.increment") as metrics_increment_mock,
+        patch.object(MetricsClient, "increment") as metrics_increment_mock,
     ):
         await worker._mark_dispatch_failed("job_123", "dispatch failed", 0, None)
 
