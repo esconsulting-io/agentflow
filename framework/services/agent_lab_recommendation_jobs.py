@@ -241,6 +241,12 @@ async def process_agent_lab_recommendation_job(
             "Recommendation generation timed out",
         )
     except Exception as exc:  # noqa: BLE001 - worker must expose a safe terminal state.
+        logger.warning(
+            "Agent Lab recommendation generation failed",
+            event="agent_lab.recommendation.generation_failed",
+            data={"session_id": session_id, "attempt_id": attempt_id, "error_type": type(exc).__name__},
+            exc_info=True,
+        )
         safe_error = redact_text(str(exc), max_chars=512)
         failure = safe_error or "Recommendation generation failed"
         await _finalize_failed_recommendation(

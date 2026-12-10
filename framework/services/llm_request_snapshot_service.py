@@ -295,6 +295,7 @@ async def _rebuild_capture_reason(
             "Capture-time rebuild fidelity check failed",
             event="llm_request_snapshot.capture_rebuild_failed",
             data={"conversation_id": conversation_id, **exception_log_data(exc)},
+            exc_info=True,
         )
         return "rebuild_error"
 
@@ -434,6 +435,7 @@ async def record_llm_request_snapshot(
                 "call_id": call_id,
                 "error": str(exc),
             },
+            exc_info=True,
         )
         return False
 

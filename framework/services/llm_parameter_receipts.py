@@ -150,6 +150,7 @@ async def retain_parameters(*, tenant_id: str | None, context: Any, usage_event_
         get_logger().warning(
             "Could not retain LLM parameter provenance",
             data={"usage_event_key": usage_event_key, "error_type": type(exc).__name__},
+            exc_info=True,
         )
 
 

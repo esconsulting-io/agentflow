@@ -165,6 +165,7 @@ class ApprovalRedisCoordinator:
                 "Failed to persist approval request to Redis",
                 event="approval.redis.request_persist_failed",
                 data={"request_id": request.id, **exception_log_data(exc)},
+                exc_info=True,
             )
             return False
 
@@ -181,6 +182,7 @@ class ApprovalRedisCoordinator:
                 "Failed to access Redis response for approval",
                 event="approval.redis.response_access_failed",
                 data={"request_id": request_id, **exception_log_data(exc)},
+                exc_info=True,
             )
             return None, False
         if redis is None:
@@ -193,6 +195,7 @@ class ApprovalRedisCoordinator:
                 "Failed to peek Redis response for approval",
                 event="approval.redis.response_peek_failed",
                 data={"request_id": request_id, **exception_log_data(exc)},
+                exc_info=True,
             )
             return None, False
         if not raw_response:
@@ -206,6 +209,11 @@ class ApprovalRedisCoordinator:
         try:
             redis = await self.get_redis()
         except Exception as exc:  # noqa: BLE001 - caller backs off and checks durable state
+            logger.warning(
+                "Failed to access Redis for approval responses",
+                event="approval.redis.response_read_access_failed",
+                exc_info=True,
+            )
             return {}, str(exc)
         if redis is None:
             return {}, "Redis is unavailable"
@@ -216,6 +224,12 @@ class ApprovalRedisCoordinator:
             if len(values) != len(requests):
                 raise ValueError(f"Redis returned {len(values)} approval responses for {len(requests)} keys")
         except Exception as exc:  # noqa: BLE001 - caller backs off and checks durable state
+            logger.warning(
+                "Failed to read Redis approval responses",
+                event="approval.redis.response_read_failed",
+                data={"request_count": len(requests)},
+                exc_info=True,
+            )
             return {}, str(exc)
         return {
             request.id: raw_response for request, raw_response in zip(requests, values, strict=True) if raw_response
@@ -234,6 +248,7 @@ class ApprovalRedisCoordinator:
                 "Failed to access Redis approval leases",
                 event="approval.redis.lease_access_failed",
                 data={"request_count": len(requests), **exception_log_data(exc)},
+                exc_info=True,
             )
             return {request.id: None for request in requests}
         if redis is None:
@@ -252,6 +267,7 @@ class ApprovalRedisCoordinator:
                 "Failed checking Redis approval request leases",
                 event="approval.redis.lease_check_failed",
                 data={"request_count": len(requests), **exception_log_data(exc)},
+                exc_info=True,
             )
             return {request.id: None for request in requests}
         return {request.id: bool(exists) for request, exists in zip(requests, results, strict=True)}
@@ -269,6 +285,7 @@ class ApprovalRedisCoordinator:
                 "Failed to access Redis approval leases",
                 event="approval.redis.lease_access_failed",
                 data={"request_count": len(requests), **exception_log_data(exc)},
+                exc_info=True,
             )
             return {request.id: None for request in requests}
         if redis is None:
@@ -292,6 +309,7 @@ class ApprovalRedisCoordinator:
                 "Failed to refresh approval request leases",
                 event="approval.redis.lease_refresh_failed",
                 data={"request_count": len(requests), **exception_log_data(exc)},
+                exc_info=True,
             )
             return {request.id: None for request in requests}
         try:
@@ -318,6 +336,7 @@ class ApprovalRedisCoordinator:
                 "Failed to access Redis approval leases",
                 event="approval.redis.lease_access_failed",
                 data={"request_count": len(requests), **exception_log_data(exc)},
+                exc_info=True,
             )
             return {request.id: None for request in requests}
         if redis is None:
@@ -341,6 +360,7 @@ class ApprovalRedisCoordinator:
                 "Failed to claim orphaned approval requests",
                 event="approval.redis.orphan_claim_failed",
                 data={"request_count": len(requests), **exception_log_data(exc)},
+                exc_info=True,
             )
             return {request.id: None for request in requests}
         return {request.id: bool(claimed) for request, claimed in zip(requests, results, strict=True)}
@@ -559,6 +579,7 @@ class ApprovalRedisCoordinator:
                 "Failed to persist Redis approval response",
                 event="approval.redis.response_persist_failed",
                 data={"request_id": request.id, **exception_log_data(exc)},
+                exc_info=True,
             )
             return RemoteApprovalOutcome.UNAVAILABLE
         outcome = RemoteApprovalOutcome(result)
@@ -585,4 +606,5 @@ class ApprovalRedisCoordinator:
                 "Failed to delete Redis approval state",
                 event="approval.redis.state_delete_failed",
                 data={"request_id": request_id, **exception_log_data(exc)},
+                exc_info=True,
             )

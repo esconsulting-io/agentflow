@@ -164,6 +164,7 @@ async def _attempt_retained_stop(
             "Retained root Stop attempt did not complete",
             event="retained_run_stop.attempt_unavailable",
             data={"run_id": run_id, "job_id": stop_job_id, "error_type": type(exc).__name__},
+            exc_info=True,
         )
         return True
     return False

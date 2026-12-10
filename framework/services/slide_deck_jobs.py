@@ -12,7 +12,10 @@ from framework.batch.job_store import (
 from framework.database.connection import tenant_context
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
 from framework.knowledge.sources.slide_deck import prepare_slide_deck
+from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
+
+logger = get_logger()
 
 OPERATION = "slide_deck_prepare"
 
@@ -48,4 +51,10 @@ async def process_slide_deck_job(*, job_id: str, request_payload: dict, tenant_i
             )
         await mark_completed(ownership)
     except Exception as exc:  # noqa: BLE001 - failed background work must be durably observable
+        logger.warning(
+            "Slide deck job failed",
+            event="slide_deck_job.failed",
+            data={"job_id": job_id, "error_type": type(exc).__name__},
+            exc_info=True,
+        )
         await mark_failed(ownership, redact_text(str(exc), max_chars=512))

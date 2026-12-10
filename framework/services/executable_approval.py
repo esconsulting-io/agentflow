@@ -258,6 +258,7 @@ async def _restamp_execution_start_after_approval(
             "Failed to restamp execution start after approval",
             data={"call_id": call_id, "conversation_id": context.conversation_id, **exception_log_data(e)},
             event="execution.approval_restamp_failed",
+            exc_info=True,
         )
 
 

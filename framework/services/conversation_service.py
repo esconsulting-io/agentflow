@@ -245,9 +245,8 @@ _RESOLVED_MARKER_AND_RUN_STATUS_SQL = """
 async def _notify_run_terminal(settled: ConversationRunData | None) -> None:
     """Wake an already-committed callback delivery, or bridge an older registration.
 
-    PostgreSQL's terminal CAS now commits the callback outbox intent atomically.
-    This optional low-latency wake may fail without losing a modern delivery.
-    Legacy Redis registrations retain their original post-commit limitation.
+    PostgreSQL's terminal CAS commits the callback outbox intent atomically, so this optional low-latency wake
+    may fail without losing a modern delivery. Legacy Redis registrations keep their post-commit limitation.
     """
     if settled is None or settled.status not in CONVERSATION_RUN_TERMINAL_STATUSES:
         return
@@ -264,6 +263,7 @@ async def _notify_run_terminal(settled: ConversationRunData | None) -> None:
             f"Failed to queue completion callback for run {settled.id}",
             event="run_callback.enqueue_failed",
             data={"run_id": settled.id, "conversation_id": settled.conversation_id},
+            exc_info=True,
         )
 
 

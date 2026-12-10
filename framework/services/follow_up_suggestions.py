@@ -162,6 +162,7 @@ async def generate_follow_up_suggestions(
             "Follow-up suggestion generation skipped",
             event="follow_up_suggestion_generation_skipped",
             data={"conversation_id": conversation_id, "agent_id": agent_id, "reason": redact_text(str(exc))},
+            exc_info=True,
         )
         return []
     return suggestions

@@ -346,6 +346,7 @@ async def _run_brand_autofill(tenant: str | None, website_url: str, updated_by: 
             f"Brand autofill scrape failed for {website_url}: {error_message}",
             event="tenant_config.brand_assets.autofill.scrape_failed",
             data={"url": website_url, "error": error_message},
+            exc_info=True,
         )
         return
 
@@ -366,6 +367,7 @@ async def _run_brand_autofill(tenant: str | None, website_url: str, updated_by: 
                 f"Brand autofill profile write failed for {website_url}: {error_message}",
                 event="tenant_config.brand_assets.autofill.profile_write_failed",
                 data={"url": website_url, "error": error_message, "fields": sorted(profile_fields)},
+                exc_info=True,
             )
 
     current_assets = await get_persisted_brand_assets()
@@ -385,6 +387,7 @@ async def _run_brand_autofill(tenant: str | None, website_url: str, updated_by: 
                 f"Brand autofill asset write failed for {website_url}: {error_message}",
                 event="tenant_config.brand_assets.autofill.asset_write_failed",
                 data={"url": website_url, "error": error_message, "fields": sorted(asset_fields)},
+                exc_info=True,
             )
 
     # One render covers both writes. Skip when neither write committed —
@@ -398,6 +401,7 @@ async def _run_brand_autofill(tenant: str | None, website_url: str, updated_by: 
                 f"Brand autofill render failed for {website_url}: {error_message}",
                 event="tenant_config.brand_assets.autofill.render_failed",
                 data={"url": website_url, "error": error_message},
+                exc_info=True,
             )
 
     logger.info(

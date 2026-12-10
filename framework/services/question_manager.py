@@ -239,6 +239,7 @@ class QuestionManager:
             logger.warning(
                 f"Failed to peek Redis response for question {request_id} at timeout: {redact_text(str(e))}",
                 event="question.redis.response_peek_failed",
+                exc_info=True,
             )
             return None
         if not raw_response:
@@ -249,6 +250,7 @@ class QuestionManager:
             logger.warning(
                 f"Failed to decode mirrored response for question {request_id} at timeout: {redact_text(str(e))}",
                 event="question.redis.response_decode_failed",
+                exc_info=True,
             )
             return None
 
@@ -395,6 +397,7 @@ class QuestionManager:
             logger.warning(
                 f"Failed to mirror question request {request.id} to Redis: {redact_text(str(e))}",
                 event="question.redis.request_mirror_failed",
+                exc_info=True,
             )
             return
 
@@ -413,6 +416,7 @@ class QuestionManager:
                         logger.warning(
                             f"Discarding malformed Redis response for question {request.id}: {redact_text(str(e))}",
                             event="question.redis.response_malformed",
+                            exc_info=True,
                         )
                         with contextlib.suppress(Exception):
                             await redis.delete(response_key)
@@ -425,6 +429,7 @@ class QuestionManager:
                 logger.warning(
                     f"Failed polling Redis response for question {request.id}: {redact_text(str(e))}",
                     event="question.redis.response_poll_failed",
+                    exc_info=True,
                 )
             await asyncio.sleep(_REDIS_POLL_INTERVAL_SECONDS)
 
@@ -455,6 +460,7 @@ class QuestionManager:
             logger.warning(
                 f"Failed to load Redis question request {request_id}: {redact_text(str(e))}",
                 event="question.redis.request_load_failed",
+                exc_info=True,
             )
             return False
         if not raw_request:
@@ -472,6 +478,7 @@ class QuestionManager:
                 f"Discarding malformed Redis question request {request_id}; treating as unavailable: "
                 f"{redact_text(str(e))}",
                 event="question.redis.request_malformed",
+                exc_info=True,
             )
             return False
         if request.user_id and responder != request.user_id:
@@ -498,6 +505,7 @@ class QuestionManager:
             logger.warning(
                 f"Failed to persist Redis question response {request_id}: {redact_text(str(e))}",
                 event="question.redis.response_persist_failed",
+                exc_info=True,
             )
             return False
         if skipped:
@@ -513,7 +521,7 @@ class QuestionManager:
         try:
             await redis.delete(f"{_REDIS_REQUEST_PREFIX}{request_id}", f"{_REDIS_RESPONSE_PREFIX}{request_id}")
         except Exception as e:  # noqa: BLE001 - cleanup is best effort
-            logger.debug(f"Failed to delete Redis question state {request_id}: {redact_text(str(e))}")
+            logger.debug(f"Failed to delete Redis question state {request_id}: {redact_text(str(e))}", exc_info=True)
 
 
 def validate_question_answers(

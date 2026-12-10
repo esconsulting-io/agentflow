@@ -109,6 +109,7 @@ async def capture_preflight(principal: AuthenticatedPrincipal) -> BudgetWarningP
             "Budget warning preflight unavailable",
             event="budget_warning.preflight_failed",
             data={"tenant": principal.tenant_name, **exception_log_data(exc)},
+            exc_info=True,
         )
         return None
     return BudgetWarningPreflight(
@@ -229,6 +230,7 @@ async def project_completed_turn(
             "Budget warning projection failed",
             event="budget_warning.projection_failed",
             data={"conversation_id": conversation_id, **exception_log_data(exc)},
+            exc_info=True,
         )
         return None
 
@@ -266,6 +268,7 @@ async def list_for_viewer(
             "Budget warning delivery lookup failed",
             event="budget_warning.delivery_lookup_failed",
             data={"conversation_id": conversation_id, **exception_log_data(exc)},
+            exc_info=True,
         )
         return {}
 
@@ -293,5 +296,6 @@ async def get_for_turn(
             "Budget warning turn lookup failed",
             event="budget_warning.turn_lookup_failed",
             data={"conversation_id": conversation_id, **exception_log_data(exc)},
+            exc_info=True,
         )
         return None

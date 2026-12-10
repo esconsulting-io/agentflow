@@ -138,6 +138,12 @@ async def run_goal_start_follow_up(
     except BackgroundTurnDeferred:
         raise
     except Exception as exc:  # noqa: BLE001 - goal startup failures should become visible goal state
+        logger.warning(
+            "Goal start follow-up failed",
+            event="goal_start_follow_up_failed",
+            data={"goal_id": snapshot.goal.id, "error_type": type(exc).__name__},
+            exc_info=True,
+        )
         return await _record_follow_up_failure(snapshot, error_payload_from_exception(exc))
     # trigger_agent_follow_up settled the run under its root-turn lease.
     if follow_up.failed:
@@ -161,6 +167,12 @@ async def run_goal_start_follow_up(
     try:
         return await enforce_goal_turn_contract(context.snapshot.goal.id, follow_up.root_call_id)
     except Exception as exc:  # noqa: BLE001 - failed finalization must leave visible goal state.
+        logger.warning(
+            "Goal start turn contract failed",
+            event="goal_start_contract_failed",
+            data={"goal_id": context.snapshot.goal.id, "error_type": type(exc).__name__},
+            exc_info=True,
+        )
         current = await GoalService.get_goal(context.snapshot.goal.id)
         if current is None:
             return None

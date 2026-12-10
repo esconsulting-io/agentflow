@@ -164,6 +164,7 @@ async def request_goal_workflow_primitive(
                     "workflow_run_id": captured_workflow_run_id or updated_continuation.workflow_run_id,
                     "error_type": type(cleanup_error).__name__,
                 },
+                exc_info=True,
             )
         raise
 
@@ -238,7 +239,6 @@ async def _close_failed_primitive_request(
     *,
     captured_workflow_run_id: str | None,
 ) -> None:
-    close_error: Exception | None = None
     try:
         # Close local eligibility first: a slow/unavailable provider must not keep the goal waiting forever.
         await GoalService.close_continuation(
@@ -247,9 +247,18 @@ async def _close_failed_primitive_request(
             actor_type="system",
             actor_id="goal_workflow_primitives",
         )
-    except Exception as exc:  # noqa: BLE001 - still try the known remote cancellation, within the same deadline.
-        close_error = exc
+    except Exception:  # noqa: BLE001 - still try the known remote cancellation, within the same deadline.
+        await _cancel_unlinked_wait(continuation, captured_workflow_run_id=captured_workflow_run_id)
+        raise
     # Cancellation is not caught above: a spent cleanup deadline must not start more provider I/O.
+    await _cancel_unlinked_wait(continuation, captured_workflow_run_id=captured_workflow_run_id)
+
+
+async def _cancel_unlinked_wait(
+    continuation: GoalContinuationData,
+    *,
+    captured_workflow_run_id: str | None,
+) -> None:
     # Linked transports are cancelled by close_continuation after its commit. This handle was accepted
     # remotely but not linked, so its known instance still needs explicit compensation.
     if continuation.workflow_run_id is None and captured_workflow_run_id is not None:
@@ -257,5 +266,3 @@ async def _close_failed_primitive_request(
             workflow_run_id=captured_workflow_run_id,
             reason="AgentFlow goal workflow primitive setup failed before a wait checkpoint was recorded.",
         )
-    if close_error is not None:
-        raise close_error

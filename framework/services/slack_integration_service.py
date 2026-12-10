@@ -1668,6 +1668,7 @@ async def resolve_slack_availability_snapshot(tenant_id: str | None) -> SlackInt
             f"Slack availability lookup failed for tenant '{tenant_id}': {reason}",
             event="slack_integration.availability_lookup_failed",
             data={"tenant_id": tenant_id, "error_type": type(exc).__name__},
+            exc_info=True,
         )
         return SlackIntegrationAvailabilitySnapshot(
             native_availability=native_availability

@@ -267,6 +267,7 @@ async def _apply_llm_usage_with_lease(
                     "reason": reason,
                     "error_type": type(exc).__name__,
                 },
+                exc_info=True,
             )
         return False
 
@@ -589,6 +590,7 @@ async def _apply_row_hint(session: Any, hint: Any, *, source: str) -> bool:
             "Outbox handler failed; row retained for retry",
             event=f"outbox.{'inline_apply' if source == 'inline' else source}.handler_failed",
             data={"handler_name": handler_name, "row_id": str(hint["id"]), "error_type": type(exc).__name__},
+            exc_info=True,
         )
     else:
         try:
@@ -598,6 +600,7 @@ async def _apply_row_hint(session: Any, hint: Any, *, source: str) -> bool:
                 "Outbox handler succeeded but commit acknowledgement failed; worker will retry",
                 event=f"outbox.{'inline_apply' if source == 'inline' else source}.release_failed",
                 data={"handler_name": handler_name, "row_id": str(hint["id"]), "error_type": type(exc).__name__},
+                exc_info=True,
             )
             await session.rollback()
             return False
@@ -627,6 +630,7 @@ async def _apply_with_claim(outbox_id: str, handler_name: str, _payload: dict[st
             "Outbox inline discovery failed; worker will retry",
             event="outbox.inline_apply.discovery_failed",
             data={"handler_name": handler_name, "row_id": outbox_id, "error_type": type(exc).__name__},
+            exc_info=True,
         )
 
 

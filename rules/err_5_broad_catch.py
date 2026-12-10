@@ -78,5 +78,15 @@ RULES = [
         ),
         example="framework/observability/metrics.py:78",
         fixtures="err_5_broad_catch_no_traceback",
+        waiver_cases={
+            "sensitive-message": (
+                "the exception text may carry user or secret data that must stay out of logs (a test asserts it); "
+                "the handler logs the exception type and the failure event without the traceback"
+            ),
+            "sandbox-envelope": (
+                "a resource-limited worker process that loads no framework logging and reports every failure to its "
+                "parent as a fixed error envelope"
+            ),
+        },
     ),
 ]

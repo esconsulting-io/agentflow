@@ -476,6 +476,7 @@ async def list_agent_catalog(
     for row, config in zip(rows, configs, strict=True):
         try:
             listed = await _catalog_row_entry(registry, row, config, overrides)
+        # allow[ERR-5/broad-catch-no-traceback:sensitive-message]: the skip log records the error type only
         except Exception as exc:  # noqa: BLE001 — one broken agent shouldn't 500 the whole listing
             _record_skipped_catalog_row(row, exc)
             continue

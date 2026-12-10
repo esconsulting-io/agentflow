@@ -155,6 +155,12 @@ async def run_goal_progress_follow_up(
     try:
         return await enforce_goal_turn_contract(current.goal.id, contract_root_call_id)
     except Exception as exc:  # noqa: BLE001 - failed finalization must leave visible goal state.
+        logger.warning(
+            "Goal progress turn contract failed",
+            event="goal_progress_contract_failed",
+            data={"goal_id": current.goal.id, "error_type": type(exc).__name__},
+            exc_info=True,
+        )
         latest = await GoalService.get_goal(current.goal.id)
         if latest is None:
             return None

@@ -173,6 +173,7 @@ async def auto_skip_pending_question_requests(*, conversation_id: str, user_id: 
             "Failed to list pending question markers",
             event="chat.question_markers.list_failed",
             data={"conversation_id": conversation_id, **exception_log_data(exc)},
+            exc_info=True,
         )
         return
     if not markers:
@@ -590,6 +591,7 @@ async def settle_conversation_run(
             f"Failed to settle conversation run {run_id} as {status}; settling it as failed",
             event="conversation_run.finalize_failed",
             data={"run_id": run_id, "requested_status": status, "error_type": type(exc).__name__},
+            exc_info=True,
         )
     if run_id is None:
         return failure
@@ -602,6 +604,7 @@ async def settle_conversation_run(
             f"Failed to settle conversation run {run_id} as failed; orphan recovery will settle it",
             event="conversation_run.settle_failed",
             data={"run_id": run_id, "error_type": type(exc).__name__},
+            exc_info=True,
         )
     return failure
 
@@ -617,6 +620,7 @@ async def refresh_conversation_run_activity_best_effort(run_id: str | None) -> N
             "Failed to refresh conversation run",
             event="chat.run_activity.refresh_failed",
             data={"run_id": run_id, **exception_log_data(e)},
+            exc_info=True,
         )
 
 
@@ -918,6 +922,7 @@ async def _with_budget_warning(
             "Failed to project budget warning",
             event="budget_warning.stream_projection_failed",
             data={"conversation_id": state.conversation_id, **exception_log_data(warning_exc)},
+            exc_info=True,
         )
     return event
 
@@ -1078,6 +1083,7 @@ async def _release_consumed_run(
                 "Failed to release request lock for detached chat",
                 event="chat.detached_run.lock_release_failed",
                 data={"conversation_id": state.conversation_id, **exception_log_data(e)},
+                exc_info=True,
             )
     if schedule_memory and state.final_status == "completed" and user_id:
         schedule_memory_creation(
@@ -1108,6 +1114,7 @@ def _close_consume_workflow_span(state: _StreamConsumption, workflow_llmobs_hand
             "LLMObs workflow annotation failed",
             event="chat.llmobs.workflow_annotate_failed",
             data={"conversation_id": state.conversation_id, **exception_log_data(e)},
+            exc_info=True,
         )
     try:
         workflow_llmobs_handle.close()
@@ -1116,6 +1123,7 @@ def _close_consume_workflow_span(state: _StreamConsumption, workflow_llmobs_hand
             "LLMObs workflow span close failed",
             event="chat.llmobs.workflow_close_failed",
             data={"conversation_id": state.conversation_id, **exception_log_data(e)},
+            exc_info=True,
         )
 
 

@@ -3215,7 +3215,7 @@ def verify(token: str, verifier) -> dict:
 - Mode: ratchet
 - Detector: visitor in `rules/err_5_broad_catch.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# allow[ERR-5/broad-catch-no-traceback:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Waiver: `# allow[ERR-5/broad-catch-no-traceback:<case>]: <reason>` on the line or the comment line above; allowed cases: `sandbox-envelope`: a resource-limited worker process that loads no framework logging and reports every failure to its parent as a fixed error envelope; `sensitive-message`: the exception text may carry user or secret data that must stay out of logs (a test asserts it); the handler logs the exception type and the failure event without the traceback. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
 - Fix: A broad handler re-raises (`raise ... from exc`) or logs with the traceback: `logger.exception(...)` or `exc_info=True`. Keep the `# noqa: BLE001  — <reason>` on the except line.
 - Good example in the tree: `framework/observability/metrics.py:78`
 
