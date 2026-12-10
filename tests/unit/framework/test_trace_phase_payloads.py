@@ -1,5 +1,7 @@
 """Unit tests for compressed Agent Lab trace phase payload helpers."""
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime
 import gzip
 import hashlib
@@ -118,6 +120,12 @@ class _CommittingUpsertSession(_RecordingUpsertSession):
 
     async def commit(self) -> None:
         self.committed = True
+
+    @asynccontextmanager
+    async def begin(self) -> AsyncIterator[None]:
+        """``AsyncSession.begin()``: commit on a clean exit; a raise skips the commit (rollback)."""
+        yield
+        await self.commit()
 
 
 class _FailingUpsertSession(_RecordingUpsertSession):

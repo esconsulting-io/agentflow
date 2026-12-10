@@ -1,3 +1,5 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 from framework.database.base import DatabaseConfig
@@ -25,6 +27,12 @@ class _Session:
 
     async def commit(self) -> None:
         return None
+
+    @asynccontextmanager
+    async def begin(self) -> AsyncIterator[None]:
+        """``AsyncSession.begin()``: commit on a clean exit; a raise skips the commit (rollback)."""
+        yield
+        await self.commit()
 
 
 class _SessionFactory:

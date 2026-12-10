@@ -16,7 +16,8 @@ the bump fires with the correct conversation_id and visibility flag.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -194,6 +195,12 @@ class _CapturingSession:
 
     async def commit(self):
         self._captured.append({"op": "commit"})
+
+    @asynccontextmanager
+    async def begin(self) -> AsyncIterator[None]:
+        """``AsyncSession.begin()``: commit on a clean exit; a raise skips the commit (rollback)."""
+        yield
+        await self.commit()
 
 
 class _SessionFactory:

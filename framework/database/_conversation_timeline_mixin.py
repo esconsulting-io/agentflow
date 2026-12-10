@@ -22,6 +22,7 @@ from framework.database.migration_models import (
     ConversationPart,
     ExecutionMetric,
 )
+from framework.utils.db_session import session_scope
 
 # The part DTO fields are storage columns; avoid creating an ORM instance for every history row.
 _TIMELINE_PART_COLUMNS = tuple(getattr(ConversationPart, name) for name in ConversationPartData.model_fields)
@@ -78,7 +79,8 @@ class _ConversationTimelineMixin(ConversationTimelineHost):
             conversation_query = conversation_query.where(
                 self._conversation_grant_exists(user_id=user_id, required_access_level="viewer")
             )
-        async with self.async_session_factory() as session:
+        # Owns its session: the snapshot isolation level must be set before the first statement.
+        async with session_scope(self, None) as session:
             await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
             conversation = (await session.execute(conversation_query)).one_or_none()
             if conversation is None:

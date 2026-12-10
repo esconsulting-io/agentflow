@@ -274,8 +274,7 @@ class PostgreSQLDatabase(
                 },
             )
 
-            # Note: Tables are created by Alembic migrations, not auto-creation
-            # This prevents conflicts between SQLAlchemy auto-creation and Alembic migrations
+            # Tables come from Alembic migrations only, never SQLAlchemy auto-creation, so the two cannot conflict.
 
             logger.info(
                 "PostgreSQL database initialized successfully "
@@ -306,16 +305,14 @@ class PostgreSQLDatabase(
     async def health_check(self) -> bool:
         """Check if the database is healthy and reachable."""
         try:
-            async with self.async_session_factory() as session:
+            async with session_scope(self, None) as session:
                 result = await session.execute(text("SELECT 1"))
                 return result.scalar() == 1
         except (ConnectionError, RuntimeError, OSError, SQLAlchemyError) as e:
             logger.warning("Database health check failed", event="database.health_check.failed", data={"error": str(e)})
             return False
 
-    # SQLAlchemy reserves ``metadata`` for the MetaData registry, so ORM
-    # models use ``extra_metadata`` as the column. Service layer uses
-    # the friendlier ``metadata`` — this map translates for generic helpers.
+    # SQLAlchemy reserves ``metadata``: ORM models store it as ``extra_metadata``, and this map translates.
     _FIELD_TO_COLUMN: dict[str, str] = {"metadata": "extra_metadata"}
 
     def _apply_updates(
@@ -442,8 +439,7 @@ class PostgreSQLDatabase(
                 ),
                 and_(
                     Conversation.last_message_at.is_(None),
-                    # Legacy/system conversations can lack last_message_at; updated_at keeps unread badges aligned
-                    # with the sidebar ordering timestamp instead of hiding those rows from unread counts.
+                    # Rows without last_message_at count unread against updated_at, the sidebar's ordering stamp.
                     last_read_at < Conversation.updated_at,
                 ),
             )
@@ -815,12 +811,14 @@ class PostgreSQLDatabase(
             )
             raise
 
-    async def update_conversation(self, conversation_id: str, updates: Mapping[str, object]) -> ConversationData | None:
-        """Update a conversation."""
+    async def update_conversation(
+        self, conversation_id: str, updates: Mapping[str, object], *, session: AsyncSession | None = None
+    ) -> ConversationData | None:
+        """Update a conversation. A caller-supplied session owns the commit, and with it the stream wake."""
         try:
-            async with self.async_session_factory() as session:
-                await _fence_root_turn(session, conversation_id)
-                db_conversation = await session.get(Conversation, conversation_id)
+            async with write_scope(self, session) as scoped:
+                await _fence_root_turn(scoped, conversation_id)
+                db_conversation = await scoped.get(Conversation, conversation_id)
                 if not db_conversation:
                     return None
 
@@ -838,29 +836,28 @@ class PostgreSQLDatabase(
                     }
                 self._apply_updates(db_conversation, updates)
                 db_conversation.updated_at = utc_now_aware()
-
-                await session.commit()
-                await session.refresh(db_conversation)  # an archive writes archived_at as a SQL expression
+                await scoped.flush()
+                await scoped.refresh(db_conversation)  # an archive writes archived_at as a SQL expression
+                has_busy = await self._conversation_has_active_agent_run(scoped, conversation_id)
+            if session is None:
                 await notify_conversation_stream_changed(conversation_id)
-                has_busy = await self._conversation_has_active_agent_run(session, conversation_id)
-                return self._conversation_to_data(db_conversation, has_active_generation=has_busy)
-
+            return self._conversation_to_data(db_conversation, has_active_generation=has_busy)
         except SQLAlchemyError as e:
             e.add_note(f"Failed to update conversation {conversation_id}")
             raise
 
     async def merge_conversation_metadata(
-        self, conversation_id: str, metadata_delta: JsonObject, *, preserve_existing: bool = False
+        self,
+        conversation_id: str,
+        metadata_delta: JsonObject,
+        *,
+        preserve_existing: bool = False,
+        session: AsyncSession | None = None,
     ) -> None:
-        """Atomically merge metadata_delta into a conversation's metadata using JSONB ||.
-
-        Avoids a read-before-write by issuing a single UPDATE with a JSONB merge
-        expression. Concurrent updates are safe because the merge is atomic at the
-        DB level.
-        """
+        """Merge metadata_delta into conversation metadata in one atomic JSONB ``||`` UPDATE, without a prior read."""
         try:
-            async with self.async_session_factory() as session:
-                await _fence_root_turn(session, conversation_id)
+            async with write_scope(self, session) as scoped:
+                await _fence_root_turn(scoped, conversation_id)
                 current = "COALESCE(extra_metadata::jsonb, '{}'::jsonb)"
                 delta = "CAST(:delta AS jsonb)"
                 merged = f"{delta} || {current}" if preserve_existing else f"{current} || {delta}"
@@ -872,7 +869,7 @@ class PostgreSQLDatabase(
                     WHERE id = :conversation_id
                     """  # noqa: S608  # QRY-5[literal-fragment]: fixed jsonb merge expressions chosen by a bool
                 )
-                result = await session.execute(
+                result = await scoped.execute(
                     stmt,
                     {
                         "delta": json.dumps(metadata_delta),
@@ -880,9 +877,8 @@ class PostgreSQLDatabase(
                         "conversation_id": conversation_id,
                     },
                 )
-                await session.commit()
-                if (typing_cast(CursorResult[Any], result).rowcount or 0) > 0:  # stubs type DML execute() as Result
-                    await notify_conversation_stream_changed(conversation_id)
+            if (typing_cast(CursorResult[Any], result).rowcount or 0) > 0 and session is None:  # stubs: DML is Result
+                await notify_conversation_stream_changed(conversation_id)
         except SQLAlchemyError as e:
             e.add_note(f"Failed to merge conversation metadata for {conversation_id}")
             raise
@@ -892,11 +888,13 @@ class PostgreSQLDatabase(
         conversation_id: str,
         expected_auto: JsonObject,
         next_auto: JsonObject,
+        *,
+        session: AsyncSession | None = None,
     ) -> ConversationData | None:
         """Replace one Lab auto state only if no concurrent request changed it."""
         try:
-            async with self.async_session_factory() as session:
-                result = await session.execute(
+            async with write_scope(self, session) as scoped:
+                result = await scoped.execute(
                     text(
                         """
                         UPDATE conversations
@@ -923,11 +921,11 @@ class PostgreSQLDatabase(
                     },
                 )
                 updated = (typing_cast(CursorResult[Any], result).rowcount or 0) > 0  # stubs: DML is Result
-                await session.commit()
             if not updated:
                 return None
-            await notify_conversation_stream_changed(conversation_id)
-            return await self.get_conversation(conversation_id)
+            if session is None:
+                await notify_conversation_stream_changed(conversation_id)
+            return await self.get_conversation(conversation_id, session=session)
         except SQLAlchemyError as e:
             e.add_note(f"Failed to compare-and-set Agent Lab auto state for {conversation_id}")
             raise
@@ -948,6 +946,7 @@ class PostgreSQLDatabase(
         message_responses: list[JsonObject],
         lane_dispatch: JobMetadata | None = None,
         request_claims: list[RequestLaneClaim] | None = None,
+        session: AsyncSession | None = None,
     ) -> tuple[ConversationData, ConversationData] | None:
         """Commit one recommendation approval and its response as one transaction.
 
@@ -957,8 +956,8 @@ class PostgreSQLDatabase(
         instead of creating a second candidate conversation.
         """
         now = utc_now_aware()
-        async with self.async_session_factory() as session, session.begin():
-            parent_result = await session.execute(
+        async with write_scope(self, session) as scoped:
+            parent_result = await scoped.execute(
                 select(Conversation).where(Conversation.id == session_id).with_for_update()
             )
             parent = parent_result.scalar_one_or_none()
@@ -971,7 +970,7 @@ class PostgreSQLDatabase(
             if agent_lab_metadata != expected_agent_lab_metadata:
                 return None
 
-            message_result = await session.execute(
+            message_result = await scoped.execute(
                 select(ConversationPart).where(ConversationPart.id == message_id).with_for_update()
             )
             message_part = message_result.scalar_one_or_none()
@@ -983,7 +982,7 @@ class PostgreSQLDatabase(
                 if parent.scope_partition_key is None
                 else Conversation.scope_partition_key == parent.scope_partition_key
             )
-            child_result = await session.execute(
+            child_result = await scoped.execute(
                 select(Conversation)
                 .where(
                     Conversation.owner_user_id == owner_user_id,
@@ -1008,8 +1007,8 @@ class PostgreSQLDatabase(
                     created_at=now,
                     updated_at=now,
                 )
-                session.add(child)
-                session.add(
+                scoped.add(child)
+                scoped.add(
                     ConversationGrant(
                         id=self._grant_id(child.id, "user", owner_user_id),
                         conversation_id=child.id,
@@ -1047,7 +1046,7 @@ class PostgreSQLDatabase(
                     raise ValueError("Lab approval dispatch requires its actual actor")
                 actor = config["requested_by_user_id"]
                 if actor != owner_user_id:
-                    session.add(
+                    scoped.add(
                         ConversationGrant(
                             id=self._grant_id(child.id, "user", actor),
                             conversation_id=child.id,
@@ -1063,7 +1062,7 @@ class PostgreSQLDatabase(
                 if lane_dispatch.idempotency_key is None:
                     raise ValueError("Lab approval dispatch requires its durable identity")
                 await create_job_in_session(
-                    session,
+                    scoped,
                     job_id=lane_dispatch.idempotency_key,
                     user_id=actor,
                     items=[],
@@ -1073,15 +1072,16 @@ class PostgreSQLDatabase(
                     from framework.services.agent_lab_dispatch_jobs import claim_lane_in_session
 
                     await claim_lane_in_session(
-                        session,
+                        scoped,
                         job_id=lane_dispatch.idempotency_key,
                         request_claims=request_claims,
                     )
 
-        await notify_conversation_stream_changed(session_id)
-        await notify_conversation_stream_changed(child.id)
-        parent_data = await self.get_conversation(session_id)
-        child_data = await self.get_conversation(child.id)
+        if session is None:
+            await notify_conversation_stream_changed(session_id)
+            await notify_conversation_stream_changed(child.id)
+        parent_data = await self.get_conversation(session_id, session=session)
+        child_data = await self.get_conversation(child.id, session=session)
         if parent_data is None or child_data is None:
             raise RuntimeError("Agent Lab approval committed but its conversation could not be reloaded")
         return parent_data, child_data
@@ -1091,17 +1091,17 @@ class PostgreSQLDatabase(
         conversation_id: str,
         checkpoint: JsonObject,
         expected_updated_at: str | None,
+        *,
+        session: AsyncSession | None = None,
     ) -> bool:
-        """
-        Atomically compare-and-set the llm_memory_checkpoint inside conversation metadata.
-        """
+        """Atomically compare-and-set the llm_memory_checkpoint inside conversation metadata."""
         checkpoint_json = json.dumps(checkpoint)
         try:
-            async with self.async_session_factory() as session:
+            async with write_scope(self, session) as scoped:
                 from framework.services.response_write_fences import require_non_replay_writer
 
                 require_non_replay_writer()
-                await _fence_root_turn(session, conversation_id)
+                await _fence_root_turn(scoped, conversation_id)
                 stmt = text(
                     """
                     UPDATE conversations
@@ -1135,7 +1135,7 @@ class PostgreSQLDatabase(
                     RETURNING id
                     """
                 )
-                result = await session.execute(
+                result = await scoped.execute(
                     stmt,
                     {
                         "conversation_id": conversation_id,
@@ -1145,10 +1145,9 @@ class PostgreSQLDatabase(
                     },
                 )
                 row = result.first()
-                await session.commit()
-                if row is not None:
-                    await notify_conversation_stream_changed(conversation_id)
-                return row is not None
+            if row is not None and session is None:
+                await notify_conversation_stream_changed(conversation_id)
+            return row is not None
         except SQLAlchemyError as e:
             e.add_note(f"Failed CAS update for memory checkpoint conversation_id={conversation_id}")
             raise
@@ -1195,7 +1194,7 @@ class PostgreSQLDatabase(
 
         try:
             for _attempt in range(CHECKPOINT_SOURCE_ATTEMPTS):
-                async with self.async_session_factory() as session:
+                async with session_scope(self, None) as session:
                     verified = await verify_root_checkpoint_source(
                         session,
                         source_json=self._checkpoint_source_json,
@@ -1208,7 +1207,7 @@ class PostgreSQLDatabase(
                 if isinstance(verified, str):
                     return verified
 
-                async with self.async_session_factory() as session:
+                async with session_scope(self, None) as session:
                     await session.begin()
                     parsed_issuer = await guard_root_memory_checkpoint_source_in_session(
                         session, issuer, scope_partition_key=scope_partition_key
@@ -1303,17 +1302,17 @@ class PostgreSQLDatabase(
         scope_key: str,
         checkpoint: JsonObject,
         expected_updated_at: str | None,
+        *,
+        session: AsyncSession | None = None,
     ) -> bool:
-        """
-        Atomically compare-and-set one scoped memory checkpoint inside conversation metadata.
-        """
+        """Atomically compare-and-set one scoped memory checkpoint inside conversation metadata."""
         checkpoint_json = json.dumps(checkpoint)
         try:
-            async with self.async_session_factory() as session:
+            async with write_scope(self, session) as scoped:
                 from framework.services.response_write_fences import require_non_replay_writer
 
                 require_non_replay_writer()
-                await _fence_root_turn(session, conversation_id)
+                await _fence_root_turn(scoped, conversation_id)
                 stmt = text(
                     """
                     UPDATE conversations
@@ -1357,7 +1356,7 @@ class PostgreSQLDatabase(
                     RETURNING id
                     """
                 )
-                result = await session.execute(
+                result = await scoped.execute(
                     stmt,
                     {
                         "conversation_id": conversation_id,
@@ -1368,10 +1367,9 @@ class PostgreSQLDatabase(
                     },
                 )
                 row = result.first()
-                await session.commit()
-                if row is not None:
-                    await notify_conversation_stream_changed(conversation_id)
-                return row is not None
+            if row is not None and session is None:
+                await notify_conversation_stream_changed(conversation_id)
+            return row is not None
         except SQLAlchemyError as e:
             e.add_note(f"Failed CAS update for scoped memory checkpoint conversation_id={conversation_id}")
             raise
@@ -1709,19 +1707,18 @@ class PostgreSQLDatabase(
                 user_id=user_id,
             )
 
-    async def delete_conversation(self, conversation_id: str) -> bool:
+    async def delete_conversation(self, conversation_id: str, *, session: AsyncSession | None = None) -> bool:
         """Delete a conversation and all related data."""
         try:
-            async with self.async_session_factory() as session:
-                db_conversation = await session.get(Conversation, conversation_id)
+            async with write_scope(self, session) as scoped:
+                db_conversation = await scoped.get(Conversation, conversation_id)
                 if not db_conversation:
                     return False
 
-                await session.delete(db_conversation)
-                await session.commit()
+                await scoped.delete(db_conversation)
+            if session is None:
                 await notify_conversation_stream_changed(conversation_id)
-                return True
-
+            return True
         except SQLAlchemyError as e:
             e.add_note(f"Failed to delete conversation {conversation_id}")
             raise
@@ -1800,21 +1797,15 @@ class PostgreSQLDatabase(
         """Atomically reserve a contiguous seq block for a conversation."""
         self._validate_conversation_part_seq_block_size(block_size)
 
-        async def _reserve(active_session: AsyncSession, *, commit: bool) -> int:
-            start_seq = await self._reserve_conversation_part_seq_block_in_session(
-                active_session,
-                conversation_id=conversation_id,
-                block_size=block_size,
-            )
-            if commit:
-                await active_session.commit()
-            return start_seq
-
         try:
-            if session is not None:
-                return await _reserve(session, commit=False)
-            async with self.async_session_factory() as session:
-                return await _reserve(session, commit=True)
+            if session is not None:  # joined: the caller's transaction need not be open yet
+                return await self._reserve_conversation_part_seq_block_in_session(
+                    session, conversation_id=conversation_id, block_size=block_size
+                )
+            async with write_scope(self, None) as owned:
+                return await self._reserve_conversation_part_seq_block_in_session(
+                    owned, conversation_id=conversation_id, block_size=block_size
+                )
         except SQLAlchemyError as e:
             e.add_note(f"Failed to reserve seq block for conversation {conversation_id}")
             raise
@@ -1870,13 +1861,12 @@ class PostgreSQLDatabase(
             await session.flush()
             return self._conversation_run_to_data(db_run)
         try:
-            async with self.async_session_factory() as session:
-                await fence_run_admission_in_session(session, run.conversation_id)
+            async with write_scope(self, None) as owned:
+                await fence_run_admission_in_session(owned, run.conversation_id)
                 db_run = self._conversation_run_row(run)
-                session.add(db_run)
-                await session.commit()
-                await notify_conversation_stream_changed(run.conversation_id)
-                return self._conversation_run_to_data(db_run)
+                owned.add(db_run)
+            await notify_conversation_stream_changed(run.conversation_id)
+            return self._conversation_run_to_data(db_run)
         except SQLAlchemyError as e:
             e.add_note(f"Failed to create conversation run {run.id}")
             raise
@@ -1921,11 +1911,13 @@ class PostgreSQLDatabase(
                 )
             )
 
-    async def refresh_conversation_run_activity(self, run_id: str) -> ConversationRunData | None:
+    async def refresh_conversation_run_activity(
+        self, run_id: str, *, session: AsyncSession | None = None
+    ) -> ConversationRunData | None:
         """Refresh only an in-flight run; terminal rows are immutable."""
         now = utc_now_aware()
-        async with self.async_session_factory() as session:
-            result = await session.execute(
+        async with write_scope(self, session) as scoped:
+            result = await scoped.execute(
                 text(
                     """
                     UPDATE conversation_runs
@@ -1939,11 +1931,10 @@ class PostgreSQLDatabase(
             )
             row = result.first()
             if row is None:
-                await session.rollback()
                 return None
-            await session.commit()
-            db_run = await session.get(ConversationRun, run_id)
-        await notify_conversation_stream_changed(str(row.conversation_id))
+            db_run = await scoped.get(ConversationRun, run_id)
+        if session is None:
+            await notify_conversation_stream_changed(str(row.conversation_id))
         return self._conversation_run_to_data(db_run) if db_run else None
 
     async def finalize_conversation_run_if_open(
@@ -1953,6 +1944,7 @@ class PostgreSQLDatabase(
         status: str,
         error_info: JsonObject | None,
         consume_receipt_seqs: frozenset[int] = frozenset(),
+        session: AsyncSession | None = None,
     ) -> ConversationRunData | None:
         """Apply the first terminal outcome and reject every delayed finalizer.
 
@@ -1961,14 +1953,14 @@ class PostgreSQLDatabase(
         if status not in CONVERSATION_RUN_TERMINAL_STATUSES:
             raise ValueError(f"Conversation run final status must be terminal: {status!r}")
         now = utc_now_aware()
-        async with self.async_session_factory() as session:
-            await _fence_root_run(session, run_id)
+        async with write_scope(self, session) as scoped:
+            await _fence_root_run(scoped, run_id)
             from framework.services.response_write_fences import seal_root_writer_in_session
 
             status, error_info = await seal_root_writer_in_session(
-                session, run_id, outcome=status, error_info=error_info
+                scoped, run_id, outcome=status, error_info=error_info
             )
-            result = await session.execute(
+            result = await scoped.execute(
                 text(
                     """
                     UPDATE conversation_runs
@@ -1989,11 +1981,10 @@ class PostgreSQLDatabase(
                 },
             )
             row = result.first()
-            if row is None:
-                await session.rollback()
+            if row is None:  # the run was already terminal, so the seal above wrote nothing
                 return None
             if status == "cancelled":
-                await session.execute(
+                await scoped.execute(
                     text(
                         """
                         UPDATE conversation_markers
@@ -2008,14 +1999,14 @@ class PostgreSQLDatabase(
                     {"conversation_id": row.conversation_id, "run_id": run_id, "now": now},
                 )
             await consume_receipts_in_session(
-                session,
+                scoped,
                 conversation_id=str(row.conversation_id),
                 seqs=consume_receipt_seqs if status == "completed" else frozenset(),
             )
-            db_run = await session.get(ConversationRun, run_id, populate_existing=True)
+            db_run = await scoped.get(ConversationRun, run_id, populate_existing=True)
             finalized = self._conversation_run_to_data(db_run) if db_run else None
-            await session.commit()
-        await notify_conversation_stream_changed(str(row.conversation_id))
+        if session is None:
+            await notify_conversation_stream_changed(str(row.conversation_id))
         return finalized
 
     async def fail_orphaned_conversation_run(
@@ -2026,6 +2017,7 @@ class PostgreSQLDatabase(
         expected_updated_at: datetime,
         stale_before: datetime,
         error_info: JsonObject,
+        session: AsyncSession | None = None,
     ) -> ConversationRunData | None:
         """Fail an in-flight run that no live root-turn owner can still settle.
 
@@ -2035,8 +2027,8 @@ class PostgreSQLDatabase(
         by the caller stopped heartbeating before ``stale_before``.
         """
         now = utc_now_aware()
-        async with self.async_session_factory() as session:
-            result = await session.execute(
+        async with write_scope(self, session) as scoped:
+            result = await scoped.execute(
                 text(
                     f"""
                     UPDATE conversation_runs AS run
@@ -2090,11 +2082,10 @@ class PostgreSQLDatabase(
             )
             row = result.first()
             if row is None:
-                await session.rollback()
                 return None
-            await session.commit()
-            db_run = await session.get(ConversationRun, run_id)
-        await notify_conversation_stream_changed(str(row.conversation_id))
+            db_run = await scoped.get(ConversationRun, run_id)
+        if session is None:
+            await notify_conversation_stream_changed(str(row.conversation_id))
         return self._conversation_run_to_data(db_run) if db_run else None
 
     async def fail_orphaned_conversation_runs(
@@ -2220,12 +2211,14 @@ class PostgreSQLDatabase(
         run_id: str,
         evaluation_key: str,
         payload: JsonObject,
+        *,
+        session: AsyncSession | None = None,
     ) -> None:
         """Atomically record one keyed guardrail outcome."""
         try:
-            async with self.async_session_factory() as session:
-                await _fence_root_run(session, run_id)
-                result = await session.execute(
+            async with write_scope(self, session) as scoped:
+                await _fence_root_run(scoped, run_id)
+                result = await scoped.execute(
                     text(
                         """
                         UPDATE conversation_runs
@@ -2260,9 +2253,8 @@ class PostgreSQLDatabase(
                     },
                 )
                 conversation_id = result.scalar_one_or_none()
-                await session.commit()
-                if conversation_id is not None:
-                    await notify_conversation_stream_changed(conversation_id)
+            if conversation_id is not None and session is None:
+                await notify_conversation_stream_changed(conversation_id)
         except SQLAlchemyError as e:
             e.add_note(f"Failed to record guardrail evaluation for run {run_id}")
             raise
@@ -2438,10 +2430,12 @@ class PostgreSQLDatabase(
             raise
 
     # Conversation marker operations
-    async def create_conversation_marker(self, marker: ConversationMarkerData) -> ConversationMarkerData:
+    async def create_conversation_marker(
+        self, marker: ConversationMarkerData, *, session: AsyncSession | None = None
+    ) -> ConversationMarkerData:
         """Create a conversation marker."""
         try:
-            async with self.async_session_factory() as session:
+            async with write_scope(self, session) as scoped:
                 db_marker = ConversationMarker(
                     id=marker.id,
                     conversation_id=marker.conversation_id,
@@ -2455,10 +2449,11 @@ class PostgreSQLDatabase(
                     updated_at=marker.updated_at,
                     resolved_at=marker.resolved_at,
                 )
-                session.add(db_marker)
-                await session.commit()
+                scoped.add(db_marker)
+                await scoped.flush()
+            if session is None:
                 await notify_conversation_stream_changed(marker.conversation_id)
-                return self._conversation_marker_to_data(db_marker)
+            return self._conversation_marker_to_data(db_marker)
         except SQLAlchemyError as e:
             e.add_note(f"Failed to create conversation marker {marker.id}")
             raise
@@ -2479,11 +2474,13 @@ class PostgreSQLDatabase(
         self,
         marker_id: str,
         updates: Mapping[str, object],
+        *,
+        session: AsyncSession | None = None,
     ) -> ConversationMarkerData | None:
         """Update a conversation marker."""
         try:
-            async with self.async_session_factory() as session:
-                db_marker = await session.get(ConversationMarker, marker_id)
+            async with write_scope(self, session) as scoped:
+                db_marker = await scoped.get(ConversationMarker, marker_id)
                 if not db_marker:
                     return None
 
@@ -2493,19 +2490,21 @@ class PostgreSQLDatabase(
                 db_marker.updated_at = utc_now_aware()
                 if typing_cast(str, db_marker.state) == "resolved" and db_marker.resolved_at is None:
                     db_marker.resolved_at = db_marker.updated_at
-
-                await session.commit()
+                await scoped.flush()
+            if session is None:
                 await notify_conversation_stream_changed(db_marker.conversation_id)
-                return self._conversation_marker_to_data(db_marker)
+            return self._conversation_marker_to_data(db_marker)
         except SQLAlchemyError as e:
             e.add_note(f"Failed to update conversation marker {marker_id}")
             raise
 
-    async def resolve_conversation_marker(self, marker_id: str) -> ConversationMarkerData | None:
+    async def resolve_conversation_marker(
+        self, marker_id: str, *, session: AsyncSession | None = None
+    ) -> ConversationMarkerData | None:
         """Resolve a conversation marker."""
         now = utc_now_aware()
-        async with self.async_session_factory() as session, session.begin():
-            await session.execute(
+        async with write_scope(self, session) as scoped:
+            await scoped.execute(
                 select(GoalRun.id)
                 .join(
                     ConversationMarker,
@@ -2517,7 +2516,7 @@ class PostgreSQLDatabase(
                 .where(ConversationMarker.id == marker_id)
                 .with_for_update(of=GoalRun)
             )
-            result = await session.execute(
+            result = await scoped.execute(
                 select(ConversationMarker).where(ConversationMarker.id == marker_id).with_for_update()
             )
             marker = result.scalar_one_or_none()
@@ -2526,8 +2525,9 @@ class PostgreSQLDatabase(
             marker.state = "resolved"
             marker.updated_at = now
             marker.resolved_at = now
-            await self._clear_goal_attention_reminders_in_session(session, [marker])
-        await notify_conversation_stream_changed(marker.conversation_id)
+            await self._clear_goal_attention_reminders_in_session(scoped, [marker])
+        if session is None:
+            await notify_conversation_stream_changed(marker.conversation_id)
         return self._conversation_marker_to_data(marker)
 
     async def resolve_conversation_attention_markers(
@@ -2536,11 +2536,12 @@ class PostgreSQLDatabase(
         conversation_id: str,
         user_id: str,
         marker_ids: Sequence[str],
+        session: AsyncSession | None = None,
     ) -> list[ConversationMarkerData] | None:
         """Validate and resolve an attention-marker batch atomically."""
         now = utc_now_aware()
-        async with self.async_session_factory() as session, session.begin():
-            await session.execute(
+        async with write_scope(self, session) as scoped:
+            await scoped.execute(
                 select(GoalRun.id)
                 .join(
                     ConversationMarker,
@@ -2553,7 +2554,7 @@ class PostgreSQLDatabase(
                 .order_by(GoalRun.id)
                 .with_for_update(of=GoalRun)
             )
-            result = await session.execute(
+            result = await scoped.execute(
                 select(ConversationMarker)
                 .where(ConversationMarker.id.in_(marker_ids))
                 .order_by(ConversationMarker.id)
@@ -2573,8 +2574,9 @@ class PostgreSQLDatabase(
                 marker.state = "resolved"
                 marker.updated_at = now
                 marker.resolved_at = now
-            await self._clear_goal_attention_reminders_in_session(session, markers)
-        await notify_conversation_stream_changed(conversation_id)
+            await self._clear_goal_attention_reminders_in_session(scoped, markers)
+        if session is None:
+            await notify_conversation_stream_changed(conversation_id)
         return [self._conversation_marker_to_data(marker) for marker in markers]
 
     @staticmethod
@@ -2779,13 +2781,12 @@ class PostgreSQLDatabase(
         """
         changed_conversations: set[str] = set()
         try:
-            async with self.async_session_factory() as session:
+            async with write_scope(self, None) as owned:
                 row, changed_conversations = await self.update_artifact_type_in_session(
-                    session, artifact_id, artifact_type, review_marker_projection_factory, **artifact_updates
+                    owned, artifact_id, artifact_type, review_marker_projection_factory, **artifact_updates
                 )
                 if row is None:
                     return None
-                await session.commit()
         except SQLAlchemyError as e:
             e.add_note(f"Failed to update artifact {artifact_id!r} with review projection")
             raise
@@ -2810,11 +2811,10 @@ class PostgreSQLDatabase(
     ) -> bool:
         """Archive a type and resolve its active review markers atomically."""
         try:
-            async with self.async_session_factory() as session:
+            async with write_scope(self, None) as owned:
                 archived, conversation_ids = await self.archive_artifact_type_in_session(
-                    session, artifact_id, artifact_type
+                    owned, artifact_id, artifact_type
                 )
-                await session.commit()
         except SQLAlchemyError as e:
             e.add_note(f"Failed to archive artifact {artifact_id!r}")
             raise
@@ -3145,9 +3145,8 @@ class PostgreSQLDatabase(
         artifact_id: str,
         projection: ArtifactPersistenceProjection,
     ) -> tuple[ArtifactInstance | None, ArtifactReviewMarkerProjector | None]:
-        # Archival gates creation, while existing instances remain readable and
-        # retain their interaction state (including viewed). Keep the same
-        # locked catalog-version check for these updates.
+        # Archival gates creation only: existing instances keep their interaction state (including viewed) and
+        # their updates keep the same locked catalog-version check.
         projector = await self._lock_artifact_review_marker_projection(session, projection, include_archived=True)
         result = await session.execute(
             select(ArtifactInstance).where(ArtifactInstance.id == artifact_id).with_for_update()
@@ -3341,14 +3340,15 @@ class PostgreSQLDatabase(
         system_events: Sequence[JsonObject],
         *,
         review_marker_projection: ArtifactPersistenceProjection,
+        session: AsyncSession | None = None,
     ) -> ArtifactData:
         """Create an artifact and its deterministic replay context in one transaction."""
         if artifact.artifact_type != review_marker_projection.artifact_type:
             raise ValueError("Artifact type does not match its review marker projection")
         try:
-            async with self.async_session_factory() as session:
+            async with write_scope(self, session) as scoped:
                 review_marker_projector = await self._lock_artifact_review_marker_projection(
-                    session,
+                    scoped,
                     review_marker_projection,
                 )
                 draft = artifact.draft
@@ -3357,7 +3357,7 @@ class PostgreSQLDatabase(
                         raise ValueError("A draft artifact has no replay context until it is published")
                     if draft.of_artifact_id is not None:
                         raise ValueError("Draft revisions are forked from their published artifact")
-                    await self._fence_artifact_draft_writer(session, artifact.conversation_id)
+                    await self._fence_artifact_draft_writer(scoped, artifact.conversation_id)
                 db_artifact = ArtifactInstance(
                     id=artifact.id,
                     conversation_id=artifact.conversation_id,
@@ -3369,23 +3369,22 @@ class PostgreSQLDatabase(
                     draft_owner_call_id=draft.owner_call_id if draft is not None else None,
                     draft_publisher_call_id=draft.publisher_call_id if draft is not None else None,
                 )
-                session.add(db_artifact)
+                scoped.add(db_artifact)
                 await self._upsert_system_events_or_bump_conversation_activity(
-                    session,
+                    scoped,
                     conversation_id=artifact.conversation_id,
                     system_events=system_events,
                 )
-                await session.flush()
+                await scoped.flush()
                 created = self._artifact_to_data(db_artifact)
                 marker_changed = await self._project_artifact_review_marker(
-                    session,
+                    scoped,
                     created,
                     review_marker_projector,
                 )
-                await session.commit()
-                if marker_changed:
-                    await notify_conversation_stream_changed(artifact.conversation_id)
-                return created
+            if marker_changed and session is None:
+                await notify_conversation_stream_changed(artifact.conversation_id)
+            return created
 
         except SQLAlchemyError as e:
             e.add_note(f"Failed to create artifact and system events {artifact.id}")
@@ -3487,18 +3486,18 @@ class PostgreSQLDatabase(
             e.add_note(f"Failed to count artifacts for user {user_id}")
             raise
 
-    async def delete_artifact(self, artifact_id: str) -> bool:
+    async def delete_artifact(self, artifact_id: str, *, session: AsyncSession | None = None) -> bool:
         """Delete an artifact and its review marker in one transaction."""
         try:
-            async with self.async_session_factory() as session, session.begin():
-                result = await session.execute(
+            async with write_scope(self, session) as scoped:
+                result = await scoped.execute(
                     select(ArtifactInstance).where(ArtifactInstance.id == artifact_id).with_for_update()
                 )
                 artifact = result.scalar_one_or_none()
                 if artifact is None:
                     return False
                 conversation_id = typing_cast(str, artifact.conversation_id)
-                await session.execute(
+                await scoped.execute(
                     delete(ConversationMarker).where(
                         ConversationMarker.conversation_id == artifact.conversation_id,
                         ConversationMarker.kind == "needs_review",
@@ -3506,8 +3505,9 @@ class PostgreSQLDatabase(
                         ConversationMarker.source_id == artifact_id,
                     )
                 )
-                await session.delete(artifact)
-            await notify_conversation_stream_changed(conversation_id)
+                await scoped.delete(artifact)
+            if session is None:
+                await notify_conversation_stream_changed(conversation_id)
             return True
         except SQLAlchemyError as e:
             e.add_note(f"Failed to delete artifact {artifact_id}")
@@ -3519,6 +3519,7 @@ class PostgreSQLDatabase(
         state: JsonObject,
         *,
         review_marker_projection: ArtifactPersistenceProjection,
+        session: AsyncSession | None = None,
     ) -> ArtifactData | None:
         """Update an artifact's state (user interaction state like sent, cancelled, etc.)."""
         try:
@@ -3526,6 +3527,7 @@ class PostgreSQLDatabase(
                 artifact_id,
                 state,
                 review_marker_projection=review_marker_projection,
+                session=session,
             )
             return artifact
 
@@ -3542,12 +3544,13 @@ class PostgreSQLDatabase(
         expected_content: JsonObject | None = None,
         required_approval_dispatch_job_id: str | None = None,
         review_marker_projection: ArtifactPersistenceProjection,
+        session: AsyncSession | None = None,
     ) -> tuple[ArtifactData | None, JsonObject, bool]:
         """Update artifact state under lock only if expected current state values still match."""
         try:
-            async with self.async_session_factory() as session:
+            async with write_scope(self, session) as scoped:
                 db_artifact, review_marker_projector = await self._lock_artifact_for_review_projection(
-                    session,
+                    scoped,
                     artifact_id,
                     review_marker_projection,
                 )
@@ -3559,7 +3562,7 @@ class PostgreSQLDatabase(
                 if required_approval_dispatch_job_id is not None:
                     if not isinstance(review_marker_projection, ApprovalArtifactPersistenceProjection):
                         raise ValueError("A required approval dispatch belongs only to an approval projection")
-                    active_dispatch = await session.scalar(
+                    active_dispatch = await scoped.scalar(
                         select(ApprovalDispatchWait.protocol)
                         .join(BatchJob, ApprovalDispatchWait.job_id == BatchJob.id)
                         .where(
@@ -3578,7 +3581,7 @@ class PostgreSQLDatabase(
                     if active_dispatch == "foreground_v1":
                         from framework.services.approval_dispatch_waits import foreground_dispatch_run_query
 
-                        live_run = await session.scalar(
+                        live_run = await scoped.scalar(
                             foreground_dispatch_run_query(required_approval_dispatch_job_id).with_for_update(
                                 read=True, of=(ConversationRun, ForegroundApprovalCheckpoint)
                             )
@@ -3602,27 +3605,25 @@ class PostgreSQLDatabase(
                 db_artifact.state = next_state
                 flag_modified(db_artifact, "state")
                 db_artifact.updated_at = utc_now_aware()
-                await self._bump_conversation_activity_for_artifact(session, db_artifact.conversation_id)
+                await self._bump_conversation_activity_for_artifact(scoped, db_artifact.conversation_id)
                 updated_artifact = self._artifact_to_data(db_artifact)
                 marker_changed = await self._project_artifact_review_marker(
-                    session,
+                    scoped,
                     updated_artifact,
                     review_marker_projector,
                 )
                 approval_marker_changed = await self._project_terminal_approval_marker(
-                    session,
+                    scoped,
                     updated_artifact,
                     review_marker_projection,
                 )
-
-                await session.commit()
-                if (
-                    marker_changed
-                    or approval_marker_changed
-                    or isinstance(review_marker_projection, ApprovalArtifactPersistenceProjection)
-                ):
-                    await notify_conversation_stream_changed(updated_artifact.conversation_id)
-                return updated_artifact, previous_state, True
+            if session is None and (
+                marker_changed
+                or approval_marker_changed
+                or isinstance(review_marker_projection, ApprovalArtifactPersistenceProjection)
+            ):
+                await notify_conversation_stream_changed(updated_artifact.conversation_id)
+            return updated_artifact, previous_state, True
 
         except SQLAlchemyError as e:
             e.add_note(f"Failed to conditionally update artifact state {artifact_id}")
@@ -3634,10 +3635,11 @@ class PostgreSQLDatabase(
         state: dict[str, Any],
         *,
         review_marker_projection: ArtifactPersistenceProjection,
+        session: AsyncSession | None = None,
     ) -> tuple[ArtifactData | None, dict[str, Any]]:
-        async with self.async_session_factory() as session:
+        async with write_scope(self, session) as scoped:
             db_artifact, review_marker_projector = await self._lock_artifact_for_review_projection(
-                session,
+                scoped,
                 artifact_id,
                 review_marker_projection,
             )
@@ -3658,18 +3660,16 @@ class PostgreSQLDatabase(
             db_artifact.state = next_state
             flag_modified(db_artifact, "state")
             db_artifact.updated_at = utc_now_aware()  # ArtifactInstance.updated_at is TIMESTAMPTZ
-            await self._bump_conversation_activity_for_artifact(session, db_artifact.conversation_id)
+            await self._bump_conversation_activity_for_artifact(scoped, db_artifact.conversation_id)
             updated_artifact = self._artifact_to_data(db_artifact)
             marker_changed = await self._project_artifact_review_marker(
-                session,
+                scoped,
                 updated_artifact,
                 review_marker_projector,
             )
-
-            await session.commit()
-            if marker_changed:
-                await notify_conversation_stream_changed(updated_artifact.conversation_id)
-            return updated_artifact, previous_state
+        if marker_changed and session is None:
+            await notify_conversation_stream_changed(updated_artifact.conversation_id)
+        return updated_artifact, previous_state
 
     async def update_artifact_state_and_system_events(
         self,
@@ -3683,12 +3683,13 @@ class PostgreSQLDatabase(
         ]
         | None = None,
         review_marker_projection: ArtifactReviewMarkerProjection,
+        session: AsyncSession | None = None,
     ) -> tuple[ArtifactData | None, JsonObject]:
         """Update artifact state and upsert deterministic system-event parts atomically."""
         try:
-            async with self.async_session_factory() as session:
+            async with write_scope(self, session) as scoped:
                 db_artifact, review_marker_projector = await self._lock_artifact_for_review_projection(
-                    session,
+                    scoped,
                     artifact_id,
                     review_marker_projection,
                 )
@@ -3719,26 +3720,24 @@ class PostgreSQLDatabase(
 
                 if state_changed:
                     await self._upsert_system_events_or_bump_conversation_activity(
-                        session,
+                        scoped,
                         conversation_id=updated_artifact.conversation_id,
                         system_events=resolved_system_events,
                     )
                 elif resolved_system_events:
                     await self._upsert_system_event_parts(
-                        session,
+                        scoped,
                         conversation_id=updated_artifact.conversation_id,
                         system_events=resolved_system_events,
                     )
                 marker_changed = await self._project_artifact_review_marker(
-                    session,
+                    scoped,
                     updated_artifact,
                     review_marker_projector,
                 )
-
-                await session.commit()
-                if conversation_changed or marker_changed:
-                    await notify_conversation_stream_changed(updated_artifact.conversation_id)
-                return updated_artifact, previous_state
+            if (conversation_changed or marker_changed) and session is None:
+                await notify_conversation_stream_changed(updated_artifact.conversation_id)
+            return updated_artifact, previous_state
 
         except SQLAlchemyError as e:
             e.add_note(f"Failed to update artifact state and system events {artifact_id}")
@@ -3758,12 +3757,13 @@ class PostgreSQLDatabase(
         ]
         | None = None,
         review_marker_projection: ArtifactReviewMarkerProjection,
+        session: AsyncSession | None = None,
     ) -> tuple[ArtifactData | None, JsonObject, bool]:
         """Update artifact state and upsert deterministic system-event parts atomically if state matches."""
         try:
-            async with self.async_session_factory() as session:
+            async with write_scope(self, session) as scoped:
                 db_artifact, review_marker_projector = await self._lock_artifact_for_review_projection(
-                    session,
+                    scoped,
                     artifact_id,
                     review_marker_projection,
                 )
@@ -3801,26 +3801,24 @@ class PostgreSQLDatabase(
 
                 if state_changed:
                     await self._upsert_system_events_or_bump_conversation_activity(
-                        session,
+                        scoped,
                         conversation_id=updated_artifact.conversation_id,
                         system_events=resolved_system_events,
                     )
                 elif resolved_system_events:
                     await self._upsert_system_event_parts(
-                        session,
+                        scoped,
                         conversation_id=updated_artifact.conversation_id,
                         system_events=resolved_system_events,
                     )
                 marker_changed = await self._project_artifact_review_marker(
-                    session,
+                    scoped,
                     updated_artifact,
                     review_marker_projector,
                 )
-
-                await session.commit()
-                if conversation_changed or marker_changed:
-                    await notify_conversation_stream_changed(updated_artifact.conversation_id)
-                return updated_artifact, previous_state, True
+            if (conversation_changed or marker_changed) and session is None:
+                await notify_conversation_stream_changed(updated_artifact.conversation_id)
+            return updated_artifact, previous_state, True
 
         except SQLAlchemyError as e:
             e.add_note(f"Failed to conditionally update artifact state and system events {artifact_id}")
@@ -3845,12 +3843,13 @@ class PostgreSQLDatabase(
         bump_conversation_activity: bool = True,
         *,
         review_marker_projection: ArtifactPersistenceProjection,
+        session: AsyncSession | None = None,
     ) -> ArtifactData | None:
         """Update an artifact's content (agent updating an existing artifact)."""
         try:
-            async with self.async_session_factory() as session:
+            async with write_scope(self, session) as scoped:
                 db_artifact, review_marker_projector = await self._lock_artifact_for_review_projection(
-                    session,
+                    scoped,
                     artifact_id,
                     review_marker_projection,
                 )
@@ -3877,18 +3876,16 @@ class PostgreSQLDatabase(
                 db_artifact.updated_by_part_id = updated_by_part_id
                 db_artifact.updated_at = utc_now_aware()  # ArtifactInstance.updated_at is TIMESTAMPTZ
                 if bump_conversation_activity:
-                    await self._bump_conversation_activity_for_artifact(session, db_artifact.conversation_id)
+                    await self._bump_conversation_activity_for_artifact(scoped, db_artifact.conversation_id)
                 updated_artifact = self._artifact_to_data(db_artifact)
                 marker_changed = await self._project_artifact_review_marker(
-                    session,
+                    scoped,
                     updated_artifact,
                     review_marker_projector,
                 )
-
-                await session.commit()
-                if marker_changed:
-                    await notify_conversation_stream_changed(updated_artifact.conversation_id)
-                return updated_artifact
+            if marker_changed and session is None:
+                await notify_conversation_stream_changed(updated_artifact.conversation_id)
+            return updated_artifact
 
         except SQLAlchemyError as e:
             e.add_note(f"Failed to update artifact content {artifact_id}")
@@ -3910,12 +3907,13 @@ class PostgreSQLDatabase(
         ]
         | None = None,
         review_marker_projection: ArtifactReviewMarkerProjection,
+        session: AsyncSession | None = None,
     ) -> ArtifactData | None:
         """Update artifact content and upsert deterministic system-event parts atomically."""
         try:
-            async with self.async_session_factory() as session:
+            async with write_scope(self, session) as scoped:
                 db_artifact, review_marker_projector = await self._lock_artifact_for_review_projection(
-                    session,
+                    scoped,
                     artifact_id,
                     review_marker_projection,
                 )
@@ -3950,26 +3948,24 @@ class PostgreSQLDatabase(
 
                 if content_changed:
                     await self._upsert_system_events_or_bump_conversation_activity(
-                        session,
+                        scoped,
                         conversation_id=updated_artifact.conversation_id,
                         system_events=resolved_system_events,
                     )
                 elif resolved_system_events:
                     await self._upsert_system_event_parts(
-                        session,
+                        scoped,
                         conversation_id=updated_artifact.conversation_id,
                         system_events=resolved_system_events,
                     )
                 marker_changed = await self._project_artifact_review_marker(
-                    session,
+                    scoped,
                     updated_artifact,
                     review_marker_projector,
                 )
-
-                await session.commit()
-                if marker_changed:
-                    await notify_conversation_stream_changed(updated_artifact.conversation_id)
-                return updated_artifact
+            if marker_changed and session is None:
+                await notify_conversation_stream_changed(updated_artifact.conversation_id)
+            return updated_artifact
 
         except SQLAlchemyError as e:
             e.add_note(f"Failed to update artifact content and system events {artifact_id}")
@@ -4008,6 +4004,7 @@ class PostgreSQLDatabase(
         review_marker_projection: ArtifactPersistenceProjection,
         published_draft_revision_id: str | None = None,
         selected_draft: ArtifactData | None = None,
+        session: AsyncSession | None = None,
     ) -> ArtifactData | None:
         """Update artifact content/state and upsert deterministic system-event parts atomically.
 
@@ -4028,11 +4025,11 @@ class PostgreSQLDatabase(
         if published_draft_revision_id is not None and expected_content_hash is None:
             raise ValueError("Publishing a draft revision requires the hash it was based on")
         try:
-            async with self.async_session_factory() as session:
+            async with write_scope(self, session) as scoped:
                 if selected_draft is not None:
-                    await self._fence_artifact_draft_writer(session, selected_draft.conversation_id)
+                    await self._fence_artifact_draft_writer(scoped, selected_draft.conversation_id)
                 db_artifact, review_marker_projector = await self._lock_artifact_for_review_projection(
-                    session,
+                    scoped,
                     artifact_id,
                     review_marker_projection,
                 )
@@ -4043,7 +4040,7 @@ class PostgreSQLDatabase(
                 if selected_draft is not None:
                     if db_artifact.draft_owner_call_id is not None:
                         raise ValueError(f"Artifact {artifact_id!r} is a draft, not a published artifact")
-                    revision = await session.scalar(
+                    revision = await scoped.scalar(
                         select(ArtifactInstance)
                         .where(ArtifactInstance.id == published_draft_revision_id)
                         .with_for_update()
@@ -4084,23 +4081,23 @@ class PostgreSQLDatabase(
 
                 if content_changed or state_changed:
                     await self._upsert_system_events_or_bump_conversation_activity(
-                        session,
+                        scoped,
                         conversation_id=updated_artifact.conversation_id,
                         system_events=resolved_system_events,
                     )
                 elif resolved_system_events:
                     await self._upsert_system_event_parts(
-                        session,
+                        scoped,
                         conversation_id=updated_artifact.conversation_id,
                         system_events=resolved_system_events,
                     )
                 marker_changed = await self._project_artifact_review_marker(
-                    session,
+                    scoped,
                     updated_artifact,
                     review_marker_projector,
                 )
                 if published_draft_revision_id is not None:
-                    rebased = await session.execute(
+                    rebased = await scoped.execute(
                         text(
                             "UPDATE artifact_instances SET draft_base_content_hash = :published_hash "
                             "WHERE id = :draft_id AND draft_of_artifact_id = :artifact_id "
@@ -4117,10 +4114,9 @@ class PostgreSQLDatabase(
                         raise ArtifactContentConflict(
                             f"Draft revision {published_draft_revision_id!r} was published concurrently"
                         )
-                await session.commit()
-                if conversation_changed or marker_changed:
-                    await notify_conversation_stream_changed(updated_artifact.conversation_id)
-                return updated_artifact
+            if (conversation_changed or marker_changed) and session is None:
+                await notify_conversation_stream_changed(updated_artifact.conversation_id)
+            return updated_artifact
 
         except SQLAlchemyError as e:
             e.add_note(f"Failed to update artifact content/state and system events {artifact_id}")
@@ -4184,14 +4180,15 @@ class PostgreSQLDatabase(
         selected_draft: ArtifactData,
         system_event_builder: Callable[[ArtifactData], Awaitable[Sequence[JsonObject]]],
         review_marker_projection: ArtifactPersistenceProjection,
+        session: AsyncSession | None = None,
     ) -> ArtifactData:
         """Make a root-presentable new-artifact draft visible, writing the replay context it withheld."""
-        async with self.async_session_factory() as session:
+        async with write_scope(self, session) as scoped:
             if selected_draft.id != artifact_id:
                 raise ValueError("Selected draft id does not match the publication target")
-            await self._fence_artifact_draft_writer(session, selected_draft.conversation_id)
+            await self._fence_artifact_draft_writer(scoped, selected_draft.conversation_id)
             db_artifact, review_marker_projector = await self._lock_artifact_for_review_projection(
-                session, artifact_id, review_marker_projection
+                scoped, artifact_id, review_marker_projection
             )
             if db_artifact is None:
                 raise ArtifactContentConflict(f"Selected draft {artifact_id!r} no longer exists")
@@ -4209,13 +4206,13 @@ class PostgreSQLDatabase(
             db_artifact.draft_publisher_call_id = None
             published = self._artifact_to_data(db_artifact)
             await self._upsert_system_events_or_bump_conversation_activity(
-                session,
+                scoped,
                 conversation_id=conversation_id,
                 system_events=await system_event_builder(published),
             )
-            await self._project_artifact_review_marker(session, published, review_marker_projector)
-            await session.commit()
-        await notify_conversation_stream_changed(conversation_id)
+            await self._project_artifact_review_marker(scoped, published, review_marker_projector)
+        if session is None:
+            await notify_conversation_stream_changed(conversation_id)
         return published
 
     async def promote_artifact_draft(
@@ -4378,14 +4375,15 @@ class PostgreSQLDatabase(
         review_marker_projection: ArtifactReviewMarkerProjection,
         expected_updated_at: str | None = None,
         outbox_intent: tuple[str, JsonObject] | None = None,
+        session: AsyncSession | None = None,
     ) -> bool:
         """Persist an artifact action against the catalog policy loaded by its caller."""
         from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
 
         outbox_id: str | None = None
-        async with self.async_session_factory() as session, session.begin():
+        async with write_scope(self, session) as scoped:
             db_artifact, review_marker_projector = await self._lock_artifact_for_review_projection(
-                session,
+                scoped,
                 artifact_id,
                 review_marker_projection,
             )
@@ -4399,7 +4397,7 @@ class PostgreSQLDatabase(
             if not isinstance(part_id, str) or not part_id:
                 raise ValueError("Artifact action system event requires a non-empty part_id")
             prefix = f"ctx_action_{artifact_id}_{action_name}_"
-            count_result = await session.execute(
+            count_result = await scoped.execute(
                 text(
                     """
                     SELECT
@@ -4433,20 +4431,22 @@ class PostgreSQLDatabase(
                     f"for artifact {artifact_id}."
                 )
             await self._upsert_system_event_parts(
-                session,
+                scoped,
                 conversation_id=conversation_id,
                 system_events=(system_event,),
             )
             if outbox_intent is not None:
-                outbox_id = await enqueue_outbox_in_session(session, outbox_intent[0], outbox_intent[1])
+                outbox_id = await enqueue_outbox_in_session(scoped, outbox_intent[0], outbox_intent[1])
             if action_name in review_marker_projection.review_resolves_on:
                 artifact = self._artifact_to_data(db_artifact)
                 artifact = artifact.model_copy(update={"state": {**artifact.state, action_name: True}})
                 await self._project_artifact_review_marker(
-                    session,
+                    scoped,
                     artifact,
                     review_marker_projector,
                 )
+        if session is not None:  # the caller's commit owns the outbox wake and the stream wake
+            return True
         if outbox_id is not None and outbox_intent is not None:
             try:
                 schedule_outbox_apply(outbox_id, outbox_intent[0], outbox_intent[1])
@@ -4614,8 +4614,7 @@ class PostgreSQLDatabase(
         replace_existing_composition: bool = False,
     ) -> int:
         """Create or converge an agent's prompt snapshot in one transaction."""
-        # Bootstrap can run concurrently on several service instances. Lock the
-        # stable parent row so only one transaction can observe a missing seed.
+        # Concurrent bootstraps lock the stable parent row, so only one transaction can observe a missing seed.
         await session.execute(select(Agent.id).where(Agent.id == agent_id).with_for_update())
         config_result = await session.execute(
             select(PromptConfig).where(
@@ -4930,9 +4929,8 @@ class PostgreSQLDatabase(
                         continue
 
                     if row is None:
-                        # First-time shadow creation: a client that CASes on
-                        # the catalog sees the shared row's revision, so that
-                        # revision is as valid as no expectation at all.
+                        # First-time shadow creation: a client that CASes on the catalog sees the shared
+                        # row's revision, so that revision is as valid as no expectation at all.
                         if mutation_revision is not None:
                             shared_revision = shared_revisions.get(block_id)
                             if mutation_revision != shared_revision:

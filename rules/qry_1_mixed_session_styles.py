@@ -8,7 +8,7 @@ from rules.engine.api import PRODUCTION, Rule, Visitor
 RULE = Rule(
     id="QRY-1/mixed-session-styles",
     title="module mixes session styles",
-    mode="ratchet",
+    mode="block",
     detector=Visitor(_qry.mixed_session_styles),
     scope=PRODUCTION.but(
         # The session machinery opens raw sessions by design; db_session.py defines session_scope/write_scope and

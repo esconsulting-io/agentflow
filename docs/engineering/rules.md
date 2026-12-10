@@ -99,8 +99,8 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [ORG-2/re-export-shim](#org_2_re_export_shim) | re-export shim outside the public API | ratchet | visitor |
 | [ORG-2/retry-after-parser](#org_2_retry_after_parser) | Retry-After header parsed outside the shared parser | block | visitor |
 | [ORG-2/services-files](#org_2_services_files) | new module under framework/services | ratchet | script |
-| [QRY-1/mixed-session-styles](#qry_1_mixed_session_styles) | module mixes session styles | ratchet | visitor |
-| [QRY-1/session-open](#qry_1_session_open) | function opens its own session | ratchet | visitor |
+| [QRY-1/mixed-session-styles](#qry_1_mixed_session_styles) | module mixes session styles | block | visitor |
+| [QRY-1/session-open](#qry_1_session_open) | function opens its own session | block | visitor |
 | [QRY-3/db-timeout-literal](#qry_3_db_timeout_literal) | hand-set database timeout | block | visitor |
 | [QRY-3/hnsw-without-timeout](#qry_3_hnsw_without_timeout) | hnsw search without a statement bound | block | visitor |
 | [QRY-3/slow-work-under-lock](#qry_3_slow_work_under_lock) | remote or CPU-heavy work while holding a row lock | block | visitor |
@@ -4645,10 +4645,10 @@ def by_keyword(response) -> float | None:
 
 ## QRY-1/mixed-session-styles: module mixes session styles
 
-- Mode: ratchet
+- Mode: block
 - Detector: visitor in `rules/qry_1_mixed_session_styles.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/connection.py, framework/database/tenant_registry.py, framework/utils/db_session.py, framework/database/bounded_transaction.py
-- Waiver: `# allow[QRY-1/mixed-session-styles:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Waiver: `# allow[QRY-1/mixed-session-styles:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: A half-converted module reads as converted while some of its functions still take their own checkout.
 - Fix: Finish the module: once it calls any of `session_scope`, `write_scope`, `tenant_session_scope` or `tenant_write_scope`, every data-access function takes `session` and opens through those helpers (reads through `session_scope`, writes through `write_scope`); raw opens stay only in boundary functions.
 - Good example in the tree: `framework/utils/db_session.py:1`
@@ -4765,10 +4765,10 @@ async def load_tenant(row_id):
 
 ## QRY-1/session-open: function opens its own session
 
-- Mode: ratchet
+- Mode: block
 - Detector: visitor in `rules/qry_1_session_open.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/connection.py, framework/database/tenant_registry.py, framework/utils/db_session.py, framework/database/bounded_transaction.py
-- Waiver: `# allow[QRY-1/session-open:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Waiver: `# allow[QRY-1/session-open:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: A helper that opens its own session cannot join its caller's transaction: composing N of them costs N pool checkouts and N admission permits, and nesting them deadlocks tenant admission under load.
 - Fix: Take `session: AsyncSession | None = None` and open through `session_scope(db, session)` for reads or `write_scope(db, session)` for writes (`tenant_session_scope` / `tenant_write_scope` where the code uses `get_async_session`), so callers can pass the session they already hold. A joined write never commits: the caller owns the transaction. Only boundary code (endpoints, workers, the turn orchestrator) opens a session for others.
 - Good example in the tree: `framework/utils/db_session.py:1`

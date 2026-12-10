@@ -8,7 +8,7 @@ from rules.engine.api import PRODUCTION, Rule, Visitor
 RULE = Rule(
     id="QRY-1/session-open",
     title="function opens its own session",
-    mode="ratchet",
+    mode="block",
     detector=Visitor(_qry.session_open),
     scope=PRODUCTION.but(
         # The session machinery opens raw sessions by design.

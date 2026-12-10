@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import json
@@ -1079,6 +1080,7 @@ class _FakeSession:
     def __init__(self, artifact: Any) -> None:
         self.artifact = artifact
         self.committed = False
+        self.statements: list[str] = []
 
     async def __aenter__(self) -> _FakeSession:
         return self
@@ -1087,6 +1089,7 @@ class _FakeSession:
         return None
 
     async def execute(self, stmt: object, *args: object, **_kwargs: object) -> _ScalarResult:
+        self.statements.append(str(stmt))
         # The catalog-version lock reads the artifact type's catalog ``updated_at``. Every catalog
         # type here is at the version the module's projections were built against; approval
         # requests have no catalog row.
@@ -1099,6 +1102,16 @@ class _FakeSession:
 
     async def commit(self) -> None:
         self.committed = True
+
+    def wrote_nothing(self) -> bool:
+        """No DML ran, so the owned transaction committed (if at all) without a change."""
+        return not any(statement.lstrip().startswith(("UPDATE", "INSERT", "DELETE")) for statement in self.statements)
+
+    @asynccontextmanager
+    async def begin(self) -> AsyncIterator[None]:
+        """``AsyncSession.begin()``: commit on a clean exit; a raise skips the commit (rollback)."""
+        yield
+        await self.commit()
 
 
 class _ActionCountResult:
@@ -1717,7 +1730,7 @@ async def test_postgres_conditional_state_update_rejects_changed_reviewed_conten
     assert artifact is not None
     assert artifact.content == {"record_id": "acct-2"}
     assert db_artifact.state == {"applying": False}
-    assert session.committed is False
+    assert session.wrote_nothing()
 
 
 async def test_postgres_conditional_state_update_uses_strict_json_identity() -> None:
@@ -1743,7 +1756,7 @@ async def test_postgres_conditional_state_update_uses_strict_json_identity() -> 
     assert artifact is not None
     assert previous == {"applying": False}
     assert updated is False
-    assert session.committed is False
+    assert session.wrote_nothing()
 
 
 async def test_postgres_conditional_state_update_uses_strict_state_identity() -> None:
@@ -1769,7 +1782,7 @@ async def test_postgres_conditional_state_update_uses_strict_state_identity() ->
     assert artifact is not None
     assert previous == {"applying": 1}
     assert updated is False
-    assert session.committed is False
+    assert session.wrote_nothing()
 
 
 async def test_postgres_content_update_appends_explicit_system_events_to_builder_events(

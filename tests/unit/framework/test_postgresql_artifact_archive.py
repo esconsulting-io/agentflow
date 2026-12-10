@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock
 
 import pytest
@@ -49,6 +51,12 @@ class _FakeSession:
 
     async def commit(self) -> None:
         self.commit_count += 1
+
+    @asynccontextmanager
+    async def begin(self) -> AsyncIterator[None]:
+        """``AsyncSession.begin()``: commit on a clean exit; a raise skips the commit (rollback)."""
+        yield
+        await self.commit()
 
 
 class _FakeSessionFactory:

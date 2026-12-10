@@ -63,7 +63,7 @@ from framework.streaming.conversation_stream_notifications import (
     notify_conversation_streams_changed,
 )
 from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.db_session import session_scope
+from framework.utils.db_session import session_scope, write_scope
 from framework.workflow_output import WORKFLOW_OUTPUT_METADATA_KEY
 
 if TYPE_CHECKING:
@@ -365,7 +365,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
             return
 
         try:
-            async with self.async_session_factory() as own_session:
+            async with write_scope(self, None) as own_session:
                 changed = await self._upsert_trace_phase_payloads_in_session(own_session, payloads)
                 conversations = (
                     list(
@@ -380,7 +380,6 @@ class _ConversationPartsMixin(ConversationPartsHost):
                     if changed
                     else []
                 )
-                await own_session.commit()
             if conversations:
                 await notify_conversation_streams_changed(conversations)
         except SQLAlchemyError as exc:
@@ -610,7 +609,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
         try:
             if session is not None:
                 return await self._create_conversation_part_in_session(session, part, commit=False)
-            async with self.async_session_factory() as owned_session:
+            async with session_scope(self, None) as owned_session:
                 created = await self._create_conversation_part_in_session(owned_session, part, commit=True)
             await notify_conversation_stream_changed(part.conversation_id)
             return created
@@ -630,12 +629,17 @@ class _ConversationPartsMixin(ConversationPartsHost):
         self,
         part: ConversationPartData,
         attachment_ids: Sequence[str],
+        *,
+        session: AsyncSession | None = None,
     ) -> ConversationPartData:
-        """Create a conversation part and link uploaded attachments atomically."""
+        """Create a conversation part and link uploaded attachments atomically.
+
+        A caller-supplied session owns the commit, and with it the stream wake.
+        """
         try:
-            async with self.async_session_factory() as session:
-                await _fence_root_turn(session, part.conversation_id)
-                result = await session.execute(
+            async with write_scope(self, session) as scoped:
+                await _fence_root_turn(scoped, part.conversation_id)
+                result = await scoped.execute(
                     select(Attachment).where(Attachment.id.in_(attachment_ids)).with_for_update()
                 )
                 attachments_by_id = {attachment.id: attachment for attachment in result.scalars().all()}
@@ -660,11 +664,11 @@ class _ConversationPartsMixin(ConversationPartsHost):
                     )
 
                 db_part = self._conversation_part_model_from_data(part)
-                session.add(db_part)
-                await self._bump_conversation_activity_for_part(session, part)
+                scoped.add(db_part)
+                await self._bump_conversation_activity_for_part(scoped, part)
                 # The attachment FK targets this row; flush before mutating attachments
                 # so SQLAlchemy cannot emit attachment UPDATEs before the part INSERT.
-                await session.flush()
+                await scoped.flush()
 
                 for attachment_id in attachment_ids:
                     attachment = attachments_by_id[attachment_id]
@@ -672,11 +676,11 @@ class _ConversationPartsMixin(ConversationPartsHost):
                     if attachment.conversation_id is None:
                         attachment.conversation_id = part.conversation_id
 
-                await session.commit()
                 created = self._conversation_part_to_data(db_part)
             # Post-commit, and outside the session, so the pooled connection is
             # already back in the pool before the Redis wake goes out.
-            await notify_conversation_stream_changed(part.conversation_id)
+            if session is None:
+                await notify_conversation_stream_changed(part.conversation_id)
             return created
         except IntegrityError as e:
             logger.debug(f"Integrity error creating conversation part {part.id} with attachments: {type(e).__name__}")
@@ -802,7 +806,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
         try:
             if session is not None:
                 return await _update(session, commit=False)
-            async with self.async_session_factory() as owned_session:
+            async with session_scope(self, None) as owned_session:
                 updated = await _update(owned_session, commit=True)
             # Post-commit, and outside the session, so the pooled connection is
             # already back in the pool before the Redis wake goes out.
@@ -946,7 +950,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
         try:
             if session is not None:
                 return await _complete(session, commit=False)
-            async with self.async_session_factory() as owned_session:
+            async with session_scope(self, None) as owned_session:
                 completed = await _complete(owned_session, commit=True)
             # Post-commit, and outside the session, so the pooled connection is
             # already back in the pool before the Redis wake goes out.
@@ -1172,7 +1176,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
 
                 await require_canonical_tenant_session(session)
                 return await _load_parts(session)
-            async with self.async_session_factory() as owned_session:
+            async with session_scope(self, None) as owned_session:
                 return await _load_parts(owned_session)
         except SQLAlchemyError as e:
             e.add_note(f"Failed to get conversation parts for {conversation_id}")
@@ -1721,20 +1725,11 @@ class _ConversationPartsMixin(ConversationPartsHost):
             statement = statement.where(ConversationPart.conversation_id == conversation_id)
 
         try:
-            if session is not None:
-                db_part = (await session.execute(statement)).scalar_one_or_none()
+            async with session_scope(self, session) as scoped:
+                db_part = (await scoped.execute(statement)).scalar_one_or_none()
                 if db_part is None:
                     return None
-                hydrated = await self._hydrate_trace_phase_payloads(session, [self._conversation_part_to_data(db_part)])
-                return hydrated[0]
-            async with self.async_session_factory() as db_session:
-                db_part = (await db_session.execute(statement)).scalar_one_or_none()
-                if db_part is None:
-                    return None
-                hydrated = await self._hydrate_trace_phase_payloads(
-                    db_session,
-                    [self._conversation_part_to_data(db_part)],
-                )
+                hydrated = await self._hydrate_trace_phase_payloads(scoped, [self._conversation_part_to_data(db_part)])
                 return hydrated[0]
         except SQLAlchemyError as e:
             e.add_note(f"Failed to get conversation part {part_id}")
@@ -1747,6 +1742,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
         *,
         preserve_part_id: str | None = None,
         clear_metadata_keys: Sequence[str] = (),
+        session: AsyncSession | None = None,
     ) -> list[tuple[str, str | None]]:
         """Mark active parts at or above ``from_seq`` as replaced.
 
@@ -1779,12 +1775,12 @@ class _ConversationPartsMixin(ConversationPartsHost):
         now = utc_now_aware()
         try:
             replaced_parts: list[tuple[str, str | None]] = []
-            async with self.async_session_factory() as session, session.begin():
+            async with write_scope(self, session) as scoped:
                 from framework.services.response_write_fences import revoke_response_writers_in_session
 
                 roots = list(
                     (
-                        await session.execute(
+                        await scoped.execute(
                             select(ConversationPart.root_call_id)
                             .where(
                                 ConversationPart.conversation_id == conversation_id,
@@ -1805,10 +1801,10 @@ class _ConversationPartsMixin(ConversationPartsHost):
                     lease.check()
                     if lease.authority.conversation_id != conversation_id:
                         raise ValueError("Truncation belongs to a different root turn")
-                    await fence_root_turn_transaction(session, lease.authority)
+                    await fence_root_turn_transaction(scoped, lease.authority)
                 run_ids = list(
                     (
-                        await session.execute(
+                        await scoped.execute(
                             text("""
                     SELECT r.id FROM conversation_runs r
                     JOIN conversation_parts u ON u.id=r.message_id AND u.conversation_id=r.conversation_id
@@ -1826,7 +1822,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
                     ).scalars()
                 )
                 await revoke_response_writers_in_session(
-                    session,
+                    scoped,
                     conversation_id,
                     root_call_ids=roots,
                     run_ids=run_ids,
@@ -1834,11 +1830,11 @@ class _ConversationPartsMixin(ConversationPartsHost):
                 # Lock the conversations row after the exact retiring scopes.
                 # AND in-flight part inserts on this conversation serialize
                 # against the cascade.
-                await session.execute(
+                await scoped.execute(
                     text("SELECT id FROM conversations WHERE id = :conversation_id FOR UPDATE"),
                     {"conversation_id": conversation_id},
                 )
-                unsettled = await session.scalar(
+                unsettled = await scoped.scalar(
                     text("""
                     SELECT EXISTS (SELECT 1 FROM conversation_parts
                     WHERE conversation_id=:conversation_id AND seq>=:from_seq
@@ -1853,7 +1849,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
                         "An execution in this turn has not settled; "
                         "wait for cancellation or reconcile it before retrying"
                     )
-                result = await session.execute(
+                result = await scoped.execute(
                     text(
                         """
                         UPDATE conversation_parts
@@ -1904,8 +1900,8 @@ class _ConversationPartsMixin(ConversationPartsHost):
                     ]
                     set_clauses.append(metadata_assignment)
                     update_sql = "UPDATE conversations SET " + ", ".join(set_clauses) + " WHERE id = :conversation_id"  # noqa: S608  # QRY-5[literal-fragment]: literal SET clauses; metadata keys are bind params
-                    await session.execute(text(update_sql), params)
-            if replaced_parts:
+                    await scoped.execute(text(update_sql), params)
+            if replaced_parts and session is None:
                 await notify_conversation_stream_changed(conversation_id)
             return replaced_parts
         except SQLAlchemyError as e:
@@ -1914,12 +1910,14 @@ class _ConversationPartsMixin(ConversationPartsHost):
             )
             raise
 
-    async def mark_conversation_part_replaced(self, conversation_id: str, part_id: str) -> bool:
+    async def mark_conversation_part_replaced(
+        self, conversation_id: str, part_id: str, *, session: AsyncSession | None = None
+    ) -> bool:
         """Soft-remove one internal part from the active conversation view."""
         try:
-            async with self.async_session_factory() as session, session.begin():
-                await _fence_root_turn(session, conversation_id)
-                result = await session.execute(
+            async with write_scope(self, session) as scoped:
+                await _fence_root_turn(scoped, conversation_id)
+                result = await scoped.execute(
                     text(
                         """
                         UPDATE conversation_parts
@@ -1937,7 +1935,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
                 )
                 replaced = (cast(CursorResult[Any], result).rowcount or 0) > 0  # stubs type DML execute() as Result
                 if replaced:
-                    await session.execute(
+                    await scoped.execute(
                         text(
                             """
                             UPDATE conversations
@@ -1950,7 +1948,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
                         ),
                         {"now": utc_now_aware(), "conversation_id": conversation_id},
                     )
-            if replaced:
+            if replaced and session is None:
                 await notify_conversation_stream_changed(conversation_id)
             return replaced
         except SQLAlchemyError as e:
@@ -2002,6 +2000,8 @@ class _ConversationPartsMixin(ConversationPartsHost):
         self,
         conversation_id: str,
         root_call_ids: Sequence[str],
+        *,
+        session: AsyncSession | None = None,
     ) -> list[tuple[str, str | None]]:
         """Mark active response parts under the given root executions as replaced.
 
@@ -2025,16 +2025,16 @@ class _ConversationPartsMixin(ConversationPartsHost):
             return []
         try:
             replaced_parts: list[tuple[str, str | None]] = []
-            async with self.async_session_factory() as session, session.begin():
+            async with write_scope(self, session) as scoped:
                 from framework.services.response_write_fences import revoke_response_writers_in_session
 
-                await revoke_response_writers_in_session(session, conversation_id, root_call_ids=list(root_call_ids))
-                await session.execute(
+                await revoke_response_writers_in_session(scoped, conversation_id, root_call_ids=list(root_call_ids))
+                await scoped.execute(
                     text("SELECT id FROM conversations WHERE id = :conversation_id FOR UPDATE"),
                     {"conversation_id": conversation_id},
                 )
-                replaced_parts = await self._replace_response_roots_in_session(session, conversation_id, root_call_ids)
-            if replaced_parts:
+                replaced_parts = await self._replace_response_roots_in_session(scoped, conversation_id, root_call_ids)
+            if replaced_parts and session is None:
                 await notify_conversation_stream_changed(conversation_id)
             return replaced_parts
         except SQLAlchemyError as e:
@@ -2096,8 +2096,8 @@ class _ConversationPartsMixin(ConversationPartsHost):
 
         tenant_id = resolved_tenant_name()
         pending_stops: list[tuple[str, dict[str, Any]]] = []
-        async with self.async_session_factory() as session, session.begin():
-            writer = await select_response_writer_in_session(session, conversation_id, kept_root_call_id)
+        async with write_scope(self, None) as scoped:
+            writer = await select_response_writer_in_session(scoped, conversation_id, kept_root_call_id)
             roots = (
                 list(writer.response_root_call_ids)
                 if writer is not None
@@ -2105,18 +2105,18 @@ class _ConversationPartsMixin(ConversationPartsHost):
                     conversation_id=conversation_id,
                     base_root_call_id=compare_variant_group(kept_root_call_id),
                     variant_separator=COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR,
-                    session=session,
+                    session=scoped,
                 )
             )
-            await session.execute(text("SELECT id FROM conversations WHERE id=:id FOR UPDATE"), {"id": conversation_id})
+            await scoped.execute(text("SELECT id FROM conversations WHERE id=:id FOR UPDATE"), {"id": conversation_id})
             await require_conversation_access(
-                conversation_id, selector_user_id, required_access_level="editor", session=session
+                conversation_id, selector_user_id, required_access_level="editor", session=scoped
             )
             if kept_root_call_id not in roots:
                 raise ValueError("Selected compare response does not exist in this conversation")
             if writer is not None and writer.cancellation_handles:
                 pending_stops = await enqueue_response_stops_in_session(
-                    session,
+                    scoped,
                     selected=writer,
                     conversation_id=conversation_id,
                     selector_user_id=selector_user_id,
@@ -2124,7 +2124,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
                     scope_partition_key=current_runtime_scope_partition(),
                 )
             discarded = [root for root in roots if root != kept_root_call_id]
-            replaced = await self._replace_response_roots_in_session(session, conversation_id, discarded)
+            replaced = await self._replace_response_roots_in_session(scoped, conversation_id, discarded)
         for job_id, request_payload in pending_stops:
             assert writer is not None
             try:

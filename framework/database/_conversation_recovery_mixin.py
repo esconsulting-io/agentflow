@@ -8,6 +8,7 @@ from sqlalchemy.dialects.postgresql import ARRAY
 
 from framework.database.base import ConversationPartData, ConversationRunData, ExecutionMetricData
 from framework.database.migration_models import ConversationRun, ExecutionMetric
+from framework.utils.db_session import session_scope
 
 if TYPE_CHECKING:
     from framework.database.postgresql import PostgreSQLDatabase
@@ -82,7 +83,8 @@ class _ConversationRecoveryMixin:
         reprojects it using current grants, privacy, citations, runs and warnings.
         """
         db = cast("PostgreSQLDatabase", self)
-        async with db.async_session_factory() as session:
+        # Owns its session: the snapshot isolation level must be set before the first statement.
+        async with session_scope(db, None) as session:
             await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
             database_name, snapshot = (
                 await session.execute(text("SELECT current_database(), pg_current_snapshot()::text"))

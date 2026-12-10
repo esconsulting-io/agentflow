@@ -14,6 +14,7 @@ from framework.database.tenant_catalog import CATALOG_QUERY, TenantCatalogError,
 from framework.extensions.migrations import MigrationPlan, build_migration_plan
 from framework.logging.enhanced_logger import get_logger
 from framework.tenant_discovery import TENANT_LIST_ENV_VARS, excluded_tenant_database_names, resolve_business_tenants
+from framework.utils.db_session import session_scope
 
 logger = get_logger()
 _QUOTE = dialect().identifier_preparer.quote_identifier
@@ -91,7 +92,7 @@ async def require_tenant_schema(database: Any) -> None:
     if not uses_fleet_readiness():
         return
     try:
-        async with database.async_session_factory() as session:
+        async with session_scope(database, None) as session:
             if await database_migrations_current(session, build_migration_plan()):
                 return
     except ProgrammingError as exc:
