@@ -227,8 +227,8 @@ from framework.services.conversation_service import ConversationService, is_stal
 from framework.services.conversation_stream_signatures import pending_execution_signature
 from framework.services.conversation_tail_projection import incremental_tail_parts, tail_scope
 from framework.services.conversation_title_generation import (
-    generate_title_background as _generate_title_background,
-    log_title_generation_error as _log_title_generation_error,
+    generate_title_background,
+    log_title_generation_error,
 )
 from framework.services.conversation_title_store import TITLE_STATE_KEY, TitleState, validate_title_metadata
 from framework.services.conversation_trace_service import get_conversation_trace
@@ -928,7 +928,7 @@ def _attention_status_from_active_markers(markers: list[ConversationMarkerData])
     return next((kind for kind in CONVERSATION_ATTENTION_PRIORITIES if kind in active_kinds), None)
 
 
-async def _goal_overview_for_snapshot(
+async def goal_overview_for_snapshot(
     *,
     conversation_id: str,
     snapshot: GoalSnapshot | None,
@@ -2624,7 +2624,7 @@ async def _run_conversation_goal_action(
     except GoalServiceError as exc:
         raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
 
-    return await _goal_overview_for_snapshot(
+    return await goal_overview_for_snapshot(
         conversation_id=conversation_id,
         snapshot=snapshot,
         user_id=current_user.user_id,
@@ -2843,9 +2843,9 @@ async def start_authorized_conversation_goal(
 
     if eval_environment is None:
         fire_and_forget(
-            _generate_title_background(conversation_id, _goal_title_seed(snapshot), budget_context=budget_context),
+            generate_title_background(conversation_id, _goal_title_seed(snapshot), budget_context=budget_context),
             description="generate conversation title",
-            on_error=_log_title_generation_error(conversation_id),
+            on_error=log_title_generation_error(conversation_id),
         )
 
     try:
@@ -2894,7 +2894,7 @@ async def start_authorized_conversation_goal(
         if eval_environment is not None:
             raise
 
-    return await _goal_overview_for_snapshot(
+    return await goal_overview_for_snapshot(
         conversation_id=conversation_id,
         snapshot=snapshot,
         user_id=current_user.user_id,
@@ -2918,7 +2918,7 @@ async def get_conversation_goal_overview(
         raise ApiError(404, ErrorCode.NOT_FOUND, f"Conversation {conversation_id} not found")
 
     snapshot = await GoalService.get_latest_conversation_goal(conversation_id)
-    return await _goal_overview_for_snapshot(
+    return await goal_overview_for_snapshot(
         conversation_id=conversation_id,
         user_id=current_user.user_id,
         snapshot=snapshot,
@@ -3010,7 +3010,7 @@ async def update_conversation_goal(
     except GoalServiceError as exc:
         raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
 
-    return await _goal_overview_for_snapshot(
+    return await goal_overview_for_snapshot(
         conversation_id=conversation_id,
         user_id=current_user.user_id,
         snapshot=snapshot,
@@ -3095,7 +3095,7 @@ async def check_conversation_goal_now(
     except GoalCheckNowAlreadyQueuedError as exc:
         raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
 
-    return await _goal_overview_for_snapshot(
+    return await goal_overview_for_snapshot(
         conversation_id=conversation_id,
         snapshot=snapshot,
         user_id=current_user.user_id,

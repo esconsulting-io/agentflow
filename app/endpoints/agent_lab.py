@@ -79,6 +79,7 @@ from framework.error_codes import ErrorCode
 from framework.evals.regression import ProductRunReceipt, product_scoring_receipt
 from framework.evals.tool_behavior import ToolBehavior, tool_contract_hash, tool_output_schema
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
+from framework.json_types import JsonObject
 from framework.listing_cursor import decode_named_cursor, encode_named_cursor
 from framework.llm.llm_config import (
     LLM_CONFIG_KEYS,
@@ -87,10 +88,7 @@ from framework.llm.llm_config import (
     merge_inherited_llm_config,
 )
 from framework.llm.model_registry import JsonSchemaModelId, get_model_spec
-from framework.llm.reasoning import (
-    ReasoningNotSupportedError,
-    supported_reasoning_efforts_payload,
-)
+from framework.llm.reasoning import ReasoningNotSupportedError, supported_reasoning_efforts_payload
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_lab_recommendations import (
     AgentLabAutoState,
@@ -2531,7 +2529,7 @@ async def _promote_selected_response(
                 if key in AgentLabEffectiveConfig.model_fields and key != "runtime_overrides"
             },
         )
-    return await _create_improved_agent(
+    return await create_improved_agent(
         source_agent_id=candidate.agent_id,
         name=request.name,
         description=request.description,
@@ -2589,18 +2587,18 @@ def _evaluated_agent_runtime(model: str, reasoning: Any, overrides: dict[str, An
     )
 
 
-async def _create_improved_agent(
+async def create_improved_agent(
     *,
     source_agent_id: str,
     name: str | None,
     description: str | None,
     current_user: AuthenticatedPrincipal,
     effective_config: AgentLabEffectiveConfig | None,
-    runtime_overrides: dict[str, Any],
-    tested_runtime: dict[str, Any] | None,
+    runtime_overrides: JsonObject,
+    tested_runtime: JsonObject | None,
     source_config_fingerprint: str | None,
-    runtime_defaults: dict[str, Any] | None,
-    creation_metadata: dict[str, Any],
+    runtime_defaults: JsonObject | None,
+    creation_metadata: JsonObject,
     fingerprint_snapshot: bool = False,
     source_apply: AgentLabSourceApplyIntent | None = None,
 ) -> AgentLabPromotedAgent:
@@ -2944,10 +2942,10 @@ async def create_agent_lab_session(
     request: AgentLabCreateSessionRequest,
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> AgentLabSession:
-    return await _create_agent_lab_session(request, current_user)
+    return await start_agent_lab_session(request, current_user)
 
 
-async def _create_agent_lab_session(
+async def start_agent_lab_session(
     request: AgentLabCreateSessionRequest,
     current_user: AuthenticatedPrincipal,
     *,

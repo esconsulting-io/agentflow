@@ -720,7 +720,7 @@ async def test_deferred_startup_retry_stops_at_bounded_limit(monkeypatch):
     retry = AsyncMock(
         side_effect=lambda _tenant_name: application._record_tenant_failed("tenant_a", "database health check failed")
     )
-    monkeypatch.setattr(startup_module, "_TENANT_PREWARM_RETRY_MAX_ATTEMPTS", 2)
+    monkeypatch.setattr(startup_module, "TENANT_PREWARM_RETRY_MAX_ATTEMPTS", 2)
     monkeypatch.setattr(startup_module.asyncio, "sleep", AsyncMock())
     monkeypatch.setattr(application, "_prewarm_tenant", retry)
 

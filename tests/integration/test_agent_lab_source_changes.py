@@ -159,7 +159,7 @@ async def test_reviewed_source_apply_compares_and_rolls_back_one_version_with_re
             ),
             {"conversation": source_conversation.id, "answer": source_answer.content, "id": initial_attempt.id},
         )
-    session = await lab._create_agent_lab_session(
+    session = await lab.start_agent_lab_session(
         lab.AgentLabCreateSessionRequest(
             candidate_ids=[source.id, source.id],
             title="Review source improvement",
@@ -400,7 +400,7 @@ async def test_reviewed_source_apply_compares_and_rolls_back_one_version_with_re
         untouched = await client.get(check_path, params=query)
         assert untouched.status_code == 200, untouched.text
         assert untouched.json()["status"] == "not_started"
-        monkeypatch.setattr(checks.evals, "_require_runnable_evaluation_models", AsyncMock())
+        monkeypatch.setattr(checks.evals, "require_runnable_evaluation_models", AsyncMock())
         monkeypatch.setattr(
             checks.evals,
             "_evaluation_judge_config",

@@ -153,7 +153,7 @@ async def test_saved_agent_check_is_explicit_idempotent_and_keeps_original_valid
             )
             == 0
         )
-    monkeypatch.setattr(checks.evals, "_require_runnable_evaluation_models", AsyncMock())
+    monkeypatch.setattr(checks.evals, "require_runnable_evaluation_models", AsyncMock())
     monkeypatch.setattr(
         checks.evals,
         "_evaluation_judge_config",
@@ -180,7 +180,7 @@ async def test_saved_agent_check_is_explicit_idempotent_and_keeps_original_valid
     assert queued.questions[0].candidate_attempts[0].agent_id == target.id
     assert queued.source_evaluation is None
     assert queued.agent_configuration["purpose"] == "comparison"
-    public = await evals._evaluation_run_response(queued)
+    public = await evals.evaluation_run_response(queued)
     assert public.agent_configuration.purpose == "comparison"
     assert not any(key.startswith("promotion_") for key in public.agent_configuration.model_dump())
     (tmp_path / "public-run.json").write_text(public.model_dump_json())

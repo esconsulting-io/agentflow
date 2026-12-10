@@ -48,7 +48,7 @@ from framework.tools.registry import tool_registry
 logger = get_logger()
 
 
-_TENANT_PREWARM_RETRY_MAX_ATTEMPTS = 120
+TENANT_PREWARM_RETRY_MAX_ATTEMPTS = 120
 
 
 @dataclass(frozen=True)
@@ -245,7 +245,7 @@ class Application:
     async def _retry_deferred_tenant_prewarm(self, tenant_name: str) -> None:
         """Retry transient catalog contention until the tenant converges or fails permanently."""
         try:
-            for attempt in range(1, _TENANT_PREWARM_RETRY_MAX_ATTEMPTS + 1):
+            for attempt in range(1, TENANT_PREWARM_RETRY_MAX_ATTEMPTS + 1):
                 await asyncio.sleep(TenantBootstrapDeferred.retry_after_seconds)
                 await self._prewarm_tenant(tenant_name)
                 readiness = self._startup_tenant_readiness[tenant_name]
@@ -257,14 +257,14 @@ class Application:
                     data={
                         "tenant": tenant_name,
                         "attempt": attempt,
-                        "max_attempts": _TENANT_PREWARM_RETRY_MAX_ATTEMPTS,
+                        "max_attempts": TENANT_PREWARM_RETRY_MAX_ATTEMPTS,
                         "reason": readiness.reason,
                     },
                 )
             logger.error(
                 f"Startup tenant '{tenant_name}' exhausted background pre-warm retries",
                 event="startup.tenant_prewarm_exhausted",
-                data={"tenant": tenant_name, "max_attempts": _TENANT_PREWARM_RETRY_MAX_ATTEMPTS},
+                data={"tenant": tenant_name, "max_attempts": TENANT_PREWARM_RETRY_MAX_ATTEMPTS},
             )
         finally:
             current = asyncio.current_task()

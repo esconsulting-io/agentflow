@@ -270,7 +270,7 @@ async def evaluate_saved_agent(
         principal=principal,
     )
     judge_overrides = await EvaluationRunService.get_judge_request_overrides(run_id=evidence.validated.run_id)
-    await evals._require_runnable_evaluation_models(
+    await evals.require_runnable_evaluation_models(
         principal.tenant_name,
         principal=principal,
         candidate_model_ids=[selected.model_id],

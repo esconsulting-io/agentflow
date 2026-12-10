@@ -310,7 +310,7 @@ async def improve_evaluation_in_lab(
         source_config_fingerprint=fingerprint,
         baseline_configuration_verified=saved_configuration is not None,
     )
-    return await lab._create_agent_lab_session(
+    return await lab.start_agent_lab_session(
         request=lab.AgentLabCreateSessionRequest(
             title="Improve evaluation",
             candidate_ids=[attempt.agent_id],
@@ -456,7 +456,7 @@ async def evaluate_lab_configurations(
         reasoning=judge_config.reasoning,
         request_overrides={"max_tokens": source.judge_max_tokens},
     )
-    await evals._require_runnable_evaluation_models(
+    await evals.require_runnable_evaluation_models(
         current_user.tenant_name,
         principal=principal,
         candidate_model_ids=[m.model_id for m in models],
@@ -520,7 +520,7 @@ async def evaluate_lab_configurations(
     result = await EvaluationRunService.get_run(run_id=run_id)
     if result is None:
         raise RuntimeError("Queued evaluation run is unavailable")
-    return await evals._evaluation_run_response(result)
+    return await evals.evaluation_run_response(result)
 
 
 async def _selected_configuration(

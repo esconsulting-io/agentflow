@@ -22,6 +22,11 @@ GOAL_ID = RealTestDataFactory.create_unique_id("goal-control")
 USER_ID = canonical_test_user_id(f"auth0|{RealTestDataFactory.create_unique_id('goal-controller')}")
 
 
+def _database_without_child_parts() -> SimpleNamespace:
+    """A conversation database whose cancelled root has no child execution parts left to cancel."""
+    return SimpleNamespace(get_conversation_parts=AsyncMock(return_value=[]))
+
+
 @pytest.mark.parametrize("delivered", [True, False])
 async def test_replacement_requires_confirmed_cancellation_settlement(
     monkeypatch: pytest.MonkeyPatch, delivered: bool
@@ -37,7 +42,7 @@ async def test_replacement_requires_confirmed_cancellation_settlement(
         ),
     )
     monkeypatch.setattr(cancellation, "cancel_call", AsyncMock(return_value=delivered))
-    monkeypatch.setattr(cancellation, "_safe_mark_children_cancelled", AsyncMock())
+    monkeypatch.setattr(cancellation, "get_database", AsyncMock(return_value=_database_without_child_parts()))
     monkeypatch.setattr(cancellation, "wait_for_call_inactive", AsyncMock(return_value=False))
     with pytest.raises(HTTPException) as error:
         await cancellation.cancel_active_runs_for_conversation(
@@ -94,7 +99,7 @@ async def test_cancel_conversation_goal_uses_user_checkpoint_action(monkeypatch:
     cancel = AsyncMock(return_value=cancelled)
     overview = SimpleNamespace(goal=SimpleNamespace(status="cancelled"))
     monkeypatch.setattr(conversations.GoalService, "cancel_conversation_goal", cancel)
-    monkeypatch.setattr(conversations, "_goal_overview_for_snapshot", AsyncMock(return_value=overview))
+    monkeypatch.setattr(conversations, "goal_overview_for_snapshot", AsyncMock(return_value=overview))
     cancel_runs = AsyncMock(return_value=[])
     monkeypatch.setattr(conversations, "cancel_active_runs_for_conversation", cancel_runs)
 
@@ -126,8 +131,8 @@ async def test_goal_cancel_targets_only_hidden_goal_progress_runs(monkeypatch: p
     monkeypatch.setattr(cancellation.ConversationService, "list_runs", list_runs)
     cancel_call = AsyncMock(return_value=True)
     monkeypatch.setattr(cancellation, "cancel_call", cancel_call)
-    mark_children = AsyncMock()
-    monkeypatch.setattr(cancellation, "_safe_mark_children_cancelled", mark_children)
+    database = _database_without_child_parts()
+    monkeypatch.setattr(cancellation, "get_database", AsyncMock(return_value=database))
     monkeypatch.setattr(cancellation, "wait_for_call_inactive", AsyncMock(return_value=True))
 
     cancelled = await cancellation.cancel_active_runs_for_conversation(
@@ -147,7 +152,10 @@ async def test_goal_cancel_targets_only_hidden_goal_progress_runs(monkeypatch: p
         limit=None,
     )
     cancel_call.assert_awaited_once_with(goal_root_call_id, tenant="contoso", user_id=USER_ID)
-    mark_children.assert_awaited_once_with(CONVERSATION_ID, goal_root_call_id, tenant="contoso", user_id=USER_ID)
+    # The cancelled root's child execution parts are looked up so they can be cancelled too.
+    database.get_conversation_parts.assert_awaited_once_with(
+        CONVERSATION_ID, root_call_id=goal_root_call_id, include_replaced=True
+    )
 
 
 async def test_check_now_enqueues_waiting_goal_reassessment(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -157,7 +165,7 @@ async def test_check_now_enqueues_waiting_goal_reassessment(monkeypatch: pytest.
     overview = SimpleNamespace(goal=SimpleNamespace(status="waiting"))
     monkeypatch.setattr(conversations.GoalService, "get_latest_conversation_goal", AsyncMock(return_value=snapshot))
     monkeypatch.setattr(conversations, "enqueue_goal_check_now", enqueue)
-    monkeypatch.setattr(conversations, "_goal_overview_for_snapshot", AsyncMock(return_value=overview))
+    monkeypatch.setattr(conversations, "goal_overview_for_snapshot", AsyncMock(return_value=overview))
 
     result = await conversations.check_conversation_goal_now(
         _http_request(),

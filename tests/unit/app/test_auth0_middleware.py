@@ -1,5 +1,4 @@
 from datetime import timedelta
-from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import uuid
@@ -15,7 +14,6 @@ from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware import auth0_middleware
 import config.settings as config_settings
 from framework.billing import usage_recording
-from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
 from framework.budget.providers import tenant_budget_context
 from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef, local_dev_principal_ref
 from framework.plugins import AuthPrincipal, ScopeRef, TenantMapping
@@ -1586,17 +1584,14 @@ async def test_signed_user_exchange_actor_reaches_usage_attribution(monkeypatch,
     )
     usage_payloads: list[dict] = []
 
-    async def _no_rate_limit(*_args, **_kwargs) -> None:
-        return None
-
-    async def _capture_usage(*, tenant_id: str, model: str, payload: dict, **_kwargs) -> bool:
-        assert tenant_id == "tenant-good"
-        assert model == "openai/gpt-4o-mini"
+    async def _capture_usage(handler: str, payload: dict) -> None:
+        assert handler == usage_recording.HANDLER_RECORD_LLM_USAGE
+        assert payload["tenant_name"] == "tenant-good"
+        assert payload["model_name"] == "openai/gpt-4o-mini"
         usage_payloads.append(payload)
-        return True
 
-    monkeypatch.setattr(litellm_service, "_check_llm_rate_limit_for_user", _no_rate_limit)
-    monkeypatch.setattr(usage_recording, "_enqueue_llm_usage_event_payload", _capture_usage)
+    # Usage is recorded through the transactional outbox; capture the event at that boundary.
+    monkeypatch.setattr(usage_recording, "enqueue_outbox", _capture_usage)
 
     principal = await auth0_middleware.get_current_principal(
         _request({"x-agentflow-actor-user-id": "auth0|unsigned-header-attacker"}),
@@ -1604,35 +1599,19 @@ async def test_signed_user_exchange_actor_reaches_usage_attribution(monkeypatch,
         SecurityScopes(scopes=["agentflow:conversations"]),
     )
     await litellm_service.admit_llm_request("tenant-good")
-    execution_charge = ExecutionCharge(
-        source="provider_receipt",
-        source_reference="auth0-attribution-test-receipt",
-        lines=(
-            BillableLineItem(
-                meter="provider_total",
-                quantity=Decimal("1"),
-                unit="request",
-                unit_size=Decimal("1"),
-                unit_price=Decimal("0.01"),
-                amount=Decimal("0.01"),
-            ),
-        ),
-        total=Decimal("0.01"),
-    )
+    # A provider call that failed before any charge is recorded without an enrolled dispatch attempt, so its usage
+    # identity comes from the request's usage principal: the signed actor, never the unsigned header.
     recorded = await usage_recording.record_llm_usage_event(
         tenant_id="tenant-good",
         context=None,
         model="openai/gpt-4o-mini",
-        input_tokens=10,
-        output_tokens=5,
+        input_tokens=0,
+        output_tokens=0,
         cached_tokens=0,
         cache_write_tokens=0,
-        total_cost_usd=0.01,
-        success=True,
-        execution_charge=execution_charge,
-        installation_id="auth0-attribution-test-installation",
-        billing_scope_id="auth0-attribution-test-scope",
-        credential_version_id="auth0-attribution-test-credential",
+        total_cost_usd=0,
+        success=False,
+        error_type="APIConnectionError",
     )
 
     assert recorded is True

@@ -70,7 +70,7 @@ def comparison(monkeypatch):
             agent_id="new-agent", name="Improved", description="Original description"
         )
     )
-    monkeypatch.setattr(direct.lab, "_create_improved_agent", create_agent)
+    monkeypatch.setattr(direct.lab, "create_improved_agent", create_agent)
     app = FastAPI()
     app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(direct.router, prefix="/api/v1")
@@ -152,7 +152,7 @@ def test_direct_validation_keeps_the_tested_configuration_and_judge_without_modi
     before = deepcopy(comparison.snapshot)
     monkeypatch.setattr(direct, "get_execution_principal", AsyncMock(return_value=comparison.principal))
     runnable = AsyncMock()
-    monkeypatch.setattr(direct.evals, "_require_runnable_evaluation_models", runnable)
+    monkeypatch.setattr(direct.evals, "require_runnable_evaluation_models", runnable)
     create = AsyncMock(return_value="new-validation")
     monkeypatch.setattr(direct.EvaluationRunService, "create_run", create)
     monkeypatch.setattr(
@@ -161,7 +161,7 @@ def test_direct_validation_keeps_the_tested_configuration_and_judge_without_modi
     monkeypatch.setattr(
         direct.EvaluationRunService, "get_judge_request_overrides", AsyncMock(return_value={"max_tokens": 4096})
     )
-    monkeypatch.setattr(direct.evals, "_evaluation_run_response", AsyncMock(return_value={"id": "new-validation"}))
+    monkeypatch.setattr(direct.evals, "evaluation_run_response", AsyncMock(return_value={"id": "new-validation"}))
     # Exercise the real handler; response serialization is already owned by the common eval route tests.
     import asyncio
 
@@ -217,7 +217,7 @@ def test_direct_validation_surfaces_actionable_failures_without_a_second_preflig
     import asyncio
 
     monkeypatch.setattr(direct, "get_execution_principal", AsyncMock(return_value=comparison.principal))
-    monkeypatch.setattr(direct.evals, "_require_runnable_evaluation_models", AsyncMock())
+    monkeypatch.setattr(direct.evals, "require_runnable_evaluation_models", AsyncMock())
     monkeypatch.setattr(direct.EvaluationRunService, "get_judge_request_overrides", AsyncMock(return_value={}))
     monkeypatch.setattr(direct.EvaluationRunService, "create_run", AsyncMock(side_effect=failure))
     with pytest.raises(ApiError) as error:

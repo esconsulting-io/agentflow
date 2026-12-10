@@ -710,7 +710,7 @@ def _evaluation_attempt_metrics_response(metrics: EvaluationAttemptMetrics) -> E
     )
 
 
-async def _evaluation_run_response(run: Any) -> EvaluationRunResponse:
+async def evaluation_run_response(run: Any) -> EvaluationRunResponse:
     metrics = await EvaluationRunService.get_attempt_metrics(run.id)
     activity = await EvaluationRunService.get_bulk_activity(run)
     prompt_uses = await get_system_prompt_uses(
@@ -1132,7 +1132,7 @@ async def _evaluation_judge_config(
     return judge_agent_id, EvaluationModelConfig(model_id=judge_model_id, reasoning=configured_reasoning)
 
 
-async def _require_runnable_evaluation_models(
+async def require_runnable_evaluation_models(
     tenant_id: str,
     *,
     principal: AuthenticatedPrincipal,
@@ -1215,7 +1215,7 @@ async def _require_runnable_candidate_reruns(
     tenant_id: str, run: Any, sources: list[Any], *, principal: AuthenticatedPrincipal
 ) -> None:
     """Check the models a rerun uses: each source candidate's and the run's judge."""
-    await _require_runnable_evaluation_models(
+    await require_runnable_evaluation_models(
         tenant_id,
         principal=principal,
         # Legacy agent-based attempts carry no model override to check.
@@ -2228,7 +2228,7 @@ async def create_evaluation_run(
     snapshot_questions = await run_again_questions(request)
     configurations, judge_overrides, lineage, saved_configuration = await run_again_configurations(request)
     judge_agent_id, judge = await _evaluation_judge_config(request.judge, principal=current_user)
-    await _require_runnable_evaluation_models(
+    await require_runnable_evaluation_models(
         current_user.tenant_name,
         principal=current_user,
         candidate_model_ids=[candidate.model_id for candidate in request.candidates],
@@ -2265,7 +2265,7 @@ async def create_evaluation_run(
     run = await EvaluationRunService.get_run(run_id=run_id)
     if run is None:
         raise RuntimeError(f"Evaluation run '{run_id}' disappeared after queueing")
-    return await _evaluation_run_response(run)
+    return await evaluation_run_response(run)
 
 
 @router.post("/runs/preflight", response_model=EvaluationRunPreflightResponse)
@@ -2277,7 +2277,7 @@ async def preflight_evaluation_run(
     """Show the planned slots and enforced budget headroom before anything is queued."""
     current_user = await get_execution_principal(http_request, current_user)
     _judge_agent_id, judge = await _evaluation_judge_config(request.judge, principal=current_user)
-    await _require_runnable_evaluation_models(
+    await require_runnable_evaluation_models(
         current_user.tenant_name,
         principal=current_user,
         candidate_model_ids=[],
@@ -2376,7 +2376,7 @@ async def get_evaluation_run(
     run_id: str = Path(..., min_length=1),
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> EvaluationRunResponse:
-    return await _evaluation_run_response(await require_tenant_evaluation_run(run_id, current_user))
+    return await evaluation_run_response(await require_tenant_evaluation_run(run_id, current_user))
 
 
 @router.post("/runs/{run_id}/cancel", response_model=EvaluationRunResponse)
@@ -2408,7 +2408,7 @@ async def _cancel_evaluation_run_for_user(run_id: str, current_user: Authenticat
     )
 
     await publish_preview(run_id)
-    return await _evaluation_run_response(await require_tenant_evaluation_run(run_id, current_user))
+    return await evaluation_run_response(await require_tenant_evaluation_run(run_id, current_user))
 
 
 @router.post("/runs/{run_id}/rerun-failed/preflight", response_model=EvaluationBulkActionPreflightResponse)
@@ -2506,7 +2506,7 @@ async def rejudge_evaluation_attempts(
     judge = _rejudge_config(run, request)
 
     async def admit(targets: list[Any]) -> None:
-        await _require_runnable_evaluation_models(
+        await require_runnable_evaluation_models(
             current_user.tenant_name,
             principal=current_user,
             candidate_model_ids=[],
@@ -2562,7 +2562,7 @@ async def rerun_evaluation_candidate_attempt(
         )
     except ValueError as exc:
         raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
-    return await _evaluation_run_response(await require_tenant_evaluation_run(run_id, current_user))
+    return await evaluation_run_response(await require_tenant_evaluation_run(run_id, current_user))
 
 
 @router.post("/runs/{run_id}/questions/{question_id}/rerun", response_model=EvaluationRunResponse, status_code=202)
@@ -2595,7 +2595,7 @@ async def rerun_evaluation_question(
         )
     except ValueError as exc:
         raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
-    return await _evaluation_run_response(await require_tenant_evaluation_run(run_id, current_user))
+    return await evaluation_run_response(await require_tenant_evaluation_run(run_id, current_user))
 
 
 @router.post(
@@ -2624,7 +2624,7 @@ async def rerun_evaluation_judge_attempt(
     )
     if judge is None:
         raise ApiError(404, ErrorCode.NOT_FOUND, f"Evaluation judge attempt '{judge_attempt_id}' was not found")
-    await _require_runnable_evaluation_models(
+    await require_runnable_evaluation_models(
         current_user.tenant_name,
         principal=current_user,
         candidate_model_ids=[],
@@ -2639,7 +2639,7 @@ async def rerun_evaluation_judge_attempt(
         )
     except ValueError as exc:
         raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
-    return await _evaluation_run_response(await require_tenant_evaluation_run(run_id, current_user))
+    return await evaluation_run_response(await require_tenant_evaluation_run(run_id, current_user))
 
 
 @router.get("/runs/{run_id}/report", response_model=EvaluationRunReportResponse)

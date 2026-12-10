@@ -313,7 +313,7 @@ async def test_lab_promotion_preserves_source_owned_prompts_and_runtime_resource
                 hidden_artifacts={f"clone_artifact_0_{suffix}"},
             )
         fingerprint = await configuration_fingerprint(source_id, principal.user_id)
-        created = await agent_lab._create_improved_agent(
+        created = await agent_lab.create_improved_agent(
             source_agent_id=source_id,
             name=f"LabCloneWinner{suffix}",
             description="Validated clone",

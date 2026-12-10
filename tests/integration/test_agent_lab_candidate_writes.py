@@ -308,7 +308,7 @@ async def test_evaluation_source_and_seed_overrides_publish_together_or_rollback
         )
     try:
         with pytest.raises(DBAPIError, match="initial seed fixture failure"):
-            await agent_lab._create_agent_lab_session(request, owner, evaluation_source=source)
+            await agent_lab.start_agent_lab_session(request, owner, evaluation_source=source)
         async with db.async_session_factory() as session:
             assert await session.scalar(select(func.count()).select_from(Conversation)) == before_count
     finally:
@@ -337,7 +337,7 @@ async def test_evaluation_source_and_seed_overrides_publish_together_or_rollback
                 start=100,
             )
         )
-    created = await agent_lab._create_agent_lab_session(request, owner, evaluation_source=source)
+    created = await agent_lab.start_agent_lab_session(request, owner, evaluation_source=source)
     assert "read: customer-visible failure" in created.execution_issues
     assert not any(
         "other concurrent failure" in issue or "later failure" in issue for issue in created.execution_issues

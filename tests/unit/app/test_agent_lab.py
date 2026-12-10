@@ -2141,7 +2141,7 @@ async def test_promotion_refuses_to_drop_unassignable_knowledge_bases(monkeypatc
     create = AsyncMock()
     monkeypatch.setattr(lab.AgentConfigurationService, "create_agent", create)
     with pytest.raises(HTTPException) as error:
-        await lab._create_improved_agent(
+        await lab.create_improved_agent(
             source_agent_id="source",
             name="Improved",
             description=None,

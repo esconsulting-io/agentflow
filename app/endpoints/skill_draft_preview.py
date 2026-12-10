@@ -108,7 +108,7 @@ async def start_skill_preview(
             ).model
             saved = saved.model_copy(update={"model_id": model_id})
         judge_id, judge = await evals._evaluation_judge_config(None, principal=current_user)
-        await evals._require_runnable_evaluation_models(
+        await evals.require_runnable_evaluation_models(
             current_user.tenant_name,
             principal=current_user,
             candidate_model_ids=[model_id],

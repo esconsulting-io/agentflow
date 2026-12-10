@@ -116,7 +116,7 @@ async def test_apply_plan_ops_returns_response_on_success(monkeypatch: pytest.Mo
         return sentinel
 
     monkeypatch.setattr(ArtifactService, "apply_plan_ops_for_user", staticmethod(_ok))
-    monkeypatch.setattr(artifacts_module, "_artifact_to_response", AsyncMock(return_value=sentinel))
+    monkeypatch.setattr(artifacts_module, "artifact_to_response", AsyncMock(return_value=sentinel))
 
     result = await _apply_plan_ops("art_1", _ops(), _USER)
     assert result is sentinel

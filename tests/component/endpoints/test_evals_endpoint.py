@@ -246,7 +246,7 @@ async def test_eval_result_links_candidate_and_judge_to_their_exact_root_prompt_
         return_value={"candidate-conversation": [candidate, wrong_agent], "judge-conversation": [candidate, judge]}
     )
     monkeypatch.setattr(evals, "get_system_prompt_uses", read)
-    result = await evals._evaluation_run_response(_run(attempts=[attempt]))
+    result = await evals.evaluation_run_response(_run(attempts=[attempt]))
     projected = result.questions[0].candidate_attempts[0]
     assert projected.system_prompt_provenance == [candidate]
     assert projected.judge_attempts[0].system_prompt_provenance == [judge]
@@ -911,7 +911,7 @@ def test_inactive_saved_environment_returns_actionable_conflict(monkeypatch, pat
     monkeypatch.setattr(evals, "get_execution_principal", AsyncMock(return_value=principal))
     monkeypatch.setattr(evals, "_validate_run_agent", AsyncMock())
     monkeypatch.setattr(evals, "_evaluation_judge_config", AsyncMock(return_value=("judge-a", _JUDGE)))
-    monkeypatch.setattr(evals, "_require_runnable_evaluation_models", AsyncMock())
+    monkeypatch.setattr(evals, "require_runnable_evaluation_models", AsyncMock())
     error = evals.EvalEnvironmentError("Unknown eval environment 'inactive_test'")
     monkeypatch.setattr(evals.EvaluationRunService, "create_run", AsyncMock(side_effect=error))
     monkeypatch.setattr(evals.EvaluationRunService, "count_questions", AsyncMock(side_effect=error))

@@ -73,7 +73,7 @@ from app.endpoints.principal_guards import (
     require_user_or_scoped_machine_principal_any,
 )
 from app.endpoints.request_context import (
-    resolve_request_tool_context_admin as _resolve_request_tool_context_admin,
+    resolve_request_tool_context_admin,
     set_resolved_request_tool_context as _set_resolved_request_tool_context,
 )
 from app.endpoints.shared import (
@@ -348,7 +348,7 @@ async def _load_authenticated_agent(
     agent, is_tenant_admin = await asyncio.gather(
         _timed_request_dependency("auth_agent_load", get_agent_by_id(agent_id), timings_ms),
         _timed_request_dependency(
-            "auth_admin_resolution", _resolve_request_tool_context_admin(current_user), timings_ms
+            "auth_admin_resolution", resolve_request_tool_context_admin(current_user), timings_ms
         ),
     )
     if not agent.config.available:

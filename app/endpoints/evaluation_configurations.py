@@ -142,7 +142,7 @@ async def adopt_evaluation_configuration(
     effective = AgentLabEffectiveConfig(
         **{key: value for key, value in overrides.items() if key in AgentLabEffectiveConfig.model_fields}
     )
-    return await lab._create_improved_agent(
+    return await lab.create_improved_agent(
         source_agent_id=attempt.agent_id,
         name=request.name,
         description=request.description,
@@ -185,7 +185,7 @@ async def validate_evaluation_configuration(
     )
     if set(request.question_set_ids) & set(source.question_set_ids):
         raise ApiError(422, ErrorCode.REQUEST_INVALID, "Choose different question sets for this check")
-    await evals._require_runnable_evaluation_models(
+    await evals.require_runnable_evaluation_models(
         current_user.tenant_name,
         principal=current_user,
         candidate_model_ids=[attempt.model_id],
@@ -236,4 +236,4 @@ async def validate_evaluation_configuration(
     result = await EvaluationRunService.get_run(run_id=result_id)
     if result is None:
         raise RuntimeError("The queued validation run is unavailable")
-    return await evals._evaluation_run_response(result)
+    return await evals.evaluation_run_response(result)

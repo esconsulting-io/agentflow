@@ -125,8 +125,8 @@ async def test_start_conversation_goal_schedules_title_from_goal_seed(monkeypatc
         "create_and_enqueue_goal_start_follow_up",
         _create_and_enqueue_goal_start_follow_up,
     )
-    monkeypatch.setattr(conversations, "_goal_overview_for_snapshot", AsyncMock(return_value=SimpleNamespace()))
-    monkeypatch.setattr(conversations, "_generate_title_background", _generate_title_background)
+    monkeypatch.setattr(conversations, "goal_overview_for_snapshot", AsyncMock(return_value=SimpleNamespace()))
+    monkeypatch.setattr(conversations, "generate_title_background", _generate_title_background)
     monkeypatch.setattr(conversations, "fire_and_forget", _fire_and_forget)
     monkeypatch.setattr(conversations, "get_knowledge_base_scope", _kb_scope)
 
@@ -196,7 +196,7 @@ async def test_start_conversation_goal_fails_closed_without_budget_context(
 
 async def test_user_cannot_enable_fixture_execution_on_goal_seed(monkeypatch: pytest.MonkeyPatch) -> None:
     create_goal = AsyncMock()
-    monkeypatch.setattr(conversations, "_require_goal_feature_tenant", lambda _principal: None)
+    monkeypatch.setattr(conversations, "require_goal_feature_enabled", lambda _tenant: None)
     monkeypatch.setattr(conversations, "require_conversation_access", AsyncMock(return_value=None))
     monkeypatch.setattr(
         conversations.ConversationService,
@@ -222,7 +222,7 @@ async def test_fixture_goal_start_records_and_propagates_driver_failure(monkeypa
     driver_failure = RuntimeError("scripted goal turn failed")
     record_failure = AsyncMock(return_value=snapshot)
     overview = AsyncMock()
-    monkeypatch.setattr(conversations, "_require_goal_feature_tenant", lambda _principal: None)
+    monkeypatch.setattr(conversations, "require_goal_feature_enabled", lambda _tenant: None)
     monkeypatch.setattr("app.endpoints.internal_evals.require_goal_seed_environment", lambda *_args: None)
     monkeypatch.setattr(conversations, "require_conversation_access", AsyncMock(return_value=None))
     monkeypatch.setattr(
@@ -238,7 +238,7 @@ async def test_fixture_goal_start_records_and_propagates_driver_failure(monkeypa
     )
     monkeypatch.setattr(conversations, "run_goal_start_follow_up", AsyncMock(side_effect=driver_failure))
     monkeypatch.setattr(conversations, "record_goal_start_follow_up_failure", record_failure)
-    monkeypatch.setattr(conversations, "_goal_overview_for_snapshot", overview)
+    monkeypatch.setattr(conversations, "goal_overview_for_snapshot", overview)
 
     with pytest.raises(RuntimeError, match="scripted goal turn failed") as raised:
         await conversations.start_conversation_goal(
@@ -270,7 +270,7 @@ def test_log_title_generation_error_includes_exception_context(monkeypatch: pyte
         raise RuntimeError("title service failed")
     except RuntimeError as exc:
         captured_exc = exc
-        conversations._log_title_generation_error("conv_1")(exc)
+        conversations.log_title_generation_error("conv_1")(exc)
 
     assert captured_exc is not None
     assert warnings == [

@@ -173,7 +173,7 @@ async def test_repeated_trials_persist_fresh_slots_replay_and_retain_every_promo
     assert positive.question_count == 6
     assert positive.candidates[0].significant_improvement
     assert positive.candidates[0].paired_sign_p == 0.03125
-    public = await evals._evaluation_run_response(run)
+    public = await evals.evaluation_run_response(run)
     assert public.trial_summary == summary
     assert [attempt.request_overrides_sha256 for attempt in public.questions[0].candidate_attempts] == [
         request_overrides_digest(None),

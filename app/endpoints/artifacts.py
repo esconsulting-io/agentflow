@@ -22,7 +22,7 @@ from app.endpoints.artifact_action_helpers import (
 from app.endpoints.artifact_action_routes import register_artifact_action_routes
 from app.endpoints.artifact_response import (
     ArtifactResponse,
-    artifact_to_response as _artifact_to_response,
+    artifact_to_response,
     artifacts_to_responses,
 )
 from app.endpoints.download_headers import download_responses
@@ -303,7 +303,7 @@ async def get_artifact(
         current_user.user_id,
     )
 
-    return await _artifact_to_response(artifact)
+    return await artifact_to_response(artifact)
 
 
 @router.delete("/{artifact_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[authorize(RESOURCE_ACCESS)])
@@ -401,7 +401,7 @@ async def update_artifact_state(
     )
 
     return ArtifactStateUpdateResponse(
-        **(await _artifact_to_response(artifact)).model_dump(),
+        **(await artifact_to_response(artifact)).model_dump(),
         resolved_review_marker_id=(
             review_marker.id if review_marker is not None and review_marker.state == "resolved" else None
         ),
@@ -657,7 +657,7 @@ async def _apply_plan_ops(
     if not updated:
         raise ApiError(404, ErrorCode.NOT_FOUND, f"Artifact {artifact_id} not found")
 
-    return await _artifact_to_response(updated)
+    return await artifact_to_response(updated)
 
 
 @router.patch("/{artifact_id}/content", response_model=ArtifactResponse, dependencies=[authorize(RESOURCE_ACCESS)])
@@ -708,7 +708,7 @@ async def update_artifact_content(
     if not updated:
         raise ApiError(404, ErrorCode.NOT_FOUND, f"Artifact {artifact_id} not found")
 
-    return await _artifact_to_response(updated)
+    return await artifact_to_response(updated)
 
 
 @router.get(

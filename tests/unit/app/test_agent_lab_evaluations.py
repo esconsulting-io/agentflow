@@ -148,7 +148,7 @@ async def test_improve_in_lab_preserves_the_visible_prompt_and_answer(monkeypatc
     monkeypatch.setattr(improvements, "configuration_fingerprint", AsyncMock(return_value="a" * 64))
     session = SimpleNamespace(id="lab-session")
     create = AsyncMock(return_value=session)
-    monkeypatch.setattr(improvements.lab, "_create_agent_lab_session", create)
+    monkeypatch.setattr(improvements.lab, "start_agent_lab_session", create)
 
     principal = authenticated_principal_fixture(
         user_id=canonical_test_user_id("lab-owner"), tenant_name="lab-tenant", token_scopes=("agentflow:admin",)
