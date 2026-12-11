@@ -137,6 +137,11 @@ constraint-dependencies = [
     # CVE-2026-104851: ReferenceFileSystem renders untrusted templates without
     # sandboxing. Reaches us through huggingface-hub.
     "fsspec>=2026.6.0",
+    # CVE-2026-111182, CVE-2026-111189 and CVE-2026-120506: orjson key-cache
+    # collisions and memory-safety bugs, with no patched orjson release.
+    # langsmith 0.16.12 depends on the patched meteorjson fork instead. Reaches
+    # us through langchain-text-splitters.
+    "langsmith>=0.16.12",
     # CVE-2026-49825: Cleaner fails to sanitise URLs in namespaced URL
     # attributes. CVE-2026-141555: comments inside <noscript> survive
     # Cleaner(comments=False) and run as markup. Reaches us via
