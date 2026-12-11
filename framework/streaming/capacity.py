@@ -8,7 +8,7 @@ import time
 from typing import Any
 import uuid
 
-from config.settings import production_like_environment, settings
+from config.settings import LEGACY_MAX_SSE_CONNECTIONS, production_like_environment, settings
 from framework.logging.enhanced_logger import get_logger
 from framework.observability import metrics
 from framework.security.redaction import exception_log_data
@@ -19,6 +19,17 @@ logger = get_logger()
 
 DISTRIBUTED_SSE_SLOT_KEY = "agentflow:sse:active_connections"
 _DISTRIBUTED_SSE_SLOT_TTL_SECONDS = settings.SSE_CONNECTION_SLOT_TTL_SECONDS
+if LEGACY_MAX_SSE_CONNECTIONS is not None:
+    logger.warning(
+        "MAX_SSE_CONNECTIONS is deprecated; set MAX_SSE_CONNECTIONS_PER_REPLICA and MAX_SSE_CONNECTIONS_FLEET",
+        event="config.deprecated_setting",
+        data={
+            "setting": "MAX_SSE_CONNECTIONS",
+            "replacements": ["MAX_SSE_CONNECTIONS_PER_REPLICA", "MAX_SSE_CONNECTIONS_FLEET"],
+            "per_replica": settings.MAX_SSE_CONNECTIONS_PER_REPLICA,
+            "fleet": settings.MAX_SSE_CONNECTIONS_FLEET,
+        },
+    )
 
 
 @dataclass(frozen=True, slots=True)

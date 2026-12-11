@@ -38,6 +38,7 @@ from app.endpoints.shared import (
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.agent_execution import DEFAULT_MAX_TURNS
+from config.agent_identity import is_main_agent
 from framework.agent_request_options import (
     AGENT_REQUEST_ARTIFACT_TYPES_MAX_ITEMS,
     AGENT_REQUEST_ID_LIST_MAX_ITEMS,
@@ -57,7 +58,6 @@ from framework.agents.configuration_service import (
     InvalidPromptCompositionError,
     InvalidToolAssignmentsError,
 )
-from framework.agents.identity import is_main_agent
 from framework.agents.new_agent_template import NewAgentTemplate, build_new_agent_template
 from framework.database.agent_definition_history import AgentDefinitionRevisionConflict
 from framework.database.connection import get_database
@@ -69,7 +69,6 @@ from framework.execution.scoped_runtime import (
     runtime_resource_decisions,
 )
 from framework.icons.contracts import IconSelection
-from framework.json_types import JsonObject
 from framework.knowledge.retrieval_mode import DEFAULT_RETRIEVAL_MODE, RetrievalMode
 from framework.llm.llm_config import (
     build_llm_config,
@@ -107,6 +106,7 @@ from framework.services.tenant_llm_service import (
 )
 from framework.tools.assignment import ToolAssignmentOverrides
 from framework.tools.registry import tool_registry
+from framework.utils.json_types import JsonObject
 
 router = APIRouter(tags=["agents"])
 

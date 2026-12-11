@@ -13,10 +13,10 @@ from typing import Any, Protocol
 from config.settings import settings
 from framework.context.tool_context import service_principal_context
 from framework.database.connection import require_resolved_tenant_name, tenant_context
-from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalRequest, ApprovalResponse, ApprovalStatus
 from framework.security.redaction import exception_log_data
+from framework.utils.json_types import JsonObject
 from framework.utils.redis_scripts import get_redis_script
 
 logger = get_logger()

@@ -15,10 +15,10 @@ from framework.budget.providers import tenant_budget_context
 from framework.channels.runtime import ChannelRuntimeRequest
 from framework.database.connection import set_current_tenant
 from framework.identity.principal import AuthenticatedPrincipal, parse_canonical_principal_id
-from framework.json_types import JsonObject
 from framework.plugins.principal_adapter import to_plugin_auth_principal
 from framework.services.agent_chat_runtime import resolve_agent_db_id_by_name_or_id
 from framework.streaming.agent_events import AgentEventStream
+from framework.utils.json_types import JsonObject
 
 AgentChatFunc = Callable[..., Awaitable[JsonObject | AgentEventStream]]
 

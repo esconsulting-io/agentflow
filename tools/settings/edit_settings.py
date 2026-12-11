@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, model
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
+from config.agent_identity import is_main_agent
 from framework import ToolRuntimeContext, tool
 from framework.agent_request_options import (
     AGENT_REQUEST_ID_LIST_MAX_ITEMS,
@@ -20,7 +21,6 @@ from framework.agent_request_options import (
 from framework.agents import shared_registry
 from framework.agents.access import agent_is_accessible
 from framework.agents.configuration_service import validate_artifact_ids, validate_skill_ids, validate_tool_ids
-from framework.agents.identity import is_main_agent
 from framework.agents.runtime_cache_invalidation import invalidate_runtime_caches_after_commit
 from framework.context.tool_context import get_auth_principal, get_is_tenant_admin
 from framework.database.connection import get_database

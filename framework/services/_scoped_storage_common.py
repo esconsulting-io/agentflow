@@ -7,8 +7,8 @@ import copy
 from typing import Any
 
 from framework.database.connection import get_database
-from framework.json_types import JsonObject
 from framework.plugins.contracts import ScopeRef
+from framework.utils.json_types import JsonObject
 from framework.utils.validation import is_exact_str
 
 DatabaseProvider = Callable[[], Awaitable[Any]]

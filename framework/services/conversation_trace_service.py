@@ -24,7 +24,6 @@ from framework.database.base import (
     ConversationPartData,
 )
 from framework.database.connection import get_database
-from framework.json_types import JsonObject
 from framework.models.saved_agent_definition import SavedAgentDefinition
 from framework.services.artifact_draft_projection import (
     load_artifact_privacy_context,
@@ -37,6 +36,7 @@ from framework.services.llm_request_snapshot_service import (
     get_request_snapshots_by_usage_event_keys,
 )
 from framework.utils.db_session import session_scope
+from framework.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

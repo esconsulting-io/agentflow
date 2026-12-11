@@ -13,11 +13,11 @@ from typing import Annotated, Any, Literal, Self, TypeAlias, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from config import environment as envvars
+from config.database_pool import DB_MAX_OVERFLOW_DEFAULT, DB_POOL_SIZE_DEFAULT
 from config.env_types import env_bool
 from framework.conversation_scope import ConversationCreationScope
-from framework.json_types import JsonObject
 from framework.models.enums import AGENT_CHAT_ORIGIN_TYPE, SYSTEM_CHAT_ORIGIN_TYPE, ExecutionType
+from framework.utils.json_types import JsonObject
 
 
 class AsyncpgPgbouncerConnectArgs(TypedDict, total=False):
@@ -35,38 +35,6 @@ class AsyncpgPgbouncerConnectArgs(TypedDict, total=False):
 # asyncpg_pgbouncer_connect_args(...) when the caller needs to decide whether
 # the deployment is actually behind pgbouncer.
 ASYNCPG_PGBOUNCER_CONNECT_ARGS: AsyncpgPgbouncerConnectArgs = {"statement_cache_size": 0}
-
-
-# Per-tenant SQLAlchemy pool defaults, shared by the engine builder
-# (framework/database/connection.py), the ``DatabaseConfig`` field defaults
-# below, and the admission-limit validation
-# (framework/database/tenant_registry.py) so the invariant check and the pool
-# it guards can never disagree about the defaults. Base pool slots are held
-# while idle; overflow slots are opened for bursts and closed on return, so
-# burst capacity lives in overflow. The admission limit must stay at or below
-# pool + overflow — validated when the managed tenant registry is constructed
-# with the registry enabled.
-DB_POOL_SIZE_DEFAULT = 1
-DB_MAX_OVERFLOW_DEFAULT = 10
-
-
-def parse_env_int(name: str, default: int, *, minimum: int) -> int:
-    """Read an integer env var, holding it to ``minimum``.
-
-    An unparseable or out-of-bounds value raises rather than falling back to the
-    default: a typo in a pool/concurrency knob must not silently ship the
-    shipped-default sizing under an operator who believes they retuned it.
-    """
-    raw = envvars.read_env(name)
-    if raw is None:
-        return default
-    try:
-        value = int(raw.strip())
-    except ValueError as exc:
-        raise ValueError(f"{name} must be an integer") from exc
-    if value < minimum:
-        raise ValueError(f"{name} must be greater than or equal to {minimum}")
-    return value
 
 
 class _PgbouncerMode:

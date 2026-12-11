@@ -25,7 +25,6 @@ from framework.execution.model_policy_snapshot import (
     runtime_model_policy_overlay_scope,
 )
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
-from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_lab_recommendations import (
     AgentLabEvidenceSnapshot,
@@ -41,6 +40,7 @@ from framework.services.agent_lab_recommendations import (
     update_agent_lab_auto_state,
 )
 from framework.services.conversation_service import ConversationService
+from framework.utils.json_types import JsonObject
 
 RECOMMENDATION_OPERATION = "agent_lab_recommendation"
 RECOMMENDATION_TIMEOUT_SECONDS = 120

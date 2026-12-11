@@ -48,7 +48,6 @@ from framework.extensions.delegation_events import (
     DelegationEventState,
 )
 from framework.identity.principal import parse_canonical_principal_id
-from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.services._delegation_event_access import (
     _authorized_target_scope,
@@ -60,6 +59,7 @@ from framework.services.execution_contract import build_execution_part_id, build
 from framework.services.execution_service import ExecutionService
 from framework.services.response_write_fences import seal_job_writer_in_session
 from framework.tools.runtime_context import ToolRuntimeContext
+from framework.utils.json_types import JsonObject
 
 logger = get_logger()
 

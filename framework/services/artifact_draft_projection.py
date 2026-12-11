@@ -19,8 +19,8 @@ from framework.artifacts.child_drafts import (
 )
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, tenant_session_scope
-from framework.json_types import JsonObject
 from framework.models.enums import CACHED_TOOL_RESULT_KEY
+from framework.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

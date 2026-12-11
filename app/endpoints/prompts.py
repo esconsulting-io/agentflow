@@ -91,7 +91,6 @@ from framework.execution.runtime_context import AgentInvocationMode, RuntimeCont
 from framework.execution.scoped_runtime import merge_runtime_effective_settings, runtime_resource_is_enabled
 from framework.extensions import RequestUserProfile
 from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
-from framework.json_types import JsonObject
 from framework.knowledge.catalog import list_knowledge_bases
 from framework.knowledge.retrieval_mode import resolve_retrieval_mode
 from framework.knowledge.scope_policy import runtime_principal_can_read_owner
@@ -156,6 +155,7 @@ from framework.services.tenant_llm_service import TenantModelPolicyError, resolv
 from framework.services.tool_service import ToolService
 from framework.skills import filter_skills_for_runtime, list_skills
 from framework.tools.assigned_catalog import resolve_assigned_tools
+from framework.utils.json_types import JsonObject
 from framework.vision.attachment_images import resolve_attachment_images
 from framework.vision.message_formatter import is_ready_vision_file
 

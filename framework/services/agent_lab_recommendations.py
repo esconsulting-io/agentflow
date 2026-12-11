@@ -16,7 +16,6 @@ from sqlalchemy import select
 from framework.database.base import ConversationData
 from framework.database.connection import get_database
 from framework.database.migration_models import ConversationPart
-from framework.json_types import JsonObject
 from framework.llm.litellm_service import get_llm_service
 from framework.llm.llm_config import (
     LLM_CONFIG_KEYS,
@@ -61,6 +60,7 @@ from framework.services.agent_lab_conversations import AGENT_LAB_METADATA_KEY
 from framework.services.conversation_service import ConversationService
 from framework.services.tenant_llm_service import resolve_tenant_model
 from framework.utils.datetime_utils import utc_now_aware
+from framework.utils.json_types import JsonObject
 
 MAX_RECOMMENDATION_EVIDENCE_CHARS = 500_000
 # Per-string caps tried in order until the evidence fits. A large tool result is

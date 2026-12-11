@@ -1,37 +1,37 @@
-import sys
-import types
+import json
+import logging
+from types import SimpleNamespace
 
 import pytest
 
+from framework.database.connection import tenant_context
 from framework.logging.enhanced_logger import DatadogHandler
 
 
-def test_get_tenant_returns_value_when_connection_module_provides_getter(monkeypatch: pytest.MonkeyPatch):
-    fake_connection = types.ModuleType("framework.database.connection")
-    fake_connection.get_current_tenant = lambda: "tenant-alpha"
+async def test_logs_keep_the_tenant_from_emission_after_nested_scopes_exit(monkeypatch: pytest.MonkeyPatch):
+    delivered = []
 
-    with monkeypatch.context() as patch:
-        patch.setitem(sys.modules, "framework.database.connection", fake_connection)
-        assert DatadogHandler._get_tenant() == "tenant-alpha"
+    def send(_url, *, data, **_kwargs):
+        delivered.extend(json.loads(data))
+        return SimpleNamespace(status_code=202)
 
+    monkeypatch.setattr("framework.logging.enhanced_logger.requests.post", send)
+    handler = DatadogHandler(api_key="test-key", flush_interval=60)
+    try:
+        handler.emit(logging.makeLogRecord({"msg": "outside"}))
+        async with tenant_context("tenant-alpha"):
+            handler.emit(logging.makeLogRecord({"msg": "alpha"}))
+            async with tenant_context("tenant-beta"):
+                handler.emit(logging.makeLogRecord({"msg": "beta"}))
+            handler.emit(logging.makeLogRecord({"msg": "alpha-restored"}))
+        handler.emit(logging.makeLogRecord({"msg": "outside-restored"}))
+    finally:
+        handler.close()
 
-@pytest.mark.parametrize("exc_type", [ValueError, TypeError, RuntimeError])
-def test_get_tenant_swallows_runtime_errors_from_getter(monkeypatch: pytest.MonkeyPatch, exc_type: type[Exception]):
-    fake_connection = types.ModuleType("framework.database.connection")
-
-    def _raise() -> str:
-        raise exc_type("boom")
-
-    fake_connection.get_current_tenant = _raise
-    with monkeypatch.context() as patch:
-        patch.setitem(sys.modules, "framework.database.connection", fake_connection)
-        assert DatadogHandler._get_tenant() is None
-
-
-def test_get_tenant_swallows_import_error_for_missing_getter(monkeypatch: pytest.MonkeyPatch):
-    # Simulate partially initialized module where get_current_tenant is not yet bound.
-    fake_connection = types.ModuleType("framework.database.connection")
-
-    with monkeypatch.context() as patch:
-        patch.setitem(sys.modules, "framework.database.connection", fake_connection)
-        assert DatadogHandler._get_tenant() is None
+    assert [(entry["message"], entry.get("tenant")) for entry in delivered] == [
+        ("outside", None),
+        ("alpha", "tenant-alpha"),
+        ("beta", "tenant-beta"),
+        ("alpha-restored", "tenant-alpha"),
+        ("outside-restored", None),
+    ]

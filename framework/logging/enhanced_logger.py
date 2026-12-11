@@ -19,6 +19,7 @@ import requests
 from config import environment as envvars
 from framework.observability.backend import observability_backend
 from framework.security.redaction import redact_text, redact_value
+from framework.tenant_scope import CURRENT_TENANT
 
 
 # Define log event types for filtering
@@ -278,20 +279,8 @@ class DatadogHandler(logging.Handler):
 
     @staticmethod
     def _get_tenant() -> str | None:
-        """Read the current tenant from the database connection ContextVar."""
-        try:
-            from framework.database.connection import (  # noqa: PLC0415  # LAYER-1: cold-load cycle via config.settings (see below)
-                get_current_tenant,
-            )
-
-            return get_current_tenant()
-        # ImportError: config.settings emits a log at module-init time; if that
-        # happens while framework.database.connection is mid-import (cold-load
-        # cycle via postgresql.py → agent_models.py → settings.py → logger),
-        # get_current_tenant isn't bound yet. Fail safe instead of crashing
-        # the caller's import.
-        except (ValueError, TypeError, RuntimeError, ImportError):
-            return None
+        """Read the current request/task tenant."""
+        return CURRENT_TENANT.get()
 
     def _format_record(self, record: logging.LogRecord) -> dict:
         """Convert a LogRecord into a Datadog-compatible JSON dict."""

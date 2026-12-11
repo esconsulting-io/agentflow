@@ -25,7 +25,6 @@ from framework.budget import BudgetContext
 from framework.error_codes import ErrorCode
 from framework.execution.runtime_session_tokens import RuntimeSessionError
 from framework.identity.authorization import scope_values_include_scope
-from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import (
     AuthPrincipal,
@@ -37,6 +36,7 @@ from framework.services import runtime_session_service as runtime_sessions
 from framework.services.scoped_config_effective_service import (
     ScopedConfigEffectiveService,
 )
+from framework.utils.json_types import JsonObject
 
 logger = get_logger()
 

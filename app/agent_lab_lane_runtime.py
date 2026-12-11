@@ -36,7 +36,6 @@ from framework.execution.model_policy_snapshot import require_runtime_model_poli
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.access_control_service import require_conversation_access
@@ -46,6 +45,7 @@ from framework.services.agent_lab_tool_behavior import agent_lab_tool_behavior_s
 from framework.services.conversation_service import ConversationService
 from framework.services.evaluation_tool_behavior_service import validate_saved_tool_mocks
 from framework.utils.db_session import session_scope
+from framework.utils.json_types import JsonObject
 from framework.workers.batch_capacity import job_capacity_context
 from framework.workers.batch_worker import _request_payload_from_job
 

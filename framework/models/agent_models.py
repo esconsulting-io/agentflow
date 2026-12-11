@@ -12,8 +12,7 @@ from typing import Any, Self
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, StrictBool, field_validator, model_validator
 
 from config.agent_execution import DEFAULT_MAX_TURNS
-from config.agent_identity import MAIN_AGENT_NAME
-from framework.agents.identity import is_main_agent_name
+from config.agent_identity import MAIN_AGENT_NAME, is_main_agent_name
 from framework.knowledge.retrieval_mode import DEFAULT_RETRIEVAL_MODE, RetrievalMode
 from framework.llm.llm_config import build_llm_config
 from framework.models.core_models import BaseAgentInfo
@@ -82,7 +81,7 @@ class AgentConfig(BaseAgentInfo):
     revision: int = Field(default=1, ge=1)
 
     # Internal decorator label — persisted to ``agents.extra_metadata.label``
-    # and used by :func:`framework.agents.display_name.resolve_agent_display_name`
+    # and used by :func:`framework.utils.display_name.resolve_agent_display_name`
     # as the second-priority fallback after the per-tenant override. Not
     # exposed in API responses; clients see only ``display_name``.
     label: str | None = None

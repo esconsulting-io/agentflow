@@ -11,7 +11,6 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, cast
 
-from framework.agents.display_name import resolve_tool_display_name
 from framework.agents.sub_agent_model_choice import recorded_requested_arguments
 from framework.artifacts.progress import ARTIFACT_RESULT_DELTA_CONTENT_TYPE
 from framework.batch.job_store import async_job_id
@@ -37,7 +36,6 @@ from framework.guardrails.review import (
     guardrail_review_from_run_metadata,
     index_runs_by_message_id,
 )
-from framework.json_types import JsonObject
 from framework.knowledge.retrieval_mode import RETRIEVAL_MODES
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalStatus, ApprovalTimelineState
@@ -67,6 +65,8 @@ from framework.tools.argument_locks import FILLED_ARGUMENTS_KEY
 from framework.tools.progress import get_live_stream_content_type
 from framework.tools.result_serialization import tool_result_from_storage
 from framework.tools.tool import bounded_tool_result_to_jsonable
+from framework.utils.display_name import resolve_tool_display_name
+from framework.utils.json_types import JsonObject
 
 logger = get_logger()
 

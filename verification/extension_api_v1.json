@@ -1250,6 +1250,18 @@
     "generation_feedback:positional_or_keyword?"
    ]
   },
+  "framework.extensions.api.agents.EventType": {
+   "kind": "class",
+   "params": [
+    "value:positional_or_keyword",
+    "names:positional_or_keyword?",
+    "module:keyword_only?",
+    "qualname:keyword_only?",
+    "type:keyword_only?",
+    "start:keyword_only?",
+    "boundary:keyword_only?"
+   ]
+  },
   "framework.extensions.api.agents.FinalTranscriptRequest": {
    "kind": "class",
    "params": [
@@ -1600,6 +1612,48 @@
     "names:keyword_only?"
    ]
   },
+  "framework.extensions.api.attachments.FileType": {
+   "kind": "class",
+   "params": [
+    "value:positional_or_keyword",
+    "names:positional_or_keyword?",
+    "module:keyword_only?",
+    "qualname:keyword_only?",
+    "type:keyword_only?",
+    "start:keyword_only?",
+    "boundary:keyword_only?"
+   ]
+  },
+  "framework.extensions.api.attachments.get_attachment_metadata": {
+   "kind": "async function",
+   "params": [
+    "file_id:positional_or_keyword"
+   ]
+  },
+  "framework.extensions.api.attachments.parse_attachment_bytes": {
+   "kind": "async function",
+   "params": [
+    "content:positional_or_keyword",
+    "file_type:keyword_only"
+   ]
+  },
+  "framework.extensions.api.attachments.resolve_file_attachments": {
+   "kind": "async function",
+   "params": [
+    "file_ids:positional_or_keyword",
+    "tool_name:keyword_only"
+   ]
+  },
+  "framework.extensions.api.attachments.store_attachment_bytes": {
+   "kind": "async function",
+   "params": [
+    "content:positional_or_keyword",
+    "filename:keyword_only",
+    "content_type:keyword_only",
+    "source:keyword_only",
+    "conversation_id:keyword_only?"
+   ]
+  },
   "framework.extensions.api.diagnostics.current_log_context": {
    "kind": "callable",
    "params": []
@@ -1654,6 +1708,29 @@
     "span_type:positional_or_keyword?",
     "tags:positional_or_keyword?"
    ]
+  },
+  "framework.extensions.api.evals.active_eval_environment": {
+   "kind": "callable",
+   "params": []
+  },
+  "framework.extensions.api.evals.guard_business_egress": {
+   "kind": "callable",
+   "params": [
+    "boundary:keyword_only",
+    "operation:keyword_only?"
+   ]
+  },
+  "framework.extensions.api.host.HostConfig": {
+   "kind": "class",
+   "params": [
+    "environment:positional_or_keyword",
+    "default_concurrency_limit:positional_or_keyword",
+    "declared_integration_gating_enabled:positional_or_keyword"
+   ]
+  },
+  "framework.extensions.api.host.host_config": {
+   "kind": "callable",
+   "params": []
   },
   "framework.extensions.api.integrations.IntegrationAvailability": {
    "kind": "class",

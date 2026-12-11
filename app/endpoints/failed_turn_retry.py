@@ -17,13 +17,13 @@ from app.endpoints.shared import (
     conflict_error,
 )
 from framework.error_codes import ErrorCode
-from framework.json_types import JsonObject
 from framework.services.failed_turn_retry import (
     AcceptedChatTurnTarget,
     FailedTurnRetryInFlight,
     FailedTurnRetryInputChanged,
     FailedTurnRetryRefused,
 )
+from framework.utils.json_types import JsonObject
 
 ERROR_CODE_TURN_RECOVERY_REQUIRED = "turn_recovery_required"
 ERROR_CODE_ACCEPTED_INPUT_CHANGED = "accepted_input_changed"

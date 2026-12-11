@@ -33,7 +33,6 @@ from framework.first_party import BRAND_MODULE, first_party_enabled
 from framework.first_party.brand import BrandUnavailableError, require_brand_capability
 from framework.first_party.brand.rendering import render_brand_reference, render_brand_skill
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.services.tenant_config_store import (
     apply_runtime_brand_assets,
@@ -42,6 +41,7 @@ from framework.services.tenant_config_store import (
 )
 from framework.skills.defaults import SkillDefault, load_skill_defaults
 from framework.utils.db_session import session_scope, write_scope
+from framework.utils.json_types import JsonObject
 from framework.utils.prompt_read_budget import prompt_database_read
 
 if TYPE_CHECKING:

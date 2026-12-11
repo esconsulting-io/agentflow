@@ -6,10 +6,10 @@ import re
 from typing import Any
 
 from framework.context_usage import public_context_usage_from_metrics
-from framework.json_types import JsonObject
 from framework.llm.model_registry import get_model_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.request_debug import DEBUG_CAPTURE_METRIC_KEY
+from framework.utils.json_types import JsonObject
 
 logger = get_logger()
 

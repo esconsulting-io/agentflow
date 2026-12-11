@@ -18,7 +18,6 @@ import uuid
 
 from config.settings import DEFAULT_EXECUTABLE_TIMEOUT
 from framework.agents import trace_phases
-from framework.agents.display_name import resolve_tool_display_name
 from framework.billing.execution_charges import canonical_decimal
 from framework.budget.context import BudgetContext
 from framework.cancellation import OperationCancelled, deregister_call, register_call
@@ -65,6 +64,7 @@ from framework.services.execution_contract import (
 from framework.services.outbox_handler_names import HANDLER_RECORD_AGENT_TEXT_SEGMENT
 from framework.tools.progress import get_live_stream_content_type, is_live_stream_content_type
 from framework.utils.async_tasks import fire_and_forget
+from framework.utils.display_name import resolve_tool_display_name
 from framework.utils.icon_resolver import get_icon_metadata
 from framework.utils.serialization import safe_json_loads
 

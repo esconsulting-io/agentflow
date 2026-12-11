@@ -5,8 +5,8 @@ import inspect
 import pkgutil
 import sys
 
+from config.agent_identity import is_main_agent_name
 from framework.agents.agent import Agent
-from framework.agents.identity import is_main_agent_name
 from framework.agents.sub_agent import SubAgent
 
 

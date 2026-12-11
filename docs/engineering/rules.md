@@ -3274,7 +3274,7 @@ def emit(metric) -> None:
 - Waiver: none
 - Why: Two PRs can each pass CI and break main together by closing an import cycle: `from a import name` fails when `a` is only partly initialised, depending on which module of the cycle is imported first.
 - Fix: Break the cycle: move the shared name to a leaf module, or import the module rather than the name. For a broken layer contract, import the content lazily where it is used or register it through an extension. `python scripts/check_cold_imports.py --update` drops modules that left a cycle.
-- Good example in the tree: `framework/agents/identity.py`
+- Good example in the tree: `config/agent_identity.py`
 
 <a id="layer_1_framework_layers"></a>
 
@@ -3285,7 +3285,7 @@ def emit(metric) -> None:
 - Scope: framework/**; excluding **/__pycache__/**
 - Waiver: none
 - Why: Upward imports, usually hidden inside functions, make every framework package depend on every other: nothing can be tested, loaded or reasoned about alone, and import cycles surface at run time.
-- Fix: Depend downward only. Move the shared type, constant or error the lower unit needs into the lower unit (or a foundation module), or have the higher unit pass in a callable or register a hook at startup. Tiers, lowest first: foundation: agent_request_options, base_client, cancellation, channels, content_frontmatter, content_layout, content_paths, content_sources, context_usage, conversation_scope, conversation_visibility, database_endpoint, domain_errors, exceptions, icons, listing_cursor, logging, observability, personalization, security, spreadsheets, ui_icon_contract, utils, workflow_output; primitives: identity, plugins; database: database; domain: every other unit; services: services; orchestration: agent_mcp, agents, bootstrap, cli, decorators, extensions, first_party, integrations, knowledge_bases, mcp, slack, teams, tenant_discovery, tools, workers.
+- Fix: Depend downward only. Move the shared type, constant or error the lower unit needs into the lower unit (or a foundation module), or have the higher unit pass in a callable or register a hook at startup. Tiers, lowest first: foundation: agent_request_options, base_client, cancellation, channels, content_frontmatter, content_layout, content_paths, content_sources, context_usage, conversation_scope, conversation_visibility, database_endpoint, domain_errors, exceptions, icons, listing_cursor, logging, observability, personalization, security, spreadsheets, tenant_scope, ui_icon_contract, utils, workflow_output; primitives: identity, plugins; database: database; domain: every other unit; services: services; orchestration: agent_mcp, agents, bootstrap, cli, decorators, extensions, first_party, integrations, knowledge_bases, mcp, slack, teams, tenant_discovery, tools, workers.
 - Good example in the tree: `framework/security/__init__.py:1`
 
 <a id="layer_1_framework_mutual_pairs"></a>
@@ -3334,7 +3334,7 @@ def emit(metric) -> None:
 - Waiver: `# noqa: PLC0415  # LAYER-1[<case>]: <reason>`; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
 - Why: A function-level import hides a dependency (often a cycle) and moves import failures to run time.
 - Fix: Move the import to module top. Type-only use goes under `if TYPE_CHECKING:`. A cycle inside your area is restructured. A cycle crossing areas, or a deliberate lazy import of a heavy optional dependency, keeps `# noqa: PLC0415  # LAYER-1: <reason>`.
-- Good example in the tree: `framework/agents/identity.py:1`
+- Good example in the tree: `config/agent_identity.py:1`
 
 Violation (`framework/rules_fixture.py`):
 

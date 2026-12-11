@@ -19,8 +19,8 @@ import pandas as pd
 from pydantic import Field
 
 from artifacts.python_execution_result.content import PythonDatasetInput, PythonExecutionResult
+from config.database_pool import parse_env_int
 from framework import ToolRuntimeContext
-from framework.database.base import parse_env_int
 from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.security.redaction import redact_text

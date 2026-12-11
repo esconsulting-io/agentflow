@@ -9,8 +9,8 @@ from __future__ import annotations
 
 from typing import Literal
 
-from framework.json_types import JsonObject
 from framework.services.response_write_fences import WriterIntentTarget
+from framework.utils.json_types import JsonObject
 
 # Handler names are stored in the DB as strings; changing them is a
 # rolling-deploy hazard (rows enqueued under the old name would become

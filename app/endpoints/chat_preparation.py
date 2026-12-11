@@ -82,7 +82,6 @@ from framework.goals.turn_context import (
     GOAL_MODE_PROMPT_BLOCK_NAME,
     add_goal_prompt_blocks,
 )
-from framework.json_types import JsonObject
 from framework.knowledge.automatic_search import automatic_knowledge_search
 from framework.knowledge.query_media import build_retrieval_query_text
 from framework.knowledge.retrieval_mode import RetrievalMode, resolve_retrieval_mode, validate_retrieval_tool_access
@@ -143,6 +142,7 @@ from framework.services.settings_service import get_settings_service
 from framework.services.tenant_llm_service import resolve_vision_model
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import as_utc_aware
+from framework.utils.json_types import JsonObject
 from framework.vision.attachment_images import count_attachment_images
 from framework.vision.content_parts import extract_text_from_content
 from framework.vision.message_formatter import is_ready_vision_file

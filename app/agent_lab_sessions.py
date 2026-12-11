@@ -11,7 +11,6 @@ from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent as SubAgentBase
 from framework.database.base import AGENT_LAB_ORIGIN_TYPE, ConversationData
 from framework.error_codes import ErrorCode
-from framework.json_types import JsonObject
 from framework.models.agent_lab_recommendations import AgentLabEffectiveConfig
 from framework.models.evaluation_lab import EvaluationLabSource
 from framework.services.agent_lab_conversations import (
@@ -27,6 +26,7 @@ from framework.services.evaluation_config_integrity import (
     require_configuration_fingerprint,
 )
 from framework.utils.invariants import present
+from framework.utils.json_types import JsonObject
 
 AGENT_LAB_EVENT_KEY = "agent_lab_event"
 AGENT_LAB_MESSAGE_EVENT = "message"

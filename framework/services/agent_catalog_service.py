@@ -16,7 +16,6 @@ from framework.agent_request_options import validate_exact_non_empty_string
 from framework.agents.access import agent_is_accessible
 from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory
-from framework.agents.display_name import resolve_agent_display_name
 from framework.agents.registry_errors import DATABASE_UNAVAILABLE_ERRORS, AgentRegistryUnavailable
 from framework.agents.sub_agent import SubAgent, sub_agent_tool_definition
 from framework.context.tool_context import get_auth_principal
@@ -24,7 +23,6 @@ from framework.database.connection import get_database
 from framework.domain_errors import DomainOperationError
 from framework.extensions.catalog_exposure import exposed_tool_names
 from framework.integrations.availability import agent_available_for_integrations
-from framework.json_types import JsonObject
 from framework.knowledge.retrieval_mode import RetrievalMode
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp.models import parse_mcp_tool_configuration
@@ -41,7 +39,9 @@ from framework.personalization import DEFAULT_STYLE, DEFAULT_VERBOSITY, DEFAULT_
 from framework.security.redaction import redact_text
 from framework.services.tenant_config_service import get_agent_display_name_overrides
 from framework.utils.db_session import session_scope
+from framework.utils.display_name import resolve_agent_display_name
 from framework.utils.icon_resolver import get_icon_metadata
+from framework.utils.json_types import JsonObject
 
 logger = get_logger()
 

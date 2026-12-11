@@ -48,7 +48,6 @@ from framework.integrations.shared_grants import (
     register_shared_integration_requirement,
     resolve_shared_integration_grant,
 )
-from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.oauth.flow_states import consume_flow_state, new_flow_state
 from framework.security.fingerprints import credential_fingerprint
@@ -61,6 +60,7 @@ from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
 from framework.utils.encryption import get_encryption_service
 from framework.utils.http_client import create_http_client
+from framework.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

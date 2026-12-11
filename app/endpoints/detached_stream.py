@@ -24,7 +24,6 @@ from framework.cancellation import cancel_call, is_call_active
 from framework.execution import detached_run_state
 from framework.execution.request_lock import RequestLockLease
 from framework.execution.root_turn_authority import current_root_turn
-from framework.json_types import JsonObject
 from framework.security.redaction import exception_log_data, redact_text, redact_value
 from framework.services import agent_chat_runtime
 from framework.services.agent_chat_error_classifier import classification_from_error_info, enrich_error_info
@@ -41,6 +40,7 @@ from framework.streaming.response import create_sse_response
 from framework.streaming.run_contract import CallbackChatAccepted
 from framework.streaming.run_event_journal import RunEventJournal
 from framework.utils.async_tasks import fire_and_forget
+from framework.utils.json_types import JsonObject
 from framework.utils.redis_pool import get_shared_redis
 
 PREFLIGHT_FAILURE_FINALIZATION_TIMEOUT_SECONDS = 5.0

@@ -39,9 +39,9 @@ from framework.database.migration_models import (
     Attachment,
     Conversation,
 )
-from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.db_session import session_scope, write_scope
+from framework.utils.json_types import JsonObject
 
 logger = get_logger()
 

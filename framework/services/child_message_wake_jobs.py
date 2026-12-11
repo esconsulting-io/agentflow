@@ -30,7 +30,6 @@ from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.execution.request_preparation import load_follow_up_memory_capabilities
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
-from framework.json_types import JsonObject
 from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.system_context import data_provenance_disclosure, named_context_block
@@ -40,6 +39,7 @@ from framework.services.conversation_service import ConversationService
 from framework.services.goal_follow_up_context import load_goal_follow_up_context
 from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
+from framework.utils.json_types import JsonObject
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.validation import require_trimmed_str
 

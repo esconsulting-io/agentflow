@@ -25,7 +25,7 @@ from framework.batch.job_store import (
 )
 from framework.error_codes import ErrorCode
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
-from framework.json_types import JsonObject
+from framework.utils.json_types import JsonObject
 
 MANUAL_COMPRESSION_JOB_OPERATION = "conversation_compression"
 MANUAL_COMPRESSION_JOB_PREFIX = "manual_conversation_compression"

@@ -17,7 +17,6 @@ from framework.database.base import PendingApprovalPosition
 from framework.database.connection import require_resolved_tenant_name, tenant_write_scope
 from framework.database.migration_models import ApprovalDispatchWait, ArtifactInstance, BatchJob
 from framework.database.queue_claim import skip_locked_select
-from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import (
     ApprovalArgumentsLockedError,
@@ -39,6 +38,7 @@ from framework.models.approval_models import (
 from framework.services.approval_redis_coordination import ApprovalRedisCoordinator, RemoteApprovalOutcome
 from framework.services.approval_statistics import ApprovalDashboardStatistics, load_approval_statistics
 from framework.services.artifact_service import ArtifactService
+from framework.utils.json_types import JsonObject
 from framework.utils.redis_pool import get_shared_redis
 
 if TYPE_CHECKING:

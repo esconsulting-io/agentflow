@@ -39,7 +39,6 @@ from framework.guardrails.validation import (
     validate_guardrail_policy,
     validate_guardrail_replacement_message,
 )
-from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.services.resource_drafts import ResourceDraftCreation
 from framework.services.tenant_llm_service import (
@@ -49,6 +48,7 @@ from framework.services.tenant_llm_service import (
     get_tenant_llm_service,
 )
 from framework.utils.db_session import write_scope
+from framework.utils.json_types import JsonObject
 
 logger = get_logger()
 

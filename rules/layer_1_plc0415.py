@@ -14,6 +14,6 @@ RULE = Rule(
         "restructured. A cycle crossing areas, or a deliberate lazy import of a heavy optional dependency, keeps "
         "`# noqa: PLC0415  # LAYER-1: <reason>`."
     ),
-    example="framework/agents/identity.py:1",
+    example="config/agent_identity.py:1",
     rationale="A function-level import hides a dependency (often a cycle) and moves import failures to run time.",
 )

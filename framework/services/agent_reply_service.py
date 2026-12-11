@@ -13,13 +13,13 @@ from framework.database.connection import tenant_session_scope
 from framework.database.migration_models import BatchJob, ConversationPart
 from framework.exceptions import ToolError
 from framework.execution.root_turn_authority import current_root_turn
-from framework.json_types import JsonObject
 from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.streaming.conversation_stream_notifications import (
     capture_conversation_stream_wake_cursor,
     wait_for_conversation_stream_change,
 )
 from framework.tools.runtime_context import ToolRuntimeContext
+from framework.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import Row

@@ -17,6 +17,7 @@ from framework.agents.turn_steps import (
 )
 from framework.decorators import agent, sub_agent
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from framework.models.events import EventType
 from framework.models.executable import reserve_owned_seq_block
 from framework.streaming.event_collection import get_end_event_result
 
@@ -34,6 +35,7 @@ __all__ = [
     "Agent",
     "AgentFactory",
     "AgentInvocationMode",
+    "EventType",
     "RuntimeContext",
     "SubAgent",
     "TurnSteps",

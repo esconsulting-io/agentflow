@@ -23,13 +23,13 @@ from framework.error_codes import ErrorCode
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
 from framework.execution.scoped_runtime import runtime_model_policy_overlay
-from framework.json_types import JsonObject
 from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.services.artifact_service import ArtifactService
 from framework.services.outbox_handler_names import HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION
 from framework.services.outbox_service import enqueue_outbox
+from framework.utils.json_types import JsonObject
 
 RequireArtifact = Callable[[str], Awaitable[ArtifactData]]
 

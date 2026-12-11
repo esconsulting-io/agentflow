@@ -26,7 +26,6 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY
 from app.schemas.goals import GoalOverviewResponse, GoalStartRequest
 from app.schemas.internal_evals import EvalGoalTurnRequest, EvalGoalTurnResponse
-from framework.agents.display_name import resolve_agent_display_name
 from framework.batch.job_metadata import parse_metadata_dict
 from framework.batch.job_store import get_status
 from framework.batch.processor import process_goal_continuation_follow_up_job, process_goal_timer_job
@@ -48,6 +47,7 @@ from framework.services.goal_timer_jobs import GOAL_TIMER_OPERATION, goal_timer_
 from framework.services.goal_wake_types import WakeReason
 from framework.services.tenant_config_service import get_agent_display_name_overrides
 from framework.streaming.run_contract import AGENT_CHAT_RESPONSES
+from framework.utils.display_name import resolve_agent_display_name
 
 
 class EvalConversationRunContextResponse(BaseModel):

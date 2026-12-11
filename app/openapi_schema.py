@@ -1,7 +1,7 @@
 """Precise JSON wire descriptions for generated HTTP consumers."""
 
 from app.schemas.conversation_stream import ConversationStreamEvent
-from framework.json_types import JsonObject
+from framework.utils.json_types import JsonObject
 
 
 def document_json_values(schema: JsonObject) -> JsonObject:

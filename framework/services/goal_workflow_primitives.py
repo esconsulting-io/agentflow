@@ -17,7 +17,6 @@ from framework.goals.models import (
     GoalContinuationCreate,
     GoalContinuationData,
 )
-from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.services.goal_service import GoalService, GoalServiceError
 from framework.services.goal_timer_jobs import enqueue_goal_timer
@@ -35,6 +34,7 @@ from framework.services.goal_wake_types import WakeReason
 from framework.services.goal_workflow_cancellation import cancel_goal_external_wait
 from framework.utils.async_tasks import await_cancellation_safe
 from framework.utils.db_session import write_scope
+from framework.utils.json_types import JsonObject
 from framework.utils.validation import validate_exact_string
 
 if TYPE_CHECKING:

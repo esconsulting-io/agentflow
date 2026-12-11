@@ -18,7 +18,6 @@ from framework.batch.subtree_cancellation import has_unfinished_background_desce
 from framework.citations.egress import expand_visible_citation_parts
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
 from framework.database.connection import tenant_session_scope
-from framework.json_types import JsonObject
 from framework.prompts.utils import sanitize_assistant_artifacts
 from framework.security.redaction import redact_text
 from framework.services.conversation_service import ConversationService
@@ -37,6 +36,7 @@ from framework.services.sub_agent_messaging_service import (
 from framework.services.sub_agent_progress_evidence import closed_task_evidence
 from framework.tools.content_trust import SUB_AGENT_OUTPUT
 from framework.tools.runtime_context import ToolRuntimeContext
+from framework.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

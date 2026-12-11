@@ -15,7 +15,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from framework.database.connection import get_current_tenant, get_database
 from framework.integrations.custom_api_references import validate_custom_api_references
 from framework.integrations.tool_dependencies import parse_tool_integration_dependencies
-from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig, validate_approval_timeout_seconds
 from framework.services.agent_tool_requirements import RequiredToolError, get_agent_tool_requirements
@@ -44,6 +43,7 @@ from framework.tools.integration_dependencies import (
 )
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
+from framework.utils.json_types import JsonObject
 
 logger = get_logger()
 

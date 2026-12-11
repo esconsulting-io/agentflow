@@ -2,7 +2,7 @@
 
 import copy
 
-from framework.json_types import JsonObject
+from framework.utils.json_types import JsonObject
 
 
 def merge_json_objects(base: JsonObject, override: JsonObject) -> JsonObject:

@@ -398,7 +398,7 @@ For questions, contact the team.
 
 class TestMarkdownToDocxTenantThreading:
     """The DOCX endpoint runs in a web request whose tenant lives in
-    ``framework.database.connection._current_tenant`` — a different ContextVar
+    ``framework.database.CURRENT_TENANT`` — a different ContextVar
     from ``framework.context.tool_context.current_tenant_id`` that
     ``fetch_attachment_bytes``'s implicit fallback reads. Verify the explicit
     ``tenant=`` parameter is threaded all the way through so chart embedding

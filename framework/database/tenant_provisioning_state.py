@@ -14,7 +14,7 @@ from framework.database.tenant_catalog import (
     comment_statement,
     read_catalog,
 )
-from framework.json_types import JsonObject
+from framework.utils.json_types import JsonObject
 
 PHASES = frozenset({"queued", "storage", "migrations", "model_defaults", "bootstrap", "registration", "complete"})
 

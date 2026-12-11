@@ -82,7 +82,6 @@ from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
 from framework.extensions.eval_environment_registry import eval_environment_registry
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.json_types import JsonObject
 from framework.llm.reasoning import ReasoningConfig
 from framework.models.evaluation_lab import EvaluationLabRunReference
 from framework.services.evaluation_config_integrity import resolve_run_agent_configuration
@@ -94,6 +93,7 @@ from framework.services.evaluation_dataset_sources import (
 from framework.services.skill_preview_acceptance import SkillPreviewReplay, accept_preview, preview_plan
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
+from framework.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

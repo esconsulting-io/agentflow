@@ -40,7 +40,6 @@ from framework.execution.request_preparation import load_follow_up_memory_capabi
 from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
-from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.models.child_notice import CHILD_NOTICE_RESULT_KEY, ChildNoticeResult
 from framework.models.enums import CACHED_TOOL_RESULT_KEY
@@ -52,6 +51,7 @@ from framework.services.goal_turn_contract import enforce_goal_turn_contract
 from framework.services.root_agent_follow_up_service import AgentFollowUpResult, trigger_agent_follow_up
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.tools.runtime_context import ToolRuntimeSnapshot
+from framework.utils.json_types import JsonObject
 from framework.utils.validation import require_trimmed_str
 
 logger = get_logger()

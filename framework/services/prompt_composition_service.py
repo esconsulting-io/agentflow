@@ -10,10 +10,10 @@ from typing import TYPE_CHECKING, Any, Literal, TypedDict
 import sqlalchemy as sa
 
 from framework.database.connection import tenant_session_scope, tenant_write_scope
-from framework.json_types import JsonObject
 from framework.llm.model_registry import get_model_spec
 from framework.llm.usage_helpers import count_local_tokens
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

@@ -6,13 +6,13 @@ import copy
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from framework.json_types import JsonObject
 from framework.plugins.contracts import ResourceDecisionStrategy, ScopeRef
 from framework.plugins.registry import scoped_resource_remove_is_terminal, scoped_resource_strategy
 from framework.services._scoped_storage_common import validate_json_object, validate_key, validate_scope_path
 from framework.services.scoped_config_override_service import ScopedConfigOverride, ScopedConfigOverrideService
 from framework.services.scoped_resource_binding_service import ScopedResourceBinding, ScopedResourceBindingService
 from framework.utils.json_merge import merge_json_objects
+from framework.utils.json_types import JsonObject
 
 
 @dataclass(frozen=True, slots=True)

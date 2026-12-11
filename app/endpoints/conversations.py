@@ -196,7 +196,6 @@ from framework.guardrails.review import (
 )
 from framework.guardrails.settlement import recover_stale_settlements, run_has_pending_settlement
 from framework.identity.display import PrincipalDisplay, load_principal_displays
-from framework.json_types import JsonObject
 from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalTimelineState
@@ -266,6 +265,7 @@ from framework.tools.datasets import DatasetColumn
 from framework.tools.result_summarizers import cached_result_items
 from framework.utils.async_tasks import bounded_gather, fire_and_forget
 from framework.utils.datetime_utils import as_utc_aware, utc_now_aware
+from framework.utils.json_types import JsonObject
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.redis_pool import get_blocking_redis
 from framework.utils.validation import exact_str_or_none, is_exact_str

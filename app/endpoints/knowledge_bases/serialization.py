@@ -10,7 +10,6 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from framework.json_types import JsonObject
 from framework.knowledge.citation_locator import (
     build_kb_chunk_locator,
     build_kb_document_locator,
@@ -20,6 +19,7 @@ from framework.knowledge.document_source import (
     build_knowledge_base_viewer_locator,
     document_viewer_is_addressable,
 )
+from framework.utils.json_types import JsonObject
 
 
 def _is_pydantic_model(obj: Any) -> bool:

@@ -8,7 +8,6 @@ from typing import Any
 from framework.execution.background_turn_priority import BackgroundTurnDeferred
 from framework.goals.models import GoalCheckpoint, GoalSnapshot
 from framework.goals.prompt_json import json_for_goal_prompt
-from framework.json_types import JsonObject
 from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import error_payload_from_exception, redact_text, redact_value
@@ -22,6 +21,7 @@ from framework.services.goal_follow_up_context import load_goal_follow_up_contex
 from framework.services.goal_service import GoalService
 from framework.services.goal_turn_contract import enforce_goal_turn_contract
 from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
+from framework.utils.json_types import JsonObject
 
 logger = get_logger()
 

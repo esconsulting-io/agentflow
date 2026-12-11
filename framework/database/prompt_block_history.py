@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.base import DefinitionDocumentData
 from framework.database.migration_models import PromptBlockDefinitionVersion
-from framework.json_types import JsonObject
+from framework.utils.json_types import JsonObject
 
 PROMPT_DEFINITION_FIELDS = ("description", "message", "type", "mode", "scope", "tags", "order", "ttl", "body")
 

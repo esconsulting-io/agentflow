@@ -44,7 +44,6 @@ from framework.goals.models import (
     merge_json_objects,
 )
 from framework.goals.store import GoalStore
-from framework.json_types import JsonObject
 from framework.services.goal_service import (
     GoalService,
     GoalServiceError,
@@ -55,6 +54,7 @@ from framework.services.goal_timer_jobs import enqueue_goal_timer, timed_branch_
 from framework.services.goal_wake_types import WakeReason
 from framework.utils.datetime_utils import as_utc_aware
 from framework.utils.db_session import write_scope
+from framework.utils.json_types import JsonObject
 from framework.utils.validation import validate_exact_string
 
 GOAL_WAIT_SETUP_OPERATION = "goal_wait_setup"

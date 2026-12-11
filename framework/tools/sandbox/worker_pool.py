@@ -13,7 +13,7 @@ import threading
 import time
 from typing import Any
 
-from framework.database.base import parse_env_int
+from config.database_pool import parse_env_int
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data
 from framework.tools.sandbox.pyodide_assets import require_pyodide_dir

@@ -38,7 +38,6 @@ from framework.execution.request_preparation import load_follow_up_memory_capabi
 from framework.execution.runtime_budget_snapshot import capture_current_runtime_budget_context_payload
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
-from framework.json_types import JsonObject
 from framework.prompts.system_context import data_provenance_disclosure, named_context_block
 from framework.security.redaction import redact_text
 from framework.services.access_control_service import verify_conversation_access
@@ -62,6 +61,7 @@ from framework.services.sub_agent_messaging_service import (
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.tools.runtime_context import ToolRuntimeContext
 from framework.utils.async_tasks import fire_and_forget
+from framework.utils.json_types import JsonObject
 from framework.utils.validation import require_trimmed_str
 
 if TYPE_CHECKING:

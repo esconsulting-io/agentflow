@@ -85,7 +85,6 @@ from framework.database.conversation_pages import ConversationPage, Conversation
 from framework.execution.runtime_partition import current_runtime_creation_scope, current_runtime_scope_partition
 from framework.goals.metadata import validate_goal_metadata_update
 from framework.guardrails.constants import GuardrailEvaluationStatus
-from framework.json_types import JsonObject
 from framework.knowledge.search_models import ConversationHistoryMessage
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.context_aggregation import (
@@ -106,6 +105,7 @@ from framework.services.execution_contract import (
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import as_utc_aware, utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
+from framework.utils.json_types import JsonObject
 from framework.utils.validation import is_exact_str
 
 logger = get_logger()

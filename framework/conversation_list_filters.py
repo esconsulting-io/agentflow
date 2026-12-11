@@ -4,7 +4,7 @@ from collections.abc import Sequence
 
 from framework.database.base import CONVERSATION_GRANT_ACCESS_LEVELS
 from framework.identity.principal import parse_canonical_principal_id
-from framework.json_types import JsonObject
+from framework.utils.json_types import JsonObject
 from framework.utils.validation import is_exact_str
 
 

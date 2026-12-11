@@ -12,11 +12,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.bounded_transaction import TimeoutProfile, apply_profile
 from framework.database.connection import get_database, tenant_context
-from framework.json_types import JsonObject
 from framework.llm.response_formats import validate_response_format
 from framework.logging.enhanced_logger import get_logger
 from framework.models.saved_agent_definition import SavedAgentDefinition
 from framework.utils.db_session import session_scope, write_scope
+from framework.utils.json_types import JsonObject
 
 
 class LLMRequestParameters(BaseModel):

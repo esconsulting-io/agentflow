@@ -67,7 +67,6 @@ from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.execution.runtime_budget_snapshot import capture_current_runtime_budget_context_payload
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
-from framework.json_types import JsonObject
 from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
@@ -80,6 +79,7 @@ from framework.services.response_write_fences import WriterIntentTarget, capture
 from framework.tools.runtime_context import ToolRuntimeContext
 from framework.utils.datetime_utils import as_utc_aware
 from framework.utils.db_session import session_scope, write_scope
+from framework.utils.json_types import JsonObject
 
 logger = get_logger()
 

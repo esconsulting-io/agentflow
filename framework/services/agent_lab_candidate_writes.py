@@ -10,7 +10,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from framework.database.base import AGENT_LAB_ORIGIN_TYPE, ConversationData, ConversationPartData
 from framework.database.connection import get_database
 from framework.database.migration_models import Conversation, ConversationPart
-from framework.json_types import JsonObject
 from framework.services.agent_lab_conversations import agent_lab_candidate_experiment_id
 from framework.services.conversation_service import ConversationService
 from framework.services.outbox_handler_names import HANDLER_CLEANUP_DELETED_CONVERSATIONS
@@ -18,6 +17,7 @@ from framework.services.outbox_service import enqueue_outbox_in_session, schedul
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import write_scope
+from framework.utils.json_types import JsonObject
 
 
 class AgentLabCandidateConflict(ValueError):

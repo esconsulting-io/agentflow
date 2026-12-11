@@ -45,7 +45,6 @@ from framework.agents.message_seq import strip_seq_keys
 from framework.artifacts.json_contract import canonical_json_bytes
 from framework.database.connection import get_database, tenant_context
 from framework.execution.root_turn_authority import current_root_turn
-from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import MessageRole, normalize_role
 from framework.prompts.context_aggregation import replay_turn_content
@@ -54,6 +53,7 @@ from framework.services.llm_parameter_receipts import retain_parameters
 from framework.services.outbox_handler_names import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
 from framework.services.outbox_service import enqueue_outbox
 from framework.utils.db_session import session_scope
+from framework.utils.json_types import JsonObject
 from framework.vision.attachment_images import image_parts_as_references
 
 if TYPE_CHECKING:

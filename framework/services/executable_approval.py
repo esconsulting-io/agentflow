@@ -27,7 +27,6 @@ from framework.database.connection import get_current_tenant
 from framework.exceptions import ToolExecutionError
 from framework.execution.approval_dispatch import ApprovalDispatchParked
 from framework.execution.root_turn_authority import current_root_turn
-from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import (
     ApprovalConfig,
@@ -51,6 +50,7 @@ from framework.services.execution_contract import (
 )
 from framework.services.execution_service import ExecutionService
 from framework.utils.datetime_utils import utc_now_aware
+from framework.utils.json_types import JsonObject
 
 logger = get_logger()
 APPROVAL_PENDING_HEARTBEAT_SECONDS = 25

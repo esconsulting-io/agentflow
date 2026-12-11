@@ -15,7 +15,6 @@ from framework.database.migration_models import Agent, AgentDefinitionVersion, A
 from framework.database.prompt_block_history import capture_prompt_block_history, persist_prompt_block_history
 from framework.identity.authorization import principal_is_tenant_admin
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.json_types import JsonObject
 from framework.models.agent_lab_source_change import (
     AgentLabSourceChangeReceipt,
     RetainedSourceConfiguration,
@@ -35,6 +34,7 @@ from framework.services.execution_locks import acquire_locks, agent_lock_key
 from framework.services.prompt_config_service import get_prompt_config_service, invalidate_prompt_block_caches
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
+from framework.utils.json_types import JsonObject
 
 
 class SourceChangeConflict(ValueError):

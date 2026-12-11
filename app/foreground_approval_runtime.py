@@ -44,7 +44,6 @@ from framework.execution.root_turn_authority import bind_root_turn
 from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
-from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalRequest
 from framework.models.executable import Event
@@ -70,6 +69,7 @@ from framework.streaming.run_event_journal import RunEventJournal, RunReplayExpi
 from framework.tools.argument_locks import FILLED_ARGUMENTS_KEY
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
 from framework.tools.tool import Tool
+from framework.utils.json_types import JsonObject
 from framework.utils.redis_pool import get_shared_redis
 
 logger = get_logger()

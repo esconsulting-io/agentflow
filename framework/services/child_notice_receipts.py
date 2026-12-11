@@ -21,8 +21,8 @@ from framework.database._grants_mixin import _GrantsMixin
 from framework.database.base import ConversationPartData
 from framework.database.migration_models import BatchJob, Conversation, ConversationPart, ConversationRun
 from framework.execution.runtime_partition import current_runtime_scope_partition
-from framework.json_types import JsonObject
 from framework.utils.datetime_utils import utc_now_aware
+from framework.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
     from framework.execution.root_turn_authority import RootTurnLease

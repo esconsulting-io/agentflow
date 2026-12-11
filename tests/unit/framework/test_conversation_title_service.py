@@ -6,6 +6,7 @@ import pytest
 from framework.context import tool_context
 from framework.database import connection
 from framework.services.conversation_title_service import ConversationTitleService
+from framework.tenant_scope import CURRENT_TENANT
 
 
 @pytest.fixture(autouse=True)
@@ -18,7 +19,7 @@ def title_tenant():
     finally:
         tool_context.current_auth_principal.reset(principal)
         tool_context.current_tenant_id.reset(execution)
-        connection._current_tenant.reset(token)
+        CURRENT_TENANT.reset(token)
 
 
 async def test_generate_title_keeps_existing_title_without_force(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -94,4 +95,4 @@ async def test_same_conversation_id_in_different_tenants_never_shares_title_gene
     finally:
         release.set()
         await asyncio.gather(*tasks, return_exceptions=True)
-        connection._current_tenant.reset(token)
+        CURRENT_TENANT.reset(token)

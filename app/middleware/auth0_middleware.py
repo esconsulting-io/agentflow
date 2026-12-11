@@ -847,7 +847,7 @@ def _apply_tenant_context(tenant_name: str, *, invalid_detail: str) -> str:
     """Bind both tenant ContextVars for the request from a resolved principal.
 
     The framework keeps two independent tenant ContextVars: the DB-routing one
-    (``framework.database.connection._current_tenant``, set via
+    (``framework.database.CURRENT_TENANT``, set via
     ``set_current_tenant``) and the tool-execution one
     (``framework.context.tool_context.current_tenant_id``, set via
     ``set_tenant_context``). Tenant-scoped reads such as

@@ -37,7 +37,10 @@ python -m framework.extensions.check_imports my_extension --exceptions core-impo
 
 | Import path | Contracts |
 | --- | --- |
-| `framework.extensions.api.agents` | Agent classes, decorators, implementation registration, and `TurnSteps` |
+| `framework.extensions.api.agents` | Agent classes, decorators, implementation registration, `TurnSteps`, and `EventType` |
+| `framework.extensions.api.attachments` | Current-tenant attachment metadata, file resolution, byte parsing and byte storage; `FileType` |
+| `framework.extensions.api.evals` | Evaluation environment name and business-egress guard |
+| `framework.extensions.api.host` | Read-only host environment, concurrency limit and integration-gating configuration |
 | `framework.extensions.api.tools` | Tool decorator, runtime context, progress, approval declaration, result caching, streaming registered client dependencies, read-only request context, request-local cache and the verified personal-account subject |
 | `framework.extensions.api.mentions` | Mention definitions, search and hydration providers, and entity resolvers |
 | `framework.extensions.api.prompts` | Prompt block builders, context and cache behavior |

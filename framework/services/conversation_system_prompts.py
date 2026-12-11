@@ -19,7 +19,6 @@ from framework.database.base import PromptBlockDefinition
 from framework.database.connection import tenant_session_scope, tenant_write_scope
 from framework.execution.runtime_context import StoredSystemPrompt
 from framework.execution.runtime_partition import PersonalScopePartitionRequired, current_personal_scope_partition
-from framework.json_types import JsonObject
 from framework.models.memory_policy import MemoryPolicy
 from framework.models.system_prompt_provenance import SystemPromptProvenance, SystemPromptUse
 from framework.prompts.catalog import (
@@ -31,6 +30,7 @@ from framework.prompts.catalog import (
 from framework.prompts.company_context_deltas import COMPANY_CONTEXT_NAMES, COMPANY_CONTEXT_PROTOCOL
 from framework.prompts.db_blocks import filter_db_prompt_blocks_for_agent, registered_prompt_block_overrides
 from framework.services.conversation_service import ConversationService
+from framework.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

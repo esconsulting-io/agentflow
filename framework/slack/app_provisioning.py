@@ -22,7 +22,6 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import settings
-from framework.agents.display_name import resolve_agent_display_name
 from framework.connections.store import (
     ConnectionRecord,
     ConnectionStatus,
@@ -41,6 +40,7 @@ from framework.slack.provisioning_models import PROVISIONING_KEY, SlackBotUserna
 from framework.slack.user_links import slack_user_link_redirect_uris
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope
+from framework.utils.display_name import resolve_agent_display_name
 from framework.utils.encryption import get_encryption_service
 from framework.utils.http_client import create_http_client
 

@@ -30,9 +30,6 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
 from typing_extensions import TypeIs
 
 from app.api_errors import ApiError, api_error_responses
@@ -56,10 +53,11 @@ from app.endpoints.shared import (
 from app.endpoints.tool_permissions import has_tool_scope_for_machine
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import DEFAULT_TOOL_TIMEOUT
-from framework.agents.display_name import resolve_tool_display_name
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
+from framework.database.catalog_assignment_reads import active_agent_ids, agent_tool_assignment_configs
 from framework.database.connection import get_database
-from framework.database.errors import AgentsNotFoundError
+from framework.database.errors import AgentsNotFoundError, ConstraintViolation
+from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
 from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.icons.contracts import IconSelection
@@ -72,7 +70,6 @@ from framework.integrations.availability import (
 from framework.integrations.custom_api_references import CustomApiReferenceError, validate_custom_api_references
 from framework.integrations.custom_api_runtime import CustomApiTool
 from framework.integrations.tool_dependencies import parse_tool_integration_dependencies
-from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp.service import McpService
 from framework.models.approval_models import (
@@ -137,6 +134,8 @@ from framework.tools.sandbox.registration import SandboxToolRegistrationError, r
 from framework.tools.system_values import SYSTEM_VALUES, SystemValueJsonType, SystemValueName
 from framework.tools.tool import Tool
 from framework.utils.db_session import session_scope, write_scope
+from framework.utils.display_name import resolve_tool_display_name
+from framework.utils.json_types import JsonObject
 
 logger = get_logger()
 
@@ -575,7 +574,7 @@ def _is_editable_kind(tool: ToolData | ToolCatalogRow) -> bool:
     return tool.source == CUSTOM_TOOL_SOURCE and not _is_custom_api_tool(tool)
 
 
-async def _require_tool(tool_id: UUID, *, session: AsyncSession | None = None) -> ToolData:
+async def _require_tool(tool_id: UUID, *, session: DbSession | None = None) -> ToolData:
     """An unarchived, catalog-exposed tool row."""
     tool = await ToolService.get_tool(str(tool_id), session=session)
     if tool is None or tool.archived_at is not None or not is_tool_exposed_in_catalog(tool.name):
@@ -628,7 +627,7 @@ def _mcp_server_id(row: ToolCatalogRow | ToolData) -> str | None:
     return mcp_config["server_id"]
 
 
-async def _mcp_server_names(rows: Sequence[ToolCatalogRow], *, session: AsyncSession) -> dict[str, str]:
+async def _mcp_server_names(rows: Sequence[ToolCatalogRow], *, session: DbSession) -> dict[str, str]:
     """``{server_id: display_name}`` when any row is an MCP tool; read last on a lease (it fails open)."""
     if not any(row.source == MCP_SERVER_TOOL_SOURCE for row in rows):
         return {}
@@ -727,7 +726,7 @@ def _tool_fields(
     }
 
 
-async def _workspace_models(current_user: AuthenticatedPrincipal, *, session: AsyncSession) -> WorkspaceModels:
+async def _workspace_models(current_user: AuthenticatedPrincipal, *, session: DbSession) -> WorkspaceModels:
     """The models a run fills into a tool's unset model arguments and the image models a lock may fix, from one read
     of the tenant model policy."""
     policy = await get_tenant_llm_service().get_model_policy(current_user.tenant_name, session=session)
@@ -756,7 +755,7 @@ async def _load_summaries(
     name: str | None = None,
     tool_ids: list[str] | None = None,
     limit: int | None = None,
-    session: AsyncSession | None = None,
+    session: DbSession | None = None,
 ) -> list[ToolSummary]:
     """Catalog summaries with their visible agents, in one read; at most ``limit`` tools."""
     db = await get_database()
@@ -897,7 +896,7 @@ def _offers_examples(tool: object) -> TypeIs[_ToolWithExamples]:
 
 
 async def _tool_detail(
-    tool: ToolData, current_user: AuthenticatedPrincipal, *, session: AsyncSession | None = None
+    tool: ToolData, current_user: AuthenticatedPrincipal, *, session: DbSession | None = None
 ) -> ToolDetail:
     db = await get_database()
     async with session_scope(db, session) as scoped:
@@ -1443,7 +1442,7 @@ async def _create_tool(
             ErrorCode.TOOL_REGISTRATION_CONFLICT,
             "The tool registration changed; reload the catalog and retry.",
         ) from exc
-    except IntegrityError as exc:
+    except ConstraintViolation as exc:
         if sqlstate(exc) != PG_UNIQUE_VIOLATION or constraint_name(exc) not in {
             "uq_tools_name",
             "idx_tools_name_unique",
@@ -1460,17 +1459,10 @@ async def _create_tool(
     return await _tool_detail(await _require_tool(UUID(created.id)), current_user)
 
 
-async def _missing_agent_ids(session: AsyncSession, agent_ids: list[str]) -> list[str]:
+async def _missing_agent_ids(session: DbSession, agent_ids: list[str]) -> list[str]:
     if not agent_ids:
         return []
-    found = set(
-        (
-            await session.execute(
-                text("SELECT id FROM agents WHERE id = ANY(CAST(:ids AS text[])) AND archived_at IS NULL"),
-                {"ids": agent_ids},
-            )
-        ).scalars()
-    )
+    found = await active_agent_ids(session, agent_ids)
     return [agent_id for agent_id in agent_ids if agent_id not in found]
 
 
@@ -1732,23 +1724,13 @@ async def _agent_tool_summaries(
     current_user: AuthenticatedPrincipal,
     *,
     include_unavailable: bool,
-    session: AsyncSession | None = None,
+    session: DbSession | None = None,
     tool_id: str | None = None,
 ) -> list[AgentToolSummary]:
     """The agent's active assignments (one tool when ``tool_id`` is given), each with its overrides."""
     db = await get_database()
     async with session_scope(db, session) as scoped:
-        configs = {
-            str(row.tool_id): row.config
-            for row in await scoped.execute(
-                text("""
-                    SELECT at.tool_id, at.config FROM agent_tools at
-                    WHERE at.agent_id = :agent_id AND at.archived_at IS NULL
-                      AND (CAST(:tool_id AS uuid) IS NULL OR at.tool_id = CAST(:tool_id AS uuid))
-                """),
-                {"agent_id": agent.id, "tool_id": tool_id},
-            )
-        }
+        configs = await agent_tool_assignment_configs(scoped, agent.id, tool_id)
         summaries = (
             await _load_summaries(
                 current_user, include_unavailable=include_unavailable, tool_ids=list(configs), session=scoped
@@ -1785,7 +1767,7 @@ def _assignment(tool_name: str, config: Any) -> ToolAssignment:
 
 
 async def _list_agent_tools(
-    agent: AgentRef, current_user: AuthenticatedPrincipal, include_unavailable: bool, session: AsyncSession
+    agent: AgentRef, current_user: AuthenticatedPrincipal, include_unavailable: bool, session: DbSession
 ) -> list[AgentToolSummary]:
     return await _agent_tool_summaries(agent, current_user, include_unavailable=include_unavailable, session=session)
 

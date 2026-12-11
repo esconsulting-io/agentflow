@@ -47,9 +47,13 @@ descriptor's v1 number alone, numeric package version ordering, or an optional-i
 
 ## Curated authoring versus advanced host integration
 
-Ordinary authored agents, tools, prompt builders, resolvers and artifact schemas should use the capability modules. A
-trusted installation may also compose advanced host services: multi-resource artifact transactions, attachment
-storage/materialization, fixture-engine isolation, provisioning locks, shared caches, query/rendering engines or
+Ordinary authored agents, tools, prompt builders, resolvers and artifact schemas should use the capability modules.
+A tool reads and stores attachment bytes through `framework.extensions.api.attachments`, which binds storage to the
+current tenant and agent. `framework.extensions.api.evals` exposes the business-egress guard and active evaluation
+environment; `framework.extensions.api.host.host_config()` exposes typed, read-only host settings.
+
+A trusted installation may also compose advanced host services: multi-resource artifact transactions, attachment
+ingestion pipelines, fixture-engine isolation, provisioning locks, shared caches, query/rendering engines or
 complete model/prompt workflows. Those dependencies are private and need explicit paired qualification when Core
 changes; exposing every internal class would freeze the implementation instead of establishing a useful API.
 

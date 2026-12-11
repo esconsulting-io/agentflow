@@ -3,6 +3,7 @@
 import pytest
 import sqlalchemy as sa
 
+from framework.tenant_scope import CURRENT_TENANT
 from tests.integration.test_execution_charge_persistence_postgres import (
     _disposable_database,
     _run_alembic,
@@ -47,7 +48,7 @@ async def test_tenant_routing_and_background_usage_stay_in_the_selected_database
                 with pytest.raises(RuntimeError, match="Tenant is required"):
                     await connection.get_database()
             finally:
-                connection._current_tenant.reset(token)
+                CURRENT_TENANT.reset(token)
             for tenant in databases:
                 async with connection.tenant_context(tenant):
                     db = await connection.get_database()

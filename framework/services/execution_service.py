@@ -25,7 +25,6 @@ from framework.database.base import (
     json_object_arg,
 )
 from framework.database.connection import get_database, resolved_tenant_name
-from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
 from framework.observability.trace_payloads import TracePhasePayloadWrite
@@ -41,6 +40,7 @@ from framework.services.execution_contract import (
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import as_utc_aware, utc_now_aware
 from framework.utils.db_session import write_scope
+from framework.utils.json_types import JsonObject
 from framework.utils.loop_local import LoopKeyed
 
 if TYPE_CHECKING:

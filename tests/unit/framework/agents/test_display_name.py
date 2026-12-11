@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from framework.agents.display_name import (
+from framework.utils.display_name import (
     AGENT_SUFFIX,
     humanize_identifier,
     resolve_agent_display_name,

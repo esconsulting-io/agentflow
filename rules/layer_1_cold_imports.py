@@ -30,7 +30,7 @@ RULE = Rule(
         "broken layer contract, import the content lazily where it is used or register it through an extension. "
         "`python scripts/check_cold_imports.py --update` drops modules that left a cycle."
     ),
-    example="framework/agents/identity.py",
+    example="config/agent_identity.py",
     rationale=(
         "Two PRs can each pass CI and break main together by closing an import cycle: `from a import name` fails when "
         "`a` is only partly initialised, depending on which module of the cycle is imported first."

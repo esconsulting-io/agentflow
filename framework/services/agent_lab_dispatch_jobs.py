@@ -18,8 +18,8 @@ from framework.domain_errors import DomainOperationError
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.json_types import JsonObject
 from framework.services.agent_lab_conversations import agent_lab_lane_job_id
+from framework.utils.json_types import JsonObject
 from framework.utils.startup_slot import StartupSlot
 from framework.workers.batch_capacity import (
     BatchJobCapacityLease,

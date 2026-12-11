@@ -28,7 +28,6 @@ from framework.execution.root_turn_authority import (
     detached_root_turn,
     stopped_by_claim_cancellation,
 )
-from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.sleep_time import schedule_memory_creation
 from framework.models.events import is_nonblocking_question_content
@@ -58,6 +57,7 @@ from framework.services.foreground_approvals import is_foreground_approval_event
 from framework.services.question_manager import get_question_manager
 from framework.streaming.run_contract import run_cancelled_event
 from framework.utils.async_tasks import await_cancellation_safe, every
+from framework.utils.json_types import JsonObject
 from framework.utils.validation import is_exact_str
 
 logger = get_logger()

@@ -13,7 +13,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.base import PromptBlockDefinition
 from framework.database.connection import get_async_session
-from framework.json_types import JsonObject
 from framework.llm.reasoning import (
     ReasoningConfig,
     configured_llm_reasoning,
@@ -27,6 +26,7 @@ from framework.prompts.catalog import (
     project_prompt_block_ids,
 )
 from framework.security.redaction import is_sensitive_key, redact_text
+from framework.utils.json_types import JsonObject
 
 
 class EvaluationConfigurationConflict(ValueError):

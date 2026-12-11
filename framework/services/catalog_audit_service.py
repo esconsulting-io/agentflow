@@ -8,11 +8,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.migration_models import ArtifactInstance
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.json_types import JsonObject
 from framework.services.admin_audit_log_service import record_audit_event_in_session
 from framework.services.agent_tool_requirements import ToolGrantChanges
 from framework.services.catalog_origin_service import record_catalog_origin
 from framework.skills.content_review import SkillReviewFlag
+from framework.utils.json_types import JsonObject
 
 
 def _snapshot(value: dict[str, Any] | None) -> dict[str, Any] | None:

@@ -30,6 +30,7 @@ from framework.database.connection import (
     _build_tenant_database_url,
     parse_database_url,
 )
+from framework.tenant_scope import CURRENT_TENANT
 
 
 def _reset_connection_state() -> None:
@@ -444,7 +445,7 @@ async def test_health_check_database_uses_unscoped_connection_when_no_tenant_bou
     try:
         assert await connection_module.health_check_database() is True
     finally:
-        connection_module._current_tenant.reset(token)
+        CURRENT_TENANT.reset(token)
 
     assert len(instances) == 1
     assert instances[0].initialized is True

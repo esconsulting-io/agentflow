@@ -16,8 +16,6 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from config.env_types import StrictEnvBool, env_bool as _env_bool
 from config.master_key import parse_master_key
-from framework.logging.enhanced_logger import get_logger
-from framework.plugins.registry import is_builtin_provider
 
 # Load .env before any module-level os.environ reads so required vars defined
 # in the .env file are visible to settings constants below.
@@ -667,6 +665,8 @@ AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED = _env_bool("AGENTFLOW_RUNTIME_CATALOG_SY
 # Health/docs-only mode: start the API with no database configuration; readiness stays unhealthy.
 AGENTFLOW_ALLOW_NO_DATABASE = _env_bool("AGENTFLOW_ALLOW_NO_DATABASE", default=False)
 AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED = _env_bool("AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED", default=True)
+# Provider id that selects the built-in provider (no external behaviour) for every plugin kind.
+DEFAULT_PROVIDER_ID = "default"
 AGENTFLOW_ADMIN_AUTH_PROVIDER = os.getenv("AGENTFLOW_ADMIN_AUTH_PROVIDER", "default").strip() or "default"
 AGENTFLOW_LEGACY_M2M_AUTH_ENABLED = _env_bool("AGENTFLOW_LEGACY_M2M_AUTH_ENABLED", default=True)
 AGENTFLOW_RUNTIME_AUTH_PROVIDER = os.getenv("AGENTFLOW_RUNTIME_AUTH_PROVIDER", "default").strip() or "default"
@@ -704,9 +704,6 @@ AGENTFLOW_CONNECTION_PROVIDERS: tuple[str, ...] = _env_identifier_list("AGENTFLO
 # Development-only deterministic sales dataset tools for data-bound view verification.
 AGENTFLOW_DATA_VIEW_FIXTURE_TOOLS_ENABLED = _env_bool("AGENTFLOW_DATA_VIEW_FIXTURE_TOOLS_ENABLED", default=False)
 AGENTFLOW_DATA_VIEW_FIXTURE_TTL_SECONDS = _positive_int_env("AGENTFLOW_DATA_VIEW_FIXTURE_TTL_SECONDS", "1800")
-
-
-logger = get_logger()
 
 
 # ============ SETTINGS ============
@@ -1875,18 +1872,6 @@ def production_like_environment() -> bool:
 
 # Invalid installation configuration must fail startup in every environment.
 settings = Settings()
-if LEGACY_MAX_SSE_CONNECTIONS is not None:
-    logger.warning(
-        "MAX_SSE_CONNECTIONS is deprecated; set MAX_SSE_CONNECTIONS_PER_REPLICA and MAX_SSE_CONNECTIONS_FLEET",
-        event="config.deprecated_setting",
-        data={
-            "setting": "MAX_SSE_CONNECTIONS",
-            "replacements": ["MAX_SSE_CONNECTIONS_PER_REPLICA", "MAX_SSE_CONNECTIONS_FLEET"],
-            "per_replica": MAX_SSE_CONNECTIONS_PER_REPLICA,
-            "fleet": MAX_SSE_CONNECTIONS_FLEET,
-        },
-    )
-logger.info("Settings loaded successfully")
 
 # Guard: DEV_AUTH_BYPASS must never be enabled in production
 if settings.DEV_AUTH_BYPASS and not local_development_features_enabled():
@@ -1904,7 +1889,7 @@ def _validate_production_security_config() -> None:
     if settings.DEV_AUTH_BYPASS:
         raise RuntimeError("DEV_AUTH_BYPASS=true is not allowed in production-like environments")
     required: dict[str, object] = {"ENCRYPTION_KEY": settings.ENCRYPTION_KEY}
-    if is_builtin_provider(settings.AGENTFLOW_ADMIN_AUTH_PROVIDER):
+    if settings.AGENTFLOW_ADMIN_AUTH_PROVIDER == DEFAULT_PROVIDER_ID:
         required["AUTH0_USER_TRUSTED_ISSUER_AUDIENCES"] = settings.AUTH0_USER_TRUSTED_ISSUER_AUDIENCES
     if settings.AGENTFLOW_LEGACY_M2M_AUTH_ENABLED:
         required["AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES"] = settings.AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES

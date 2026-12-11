@@ -33,7 +33,6 @@ from PIL import Image
 from xhtml2pdf import pisa
 
 from framework.exceptions import ToolError
-from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.services.markdown_render import (
     CHART_PLACEHOLDER_TEXT,
@@ -45,6 +44,7 @@ from framework.services.markdown_render import (
     get_string_attr,
     render_markdown_to_html,
 )
+from framework.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
     from xhtml2pdf.context import pisaContext

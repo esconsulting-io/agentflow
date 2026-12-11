@@ -4,7 +4,7 @@ import json
 from typing import Any
 
 from framework.context_usage import CONTEXT_USAGE_PRIVACY_SCAN_VERSION
-from framework.json_types import JsonObject
+from framework.utils.json_types import JsonObject
 
 
 def context_metadata_redaction_limits(value: Any) -> tuple[int, int, int]:

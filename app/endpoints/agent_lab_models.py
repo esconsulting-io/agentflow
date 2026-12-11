@@ -11,10 +11,10 @@ from app.agent_lab_sessions import AgentLabStoredMessageResponse
 from app.api_errors import ApiError
 from app.endpoints.shared import AgentRuntimeOverrides
 from framework.error_codes import ErrorCode
-from framework.json_types import JsonObject
 from framework.llm.model_registry import JsonSchemaModelId
 from framework.models.agent_lab_recommendations import AgentLabFeedback, AgentLabProposal
 from framework.models.agent_lab_source_change import AgentLabSourceChangeReceipt
+from framework.utils.json_types import JsonObject
 from framework.utils.validation import require_exact_str
 
 

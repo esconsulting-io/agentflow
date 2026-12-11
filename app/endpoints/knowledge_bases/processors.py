@@ -16,7 +16,6 @@ from pydantic import ValidationError
 from app.api_errors import ApiError
 from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.error_codes import ErrorCode
-from framework.json_types import JsonObject
 from framework.knowledge.chunking import parse_chunking_strategy
 from framework.knowledge.constants import (
     MAX_CONFIGURABLE_CHUNK_SIZE,
@@ -36,6 +35,7 @@ from framework.services.tenant_llm_service import (
     resolve_tenant_model,
     validate_tenant_embedding_model,
 )
+from framework.utils.json_types import JsonObject
 
 _UNSAFE_KB_NAME_RE = re.compile(r"[/\\\x00-\x1f]")
 MIN_KB_CHUNK_SIZE = MIN_CONFIGURABLE_CHUNK_SIZE

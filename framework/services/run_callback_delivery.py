@@ -23,7 +23,6 @@ from framework.execution.run_callback_registry import (
     read_callback_delivery,
     read_legacy_run_callback,
 )
-from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.security.url_safety import (
@@ -40,6 +39,7 @@ from framework.services.outbox_service import (
     schedule_outbox_apply,
 )
 from framework.utils.http_client import create_http_session
+from framework.utils.json_types import JsonObject
 from framework.utils.validation import require_trimmed_str
 
 logger = get_logger()

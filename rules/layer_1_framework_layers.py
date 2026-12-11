@@ -56,6 +56,7 @@ TIERS: tuple[tuple[str, frozenset[str]], ...] = (
                 "personalization",
                 "security",
                 "spreadsheets",
+                "tenant_scope",
                 "ui_icon_contract",
                 "utils",
                 "workflow_output",

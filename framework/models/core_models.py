@@ -22,7 +22,7 @@ class BaseAgentInfo(BaseModel):
     ``display_name`` is the server-resolved human-readable name (tenant
     override → decorator label → humanized class name). Clients render it
     verbatim — no client-side precedence logic. See
-    :mod:`framework.agents.display_name` for resolution rules.
+    :mod:`framework.utils.display_name` for resolution rules.
     """
 
     name: str

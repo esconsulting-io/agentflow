@@ -33,7 +33,6 @@ from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.request_context import set_request_tool_context, set_resolved_request_tool_context
 from app.endpoints.shared import SuccessResponse, get_agent_registry, invalidate_agent_runtime_cache
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
-from framework.agents.display_name import resolve_tool_display_name
 from framework.connections.key_provider import ConnectionSecretDecryptionError
 from framework.connections.workspace_keys import (
     INTEGRATION_STATUS_CONFIGURED,
@@ -75,13 +74,14 @@ from framework.integrations.native_provisioning import (
 )
 from framework.integrations.probes import run_integration_probe
 from framework.integrations.shared_actions import execute_shared_integration_action
-from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.slack_integration_service import get_slack_integration_service
 from framework.tools.registry import tool_registry
 from framework.utils.async_tasks import bounded_gather
 from framework.utils.db_session import session_scope
+from framework.utils.display_name import resolve_tool_display_name
+from framework.utils.json_types import JsonObject
 
 router = APIRouter(prefix="/integrations", tags=["integrations"])
 _TENANT_ADMIN_GATE = authorize(

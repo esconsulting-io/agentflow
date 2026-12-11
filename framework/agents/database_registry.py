@@ -15,11 +15,10 @@ from dataclasses import dataclass
 from time import monotonic
 from typing import Any
 
-from config.agent_identity import MAIN_AGENT_NAME
+from config.agent_identity import MAIN_AGENT_NAME, is_main_agent, is_main_agent_name
 from config.settings import AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED, AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED
 from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory, AgentNotFoundError
-from framework.agents.identity import is_main_agent, is_main_agent_name
 from framework.agents.registry_errors import (
     DATABASE_UNAVAILABLE_ERRORS,
     AgentRegistryUnavailable,

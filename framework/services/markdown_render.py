@@ -38,9 +38,9 @@ from markdown_it.utils import EnvType, OptionsDict
 from mdit_py_plugins.footnote import footnote_plugin
 
 from framework.attachments import fetch_attachment_bytes, get_attachment_metadata
-from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.async_tasks import bounded_gather
+from framework.utils.json_types import JsonObject
 
 logger = get_logger()
 

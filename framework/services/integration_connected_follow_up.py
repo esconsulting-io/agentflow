@@ -25,12 +25,12 @@ from framework.integrations.action_completion import (
 )
 from framework.integrations.action_requests import parse_action_request_id
 from framework.integrations.oauth_continuation import _mint_oauth_continuation_authority
-from framework.json_types import JsonObject
 from framework.services.agent_chat_runtime import conversation_run_freshness, settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_background_run_guard import ensure_goal_background_run_slot
 from framework.services.root_agent_follow_up_service import AgentFollowUpResult, trigger_agent_follow_up
 from framework.utils.db_session import session_scope
+from framework.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

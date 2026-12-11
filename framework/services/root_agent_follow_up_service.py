@@ -20,7 +20,6 @@ from framework.execution.root_turn import RootTurnBusy, hold_root_turn
 from framework.execution.root_turn_authority import RootTurnLease, bind_root_turn, check_current_root_turn
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
-from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import reserve_owned_seq_block
 from framework.security.redaction import error_payload_from_exception
@@ -34,6 +33,7 @@ from framework.services.child_notice_receipts import CHILD_NOTICE_RECEIPT_KEY, c
 from framework.services.conversation_service import ConversationService, is_duplicate_conversation_part_error
 from framework.services.response_write_fences import bind_response_root
 from framework.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort
+from framework.utils.json_types import JsonObject
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.validation import is_exact_str, require_trimmed_str
 

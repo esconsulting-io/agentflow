@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TypedDict
 
-from framework.json_types import JsonObject
+from framework.utils.json_types import JsonObject
 
 
 class OpenRouterLiteLLMParams(TypedDict, total=False):

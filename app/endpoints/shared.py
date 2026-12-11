@@ -74,7 +74,6 @@ from framework.database.base import (
 from framework.error_codes import ErrorCode
 from framework.execution.completion_callback import validate_callback_url as _validate_callback_url
 from framework.execution.runtime_context import AgentInvocationMode
-from framework.json_types import JsonObject
 from framework.knowledge.retrieval_mode import DEFAULT_RETRIEVAL_MODE, RetrievalMode
 from framework.llm.model_registry import (
     SupportedModelId,
@@ -130,6 +129,7 @@ from framework.tools.integration_dependencies import (
 )
 from framework.tools.registry import tool_registry
 from framework.tools.sandbox.network_allowlist import validate_sandbox_network_allowlist
+from framework.utils.json_types import JsonObject
 from framework.utils.validation import is_exact_str
 from framework.workflow_output import materialize_workflow_output
 

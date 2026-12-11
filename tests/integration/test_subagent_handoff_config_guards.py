@@ -26,7 +26,7 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy import text
 
-from framework.agents import identity as agent_identity
+from config import agent_identity
 from framework.agents.configuration_service import (
     AgentConfigurationService,
     InvalidToolAssignmentsError,

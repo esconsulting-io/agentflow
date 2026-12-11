@@ -25,7 +25,6 @@ from framework.database.connection import get_database
 from framework.database.nul_characters import log_nul_characters_replaced, replace_nul_characters
 from framework.database.queue_claim import skip_locked_claim
 from framework.execution.root_turn_authority import RootTurnAuthorityLost
-from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_histogram, safe_increment
 from framework.security.redaction import redact_text
@@ -45,6 +44,7 @@ from framework.services.response_write_fences import (
 )
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.db_session import per_item_transactions, session_scope, write_scope
+from framework.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

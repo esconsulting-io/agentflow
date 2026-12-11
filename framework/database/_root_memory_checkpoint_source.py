@@ -10,9 +10,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.base import SYSTEM_EVENT_PART_TYPE, is_user_visible_part
 from framework.database.migration_models import ConversationPart
-from framework.json_types import JsonObject
 from framework.services.system_events import SystemEventKind, build_system_event
 from framework.utils.datetime_utils import utc_now_aware
+from framework.utils.json_types import JsonObject
 
 # How many times a root checkpoint re-verifies its source when the conversation moved between the unlocked
 # verification and the locked compare-and-write.

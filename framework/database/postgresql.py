@@ -152,7 +152,6 @@ from framework.goals.conversation_markers import (
     ATTENTION_REMINDERS_METADATA_KEY,
     GOAL_MARKER_SOURCE_TYPE,
 )
-from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
 from framework.models.approval_models import ApprovalStatus
@@ -166,6 +165,7 @@ from framework.streaming.conversation_stream_notifications import (
 )
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
+from framework.utils.json_types import JsonObject
 from framework.utils.settings_merge import merge_settings_objects
 
 if TYPE_CHECKING:

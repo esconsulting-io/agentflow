@@ -47,9 +47,6 @@ from weakref import WeakKeyDictionary
 
 from fastapi import APIRouter, Depends, Query, Response
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, PositiveInt, field_validator
-import sqlalchemy as sa
-from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api_errors import ApiError
 from app.authorization import TENANT_ADMIN, authorize
@@ -88,8 +85,16 @@ from framework.billing.usage_cache_metrics import (
     cache_usage_fields as _cache_usage_fields,
     usage_since as _resolve_since,
 )
-from framework.billing.usage_rows import USAGE_ROWS_CTE as _USAGE_ROWS_CTE, usage_rows_cte
-from framework.billing.usage_summary import reporting_windows_cte
+from framework.billing.usage_report_queries import (
+    USAGE_ENTITY_TREND_LIMIT,
+    ReportQuery,
+    fetch_report_rows,
+    report_query,
+    usage_entity_query,
+    usage_rows_query,
+    usage_summary_query,
+)
+from framework.billing.usage_rows import usage_rows_cte
 from framework.budget.diagnostics import diagnostic_user_kind, human_remaining, read_admission_diagnostics
 from framework.budget.effective_policy import resolve_effective_budget_policy
 from framework.budget.funder_authority import AuthorityUnavailable
@@ -100,7 +105,8 @@ from framework.budget.providers import tenant_budget_context
 from framework.budget.user_admission import user_caps_in_session
 from framework.database import PostgreSQLDatabase
 from framework.database.connection import get_database
-from framework.database.errors import DatabaseBusyError
+from framework.database.errors import DatabaseBusyError, DatabaseError
+from framework.database.session import DbSession
 from framework.database.tenant_registry import sessions_are_admission_leases
 from framework.error_codes import ErrorCode
 from framework.identity.channel_reporting import load_channel_principal_displays
@@ -127,7 +133,6 @@ _CHANNEL_REPORTING_SOURCES = (SLACK_REPORTING_SOURCE, TEAMS_REPORTING_SOURCE)
 
 router = APIRouter(prefix="/admin/usage", tags=["admin-usage"])
 
-_USAGE_ENTITY_TREND_LIMIT = 5
 _USAGE_METRICS_QUERY_CONCURRENCY = 2
 _USAGE_METRICS_QUERIES_PER_SESSION = 2
 # Opt-in (USAGE_METRICS_SHARED_GATE) for unmanaged pools. Off keeps one gate per
@@ -140,7 +145,7 @@ _usage_metric_query_gates: WeakKeyDictionary[PostgreSQLDatabase, asyncio.Semapho
 _interactive_usage_metric_query_gates: WeakKeyDictionary[PostgreSQLDatabase, asyncio.Semaphore] = WeakKeyDictionary()
 _active_usage_metric_deadline: ContextVar[asyncio.Timeout | None] = ContextVar("usage_metric_deadline", default=None)
 _UsageMetricQueryMode = Literal["one", "all"]
-_UsageMetricQuerySpec = tuple[str, sa.TextClause, dict[str, object], _UsageMetricQueryMode]
+_UsageMetricQuerySpec = tuple[str, ReportQuery, dict[str, object], _UsageMetricQueryMode]
 REPORTING_DEADLINE_SECONDS = 15
 # Opt-in (USAGE_METRICS_DEADLINE_SECONDS). None keeps the metrics report free of
 # a deadline: it completes however long its queries or a shared gate take.
@@ -148,7 +153,7 @@ _ReportingParams = ParamSpec("_ReportingParams")
 _ReportingResult = TypeVar("_ReportingResult")
 
 
-async def _read_usage_latency_stages(db: PostgreSQLDatabase, sql: sa.TextClause, since: datetime) -> Any:
+async def _read_usage_latency_stages(db: PostgreSQLDatabase, sql: ReportQuery, since: datetime) -> Any:
     """Share only unfinished equal reads; completed results are never cached."""
     reads = _stage_reads.by_db.setdefault(db, {})
     read = reads.get(since)
@@ -194,36 +199,6 @@ def _bounded_reporting_read(
             raise ApiError(504, ErrorCode.SERVER_ERROR, message, headers={"Retry-After": "30"}) from exc
 
     return bounded
-
-
-def _usage_query(sql: str) -> sa.TextClause:
-    return sa.text(f"{_USAGE_ROWS_CTE}\n{sql}")  # allow[QRY-5/formatted-sql:sql-builder]: callers pass in-code SQL
-
-
-def _usage_summary_query(queries: Mapping[str, str], *, scope_sql: str = "") -> sa.TextClause:
-    """One snapshot: daily/hourly buckets plus a bounded canonical ledger tail."""
-    windows = reporting_windows_cte(scope_sql=scope_sql)
-    dimensions = {
-        "totals": "total",
-        "by_day": "total",
-        "by_day_model": "model",
-        "by_model": "model",
-        "by_user": "user",
-        "by_agent": "agent",
-        "monthly_spend": "total",
-        "monthly_user_spend": "user",
-        "comparison": "model",
-    }
-    sections = ["(SELECT ready FROM coverage) AS ready"]
-    for name, query in queries.items():
-        dimension = dimensions[name]
-        since = ":earliest" if name == "comparison" else (":month_since" if name.startswith("monthly_") else ":since")
-        scoped = f"""WITH usage_rows AS (
-            SELECT * FROM reporting_rows WHERE dimension = '{dimension}' AND created_at >= {since}
-        ) {query}"""  # noqa: S608  # QRY-5[sql-builder]: dimension/since come from the fixed `dimensions` map and literal bind names in this loop
-        sections.append(f"(SELECT COALESCE(json_agg(section), '[]'::json)::text FROM ({scoped}) section) AS {name}")  # noqa: S608  # QRY-5[sql-builder]: section alias `name` is a key of the caller's fixed `queries` map
-    # allow[QRY-5/formatted-sql:sql-builder]: in-code windows CTE + sections keyed by the fixed `dimensions` map
-    return sa.text(windows + "SELECT " + ", ".join(sections))
 
 
 @asynccontextmanager
@@ -304,9 +279,8 @@ async def _execute_usage_metric_query_batch(
                                 start_span("usage.metrics.query", resource=name),
                                 start_span("usage.metrics.execute", resource=name),
                             ):
-                                rows = (await session.execute(statement, query_params)).mappings()
-                                results[name] = rows.one() if mode == "one" else rows.all()
-                        except SQLAlchemyError as exc:
+                                results[name] = await fetch_report_rows(session, statement, query_params, mode)
+                        except DatabaseError as exc:
                             raise RuntimeError(f"Usage metric query {name!r} failed") from exc
         return results
 
@@ -325,55 +299,6 @@ async def _execute_usage_metric_query_batch(
             if not task.done() and not task.cancelling():
                 task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-
-
-def _usage_entity_query(
-    with_sql: str,
-    rollup_sql: str,
-    *,
-    source: str,
-    history_filter: str,
-    timestamp: str,
-    identities: Mapping[str, str],
-    volume: str,
-) -> sa.TextClause:
-    """Read sparse counts from the same scoped events without materializing detailed rows."""
-    keys = ", ".join(identities)
-    order = f"{volume} DESC, {keys}"
-    selected_keys = ", ".join(f"leader.{key}" for key in identities)
-    source_match = " AND ".join(f"{column} = leader.{key}" for key, column in identities.items())
-    return sa.text(
-        f"""
-        {with_sql},
-        entity_rollup AS MATERIALIZED (
-            {rollup_sql}
-            ORDER BY {order}
-            LIMIT :top_limit
-        ),
-        trend_entities AS (
-            SELECT {keys}
-            FROM entity_rollup
-            ORDER BY {order}
-            LIMIT {_USAGE_ENTITY_TREND_LIMIT}
-        ),
-        entity_days AS (
-            SELECT {selected_keys}, to_char({timestamp}, 'YYYY-MM-DD') AS day, COUNT(*) AS count
-            FROM {source} AS src
-            JOIN trend_entities AS leader ON {source_match}
-            WHERE {history_filter}
-            GROUP BY {selected_keys}, day
-        ),
-        entity_history AS (
-            SELECT {keys}, jsonb_object_agg(day, count) AS daily_counts
-            FROM entity_days
-            GROUP BY {keys}
-        )
-        SELECT entity_rollup.*, entity_history.daily_counts
-        FROM entity_rollup
-        LEFT JOIN entity_history USING ({keys})
-        ORDER BY {order}
-        """  # noqa: S608  # QRY-5[sql-builder]: with_sql/rollup_sql/source/timestamp/identities/volume are literal SQL passed by the two in-module callers
-    )
 
 
 def _usage_user_id(value: object) -> str | None:
@@ -1220,7 +1145,7 @@ def _decode_usage_events_cursor(
     return since.astimezone(timezone.utc), created_at.astimezone(timezone.utc), event_id
 
 
-def _usage_event_from_row(row: sa.RowMapping) -> UsageEvent:
+def _usage_event_from_row(row: Mapping[str, Any]) -> UsageEvent:
     data = dict(row)
     data["id"] = str(data["id"])
     data["created_at"] = _iso_z(data["created_at"]) or ""
@@ -1240,7 +1165,7 @@ async def _query_usage_events(
     provider: str | None,
     model: str | None,
     success: bool | None,
-    session: AsyncSession | None = None,
+    session: DbSession | None = None,
 ) -> UsageEventsResponse:
     await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for usage events.")
     filter_fingerprint = _usage_events_filter_fingerprint(
@@ -1276,7 +1201,7 @@ async def _query_usage_events(
         where_sql += " AND (created_at, id) < (:cursor_created_at, :cursor_id)"
         params["cursor_created_at"] = cursor_created_at
         params["cursor_id"] = cursor_id
-    events_sql = sa.text(
+    events_sql = report_query(
         f"""
         WITH page_events AS MATERIALIZED (
             SELECT
@@ -1372,7 +1297,7 @@ async def _query_usage_events(
     )
     db = await get_database()
     async with session_scope(db, session) as scoped:
-        rows = (await scoped.execute(events_sql, params)).mappings().all()
+        rows = await fetch_report_rows(scoped, events_sql, params, "all")
     has_more = len(rows) > limit
     page_rows = rows[:limit]
     next_cursor = None
@@ -1434,7 +1359,7 @@ async def get_usage_user_breakdown(
     since = _resolve_since(range_, now)
     params = {"tenant": tenant, "since": since, "user_id": user_id}
 
-    totals_sql = _usage_query(
+    totals_sql = usage_rows_query(
         """
         SELECT
             COALESCE(MAX(user_id), :user_id) AS user_id,
@@ -1452,7 +1377,7 @@ async def get_usage_user_breakdown(
         WHERE user_id = :user_id
         """
     )
-    by_model_sql = _usage_query(
+    by_model_sql = usage_rows_query(
         """
         SELECT
             provider,
@@ -1475,8 +1400,8 @@ async def get_usage_user_breakdown(
     db = await get_database()
     async with session_scope(db, None) as session:
         # Aggregate without GROUP BY returns one row even when the user has no usage rows.
-        totals_row = (await session.execute(totals_sql, params)).mappings().one()
-        by_model_rows = (await session.execute(by_model_sql, params)).mappings().all()
+        totals_row = await fetch_report_rows(session, totals_sql, params, "one")
+        by_model_rows = await fetch_report_rows(session, by_model_sql, params, "all")
 
     totals = UsageTotals(
         cost_usd=_money(totals_row["cost_usd"]),
@@ -1615,7 +1540,7 @@ async def _admission_diagnostics_response(
     limit: int = 500,
     cursor: str | None = None,
     user_ids: list[str] | None = None,
-    session: AsyncSession | None = None,
+    session: DbSession | None = None,
 ) -> UsageEnforcementDiagnosticsResponse:
     await require_tenant_admin_principal(
         current_user, detail="Tenant admin permission required for usage enforcement diagnostics."
@@ -1865,27 +1790,23 @@ async def get_usage_summary(
     }
     async with session_scope(db, None) as session:
         with start_span("usage.summary.ledger"):
-            row = (
-                (
-                    await session.execute(
-                        _usage_summary_query(queries, scope_sql=scope_sql),
-                        {
-                            "tenant": tenant,
-                            "since": since,
-                            "month_since": month_since,
-                            "earliest": min(since, previous_since, previous_month_since),
-                            "previous_since": previous_since,
-                            "previous_month_since": previous_month_since,
-                            "previous_month_until": previous_month_until,
-                            "today": now.replace(hour=0, minute=0, second=0, microsecond=0),
-                            "hour": now.replace(minute=0, second=0, microsecond=0),
-                            "until": now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1),
-                            **scope_params,
-                        },
-                    )
-                )
-                .mappings()
-                .one()
+            row = await fetch_report_rows(
+                session,
+                usage_summary_query(queries, scope_sql=scope_sql),
+                {
+                    "tenant": tenant,
+                    "since": since,
+                    "month_since": month_since,
+                    "earliest": min(since, previous_since, previous_month_since),
+                    "previous_since": previous_since,
+                    "previous_month_since": previous_month_since,
+                    "previous_month_until": previous_month_until,
+                    "today": now.replace(hour=0, minute=0, second=0, microsecond=0),
+                    "hour": now.replace(minute=0, second=0, microsecond=0),
+                    "until": now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1),
+                    **scope_params,
+                },
+                "one",
             )
     # Cast JSON to text in SQL so the driver cannot round NUMERIC through
     # binary floats before exact money reaches the response serializer.
@@ -2129,9 +2050,9 @@ async def get_usage_summary(
     )
 
 
-def _usage_comparison_queries() -> dict[str, sa.TextClause]:
+def _usage_comparison_queries() -> dict[str, ReportQuery]:
     usage_rows = usage_rows_cte(bounded=True)
-    usage_totals_sql = sa.text(
+    usage_totals_sql = report_query(
         f"""{usage_rows}
         SELECT
             COUNT(*) AS requests,
@@ -2153,14 +2074,14 @@ def _usage_comparison_queries() -> dict[str, sa.TextClause]:
     return {"usage_totals": usage_totals_sql, **_usage_operational_total_queries(bounded=True)}
 
 
-def _usage_operational_total_queries(*, bounded: bool = False) -> dict[str, sa.TextClause]:
+def _usage_operational_total_queries(*, bounded: bool = False) -> dict[str, ReportQuery]:
     usage_rows = usage_rows_cte(bounded=bounded)
     conversation_until = "AND created_at < :history_until" if bounded else ""
     run_until = "AND cr.started_at < :history_until" if bounded else ""
     part_until = "AND cp.started_at < :history_until" if bounded else ""
     conversation_run_duration_ms = _timestamp_duration_ms_expr("cr")
     conversation_part_duration_ms = _part_duration_ms_expr("cp")
-    conversation_activity_sql = sa.text(
+    conversation_activity_sql = report_query(
         f"""{usage_rows}
         SELECT COUNT(DISTINCT user_id) AS active_users,
                COUNT(*) FILTER (WHERE is_conversation) AS conversations
@@ -2179,7 +2100,7 @@ def _usage_operational_total_queries(*, bounded: bool = False) -> dict[str, sa.T
         ) activity_rows
         """  # noqa: S608  # QRY-5[sql-builder]: usage_rows is fixed CTE text; conversation_until is one of two literal clauses chosen by `bounded`
     )
-    tool_totals_sql = sa.text(
+    tool_totals_sql = report_query(
         f"""
         WITH {_tool_call_rows_cte(bounded=bounded)}
         SELECT
@@ -2194,7 +2115,7 @@ def _usage_operational_total_queries(*, bounded: bool = False) -> dict[str, sa.T
         FROM tool_call_rows
         """  # noqa: S608  # QRY-5[sql-builder]: only the _tool_call_rows_cte() helper's fixed CTE text is interpolated
     )
-    latency_totals_sql = sa.text(
+    latency_totals_sql = report_query(
         f"""
         WITH main_agent_run_durations AS (
             SELECT {conversation_run_duration_ms} AS duration_ms
@@ -2517,7 +2438,7 @@ async def get_usage_metrics(
     summary_scope, _ = reporting_scope_predicate(entitlement, context)
     # GROUPING distinguishes the total even when a provider has a null dimension.
     # Keep it first so LIMIT applies only to the model breakdown.
-    request_metrics_sql = _usage_query(
+    request_metrics_sql = usage_rows_query(
         f"""
         , request_groups AS (
             SELECT GROUPING(model_name) AS is_total, provider, model_name AS model,
@@ -2537,7 +2458,7 @@ async def get_usage_metrics(
         , model_leaders AS (
             SELECT provider, model FROM request_groups WHERE is_total = 0
             ORDER BY requests DESC, model ASC, provider ASC
-            LIMIT {_USAGE_ENTITY_TREND_LIMIT}
+            LIMIT {USAGE_ENTITY_TREND_LIMIT}
         ),
         -- Aggregate before the null-safe leader join so it cannot rescan the
         -- full ledger once for each of the five selected models.
@@ -2556,9 +2477,9 @@ async def get_usage_metrics(
             AND request_groups.model IS NOT DISTINCT FROM model_history.model
         ORDER BY is_total DESC, requests DESC, request_groups.model ASC, request_groups.provider ASC
         LIMIT (:top_limit + 1)
-        """  # noqa: S608  # QRY-5[sql-builder]: only the module constant _USAGE_ENTITY_TREND_LIMIT is interpolated
+        """  # noqa: S608  # QRY-5[sql-builder]: only the module constant USAGE_ENTITY_TREND_LIMIT is interpolated
     )
-    feedback_totals_sql = sa.text(
+    feedback_totals_sql = report_query(
         """
         SELECT
             COUNT(*) FILTER (
@@ -2589,7 +2510,7 @@ async def get_usage_metrics(
     )
     usage_by_day_sql = duration_breakdown("total", summary_scope)
     active_users_by_day_sql = active_users_by_day(summary_scope)
-    sub_agents_by_day_sql = sa.text(
+    sub_agents_by_day_sql = report_query(
         f"""
         WITH {_sub_agent_calls_cte()},
 {_sub_agent_tool_counts_cte()}
@@ -2605,7 +2526,7 @@ async def get_usage_metrics(
         ORDER BY 1 ASC
         """  # noqa: S608  # QRY-5[sql-builder]: only the fixed _sub_agent_calls_cte()/_sub_agent_tool_counts_cte() CTE texts are interpolated
     )
-    by_tool_sql = _usage_entity_query(
+    by_tool_sql = usage_entity_query(
         f"WITH {_tool_call_rows_cte()}",
         """
         SELECT
@@ -2627,7 +2548,7 @@ async def get_usage_metrics(
         volume="calls",
     )
     sub_agent_name = "COALESCE(NULLIF({alias}.tool_name, ''), 'Unknown')"
-    by_sub_agent_sql = _usage_entity_query(
+    by_sub_agent_sql = usage_entity_query(
         f"WITH {_sub_agent_calls_cte()}, {_sub_agent_step_breakdown_ctes()}, {_sub_agent_tool_counts_cte()}",
         f"""
         SELECT
@@ -2665,7 +2586,7 @@ async def get_usage_metrics(
     )
     usage_by_user_sql = duration_breakdown("user", summary_scope)
     usage_by_agent_sql = duration_breakdown("agent", summary_scope)
-    usage_heatmap_sql = _usage_query(
+    usage_heatmap_sql = usage_rows_query(
         """
         , hour_users AS (
             SELECT EXTRACT(DOW FROM created_at AT TIME ZONE 'UTC')::int AS day_of_week,
@@ -2687,7 +2608,7 @@ async def get_usage_metrics(
     comparison_queries: list[_UsageMetricQuerySpec] = []
     previous_since = since - timedelta(days=_RANGE_DAYS[range_]) if include_comparison and range_ != "all" else None
     if previous_since is not None:
-        previous_headlines_sql = sa.text(
+        previous_headlines_sql = report_query(
             """
             WITH previous_usage AS (
                 SELECT user_id, principal_type, duration_ms
@@ -3172,7 +3093,7 @@ async def get_usage_latency_stages(
     now = datetime.now(timezone.utc)
     since = _resolve_since(range_, now)
     db = await get_database()
-    sql = sa.text(
+    sql = report_query(
         """
         WITH stage_rows AS (
             SELECT
@@ -3206,7 +3127,7 @@ async def get_usage_latency_stages(
     except DatabaseBusyError:
         # Admission saturation keeps its retryable 503 database_busy response.
         raise
-    except (RuntimeError, SQLAlchemyError) as exc:
+    except (RuntimeError, DatabaseError) as exc:
         logger.error(
             f"Failed to load usage latency stages: {type(exc).__name__}",
             event="usage_latency_stages_query_failed",
@@ -3269,14 +3190,10 @@ async def get_prompt_composition(
     now = datetime.now(timezone.utc)
     db = await get_database()
     async with _usage_metric_query_gate(db), session_scope(db, None) as session:
-        rows = (
-            (
-                await session.execute(
-                    prompt_composition_query(predicate),
-                    {"tenant": current_user.tenant_name, "since": _resolve_since(range_, now), "until": now, **params},
-                )
-            )
-            .mappings()
-            .all()
+        rows = await fetch_report_rows(
+            session,
+            prompt_composition_query(predicate),
+            {"tenant": current_user.tenant_name, "since": _resolve_since(range_, now), "until": now, **params},
+            "all",
         )
     return PromptCompositionResponse(range=range_, by_day=[PromptCompositionDay(**row) for row in rows])

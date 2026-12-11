@@ -19,7 +19,6 @@ from framework.first_party.brand import require_brand_capability
 from framework.first_party.brand.website import suggest_brand_profile_from_url
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.integrations.web_search import validate_web_search_provider
-from framework.json_types import JsonObject
 from framework.llm.service_tier import ServiceTier, validate_service_tier
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
@@ -36,6 +35,7 @@ from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.services.tenant_config_store import BRAND_ASSET_FIELDS, TENANT_CONFIG_ID, get_persisted_brand_assets
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.db_session import session_scope, write_scope
+from framework.utils.json_types import JsonObject
 from framework.utils.local_ttl_cache import MISSING, TtlLruCache
 from framework.utils.settings_merge import merge_settings_objects
 from framework.utils.validation import is_unpadded_str

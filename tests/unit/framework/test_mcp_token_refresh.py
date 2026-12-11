@@ -38,6 +38,7 @@ from framework.mcp.token_refresh import (
     oauth_token_needs_refresh,
     refresh_oauth_credential,
 )
+from framework.tenant_scope import CURRENT_TENANT
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.encryption import get_encryption_service
 from tests.fixtures.mcp_secret_tenant import mcp_secret_tenant  # noqa: F401
@@ -106,7 +107,7 @@ def _encryption_key(monkeypatch: pytest.MonkeyPatch) -> None:
     get_encryption_service.cache_clear()
     yield
     get_encryption_service.cache_clear()
-    connection._current_tenant.reset(tenant_token)
+    CURRENT_TENANT.reset(tenant_token)
     tool_context.current_tenant_id.reset(execution)
     tool_context.current_auth_principal.reset(principal)
 

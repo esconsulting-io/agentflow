@@ -12,7 +12,6 @@ from app.endpoints.shared import (
     get_agent_by_id,
     logger,
 )
-from framework.agents.display_name import resolve_agent_display_name
 from framework.database.base import ConversationPartData
 from framework.error_codes import ErrorCode
 from framework.llm.model_registry import get_model_spec
@@ -30,6 +29,7 @@ from framework.services.chat_configuration_events import (
 )
 from framework.services.conversation_service import ConversationService
 from framework.services.tenant_config_service import get_agent_display_name_overrides
+from framework.utils.display_name import resolve_agent_display_name
 
 
 def _model_change(request: BaseAgentRequest) -> ModelChatConfigurationChangeRequest | None:

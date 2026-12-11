@@ -16,7 +16,6 @@ from framework.database.migration_models import ScopedConfigOverrideModel
 from framework.execution.runtime_sessions import revoke_runtime_snapshots_for_scope_in_session
 from framework.extensions.contributions import extension_contribution_registry
 from framework.extensions.scoped_config import ScopedConfigSectionHandler
-from framework.json_types import JsonObject
 from framework.plugins.contracts import ScopeRef, ScopeWriteRequest
 from framework.services._scoped_storage_common import (
     DatabaseProvider,
@@ -29,6 +28,7 @@ from framework.services._scoped_storage_common import (
 )
 from framework.services.scope_lifecycle import validate_scope_writes_in_session
 from framework.utils.db_session import session_scope, write_scope
+from framework.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

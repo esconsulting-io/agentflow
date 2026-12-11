@@ -1,19 +1,9 @@
 {
   "_comment": "Known import-contract violations (scripts/check_import_contracts.py). Shrink-only: fix an edge, then run --update. Never add edges by hand.",
   "contracts": {
-    "config-is-leaf": [
-      "config.settings -> framework.logging.enhanced_logger",
-      "config.settings -> framework.plugins.registry",
-      "config.tenant_database -> framework.database.base"
-    ],
-    "foundation-leaves": [
-      "framework.logging.enhanced_logger -> framework.database.connection"
-    ],
-    "endpoints-no-sqlalchemy": [
-      "app.endpoints.artifact_types -> sqlalchemy",
-      "app.endpoints.tools -> sqlalchemy",
-      "app.endpoints.usage -> sqlalchemy"
-    ],
+    "config-is-leaf": [],
+    "foundation-leaves": [],
+    "endpoints-no-sqlalchemy": [],
     "observability-vendor-confinement": []
   }
 }

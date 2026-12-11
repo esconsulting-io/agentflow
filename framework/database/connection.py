@@ -8,7 +8,7 @@ tenant-scoped PostgreSQL connections. Database is required for all operations.
 import asyncio
 from collections.abc import AsyncIterator, Iterator
 import contextlib
-from contextvars import ContextVar, Token
+from contextvars import Token
 from typing import cast
 
 import asyncpg
@@ -17,17 +17,12 @@ from sqlalchemy.exc import ArgumentError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import environment as envvars
+from config.database_pool import DB_MAX_OVERFLOW_DEFAULT, DB_POOL_SIZE_DEFAULT, parse_env_int
 from config.env_types import env_bool
 from config.settings import settings
 from framework.context.tool_context import get_auth_principal, get_tenant_id
 from framework.database.admission_retry import acquire_with_retry
-from framework.database.base import (
-    DB_MAX_OVERFLOW_DEFAULT,
-    DB_POOL_SIZE_DEFAULT,
-    DatabaseConfig,
-    db_pgbouncer_mode_enabled,
-    parse_env_int,
-)
+from framework.database.base import DatabaseConfig, db_pgbouncer_mode_enabled
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.database.schema_readiness import (
     database_migrations_current,
@@ -39,6 +34,7 @@ from framework.database_endpoint import DatabaseEndpoint, validate_tenant_name
 from framework.extensions.migrations import ExtensionMigrationError, build_migration_plan
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data
+from framework.tenant_scope import CURRENT_TENANT
 from framework.utils.db_session import require_open_transaction
 from framework.utils.startup_slot import StartupSlot
 
@@ -50,7 +46,6 @@ logger = get_logger()
 # When a tenant name is present in the current request/task context, we create
 # (and cache) a tenant-scoped database instance whose DATABASE_URL points at
 # that tenant's database.
-_current_tenant: ContextVar[str | None] = ContextVar("agentflow_current_tenant", default=None)
 _registry_settings = TenantDatabaseRegistrySettings.from_env()
 MAX_TENANT_DATABASE_INSTANCES = _registry_settings.max_instances
 # Errors that mean "the database is unreachable right now" — safe to report as
@@ -67,14 +62,14 @@ _MISSING_TENANT_MESSAGE = "Tenant is required"
 def set_current_tenant(tenant_name: str | None) -> Token[str | None]:
     """Set the current tenant name for this request/task context."""
     if tenant_name is None:
-        return _current_tenant.set(None)
+        return CURRENT_TENANT.set(None)
     tenant_name = validate_tenant_name(tenant_name)
-    return _current_tenant.set(tenant_name)
+    return CURRENT_TENANT.set(tenant_name)
 
 
 def get_current_tenant() -> str | None:
     """Get the current tenant name for this request/task context."""
-    return _current_tenant.get()
+    return CURRENT_TENANT.get()
 
 
 @contextlib.asynccontextmanager
@@ -92,7 +87,7 @@ async def tenant_context(tenant_name: str):
     try:
         yield
     finally:
-        _current_tenant.reset(token)
+        CURRENT_TENANT.reset(token)
 
 
 def get_initialized_tenants() -> list[str]:

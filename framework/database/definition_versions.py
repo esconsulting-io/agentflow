@@ -23,7 +23,7 @@ from framework.database.migration_models import (
     SkillDefinitionVersion,
     ToolDefinitionVersion,
 )
-from framework.json_types import JsonObject
+from framework.utils.json_types import JsonObject
 
 DefinitionKind = Literal["agent", "artifact_type", "prompt_block", "skill", "tool"]
 

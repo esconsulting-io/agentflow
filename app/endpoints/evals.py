@@ -165,7 +165,6 @@ from framework.extensions.eval_environments import (
     EvalEnvironmentAttemptRequest,
     EvalEnvironmentError,
 )
-from framework.json_types import JsonObject
 from framework.listing_cursor import decode_timestamptz_cursor, encode_timestamp_cursor
 from framework.llm.model_registry import (
     is_supported_model,
@@ -219,6 +218,7 @@ from framework.streaming.conversation_stream_notifications import (
     wait_for_conversation_stream_change,
 )
 from framework.utils.async_tasks import bounded_gather, queue_items
+from framework.utils.json_types import JsonObject
 
 router = APIRouter(prefix="/evals", tags=["Evaluations"])
 # User-only route gates (rulebook SEC-2), each keeping the message the route refused machines with.

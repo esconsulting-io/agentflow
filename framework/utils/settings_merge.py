@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from framework.json_types import JsonObject
+from framework.utils.json_types import JsonObject
 
 _SETTINGS_MISSING: object = object()
 

@@ -30,7 +30,6 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Emu, Inches, Length, Pt
 
-from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.services.markdown_render import (
     CHART_PLACEHOLDER_TEXT,
@@ -43,6 +42,7 @@ from framework.services.markdown_render import (
     get_string_attr,
     render_markdown_to_html,
 )
+from framework.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
     from docx.text.paragraph import Paragraph
@@ -114,7 +114,7 @@ async def markdown_to_docx(
         tenant: Tenant name used to scope attachment fetches. Required when
             the markdown references chart PNGs or ``attachment://`` images.
             Web-request callers must pass this explicitly because they only
-            populate ``framework.database.connection._current_tenant`` —
+            populate ``framework.database.CURRENT_TENANT`` —
             ``fetch_attachment_bytes`` reads
             ``framework.context.tool_context.current_tenant_id`` (an agent
             execution-time ContextVar) which the request middleware does not

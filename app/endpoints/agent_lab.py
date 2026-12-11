@@ -69,7 +69,6 @@ from app.endpoints.shared import (
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
 from framework.agents.configuration_errors import AgentConfigurationConflict, AgentConfigurationTargetMissing
 from framework.agents.configuration_service import AgentConfigurationService, InvalidPromptCompositionError
-from framework.agents.display_name import resolve_agent_display_name
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.budget.context import BudgetContext
 from framework.citations.egress import expand_visible_citation_parts
@@ -92,7 +91,6 @@ from framework.error_codes import ErrorCode
 from framework.evals.regression import ProductRunReceipt, product_scoring_receipt
 from framework.evals.tool_behavior import ToolBehavior, tool_contract_hash, tool_output_schema
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
-from framework.json_types import JsonObject
 from framework.listing_cursor import decode_named_cursor, encode_named_cursor
 from framework.llm.llm_config import (
     LLM_CONFIG_KEYS,
@@ -211,8 +209,10 @@ from framework.tools.registry import tool_registry
 from framework.tools.tool import Tool
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.db_session import write_scope
+from framework.utils.display_name import resolve_agent_display_name
 from framework.utils.icon_resolver import get_icon_metadata
 from framework.utils.invariants import present
+from framework.utils.json_types import JsonObject
 from framework.utils.validation import require_exact_str
 
 _CANDIDATES_DETAIL = "Tenant admin permission required to configure Lab candidates."

@@ -9,6 +9,7 @@ import threading
 from types import MappingProxyType
 from typing import Any, Literal, cast
 
+from config.settings import DEFAULT_PROVIDER_ID
 from framework.plugins.contracts import (
     AuthProvider,
     ResourceDecisionStrategy,
@@ -25,7 +26,6 @@ from framework.plugins.defaults import (
 
 ProviderKind = Literal["admin_auth", "runtime_auth", "scope_directory", "scope_resolver", "tenant_mapping"]
 
-DEFAULT_PROVIDER_ID = "default"
 _PROVIDER_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]*$")
 _PROVIDER_PROTOCOLS: dict[ProviderKind, type[Any]] = {
     "admin_auth": AuthProvider,

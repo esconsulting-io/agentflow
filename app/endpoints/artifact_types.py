@@ -28,9 +28,6 @@ from pydantic import (
     ValidationError,
     model_validator,
 )
-from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api_errors import ApiError, api_error_responses
 from app.authorization import authorize, resource_writer
@@ -73,9 +70,11 @@ from framework.artifacts.history import ArtifactTypeRevisionConflict
 from framework.artifacts.specs import MAX_ARTIFACT_SPEC_BODY_CHARS, artifact_spec_body_problem
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.database.base import ArtifactReviewMarkerProjection
+from framework.database.catalog_assignment_reads import lock_artifact_type_row
 from framework.database.connection import get_database
-from framework.database.errors import AgentsNotFoundError
+from framework.database.errors import AgentsNotFoundError, ConstraintViolation
 from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
 from framework.execution.runtime_partition import (
     bound_scope_partition,
@@ -307,7 +306,7 @@ def _not_editable(message: str) -> ApiError:
 
 
 async def _require_artifact_type(
-    db: PostgreSQLDatabase, artifact_type_id: UUID, *, session: AsyncSession | None = None
+    db: PostgreSQLDatabase, artifact_type_id: UUID, *, session: DbSession | None = None
 ) -> Artifact:
     """A catalog-exposed artifact type, available or not."""
     spec = await get_artifact(db, str(artifact_type_id), include_unavailable=True, session=session)
@@ -492,7 +491,7 @@ async def _load_summaries(
     include_archived: bool = False,
     name: str | None = None,
     limit: int | None = None,
-    session: AsyncSession | None = None,
+    session: DbSession | None = None,
 ) -> list[ArtifactTypeSummary]:
     """Catalog or agent-assigned summaries with their visible agents, in one session; at most ``limit`` types."""
     async with session_scope(db, session) as scoped:
@@ -530,7 +529,7 @@ async def _detail(
     *,
     current_user: AuthenticatedPrincipal,
     can_write: bool,
-    session: AsyncSession | None = None,
+    session: DbSession | None = None,
 ) -> ArtifactTypeDetail:
     async with session_scope(db, session) as scoped:
         agents = visible_agent_associations(
@@ -711,7 +710,7 @@ async def create_artifact_type(request: ArtifactTypeCreateRequest, current_user:
             )
     except AgentsNotFoundError as exc:
         raise _agents_not_found(exc) from exc
-    except IntegrityError as exc:
+    except ConstraintViolation as exc:
         if sqlstate(exc) != PG_UNIQUE_VIOLATION:
             raise
         raise _name_taken(request.name) from exc
@@ -918,7 +917,7 @@ async def _update_artifact_type(
         # Availability writers take this lock before catalog/agent row locks.
         if request.available is not None:
             await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
-        await session.execute(text("SELECT id FROM artifacts WHERE id=CAST(:id AS uuid) FOR UPDATE"), {"id": spec.id})
+        await lock_artifact_type_row(session, spec.id)
         before = await db.get_db_artifact(id=spec.id, include_unavailable=True, session=session)
         try:
             row, changed_conversations = await db.update_artifact_type_in_session(
@@ -993,7 +992,7 @@ async def delete_artifact_type(artifact_type_id: ArtifactTypeIdPath, current_use
 
 
 async def _list_agent_artifact_types(
-    agent: AgentRef, current_user: AuthenticatedPrincipal, include_unavailable: bool, session: AsyncSession
+    agent: AgentRef, current_user: AuthenticatedPrincipal, include_unavailable: bool, session: DbSession
 ) -> list[ArtifactTypeSummary]:
     return await _load_summaries(
         await get_database(),

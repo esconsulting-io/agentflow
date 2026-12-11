@@ -15,7 +15,6 @@ from sqlalchemy.exc import SQLAlchemyError
 import app.endpoints.usage as usage_endpoint
 from app.endpoints.usage import (
     _USAGE_METRICS_QUERY_CONCURRENCY,
-    _USAGE_ROWS_CTE,
     _csv_safe_cell,
     _execute_usage_metric_query_batch,
     _history_since,
@@ -24,6 +23,7 @@ from app.endpoints.usage import (
     _usage_user_id,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.billing.usage_rows import USAGE_ROWS_CTE as _USAGE_ROWS_CTE
 from framework.database import PostgreSQLDatabase
 from framework.database.connection import set_current_tenant
 from framework.database.errors import DatabaseBusyError

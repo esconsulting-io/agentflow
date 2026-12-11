@@ -2,8 +2,8 @@
 
 from typing import Any
 
-from framework.json_types import JsonObject
 from framework.models.executable import Event
+from framework.utils.json_types import JsonObject
 
 
 def event_type_value(event: Any) -> str | None:

@@ -23,8 +23,8 @@ import uuid
 
 from sqlalchemy import CursorResult, Row, text
 
+from config.agent_identity import is_main_agent_name
 from framework.agents.agent_factory import AgentFactory
-from framework.agents.identity import is_main_agent_name
 from framework.agents.sub_agent import SubAgent as SubAgentBase
 from framework.artifacts.defaults import ArtifactDefault, artifact_id_for, load_artifact_defaults
 from framework.bootstrap.agent_control_defaults import converge_agent_control_approvals

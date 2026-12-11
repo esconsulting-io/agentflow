@@ -17,7 +17,7 @@ import hashlib
 import time
 from typing import Any
 
-from framework.database.base import parse_env_int
+from config.database_pool import parse_env_int
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.tools.sandbox.sugarbun_sdk import (

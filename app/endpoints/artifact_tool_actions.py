@@ -46,10 +46,10 @@ from framework.artifacts.tool_action_execution import (
 from framework.database.base import ArtifactData
 from framework.database.errors import DatabaseError
 from framework.error_codes import ErrorCode
-from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
+from framework.utils.json_types import JsonObject
 from framework.utils.validation import is_exact_str
 
 logger = get_logger()

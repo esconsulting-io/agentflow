@@ -37,7 +37,6 @@ from framework.execution.root_turn_authority import RootTurnLease, current_root_
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import capture_current_runtime_model_policy_overlay
-from framework.json_types import JsonObject
 from framework.models.approval_models import ApprovalRequest
 from framework.models.executable import Event, ExecutionContext
 from framework.models.saved_agent_definition import SavedAgentDefinition
@@ -58,6 +57,7 @@ from framework.services.response_write_fences import (
 )
 from framework.streaming.conversation_stream_notifications import notify_conversation_streams_changed
 from framework.tools.runtime_context import ToolRuntimeContext, ToolRuntimeSnapshot
+from framework.utils.json_types import JsonObject
 from framework.utils.startup_slot import StartupSlot
 
 if TYPE_CHECKING:

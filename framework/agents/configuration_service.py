@@ -10,13 +10,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.agent_execution import DEFAULT_MAX_TURNS
+from config.agent_identity import is_main_agent
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.configuration_errors import (
     AgentConfigurationConflict,
     AgentConfigurationTargetMissing,
     AgentNotAssignableError,
 )
-from framework.agents.identity import is_main_agent
 from framework.database._sqlstate import constraint_name
 from framework.database.agent_definition_history import (
     AGENT_NULLABLE_DEFINITION_FIELDS,
