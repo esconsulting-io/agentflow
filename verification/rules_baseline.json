@@ -53,7 +53,6 @@
       "app/endpoints/_artifact_podcast_episode.py": 10,
       "app/endpoints/_podcast_voice_catalog.py": 1,
       "app/endpoints/admin.py": 5,
-      "app/endpoints/admin_scopes.py": 53,
       "app/endpoints/agent_assignment_routes.py": 1,
       "app/endpoints/agent_lab.py": 93,
       "app/endpoints/agent_lab_comparisons.py": 9,

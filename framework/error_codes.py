@@ -838,6 +838,41 @@ class ErrorCode(StrEnum):
     REQUIRED_TOOL_CONFLICT = "required_tool_conflict", "catalog", "A tool that requires this resource still uses it."
     ROOT_TURN_BUSY = "root_turn_busy", "conversations", "The conversation's root turn is busy; retry when it finishes."
     RUN_BUDGET_REACHED = "run_budget_reached", "budget", "The run's spend cap was reached before the request was sent."
+    KNOWLEDGE_BASE_ID_INVALID = (auto(), "scopes", "The knowledge-base identifier must be a UUID.")
+    SCOPE_BUDGET_AUTHORITY_UNAVAILABLE = (
+        auto(),
+        "scopes",
+        "The budget authority is unavailable; the scoped change was not saved.",
+    )
+    SCOPE_BUDGET_OVERRIDE_INVALID = (auto(), "scopes", "The scoped budget override request is invalid.")
+    SCOPE_CONFIG_CONFLICT = (auto(), "scopes", "The scoped configuration changed since it was read.")
+    SCOPE_DIRECTORY_UNAVAILABLE = (auto(), "scopes", "The scope directory is temporarily unavailable.")
+    SCOPE_EFFECTIVE_CONFIG_INVALID = (auto(), "scopes", "The effective scope configuration request is invalid.")
+    SCOPE_HIERARCHY_UNAVAILABLE = (auto(), "scopes", "The scope hierarchy is temporarily unavailable.")
+    SCOPE_OVERRIDE_INVALID = (auto(), "scopes", "The scoped override request is invalid.")
+    SCOPE_PARENT_INVALID = (auto(), "scopes", "Parent scope fields must be nonempty and supplied together.")
+    SCOPE_PATH_INVALID = (auto(), "scopes", "The requested scope path does not match the canonical resolved hierarchy.")
+    SCOPE_PROVIDER_ID_INVALID = (auto(), "scopes", "The scope provider identifier must be nonempty.")
+    SCOPE_PROVIDER_NOT_FOUND = (auto(), "scopes", "The requested scope provider is not configured.")
+    SCOPE_PROVIDER_UNAVAILABLE = (auto(), "scopes", "The configured scope provider cannot be loaded.")
+    SCOPE_REFERENCE_INCOMPLETE = (auto(), "scopes", "The scope type and identifier must be supplied together.")
+    SCOPE_REFERENCE_INVALID = (auto(), "scopes", "Scope reference values must be nonempty and unpadded.")
+    SCOPE_REFERENCE_VALIDATION_UNAVAILABLE = (
+        auto(),
+        "scopes",
+        "The scope reference validator is temporarily unavailable.",
+    )
+    SCOPE_RESOURCE_BINDING_INVALID = (auto(), "scopes", "The scoped resource binding request is invalid.")
+    SCOPE_RESOURCE_TYPE_REQUIRED = (auto(), "scopes", "A resource identifier requires a resource type.")
+    SCOPE_SESSION_HIERARCHY_FORBIDDEN = (
+        auto(),
+        "scopes",
+        "The runtime session may only enumerate its own scope hierarchy.",
+    )
+    SCOPE_SESSION_PARENT_REQUIRED = (auto(), "scopes", "The runtime session must name its parent scope.")
+    SCOPE_TENANT_MAPPING_INVALID = (auto(), "scopes", "The scoped tenant mapping request is invalid.")
+    SCOPE_TENANT_MAPPING_NOT_FOUND = (auto(), "scopes", "The tenant mapping could not be resolved.")
+
     SCOPE_DIRECTORY_LOADING = (
         "scope_directory_loading",
         "core",

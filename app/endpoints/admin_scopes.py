@@ -10,7 +10,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from app.api_errors import ApiError, default_error_code, legacy_detail_message
+from app.api_errors import ApiError, legacy_detail_message
 from app.authorization import TENANT_ADMIN, authorize
 from app.endpoints.budget import budget_mutation_metadata
 from app.endpoints.principal_guards import require_tenant_admin_principal
@@ -444,7 +444,11 @@ def _require_parent_within_session(
     if not principal.is_runtime_session:
         return
     if parent is None:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "A runtime session must name the parent scope it is enumerating.")
+        raise ApiError(
+            400,
+            ErrorCode.SCOPE_SESSION_PARENT_REQUIRED,
+            "A runtime session must name the parent scope it is enumerating.",
+        )
     session_refs = {
         (
             str(segment.get("provider") or ""),
@@ -454,7 +458,11 @@ def _require_parent_within_session(
         for segment in principal.runtime_scope_path
     }
     if (parent.provider, parent.scope_type, parent.scope_id) not in session_refs:
-        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Scope options are limited to the session's own hierarchy.")
+        raise ApiError(
+            403,
+            ErrorCode.SCOPE_SESSION_HIERARCHY_FORBIDDEN,
+            "Scope options are limited to the session's own hierarchy.",
+        )
 
 
 def _session_scope_metadata(principal: AuthenticatedPrincipal) -> dict[str, str]:
@@ -508,27 +516,31 @@ def _configured_scope_provider_ids() -> set[str]:
 def _ensure_selected_provider(provider_id: str, *, kind: str) -> str:
     configured_provider_id = _configured_provider_id(kind)
     if not provider_id.strip():
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "provider_id must be non-empty")
+        raise ApiError(400, ErrorCode.SCOPE_PROVIDER_ID_INVALID, "provider_id must be non-empty")
     if is_builtin_provider(configured_provider_id):
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"No {kind} provider is configured.")
+        raise ApiError(404, ErrorCode.SCOPE_PROVIDER_NOT_FOUND, f"No {kind} provider is configured.")
     if provider_id != configured_provider_id:
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Provider {provider_id!r} is not the configured {kind} provider.")
+        raise ApiError(
+            404, ErrorCode.SCOPE_PROVIDER_NOT_FOUND, f"Provider {provider_id!r} is not the configured {kind} provider."
+        )
     return provider_id
 
 
 def _ensure_known_scope_provider(provider_id: str) -> str:
     if not provider_id.strip():
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "provider_id must be non-empty")
+        raise ApiError(400, ErrorCode.SCOPE_PROVIDER_ID_INVALID, "provider_id must be non-empty")
     configured_ids = _configured_scope_provider_ids()
     if configured_ids and provider_id not in configured_ids:
         raise ApiError(
-            404, ErrorCode.NOT_FOUND, f"Provider {provider_id!r} is not configured for scope administration."
+            404,
+            ErrorCode.SCOPE_PROVIDER_NOT_FOUND,
+            f"Provider {provider_id!r} is not configured for scope administration.",
         )
     return provider_id
 
 
 def _provider_not_found(exc: PluginProviderNotFoundError) -> HTTPException:
-    return ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, str(exc))
+    return ApiError(503, ErrorCode.SCOPE_PROVIDER_UNAVAILABLE, str(exc))
 
 
 def _get_directory_provider(provider_id: str):
@@ -566,7 +578,7 @@ def _scope_ref_from_parts(*, provider_id: str, scope_type: str, scope_id: str) -
     except ValidationError as exc:
         raise ApiError(
             400,
-            ErrorCode.BAD_REQUEST,
+            ErrorCode.SCOPE_REFERENCE_INVALID,
             "Scope reference values must be non-empty without leading or trailing whitespace.",
         ) from exc
 
@@ -582,7 +594,9 @@ def _scope_refs_from_query(provider_id: str, refs: list[str]) -> list[ScopeRef]:
     for raw in refs:
         scope_type, _, scope_id = raw.partition(":")
         if not scope_type or not scope_id:
-            raise ApiError(400, ErrorCode.BAD_REQUEST, "Scoped mutation path segments must be 'scope_type:scope_id'.")
+            raise ApiError(
+                400, ErrorCode.SCOPE_PATH_INVALID, "Scoped mutation path segments must be 'scope_type:scope_id'."
+            )
         parsed.append(_scope_ref_from_parts(provider_id=provider_id, scope_type=scope_type, scope_id=scope_id))
     return parsed
 
@@ -768,9 +782,11 @@ async def _resolve_scope_path(
                 path=_path_refs_from_scope_path(scope_path),
             )
     except PluginProviderUnavailableError as exc:
-        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Scope hierarchy is temporarily unavailable.") from exc
+        raise ApiError(
+            503, ErrorCode.SCOPE_HIERARCHY_UNAVAILABLE, "Scope hierarchy is temporarily unavailable."
+        ) from exc
     except ValueError as exc:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "Scope path is invalid.") from exc
+        raise ApiError(400, ErrorCode.SCOPE_PATH_INVALID, "Scope path is invalid.") from exc
     if scope_path is None:
         return (scope,), [], False
     return (
@@ -790,10 +806,12 @@ async def _resolve_effective_path(
     if path:
         if any(path_scope.provider != provider_id for path_scope in path):
             raise ApiError(
-                400, ErrorCode.BAD_REQUEST, f"Effective-config path scopes must use provider '{provider_id}'."
+                400, ErrorCode.SCOPE_PATH_INVALID, f"Effective-config path scopes must use provider '{provider_id}'."
             )
         if scope is not None and path[-1] != scope:
-            raise ApiError(400, ErrorCode.BAD_REQUEST, "Effective-config path leaf must match the requested scope.")
+            raise ApiError(
+                400, ErrorCode.SCOPE_PATH_INVALID, "Effective-config path leaf must match the requested scope."
+            )
         resolver = _get_resolver_provider(provider_id)
         if isinstance(resolver, ValidatedScopePathResolver):
             # The caller asserted a complete path. Validate it against the
@@ -807,15 +825,19 @@ async def _resolve_effective_path(
                 )
             except PluginProviderUnavailableError as exc:
                 raise ApiError(
-                    503, ErrorCode.SERVICE_UNAVAILABLE, "Scope hierarchy is temporarily unavailable."
+                    503, ErrorCode.SCOPE_HIERARCHY_UNAVAILABLE, "Scope hierarchy is temporarily unavailable."
                 ) from exc
             except ValueError as exc:
                 raise ApiError(
-                    400, ErrorCode.BAD_REQUEST, "Effective-config path must exactly match the resolved scope path."
+                    400,
+                    ErrorCode.SCOPE_PATH_INVALID,
+                    "Effective-config path must exactly match the resolved scope path.",
                 ) from exc
             if _path_refs_from_scope_path(validated) != tuple(path):
                 raise ApiError(
-                    400, ErrorCode.BAD_REQUEST, "Effective-config path must exactly match the resolved scope path."
+                    400,
+                    ErrorCode.SCOPE_PATH_INVALID,
+                    "Effective-config path must exactly match the resolved scope path.",
                 )
             return tuple(path)
         resolved_path, _segments, resolved = await _resolve_scope_path(
@@ -825,7 +847,7 @@ async def _resolve_effective_path(
         )
         if not resolved or resolved_path != tuple(path):
             raise ApiError(
-                400, ErrorCode.BAD_REQUEST, "Effective-config path must exactly match the resolved scope path."
+                400, ErrorCode.SCOPE_PATH_INVALID, "Effective-config path must exactly match the resolved scope path."
             )
         return tuple(path)
     if scope is None:
@@ -859,7 +881,7 @@ async def _require_resolved_scope_leaf(
         # directory instead of requiring the principal to already know it.
         if asserted_path[-1] != scope:
             raise ApiError(
-                400, ErrorCode.BAD_REQUEST, "Scoped mutation target must resolve to an exact canonical path."
+                400, ErrorCode.SCOPE_PATH_INVALID, "Scoped mutation target must resolve to an exact canonical path."
             )
         path = await _resolve_effective_path(
             provider_id=provider_id,
@@ -875,7 +897,9 @@ async def _require_resolved_scope_leaf(
         principal=principal,
     )
     if not resolved or not path or path[-1] != scope:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "Scoped mutation target must resolve to an exact canonical path.")
+        raise ApiError(
+            400, ErrorCode.SCOPE_PATH_INVALID, "Scoped mutation target must resolve to an exact canonical path."
+        )
     await require_scope_tenant_mapping(principal=principal, path=path)
     return path
 
@@ -1036,9 +1060,11 @@ async def list_scope_options(
 ) -> ScopeOptionListResponse:
     provider = _get_directory_provider(provider_id)
     if any(value is not None and not value.strip() for value in (parent_level_id, parent_value)):
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "Parent scope fields must be non-empty when provided")
+        raise ApiError(400, ErrorCode.SCOPE_PARENT_INVALID, "Parent scope fields must be non-empty when provided")
     if (parent_level_id is None) != (parent_value is None):
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "parent_level_id and parent_value must be provided together")
+        raise ApiError(
+            400, ErrorCode.SCOPE_PARENT_INVALID, "parent_level_id and parent_value must be provided together"
+        )
 
     selected_params = {key: value for key, value in request.query_params.items() if key.startswith("selected_")}
     selected_metadata = {
@@ -1095,7 +1121,9 @@ async def list_session_scope_options(
     try:
         options = await provider.list_scope_options(principal=principal, parent=parent)
     except PluginProviderUnavailableError as exc:
-        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Scope directory is temporarily unavailable.") from exc
+        raise ApiError(
+            503, ErrorCode.SCOPE_DIRECTORY_UNAVAILABLE, "Scope directory is temporarily unavailable."
+        ) from exc
     items = [
         _scope_option_response(option)
         for option in options
@@ -1144,7 +1172,7 @@ async def post_effective_config(
             tenant_baseline=request.tenant_baseline,
         )
     except ValueError as exc:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
+        raise ApiError(400, ErrorCode.SCOPE_EFFECTIVE_CONFIG_INVALID, str(exc)) from exc
     return _effective_config_response(result)
 
 
@@ -1157,7 +1185,7 @@ async def get_effective_config(
     effective_service: ScopedConfigEffectiveService = Depends(get_scoped_config_effective_service),
 ) -> EffectiveConfigResponse:
     if (scope_type is None) != (scope_id is None):
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "scope_type and scope_id must be provided together")
+        raise ApiError(400, ErrorCode.SCOPE_REFERENCE_INCOMPLETE, "scope_type and scope_id must be provided together")
     body = EffectiveConfigRequest(
         provider_id=provider_id,
         scope=ScopeRefRequest(scope_type=scope_type, scope_id=scope_id) if scope_type and scope_id else None,
@@ -1185,7 +1213,7 @@ async def get_scoped_config_override(
             scope_id=scope_id,
         )
     except ValueError as exc:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
+        raise ApiError(400, ErrorCode.SCOPE_EFFECTIVE_CONFIG_INVALID, str(exc)) from exc
     return ScopedConfigOverrideGetResponse(
         provider_id=provider_id,
         scope_type=scope_type,
@@ -1229,18 +1257,20 @@ async def put_scoped_config_override(
         )
         raise ApiError(
             503,
-            ErrorCode.SERVICE_UNAVAILABLE,
+            ErrorCode.SCOPE_BUDGET_AUTHORITY_UNAVAILABLE,
             "The budget authority is temporarily unavailable, so the scoped override was not saved. Try again shortly.",
             headers={"Retry-After": "30"},
         ) from exc
     except ScopedConfigConflictError as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
+        raise ApiError(409, ErrorCode.SCOPE_CONFIG_CONFLICT, str(exc)) from exc
     except PluginProviderUnavailableError as exc:
         raise ApiError(
-            503, ErrorCode.SERVICE_UNAVAILABLE, "Scope reference validation is temporarily unavailable."
+            503,
+            ErrorCode.SCOPE_REFERENCE_VALIDATION_UNAVAILABLE,
+            "Scope reference validation is temporarily unavailable.",
         ) from exc
     except ValueError as exc:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
+        raise ApiError(400, ErrorCode.SCOPE_OVERRIDE_INVALID, str(exc)) from exc
     return _override_response(override)
 
 
@@ -1282,18 +1312,20 @@ async def patch_scoped_budget_override(
         )
         raise ApiError(
             503,
-            ErrorCode.SERVICE_UNAVAILABLE,
+            ErrorCode.SCOPE_BUDGET_AUTHORITY_UNAVAILABLE,
             "The budget authority is temporarily unavailable, so the budget change was not saved. Try again shortly.",
             headers={"Retry-After": "30"},
         ) from exc
     except ScopedConfigConflictError as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
+        raise ApiError(409, ErrorCode.SCOPE_CONFIG_CONFLICT, str(exc)) from exc
     except PluginProviderUnavailableError as exc:
         raise ApiError(
-            503, ErrorCode.SERVICE_UNAVAILABLE, "Scope reference validation is temporarily unavailable."
+            503,
+            ErrorCode.SCOPE_REFERENCE_VALIDATION_UNAVAILABLE,
+            "Scope reference validation is temporarily unavailable.",
         ) from exc
     except ValueError as exc:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
+        raise ApiError(400, ErrorCode.SCOPE_BUDGET_OVERRIDE_INVALID, str(exc)) from exc
     return _override_response(override)
 
 
@@ -1335,12 +1367,12 @@ async def delete_scoped_config_override(
         )
         raise ApiError(
             503,
-            ErrorCode.SERVICE_UNAVAILABLE,
+            ErrorCode.SCOPE_BUDGET_AUTHORITY_UNAVAILABLE,
             "The budget authority is temporarily unavailable, so the scoped override was not removed. Try again.",
             headers={"Retry-After": "30"},
         ) from exc
     except ValueError as exc:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
+        raise ApiError(400, ErrorCode.SCOPE_OVERRIDE_INVALID, str(exc)) from exc
     return DeleteResponse(deleted=deleted)
 
 
@@ -1364,13 +1396,13 @@ async def _canonical_resource_binding_identity(
     try:
         kb_id = str(UUID(resource_id))
     except ValueError as exc:
-        raise ApiError(422, ErrorCode.REQUEST_INVALID, "Knowledge base resource_id must be a UUID") from exc
+        raise ApiError(422, ErrorCode.KNOWLEDGE_BASE_ID_INVALID, "Knowledge base resource_id must be a UUID") from exc
 
     kb = await load_knowledge_base_without_initialization(kb_id)
     if kb is None:
         if allow_unresolved:
             return "knowledge_base", kb_id
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Knowledge base '{resource_id}' not found")
+        raise ApiError(404, ErrorCode.KNOWLEDGE_BASE_NOT_FOUND, f"Knowledge base '{resource_id}' not found")
     # A descendant may narrow or restore visibility for an inherited KB, but
     # this binding never grants lifecycle authority. Direct KB writes still
     # require exact owner scope in the KB route helpers.
@@ -1378,7 +1410,7 @@ async def _canonical_resource_binding_identity(
     if not authority.can_read_owner(getattr(kb, "owner_scope", None)):
         if allow_unresolved:
             return "knowledge_base", kb_id
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Knowledge base '{resource_id}' not found")
+        raise ApiError(404, ErrorCode.KNOWLEDGE_BASE_NOT_FOUND, f"Knowledge base '{resource_id}' not found")
     return "knowledge_base", str(kb.id)
 
 
@@ -1394,7 +1426,9 @@ async def list_scoped_resource_bindings(
     binding_service: ScopedResourceBindingService = Depends(get_scoped_resource_binding_service),
 ) -> ScopedResourceBindingListResponse:
     if resource_id is not None and resource_type is None:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "resource_type must be provided when resource_id is provided")
+        raise ApiError(
+            400, ErrorCode.SCOPE_RESOURCE_TYPE_REQUIRED, "resource_type must be provided when resource_id is provided"
+        )
     provider_id = _ensure_known_scope_provider(provider_id)
     resolved_path = await _require_resolved_scope_leaf(
         provider_id=provider_id,
@@ -1418,7 +1452,7 @@ async def list_scoped_resource_bindings(
             resource_id=resource_id,
         )
     except ValueError as exc:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
+        raise ApiError(400, ErrorCode.SCOPE_RESOURCE_BINDING_INVALID, str(exc)) from exc
     items = [_binding_response(binding) for binding in bindings]
     return ScopedResourceBindingListResponse(items=items, bindings=items)
 
@@ -1460,17 +1494,19 @@ async def put_scoped_resource_binding(
         error_detail = {"code": exc.code, "message": type(exc).message}
         raise ApiError(
             exc.status,
-            default_error_code(exc.status),
+            exc.code,
             legacy_detail_message(error_detail),
             error_detail,
             legacy_detail=error_detail,
         ) from exc
     except PluginProviderUnavailableError as exc:
         raise ApiError(
-            503, ErrorCode.SERVICE_UNAVAILABLE, "Scope reference validation is temporarily unavailable."
+            503,
+            ErrorCode.SCOPE_REFERENCE_VALIDATION_UNAVAILABLE,
+            "Scope reference validation is temporarily unavailable.",
         ) from exc
     except ValueError as exc:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
+        raise ApiError(400, ErrorCode.SCOPE_RESOURCE_BINDING_INVALID, str(exc)) from exc
     return _binding_response(binding)
 
 
@@ -1512,13 +1548,13 @@ async def delete_scoped_resource_binding(
         error_detail = {"code": exc.code, "message": type(exc).message}
         raise ApiError(
             exc.status,
-            default_error_code(exc.status),
+            exc.code,
             legacy_detail_message(error_detail),
             error_detail,
             legacy_detail=error_detail,
         ) from exc
     except ValueError as exc:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
+        raise ApiError(400, ErrorCode.SCOPE_RESOURCE_BINDING_INVALID, str(exc)) from exc
     return DeleteResponse(deleted=deleted)
 
 
@@ -1539,7 +1575,7 @@ async def list_tenant_mappings(
             agentflow_tenant=agentflow_tenant,
         )
     except ValueError as exc:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
+        raise ApiError(400, ErrorCode.SCOPE_TENANT_MAPPING_INVALID, str(exc)) from exc
     items = [_tenant_mapping_response(mapping) for mapping in mappings]
     return TenantMappingListResponse(items=items, mappings=items)
 
@@ -1561,10 +1597,12 @@ async def put_tenant_mapping(
         )
     except PluginProviderUnavailableError as exc:
         raise ApiError(
-            503, ErrorCode.SERVICE_UNAVAILABLE, "Scope reference validation is temporarily unavailable."
+            503,
+            ErrorCode.SCOPE_REFERENCE_VALIDATION_UNAVAILABLE,
+            "Scope reference validation is temporarily unavailable.",
         ) from exc
     except ValueError as exc:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
+        raise ApiError(400, ErrorCode.SCOPE_TENANT_MAPPING_INVALID, str(exc)) from exc
     return _tenant_mapping_response(mapping)
 
 
@@ -1595,7 +1633,7 @@ async def resolve_tenant_mapping(
     )
     mapping = await provider.resolve_tenant_mapping(principal=_plugin_principal(current_principal), scope=scope)
     if mapping is None:
-        raise ApiError(404, ErrorCode.NOT_FOUND, "Tenant mapping could not be resolved.")
+        raise ApiError(404, ErrorCode.SCOPE_TENANT_MAPPING_NOT_FOUND, "Tenant mapping could not be resolved.")
 
     storage_mapping = _tenant_mapping_from_plugin(mapping)
     if not request.persist:
@@ -1611,10 +1649,12 @@ async def resolve_tenant_mapping(
         )
     except PluginProviderUnavailableError as exc:
         raise ApiError(
-            503, ErrorCode.SERVICE_UNAVAILABLE, "Scope reference validation is temporarily unavailable."
+            503,
+            ErrorCode.SCOPE_REFERENCE_VALIDATION_UNAVAILABLE,
+            "Scope reference validation is temporarily unavailable.",
         ) from exc
     except ValueError as exc:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
+        raise ApiError(400, ErrorCode.SCOPE_TENANT_MAPPING_INVALID, str(exc)) from exc
     return _tenant_mapping_response(persisted, source="provider", persisted=True)
 
 
@@ -1634,5 +1674,5 @@ async def delete_tenant_mapping(
             external_scope_id=external_scope_id,
         )
     except ValueError as exc:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
+        raise ApiError(400, ErrorCode.SCOPE_TENANT_MAPPING_INVALID, str(exc)) from exc
     return DeleteResponse(deleted=deleted)

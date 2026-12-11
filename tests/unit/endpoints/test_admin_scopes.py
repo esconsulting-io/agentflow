@@ -530,7 +530,7 @@ async def test_scope_write_guard_unavailability_is_a_safe_503(
     response = await scope_api_client.client.request(method, f"/api/v1/admin/scopes/{route}", json=payload)
     assert response.status_code == 503
     assert response.json()["detail"] == "Scope reference validation is temporarily unavailable."
-    assert response.json()["code"] == "service_unavailable"
+    assert response.json()["code"] == "scope_reference_validation_unavailable"
 
 
 @pytest.fixture
@@ -950,7 +950,7 @@ async def test_override_upsert_and_clear_use_scoped_config_service(scope_api_cli
     )
     assert stale_response.status_code == 409
     assert stale_response.json()["detail"] == "Scoped configuration changed; reload before saving"
-    assert stale_response.json()["code"] == "conflict"
+    assert stale_response.json()["code"] == "scope_config_conflict"
     assert len(scope_api_client.override_service.upserts) == 1
 
     delete_response = await scope_api_client.client.delete(
@@ -1042,7 +1042,7 @@ async def test_budget_patch_rejects_noncanonical_account_ancestry(
 
     assert response.status_code == 400
     assert response.json()["detail"] == "Scope path is invalid."
-    assert response.json()["code"] == "bad_request"
+    assert response.json()["code"] == "scope_path_invalid"
     assert scope_api_client.override_service.patches == []
 
 
@@ -1125,7 +1125,7 @@ async def test_scoped_mutations_reject_noncanonical_ancestry(
 
     assert response.status_code == 400
     assert response.json()["detail"] == "Scope path is invalid."
-    assert response.json()["code"] == "bad_request"
+    assert response.json()["code"] == "scope_path_invalid"
     assert scope_api_client.override_service.upserts == []
     assert scope_api_client.override_service.clears == []
     assert scope_api_client.binding_service.upserts == []
@@ -1441,4 +1441,5 @@ async def test_binding_ownership_barrier_returns_exact_error(scope_api_client, m
         response = await scope_api_client.client.delete("/api/v1/admin/scopes/resource-bindings", params=payload)
     assert response.status_code == (409 if inactive else 503)
     assert response.json()["detail"] == {"code": error.code, "message": str(error)}
-    assert response.json()["code"] == ("conflict" if inactive else "service_unavailable")
+    assert response.json()["code"] == error.code
+    assert response.headers["X-AgentFlow-Error-Code"] == error.code
