@@ -522,7 +522,7 @@ async def _apply_approval(arguments: dict[str, Any], runtime: ToolRuntimeContext
         "configuration: it needs name and a completed run that judged the candidate on every question. in_place "
         "applies it to the evaluated agent, finished run or not, while the run's baseline is still that agent; its "
         "result's agent.source_change.id is the change_id rollback_configuration takes. Always asks the user; report "
-        "the actual result."
+        "the actual result. Use in_place unless the user asked for a separate agent."
     ),
 )
 async def apply_configuration(
@@ -539,7 +539,8 @@ async def apply_configuration(
     Args:
         run_id: The run that evaluated the configuration.
         candidate_position: The candidate's position in that run.
-        mode: new_agent creates a new agent; in_place changes the evaluated agent, with rollback.
+        mode: in_place changes the evaluated agent, undone by rollback_configuration; new_agent creates a separate
+            agent and is used only when the user asked for one.
         reason: One to three plain sentences for the user, who reads them first on the approval: why this is the best
             candidate and what to weigh against it, such as rules it removes or questions that still fail.
         name: The new agent's name; required for new_agent.
