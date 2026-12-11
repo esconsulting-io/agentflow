@@ -196,10 +196,12 @@ quality qualification remain installation evidence; this change modifies none of
 
 ## Execution stages and scoring evidence
 
-Each job bounds candidate execution with `EVALUATION_CANDIDATE_CONCURRENCY_LIMIT` (default 8) and judging with
-`EVALUATION_JUDGE_CONCURRENCY_LIMIT` (default 4). A judge-sized handoff queue bounds completed candidates awaiting
-scoring. Provider concurrency and user/tenant/run budget admission still apply. These are per-job limits, not
-installation-wide provider limits. Shared frozen execution settings load once per job claim; attempt context
+`EVALUATION_CANDIDATE_CONCURRENCY_LIMIT` (default 8) bounds candidate executions and
+`EVALUATION_JUDGE_CONCURRENCY_LIMIT` (default 4) bounds judge executions per tenant per process. All runs of a tenant
+share both limits: a freed turn goes to the run holding the fewest, so a run that starts while another fills the limit
+progresses at once instead of waiting for it to finish. An execution waiting for its turn holds no database session.
+A judge-sized handoff queue bounds each run's completed candidates awaiting scoring. Provider concurrency and
+user/tenant/run budget admission still apply. These are not installation-wide provider limits. Shared frozen execution settings load once per job claim; attempt context
 loads once per bounded claim page. Attempt transitions, cancellation, integrity checks and charge admission
 remain independently verified.
 

@@ -202,8 +202,8 @@ Read once when `config.settings` (or `config.tenant_database`) is imported, and 
 | `DB_TENANT_IDLE_TTL_SECONDS` | float | `900.0` |  |  |
 | `DB_TENANT_SWEEP_INTERVAL_SECONDS` | float | `60.0` |  |  |
 | `DEFAULT_EXECUTOR_MAX_WORKERS` | positive int | `"32"` |  | The asyncio default executor (asyncio.to_thread, run_in_executor(None, ...)), set at startup instead of the implicit min(32, cpu + 4). |
-| `EVALUATION_CANDIDATE_CONCURRENCY_LIMIT` | positive int | `"8"` |  | Independently bounded candidate and judge stages per evaluation job. Provider calls also obey LLM_CONCURRENCY_LIMIT and user, tenant and run budget admission. The handoff queue is judge-sized. |
-| `EVALUATION_JUDGE_CONCURRENCY_LIMIT` | positive int | `"4"` |  | Maximum concurrent scoring continuations per evaluation job; also bounds its scoring handoff queue. |
+| `EVALUATION_CANDIDATE_CONCURRENCY_LIMIT` | positive int | `"8"` |  | Candidate executions at once per tenant per process, shared in fair turns by all of its evaluation runs. Provider calls also obey LLM_CONCURRENCY_LIMIT and user, tenant and run budget admission. |
+| `EVALUATION_JUDGE_CONCURRENCY_LIMIT` | positive int | `"4"` |  | Judge executions at once per tenant per process, shared in fair turns by all of its evaluation runs; also bounds each run's scoring handoff queue. |
 | `GOAL_ATTENTION_NUDGE_AFTER_SECONDS` | int (>= 1) | `GOAL_CONTINUATION_STALE_AFTER_SECONDS` |  |  |
 | `GOAL_ATTENTION_REMINDER_AFTER_SECONDS` | int (>= 1) | `2 * 24 * 60 * 60` |  |  |
 | `GOAL_CONTINUATION_RECONCILE_LIMIT` | int (>= 1) | `25` |  |  |

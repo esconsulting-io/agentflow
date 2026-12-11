@@ -11,6 +11,7 @@ from typing import Any, Literal, TypedDict
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.database.admission_retry import retrying_admission_active
 from framework.database.base import (
     PromptBlockDefinition,
     PromptBlockShadowMutation,
@@ -74,7 +75,8 @@ class PromptConfigService:
 
     async def list_effective_prompt_configs(self, *, user_id: str | None = None) -> dict[str, RuntimePromptConfig]:
         try:
-            async with asyncio.timeout(PROMPT_CONFIG_READ_TIMEOUT_SECONDS):
+            # Work that waits out admission refusals is bounded by its own retry budget, not by this read limit.
+            async with asyncio.timeout(None if retrying_admission_active() else PROMPT_CONFIG_READ_TIMEOUT_SECONDS):
                 db = await get_database()
                 configs = await db.list_prompt_configs_with_defaults(user_id)
         except TimeoutError as exc:

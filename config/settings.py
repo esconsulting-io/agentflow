@@ -199,10 +199,11 @@ SUB_AGENT_MAX_DEPTH = _positive_int_env("SUB_AGENT_MAX_DEPTH", "4")
 TOOL_ROOT_CONCURRENCY_LIMIT = _positive_int_env("TOOL_ROOT_CONCURRENCY_LIMIT", "10")
 TOOL_TENANT_CONCURRENCY_LIMIT = _positive_int_env("TOOL_TENANT_CONCURRENCY_LIMIT", "40")
 TOOL_CONCURRENCY_WAIT_SECONDS = _positive_int_env("TOOL_CONCURRENCY_WAIT_SECONDS", "30")
-# Independently bounded candidate and judge stages per evaluation job. Provider calls also obey
-# LLM_CONCURRENCY_LIMIT and user, tenant and run budget admission. The handoff queue is judge-sized.
+# Candidate executions at once per tenant per process, shared in fair turns by all of its evaluation runs. Provider
+# calls also obey LLM_CONCURRENCY_LIMIT and user, tenant and run budget admission.
 EVALUATION_CANDIDATE_CONCURRENCY_LIMIT = _positive_int_env("EVALUATION_CANDIDATE_CONCURRENCY_LIMIT", "8")
-# Maximum concurrent scoring continuations per evaluation job; also bounds its scoring handoff queue.
+# Judge executions at once per tenant per process, shared in fair turns by all of its evaluation runs; also bounds
+# each run's scoring handoff queue.
 EVALUATION_JUDGE_CONCURRENCY_LIMIT = _positive_int_env("EVALUATION_JUDGE_CONCURRENCY_LIMIT", "4")
 # Wall-clock limit on one evaluation candidate or judge chat, including delegated sub-agents.
 # On expiry the harness cancels the chat and records the attempt as ``evaluation_timeout``.

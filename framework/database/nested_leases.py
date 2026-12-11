@@ -80,6 +80,7 @@ class NestedLeaseError(RuntimeError):
 class LeaseToken:
     previous: tuple[tuple[int, str, LeaseOrigin], ...]
     origin: LeaseOrigin = None
+    nested: bool = False
 
 
 _POLICIES: tuple[NestedLeasePolicy, ...] = ("warn", "raise", "record")
@@ -155,7 +156,7 @@ def enter_lease(tenant_name: str) -> LeaseToken:
     if outer is not None:
         _report_nested(tenant_name, inner=origin, outer=outer[2])
     _held.set((*held, (task, tenant_name, origin)))
-    return LeaseToken(previous=held, origin=origin)
+    return LeaseToken(previous=held, origin=origin, nested=outer is not None)
 
 
 def exit_lease(token: LeaseToken) -> None:

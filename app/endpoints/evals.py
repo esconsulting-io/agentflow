@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Iterable, Mapping
-import contextlib
 from datetime import datetime, timezone
 from decimal import Decimal
 from functools import partial
@@ -65,6 +64,7 @@ from app.endpoints.eval_request_models import (
 from app.endpoints.eval_run_again import run_again_configurations, run_again_questions
 from app.endpoints.eval_tool_behavior import validate_question_tool_mocks
 from app.endpoints.evals_question_set_access import require_question_set_editor
+from app.endpoints.evaluation_chat_wait import await_evaluation_chat_response
 from app.endpoints.evaluation_conversations import EvaluationConversationListResponse, list_evaluation_conversations
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.principal_guards import (
@@ -112,6 +112,7 @@ from framework.evals.calibration import JudgeReview
 from framework.evals.context import EvalChatContext
 from framework.evals.datasets import QuestionTurn
 from framework.evals.dispatcher import eval_environment_live_tools, eval_environment_mocked_tools
+from framework.evals.fair_turns import FairTurns
 from framework.evals.judge_contract import (
     EVALUATION_JUDGE_AGENT_NAME,
     EVALUATION_JUDGE_RESPONSE_FORMAT,
@@ -222,12 +223,8 @@ from framework.services.tenant_llm_service import (
     get_tenant_llm_service,
     resolve_model_access_availability,
 )
-from framework.streaming.conversation_stream_notifications import (
-    capture_conversation_stream_wake_cursor,
-    wait_for_conversation_stream_change,
-)
 from framework.utils.async_tasks import bounded_gather, queue_items
-from framework.utils.json_types import JsonObject
+from framework.utils.loop_local import LoopKeyed
 
 router = APIRouter(prefix="/evals", tags=["Evaluations"])
 # User-only route gates (rulebook SEC-2), each keeping the message the route refused machines with.
@@ -241,6 +238,9 @@ logger = get_logger()
 
 _EVALUATION_ADMISSION_MAX_ATTEMPTS = 3
 _EVALUATION_ADMISSION_MAX_RETRY_DELAY_SECONDS = 5
+# Per tenant: the candidate and judge executions that all of its runs in this process share.
+_candidate_turns: LoopKeyed[str, FairTurns] = LoopKeyed(lambda: FairTurns(EVALUATION_CANDIDATE_CONCURRENCY_LIMIT))
+_judge_turns: LoopKeyed[str, FairTurns] = LoopKeyed(lambda: FairTurns(EVALUATION_JUDGE_CONCURRENCY_LIMIT))
 _IDEMPOTENCY_KEY_PADDED = "Idempotency-Key must not include surrounding whitespace."
 _QUESTION_SET_CREATE_DELETED = "The question set created with this key was deleted."
 
@@ -1128,31 +1128,6 @@ async def _candidate_turn_answers(attempt: Any, *, turn_count: int) -> list[str]
     return answers
 
 
-async def await_evaluation_chat_response(response: Any) -> JsonObject:
-    """Wait for the terminal payload returned by automated ordinary chat."""
-    if not isinstance(response, dict):
-        raise RuntimeError("Evaluation chat response was not an object")
-    if not response.get("in_progress"):
-        return response
-
-    conversation_id = response.get("conversation_id")
-    message_id = response.get("message_id")
-    if not isinstance(conversation_id, str) or not conversation_id:
-        raise RuntimeError("Evaluation chat response is missing conversation_id")
-    if not isinstance(message_id, str) or not message_id:
-        raise RuntimeError("Evaluation chat response is missing message_id")
-
-    while True:
-        wake_cursor = await capture_conversation_stream_wake_cursor(conversation_id)
-        terminal_response = await existing_chat_response_payload(conversation_id, message_id)
-        if terminal_response is None:
-            raise RuntimeError("Evaluation chat response disappeared before completion")
-        if isinstance(terminal_response, dict) and not terminal_response.get("in_progress"):
-            return terminal_response
-        with contextlib.suppress(asyncio.TimeoutError):
-            await wait_for_conversation_stream_change(wake_cursor, timeout_seconds=0.25)
-
-
 async def cancel_evaluation_chat(conversation_id: str, *, tenant: str) -> bool:
     """Stop an evaluation chat's provider calls through the ordinary conversation cancellation path.
 
@@ -1643,7 +1618,8 @@ async def execute_evaluation_run(
     async def execute_work_item(item: PendingJobItem, item_type: str, attempt_id: str) -> None:
         if item_type == "candidate_attempt_id":
             question, attempt, judges = candidate_contexts[attempt_id]
-            score = await execute_candidate(question, attempt, judges)
+            async with _candidate_turns.get(current_user.tenant_name).turn(run_id):
+                score = await execute_candidate(question, attempt, judges)
         else:
             question, attempt, judge = judge_contexts[attempt_id]
             if attempt.status != "completed" or not attempt.conversation_id:
@@ -1663,7 +1639,8 @@ async def execute_evaluation_run(
 
         async def finish() -> None:
             if score is not None:
-                await score()
+                async with _judge_turns.get(current_user.tenant_name).turn(run_id):
+                    await score()
             await save_results(ownership, [{"index": item.index, "success": True, "result": None, "error": None}])
             if skill_preview is not None:
                 await publish_preview(run_id)

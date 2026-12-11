@@ -15,7 +15,7 @@ from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from config.tenant_database import TenantDatabaseRegistrySettings, pool_capacity
-from framework.database.admission_retry import acquire_with_retry
+from framework.database.admission_retry import acquire_with_retry, retrying_admission_active
 from framework.database.errors import DatabaseBusyError
 from framework.database.lease_accounting import lease_ended, lease_started
 from framework.database.nested_leases import enter_lease, exit_lease
@@ -70,6 +70,12 @@ def _assert_admission_limit_fits_pool_capacity(limit: int) -> None:
         )
 
 
+def background_admission_limit(tenant_admission_limit: int) -> int:
+    """Sessions that work retrying admission may hold at once in one tenant; a third of the limit stays free for
+    interactive requests."""
+    return max(1, tenant_admission_limit - -(-tenant_admission_limit // 3))
+
+
 class _AdmissionGate:
     def __init__(self, limit: int, scope: str):
         self._semaphore = asyncio.Semaphore(limit)
@@ -117,6 +123,7 @@ class _TenantEntry:
     database: TenantDatabase
     raw_session_factory: SessionFactory
     tenant_gate: _AdmissionGate
+    background_gate: _AdmissionGate
     last_used_at: float
     reserved_until: float
     pending_leases: int = 0
@@ -318,6 +325,9 @@ class TenantDatabaseRegistry:
             database=database,
             raw_session_factory=raw_session_factory,
             tenant_gate=_AdmissionGate(self.settings.tenant_admission_limit, "tenant"),
+            background_gate=_AdmissionGate(
+                background_admission_limit(self.settings.tenant_admission_limit), "tenant_background"
+            ),
             last_used_at=time.monotonic(),
             reserved_until=time.monotonic() + self.settings.admission_timeout_seconds,
             report_checked_out=self.settings.enabled,
@@ -336,14 +346,18 @@ class TenantDatabaseRegistry:
         accounted = lease_started(lease.origin)
         try:
             async with AsyncExitStack() as stack:
-                session = await acquire_with_retry(lambda: stack.enter_async_context(self._admitted_session(entry)))
+                # Work that retries admission is background work. A nested lease already holds a background slot.
+                background = retrying_admission_active() and not lease.nested
+                session = await acquire_with_retry(
+                    lambda: stack.enter_async_context(self._admitted_session(entry, background=background))
+                )
                 yield session
         finally:
             lease_ended(accounted)
             exit_lease(lease)
 
     @contextlib.asynccontextmanager
-    async def _admitted_session(self, entry: _TenantEntry) -> AsyncIterator[AsyncSession]:
+    async def _admitted_session(self, entry: _TenantEntry, *, background: bool) -> AsyncIterator[AsyncSession]:
         while True:
             async with self._lock:
                 if entry.closed_by_shutdown:
@@ -363,6 +377,7 @@ class TenantDatabaseRegistry:
 
         process_acquired = False
         tenant_acquired = False
+        background_acquired = False
         pending_lease_registered = True
         lease_registered = False
         lease_started: float | None = None
@@ -372,7 +387,10 @@ class TenantDatabaseRegistry:
             if self.settings.enabled:
                 # A hot tenant's queued borrowers must not consume process-wide permits.
                 try:
-                    await entry.tenant_gate.acquire(self.settings.admission_timeout_seconds)
+                    if background:
+                        await entry.background_gate.acquire(self.settings.admission_timeout_seconds)
+                        background_acquired = True
+                    await entry.tenant_gate.acquire(max(0.001, deadline - time.monotonic()))
                 except DatabaseBusyError as exc:
                     raise DatabaseBusyError(
                         scope=exc.scope,
@@ -413,6 +431,8 @@ class TenantDatabaseRegistry:
                     self._capacity_changed.notify_all()
             if tenant_acquired:
                 entry.tenant_gate.release()
+            if background_acquired:
+                entry.background_gate.release()
             if lease_started is not None:
                 safe_histogram(
                     "database.session.lease_hold_seconds",
