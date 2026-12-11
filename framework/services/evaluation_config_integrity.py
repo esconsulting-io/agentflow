@@ -6,17 +6,19 @@ import asyncio
 from datetime import datetime, timezone
 import hashlib
 import json
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.base import PromptBlockDefinition
 from framework.database.connection import get_async_session
+from framework.llm.llm_config import TENANT_OWNED_SYSTEM_AGENT_LLM_CONFIG_KEYS
 from framework.llm.reasoning import (
     ReasoningConfig,
     configured_llm_reasoning,
 )
+from framework.models.agent_models import SYSTEM_AGENT_OVERRIDDEN_FIELDS
 from framework.models.enums import ExecutionType
 from framework.models.evaluation_configuration import EvaluationAgentConfiguration, EvaluationConfigurationCounts
 from framework.prompts.block_registry import prompt_block_registry
@@ -266,6 +268,182 @@ async def require_configuration_fingerprint(
         else await configuration_fingerprint(agent_id, user_id, session=session)
     )
     if actual != expected:
+        raise EvaluationConfigurationConflict(
+            "The agent or its assigned resources changed; start a new comparison before continuing"
+        )
+
+
+# Ownership the captured definition does not carry, read from the catalog: which assignments a person decided (live or
+# removed), an artifact type nobody created is bundled, ``system_kb()`` marks the knowledge bases it syncs, a system
+# agent lists the fields a person took over, and a ``system_default`` composition follows the code's blocks.
+_OWNERSHIP_QUERY = text("""
+    SELECT jsonb_build_object(
+        'person_assignments', (SELECT COALESCE(jsonb_agg(agent_id || ':' || resource_id), '[]') FROM (
+            SELECT agent_id, tool_id::text AS resource_id, assignment_source FROM agent_tools
+            UNION ALL SELECT agent_id, skill_id::text, assignment_source FROM agent_skills
+            UNION ALL SELECT agent_id, artifact_id::text, assignment_source FROM agent_artifacts) assignment
+            WHERE agent_id = ANY(:agent_ids) AND assignment_source = 'user'),
+        'bundled_artifacts', (SELECT COALESCE(jsonb_agg(id), '[]') FROM artifacts
+            WHERE id = ANY(CAST(:artifact_ids AS uuid[])) AND COALESCE(created_by_user_id, '') = ''),
+        'system_knowledge_bases', (SELECT COALESCE(jsonb_agg(id), '[]') FROM knowledge_bases
+            WHERE id = ANY(CAST(:knowledge_base_ids AS uuid[])) AND extra_metadata->>'managed_by' = 'system_kb'),
+        'overridden_fields', (SELECT COALESCE(extra_metadata->:overridden_key, '[]') FROM agents WHERE id = :agent_id),
+        'code_prompted_agents', (SELECT COALESCE(jsonb_agg(agent_id), '[]') FROM prompt_configs
+            WHERE agent_id = ANY(:agent_ids) AND user_id IS NULL AND configuration_source = 'system_default'))
+""")
+
+
+async def _read_ownership(
+    session: AsyncSession, agent_id: str, definitions: list[JsonObject]
+) -> dict[str, frozenset[str]]:
+    def ids(kind: str) -> list[str]:
+        return sorted({row["id"] for definition in definitions for row in cast(Any, definition)[kind] or []})
+
+    owned = await session.scalar(
+        _OWNERSHIP_QUERY,
+        {
+            "agent_id": agent_id,
+            "artifact_ids": ids("artifacts"),
+            "knowledge_base_ids": ids("knowledge_bases"),
+            "agent_ids": ids("agents"),
+            "overridden_key": SYSTEM_AGENT_OVERRIDDEN_FIELDS,
+        },
+    )
+    return {kind: frozenset(values) for kind, values in owned.items()}
+
+
+def person_assignment_config(config: JsonObject) -> JsonObject:
+    """A tool assignment's configuration without the keys tool requirements manage."""
+    return {key: value for key, value in config.items() if not key.startswith("_")}
+
+
+def _without_built_in_sub_agents(agent_id: str, definition: Any) -> dict[str, list[Any]]:
+    """A captured definition without its built-in sub-agents and everything only they reach.
+
+    Applying a configuration never writes to them, and only a deploy does.
+    """
+    # A revision counts writes, an apply and its rollback included; the content itself is compared.
+    rows: dict[str, list[Any]] = {
+        kind: [
+            {key: value for key, value in row.items() if key != "revision"} if isinstance(row, dict) else row
+            for row in values or []
+        ]
+        for kind, values in definition.items()
+    }
+    rows["agents"] = [row for row in rows["agents"] if row["id"] == agent_id or not row["is_system_agent"]]
+    agents = {row["id"] for row in rows["agents"]}
+    names = {row["name"] for row in rows["agents"]}
+    rows["relationships"] = [row for row in rows["relationships"] if {row["parent_id"], row["child_id"]} <= agents]
+    for kind in ("tool_assignments", "guardrails", "prompt_configs"):
+        rows[kind] = [row for row in rows[kind] if row["agent_id"] in agents]
+    for kind in ("agent_skills", "agent_artifacts", "agent_knowledge_bases"):
+        rows[kind] = [row for row in rows[kind] if row[0] in agents]
+    assigned = {
+        "tools": {row["tool_id"] for row in rows["tool_assignments"]},
+        "skills": {skill_id for _, skill_id in rows["agent_skills"]},
+        "artifacts": {artifact_id for _, artifact_id in rows["agent_artifacts"]},
+        "knowledge_bases": {knowledge_base_id for _, knowledge_base_id in rows["agent_knowledge_bases"]},
+    }
+    for kind, ids in assigned.items():
+        rows[kind] = [row for row in rows[kind] if row["id"] in ids]
+    rows["skill_files"] = [row for row in rows["skill_files"] if row[0] in assigned["skills"]]
+    rows["prompt_blocks"] = [
+        row
+        for row in rows["prompt_blocks"]
+        if row["owner_agent_id"] in agents
+        or (row["owner_agent_id"] is None and (not row["agents"] or names.intersection(row["agents"])))
+    ]
+    return rows
+
+
+def _split_by_owner(
+    agent_id: str, definition: JsonObject, ownership: dict[str, frozenset[str]]
+) -> tuple[list[str], dict[str, str]]:
+    """The rows a person owns and, by identity, what a person can set on the rows a deploy owns."""
+    rows = _without_built_in_sub_agents(agent_id, definition)
+    person: list[Any] = []
+    deploy: list[tuple[Any, Any]] = []
+    for row in rows["agents"]:
+        if not row["is_system_agent"]:
+            person.append(["agents", row])
+            continue
+        fields = {"id", "name", "is_active", "available"} | ownership["overridden_fields"]
+        person.append(["agents", {key: value for key, value in row.items() if key in fields}])
+        if "require_approval" in fields:
+            person.append(["behavior_metadata", row["behavior_metadata"]])
+        # A deploy keeps a person's choice of these without listing it, and only fills in a missing one.
+        deploy.extend(
+            (["llm_config", key], row["llm_config"][key])
+            for key in TENANT_OWNED_SYSTEM_AGENT_LLM_CONFIG_KEYS & row["llm_config"].keys()
+        )
+    for kind in ("relationships", "guardrails"):
+        person.extend([kind, row] for row in rows[kind])
+    for row in rows["tool_assignments"]:
+        pair = f"{row['agent_id']}:{row['tool_id']}"
+        config = person_assignment_config(row["config"])
+        if pair in ownership["person_assignments"]:
+            person.append(["tool_assignments", pair, config])
+        else:
+            deploy.append((["tool_assignments", pair], config))
+    for kind in ("agent_skills", "agent_artifacts"):
+        person.extend([kind, row] for row in rows[kind] if ":".join(row) in ownership["person_assignments"])
+    # Knowledge base links record no provenance, so a link to a ``system_kb()`` follows its definition.
+    person.extend(
+        ["agent_knowledge_bases", row]
+        for row in rows["agent_knowledge_bases"]
+        if row[1] not in ownership["system_knowledge_bases"]
+    )
+    system_skills = {row["id"] for row in rows["skills"] if row["is_system_skill"]}
+    for kind, deploy_owned in (
+        ("tools", {row["id"] for row in rows["tools"] if row["source"] == "system"}),
+        ("skills", system_skills),
+        ("artifacts", ownership["bundled_artifacts"]),
+        ("knowledge_bases", ownership["system_knowledge_bases"]),
+    ):
+        person.extend([kind, row] for row in rows[kind] if row["id"] not in deploy_owned)
+        deploy.extend(([kind, row["id"]], row["available"]) for row in rows[kind] if row["id"] in deploy_owned)
+    person.extend(["skill_files", row] for row in rows["skill_files"] if row[0] not in system_skills)
+    code_prompted = ownership["code_prompted_agents"]
+    person.extend(["prompt_configs", row] for row in rows["prompt_configs"] if row["agent_id"] not in code_prompted)
+    for row in rows["prompt_blocks"]:
+        if row["owner_agent_id"] in code_prompted:
+            deploy.append((["prompt_blocks", row["owner_agent_id"], row["name"]], row["available"]))
+        else:
+            person.append(["prompt_blocks", row])
+
+    def encode(value: Any) -> str:
+        return json.dumps(value, sort_keys=True, ensure_ascii=False)
+
+    return sorted(map(encode, person)), {encode(identity): encode(settable) for identity, settable in deploy}
+
+
+def _person_edited(
+    agent_id: str, recorded: JsonObject, current: JsonObject, ownership: dict[str, frozenset[str]]
+) -> bool:
+    """Whether a person's rows differ, or their settings on deploy-owned rows that both definitions hold."""
+    recorded_rows, recorded_deploy = _split_by_owner(agent_id, recorded, ownership)
+    current_rows, current_deploy = _split_by_owner(agent_id, current, ownership)
+    return recorded_rows != current_rows or any(
+        recorded_deploy[key] != current_deploy[key] for key in recorded_deploy.keys() & current_deploy.keys()
+    )
+
+
+async def require_person_editable_configuration(
+    agent_id: str, user_id: str, recorded_definition: JsonObject, *, session: AsyncSession | None = None
+) -> None:
+    """Require that nothing a person can edit on the agent changed since ``recorded_definition`` was captured.
+
+    Sub-agents a person created count with their resources; built-in ones do not. Unlike
+    :func:`require_configuration_fingerprint`, content a deploy owns may differ. A caller's ``session`` makes
+    both reads part of its transaction.
+    """
+    current = (await capture_configuration(agent_id, user_id, session=session)).definition
+    if session is None:
+        async with get_async_session() as owned_session:
+            ownership = await _read_ownership(owned_session, agent_id, [recorded_definition, current])
+    else:
+        ownership = await _read_ownership(session, agent_id, [recorded_definition, current])
+    if await asyncio.to_thread(_person_edited, agent_id, recorded_definition, current, ownership):
         raise EvaluationConfigurationConflict(
             "The agent or its assigned resources changed; start a new comparison before continuing"
         )

@@ -48,8 +48,7 @@ async def test_initial_configuration_is_atomic_excludes_its_receipt_and_is_not_i
         artifact_ids=[],
         guardrail_ids=[],
         clone_source_agent_id=created.id,
-        clone_source_config_fingerprint=initial["fingerprint"],
-        clone_fingerprint_snapshot=True,
+        clone_source_definition=configuration.definition,
         block_ids=next(
             row["block_ids"] for row in configuration.definition["prompt_configs"] if row["agent_id"] == created.id
         ),

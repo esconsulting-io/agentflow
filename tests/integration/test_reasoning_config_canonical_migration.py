@@ -36,10 +36,10 @@ from framework.database.tenant_provisioning import TenantProvisioner
 from framework.llm.model_registry import REASONING_EFFORT_VALUES
 from framework.llm.reasoning import ReasoningConfig
 from framework.models.agent_lab_recommendations import (
-    AgentLabEffectiveConfig,
     AgentLabEvidenceSnapshot,
     AgentLabFeedback,
 )
+from framework.models.candidate_config_overrides import CandidateConfigOverrides
 from framework.services.agent_lab_recommendations import build_evidence_snapshot, validate_recommendation_configuration
 from framework.services.conversation_service import ConversationService
 from scripts import reasoning_effort_inventory
@@ -468,7 +468,7 @@ async def test_upgrade_rewrites_live_reasoning_effort_and_leaves_history(lab_cli
     stored_evidence = await ConversationService.get_conversation_part(evidence_part_id, conversation_id=session_id)
     assert stored_evidence is not None
     validate_recommendation_configuration(
-        AgentLabEffectiveConfig(runtime_overrides={}),
+        CandidateConfigOverrides(runtime_overrides={}),
         AgentLabEvidenceSnapshot.model_validate_json(stored_evidence.content),
     )
 

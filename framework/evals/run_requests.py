@@ -7,10 +7,11 @@ from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, m
 
 from framework.llm.model_registry import JsonSchemaModelId, SupportedModelId, get_model_spec
 from framework.llm.reasoning import ReasoningConfig, ReasoningNotSupportedError, resolve_reasoning
+from framework.models.candidate_config_overrides import EvaluationCandidateOverrides
 from framework.utils.validation import is_exact_str
 
 
-class EvaluationCandidateCreateRequest(BaseModel):
+class _EvaluationModelRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     model_id: SupportedModelId
@@ -28,7 +29,35 @@ class EvaluationCandidateCreateRequest(BaseModel):
         return self
 
 
-class EvaluationJudgeCreateRequest(EvaluationCandidateCreateRequest):
+class EvaluationCandidateCreateRequest(_EvaluationModelRequest):
+    """One candidate: the run's agent on a model and reasoning, optionally with configuration overrides."""
+
+    label: StrictStr | None = Field(
+        default=None,
+        min_length=1,
+        max_length=80,
+        pattern=r"^\S(.*\S)?$",
+        description="Display name that tells this candidate apart in run reads, e.g. Baseline or Shorter prompt.",
+    )
+    overrides: EvaluationCandidateOverrides | None = Field(
+        default=None,
+        description=(
+            "Configuration this candidate tests on top of the agent: runtime settings other than model and "
+            "reasoning, a tool/skill/artifact selection from what the agent already has, added inline prompt "
+            "blocks, and removals of composed prompt block IDs. Omit to run the agent as configured."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def validate_overrides(self) -> Self:
+        if self.overrides is None:
+            return self
+        if self.source_candidate_position is not None:
+            raise ValueError("A candidate either reuses a source configuration or states overrides, not both")
+        return self
+
+
+class EvaluationJudgeCreateRequest(_EvaluationModelRequest):
     """The judge a run grades every candidate attempt with; its model must return strict JSON-schema output."""
 
     model_id: JsonSchemaModelId
@@ -101,8 +130,8 @@ class EvaluationRunCreateRequest(BaseModel):
     def validate_candidate_identities(
         cls, value: list[EvaluationCandidateCreateRequest]
     ) -> list[EvaluationCandidateCreateRequest]:
-        # A candidate is a model with one exact reasoning configuration, so one
-        # run can compare reasoning shapes of the same model.
+        # A candidate is a model with one exact reasoning configuration and overrides, so one
+        # run can compare reasoning shapes and configurations of the same model.
         identities = {
             (
                 candidate.model_id,
@@ -110,9 +139,13 @@ class EvaluationRunCreateRequest(BaseModel):
                 candidate.reasoning.effort,
                 candidate.reasoning.reasoning_budget_tokens,
                 candidate.source_candidate_position,
+                candidate.overrides.model_dump_json() if candidate.overrides is not None else None,
             )
             for candidate in value
         }
         if len(identities) != len(value):
-            raise ValueError("candidates must not repeat the same model_id with the same reasoning")
+            raise ValueError("candidates must not repeat the same model_id with the same reasoning and overrides")
+        labels = [candidate.label for candidate in value if candidate.label is not None]
+        if len(labels) != len(set(labels)):
+            raise ValueError("candidate labels must be unique")
         return value

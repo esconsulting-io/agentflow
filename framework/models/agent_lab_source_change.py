@@ -7,7 +7,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from framework.knowledge.retrieval_mode import RetrievalMode
-from framework.models.evaluation_lab import AgentLabPromotionEvidence
+from framework.models.evaluation_lab import SourceChangeEvidence
 from framework.models.memory_policy import MemoryPolicy
 
 
@@ -40,6 +40,27 @@ class RetainedSourcePromptBlock(BaseModel):
     available: bool = True
 
 
+class RetainedResourceAssignment(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    assignment_source: Literal["system_default", "user"]
+
+
+class RetainedToolAssignment(RetainedResourceAssignment):
+    config: dict[str, JsonValue]
+
+
+class RetainedAssignmentRows(BaseModel):
+    """Active assignment rows with their provenance and, for tools, their per-agent configuration."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tools: list[RetainedToolAssignment]
+    skills: list[RetainedResourceAssignment]
+    artifacts: list[RetainedResourceAssignment]
+
+
 class RetainedSourceConfiguration(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -54,6 +75,8 @@ class RetainedSourceConfiguration(BaseModel):
     prompt_configuration_source: Literal["system_default", "tenant_custom", "user_override"]
     system_overridden_fields: list[str] | None
     execution_role: Literal["agent", "sub_agent"]
+    # None on changes retained before assignment provenance was recorded; their rollback restores IDs only.
+    assignment_rows: RetainedAssignmentRows | None = None
 
 
 class AgentLabSourceChangeReceipt(BaseModel):
@@ -62,6 +85,10 @@ class AgentLabSourceChangeReceipt(BaseModel):
     id: str
     agent_id: str
     request_id: UUID
+    origin: Literal["agent_lab", "evaluation_run"] = Field(
+        description="What selected the change. For evaluation_run, session_id is the run ID, candidate_id is "
+        "'position:<applied candidate position>' and message_id is 'evaluation_run'."
+    )
     session_id: str
     candidate_id: str
     message_id: str
@@ -85,4 +112,4 @@ class AgentLabSourceApplyIntent(BaseModel):
     expected_revision: int = Field(ge=1)
     request_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     role: Literal["agent", "sub_agent"]
-    evidence: AgentLabPromotionEvidence
+    evidence: SourceChangeEvidence

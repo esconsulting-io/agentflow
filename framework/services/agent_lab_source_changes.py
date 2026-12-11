@@ -1,11 +1,12 @@
-"""Explicit source settings/prompt commits; assignments and shared definitions stay current."""
+"""Explicit source settings, prompt and assignment commits with exact rollback; shared definitions stay current."""
 
+from collections.abc import Mapping
 import json
-from typing import Any, cast
+from typing import Any, Literal, cast
 from uuid import UUID, uuid4
 
 from pydantic import ValidationError
-from sqlalchemy import func, select, text
+from sqlalchemy import func, literal, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,23 +18,36 @@ from framework.identity.authorization import principal_is_tenant_admin
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.models.agent_lab_source_change import (
     AgentLabSourceChangeReceipt,
+    RetainedAssignmentRows,
     RetainedSourceConfiguration,
     RetainedSourceSettings,
 )
 from framework.models.agent_models import SYSTEM_AGENT_OVERRIDDEN_FIELDS
 from framework.models.enums import ExecutionType
-from framework.models.evaluation_lab import AgentLabPromotionEvidence
+from framework.models.evaluation_lab import (
+    SOURCE_CHANGE_EVIDENCE,
+    AgentLabPromotionEvidence,
+    EvaluationRunApplyEvidence,
+    source_change_validation,
+)
 from framework.prompts.catalog import build_agent_prompt_block_catalog, prompt_block_snapshots
+from framework.services.agent_resource_tool_requirements import (
+    InvalidToolAssignmentsError,
+    lock_catalog_resource_assignments,
+)
 from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.services.catalog_scope_policy import can_manage_catalog_owner, can_read_catalog_owner
 from framework.services.evaluation_config_integrity import (
     capture_configuration,
+    person_assignment_config,
     require_configuration_fingerprint,
+    require_person_editable_configuration,
 )
 from framework.services.execution_locks import acquire_locks, agent_lock_key
 from framework.services.prompt_config_service import get_prompt_config_service, invalidate_prompt_block_caches
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
+from framework.utils.invariants import present
 from framework.utils.json_types import JsonObject
 
 
@@ -58,18 +72,29 @@ _VALIDATION_FIELDS = frozenset(
 )
 
 
+def _review_identity(evidence: AgentLabPromotionEvidence | EvaluationRunApplyEvidence) -> tuple[str, str, str]:
+    """The receipt's session, candidate and message identities for the reviewed selection."""
+    if isinstance(evidence, EvaluationRunApplyEvidence):
+        return evidence.run_id, f"position:{evidence.candidate_position}", "evaluation_run"
+    return evidence.session_id, evidence.candidate_id, evidence.message_id
+
+
+def _evidence_origin(
+    evidence: AgentLabPromotionEvidence | EvaluationRunApplyEvidence,
+) -> Literal["agent_lab", "evaluation_run"]:
+    return "evaluation_run" if isinstance(evidence, EvaluationRunApplyEvidence) else "agent_lab"
+
+
 def source_change_receipt(row: Any) -> AgentLabSourceChangeReceipt:
-    evidence = AgentLabPromotionEvidence.model_validate(row.validation)
+    evidence = SOURCE_CHANGE_EVIDENCE.validate_python(row.validation)
     return AgentLabSourceChangeReceipt(
         **{
             name: getattr(row, name)
             for name in AgentLabSourceChangeReceipt.model_fields
-            if name not in _VALIDATION_FIELDS
+            if name not in _VALIDATION_FIELDS and name != "origin"
         },
-        validation_run_id=evidence.validated.run_id,
-        validation_candidate_position=evidence.validated.candidate_position,
-        validation_question_count=len(evidence.validated.questions),
-        validation_trials_per_question=evidence.trials_per_question,
+        origin=_evidence_origin(evidence),
+        **source_change_validation(evidence),
     )
 
 
@@ -96,6 +121,17 @@ _SOURCE_STATE = text("""
             'mode',mode,'scope',scope,'tags',tags,'order',order_index,'ttl',ttl,'owner_scope',owner_scope,
             'available',available) ORDER BY name) FROM prompt_blocks
             WHERE owner_agent_id=:id AND archived_at IS NULL),'[]'::jsonb),
+        'assignment_rows', jsonb_build_object(
+            'tools', COALESCE((SELECT jsonb_agg(jsonb_build_object(
+                'id',tool_id::text,'assignment_source',assignment_source,'config',config) ORDER BY tool_id)
+                FROM agent_tools WHERE agent_id=:id AND archived_at IS NULL), '[]'::jsonb),
+            'skills', COALESCE((SELECT jsonb_agg(jsonb_build_object(
+                'id',skill_id::text,'assignment_source',assignment_source) ORDER BY skill_id)
+                FROM agent_skills WHERE agent_id=:id AND archived_at IS NULL), '[]'::jsonb),
+            'artifacts', COALESCE((SELECT jsonb_agg(jsonb_build_object(
+                'id',artifact_id::text,'assignment_source',assignment_source) ORDER BY artifact_id)
+                FROM agent_artifacts WHERE agent_id=:id AND archived_at IS NULL), '[]'::jsonb)
+        ),
         'personal_composition', EXISTS(SELECT FROM prompt_configs WHERE agent_id=:id AND user_id=:user)
     )
 """)
@@ -172,7 +208,7 @@ async def get_source_change(
 
 async def load_source_change_evidence(
     agent_id: str, change_id: str, principal, *, session: AsyncSession | None = None
-) -> AgentLabPromotionEvidence | None:
+) -> AgentLabPromotionEvidence | EvaluationRunApplyEvidence | None:
     _require_actor(principal)
     async with session_scope(await get_database(), session) as read_session:
         evidence = await read_session.scalar(
@@ -180,7 +216,93 @@ async def load_source_change_evidence(
                 AgentLabSourceChange.agent_id == agent_id, AgentLabSourceChange.id == change_id
             )
         )
-    return AgentLabPromotionEvidence.model_validate(evidence) if evidence is not None else None
+    return SOURCE_CHANGE_EVIDENCE.validate_python(evidence) if evidence is not None else None
+
+
+def _person_assignments(configuration: RetainedSourceConfiguration) -> list[Any]:
+    rows = present(configuration.assignment_rows, "the retained state records assignment rows")
+    return [
+        [(row.id, person_assignment_config(row.config)) for row in rows.tools if row.assignment_source == "user"],
+        [row.id for row in rows.skills if row.assignment_source == "user"],
+        [row.id for row in rows.artifacts if row.assignment_source == "user"],
+    ]
+
+
+def _changed_llm_config(before: RetainedSourceConfiguration, after: RetainedSourceConfiguration) -> set[str]:
+    old, new = before.settings.llm_config, after.settings.llm_config
+    return {key for key in old.keys() | new.keys() if (key in old, old.get(key)) != (key in new, new.get(key))}
+
+
+def _keeps_applied_state(
+    agent: Any, row: Any, actual: RetainedSourceConfiguration, after: RetainedSourceConfiguration
+) -> bool:
+    """Whether a person has left the source as the change applied it.
+
+    A deploy may refresh what it owns: a built-in agent's settings nobody overrode, assignments nobody decided and a
+    composition that follows the code's blocks.
+    """
+    if agent.revision != row.after_revision:
+        return False
+    prompts = ("prompt_configuration_source", "block_ids", "owned_prompt_blocks")
+    if (actual.prompt_configuration_source, after.prompt_configuration_source) != ("system_default",) * 2 and any(
+        getattr(actual, name) != getattr(after, name) for name in prompts
+    ):
+        return False
+    if after.assignment_rows is None:
+        if any(getattr(actual, name) != getattr(after, name) for name in ("tool_ids", "skill_ids", "artifact_ids")):
+            return False
+    elif _person_assignments(actual) != _person_assignments(after):
+        return False
+    if not agent.is_system_agent:
+        return actual.settings == after.settings and actual.knowledge_base_ids == after.knowledge_base_ids
+    before = RetainedSourceConfiguration.model_validate(row.before_configuration)
+    applied, current = after.settings.llm_config, actual.settings.llm_config
+    return (
+        actual.system_overridden_fields == after.system_overridden_fields
+        and all(
+            getattr(actual.settings, name) == getattr(after.settings, name)
+            for name in RetainedSourceSettings.model_fields.keys() & {*(after.system_overridden_fields or [])}
+        )
+        and all(
+            (key in current, current.get(key)) == (key in applied, applied.get(key))
+            for key in _changed_llm_config(before, after)
+        )
+    )
+
+
+def _restored_settings(
+    actual: RetainedSourceSettings, before: RetainedSourceConfiguration, after: RetainedSourceConfiguration
+) -> RetainedSourceSettings:
+    """The current settings with each one the change wrote back at its earlier value."""
+    old = before.settings
+    changes = {
+        name: getattr(old, name)
+        for name in RetainedSourceSettings.model_fields
+        if getattr(old, name) != getattr(after.settings, name)
+    }
+    changed_keys = _changed_llm_config(before, after)
+    changes["llm_config"] = {
+        **{key: value for key, value in actual.llm_config.items() if key not in changed_keys},
+        **{key: value for key, value in old.llm_config.items() if key in changed_keys},
+    }
+    return actual.model_copy(update=changes)
+
+
+async def can_rollback_source_change(
+    row: Any, principal: AuthenticatedPrincipal, *, session: AsyncSession | None = None
+) -> bool:
+    """Run the source-state checks :func:`rollback_source_change` makes, without changing anything."""
+    db = await get_database()
+    async with session_scope(db, session) as read_session:
+        agent = await db.get_agent(row.agent_id, session=read_session)
+        if row.rolled_back_at is not None or agent is None or not agent.is_active:
+            return False
+        try:
+            after = RetainedSourceConfiguration.model_validate(row.after_configuration)
+            actual, personal = await _state(read_session, agent, principal.user_id, ExecutionType(after.execution_role))
+            return not personal and _keeps_applied_state(agent, row, actual, after)
+        except SourceChangeConflict:
+            return False
 
 
 async def source_change_replay(
@@ -210,11 +332,13 @@ async def source_changes_for_session(
     columns = [
         getattr(AgentLabSourceChange, name)
         for name in AgentLabSourceChangeReceipt.model_fields
-        if name not in _VALIDATION_FIELDS
+        if name not in _VALIDATION_FIELDS and name != "origin"
     ]
     proof = AgentLabSourceChange.validation
     columns.extend(
         [
+            # Session listings only hold Agent Lab selections; evaluation-run changes are keyed by run ID.
+            literal("agent_lab").label("origin"),
             proof["validated"]["run_id"].astext.label("validation_run_id"),
             proof["validated"]["candidate_position"].as_integer().label("validation_candidate_position"),
             func.jsonb_array_length(proof["validated"]["questions"]).label("validation_question_count"),
@@ -231,6 +355,101 @@ async def source_changes_for_session(
         return [AgentLabSourceChangeReceipt.model_validate(dict(row._mapping)) for row in rows]
 
 
+def _assignment_changes(
+    current: Mapping[str, list[str]],
+    *,
+    tool_ids: list[str] | None,
+    skill_ids: list[str] | None,
+    artifact_ids: list[str] | None,
+) -> dict[str, list[str]]:
+    selected = {"tool_ids": tool_ids, "skill_ids": skill_ids, "artifact_ids": artifact_ids}
+    return {kind: sorted(ids) for kind, ids in selected.items() if ids is not None and set(ids) != set(current[kind])}
+
+
+async def _replace_assignments(db, session: AsyncSession, agent_id: str, changes: dict[str, list[str]]) -> None:
+    try:
+        await db.replace_agent_assignments_in_session(session, agent_id, **changes)
+    except InvalidToolAssignmentsError as exc:
+        raise SourceChangeConflict(str(exc)) from exc
+
+
+_RESTORE_TOOL_ROWS = text("""
+    UPDATE agent_tools AS assignment
+    SET assignment_source = retained.assignment_source, config = retained.config, updated_at = CURRENT_TIMESTAMP
+    FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS retained(id uuid, assignment_source text, config jsonb)
+    WHERE assignment.agent_id = :agent_id AND assignment.tool_id = retained.id AND assignment.archived_at IS NULL
+      AND (assignment.assignment_source, assignment.config)
+          IS DISTINCT FROM (retained.assignment_source, retained.config)
+""")
+_RESTORE_RESOURCE_ROWS = {
+    table: text(
+        f"""
+        UPDATE {table} AS assignment
+        SET assignment_source = retained.assignment_source, updated_at = CURRENT_TIMESTAMP
+        FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS retained(id uuid, assignment_source text)
+        WHERE assignment.agent_id = :agent_id AND assignment.{column} = retained.id
+          AND assignment.archived_at IS NULL
+          AND assignment.assignment_source IS DISTINCT FROM retained.assignment_source
+        """  # noqa: S608  # QRY-5[fixed-identifier]: table and column are the literals in this mapping
+    )
+    for table, column in (("agent_skills", "skill_id"), ("agent_artifacts", "artifact_id"))
+}
+
+
+def _restored_assignment_ids(
+    current: Mapping[str, list[str]], before: Mapping[str, list[str]], after: Mapping[str, list[str]]
+) -> dict[str, list[str]]:
+    """Each assignment kind the change altered, with its alteration undone and later deploy assignments kept."""
+    kinds = ("tool_ids", "skill_ids", "artifact_ids")
+    return {
+        kind: sorted({*current[kind]} - ({*after[kind]} - {*before[kind]}) | ({*before[kind]} - {*after[kind]}))
+        for kind in kinds
+        if {*before[kind]} != {*after[kind]}
+    }
+
+
+async def _restore_assignments(
+    db,
+    session: AsyncSession,
+    agent_id: str,
+    actual: RetainedSourceConfiguration,
+    before: RetainedSourceConfiguration,
+    after: RetainedSourceConfiguration,
+) -> None:
+    """Undo the change's assignment selection, then its effect on each row's provenance and tool configuration."""
+    restored = _restored_assignment_ids(actual.model_dump(), before.model_dump(), after.model_dump())
+    if restored:
+        await _replace_assignments(db, session, agent_id, restored)
+    if before.assignment_rows is None:
+        return
+    actual_rows, before_rows, after_rows = (
+        present(configuration.assignment_rows, "changes that retain assignment rows retain both sides")
+        for configuration in (actual, before, after)
+    )
+
+    def rows(kind: str) -> list[Any]:
+        applied = {row.id: row for row in getattr(after_rows, kind)}
+        changed = {row.id: row for row in getattr(before_rows, kind) if applied.get(row.id) != row}
+        return [*({row.id: row for row in getattr(actual_rows, kind)} | changed).values()]
+
+    await _restore_assignment_rows(
+        session,
+        agent_id,
+        RetainedAssignmentRows(tools=rows("tools"), skills=rows("skills"), artifacts=rows("artifacts")),
+    )
+
+
+async def _restore_assignment_rows(session: AsyncSession, agent_id: str, rows: RetainedAssignmentRows) -> None:
+    await session.execute(
+        _RESTORE_TOOL_ROWS, {"agent_id": agent_id, "rows": json.dumps([row.model_dump() for row in rows.tools])}
+    )
+    for table, retained in (("agent_skills", rows.skills), ("agent_artifacts", rows.artifacts)):
+        await session.execute(
+            _RESTORE_RESOURCE_ROWS[table],
+            {"agent_id": agent_id, "rows": json.dumps([row.model_dump() for row in retained])},
+        )
+
+
 async def apply_source_change(
     *,
     agent_id: str,
@@ -241,15 +460,24 @@ async def apply_source_change(
     block_ids: list[str] | None,
     block_mutations: list[JsonObject],
     source_fingerprint: str,
-    evidence: AgentLabPromotionEvidence,
+    evidence: AgentLabPromotionEvidence | EvaluationRunApplyEvidence,
     selected_tools: list[str] | None,
     skills: list[str] | None,
     artifacts: list[str] | None,
     principal: AuthenticatedPrincipal,
     role: ExecutionType,
+    recorded_definition: JsonObject | None = None,
     session: AsyncSession | None = None,
 ) -> AgentLabSourceChangeReceipt:
-    """Apply a validated Lab change to its source agent in one REPEATABLE READ transaction.
+    """Apply a validated change to its source agent in one REPEATABLE READ transaction.
+
+    ``evidence`` is the reviewed selection: an Agent Lab promotion or a scored evaluation-run candidate with its
+    paired baseline. ``selected_tools``, ``skills`` and ``artifacts`` replace the source's assignments when they
+    differ from them; ``None`` keeps an assignment kind unchanged. The before-state retains every assignment, so
+    :func:`rollback_source_change` restores them.
+    With ``recorded_definition`` (an evaluation run's saved agent definition) the source must match it in everything
+    a person can edit; otherwise its complete configuration must still hash to ``source_fingerprint``.
+    A selection the catalog no longer allows raises ``AgentConfigurationConflict`` from the assignment writer.
 
     A caller that passes ``session`` must hand over a transaction that has run no statement yet (the isolation
     level is set first), owns the commit, and invalidates the prompt block caches for ``block_ids`` after it
@@ -259,10 +487,19 @@ async def apply_source_change(
     _require_actor(principal)
     if evidence.source_agent_id != agent_id:
         raise SourceChangeConflict("The validation belongs to another source agent")
+    review_session_id, review_candidate_id, review_message_id = _review_identity(evidence)
     db = await get_database()
     try:
         async with write_scope(db, session) as write_session:
             await write_session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"))
+            # REPEATABLE READ: this first read fixes the snapshot every later read in the transaction sees.
+            current = (
+                await write_session.execute(_SOURCE_STATE, {"id": agent_id, "user": principal.user_id})
+            ).scalar_one()
+            assignment_changes = _assignment_changes(
+                current, tool_ids=selected_tools, skill_ids=skills, artifact_ids=artifacts
+            )
+            await lock_catalog_resource_assignments(write_session, **assignment_changes)
             agent = await _locked_agent(db, write_session, agent_id)
             existing: Any = await write_session.scalar(
                 select(AgentLabSourceChange).where(
@@ -275,22 +512,20 @@ async def apply_source_change(
                 return source_change_receipt(existing)
             if agent.revision != expected_revision:
                 raise SourceChangeConflict("The source version changed. Reload it before applying this improvement")
-            await require_configuration_fingerprint(
-                agent_id, principal.user_id, source_fingerprint, session=write_session
-            )
+            if recorded_definition is not None:
+                await require_person_editable_configuration(
+                    agent_id, principal.user_id, recorded_definition, session=write_session
+                )
+            else:
+                await require_configuration_fingerprint(
+                    agent_id, principal.user_id, source_fingerprint, session=write_session
+                )
             before, personal = await _state(write_session, agent, principal.user_id, role)
             if block_ids is None:  # No effective composition; _state rejects a missing shared one the same way.
                 raise SourceChangeConflict("Save the source's prompt composition before applying a Lab change")
             _require_prompt_read(before, principal)
             if personal:
                 raise SourceChangeConflict("Source apply requires the shared prompt composition; create a fork instead")
-            for selected, current in (
-                (selected_tools, before.tool_ids),
-                (skills, before.skill_ids),
-                (artifacts, before.artifact_ids),
-            ):
-                if selected is not None and set(selected) != set(current):
-                    raise SourceChangeConflict("Resource assignment changes require creating a fork")
             frozen_before = await capture_configuration(agent_id, principal.user_id, session=write_session)
             prompt_service = await get_prompt_config_service()
             _, projected = await prompt_service.preview_tenant_prompt_state(
@@ -316,6 +551,8 @@ async def apply_source_change(
                     configuration_source="tenant_custom",
                     replace_existing_composition=True,
                 )
+            if assignment_changes:
+                await _replace_assignments(db, write_session, agent_id, assignment_changes)
             updated = await _write_settings(db, write_session, agent, settings, principal, restoring=False)
             after, _ = await _state(write_session, updated, principal.user_id, role)
             frozen_after = await capture_configuration(agent_id, principal.user_id, session=write_session)
@@ -325,9 +562,9 @@ async def apply_source_change(
                 request_id=str(request_id),
                 request_sha256=request_sha256,
                 actor_user_id=principal.user_id,
-                session_id=evidence.session_id,
-                candidate_id=evidence.candidate_id,
-                message_id=evidence.message_id,
+                session_id=review_session_id,
+                candidate_id=review_candidate_id,
+                message_id=review_message_id,
                 before_revision=expected_revision,
                 after_revision=updated.revision,
                 before_configuration=before.model_dump(mode="json"),
@@ -361,17 +598,74 @@ async def apply_source_change(
     return result
 
 
+async def _restore_prompts(
+    db,
+    write_session: AsyncSession,
+    agent_id: str,
+    before: RetainedSourceConfiguration,
+    after: RetainedSourceConfiguration,
+    principal: AuthenticatedPrincipal,
+) -> set[str]:
+    """Restore the retained composition and owned blocks; returns every block name whose caches must be dropped."""
+    names = {block.block_id for block in before.owned_prompt_blocks}
+    retiring: list[Any] = list(
+        (
+            await write_session.scalars(
+                select(PromptBlock).where(
+                    PromptBlock.owner_agent_id == agent_id,
+                    PromptBlock.live(),
+                    PromptBlock.name.not_in(names),
+                )
+            )
+        ).all()
+    )
+    await persist_prompt_block_history(
+        write_session, [capture_prompt_block_history(block, principal.user_id) for block in retiring]
+    )
+    for block in retiring:
+        if not can_manage_catalog_owner(block.owner_scope, principal):
+            raise PermissionError("The current scope cannot roll back this owned prompt block")
+        retired_at = utc_now_aware()
+        block.archived_at = retired_at
+        block.revision += 1
+        block.updated_at = retired_at
+    await write_session.flush()
+    previous_by_name = {block.block_id: block for block in after.owned_prompt_blocks}
+    restoring_blocks = [block for block in before.owned_prompt_blocks if previous_by_name.get(block.block_id) != block]
+    snapshots = [cast(Any, block.model_dump(exclude={"available"}, exclude_none=False)) for block in restoring_blocks]
+    await db.seed_agent_prompt_snapshot_in_session(
+        write_session,
+        agent_id=agent_id,
+        block_ids=before.block_ids,
+        snapshot_blocks=snapshots,
+        actor_user_id=principal.user_id,
+        configuration_source=before.prompt_configuration_source,
+        replace_existing_composition=True,
+    )
+    availability = {block.block_id: block.available for block in restoring_blocks}
+    if availability:
+        await write_session.execute(
+            text("""UPDATE prompt_blocks p SET available=(v.value #>> '{}')::boolean
+            FROM jsonb_each(CAST(:values AS jsonb)) v
+            WHERE p.owner_agent_id=:id AND p.archived_at IS NULL AND p.name=v.key"""),
+            {"id": agent_id, "values": json.dumps(availability)},
+        )
+    return names | {block.name for block in retiring}
+
+
 async def _rollback_source_change(
     *,
     agent_id: str,
     change_id: str,
     request_id: UUID,
     expected_revision: int,
-    expected_fingerprint: str,
     principal: AuthenticatedPrincipal,
     session: AsyncSession | None = None,
 ):
     """Restore a source change's retained configuration in one REPEATABLE READ transaction.
+
+    The source must still be at the applied revision, and a person must have left it as the change applied it. What
+    the change altered returns to its earlier value; what a deploy added or refreshed since then stays.
 
     A joining caller hands over a transaction that has run no statement yet, owns the commit and invalidates the
     restored prompt blocks' caches after it commits; this function invalidates them only for its own transaction.
@@ -380,6 +674,21 @@ async def _rollback_source_change(
     db = await get_database()
     async with write_scope(db, session) as write_session:
         await write_session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"))
+        retained = (
+            await write_session.execute(
+                select(AgentLabSourceChange.before_configuration, AgentLabSourceChange.after_configuration).where(
+                    AgentLabSourceChange.id == change_id, AgentLabSourceChange.agent_id == agent_id
+                )
+            )
+        ).one_or_none()
+        if retained is not None:
+            current_ids = (
+                await write_session.execute(_SOURCE_STATE, {"id": agent_id, "user": principal.user_id})
+            ).scalar_one()
+            await lock_catalog_resource_assignments(
+                write_session,
+                **_restored_assignment_ids(current_ids, retained.before_configuration, retained.after_configuration),
+            )
         agent = await _locked_agent(db, write_session, agent_id)
         row: Any = await write_session.scalar(
             select(AgentLabSourceChange)
@@ -389,74 +698,28 @@ async def _rollback_source_change(
         if row is None:
             raise SourceChangeConflict("The source-change receipt no longer exists")
         if row.rolled_back_at is not None:
-            if (
-                row.rollback_request_id != str(request_id)
-                or expected_revision != row.after_revision
-                or expected_fingerprint != row.after_fingerprint
-            ):
+            if row.rollback_request_id != str(request_id) or expected_revision != row.after_revision:
                 raise SourceChangeConflict("This source change was already rolled back")
             return source_change_receipt(row)
-        current = await capture_configuration(agent_id, principal.user_id, session=write_session)
-        if agent.revision != expected_revision or current.fingerprint != expected_fingerprint:
+        if agent.revision != expected_revision:
             raise SourceChangeConflict("The source changed. Review its current version before rolling back")
-        if current.fingerprint != row.after_fingerprint:
-            raise SourceChangeConflict("Only the exact applied source configuration can be rolled back")
         before = RetainedSourceConfiguration.model_validate(row.before_configuration)
         after = RetainedSourceConfiguration.model_validate(row.after_configuration)
         _require_prompt_read(before, principal)
         _require_prompt_read(after, principal)
         role = ExecutionType(after.execution_role)
         actual, personal = await _state(write_session, agent, principal.user_id, role)
-        if personal or actual != after:
+        if personal or not _keeps_applied_state(agent, row, actual, after):
             raise SourceChangeConflict("The source configuration changed since this improvement")
-        names = {block.block_id for block in before.owned_prompt_blocks}
-        retiring: list[Any] = list(
-            (
-                await write_session.scalars(
-                    select(PromptBlock).where(
-                        PromptBlock.owner_agent_id == agent_id,
-                        PromptBlock.live(),
-                        PromptBlock.name.not_in(names),
-                    )
-                )
-            ).all()
+        current = await capture_configuration(agent_id, principal.user_id, session=write_session)
+        # A composition that still follows the code's blocks was not altered by the change.
+        follows_code = after.prompt_configuration_source == "system_default"
+        restored_blocks = (
+            set() if follows_code else await _restore_prompts(db, write_session, agent_id, before, after, principal)
         )
-        await persist_prompt_block_history(
-            write_session, [capture_prompt_block_history(block, principal.user_id) for block in retiring]
-        )
-        for block in retiring:
-            if not can_manage_catalog_owner(block.owner_scope, principal):
-                raise PermissionError("The current scope cannot roll back this owned prompt block")
-            retired_at = utc_now_aware()
-            block.archived_at = retired_at
-            block.revision += 1
-            block.updated_at = retired_at
-        await write_session.flush()
-        previous_by_name = {block.block_id: block for block in after.owned_prompt_blocks}
-        restoring_blocks = [
-            block for block in before.owned_prompt_blocks if previous_by_name.get(block.block_id) != block
-        ]
-        snapshots = [
-            cast(Any, block.model_dump(exclude={"available"}, exclude_none=False)) for block in restoring_blocks
-        ]
-        await db.seed_agent_prompt_snapshot_in_session(
-            write_session,
-            agent_id=agent_id,
-            block_ids=before.block_ids,
-            snapshot_blocks=snapshots,
-            actor_user_id=principal.user_id,
-            configuration_source=before.prompt_configuration_source,
-            replace_existing_composition=True,
-        )
-        availability = {block.block_id: block.available for block in restoring_blocks}
-        if availability:
-            await write_session.execute(
-                text("""UPDATE prompt_blocks p SET available=(v.value #>> '{}')::boolean
-                FROM jsonb_each(CAST(:values AS jsonb)) v
-                WHERE p.owner_agent_id=:id AND p.archived_at IS NULL AND p.name=v.key"""),
-                {"id": agent_id, "values": json.dumps(availability)},
-            )
-        updated = await _write_settings(db, write_session, agent, before.settings, principal, restoring=True)
+        await _restore_assignments(db, write_session, agent_id, actual, before, after)
+        settings = _restored_settings(actual.settings, before, after)
+        updated = await _write_settings(db, write_session, agent, settings, principal, restoring=True)
         stored: Any = await write_session.get(Agent, agent_id)
         metadata = dict(stored.extra_metadata or {})
         if before.system_overridden_fields is None:
@@ -478,13 +741,14 @@ async def _rollback_source_change(
             after={"revision": updated.revision, "restored_from_revision": row.before_revision},
         )
         await write_session.flush()
+        block_ids = actual.block_ids if follows_code else before.block_ids
         # Check current scope/availability after replacing owned shadows; shared definitions are never restored.
         prompt_service = await get_prompt_config_service()
         _, readable = await prompt_service.preview_tenant_prompt_state(
             agent_id=agent_id,
             agent_name=agent.name,
             role=role,
-            block_ids=before.block_ids,
+            block_ids=block_ids,
             block_mutations=[],
             session=write_session,
         )
@@ -492,13 +756,11 @@ async def _rollback_source_change(
             build_agent_prompt_block_catalog(
                 agent_name=agent.name, owner_agent_id=agent_id, role=role, db_prompt_blocks=readable
             ),
-            before.block_ids,
+            block_ids,
         )
         result = source_change_receipt(row)
     if session is None:
-        await invalidate_prompt_block_caches(
-            names | {block.name for block in retiring}, tenant_name=principal.tenant_name
-        )
+        await invalidate_prompt_block_caches(restored_blocks, tenant_name=principal.tenant_name)
     return result
 
 
@@ -508,7 +770,6 @@ async def rollback_source_change(
     change_id: str,
     request_id: UUID,
     expected_revision: int,
-    expected_fingerprint: str,
     principal: AuthenticatedPrincipal,
 ) -> AgentLabSourceChangeReceipt:
     _require_actor(principal)
@@ -517,11 +778,7 @@ async def rollback_source_change(
         row = await get_source_change(agent_id, change_id, principal)
         if row is None or row.rolled_back_at is None:
             return None
-        if (
-            row.rollback_request_id != str(request_id)
-            or expected_revision != row.after_revision
-            or expected_fingerprint != row.after_fingerprint
-        ):
+        if row.rollback_request_id != str(request_id) or expected_revision != row.after_revision:
             raise SourceChangeConflict("This source change was already rolled back")
         await invalidate_prompt_block_caches(
             set(row.before_configuration["block_ids"]) | set(row.after_configuration["block_ids"]),
@@ -538,7 +795,6 @@ async def rollback_source_change(
             change_id=change_id,
             request_id=request_id,
             expected_revision=expected_revision,
-            expected_fingerprint=expected_fingerprint,
             principal=principal,
         )
     except DBAPIError as exc:

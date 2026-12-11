@@ -156,7 +156,7 @@ async def test_stored_agent_lab_settings_drop_the_reflection_choice_and_still_va
     proposal = AgentLabStoredProposal.model_validate(stored).proposal
     assert proposal.id == "mixed"
     assert [change.path.value for change in proposal.changes] == ["temperature"]
-    assert proposal.effective_config.runtime_overrides == {"temperature": 0.2}
+    assert proposal.effective_config.runtime_values() == {"temperature": 0.2}
     (response,) = message["responses"]
     assert response["runtime_overrides"] == {"temperature": 0.3}
     assert response["effective_config"]["runtime_overrides"] == {}

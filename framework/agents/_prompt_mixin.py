@@ -718,11 +718,7 @@ class PromptMixin:
                     ctx.set_prompt_block_overrides(agent_prompt_block_overrides)
             is_evaluation = ctx.eval_environment is not None or ctx.origin_type == "experiment"
             if is_evaluation:
-                agent_prompt_block_overrides = {
-                    name: override
-                    for name, override in agent_prompt_block_overrides.items()
-                    if prompt_block_registry.is_evaluation_enabled(name)
-                }
+                agent_prompt_block_overrides = prompt_block_registry.evaluation_enabled(agent_prompt_block_overrides)
             agent_prompt_block_overrides = render_prompt_block_templates(
                 agent_prompt_block_overrides,
                 agent_name=self.name,
@@ -837,11 +833,7 @@ class PromptMixin:
                     name: content for name, content in registry_blocks.items() if name in allowed_dynamic_block_names
                 }
             if is_evaluation:
-                registry_blocks = {
-                    name: body
-                    for name, body in registry_blocks.items()
-                    if prompt_block_registry.is_evaluation_enabled(name)
-                }
+                registry_blocks = prompt_block_registry.evaluation_enabled(registry_blocks)
             routed_blocks = route_registered_prompt_blocks(
                 registry_blocks,
                 agent_name=self.name,

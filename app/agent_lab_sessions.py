@@ -11,7 +11,7 @@ from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent as SubAgentBase
 from framework.database.base import AGENT_LAB_ORIGIN_TYPE, ConversationData
 from framework.error_codes import ErrorCode
-from framework.models.agent_lab_recommendations import AgentLabEffectiveConfig
+from framework.models.candidate_config_overrides import CandidateConfigOverrides
 from framework.models.evaluation_lab import EvaluationLabSource
 from framework.services.agent_lab_conversations import (
     AGENT_LAB_CANDIDATES_KEY,
@@ -71,7 +71,7 @@ class AgentLabStoredMessageResponse(BaseModel):
     content: str = ""
     observed: bool = False
     runtime_overrides: RecordedAgentRuntimeOverrides | None = None
-    effective_config: AgentLabEffectiveConfig | None = None
+    effective_config: CandidateConfigOverrides | None = None
     recommended: bool = False
     recommended_reason: str | None = Field(default=None, max_length=2000)
 

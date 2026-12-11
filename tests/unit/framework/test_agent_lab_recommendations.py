@@ -11,10 +11,10 @@ import pytest
 from framework.llm.response_formats import validate_response_format
 from framework.models.agent_lab_recommendations import (
     AgentLabAutoState,
-    AgentLabEffectiveConfig,
     AgentLabFeedback,
     AgentLabRecommendationResult,
 )
+from framework.models.candidate_config_overrides import CandidateConfigOverrides, prompt_block_value
 from framework.services import ServiceRegistry
 from framework.services.agent_lab_recommendations import (
     AGENT_LAB_METADATA_KEY,
@@ -413,10 +413,12 @@ def test_recommendation_ignores_only_inherited_sampling_the_model_cannot_use() -
         available_options={"models": [model]},
     )
 
-    validate_recommendation_configuration(AgentLabEffectiveConfig(), snapshot)
+    validate_recommendation_configuration(CandidateConfigOverrides(), snapshot)
 
     with pytest.raises(ValueError, match="does not support sampling parameters: temperature"):
-        validate_recommendation_configuration(AgentLabEffectiveConfig(runtime_overrides={"temperature": 1.0}), snapshot)
+        validate_recommendation_configuration(
+            CandidateConfigOverrides(runtime_overrides={"temperature": 1.0}), snapshot
+        )
 
 
 @pytest.mark.parametrize(
@@ -483,8 +485,8 @@ async def test_analyst_rejects_unrunnable_output_before_recommendations_are_publ
         )
         if invalid in {"corrected_temperature", "inherited_temperature"}:
             result = await recommend_agent_lab_configurations(snapshot, tenant_id="tenant-1")
-            assert result.proposals[0].effective_config.runtime_overrides["temperature"] == 1.0
-            assert result.proposals[0].changes[0].value == [block]
+            assert result.proposals[0].effective_config.runtime_values()["temperature"] == 1.0
+            assert result.proposals[0].changes[0].value == [prompt_block_value(block)]
             assert result.proposals[0].changes[1].value == 1.0
         else:
             with pytest.raises(ValueError, match="No recommendations were added after one correction"):
@@ -578,7 +580,7 @@ async def test_recommendations_use_tenant_task_model_and_strict_json(monkeypatch
     compiled = result.proposals[0]
     assert compiled.title == "Update reasoning"
     assert compiled.changes[0].value == {"mode": "effort", "effort": "high"}
-    assert compiled.effective_config.runtime_overrides == {"reasoning": {"mode": "effort", "effort": "high"}}
+    assert compiled.effective_config.runtime_values() == {"reasoning": {"mode": "effort", "effort": "high"}}
     assert [call["max_tokens"] for call in calls] == ([2048, 8192] if analyst_model_id else [2048])
     assert result.provenance.finish_reason == "stop"
     assert result.provenance.max_output_tokens == calls[-1]["max_tokens"]

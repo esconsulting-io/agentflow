@@ -4,7 +4,7 @@
 
 Set `AGENTFLOW_TOKEN` to the caller's bearer token and pass the API origin with `--base-url` (or `AGENTFLOW_URL`). The client does not load `.env`, resolve provider credentials or follow redirects. Remote origins require HTTPS; loopback HTTP supports disposable local qualification.
 
-Prepare a JSON object matching `POST /api/v1/evals/runs`: saved question-set IDs, agent ID, candidate model/reasoning settings, optional explicit judge settings and an exact `max_cost_usd`. Use IDs from the target deployment's current catalogs.
+Prepare a JSON object matching `POST /api/v1/evals/runs`: saved question-set IDs, agent ID, candidate model/reasoning settings, optional explicit judge settings and an exact `max_cost_usd`. A candidate may also carry a display `label` and configuration `overrides` (see [Compare configurations in a run](evaluation-improvements.md#compare-configurations-in-a-run)). Use IDs from the target deployment's current catalogs.
 
 ```sh
 python -m scripts.eval.product --base-url https://CANDIDATE preflight \

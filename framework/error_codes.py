@@ -257,6 +257,10 @@ class ErrorCode(StrEnum):
     )
     DOCUMENT_QUERY_INVALID = "document_query_invalid", "documents", "Example message: ... is required."
     DUPLICATE_IN_FLIGHT = "duplicate_in_flight", "conversations", "The same request is already being processed."
+    EVAL_AGENT_CONFIGURATION_CHANGED = (auto(), "evals", "The evaluated agent changed after the run captured it.")
+    EVAL_CANDIDATE_NOT_FOUND = "eval_candidate_not_found", "evals", "The run has no candidate at that position."
+    EVAL_CANDIDATE_NOT_APPLICABLE = (auto(), "evals", "The run candidate has no single configuration to apply.")
+    EVAL_CANDIDATE_SETTINGS_INVALID = (auto(), "evals", "The run candidate's settings cannot run together.")
     GONE = (
         "http_410",
         "core",
@@ -1177,6 +1181,7 @@ class ErrorCode(StrEnum):
         "knowledge_bases",
         "Example message: Budget context is unavailable for retry.",
     )
+    SOURCE_CHANGE_REQUEST_REUSED = (auto(), "agent_lab", "The request id was already used for a different selection.")
     SOURCE_RETRY_CONFLICT = (
         "source_retry_conflict",
         "knowledge_bases",

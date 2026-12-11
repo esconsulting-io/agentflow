@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Sequence
-from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -28,6 +27,7 @@ from app.agent_lab_response_writes import write_response
 from app.agent_lab_sessions import AgentLabExperimentCandidate, AgentLabStoredCandidate, AgentLabStoredMessageResponse
 from app.api_errors import ApiError, api_error_responses
 from app.authorization import CALLER_OWNED, RESOURCE_ACCESS, TENANT_ADMIN, authorize
+from app.candidate_config import resolve_candidate_overrides
 from app.conversation_access import require_conversation_access
 from app.endpoints.agent_assignment_routes import load_assignment_agent
 from app.endpoints.agent_lab_dispatch import stored_dispatch_fingerprint
@@ -63,7 +63,6 @@ from app.endpoints.principal_guards import (
 )
 from app.endpoints.shared import (
     AgentRuntimeOverrides,
-    InlinePromptBlock,
     _validate_attachment_id_list,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
@@ -94,18 +93,14 @@ from framework.execution.scoped_runtime import capture_runtime_model_policy_over
 from framework.listing_cursor import decode_named_cursor, encode_named_cursor
 from framework.llm.llm_config import (
     LLM_CONFIG_KEYS,
-    LLMGenerationConfig,
-    build_llm_config,
     merge_inherited_llm_config,
 )
 from framework.llm.model_registry import get_model_spec
-from framework.llm.reasoning import ReasoningNotSupportedError, supported_reasoning_efforts_payload
+from framework.llm.reasoning import supported_reasoning_efforts_payload
 from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_lab_recommendations import (
     AgentLabAutoState,
-    AgentLabChangePath,
-    AgentLabEffectiveConfig,
     AgentLabEvidenceSnapshot,
     AgentLabFeedback,
     AgentLabProposal,
@@ -119,11 +114,17 @@ from framework.models.agent_lab_source_change import (
     RetainedSourceSettings,
 )
 from framework.models.agent_models import AGENT_TOOL_COUNT_DESCRIPTION, AgentConfig
+from framework.models.candidate_config_overrides import CandidateConfigOverrides, candidate_resource_overrides
 from framework.models.enums import ExecutionType
-from framework.models.evaluation_lab import AgentLabPromotionEvidence, EvaluationLabRunReference, EvaluationLabSource
+from framework.models.evaluation_lab import (
+    AgentLabPromotionEvidence,
+    EvaluationLabRunReference,
+    EvaluationLabSource,
+    source_change_validation,
+)
 from framework.models.legacy_paging import DeprecatedOffset
 from framework.models.system_prompt_provenance import SystemPromptUse
-from framework.prompts.catalog import build_prompt_block_catalog
+from framework.prompts.catalog import append_prompt_block_ids, build_prompt_block_catalog
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
 from framework.security.redaction import redact_text
 from framework.services import conversation_title_store
@@ -166,7 +167,6 @@ from framework.services.agent_lab_recommendations import (
     update_agent_lab_auto_state,
 )
 from framework.services.agent_lab_resource_reads import (
-    get_agent_lab_available_resource_ids,
     get_agent_lab_resource_options,
 )
 from framework.services.agent_lab_source_changes import (
@@ -196,11 +196,6 @@ from framework.services.evaluation_tool_behavior_service import available_mock_t
 from framework.services.execution_service import ExecutionService
 from framework.services.knowledge_base_scope_service import runtime_knowledge_base_assignment_authorizer
 from framework.services.prompt_config_service import get_prompt_config_service
-from framework.services.runtime_resource_catalog import runtime_resource_catalog
-from framework.services.tenant_llm_service import (
-    TenantModelPolicyError,
-    resolve_tenant_model,
-)
 from framework.services.tool_service import ToolData, ToolService, tool_runtime_from_data
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.tools.argument_locks import configured_locked_arguments
@@ -1124,20 +1119,13 @@ def _candidate_change_metadata(
 
 def _proposal_with_effective_config(
     proposal: AgentLabProposal,
-    effective_config: AgentLabEffectiveConfig,
+    effective_config: CandidateConfigOverrides,
 ) -> AgentLabProposal:
     """Keep stored change values equal to the validated runtime config."""
-    effective_values = dict(effective_config.runtime_overrides)
-    for path in (
-        AgentLabChangePath.SELECTED_TOOLS,
-        AgentLabChangePath.SKILLS,
-        AgentLabChangePath.ARTIFACTS,
-        AgentLabChangePath.PROMPT_BLOCKS,
-        AgentLabChangePath.PROMPT_BLOCK_REMOVALS,
-    ):
-        value = getattr(effective_config, path.value)
-        if value is not None:
-            effective_values[path.value] = value
+    effective_values = {
+        **effective_config.runtime_values(),
+        **{path: value for path, value in effective_config.resource_values().items() if value is not None},
+    }
 
     missing_paths = [change.path.value for change in proposal.changes if change.path.value not in effective_values]
     if missing_paths:
@@ -1620,191 +1608,6 @@ async def _build_agent_lab_recommendation_evidence(
         raise ApiError(422, ErrorCode.AGENT_LAB_EVIDENCE_TOO_LARGE, str(exc)) from exc
 
 
-@dataclass(frozen=True)
-class AgentLabResolutionContext:
-    source_agent: AgentConfig
-    tool_ids: set[str]
-    skill_ids: set[str]
-    artifact_ids: set[str]
-
-
-async def _load_agent_lab_resolution_context(db: Any, agent_id: str) -> AgentLabResolutionContext:
-    source_agent = await db.get_agent(agent_id)
-    if source_agent is None:
-        raise ApiError(404, ErrorCode.AGENT_NOT_FOUND, "Source agent not found")
-    assignments = await get_active_agent_tool_assignments(db, [agent_id])
-    skill_ids, artifact_ids = await get_agent_lab_available_resource_ids(db, agent_id)
-    return AgentLabResolutionContext(
-        source_agent=source_agent,
-        tool_ids=set(assignments[agent_id].tool_ids) if agent_id in assignments else set(),
-        skill_ids=skill_ids,
-        artifact_ids=artifact_ids,
-    )
-
-
-async def _resolve_agent_lab_effective_config(
-    config: AgentLabEffectiveConfig,
-    *,
-    db: Any,
-    agent_id: str,
-    tenant_id: str,
-    principal: AuthenticatedPrincipal,
-    runtime_defaults: dict[str, Any] | None = None,
-    context: AgentLabResolutionContext | None = None,
-    allow_model_fallback: bool = False,
-) -> AgentLabEffectiveConfig:
-    """Validate one recommendation against the current agent and tenant policy."""
-    try:
-        runtime_overrides = AgentRuntimeOverrides.model_validate(config.runtime_overrides)
-    except ValueError as exc:
-        raise ApiError(
-            422, ErrorCode.AGENT_LAB_RUNTIME_SETTINGS_INVALID, f"Recommendation runtime settings are invalid: {exc}"
-        ) from exc
-
-    if context is None:
-        context = await _load_agent_lab_resolution_context(db, agent_id)
-
-    def resolve_values(
-        values: list[str] | None,
-        label: str,
-        allowed_ids: set[str],
-    ) -> list[str] | None:
-        if values is None:
-            return None
-
-        missing = [value for value in values if value not in allowed_ids]
-        if missing:
-            raise ApiError(
-                422,
-                ErrorCode.AGENT_LAB_RECOMMENDATION_RESOURCE_NOT_FOUND,
-                f"Recommendation references unknown {label}: {sorted(set(missing))}",
-            )
-        if len(values) != len(set(values)):
-            raise ApiError(
-                422,
-                ErrorCode.AGENT_LAB_RECOMMENDATION_ASSIGNMENTS_DUPLICATED,
-                f"Recommendation contains duplicate {label} assignments",
-            )
-        return list(values)
-
-    selected_tools = resolve_values(config.selected_tools, "tools", context.tool_ids)
-    selected_skills = resolve_values(config.skills, "skills", context.skill_ids)
-    selected_artifacts = resolve_values(config.artifacts, "artifacts", context.artifact_ids)
-
-    # Derived playbooks/outputs and run scopes must compose under the same
-    # dependency graph the run uses; an incomplete selection fails here.
-
-    selected_tool_ids = context.tool_ids if selected_tools is None else set(selected_tools)
-    try:
-        await runtime_resource_catalog(
-            db=db,
-            agent_id=agent_id,
-            skill_scope=selected_skills,
-            artifact_scope=selected_artifacts,
-            tool_names=frozenset(tool.name for tool in await ToolService.list_tools_by_ids(sorted(selected_tool_ids))),
-        )
-    except ValueError as exc:
-        raise ApiError(422, ErrorCode.AGENT_LAB_RECOMMENDATION_CONFIG_INVALID, str(exc)) from exc
-
-    source_llm_config = dict(
-        runtime_defaults if runtime_defaults is not None else context.source_agent.llm_config or {}
-    )
-    requested_model = runtime_overrides.model or source_llm_config.get("model")
-    effective_response_format = (
-        runtime_overrides.response_format
-        if runtime_overrides.response_format is not None
-        else source_llm_config.get("response_format")
-    )
-    require_json_schema = (
-        isinstance(effective_response_format, dict) and effective_response_format.get("type") == "json_schema"
-    )
-    require_json_object = (
-        isinstance(effective_response_format, dict) and effective_response_format.get("type") == "json_object"
-    )
-    require_tools = bool(selected_tools if selected_tools is not None else context.tool_ids)
-    try:
-        resolved_model = await resolve_tenant_model(
-            tenant_id,
-            requested_model,
-            task="the Agent Lab configuration",
-            principal=principal,
-            allow_fallback=allow_model_fallback,
-            require_tools=require_tools,
-            require_json_object=require_json_object,
-            require_json_schema=require_json_schema,
-        )
-    except TenantModelPolicyError as exc:
-        raise ApiError(422, ErrorCode.TENANT_MODEL_POLICY_VIOLATION, str(exc)) from exc
-    if runtime_overrides.model is not None:
-        runtime_overrides = runtime_overrides.model_copy(update={"model": resolved_model.model})
-
-    merged_llm_config = merge_inherited_llm_config(
-        source_llm_config,
-        {
-            "model": resolved_model.model,
-            **{
-                key: value
-                for key, value in runtime_overrides.model_dump(exclude_none=True).items()
-                if key in LLM_CONFIG_KEYS
-            },
-        },
-    )
-    try:
-        build_llm_config(merged_llm_config, field_name="Agent Lab runtime settings")
-        LLMGenerationConfig.model_validate(
-            {key: value for key, value in merged_llm_config.items() if key != "response_format"}
-        )
-    except ReasoningNotSupportedError:
-        raise
-    except ValueError as exc:
-        if isinstance(exc, ValidationError):
-            reasoning_error = next(
-                (
-                    error.get("ctx", {}).get("error")
-                    for error in exc.errors(include_url=False)
-                    if isinstance(error.get("ctx", {}).get("error"), ReasoningNotSupportedError)
-                ),
-                None,
-            )
-            if reasoning_error is not None:
-                raise reasoning_error from exc
-        raise ApiError(
-            422,
-            ErrorCode.AGENT_LAB_RUNTIME_SETTINGS_INVALID,
-            "These settings cannot run: "
-            + (
-                exc.errors(include_url=False)[0]["msg"].removeprefix("Value error, ")
-                if isinstance(exc, ValidationError)
-                else str(exc)
-            ),
-        ) from exc
-
-    try:
-        prompt_blocks = (
-            [InlinePromptBlock.model_validate(block).model_dump(exclude_none=True) for block in config.prompt_blocks]
-            if config.prompt_blocks is not None
-            else None
-        )
-    except ValueError as exc:
-        raise ApiError(
-            422,
-            ErrorCode.AGENT_LAB_RECOMMENDATION_CONFIG_INVALID,
-            "This recommendation has incompatible instruction settings. "
-            "Generate new recommendations or edit its prompt blocks.",
-        ) from exc
-
-    return config.model_copy(
-        update={
-            "runtime_overrides": runtime_overrides.model_dump(exclude_none=True),
-            "selected_tools": selected_tools,
-            "skills": selected_skills,
-            "artifacts": selected_artifacts,
-            "prompt_blocks": prompt_blocks,
-            "prompt_block_removals": config.prompt_block_removals,
-        }
-    )
-
-
 class AgentLabMockTool(BaseModel):
     model_config = ConfigDict(extra="forbid")
     tool_id: str
@@ -2189,7 +1992,7 @@ async def approve_agent_lab_recommendation(
         source_catalog_candidate = await _require_recommendation_source_candidate(source_seed.source_agent_id)
         next_candidate = _candidate_with_next_slot_id(source_catalog_candidate, candidates)
         db = await get_database()
-        effective_config = await _resolve_agent_lab_effective_config(
+        effective_config = await resolve_candidate_overrides(
             stored_proposal.proposal.effective_config,
             db=db,
             agent_id=source_seed.source_agent_id,
@@ -2197,7 +2000,7 @@ async def approve_agent_lab_recommendation(
             principal=current_user,
             runtime_defaults=payload.get("evaluation_source", {}).get("runtime_overrides"),
         )
-        runtime_overrides = AgentRuntimeOverrides.model_validate(effective_config.runtime_overrides)
+        runtime_overrides = AgentRuntimeOverrides.model_validate(effective_config.runtime_values())
         next_candidate = next_candidate.model_copy(update={"runtime_overrides": runtime_overrides})
         approved_proposals = [
             item.model_copy(
@@ -2461,13 +2264,7 @@ async def _promote_selected_response(
             EvaluationLabSource.model_validate(agent_lab_sessions.agent_lab_payload(conversation)["evaluation_source"]),
             response,
         )
-        effective_config = AgentLabEffectiveConfig(
-            **{
-                key: value
-                for key, value in evaluated_overrides.items()
-                if key in AgentLabEffectiveConfig.model_fields and key != "runtime_overrides"
-            },
-        )
+        effective_config = candidate_resource_overrides(evaluated_overrides)
     return await create_improved_agent(
         source_agent_id=candidate.agent_id,
         name=request.name,
@@ -2532,13 +2329,13 @@ async def create_improved_agent(
     name: str | None,
     description: str | None,
     current_user: AuthenticatedPrincipal,
-    effective_config: AgentLabEffectiveConfig | None,
+    effective_config: CandidateConfigOverrides | None,
     runtime_overrides: JsonObject,
     tested_runtime: JsonObject | None,
     source_config_fingerprint: str | None,
     runtime_defaults: JsonObject | None,
     creation_metadata: JsonObject,
-    fingerprint_snapshot: bool = False,
+    recorded_definition: JsonObject | None = None,
     source_apply: AgentLabSourceApplyIntent | None = None,
 ) -> AgentLabPromotedAgent:
     """Materialize a reviewed configuration through the canonical agent creation path."""
@@ -2552,7 +2349,7 @@ async def create_improved_agent(
     if source_agent is None:
         raise ApiError(404, ErrorCode.AGENT_NOT_FOUND, "The candidate agent no longer exists")
     if effective_config is not None:
-        effective_config = await _resolve_agent_lab_effective_config(
+        effective_config = await resolve_candidate_overrides(
             effective_config,
             db=db,
             agent_id=source_agent_id,
@@ -2567,10 +2364,7 @@ async def create_improved_agent(
         tool_ids = list(assignments[source_agent_id].tool_ids) if source_agent_id in assignments else []
     effective_runtime = runtime_overrides
     if effective_config is not None:
-        effective_runtime = {
-            **effective_runtime,
-            **effective_config.runtime_overrides,
-        }
+        effective_runtime = {**effective_runtime, **effective_config.runtime_values()}
     if tested_runtime is not None:
         effective_runtime = tested_runtime
     _require_persistable_agent_overrides(effective_runtime)
@@ -2600,8 +2394,7 @@ async def create_improved_agent(
     if effective_config is not None and effective_config.prompt_blocks:
         selected_block_ids = list(block_ids or [])
         existing_block_ids = set(selected_block_ids)
-        for block in effective_config.prompt_blocks:
-            inline_block = InlinePromptBlock.model_validate(block)
+        for inline_block in effective_config.prompt_blocks:
             if inline_block.name in existing_block_ids:
                 raise ApiError(
                     422,
@@ -2626,7 +2419,6 @@ async def create_improved_agent(
             )
             existing_block_ids.add(inline_block.name)
             selected_block_ids.append(inline_block.name)
-        block_ids = selected_block_ids
         _, projected_rows = await prompt_config_service.preview_tenant_prompt_state(
             agent_id=source_agent_id,
             agent_name=source_agent.name,
@@ -2639,8 +2431,7 @@ async def create_improved_agent(
             role=ExecutionType(source_apply.role) if source_apply is not None else ExecutionType.AGENT,
             db_prompt_blocks=projected_rows,
         )
-        catalog_order = {item.id: index for index, item in enumerate(catalog)}
-        block_ids = sorted(block_ids, key=lambda block_id: catalog_order.get(block_id, len(catalog_order)))
+        block_ids = append_prompt_block_ids(catalog, block_ids or [], {m["block_id"] for m in block_mutations})
     skill_ids = (
         list(effective_config.skills) if effective_config is not None and effective_config.skills is not None else None
     )
@@ -2679,7 +2470,8 @@ async def create_improved_agent(
                 block_ids=block_ids,
                 block_mutations=block_mutations,
                 source_fingerprint=source_config_fingerprint,
-                evidence=AgentLabPromotionEvidence.model_validate(source_apply.evidence),
+                recorded_definition=recorded_definition,
+                evidence=source_apply.evidence,
                 selected_tools=effective_config.selected_tools if effective_config is not None else None,
                 skills=effective_config.skills if effective_config is not None else None,
                 artifacts=effective_config.artifacts if effective_config is not None else None,
@@ -2738,7 +2530,7 @@ async def create_improved_agent(
             authorize_kb_assignment=assignment_authorizer,
             clone_source_agent_id=source_agent_id,
             clone_source_config_fingerprint=source_config_fingerprint,
-            clone_fingerprint_snapshot=fingerprint_snapshot,
+            clone_source_definition=recorded_definition,
             record_initial_configuration=True,
         )
     except AgentCatalogAccessDenied as exc:
@@ -2774,10 +2566,7 @@ async def _source_change_result(
         description=agent.description or "",
         source_change=receipt,
         initial_configuration_fingerprint=receipt.after_fingerprint,
-        validation_run_id=evidence.validated.run_id,
-        validation_candidate_position=evidence.validated.candidate_position,
-        validation_question_count=len(evidence.validated.questions),
-        validation_trials_per_question=evidence.trials_per_question,
+        **source_change_validation(evidence),
     )
 
 
@@ -3252,8 +3041,8 @@ async def update_agent_lab_candidate_overrides(
                     if key in LLM_CONFIG_KEYS
                 }
                 if llm_override_values:
-                    await _resolve_agent_lab_effective_config(
-                        AgentLabEffectiveConfig(runtime_overrides=llm_override_values),
+                    await resolve_candidate_overrides(
+                        CandidateConfigOverrides.model_validate({"runtime_overrides": llm_override_values}),
                         db=await get_database(),
                         agent_id=candidate.agent_id,
                         tenant_id=current_user.tenant_name,

@@ -8,6 +8,7 @@ from fastapi import HTTPException
 import pytest
 from sqlalchemy import delete, event
 
+from app import candidate_config
 from app.endpoints import agent_lab
 from framework.database.connection import get_database
 from framework.database.migration_models import (
@@ -153,12 +154,12 @@ async def test_lab_resources_preserve_hidden_assignments_and_only_offer_availabl
         assert [tool.id for tool in selected_tools] == [str(tools[0])]
         if catalog_size > 1000:
             assert str(tools[0]) not in {tool.id for tool in await ToolService.list_tools()}
-        monkeypatch.setattr(agent_lab, "resolve_tenant_model", _resolve_model)
-        monkeypatch.setattr(agent_lab, "build_llm_config", lambda config, **_kwargs: config)
+        monkeypatch.setattr(candidate_config, "resolve_tenant_model", _resolve_model)
+        monkeypatch.setattr(candidate_config, "build_llm_config", lambda config, **_kwargs: config)
         # A run's tool scope must carry every tool its selected skills and artifacts depend on.
         complete_tools = [str(tools[0]), *(tool.id for tool in loaders)]
-        accepted = await agent_lab._resolve_agent_lab_effective_config(
-            agent_lab.AgentLabEffectiveConfig(
+        accepted = await agent_lab.resolve_candidate_overrides(
+            agent_lab.CandidateConfigOverrides(
                 selected_tools=complete_tools, skills=[str(skills[0])], artifacts=[str(artifacts[0])]
             ),
             db=db,
@@ -168,8 +169,8 @@ async def test_lab_resources_preserve_hidden_assignments_and_only_offer_availabl
         )
         assert accepted.selected_tools == complete_tools
         with pytest.raises(HTTPException) as incomplete:
-            await agent_lab._resolve_agent_lab_effective_config(
-                agent_lab.AgentLabEffectiveConfig(
+            await agent_lab.resolve_candidate_overrides(
+                agent_lab.CandidateConfigOverrides(
                     selected_tools=[str(tools[0])], skills=[str(skills[0])], artifacts=[str(artifacts[0])]
                 ),
                 db=db,
@@ -190,8 +191,8 @@ async def test_lab_resources_preserve_hidden_assignments_and_only_offer_availabl
         ]:
             for value in invalid_values:
                 with pytest.raises(HTTPException) as rejected:
-                    await agent_lab._resolve_agent_lab_effective_config(
-                        agent_lab.AgentLabEffectiveConfig(**{field: [value]}),
+                    await agent_lab.resolve_candidate_overrides(
+                        agent_lab.CandidateConfigOverrides(**{field: [value]}),
                         db=db,
                         agent_id=agent_id,
                         tenant_id=processing_tenant,
@@ -200,10 +201,10 @@ async def test_lab_resources_preserve_hidden_assignments_and_only_offer_availabl
                         ),
                     )
                 assert rejected.value.status_code == 422
-                assert rejected.value.detail == f"Recommendation references unknown {label}: {[value]}"
+                assert rejected.value.detail == f"Configuration references unknown {label}: {[value]}"
         with pytest.raises(HTTPException) as duplicate:
-            await agent_lab._resolve_agent_lab_effective_config(
-                agent_lab.AgentLabEffectiveConfig(skills=[str(skills[0])] * 2),
+            await agent_lab.resolve_candidate_overrides(
+                agent_lab.CandidateConfigOverrides(skills=[str(skills[0])] * 2),
                 db=db,
                 agent_id=agent_id,
                 tenant_id=processing_tenant,
@@ -212,7 +213,7 @@ async def test_lab_resources_preserve_hidden_assignments_and_only_offer_availabl
                 ),
             )
         assert duplicate.value.status_code == 422
-        assert duplicate.value.detail == "Recommendation contains duplicate skills assignments"
+        assert duplicate.value.detail == "Configuration contains duplicate skills assignments"
         assert engine.pool.checkedout() == 0
     finally:
         async with db.async_session_factory() as session:

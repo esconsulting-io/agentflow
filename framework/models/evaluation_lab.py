@@ -1,8 +1,8 @@
 """Durable provenance for an evaluation improvement experiment."""
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Discriminator, Field, Tag, TypeAdapter, model_validator
 
 from framework.evals.datasets import QuestionTurn
 from framework.evals.judge_contract import EvaluationJudgeContract
@@ -55,6 +55,20 @@ class EvaluationLabRunReference(BaseModel):
     source_config_fingerprint: str | None = None
 
 
+def _require_paired_selection(
+    baseline: ProductScoringReceipt, validated: ProductScoringReceipt, trials_per_question: int
+) -> None:
+    if (
+        len(validated.questions) % trials_per_question
+        or baseline.run_id != validated.run_id
+        or baseline.candidate_position == validated.candidate_position
+        or baseline.configuration_fingerprint != validated.configuration_fingerprint
+        or [(q.position, q.reference_sha256) for q in baseline.questions]
+        != [(q.position, q.reference_sha256) for q in validated.questions]
+    ):
+        raise ValueError("Promotion requires the exact paired baseline and validated selection")
+
+
 class AgentLabPromotionEvidence(BaseModel):
     """Exact validated selection, retained separately from mutable session/UI selections."""
 
@@ -71,13 +85,68 @@ class AgentLabPromotionEvidence(BaseModel):
 
     @model_validator(mode="after")
     def exact_selection(self) -> "AgentLabPromotionEvidence":
-        if (
-            len(self.validated.questions) % self.trials_per_question
-            or self.baseline.run_id != self.validated.run_id
-            or self.baseline.candidate_position == self.validated.candidate_position
-            or self.baseline.configuration_fingerprint != self.validated.configuration_fingerprint
-            or [(q.position, q.reference_sha256) for q in self.baseline.questions]
-            != [(q.position, q.reference_sha256) for q in self.validated.questions]
-        ):
-            raise ValueError("Promotion requires the exact paired baseline and validated selection")
+        _require_paired_selection(self.baseline, self.validated, self.trials_per_question)
         return self
+
+
+class EvaluationRunCandidateScore(BaseModel):
+    """One run candidate's latest attempts and judge verdicts as they stood when a candidate was applied."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    candidate_position: int = Field(ge=0)
+    model_id: str | None
+    reasoning: ReasoningConfig
+    attempts: int = Field(ge=0, description="Latest attempts, one per question and trial.")
+    completed_attempts: int = Field(ge=0)
+    judged_attempts: int = Field(ge=0, description="Completed attempts whose latest judge returned a verdict.")
+    passed_attempts: int = Field(ge=0)
+
+
+class EvaluationRunApplyEvidence(BaseModel):
+    """An evaluation-run candidate a human applied to the run's source agent, with the run's scores at that time.
+
+    The scores are a record for review, not a gate: they may be partial, and any candidate may have failed.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    version: Literal[1] = 1
+    origin: Literal["evaluation_run"]
+    run_id: str
+    candidate_position: int = Field(ge=0)
+    source_agent_id: str
+    question_count: int = Field(ge=1)
+    trials_per_question: int = Field(strict=True, ge=1, le=5)
+    scores: list[EvaluationRunCandidateScore] = Field(min_length=1)
+
+
+def source_change_validation(evidence: AgentLabPromotionEvidence | EvaluationRunApplyEvidence) -> dict[str, Any]:
+    """The run, candidate position, question count and trials per question a source change was selected from."""
+    if isinstance(evidence, EvaluationRunApplyEvidence):
+        run_id, position, question_count = evidence.run_id, evidence.candidate_position, evidence.question_count
+    else:
+        run_id, position = evidence.validated.run_id, evidence.validated.candidate_position
+        question_count = len(evidence.validated.questions)
+    return {
+        "validation_run_id": run_id,
+        "validation_candidate_position": position,
+        "validation_question_count": question_count,
+        "validation_trials_per_question": evidence.trials_per_question,
+    }
+
+
+def _evidence_origin(value: Any) -> str:
+    if isinstance(value, dict):
+        return "evaluation_run" if value.get("origin") == "evaluation_run" else "agent_lab"
+    return "evaluation_run" if isinstance(value, EvaluationRunApplyEvidence) else "agent_lab"
+
+
+SourceChangeEvidence = Annotated[
+    Annotated[AgentLabPromotionEvidence, Tag("agent_lab")]
+    | Annotated[EvaluationRunApplyEvidence, Tag("evaluation_run")],
+    Discriminator(_evidence_origin),
+]
+SOURCE_CHANGE_EVIDENCE: TypeAdapter[AgentLabPromotionEvidence | EvaluationRunApplyEvidence] = TypeAdapter(
+    SourceChangeEvidence
+)

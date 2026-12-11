@@ -236,7 +236,7 @@ def test_registry(app_dependency_overrides, monkeypatch):
         "framework.services.run_tool_catalog.ToolService.list_tools_by_names", AsyncMock(return_value=[])
     )
     monkeypatch.setattr(request_preparation_module, "load_prompt_configs", _mock_load_prompt_configs)
-    monkeypatch.setattr(chat_preparation_endpoints, "load_prompt_configs", _mock_load_prompt_configs)
+    monkeypatch.setattr("framework.execution.request_preparation.load_prompt_configs", _mock_load_prompt_configs)
     monkeypatch.setattr(chat_preparation_endpoints, "fetch_user_profile", _mock_fetch_user_profile)
     monkeypatch.setattr(
         chat_preparation_endpoints, "build_registered_prompt_blocks", _mock_build_registered_prompt_blocks

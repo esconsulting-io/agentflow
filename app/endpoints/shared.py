@@ -21,7 +21,6 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from pydantic.json_schema import SkipJsonSchema
 from pydantic_core import InitErrorDetails
 
 from app.api_errors import ApiError
@@ -84,7 +83,6 @@ from framework.llm.model_registry import (
 from framework.llm.reasoning import (
     ReasoningConfig,
 )
-from framework.llm.response_formats import ResponseFormat, validate_response_format
 from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.conversation_records import count_rendered_conversations
@@ -94,6 +92,7 @@ from framework.memory.recall import (
     build_archival_recall_items,
     build_archival_recall_metadata,
 )
+from framework.models.agent_runtime_settings import AgentRuntimeSettings
 from framework.models.inline_prompt_block import (
     PROMPT_BLOCK_BODY_MAX_CHARS,
     PROMPT_BLOCK_NAME_MAX_CHARS,
@@ -829,37 +828,15 @@ def _validate_recorded_model_id(model: str) -> str:
 RecordedModelId = Annotated[str, AfterValidator(_validate_recorded_model_id)]
 
 
-class RecordedAgentRuntimeOverrides(BaseModel):
+class RecordedAgentRuntimeOverrides(AgentRuntimeSettings):
     """Per-run agent behavior as a finished run recorded it.
 
     ``model`` is the provider-qualified id the run used, whether or not the
     current catalog still carries it, so recorded runs stay readable.
     """
 
-    model_config = ConfigDict(protected_namespaces=(), extra="forbid")
-
     model: RecordedModelId | None = None
-    temperature: float | None = Field(default=None, ge=0, le=2)
-    max_tokens: int | None = Field(default=None, ge=1)
-    top_p: float | None = Field(default=None, ge=0, le=1)
-    frequency_penalty: float | None = Field(default=None, ge=-2, le=2)
-    presence_penalty: float | None = Field(default=None, ge=-2, le=2)
     reasoning: ReasoningConfig | None = None
-    # OpenRouter-only: controls OpenRouter's ``reasoning.exclude`` response-visibility
-    # flag. Supplying it for any other provider's model is rejected at dispatch.
-    include_reasoning: StrictBool | None = None
-    reasoning_summary: Literal["auto", "concise", "detailed"] | None = None
-    memory_policy: MemoryPolicy | None = None
-    retrieval_mode: RetrievalMode | SkipJsonSchema[None] = None
-
-    response_format: ResponseFormat | None = None
-
-    @field_validator("response_format")
-    @classmethod
-    def validate_response_format(cls, value: ResponseFormat | None) -> ResponseFormat | None:
-        if value is None:
-            return None
-        return validate_response_format(value)
 
 
 class AgentRuntimeOverrides(RecordedAgentRuntimeOverrides):

@@ -17,7 +17,7 @@ from app.endpoints.shared import AgentRuntimeOverrides
 from framework.database.base import AGENT_LAB_ORIGIN_TYPE, ConversationData
 from framework.evals.judge_contract import capture_judge_contract
 from framework.llm.reasoning import ReasoningConfig
-from framework.models.agent_lab_recommendations import AgentLabEffectiveConfig
+from framework.models.candidate_config_overrides import CandidateConfigOverrides
 from framework.models.evaluation_lab import EvaluationLabRunReference, EvaluationLabSource
 from framework.services.agent_lab_conversations import AGENT_LAB_METADATA_KEY
 from framework.services.evaluation_config_integrity import EvaluationConfigurationConflict
@@ -184,7 +184,7 @@ async def test_improve_in_lab_preserves_the_visible_prompt_and_answer(monkeypatc
 def response() -> SimpleNamespace:
     return SimpleNamespace(
         runtime_overrides=AgentRuntimeOverrides(reasoning=ReasoningConfig(mode="effort", effort="medium")),
-        effective_config=AgentLabEffectiveConfig(selected_tools=[], skills=[], artifacts=[]),
+        effective_config=CandidateConfigOverrides(selected_tools=[], skills=[], artifacts=[]),
     )
 
 
@@ -227,7 +227,9 @@ def test_improving_a_tested_draft_preserves_its_original_resource_and_prompt_ove
         }
     )
     proposed = response()
-    proposed.effective_config = AgentLabEffectiveConfig(prompt_blocks=[{"name": "verification", "body": "Check facts"}])
+    proposed.effective_config = CandidateConfigOverrides(
+        prompt_blocks=[{"name": "verification", "body": "Check facts"}]
+    )
     _, _, overrides = improvements._execution_config(snapshot, proposed)
     assert overrides["selected_tools"] == ["read"]
     assert overrides["skills"] == ["source-skill"]
@@ -638,8 +640,9 @@ async def test_comparison_endpoint_queues_frozen_questions_and_exact_judge_and_p
     )
     assignments = AsyncMock(return_value={})
     monkeypatch.setattr(improvements.lab, "get_active_agent_tool_assignments", assignments)
+    monkeypatch.setattr("app.candidate_config.get_active_agent_tool_assignments", assignments)
     resource_ids = AsyncMock(return_value=(set(), set()))
-    monkeypatch.setattr(improvements.lab, "get_agent_lab_available_resource_ids", resource_ids)
+    monkeypatch.setattr("app.candidate_config.get_agent_lab_available_resource_ids", resource_ids)
     from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
 
     monkeypatch.setattr(
@@ -647,7 +650,7 @@ async def test_comparison_endpoint_queues_frozen_questions_and_exact_judge_and_p
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
     )
     monkeypatch.setattr(
-        "app.endpoints.agent_lab.runtime_resource_catalog",
+        "app.candidate_config.runtime_resource_catalog",
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
     )
     monkeypatch.setattr(
@@ -655,8 +658,7 @@ async def test_comparison_endpoint_queues_frozen_questions_and_exact_judge_and_p
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
     )
     monkeypatch.setattr(
-        improvements.lab,
-        "resolve_tenant_model",
+        "app.candidate_config.resolve_tenant_model",
         AsyncMock(
             return_value=SimpleNamespace(
                 model=snapshot.runtime_overrides["model"], policy=SimpleNamespace(mode="platform")
@@ -766,7 +768,7 @@ async def test_promotion_creates_the_validated_agent_or_returns_an_actionable_co
         message_id="proposal-message",
         status="queued",
         content="",
-        effective_config=AgentLabEffectiveConfig(selected_tools=[], skills=[], artifacts=[]),
+        effective_config=CandidateConfigOverrides(selected_tools=[], skills=[], artifacts=[]),
     )
     candidate = SimpleNamespace(
         id="proposal", agent_id="source-agent", parent_agent_id=None, conversation_id="placeholder"
@@ -856,8 +858,9 @@ async def test_promotion_creates_the_validated_agent_or_returns_an_actionable_co
     monkeypatch.setattr(agent_lab_promotions, "retain_promotion_evidence", retained)
     monkeypatch.setattr("app.endpoints.agent_lab.retain_promotion_evidence", retained)
     monkeypatch.setattr(lab, "get_database", AsyncMock(return_value=database))
-    monkeypatch.setattr(lab, "_resolve_agent_lab_effective_config", AsyncMock(return_value=proposed.effective_config))
+    monkeypatch.setattr(lab, "resolve_candidate_overrides", AsyncMock(return_value=proposed.effective_config))
     monkeypatch.setattr(lab, "get_active_agent_tool_assignments", AsyncMock(return_value={}))
+    monkeypatch.setattr("app.candidate_config.get_active_agent_tool_assignments", AsyncMock(return_value={}))
     monkeypatch.setattr(
         lab,
         "get_prompt_config_service",

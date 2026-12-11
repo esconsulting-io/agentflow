@@ -31,7 +31,7 @@ from framework.database.migration_models import AgentLabSourceChange, Base, Conv
 from framework.evals.datasets import EvaluationQuestionInput
 from framework.evals.judge_contract import capture_judge_contract
 from framework.llm.reasoning import ReasoningConfig
-from framework.models.agent_lab_recommendations import AgentLabEffectiveConfig
+from framework.models.candidate_config_overrides import CandidateConfigOverrides
 from framework.models.evaluation_lab import EvaluationLabRunLink, EvaluationLabSource
 from framework.services import agent_lab_source_changes as source_changes
 from framework.services.evaluation_config_integrity import capture_configuration, configuration_fingerprint
@@ -179,7 +179,7 @@ async def test_reviewed_source_apply_compares_and_rolls_back_one_version_with_re
         candidate_id=candidate.id,
         message_id="lane_" + uuid4().hex,
         runtime_overrides={"max_tokens": 8192},
-        effective_config=AgentLabEffectiveConfig(
+        effective_config=CandidateConfigOverrides(
             prompt_blocks=[
                 {
                     "name": block_name,
@@ -309,8 +309,7 @@ async def test_reviewed_source_apply_compares_and_rolls_back_one_version_with_re
             artifact_ids=[],
             guardrail_ids=[],
             clone_source_agent_id=source.id,
-            clone_source_config_fingerprint=copy_source.fingerprint,
-            clone_fingerprint_snapshot=True,
+            clone_source_definition=copy_source.definition,
             block_ids=(
                 await (await lab.get_prompt_config_service()).get_effective_prompt_config(
                     agent_id=source.id, user_id=user.user_id

@@ -77,6 +77,7 @@ from framework.tools.assignment import USER_ASSIGNMENT_SOURCE, ToolAssignmentOve
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
 from framework.utils.invariants import present
+from framework.utils.json_types import JsonObject
 
 logger = get_logger()
 
@@ -407,6 +408,21 @@ def _require_supported_clone_implementation(source_agent: AgentConfig) -> None:
         )
 
 
+async def _require_unchanged_clone_source(
+    session: AsyncSession, source: AgentConfig, user_id: str, fingerprint: str | None, definition: JsonObject | None
+) -> None:
+    from framework.services.evaluation_config_integrity import (
+        require_configuration_fingerprint,
+        require_person_editable_configuration,
+    )
+
+    source_id = present(source.id, "a stored agent has an ID")
+    if definition is not None:
+        await require_person_editable_configuration(source_id, user_id, definition, session=session)
+    else:
+        await require_configuration_fingerprint(source_id, user_id, fingerprint, session=session)
+
+
 async def _copy_source_configuration_in_session(session: AsyncSession, *, source_agent_id: str, agent_id: str) -> int:
     """Copy assignment settings without adding resources excluded by the candidate."""
     await session.execute(
@@ -540,7 +556,7 @@ class AgentConfigurationService:
         creation_metadata: dict[str, Any] | None = None,
         clone_source_agent_id: str | None = None,
         clone_source_config_fingerprint: str | None = None,
-        clone_fingerprint_snapshot: bool = False,
+        clone_source_definition: JsonObject | None = None,
         record_initial_configuration: bool = False,
         audit_principal: AuthenticatedPrincipal | None = None,
         draft_creation: ResourceDraftCreation | None = None,
@@ -550,6 +566,10 @@ class AgentConfigurationService:
         The agent holds exactly the guardrails in ``guardrail_ids`` (a clone also copies its source's instances).
         ``block_ids=None`` snapshots the default prompt composition, and ``mention_type_keys=None`` leaves the agent
         on every available mention type.
+
+        A clone's source must be unchanged: with ``clone_source_definition`` (an evaluation run's saved definition) in
+        everything a person can edit, otherwise its complete configuration must hash to
+        ``clone_source_config_fingerprint``.
         """
         _require_agent_audit_actor(audit_principal, user_id=user_id)
         tenant_name = require_prompt_cache_tenant_name()
@@ -717,14 +737,8 @@ class AgentConfigurationService:
                     session, audit_principal, skill_ids=validated_skill_ids, artifact_type_ids=validated_artifact_ids
                 )
             if source_agent is not None:
-                from framework.services.evaluation_config_integrity import require_configuration_fingerprint
-
-                await require_configuration_fingerprint(
-                    present(source_agent.id, "a stored agent has an ID"),
-                    user_id,
-                    clone_source_config_fingerprint,
-                    session=session,
-                    snapshot=clone_fingerprint_snapshot,
+                await _require_unchanged_clone_source(
+                    session, source_agent, user_id, clone_source_config_fingerprint, clone_source_definition
                 )
             validated_kb_ids = await validate_knowledge_base_ids(
                 db,
@@ -799,12 +813,8 @@ class AgentConfigurationService:
                 agent_config.sub_agent_count = await _copy_source_configuration_in_session(
                     session, source_agent_id=present(source_agent.id, "a stored agent has an ID"), agent_id=agent_id
                 )
-                await require_configuration_fingerprint(
-                    present(source_agent.id, "a stored agent has an ID"),
-                    user_id,
-                    clone_source_config_fingerprint,
-                    session=session,
-                    snapshot=clone_fingerprint_snapshot,
+                await _require_unchanged_clone_source(
+                    session, source_agent, user_id, clone_source_config_fingerprint, clone_source_definition
                 )
             if expected_tool_ids is not None or tool_assignment_overrides:
                 if expected_tool_ids is not None and prompt_chips is not None:

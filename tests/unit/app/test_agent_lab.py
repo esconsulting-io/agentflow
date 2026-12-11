@@ -54,8 +54,9 @@ from framework.llm.reasoning import (
     ReasoningConfig,
     ReasoningNotSupportedError,
 )
-from framework.models.agent_lab_recommendations import AgentLabEffectiveConfig, AgentLabProposal
+from framework.models.agent_lab_recommendations import AgentLabProposal
 from framework.models.agent_models import AgentConfig
+from framework.models.candidate_config_overrides import CandidateConfigOverrides
 from framework.models.system_prompt_provenance import SystemPromptUse
 from framework.services.agent_lab_conversations import (
     AGENT_LAB_CANDIDATE_ID_KEY,
@@ -239,7 +240,7 @@ def test_approval_rewrites_prompt_block_change_to_effective_config() -> None:
         },
         expected_tradeoffs="May omit useful detail.",
     )
-    effective_config = AgentLabEffectiveConfig(
+    effective_config = CandidateConfigOverrides(
         prompt_blocks=[
             {
                 "name": "concise",
@@ -257,7 +258,7 @@ def test_approval_rewrites_prompt_block_change_to_effective_config() -> None:
     updated = _proposal_with_effective_config(proposal, effective_config)
 
     assert AgentLabProposal.model_validate(updated.model_dump()) == updated
-    assert updated.changes[0].value == effective_config.prompt_blocks
+    assert updated.changes[0].value == effective_config.resource_values()["prompt_blocks"]
 
 
 def test_approval_rewrites_all_change_values_to_effective_config() -> None:
@@ -279,7 +280,7 @@ def test_approval_rewrites_all_change_values_to_effective_config() -> None:
 
     updated = _proposal_with_effective_config(
         proposal,
-        AgentLabEffectiveConfig(runtime_overrides={"temperature": 0.2}),
+        CandidateConfigOverrides(runtime_overrides={"temperature": 0.2}),
     )
 
     assert updated.changes[0].value == 0.2
@@ -751,8 +752,9 @@ async def test_update_candidate_overrides_rejects_top_p_against_candidate_defaul
     serve_agent_lab_sessions(monkeypatch, conversation)
     monkeypatch.setattr("app.endpoints.agent_lab.get_database", AsyncMock(return_value=database))
     monkeypatch.setattr("app.endpoints.agent_lab.get_active_agent_tool_assignments", AsyncMock(return_value={}))
+    monkeypatch.setattr("app.candidate_config.get_active_agent_tool_assignments", AsyncMock(return_value={}))
     monkeypatch.setattr(
-        "app.endpoints.agent_lab.get_agent_lab_available_resource_ids",
+        "app.candidate_config.get_agent_lab_available_resource_ids",
         AsyncMock(return_value=(set(), set())),
     )
     monkeypatch.setattr(
@@ -760,7 +762,7 @@ async def test_update_candidate_overrides_rejects_top_p_against_candidate_defaul
         AsyncMock(return_value=SimpleNamespace(skills=[], artifacts=[])),
     )
     monkeypatch.setattr(
-        "app.endpoints.agent_lab.runtime_resource_catalog",
+        "app.candidate_config.runtime_resource_catalog",
         AsyncMock(return_value=SimpleNamespace(skills=[], artifacts=[])),
     )
     monkeypatch.setattr(
@@ -768,7 +770,7 @@ async def test_update_candidate_overrides_rejects_top_p_against_candidate_defaul
         AsyncMock(return_value=SimpleNamespace(skills=[], artifacts=[])),
     )
     monkeypatch.setattr(
-        "app.endpoints.agent_lab.resolve_tenant_model",
+        "app.candidate_config.resolve_tenant_model",
         AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini", policy=SimpleNamespace(mode="platform"))),
     )
     update_conversation = AsyncMock()
@@ -822,8 +824,9 @@ async def test_update_candidate_overrides_validates_top_p_against_effective_tena
     serve_agent_lab_sessions(monkeypatch, conversation)
     monkeypatch.setattr("app.endpoints.agent_lab.get_database", AsyncMock(return_value=database))
     monkeypatch.setattr("app.endpoints.agent_lab.get_active_agent_tool_assignments", AsyncMock(return_value={}))
+    monkeypatch.setattr("app.candidate_config.get_active_agent_tool_assignments", AsyncMock(return_value={}))
     monkeypatch.setattr(
-        "app.endpoints.agent_lab.get_agent_lab_available_resource_ids",
+        "app.candidate_config.get_agent_lab_available_resource_ids",
         AsyncMock(return_value=(set(), set())),
     )
     monkeypatch.setattr(
@@ -831,7 +834,7 @@ async def test_update_candidate_overrides_validates_top_p_against_effective_tena
         AsyncMock(return_value=SimpleNamespace(skills=[], artifacts=[])),
     )
     monkeypatch.setattr(
-        "app.endpoints.agent_lab.runtime_resource_catalog",
+        "app.candidate_config.runtime_resource_catalog",
         AsyncMock(return_value=SimpleNamespace(skills=[], artifacts=[])),
     )
     monkeypatch.setattr(
@@ -841,7 +844,7 @@ async def test_update_candidate_overrides_validates_top_p_against_effective_tena
     resolve_model = AsyncMock(
         return_value=SimpleNamespace(model="anthropic/claude-sonnet-4-6", policy=SimpleNamespace(mode="platform"))
     )
-    monkeypatch.setattr("app.endpoints.agent_lab.resolve_tenant_model", resolve_model)
+    monkeypatch.setattr("app.candidate_config.resolve_tenant_model", resolve_model)
     update_conversation = AsyncMock(return_value=conversation)
     monkeypatch.setattr(
         "app.endpoints.agent_lab.commit_candidate_change",
@@ -1886,7 +1889,7 @@ async def test_promoting_saved_response_preserves_overrides_or_rejects_per_call_
         }
     )
     if summary_location == "effective":
-        effective = AgentLabEffectiveConfig(runtime_overrides={"reasoning_summary": "detailed"})
+        effective = CandidateConfigOverrides(runtime_overrides={"reasoning_summary": "detailed"})
         part.extra_metadata["responses"][0]["effective_config"] = effective.model_dump(mode="json")
         _stub_agent_lab_override_validation(monkeypatch, "openai/gpt-5.4")
     db = SimpleNamespace(
@@ -1954,8 +1957,9 @@ def _stub_agent_lab_override_validation(monkeypatch, model: str) -> AsyncMock:
     from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
 
     monkeypatch.setattr("app.endpoints.agent_lab.get_active_agent_tool_assignments", AsyncMock(return_value={}))
+    monkeypatch.setattr("app.candidate_config.get_active_agent_tool_assignments", AsyncMock(return_value={}))
     monkeypatch.setattr(
-        "app.endpoints.agent_lab.get_agent_lab_available_resource_ids",
+        "app.candidate_config.get_agent_lab_available_resource_ids",
         AsyncMock(return_value=(set(), set())),
     )
     monkeypatch.setattr("app.endpoints.agent_lab.ToolService.list_tools_by_ids", AsyncMock(return_value=[]))
@@ -1964,7 +1968,7 @@ def _stub_agent_lab_override_validation(monkeypatch, model: str) -> AsyncMock:
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
     )
     monkeypatch.setattr(
-        "app.endpoints.agent_lab.runtime_resource_catalog",
+        "app.candidate_config.runtime_resource_catalog",
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
     )
     monkeypatch.setattr(
@@ -1973,7 +1977,7 @@ def _stub_agent_lab_override_validation(monkeypatch, model: str) -> AsyncMock:
     )
     resolve_model = AsyncMock(return_value=SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform")))
     monkeypatch.setattr(
-        "app.endpoints.agent_lab.resolve_tenant_model",
+        "app.candidate_config.resolve_tenant_model",
         resolve_model,
     )
     return resolve_model
@@ -2109,6 +2113,7 @@ async def test_promotion_refuses_to_drop_unassignable_knowledge_bases(monkeypatc
     db = SimpleNamespace(get_agent=AsyncMock(return_value=source))
     monkeypatch.setattr(lab, "get_database", AsyncMock(return_value=db))
     monkeypatch.setattr(lab, "get_active_agent_tool_assignments", AsyncMock(return_value={}))
+    monkeypatch.setattr("app.candidate_config.get_active_agent_tool_assignments", AsyncMock(return_value={}))
     monkeypatch.setattr(
         lab,
         "get_prompt_config_service",

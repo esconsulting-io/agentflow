@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Awaitable
 from html import escape
 from typing import Any, TypedDict
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -7,7 +9,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.context.tool_context import get_auth_principal
-from framework.database.base import EXPERIMENT_ORIGIN_TYPE
+from framework.database.base import EXPERIMENT_ORIGIN_TYPE, PromptBlockDefinition
+from framework.domain_errors import DomainOperationError
 from framework.evals.context import active_eval_environment
 from framework.evals.reference import eval_environment_now
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
@@ -18,7 +21,9 @@ from framework.extensions.request_profiles import (
 )
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.logging.enhanced_logger import get_logger
+from framework.models.inline_prompt_block import InlinePromptBlock
 from framework.personalization import extract_personalization
+from framework.prompts.catalog import append_prompt_block_ids, build_agent_prompt_block_catalog
 from framework.services.conversation_service import ConversationService
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.services.settings_service import get_settings_service
@@ -285,3 +290,63 @@ def _prompt_config_for_agent(prompt_configs: Any, agent: Any) -> dict[str, Any] 
         return None
     config = prompt_configs.get(agent_id)
     return config if isinstance(config, dict) else None
+
+
+async def load_turn_prompt_configs(user_id: str | None, agent: Any, removals: list[str] | None) -> dict[str, Any]:
+    """Load a turn's prompt configs with its removed block IDs dropped from the root agent's composition.
+
+    Every removal must name a block the agent composes; otherwise the turn is refused as invalid.
+    """
+    prompt_configs = await load_prompt_configs(user_id)
+    if not removals:
+        return prompt_configs
+    config = _prompt_config_for_agent(prompt_configs, agent)
+    if config is None:
+        raise DomainOperationError("validation", "Prompt block removals require the agent's saved prompt composition")
+    missing = sorted(set(removals) - set(config["block_ids"]))
+    if missing:
+        raise DomainOperationError("validation", f"Cannot remove prompt blocks the agent does not compose: {missing}")
+    return {
+        **prompt_configs,
+        agent._db_agent_id: {
+            **config,
+            "block_ids": [block_id for block_id in config["block_ids"] if block_id not in removals],
+        },
+    }
+
+
+async def compose_candidate_blocks(
+    agent: Any,
+    prompt_configs_task: Awaitable[dict[str, Any]],
+    rows_task: Awaitable[list[PromptBlockDefinition]],
+    added: list[InlinePromptBlock],
+) -> tuple[dict[str, Any], list[PromptBlockDefinition]]:
+    """Place a candidate's added blocks in the root agent's composition as saving the candidate stores them."""
+    prompt_configs, rows = await asyncio.gather(prompt_configs_task, rows_task)
+    if not added:
+        return prompt_configs, rows
+    config = _prompt_config_for_agent(prompt_configs, agent)
+    if config is None:
+        raise DomainOperationError("validation", "Added prompt blocks require the agent's saved prompt composition")
+    names = {block.name for block in added}
+    if len(names) != len(added) or names.intersection(config["block_ids"]):
+        raise DomainOperationError("validation", f"Added prompt blocks need new, distinct names: {sorted(names)}")
+    agent_id = agent._db_agent_id
+    composed_rows = [row for row in rows if not (row.name in names and row.owner_agent_id == agent_id)]
+    composed_rows.extend(
+        PromptBlockDefinition(
+            **block.model_dump(exclude={"description", "enabled"}),
+            description=block.description or "",
+            agents=[],
+            owner_agent_id=agent_id,
+            owner_scope=None,
+            available=True,
+            revision=1,
+        )
+        for block in added
+    )
+    catalog = build_agent_prompt_block_catalog(
+        agent_name=agent.name, owner_agent_id=agent_id, role=agent.role, db_prompt_blocks=composed_rows
+    )
+    block_ids = append_prompt_block_ids(catalog, config["block_ids"], names)
+    return {**prompt_configs, agent_id: {**config, "block_ids": block_ids}}, composed_rows

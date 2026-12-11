@@ -338,7 +338,7 @@ def prompt_api_harness(app_dependency_overrides, monkeypatch):
 
     monkeypatch.setattr("framework.services.runtime_resource_catalog.runtime_resource_catalog", compose_resources)
     monkeypatch.setattr("app.endpoints.prompts.runtime_resource_catalog", compose_resources)
-    monkeypatch.setattr("app.endpoints.agent_lab.runtime_resource_catalog", compose_resources)
+    monkeypatch.setattr("app.candidate_config.runtime_resource_catalog", compose_resources)
     monkeypatch.setattr(prompts_endpoints.ToolService, "list_tools_by_names", AsyncMock(return_value=[]))
     settings_service = InMemorySettingsService()
     prompt_config_service = InMemoryPromptConfigService()

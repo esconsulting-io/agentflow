@@ -695,7 +695,7 @@ async def test_chat_endpoint_preserves_agent_owned_prompt_blocks(monkeypatch):
     # The completed turn persisted no root text for the response payload.
     monkeypatch.setattr(ConversationService, "get_conversation_parts", AsyncMock(return_value=[]))
     monkeypatch.setattr(prep_mod, "fetch_user_profile", _fake_fetch_user_profile)
-    monkeypatch.setattr(prep_mod, "load_prompt_configs", _fake_load_prompt_configs)
+    monkeypatch.setattr("framework.execution.request_preparation.load_prompt_configs", _fake_load_prompt_configs)
     monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", _fake_load_db_prompt_blocks)
     monkeypatch.setattr(prep_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
     monkeypatch.setattr(prep_mod.prompt_block_registry, "build_blocks", _fake_build_blocks)
@@ -875,7 +875,7 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     monkeypatch.setattr(ConversationService, "get_conversation_part", AsyncMock(return_value=None))
     monkeypatch.setattr(ConversationService, "list_runs", AsyncMock(return_value=[]))
     monkeypatch.setattr(prep_mod, "fetch_user_profile", _fake_fetch_user_profile)
-    monkeypatch.setattr(prep_mod, "load_prompt_configs", _fake_load_prompt_configs)
+    monkeypatch.setattr("framework.execution.request_preparation.load_prompt_configs", _fake_load_prompt_configs)
     monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", _fake_load_db_prompt_blocks)
     monkeypatch.setattr(prep_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
     monkeypatch.setattr(prep_mod.prompt_block_registry, "build_blocks", _fake_build_blocks)

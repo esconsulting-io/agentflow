@@ -25,7 +25,7 @@ import pytest
 import sqlalchemy as sa
 
 from app import agent_start_service as execution
-from app.endpoints import shared as shared_endpoints
+from app.endpoints import agent_lab, shared as shared_endpoints
 from app.endpoints.shared import BaseAgentRequest
 from framework.agents import shared_registry
 from framework.agents.agent_factory import AgentFactory
@@ -34,18 +34,24 @@ from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.context.tool_context import clear_context
 from framework.database.base import ConversationGrantData
 from framework.database.connection import get_current_tenant, get_database, set_current_tenant, tenant_context
+from framework.evals.context import EvalChatContext
 from framework.execution import request_preparation
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext, StoredSystemPrompt
 from framework.goals import GOAL_SKILL_NAME
 from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
 from framework.goals.models import GoalCreate
 from framework.identity.principal import AuthenticatedPrincipal
+from framework.llm.reasoning import ReasoningConfig
 from framework.memory import memory_service
+from framework.models.agent_lab_source_change import AgentLabSourceApplyIntent
+from framework.models.candidate_config_overrides import CandidateConfigOverrides
+from framework.models.evaluation_lab import EvaluationRunApplyEvidence, EvaluationRunCandidateScore
 from framework.models.inline_prompt_block import InlinePromptBlock
 from framework.models.system_prompt_provenance import prompt_sha256, system_prompt_provenance
 from framework.prompts import block_registry as block_registry_module
 from framework.prompts.block_registry import prompt_block_registry
 from framework.services import ServiceRegistry
+from framework.services.agent_lab_source_changes import rollback_source_change
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_system_prompts import (
     SystemPromptScope,
@@ -53,6 +59,7 @@ from framework.services.conversation_system_prompts import (
     record_system_prompt_use,
     store_conversation_system_prompt,
 )
+from framework.services.evaluation_config_integrity import capture_configuration, require_person_editable_configuration
 from framework.services.goal_follow_up_context import load_goal_follow_up_context
 from framework.services.goal_service import GoalService
 from scripts.sync_system_catalog import register_runtime_catalog_modules
@@ -248,6 +255,7 @@ class _Conversation:
         text: str,
         conversation_id: str | None = None,
         principal: AuthenticatedPrincipal | None = None,
+        evaluation: EvalChatContext = EvalChatContext(),
         **overrides: Any,
     ) -> str:
         response = await execution.execute_agent_chat(
@@ -262,6 +270,7 @@ class _Conversation:
             id=self.agent_id,
             current_user=principal or self.principal,
             credentials=None,
+            evaluation=evaluation,
         )
         return response["conversation_id"]
 
@@ -871,6 +880,102 @@ async def test_a_caller_system_block_edit_takes_effect_on_the_next_turn(
 
     await conversation.send("Turn three.", conversation_id, prompt_blocks=lab_block("Answer in limericks."))
     assert _system(llm.root_calls[4]) == second_system
+
+
+async def test_an_evaluated_candidate_renders_the_system_prompt_its_apply_saves(
+    requires_database: str,  # noqa: ARG001 - prerequisite gate
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a candidate's added system blocks render anywhere but where applying the candidate stores them."""
+    conversation = _Conversation(monkeypatch)
+    await conversation.start()
+    conversation.principal = authenticated_principal_fixture(
+        user_id=conversation.principal.user_id,
+        tenant_name=conversation.principal.tenant_name,
+        token_scopes=("agentflow:admin",),
+    )
+    db = await get_database()
+    source = await db.get_agent(conversation.agent_id)
+    recorded = await capture_configuration(source.id, conversation.principal.user_id)
+    overrides = CandidateConfigOverrides(
+        prompt_blocks=[
+            InlinePromptBlock(name=name, message="system", body=body, order=order)
+            for name, body, order in (("late_rules", "Answer in haiku.", None), ("early_rules", "Cite sources.", 5))
+        ],
+        prompt_block_removals=["citations"],
+    )
+
+    async def evaluated_system(**request: Any) -> str:
+        sent = len(conversation.llm.root_calls)
+        await conversation.send("Question.", evaluation=EvalChatContext(experiment_id=uuid4().hex), **request)
+        # An evaluation turn answers before its run finishes.
+        await asyncio.gather(*(task for task in asyncio.all_tasks() if task.get_name().startswith("non_stream_")))
+        return _system(conversation.llm.root_calls[sent])
+
+    baseline = await evaluated_system()
+    candidate = await evaluated_system(
+        prompt_blocks=overrides.prompt_blocks, prompt_block_removals=overrides.prompt_block_removals
+    )
+    assert "Answer in haiku." in candidate and candidate != baseline
+    applied = await agent_lab.create_improved_agent(
+        source_agent_id=source.id,
+        name=None,
+        description=None,
+        current_user=conversation.principal,
+        effective_config=overrides,
+        runtime_overrides={},
+        tested_runtime=None,
+        source_config_fingerprint=recorded.fingerprint,
+        recorded_definition=recorded.definition,
+        runtime_defaults=None,
+        creation_metadata={},
+        source_apply=AgentLabSourceApplyIntent(
+            request_id=uuid4(),
+            expected_revision=source.revision,
+            request_sha256="a" * 64,
+            role="agent",
+            evidence=EvaluationRunApplyEvidence(
+                origin="evaluation_run",
+                run_id="reviewed-run",
+                candidate_position=1,
+                source_agent_id=source.id,
+                question_count=1,
+                trials_per_question=1,
+                scores=[
+                    EvaluationRunCandidateScore(
+                        candidate_position=1,
+                        model_id=None,
+                        reasoning=ReasoningConfig(),
+                        attempts=1,
+                        completed_attempts=1,
+                        judged_attempts=1,
+                        passed_attempts=1,
+                    )
+                ],
+            ),
+        ),
+    )
+    change = applied.source_change
+    assert change is not None
+    try:
+        assert await evaluated_system() == candidate
+        # A deploy changes a default nobody overrode.
+        refreshed = await db.upsert_agent(
+            {"name": source.name, "max_turns": source.max_turns + 7, "metadata": {}}, preserve_system_overrides=True
+        )
+        assert refreshed.max_turns == source.max_turns + 7
+    finally:
+        await rollback_source_change(
+            agent_id=source.id,
+            change_id=change.id,
+            request_id=uuid4(),
+            expected_revision=change.after_revision,
+            principal=conversation.principal,
+        )
+    assert await evaluated_system() == baseline
+    restored = await db.get_agent(source.id)
+    assert (restored.max_turns, restored.llm_config) == (refreshed.max_turns, source.llm_config)
+    await require_person_editable_configuration(source.id, conversation.principal.user_id, recorded.definition)
 
 
 async def test_a_slow_block_within_the_build_budget_renders_the_first_prompt(

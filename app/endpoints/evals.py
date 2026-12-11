@@ -25,6 +25,7 @@ from starlette.requests import Request as StarletteRequest
 from app.agent_start_service import execute_agent_chat
 from app.api_errors import ApiError, api_error_responses, legacy_detail_message
 from app.authorization import HUMAN_USER, authorize
+from app.candidate_config import resolve_run_candidates
 from app.endpoints.cancellation import cancel_active_runs_for_conversation
 from app.endpoints.detached_stream import agent_turn_http_response
 from app.endpoints.eval_bulk_headroom import require_bulk_action_headroom
@@ -39,6 +40,14 @@ from app.endpoints.eval_question_sets import (
     EvaluationSavedQuestionTurn,
     evaluation_question_set_response,
     question_set_input,
+)
+from app.endpoints.eval_report_responses import (
+    EvaluationReportMetricResponse,
+    EvaluationRunReportResponse,
+    budget_limit_response,
+    evaluation_judge_response,
+    evaluation_report_metric_response,
+    evaluation_run_report_response,
 )
 from app.endpoints.eval_request_models import (
     EvaluationBudgetLimitResponse,
@@ -87,7 +96,7 @@ from framework.billing.provider_dispatch_attempt import (
     provider_charge_outstanding,
 )
 from framework.budget.context import BudgetContext
-from framework.budget.funder_admission import AdmissionLimit, read_admission_headroom, read_run_headroom
+from framework.budget.funder_admission import read_admission_headroom, read_run_headroom
 from framework.budget.funder_authority import AuthorityUnavailable
 from framework.budget.funder_runtime import runtime_authority
 from framework.budget.run_budget import RunBudget
@@ -175,6 +184,7 @@ from framework.llm.reasoning import (
     reasoning_config_label,
 )
 from framework.logging.enhanced_logger import get_logger
+from framework.models.candidate_config_overrides import EvaluationCandidateOverrides, candidate_overrides_from_request
 from framework.models.evaluation_configuration import EvaluationAgentConfiguration, EvaluationConfigurationSummary
 from framework.models.evaluation_lab import EvaluationLabRunLink
 from framework.models.system_prompt_provenance import SystemPromptUse
@@ -196,11 +206,7 @@ from framework.services.evaluation_run_service import (
     EvaluationModelConfig,
     EvaluationQuestionSetConflictError,
     EvaluationQuestionSetNotFoundError,
-    EvaluationReportMetric,
-    EvaluationReportMetricStatus,
-    EvaluationReportMetricUnit,
     EvaluationRunListItem,
-    EvaluationRunReport,
     EvaluationRunService,
     failed_candidate_attempts,
     rejudge_candidate_attempts,
@@ -350,6 +356,9 @@ class EvaluationJudgeAttemptResponse(BaseModel):
 class EvaluationCandidateAttemptResponse(BaseModel):
     system_prompt_provenance: list[SystemPromptUse] = Field(default_factory=list)
     label: str | None = None
+    overrides: EvaluationCandidateOverrides | None = Field(
+        default=None, description="The per-call settings and resource/prompt selections this attempt ran with."
+    )
     request_overrides_sha256: str | None = Field(
         default=None,
         pattern=r"^[a-f0-9]{64}$",
@@ -385,6 +394,21 @@ class EvaluationQuestionResponse(BaseModel):
     candidate_attempts: list[EvaluationCandidateAttemptResponse]
 
 
+class EvaluationRunCandidateResponse(BaseModel):
+    """One candidate position's configuration, so readers can tell variants of one agent and model apart."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    candidate_position: int
+    label: str | None
+    agent_id: str
+    model_id: str | None
+    reasoning: ReasoningConfig
+    overrides: EvaluationCandidateOverrides | None = Field(
+        description="The per-call settings and resource/prompt selections the candidate ran with; null for none."
+    )
+
+
 class EvaluationRunResponse(BaseModel):
     name: str | None = None
     is_skill_preview: bool = False
@@ -403,6 +427,9 @@ class EvaluationRunResponse(BaseModel):
     judge: EvaluationJudgeResponse
     activity: EvaluationBulkActivityResponse | None = Field(
         description="The bulk rerun or re-judge the run is processing; null when it is processing none."
+    )
+    candidates: list[EvaluationRunCandidateResponse] = Field(
+        description="Each candidate position's configuration, ordered by position."
     )
     questions: list[EvaluationQuestionResponse]
 
@@ -432,29 +459,6 @@ class EvaluationBulkActionPreflightResponse(BaseModel):
     budget_unavailable_reason: str | None
     shared_budget: EvaluationBudgetLimitResponse | None
     user_budget: EvaluationBudgetLimitResponse | None
-
-
-class EvaluationReportMetricResponse(BaseModel):
-    """One report value and the attempts it covers.
-
-    ``partial`` means some attempts have no known measure: ``value`` aggregates the ``covered_attempts`` only (never
-    a hold or an estimate for the others) and ``reason`` counts the rest by cause. ``incomplete`` means no covered
-    attempt executed, so ``value`` is null.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    value: float | None
-    unit: EvaluationReportMetricUnit
-    status: EvaluationReportMetricStatus
-    numerator: float | None
-    denominator: int | None
-    covered_attempts: int = Field(
-        description="Attempts whose measure is known and included in value; judged attempts for judge metrics."
-    )
-    total_attempts: int = Field(description="Attempts the metric is about, covered or not.")
-    provenance: Literal["judge_verdicts", "execution_metrics", "usage_ledger"]
-    reason: str | None
 
 
 class EvaluationAttemptTokensResponse(BaseModel):
@@ -542,59 +546,13 @@ class EvaluationRunPageResponse(BaseModel):
     next_cursor: str | None
 
 
-class EvaluationCandidateReportResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    candidate_position: int
-    agent_id: str
-    model_id: str | None
-    reasoning: ReasoningConfig
-    planned_attempts: int
-    eligible_attempts: int
-    scored_attempts: int
-    passed_attempts: int
-    failed_attempts: int
-    planned_task_success: EvaluationReportMetricResponse
-    conditional_accuracy: EvaluationReportMetricResponse
-    scoring_coverage: EvaluationReportMetricResponse
-    cost: EvaluationReportMetricResponse
-    latency: EvaluationReportMetricResponse
-    tokens: EvaluationReportMetricResponse
-
-
-class EvaluationQuestionReportResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    question_id: str
-    position: int
-    total_cost: EvaluationReportMetricResponse
-    total_execution_time: EvaluationReportMetricResponse
-
-
-class EvaluationRunReportResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    run_id: str
-    status: EvaluationRunStatus
-    planned_attempts: int
-    eligible_attempts: int
-    total_cost: EvaluationReportMetricResponse
-    max_cost_usd: Decimal | None
-    judge: EvaluationJudgeResponse
-    scoring_judges: list[EvaluationJudgeResponse]
-    run_budget: EvaluationRunBudgetResponse | None
-    total_execution_time: EvaluationReportMetricResponse
-    questions: list[EvaluationQuestionReportResponse]
-    candidates: list[EvaluationCandidateReportResponse]
-
-
 def _evaluation_attempt_metrics_response(metrics: EvaluationAttemptMetrics) -> EvaluationAttemptMetricsResponse:
     tokens = metrics.tokens
     return EvaluationAttemptMetricsResponse(
-        cost=_evaluation_report_metric_response(metrics.cost),
+        cost=evaluation_report_metric_response(metrics.cost),
         held_usd=metrics.held_usd,
-        execution_time=_evaluation_report_metric_response(metrics.execution_time),
-        approval_wait=_evaluation_report_metric_response(metrics.approval_wait),
+        execution_time=evaluation_report_metric_response(metrics.execution_time),
+        approval_wait=evaluation_report_metric_response(metrics.approval_wait),
         waiting_for_user=metrics.waiting_for_user,
         tokens=EvaluationAttemptTokensResponse(
             status=tokens.status,
@@ -653,12 +611,30 @@ async def evaluation_run_response(run: Any) -> EvaluationRunResponse:
         updated_at=run.updated_at,
         question_set_ids=run.question_set_ids,
         max_cost_usd=run.max_cost_usd,
-        judge=_evaluation_judge_response(run_judge(run)),
+        judge=evaluation_judge_response(run_judge(run)),
         activity=(
             EvaluationBulkActivityResponse(kind=activity.kind, enqueued=activity.enqueued, done=activity.done)
             if activity is not None
             else None
         ),
+        candidates=[
+            EvaluationRunCandidateResponse(
+                candidate_position=attempt.candidate_position,
+                label=getattr(attempt, "label", None),
+                agent_id=attempt.agent_id,
+                model_id=attempt.model_id,
+                reasoning=ReasoningConfig.model_validate(attempt.reasoning),
+                overrides=candidate_overrides_from_request(attempt.request_overrides),
+            )
+            for attempt in sorted(
+                {
+                    attempt.candidate_position: attempt
+                    for question in run.questions
+                    for attempt in question.candidate_attempts
+                }.values(),
+                key=lambda attempt: attempt.candidate_position,
+            )
+        ],
         questions=[
             EvaluationQuestionResponse(
                 id=question.id,
@@ -677,6 +653,7 @@ async def evaluation_run_response(run: Any) -> EvaluationRunResponse:
                         ],
                         id=attempt.id,
                         label=getattr(attempt, "label", None),
+                        overrides=candidate_overrides_from_request(attempt.request_overrides),
                         request_overrides_sha256=request_overrides_digest(attempt.request_overrides),
                         question_id=attempt.question_id,
                         agent_id=attempt.agent_id,
@@ -740,7 +717,7 @@ def _evaluation_run_list_item_response(
         updated_at=run.updated_at,
         question_set_ids=run.question_set_ids,
         max_cost_usd=run.max_cost_usd,
-        judge=_evaluation_judge_response(run.judge),
+        judge=evaluation_judge_response(run.judge),
         first_question=run.first_question,
         source_evaluation=(
             EvaluationLabRunLink.model_validate(run.source_evaluation) if run.source_evaluation is not None else None
@@ -750,81 +727,8 @@ def _evaluation_run_list_item_response(
         question_count=run.question_count,
         candidate_attempt_count=run.candidate_attempt_count,
         completed_candidate_attempt_count=run.completed_candidate_attempt_count,
-        total_cost=_evaluation_report_metric_response(run.total_cost),
-        total_execution_time=_evaluation_report_metric_response(run.total_execution_time),
-    )
-
-
-def _evaluation_judge_response(judge: EvaluationModelConfig) -> EvaluationJudgeResponse:
-    return EvaluationJudgeResponse(model_id=judge.model_id, reasoning=judge.reasoning)
-
-
-def _evaluation_report_metric_response(metric: EvaluationReportMetric) -> EvaluationReportMetricResponse:
-    return EvaluationReportMetricResponse(
-        value=metric.value,
-        unit=metric.unit,
-        status=metric.status,
-        numerator=metric.numerator,
-        denominator=metric.denominator,
-        covered_attempts=metric.covered_attempts,
-        total_attempts=metric.total_attempts,
-        provenance=metric.provenance,
-        reason=metric.reason,
-    )
-
-
-def _budget_limit_response(limit: AdmissionLimit) -> EvaluationBudgetLimitResponse:
-    return EvaluationBudgetLimitResponse(
-        cap_usd=limit.cap_usd,
-        settled_usd=limit.settled_usd,
-        held_usd=limit.held_usd,
-        remaining_usd=limit.remaining_usd,
-    )
-
-
-def _evaluation_run_report_response(
-    report: EvaluationRunReport, run_budget: EvaluationRunBudgetResponse | None
-) -> EvaluationRunReportResponse:
-    return EvaluationRunReportResponse(
-        run_id=report.run_id,
-        status=report.status,
-        planned_attempts=report.planned_attempts,
-        eligible_attempts=report.eligible_attempts,
-        total_cost=_evaluation_report_metric_response(report.total_cost),
-        max_cost_usd=report.max_cost_usd,
-        judge=_evaluation_judge_response(report.judge),
-        scoring_judges=[_evaluation_judge_response(judge) for judge in report.scoring_judges],
-        run_budget=run_budget,
-        total_execution_time=_evaluation_report_metric_response(report.total_execution_time),
-        questions=[
-            EvaluationQuestionReportResponse(
-                question_id=question.question_id,
-                position=question.position,
-                total_cost=_evaluation_report_metric_response(question.total_cost),
-                total_execution_time=_evaluation_report_metric_response(question.total_execution_time),
-            )
-            for question in report.questions
-        ],
-        candidates=[
-            EvaluationCandidateReportResponse(
-                candidate_position=candidate.candidate_position,
-                agent_id=candidate.agent_id,
-                model_id=candidate.model_id,
-                reasoning=candidate.reasoning,
-                planned_attempts=candidate.planned_attempts,
-                eligible_attempts=candidate.eligible_attempts,
-                scored_attempts=candidate.scored_attempts,
-                passed_attempts=candidate.passed_attempts,
-                failed_attempts=candidate.failed_attempts,
-                planned_task_success=_evaluation_report_metric_response(candidate.planned_task_success),
-                conditional_accuracy=_evaluation_report_metric_response(candidate.conditional_accuracy),
-                scoring_coverage=_evaluation_report_metric_response(candidate.scoring_coverage),
-                cost=_evaluation_report_metric_response(candidate.cost),
-                latency=_evaluation_report_metric_response(candidate.latency),
-                tokens=_evaluation_report_metric_response(candidate.tokens),
-            )
-            for candidate in report.candidates
-        ],
+        total_cost=evaluation_report_metric_response(run.total_cost),
+        total_execution_time=evaluation_report_metric_response(run.total_execution_time),
     )
 
 
@@ -1156,7 +1060,7 @@ async def _run_budget_response(run: Any, tenant_id: str) -> EvaluationRunBudgetR
         )
     except AuthorityUnavailable as exc:
         return EvaluationRunBudgetResponse(status="unavailable", unavailable_reason=str(exc), limit=None)
-    return EvaluationRunBudgetResponse(status="available", unavailable_reason=None, limit=_budget_limit_response(limit))
+    return EvaluationRunBudgetResponse(status="available", unavailable_reason=None, limit=budget_limit_response(limit))
 
 
 async def _monthly_budget_fields(current_user: AuthenticatedPrincipal) -> dict[str, Any]:
@@ -1183,8 +1087,8 @@ async def _monthly_budget_fields(current_user: AuthenticatedPrincipal) -> dict[s
     return {
         "budget_status": "available",
         "budget_unavailable_reason": None,
-        "shared_budget": _budget_limit_response(headroom.funder),
-        "user_budget": _budget_limit_response(headroom.user) if headroom.user is not None else None,
+        "shared_budget": budget_limit_response(headroom.funder),
+        "user_budget": budget_limit_response(headroom.user) if headroom.user is not None else None,
     }
 
 
@@ -1200,7 +1104,7 @@ async def _bulk_action_preflight(
     return EvaluationBulkActionPreflightResponse(
         kind=kind,
         count=count,
-        judge=_evaluation_judge_response(judge),
+        judge=evaluation_judge_response(judge),
         projected_cost_usd=await EvaluationRunService.projected_bulk_cost(run, kind=kind, count=count),
         max_cost_usd=run.max_cost_usd,
         run_budget=await _run_budget_response(run, current_user.tenant_name),
@@ -2157,29 +2061,25 @@ async def delete_evaluation_question_set(
     return Response(status_code=204)
 
 
-@router.post("/runs", response_model=EvaluationRunResponse, status_code=202)
-async def create_evaluation_run(
-    request: EvaluationRunCreateRequest,
-    http_request: StarletteRequest = None,  # type: ignore[assignment]
-    idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=1, max_length=128),
-    current_user: AuthenticatedPrincipal = _RUN_USER,
-) -> EvaluationRunResponse:
-    """Queue every question against the selected agent with each model override."""
-    if idempotency_key != idempotency_key.strip():
-        raise ApiError(
-            400, ErrorCode.EVALUATION_REQUEST_KEY_INVALID, "Idempotency-Key must not include surrounding whitespace"
-        )
-    current_user = await get_execution_principal(http_request, current_user)
+async def queue_evaluation_run(
+    request: EvaluationRunCreateRequest, *, principal: AuthenticatedPrincipal, idempotency_key: str
+) -> str:
+    """Validate every candidate, including configuration overrides, and queue the run; returns its ID.
+
+    ``principal`` is the execution principal the run's provider calls are admitted against. Repeating
+    ``idempotency_key`` with the same request returns the same run.
+    """
     await validate_run_agent(request.agent_id)
     snapshot_questions = await run_again_questions(request)
     configurations, judge_overrides, lineage, saved_configuration = await run_again_configurations(request)
-    judge_agent_id, judge = await evaluation_judge_config(request.judge, principal=current_user)
+    judge_agent_id, judge = await evaluation_judge_config(request.judge, principal=principal)
     await require_runnable_evaluation_models(
-        current_user.tenant_name,
-        principal=current_user,
+        principal.tenant_name,
+        principal=principal,
         candidate_model_ids=[candidate.model_id for candidate in request.candidates],
         judge_model_ids=[judge.model_id],
     )
+    configurations = await resolve_run_candidates(request, configurations, principal)
     try:
         run_id = await EvaluationRunService.create_run(
             name=request.name,
@@ -2196,7 +2096,7 @@ async def create_evaluation_run(
                 model_id=judge.model_id, reasoning=judge.reasoning, request_overrides=judge_overrides
             ),
             max_cost_usd=Decimal(request.max_cost_usd) if request.max_cost_usd is not None else None,
-            execution_principal=current_user,
+            execution_principal=principal,
             idempotency_key=idempotency_key,
         )
     except EvaluationQuestionSetNotFoundError as exc:
@@ -2214,6 +2114,26 @@ async def create_evaluation_run(
         ) from exc
     except ValueError as exc:
         raise ApiError(409, ErrorCode.EVALUATION_RUN_REQUEST_INVALID, str(exc)) from exc
+    return run_id
+
+
+@router.post("/runs", response_model=EvaluationRunResponse, status_code=202)
+async def create_evaluation_run(
+    request: EvaluationRunCreateRequest,
+    http_request: StarletteRequest = None,  # type: ignore[assignment]
+    idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=1, max_length=128),
+    current_user: AuthenticatedPrincipal = _RUN_USER,
+) -> EvaluationRunResponse:
+    """Queue every question against the selected agent with each candidate's model and overrides."""
+    if idempotency_key != idempotency_key.strip():
+        raise ApiError(
+            400, ErrorCode.EVALUATION_REQUEST_KEY_INVALID, "Idempotency-Key must not include surrounding whitespace"
+        )
+    run_id = await queue_evaluation_run(
+        request,
+        principal=await get_execution_principal(http_request, current_user),
+        idempotency_key=idempotency_key,
+    )
     run = await EvaluationRunService.get_run(run_id=run_id)
     if run is None:
         raise RuntimeError(f"Evaluation run '{run_id}' disappeared after queueing")
@@ -2237,7 +2157,8 @@ async def preflight_evaluation_run(
     )
     try:
         snapshot_questions = await run_again_questions(request)
-        _, _, lineage, saved_configuration = await run_again_configurations(request)
+        configurations, _, lineage, saved_configuration = await run_again_configurations(request)
+        await resolve_run_candidates(request, configurations, current_user)
         expected = (
             saved_configuration["fingerprint"]
             if saved_configuration is not None
@@ -2271,7 +2192,7 @@ async def preflight_evaluation_run(
     return EvaluationRunPreflightResponse(
         candidate_slots=slots,
         judge_slots=slots,
-        judge=_evaluation_judge_response(judge),
+        judge=evaluation_judge_response(judge),
         max_cost_usd=Decimal(request.max_cost_usd) if request.max_cost_usd is not None else None,
         **await _monthly_budget_fields(current_user),
     )
@@ -2625,7 +2546,7 @@ async def get_evaluation_run_report(
 ) -> EvaluationRunReportResponse:
     run = await require_tenant_evaluation_run(run_id, current_user)
     report = (await EvaluationRunService.get_reports([run]))[run.id]
-    return _evaluation_run_report_response(report, await _run_budget_response(run, current_user.tenant_name))
+    return evaluation_run_report_response(report, await _run_budget_response(run, current_user.tenant_name))
 
 
 @router.post("/{agent_id}/chat")

@@ -10,11 +10,12 @@ from unittest.mock import AsyncMock
 from fastapi import HTTPException
 import pytest
 
-from app import agent_lab_sessions
+from app import agent_lab_sessions, candidate_config
 from app.endpoints import agent_lab
 from framework.database.base import ConversationData, ConversationPartData
 from framework.llm.model_registry import get_code_model_spec
-from framework.models.agent_lab_recommendations import AgentLabEffectiveConfig, AgentLabFeedback
+from framework.models.agent_lab_recommendations import AgentLabFeedback
+from framework.models.candidate_config_overrides import CandidateConfigOverrides
 from framework.services.agent_lab_recommendations import MAX_RECOMMENDATION_EVIDENCE_CHARS
 from framework.services.agent_lab_resource_reads import AgentLabResourceCatalog
 from framework.services.tool_service import ToolData
@@ -83,7 +84,7 @@ def resource_read_boundary(monkeypatch):
         return [tool for tool in await agent_lab.ToolService.list_tools(include_system=True) if tool.id in tool_ids]
 
     monkeypatch.setattr(agent_lab, "get_agent_lab_resource_options", options)
-    monkeypatch.setattr(agent_lab, "get_agent_lab_available_resource_ids", ids)
+    monkeypatch.setattr(candidate_config, "get_agent_lab_available_resource_ids", ids)
     monkeypatch.setattr(agent_lab.ToolService, "list_tools_by_ids", tools)
 
 
@@ -229,6 +230,7 @@ def _install_evidence_sources(
     monkeypatch.setattr(agent_lab.ConversationService, "get_conversation_parts", get_parts)
     monkeypatch.setattr(agent_lab, "require_conversation_access", require_access)
     monkeypatch.setattr(agent_lab, "get_active_agent_tool_assignments", get_assignments)
+    monkeypatch.setattr("app.candidate_config.get_active_agent_tool_assignments", get_assignments)
     monkeypatch.setattr(agent_lab, "get_conversation_trace", get_trace)
     monkeypatch.setattr(agent_lab.ExecutionService, "get_conversation_metrics", get_execution_metrics)
     monkeypatch.setattr(agent_lab, "get_prompt_config_service", AsyncMock(return_value=FakePromptConfigService()))
@@ -725,7 +727,7 @@ async def test_model_recommendation_override_preserves_inherited_format_when_ten
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
     )
     monkeypatch.setattr(
-        "app.endpoints.agent_lab.runtime_resource_catalog",
+        "app.candidate_config.runtime_resource_catalog",
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
     )
     monkeypatch.setattr(
@@ -772,12 +774,13 @@ async def test_model_recommendation_override_preserves_inherited_format_when_ten
         assert kwargs["require_json_schema"] is (format_type == "json_schema")
         return SimpleNamespace(model=target_model, policy=SimpleNamespace(mode="platform"))
 
-    monkeypatch.setattr(agent_lab, "resolve_tenant_model", resolve_model)
+    monkeypatch.setattr(candidate_config, "resolve_tenant_model", resolve_model)
     monkeypatch.setattr(agent_lab.ToolService, "list_tools", AsyncMock(return_value=[]))
     monkeypatch.setattr(agent_lab, "get_active_agent_tool_assignments", AsyncMock(return_value={}))
+    monkeypatch.setattr("app.candidate_config.get_active_agent_tool_assignments", AsyncMock(return_value={}))
 
-    resolved = await agent_lab._resolve_agent_lab_effective_config(
-        AgentLabEffectiveConfig(
+    resolved = await agent_lab.resolve_candidate_overrides(
+        CandidateConfigOverrides(
             runtime_overrides={
                 "model": "openai/gpt-5.4",
                 "response_format": None,
@@ -796,9 +799,10 @@ async def test_model_recommendation_override_preserves_inherited_format_when_ten
         },
     )
 
-    assert resolved.runtime_overrides["model"] == target_model
-    assert resolved.runtime_overrides["reasoning"] == {"mode": "effort", "effort": "high"}
-    assert "reasoning_effort" not in resolved.runtime_overrides
+    runtime = resolved.runtime_values()
+    assert runtime["model"] == target_model
+    assert runtime["reasoning"] == {"mode": "effort", "effort": "high"}
+    assert "reasoning_effort" not in runtime
 
 
 async def test_recommendation_resources_require_exact_assigned_ids(monkeypatch):
@@ -809,7 +813,7 @@ async def test_recommendation_resources_require_exact_assigned_ids(monkeypatch):
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[SimpleNamespace(id="skill-1")], artifacts=[])),
     )
     monkeypatch.setattr(
-        "app.endpoints.agent_lab.runtime_resource_catalog",
+        "app.candidate_config.runtime_resource_catalog",
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[SimpleNamespace(id="skill-1")], artifacts=[])),
     )
     monkeypatch.setattr(
@@ -836,21 +840,21 @@ async def test_recommendation_resources_require_exact_assigned_ids(monkeypatch):
     async def resolve_model(*_args, **_kwargs):
         return SimpleNamespace(model="openai/gpt-5.4", policy=SimpleNamespace(mode="platform"))
 
-    monkeypatch.setattr(agent_lab, "resolve_tenant_model", resolve_model)
+    monkeypatch.setattr(candidate_config, "resolve_tenant_model", resolve_model)
     monkeypatch.setattr(
         agent_lab.ToolService,
         "list_tools",
         AsyncMock(return_value=[ToolData(id="tool-1", name="Search", description=None, function_code=None)]),
     )
     monkeypatch.setattr(
-        agent_lab,
+        candidate_config,
         "get_active_agent_tool_assignments",
         AsyncMock(return_value={"agent-1": SimpleNamespace(tool_ids=["tool-1"])}),
     )
 
     with pytest.raises(HTTPException, match="unknown skills"):
-        await agent_lab._resolve_agent_lab_effective_config(
-            AgentLabEffectiveConfig(skills=["Grounding"]),
+        await agent_lab.resolve_candidate_overrides(
+            CandidateConfigOverrides(skills=["Grounding"]),
             db=FakeDb(),
             agent_id="agent-1",
             tenant_id="tenant-1",
@@ -866,7 +870,7 @@ async def test_prompt_block_resolution_preserves_optional_fields_for_change_cont
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
     )
     monkeypatch.setattr(
-        "app.endpoints.agent_lab.runtime_resource_catalog",
+        "app.candidate_config.runtime_resource_catalog",
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
     )
     monkeypatch.setattr(
@@ -891,16 +895,17 @@ async def test_prompt_block_resolution_preserves_optional_fields_for_change_cont
             return []
 
     monkeypatch.setattr(
-        agent_lab,
+        candidate_config,
         "resolve_tenant_model",
         AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4", policy=SimpleNamespace(mode="platform"))),
     )
-    monkeypatch.setattr(agent_lab, "build_llm_config", lambda config, **_kwargs: config)
+    monkeypatch.setattr(candidate_config, "build_llm_config", lambda config, **_kwargs: config)
     monkeypatch.setattr(agent_lab.ToolService, "list_tools", AsyncMock(return_value=[]))
     monkeypatch.setattr(agent_lab, "get_active_agent_tool_assignments", AsyncMock(return_value={}))
+    monkeypatch.setattr("app.candidate_config.get_active_agent_tool_assignments", AsyncMock(return_value={}))
 
-    resolved = await agent_lab._resolve_agent_lab_effective_config(
-        AgentLabEffectiveConfig(
+    resolved = await agent_lab.resolve_candidate_overrides(
+        CandidateConfigOverrides(
             prompt_blocks=[
                 {
                     "name": "evidence_tightening",
@@ -922,7 +927,7 @@ async def test_prompt_block_resolution_preserves_optional_fields_for_change_cont
         principal=_test_principal(),
     )
 
-    assert resolved.prompt_blocks == [
+    assert resolved.resource_values()["prompt_blocks"] == [
         {
             "name": "evidence_tightening",
             "description": "Use only confirmed evidence.",

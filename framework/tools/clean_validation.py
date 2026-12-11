@@ -625,10 +625,10 @@ def validate_parameters_clean(args: dict[str, Any], param_model: type[BaseModel]
 
         error_summary = "; ".join(error_messages)
 
-        # Create LLM-friendly error message
-        llm_message = f"""Parameter validation failed for tool '{tool_name}':
-
-{error_summary}
+        llm_message = f"Parameter validation failed for tool '{tool_name}':\n\n{error_summary}"
+        # The parameter lists only help when a name is missing or unknown; for a bad value they suggest a naming fault.
+        if any(detail["error_type"] in {"missing", "extra_forbidden"} for detail in error_details):
+            llm_message += f"""
 
 Required parameters: {error_context["required_fields"]}
 Optional parameters: {error_context["optional_fields"]}

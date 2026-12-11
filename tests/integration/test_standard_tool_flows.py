@@ -857,8 +857,9 @@ async def test_unsaved_artifact_preview_composes_the_real_catalog_without_writin
 async def test_agent_lab_accepts_derived_resource_ids_and_rejects_incomplete_run_scopes(custom_agent, monkeypatch):
     from fastapi import HTTPException
 
+    from app import candidate_config
     from app.endpoints import agent_lab
-    from app.endpoints.agent_lab import AgentLabEffectiveConfig
+    from framework.models.candidate_config_overrides import CandidateConfigOverrides
     from framework.services.runtime_resource_catalog import runtime_resource_catalog
     from framework.services.tool_service import ToolService
 
@@ -872,13 +873,13 @@ async def test_agent_lab_accepts_derived_resource_ids_and_rejects_incomplete_run
     async def resolve_model(*_args, **_kwargs):
         return SimpleNamespace(model="openai/gpt-5.4-mini", policy=SimpleNamespace(mode="platform"))
 
-    monkeypatch.setattr(agent_lab, "resolve_tenant_model", resolve_model)
-    config = AgentLabEffectiveConfig(
+    monkeypatch.setattr(candidate_config, "resolve_tenant_model", resolve_model)
+    config = CandidateConfigOverrides(
         skills=[skill.id for skill in resources.skills],
         artifacts=[artifact.id for artifact in resources.artifacts],
         runtime_overrides={"model": "openai/gpt-5.4-mini"},
     )
-    resolved = await agent_lab._resolve_agent_lab_effective_config(
+    resolved = await agent_lab.resolve_candidate_overrides(
         config,
         db=db,
         agent_id=agent._db_agent_id,
@@ -888,7 +889,7 @@ async def test_agent_lab_accepts_derived_resource_ids_and_rejects_incomplete_run
     assert resolved.skills == config.skills
     assert resolved.artifacts == config.artifacts
     with pytest.raises(HTTPException) as error:
-        await agent_lab._resolve_agent_lab_effective_config(
+        await agent_lab.resolve_candidate_overrides(
             config.model_copy(update={"artifacts": []}),
             db=db,
             agent_id=agent._db_agent_id,
@@ -906,9 +907,10 @@ async def test_agent_lab_accepts_derived_resource_ids_and_rejects_incomplete_run
 async def test_independent_resources_reject_tool_scopes_missing_prerequisites(custom_agent, monkeypatch, kind, name):
     from fastapi import HTTPException
 
+    from app import candidate_config
     from app.endpoints import agent_lab
-    from app.endpoints.agent_lab import AgentLabEffectiveConfig
     from framework.artifacts.defaults import artifact_id_for
+    from framework.models.candidate_config_overrides import CandidateConfigOverrides
     from framework.services.agent_resource_tool_requirements import attach_agent_resource_with_required_tools
     from framework.services.runtime_resource_catalog import runtime_resource_catalog
     from framework.skills.defaults import skill_id_for
@@ -938,10 +940,10 @@ async def test_independent_resources_reject_tool_scopes_missing_prerequisites(cu
     async def resolve_model(*_args, **_kwargs):
         return SimpleNamespace(model="openai/gpt-5.4-mini", policy=SimpleNamespace(mode="platform"))
 
-    monkeypatch.setattr(agent_lab, "resolve_tenant_model", resolve_model)
+    monkeypatch.setattr(candidate_config, "resolve_tenant_model", resolve_model)
     with pytest.raises(HTTPException) as error:
-        await agent_lab._resolve_agent_lab_effective_config(
-            AgentLabEffectiveConfig(
+        await agent_lab.resolve_candidate_overrides(
+            CandidateConfigOverrides(
                 selected_tools=[],
                 artifacts=[resource_id] if kind == "artifact" else None,
                 skills=[resource_id] if kind == "skill" else None,

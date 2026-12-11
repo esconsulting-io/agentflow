@@ -30,7 +30,7 @@ from dataclasses import dataclass, field, fields, replace
 import inspect
 import re
 import time
-from typing import TYPE_CHECKING, Any, Literal, cast, get_args
+from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast, get_args
 
 from framework.content_sources import ContentSource
 from framework.context.tool_context import (
@@ -67,6 +67,8 @@ if TYPE_CHECKING:
     from framework.database.base import PromptBlockDefinition
 
 logger = get_logger()
+
+BlockValueT = TypeVar("BlockValueT")
 
 Category = Literal["core", "capabilities", "context"]
 PromptMessage = Literal["system", "user"]
@@ -624,6 +626,10 @@ class PromptBlockRegistry:
         """Allow configured text, but require dynamic builders to declare evaluation support."""
         reg = self._blocks.get(name)
         return reg is None or reg.builder is None or reg.supports_evaluation
+
+    def evaluation_enabled(self, blocks: Mapping[str, BlockValueT]) -> dict[str, BlockValueT]:
+        """Keep the named blocks an evaluation may render."""
+        return {name: value for name, value in blocks.items() if self.is_evaluation_enabled(name)}
 
     @staticmethod
     def _validate_cache_context_value(value: str | None, field_name: str) -> str | None:

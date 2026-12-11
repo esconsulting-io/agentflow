@@ -104,7 +104,7 @@ async def run_again_configurations(
                 model_id=candidate.model_id,
                 reasoning=candidate.reasoning,
                 request_overrides=original.request_overrides if original is not None else None,
-                label=original.label if original is not None else None,
+                label=candidate.label if candidate.label is not None or original is None else original.label,
             )
         )
         if source_link is not None:

@@ -389,6 +389,31 @@ def project_prompt_block_ids(
     return projected
 
 
+def append_prompt_block_ids(items: list[PromptBlockCatalogItem], block_ids: list[str], added: set[str]) -> list[str]:
+    """Add blocks to a saved composition after the selected blocks of their slot, keeping the saved order.
+
+    A run places request-supplied blocks after the agent's configured ones, so a saved addition renders where it
+    was tested. Several additions follow catalog order. ``project_prompt_block_ids`` refuses ids outside the catalog.
+    """
+    slot_start: dict[str, int] = {}
+    for index, item in enumerate(items):
+        slot_start.setdefault(item.slot_id, index)
+    starts = {item.id: slot_start[item.slot_id] for item in items}
+    composed = list(block_ids)
+    for item in items:
+        if item.id in added:
+            insert_at = max(
+                (
+                    position + 1
+                    for position, block_id in enumerate(composed)
+                    if starts.get(block_id, len(items)) <= starts[item.id]
+                ),
+                default=0,
+            )
+            composed.insert(insert_at, item.id)
+    return composed
+
+
 def default_prompt_block_ids(items: list[PromptBlockCatalogItem], *, agent_name: str) -> list[str]:
     """Return the neutral composition plus the registered blocks meant for this agent.
 
@@ -516,6 +541,7 @@ __all__ = [
     "assign_prompt_block_slots",
     "build_agent_prompt_block_catalog",
     "build_prompt_block_catalog",
+    "append_prompt_block_ids",
     "default_prompt_block_ids",
     "project_prompt_block_ids",
     "prompt_block_snapshots",

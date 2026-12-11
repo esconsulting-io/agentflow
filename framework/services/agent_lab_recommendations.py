@@ -41,7 +41,6 @@ from framework.models.agent_lab_recommendations import (
     AgentLabAutoState,
     AgentLabChangeExplanation,
     AgentLabConfigChange,
-    AgentLabEffectiveConfig,
     AgentLabEvidenceMessage,
     AgentLabEvidenceSnapshot,
     AgentLabFeedback,
@@ -51,7 +50,7 @@ from framework.models.agent_lab_recommendations import (
     AgentLabRecommendationResult,
     agent_lab_proposal_title,
 )
-from framework.models.inline_prompt_block import InlinePromptBlock
+from framework.models.candidate_config_overrides import CandidateConfigOverrides
 from framework.observability.usage_context import LLMUsageContext
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.system_context import named_context_block
@@ -536,19 +535,20 @@ def _response_text(response: Any) -> str:
     return content
 
 
-def _analyst_effective_config(value: Any) -> AgentLabEffectiveConfig:
+def _analyst_effective_config(value: Any) -> CandidateConfigOverrides:
     """The analyst's effective config, with its ``reasoning`` effort choice as the ``ReasoningConfig`` payload.
 
     The analyst picks reasoning as one effort value from the selected model's supported efforts; null inherits.
     """
-    config = AgentLabEffectiveConfig.model_validate(value)
-    effort = config.runtime_overrides.get("reasoning")
-    if effort is None:
-        return config
+    runtime = value.get("runtime_overrides") if isinstance(value, dict) else None
+    if not isinstance(value, dict) or not isinstance(runtime, dict) or runtime.get("reasoning") is None:
+        return CandidateConfigOverrides.model_validate(value)
+    effort = runtime["reasoning"]
     if not isinstance(effort, str):
         raise ValueError("The analyst's reasoning choice must be an effort value or null")
-    reasoning = ReasoningConfig.from_effort(effort).model_dump(mode="json", exclude_none=True)
-    return config.model_copy(update={"runtime_overrides": {**config.runtime_overrides, "reasoning": reasoning}})
+    return CandidateConfigOverrides.model_validate(
+        {**value, "runtime_overrides": {**runtime, "reasoning": ReasoningConfig.from_effort(effort)}}
+    )
 
 
 _LIST_AGENT_LAB_CHANGE_EXPLANATION_ADAPTER = TypeAdapter(list[AgentLabChangeExplanation])
@@ -568,7 +568,7 @@ def _compile_analyst_result(content: str) -> AgentLabRecommendationResult:
         changes = []
         for explanation in explanations:
             path = explanation.path.value
-            value = config.runtime_overrides.get(path) if path in LLM_CONFIG_KEYS else getattr(config, path)
+            value = config.runtime_values().get(path) if path in LLM_CONFIG_KEYS else config.resource_values()[path]
             if value is None:
                 raise ValueError(
                     f"{path} inherits its saved setting. Remove it from changes or provide an explicit supported value."
@@ -580,12 +580,10 @@ def _compile_analyst_result(content: str) -> AgentLabRecommendationResult:
     return AgentLabRecommendationResult.model_validate({**payload, "proposals": compiled})
 
 
-def validate_recommendation_configuration(config: AgentLabEffectiveConfig, snapshot: AgentLabEvidenceSnapshot) -> None:
+def validate_recommendation_configuration(config: CandidateConfigOverrides, snapshot: AgentLabEvidenceSnapshot) -> None:
     """Reject unrunnable analyst output before publishing it as a recommendation."""
-    for block in config.prompt_blocks or []:
-        InlinePromptBlock.model_validate(block)
     baseline = dict(snapshot.current_agent_config.get("llm_config", {}))
-    changes = {key: value for key, value in config.runtime_overrides.items() if value is not None}
+    changes = {key: value for key, value in config.runtime_values().items() if value is not None}
     merged = {
         key: value for key, value in merge_inherited_llm_config(baseline, changes).items() if key in LLM_CONFIG_KEYS
     }

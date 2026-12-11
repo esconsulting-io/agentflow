@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 import re
 from typing import Annotated, Any, TypeGuard
 
-from pydantic import Field
+from pydantic import Field, ValidationError
 
 from framework.exceptions import ToolError
 
@@ -25,6 +26,26 @@ ResearchDomain = Annotated[
     ),
 ]
 _DOMAIN_RE = re.compile(DOMAIN_PATTERN)
+
+
+def validation_error_path(loc: Sequence[int | str]) -> str:
+    """A field location as ``candidates[1].overrides.prompt_blocks[0].body``."""
+    path = ""
+    for part in loc:
+        path += f"[{part}]" if isinstance(part, int) else f".{part}" if path else part
+    return path
+
+
+def validation_error_summary(
+    errors: Sequence[Mapping[str, Any]] | ValidationError, *, prefix: Sequence[int | str] = ()
+) -> str:
+    """Every field error as ``path: message``, joined with ``; ``, without the submitted values."""
+    details: Sequence[Mapping[str, Any]] = (
+        errors.errors(include_input=False, include_url=False) if isinstance(errors, ValidationError) else errors
+    )
+    return "; ".join(
+        f"{validation_error_path((*prefix, *error['loc'])) or '(root)'}: {error['msg']}" for error in details
+    )
 
 
 def require_domain(value: Any, *, field_name: str = "domain") -> str:

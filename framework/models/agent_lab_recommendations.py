@@ -5,9 +5,10 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from framework.llm.reasoning import ReasoningConfig
+from framework.models.candidate_config_overrides import CandidateConfigOverrides, prompt_block_value
 
 
 class AgentLabChangePath(StrEnum):
@@ -105,41 +106,8 @@ def agent_lab_proposal_title(changes: list[AgentLabConfigChange]) -> str:
     return title if len(title) <= 160 else f"Update {len(changes)} configuration settings"
 
 
-def _prompt_block_value(value: Any) -> dict[str, Any]:
-    if not isinstance(value, dict):
-        raise ValueError("prompt block changes must contain objects")
-    return {key: item for key, item in value.items() if item is not None}
-
-
 def _reasoning_value(value: Any) -> dict[str, Any]:
     return ReasoningConfig.model_validate(value).model_dump(mode="json", exclude_none=True)
-
-
-class AgentLabEffectiveConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    runtime_overrides: dict[str, Any] = Field(default_factory=dict, max_length=16)
-    selected_tools: list[str] | None = Field(default=None, max_length=100)
-    skills: list[str] | None = Field(default=None, max_length=100)
-    artifacts: list[str] | None = Field(default=None, max_length=100)
-    prompt_blocks: list[dict[str, Any]] | None = Field(default=None, max_length=50)
-    prompt_block_removals: list[str] | None = Field(default=None, max_length=100)
-
-    @field_validator("prompt_blocks")
-    @classmethod
-    def canonicalize_prompt_blocks(cls, value: list[dict[str, Any]] | None) -> list[dict[str, Any]] | None:
-        if value is None:
-            return None
-        return [_prompt_block_value(block) for block in value]
-
-    @field_validator("prompt_block_removals")
-    @classmethod
-    def validate_prompt_block_removals(cls, value: list[str] | None) -> list[str] | None:
-        if value is None:
-            return None
-        if len(value) != len(set(value)):
-            raise ValueError("prompt block removals must be unique")
-        return value
 
 
 class AgentLabProposal(BaseModel):
@@ -149,43 +117,31 @@ class AgentLabProposal(BaseModel):
     title: str = Field(min_length=1, max_length=160)
     hypothesis: str = Field(min_length=1, max_length=4000)
     changes: list[AgentLabConfigChange] = Field(min_length=1, max_length=20)
-    effective_config: AgentLabEffectiveConfig
+    effective_config: CandidateConfigOverrides
     expected_tradeoffs: str = Field(min_length=1, max_length=2000)
 
     @model_validator(mode="after")
     def validate_change_paths(self) -> AgentLabProposal:
         # A reasoning value is held as its ``ReasoningConfig`` payload without unset fields, so a client that
         # spells the unset fields as null still matches the effective config.
-        runtime_overrides = self.effective_config.runtime_overrides
-        if runtime_overrides.get("reasoning") is not None:
-            runtime_overrides["reasoning"] = _reasoning_value(runtime_overrides["reasoning"])
+        runtime_values = self.effective_config.runtime_values()
+        resource_values = self.effective_config.resource_values()
         for change in self.changes:
             if change.path == AgentLabChangePath.REASONING:
                 change.value = _reasoning_value(change.value)
         if len({change.path for change in self.changes}) != len(self.changes):
             raise ValueError("each proposal change path must be unique")
-        configured_paths = set(self.effective_config.runtime_overrides)
-        configured_paths.update(
-            path.value
-            for path in (
-                AgentLabChangePath.SELECTED_TOOLS,
-                AgentLabChangePath.SKILLS,
-                AgentLabChangePath.ARTIFACTS,
-                AgentLabChangePath.PROMPT_BLOCKS,
-                AgentLabChangePath.PROMPT_BLOCK_REMOVALS,
-            )
-            if getattr(self.effective_config, path.value) is not None
-        )
+        configured_paths = set(runtime_values) | {path for path, value in resource_values.items() if value is not None}
         missing_paths = [change.path.value for change in self.changes if change.path.value not in configured_paths]
         if missing_paths:
             raise ValueError(f"proposal changes missing from effective_config: {missing_paths}")
         for change in self.changes:
             if change.path == AgentLabChangePath.PROMPT_BLOCKS and isinstance(change.value, list):
-                change.value = [_prompt_block_value(block) for block in change.value]
-            if change.path.value in self.effective_config.runtime_overrides:
-                effective_value = self.effective_config.runtime_overrides[change.path.value]
+                change.value = [prompt_block_value(block) for block in change.value]
+            if change.path.value in runtime_values:
+                effective_value = runtime_values[change.path.value]
             else:
-                effective_value = getattr(self.effective_config, change.path.value, None)
+                effective_value = resource_values.get(change.path.value)
             if change.value != effective_value:
                 raise ValueError(f"proposal change value for '{change.path.value}' must match effective_config")
         # Derive headings on read too: persisted analyst titles may promise a capability the changes never enabled.

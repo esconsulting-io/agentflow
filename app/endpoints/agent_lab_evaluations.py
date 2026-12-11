@@ -11,22 +11,22 @@ from starlette.requests import Request
 from app import agent_lab_sessions
 from app.api_errors import ApiError
 from app.authorization import TENANT_ADMIN, authorize
+from app.candidate_config import candidate_execution, load_candidate_resolution_context, resolve_candidate_overrides
 from app.endpoints import agent_lab as lab, evals
 from app.endpoints.execution_principal import get_execution_principal
-from app.endpoints.shared import AgentRuntimeOverrides, BaseAgentRequest
+from app.endpoints.shared import AgentRuntimeOverrides
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.database.base import AGENT_TEXT_PART_TYPE, is_user_visible_part
 from framework.database.connection import get_database
 from framework.error_codes import ErrorCode
 from framework.evals.datasets import EvaluationQuestionInput
 from framework.evals.judge_contract import EvaluationJudgeContract
-from framework.evals.run_requests import EvaluationCandidateCreateRequest, EvaluationJudgeCreateRequest
+from framework.evals.run_requests import EvaluationJudgeCreateRequest
 from framework.llm.llm_config import merge_inherited_llm_config
 from framework.llm.reasoning import (
     ReasoningConfig,
-    configured_llm_reasoning,
 )
-from framework.models.agent_lab_recommendations import AgentLabEffectiveConfig
+from framework.models.candidate_config_overrides import CandidateConfigOverrides
 from framework.models.evaluation_configuration import EvaluationAgentConfiguration
 from framework.models.evaluation_lab import EvaluationLabRunLink, EvaluationLabSource
 from framework.services.conversation_service import ConversationService
@@ -151,49 +151,20 @@ async def _snapshot_parameters(
 
 
 def _execution_config(source: EvaluationLabSource, response: Any) -> tuple[str, ReasoningConfig, dict[str, Any]]:
-    effective = response.effective_config if response.effective_config is not None else AgentLabEffectiveConfig()
+    effective = response.effective_config if response.effective_config is not None else CandidateConfigOverrides()
     changes = {
         **(response.runtime_overrides.model_dump(exclude_none=True) if response.runtime_overrides is not None else {}),
-        **effective.runtime_overrides,
+        **effective.runtime_values(),
     }
     merged = merge_inherited_llm_config(source.runtime_overrides, changes)
     model = merged.get("model")
     if isinstance(model, str):
         evals.require_recorded_model_in_catalog(model)
-    runtime = AgentRuntimeOverrides.model_validate(merged)
-    values = runtime.model_dump(mode="json", exclude_none=True)
-    reasoning = configured_llm_reasoning(values)
-    if runtime.model is None or reasoning is None:
-        raise ApiError(
-            409,
-            ErrorCode.AGENT_LAB_MODEL_SETTINGS_REQUIRED,
-            "The proposed model and reasoning settings must be explicit",
-        )
-    EvaluationCandidateCreateRequest(model_id=runtime.model, reasoning=reasoning)
-    overrides = merge_inherited_llm_config(
-        source.request_overrides,
-        runtime.model_dump(mode="json", exclude_none=True, exclude={"reasoning"}),
+    return candidate_execution(
+        AgentRuntimeOverrides.model_validate(merged),
+        effective,
+        inherited_request_overrides=source.request_overrides,
     )
-    overrides.pop("model")
-    for field in ("selected_tools", "skills", "artifacts", "prompt_blocks", "prompt_block_removals"):
-        value = getattr(effective, field)
-        if value is not None:
-            overrides[field] = (
-                [*source.request_overrides.get(field, []), *value]
-                if field in {"prompt_blocks", "prompt_block_removals"}
-                else value
-            )
-    # Validate the exact dispatch shape before persisting a queued attempt.
-    BaseAgentRequest.model_validate(
-        {
-            **overrides,
-            "message": "validation",
-            "message_id": "validation",
-            "model": runtime.model,
-            "reasoning": reasoning,
-        }
-    )
-    return runtime.model, reasoning, overrides
 
 
 @router.post("/evals/runs/{run_id}/attempts/{attempt_id}/lab", response_model=lab.AgentLabSession, status_code=201)
@@ -401,7 +372,7 @@ async def evaluate_lab_configurations(
     }
     models = []
     db = await get_database()
-    resolution_context = await lab._load_agent_lab_resolution_context(db, payload["source_seed"]["source_agent_id"])
+    resolution_context = await load_candidate_resolution_context(db, payload["source_seed"]["source_agent_id"])
     for candidate_id in request.candidate_ids:
         candidate, response = candidates.get(candidate_id), responses.get(candidate_id)
         if candidate is None or response is None or response.observed:
@@ -417,7 +388,7 @@ async def evaluate_lab_configurations(
                 "Eval improvements must use configurations of the original agent",
             )
         if response.effective_config is not None:
-            resolved = await lab._resolve_agent_lab_effective_config(
+            resolved = await resolve_candidate_overrides(
                 response.effective_config,
                 db=db,
                 agent_id=candidate.agent_id,

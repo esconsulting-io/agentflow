@@ -64,7 +64,7 @@ def comparison(monkeypatch):
     monkeypatch.setattr(direct.evals, "require_tenant_evaluation_run", AsyncMock(return_value=run))
     monkeypatch.setattr(direct.EvaluationRunService, "get_agent_configuration", AsyncMock(return_value=snapshot))
     guard = AsyncMock()
-    monkeypatch.setattr(direct, "require_configuration_fingerprint", guard)
+    monkeypatch.setattr(direct, "require_person_editable_configuration", guard)
     create_agent = AsyncMock(
         return_value=direct.lab.AgentLabPromotedAgent(
             agent_id="new-agent", name="Improved", description="Original description"
@@ -103,8 +103,8 @@ def test_direct_adoption_binds_selected_model_resources_and_saved_source(compari
     assert call["tested_runtime"]["reasoning"] == {"mode": "effort", "effort": "low"}
     assert call["effective_config"].selected_tools == []
     assert call["creation_metadata"] == {"evaluation_origin": {"run_id": "source-run", "candidate_position": 1}}
-    comparison.guard.assert_awaited_once_with("source-agent", comparison.principal.user_id, "a" * 64, snapshot=True)
-    assert call["fingerprint_snapshot"] is True
+    comparison.guard.assert_awaited_once_with("source-agent", comparison.principal.user_id, {"authored": "original"})
+    assert call["recorded_definition"] == {"authored": "original"}
     assert comparison.snapshot == before
 
 
@@ -114,7 +114,9 @@ def test_direct_adoption_rejects_unverified_or_changed_evidence_without_creating
     if failure == "legacy":
         monkeypatch.setattr(direct.EvaluationRunService, "get_agent_configuration", AsyncMock(return_value=None))
     elif failure == "drift":
-        comparison.guard.side_effect = ValueError("The agent or its assigned resources changed")
+        comparison.guard.side_effect = direct.EvaluationConfigurationConflict(
+            "The agent or its assigned resources changed"
+        )
     elif failure == "failed":
         selected.status = "failed"
     elif failure == "unjudged":

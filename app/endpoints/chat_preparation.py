@@ -71,8 +71,9 @@ from framework.execution.attachments import attached_document, build_user_conten
 from framework.execution.request_preparation import (
     _prompt_config_for_agent,
     build_request_context,
+    compose_candidate_blocks,
     fetch_user_profile,
-    load_prompt_configs,
+    load_turn_prompt_configs,
     render_local_date_context,
 )
 from framework.execution.runtime_context import RuntimeContext, StoredSystemPrompt
@@ -1453,6 +1454,11 @@ async def prepare_agent_chat_run(
     is_evaluation = eval_environment is not None or origin_type == EXPERIMENT_ORIGIN_TYPE
     if skill_preview is not None and (not is_evaluation or skill_preview.agent_id != agent_db_id):
         raise ValueError("Skill preview source requires its accepted evaluation agent")
+    # An evaluated candidate's system blocks render as the saved agent would; other blocks stay request additions.
+    evaluated_blocks = await prompt_block_payloads_for_principal(
+        request.prompt_blocks if is_evaluation else None, current_principal=current_user
+    )
+    composed_blocks = [block for block in evaluated_blocks if block.message == "system"]
     timezone_resolution_started_at = time.perf_counter()
     settings_service = await get_settings_service()
     user_timezone = (
@@ -1781,9 +1787,12 @@ async def prepare_agent_chat_run(
     )
     prompt_configs_task = create_preparation_task(
         "prompt_configs",
-        load_prompt_configs(None if is_evaluation else current_user.user_id),
+        load_turn_prompt_configs(None if is_evaluation else current_user.user_id, agent, request.prompt_block_removals),
     )
 
+    prompt_state_task = create_preparation_task(
+        "prompt_state", compose_candidate_blocks(agent, prompt_configs_task, all_db_prompt_blocks_task, composed_blocks)
+    )
     authoring_block = settings_authoring_block(conversation)
     # Older Settings clients supply the same named block with client-version-specific instructions.
     request_blocks = [
@@ -1809,6 +1818,7 @@ async def prepare_agent_chat_run(
         withdrawal_revision = await core_memory_withdrawal_revision(
             user_id=current_user.user_id, agent_id=agent._db_agent_id, policy=memory_policy
         )
+        # The saved configuration alone, so a bare wake finds this prompt; request_scope covers the composed blocks.
         loaded_configs, loaded_rows = await asyncio.gather(prompt_configs_task, all_db_prompt_blocks_task)
         configuration_digest = prompt_configuration_digest(
             agent, prompt_config=_prompt_config_for_agent(loaded_configs, agent), db_prompt_blocks=loaded_rows
@@ -1830,9 +1840,7 @@ async def prepare_agent_chat_run(
     stored_system_prompt_task = create_preparation_task("stored_system_prompt", _load_stored_system_prompt())
 
     async def _build_prompt_block_sources_after_dependencies() -> tuple[Any, list[PromptBlockDefinition]]:
-        loaded_prompt_configs, loaded_db_prompt_blocks = await asyncio.gather(
-            prompt_configs_task, all_db_prompt_blocks_task
-        )
+        loaded_prompt_configs, loaded_db_prompt_blocks = await prompt_state_task
         # Goal mode adds the goal skill and its dependencies to the catalog blocks, and artifact-gated blocks
         # (available_skills, available_artifacts) read this run's resource composition; bind both here, in the
         # task that builds the blocks, from the same goal read the system-prompt scope uses.
@@ -1872,8 +1880,7 @@ async def prepare_agent_chat_run(
     prompt_blocks_task = create_preparation_task("prompt_blocks", _build_prompt_block_sources_after_dependencies())
     fixed_tasks = [
         *pre_llm_tasks,
-        prompt_configs_task,
-        all_db_prompt_blocks_task,
+        prompt_state_task,
         prompt_blocks_task,
         seq_reservation_task,
     ]
@@ -1882,8 +1889,7 @@ async def prepare_agent_chat_run(
         conv_history_result,
         file_contents,
         context_resolution,
-        prompt_configs,
-        all_db_prompt_blocks,
+        (prompt_configs, all_db_prompt_blocks),
         prompt_block_sources,
         _reserved_seq,
     ) = [result for task, result in zip(fixed_tasks, gathered, strict=False) if task is not kb_search_task]
@@ -2067,11 +2073,7 @@ async def prepare_agent_chat_run(
     # block owned by another agent replace this agent's saved body.
     raw_prompt_block_overrides = registered_prompt_block_overrides(db_prompt_blocks)
     if is_evaluation:
-        raw_prompt_block_overrides = {
-            name: override
-            for name, override in raw_prompt_block_overrides.items()
-            if prompt_block_registry.is_evaluation_enabled(name)
-        }
+        raw_prompt_block_overrides = prompt_block_registry.evaluation_enabled(raw_prompt_block_overrides)
     prompt_block_overrides = render_prompt_block_templates(
         raw_prompt_block_overrides,
         agent_name=agent.name,
@@ -2082,11 +2084,7 @@ async def prepare_agent_chat_run(
             if override.type == "dynamic" and override.body is not None:
                 context_blocks_snapshot[block_name] = override.body
         if is_evaluation:
-            context_blocks_snapshot = {
-                name: body
-                for name, body in context_blocks_snapshot.items()
-                if prompt_block_registry.is_evaluation_enabled(name)
-            }
+            context_blocks_snapshot = prompt_block_registry.evaluation_enabled(context_blocks_snapshot)
     if raw_prompt_block_overrides:
         # The context carries RAW template bodies: each consuming agent
         # (this root agent here, sub-agents in ``prepare_request_context``)
@@ -2100,7 +2098,9 @@ async def prepare_agent_chat_run(
             agent_name=agent.name,
             request_context=request_context,
         ),
-        *await prompt_block_payloads_for_principal(request_blocks, current_principal=current_user),
+        *await prompt_block_payloads_for_principal(
+            [block for block in request_blocks if block not in composed_blocks], current_principal=current_user
+        ),
     ]
     if authoring_block is not None:
         prompt_block_payloads.append(authoring_block)

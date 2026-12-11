@@ -12,7 +12,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import delete, event, text
 
-from framework.database.connection import parse_database_url
+from framework.database.connection import get_database, parse_database_url
 from framework.database.migration_models import (
     Agent,
     AgentArtifacts,
@@ -23,6 +23,7 @@ from framework.database.migration_models import (
     ArtifactModel,
     KnowledgeBaseModel,
     PromptBlock,
+    PromptConfig,
     SkillFile,
     SkillModel,
     ToolModel,
@@ -211,3 +212,94 @@ async def test_descendant_resource_edits_stop_continuation_without_operational_c
         if database.engine is not None:
             event.remove(database.engine.sync_engine, "before_cursor_execute", count_queries)
         await database.close()
+
+
+async def test_person_editable_comparison_ignores_deploy_owned_content_only(processing_tenant):
+    database = await get_database()
+    suffix = uuid4().hex[:12]
+    agent_id, child_id = f"editable-{suffix}", f"editable-child-{suffix}"
+    built_in_id = f"built-in-{suffix}"
+    ids = {f"{owner}_{kind}": uuid4() for owner in ("bundled", "tenant") for kind in ("skill", "artifact", "kb")}
+    async with database.async_session_factory() as session:
+        session.add(Agent(id=agent_id, name=agent_id, description="Root", is_system_agent=False))
+        session.add(Agent(id=child_id, name=child_id, description="Child", is_system_agent=False))
+        session.add(Agent(id=built_in_id, name=built_in_id, description="Built in", is_system_agent=True))
+        for owner in ("bundled", "tenant"):
+            bundled = owner == "bundled"
+            names = {"name": f"{owner}-{suffix}", "description": "V1"}
+            session.add(SkillModel(id=ids[f"{owner}_skill"], body="V1", is_system_skill=bundled, **names))
+            session.add(
+                ArtifactModel(
+                    id=ids[f"{owner}_artifact"],
+                    body="V1",
+                    label=owner,
+                    icon="sparkles",
+                    created_by_user_id=None if bundled else "test-user",
+                    **names,
+                )
+            )
+            session.add(
+                KnowledgeBaseModel(
+                    id=ids[f"{owner}_kb"],
+                    config={},
+                    extra_metadata={"managed_by": "system_kb"} if bundled else {},
+                    **names,
+                )
+            )
+        await session.flush()
+        for sub_agent_id in (child_id, built_in_id):
+            session.add(AgentSubagents(parent_id=agent_id, child_id=sub_agent_id))
+        for owner in ("bundled", "tenant"):
+            session.add(AgentSkills(agent_id=agent_id, skill_id=ids[f"{owner}_skill"]))
+            session.add(AgentArtifacts(agent_id=agent_id, artifact_id=ids[f"{owner}_artifact"]))
+            session.add(AgentKnowledgeBases(agent_id=agent_id, knowledge_base_id=ids[f"{owner}_kb"]))
+        for owner_id, source in (
+            (agent_id, "tenant_custom"),
+            (child_id, "system_default"),
+            (built_in_id, "system_default"),
+        ):
+            session.add(PromptConfig(agent_id=owner_id, block_ids=["soul"], configuration_source=source))
+            session.add(PromptBlock(name="soul", owner_agent_id=owner_id, description="V1", body="V1", agents=[]))
+        await session.flush()
+        recorded = (await integrity.capture_configuration(agent_id, "test-user", session=session)).definition
+
+        async def edit(table: str, column: str, where: str, value: str) -> None:
+            result = await session.execute(
+                text(f"UPDATE {table} SET {column} = '{value}' WHERE {where}")  # noqa: S608
+            )
+            assert result.rowcount == 1
+
+        for table, column, where in (
+            ("skills", "body", f"id = '{ids['bundled_skill']}'"),
+            ("artifacts", "body", f"id = '{ids['bundled_artifact']}'"),
+            ("knowledge_bases", "description", f"id = '{ids['bundled_kb']}'"),
+            ("agents", "voice", f"id = '{built_in_id}'"),
+            ("prompt_blocks", "body", f"owner_agent_id = '{built_in_id}'"),
+            ("prompt_configs", "block_ids", f"agent_id = '{built_in_id}'"),
+            ("prompt_blocks", "body", f"owner_agent_id = '{child_id}'"),
+        ):
+            await edit(table, column, where, '["deployed"]' if column == "block_ids" else "Deployed")
+        # Counters move with every write, an apply and its rollback included.
+        for table, where in (("agents", f"id = '{agent_id}'"), ("prompt_configs", f"agent_id = '{agent_id}'")):
+            await session.execute(text(f"UPDATE {table} SET revision = revision + 2 WHERE {where}"))  # noqa: S608
+        await integrity.require_person_editable_configuration(agent_id, "test-user", recorded, session=session)
+
+        for table, column, where, value in (
+            ("skills", "body", f"id = '{ids['tenant_skill']}'", "V2"),
+            ("skills", "available", f"id = '{ids['bundled_skill']}'", "false"),
+            ("artifacts", "body", f"id = '{ids['tenant_artifact']}'", "V2"),
+            ("knowledge_bases", "description", f"id = '{ids['tenant_kb']}'", "V2"),
+            ("agents", "description", f"id = '{agent_id}'", "V2"),
+            ("agents", "max_turns", f"id = '{child_id}'", "7"),
+            ("prompt_blocks", "body", f"owner_agent_id = '{agent_id}'", "V2"),
+            ("prompt_configs", "configuration_source", f"agent_id = '{child_id}'", "tenant_custom"),
+        ):
+            async with session.begin_nested() as edited:
+                await edit(table, column, where, value)
+                with pytest.raises(integrity.EvaluationConfigurationConflict, match="changed"):
+                    await integrity.require_person_editable_configuration(
+                        agent_id, "test-user", recorded, session=session
+                    )
+                await edited.rollback()
+        await integrity.require_person_editable_configuration(agent_id, "test-user", recorded, session=session)
+        await session.rollback()

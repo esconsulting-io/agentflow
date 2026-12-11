@@ -54,7 +54,7 @@ def build_stored_dispatch_request(
     runtime = response.runtime_overrides if response.runtime_overrides is not None else candidate.runtime_overrides
     config = runtime.model_dump(exclude_none=True) if runtime is not None else {}
     if response.effective_config is not None:
-        config.update(response.effective_config.runtime_overrides)
+        config.update(response.effective_config.runtime_values())
         config.update(response.effective_config.model_dump(exclude={"runtime_overrides"}, exclude_none=True))
     if not isinstance(prompt, str):
         raise ValueError("Missing stored prompt")

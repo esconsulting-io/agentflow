@@ -38,6 +38,62 @@ validation, including its model, reasoning and runtime overrides. Validation mus
 cover the full source question set with the original judge settings. Promotion
 uses the validated runtime settings rather than the source agent's current defaults.
 
+## Compare configurations in a run
+
+`POST /api/v1/evals/runs` candidates may test configuration changes directly, without a Lab session. Besides
+`model_id` and `reasoning`, a candidate takes an optional display `label` (unique within the run) and optional
+`overrides`, the same `CandidateConfigOverrides` contract Lab drafts use:
+
+```json
+{
+  "model_id": "openai/gpt-5.4-mini",
+  "reasoning": {"mode": "effort", "effort": "low"},
+  "label": "Narrow tools",
+  "overrides": {
+    "runtime_overrides": {"temperature": 0.2},
+    "selected_tools": ["<assigned tool id>"],
+    "skills": null,
+    "artifacts": null,
+    "prompt_blocks": [{"name": "concise_answers", "body": "Answer briefly.", "message": "system"}],
+    "prompt_block_removals": ["<composed block id>"]
+  }
+}
+```
+
+`runtime_overrides` holds per-call settings other than the model and reasoning. Tool, skill and artifact selections
+replace the agent's and may only name resources the agent already has; added prompt blocks need new names;
+removals must name blocks the agent composes. Create and preflight resolve overrides with the same validation Lab
+uses and reject anything else with 422. A candidate with `source_candidate_position` reuses that configuration
+and cannot also state overrides. Run reads list every position's `label` and `overrides` in `candidates`, and on
+each candidate attempt.
+
+An added block must set `message: "system"`. It renders in the run where saving the candidate places it: after the
+agent's selected blocks of its slot, ahead of the dynamic context. Saved literal blocks render only in the system
+prompt, so a block with `message: "user"`, or with neither `message` nor `scope` (which means `user`), is rejected
+with 422.
+
+A candidate can then be adopted or applied unless the agent was edited since the run. An edit is a change to anything a
+person can edit on the agent or a sub-agent a person created: settings, assignments a person decided and their
+configuration, guardrails, prompt composition, and tenant-owned tools, skills, prompt blocks, artifacts and knowledge
+bases. Built-in sub-agents, revision counters, assignments with source `system_default`, and content a deploy owns
+(defaults nobody overrode on a built-in agent, system tool descriptions and schemas, code prompt blocks, bundled skills
+and artifacts, `system_kb()` knowledge bases and their links) may differ.
+The candidate is:
+
+- adopted as a new agent, once it completed and was judged on every question:
+  `POST /evals/runs/{run}/configurations/{position}/adopt` carries its model, runtime settings, resource selection
+  and prompt changes into the created agent;
+- applied to the run's agent in place (tenant admin, human principal):
+  `POST /evals/runs/{run}/configurations/{position}/apply` with `request_id` and `expected_revision`. Applying
+  needs only a recorded candidate configuration, no edit to the agent since the run, and the revision fence. Scores
+  are not a gate, so a candidate can replace a baseline that failed every question. The human who approves decides
+  from the scores, which the receipt records for every candidate. It writes one new source
+  revision, including tool/skill/artifact assignment changes, and returns a source-change receipt with
+  `origin: "evaluation_run"`. In process, `check_run_candidate_apply` runs the same checks without changing
+  anything. `POST /agents/{agent}/lab-source-changes/{change}/rollback` returns what the change
+  altered to its earlier value, assignments included, and keeps what a deploy added since. It is refused after a person
+  edits the agent.
+
 ## Regression coverage
 
 - PostgreSQL persistence: two configurations with the same model and reasoning;

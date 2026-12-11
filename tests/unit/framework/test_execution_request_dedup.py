@@ -612,7 +612,7 @@ def _patch_common_chat_dependencies(
         _fake_get_or_create_by_origin,
     )
     monkeypatch.setattr(prep_mod, "fetch_user_profile", _fake_fetch_user_profile)
-    monkeypatch.setattr(prep_mod, "load_prompt_configs", _fake_load_prompt_configs)
+    monkeypatch.setattr("framework.execution.request_preparation.load_prompt_configs", _fake_load_prompt_configs)
     monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", _fake_load_db_prompt_blocks)
     monkeypatch.setattr(prep_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
     monkeypatch.setattr(prep_mod.prompt_block_registry, "build_blocks", _fake_build_blocks)
@@ -1601,7 +1601,7 @@ async def test_direct_subagent_binds_catalog_scopes_before_dynamic_blocks(monkey
         monkeypatch.setattr(prep_mod, "auto_recall_archival_memory", AsyncMock(return_value=AutoRecallOutcome(())))
         monkeypatch.setattr(prep_mod, "auto_recall_conversations", AsyncMock(return_value=AutoRecallOutcome(())))
         monkeypatch.setattr(prep_mod, "fetch_user_profile", AsyncMock(return_value=None))
-        monkeypatch.setattr(prep_mod, "load_prompt_configs", AsyncMock(return_value={}))
+        monkeypatch.setattr("framework.execution.request_preparation.load_prompt_configs", AsyncMock(return_value={}))
         monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", AsyncMock(return_value=[]))
         monkeypatch.setattr(prep_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
         monkeypatch.setattr(prep_mod, "build_request_context", _empty_request_context)
@@ -1708,7 +1708,7 @@ async def test_direct_subagent_cancels_started_profile_read_when_prompt_configs_
     monkeypatch.setattr(prep_mod, "gather_authorized_attachment_contents", AsyncMock(return_value=[]))
     monkeypatch.setattr(prep_mod, "reserve_seq_and_persist_user_message", AsyncMock(return_value=(1, None)))
     monkeypatch.setattr(prep_mod, "fetch_user_profile", pending_profile)
-    monkeypatch.setattr(prep_mod, "load_prompt_configs", unavailable_prompt)
+    monkeypatch.setattr("framework.execution.request_preparation.load_prompt_configs", unavailable_prompt)
     monkeypatch.setattr(exec_mod.agent_chat_runtime, "start_conversation_run", AsyncMock(return_value="run-profile"))
     monkeypatch.setattr(exec_mod.agent_chat_runtime, "settle_conversation_run", AsyncMock(return_value=None))
     patch_root_turn_ownership(monkeypatch, exec_mod, direct_mod=sub_start_mod)
@@ -1805,7 +1805,7 @@ async def test_chat_does_not_wrap_prompt_config_service_with_an_endpoint_timeout
         # An endpoint ``wait_for`` wrapper would catch this and answer "Required preparation step timed out" (504).
         raise TimeoutError("prompt config read")
 
-    monkeypatch.setattr(prep_mod, "load_prompt_configs", _prompt_configs_time_out)
+    monkeypatch.setattr("framework.execution.request_preparation.load_prompt_configs", _prompt_configs_time_out)
 
     with pytest.raises(HTTPException) as exc_info:
         await exec_mod.start_agent_chat(
@@ -1834,7 +1834,7 @@ async def test_chat_prompt_config_timeout_settles_the_admitted_turn_and_releases
     async def _prompt_config_timeout(_user_id: str) -> dict[str, dict[str, Any]]:
         raise PromptConfigReadTimeout
 
-    monkeypatch.setattr(prep_mod, "load_prompt_configs", _prompt_config_timeout)
+    monkeypatch.setattr("framework.execution.request_preparation.load_prompt_configs", _prompt_config_timeout)
     monkeypatch.setattr(exec_mod.agent_chat_runtime, "start_conversation_run", start_run_mock)
 
     with pytest.raises(PromptConfigReadTimeout):
@@ -3669,7 +3669,7 @@ async def test_chat_stream_prompt_config_timeout_settles_unbound_turn_without_ge
         scheduled.append(coro)
         return None
 
-    monkeypatch.setattr(prep_mod, "load_prompt_configs", _prompt_config_timeout)
+    monkeypatch.setattr("framework.execution.request_preparation.load_prompt_configs", _prompt_config_timeout)
     monkeypatch.setattr(exec_mod.agent_chat_runtime, "start_conversation_run", start_run_mock)
     monkeypatch.setattr("framework.streaming.capacity.try_acquire_sse_slot", AsyncMock(return_value=Mock()))
     monkeypatch.setattr(det_mod, "create_sse_response", _fake_create_sse_response)
