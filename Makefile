@@ -45,6 +45,14 @@ help: ## Show this help message
 	@echo -e "$(YELLOW)Available Commands:$(NC)"
 	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z0-9_-]+:.*?## / {printf "  $(GREEN)%-15s$(NC) %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
+.PHONY: local local-stop
+local: ## Start a persistent single-tenant local API without sign-in (Docker storage, native Python)
+	@$(UV_SYNC)
+	@$(PYTHON_BIN) scripts/local_dev.py
+
+local-stop: ## Stop this checkout's local storage, preserving conversations and settings
+	@$(PYTHON_BIN) scripts/local_dev.py stop
+
 sync: ## Create or update the local uv-managed environment
 	@echo -e "$(BLUE)Syncing local environment...$(NC)"
 	@$(UV_SYNC)

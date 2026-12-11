@@ -1,0 +1,32 @@
+# Infrastructure for `make local`; separate from the hosted/development Compose stack.
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: agentflow
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "127.0.0.1:${AGENTFLOW_LOCAL_POSTGRES_PORT:-15432}:5432"
+    volumes:
+      - local_postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d agentflow"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "127.0.0.1:${AGENTFLOW_LOCAL_REDIS_PORT:-16379}:6379"
+    command: redis-server --appendonly yes
+    volumes:
+      - local_redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+volumes:
+  local_postgres:
+  local_redis:

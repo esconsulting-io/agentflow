@@ -11,6 +11,34 @@ the backend only; clients talk to it over HTTP and Server-Sent Events.
 
 Run `make cli-setup` for the local JavaScript workspace, `make sdk-gen` after an API change, and `make cli-pack-test` to exercise the CLI and SDK as installed packages.
 
+## Local website with the standalone app
+
+For one local installation with no sign-in, tenant switching, scopes, or customer extension:
+
+```bash
+make local
+```
+
+This installs the locked Python dependencies, starts this checkout's isolated PostgreSQL and Redis containers,
+migrates and seeds the `agentflow` database, and runs the API at `http://127.0.0.1:8001`.
+It requires Docker Compose v2, Python 3.11 or 3.12, and uv 0.13.x. Storage ports are 15432 and 16379 so existing
+development databases are left alone. The API and storage bind to loopback only.
+
+The first start creates an ignored `.env.local` with a persistent encryption key. Add a model-provider key there
+(`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `OPENROUTER_API_KEY`), then restart `make local`.
+Alternatively configure a provider through the web app's Model Access page. Model keys are required for real chat;
+starting the server does not supply a model or simulated responses.
+
+In a separate checkout of `agentflow-standalone-app`, install its locked packages and run `pnpm dev:local`.
+Open `http://127.0.0.1:5173`: it opens Chat directly and uses the real Core API, without Auth0 or Cloudflare.
+The standalone README documents its Node and package-registry prerequisites.
+
+Ctrl-C stops the API. `make local-stop` stops this checkout's storage containers while preserving conversations,
+settings, and encrypted credentials. Restart with `make local`. Never use this unauthenticated development mode
+as a hosted deployment. `AGENTFLOW_LOCAL_API_PORT`, `AGENTFLOW_LOCAL_POSTGRES_PORT`, and
+`AGENTFLOW_LOCAL_REDIS_PORT` in `.env.local` override the local ports; point standalone's
+`AGENTFLOW_LOCAL_API_URL` at the corresponding loopback API origin.
+
 ## Quick start
 
 Requirements: Python 3.11 or 3.12, Docker, an API key for one LLM provider, and

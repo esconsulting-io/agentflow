@@ -1,0 +1,95 @@
+"""Start one persistent local installation, with no customer extension or external identity provider."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import sys
+
+from dotenv import dotenv_values
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def local_environment() -> dict[str, str]:
+    """Keep the encryption key across restarts; isolate local identity and storage from hosted configuration."""
+    path = ROOT / ".env.local"
+    if not path.exists():
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as stream:
+            stream.write(
+                "# Local-only secrets. Add OPENAI_API_KEY, ANTHROPIC_API_KEY, or OPENROUTER_API_KEY here.\n"
+                f"ENCRYPTION_KEY={secrets.token_hex(32)}\n"
+            )
+    values = {key: value for key, value in dotenv_values(path).items() if value is not None}
+    if not values.get("ENCRYPTION_KEY"):
+        values["ENCRYPTION_KEY"] = secrets.token_hex(32)
+        with path.open("a") as stream:
+            stream.write(f"\nENCRYPTION_KEY={values['ENCRYPTION_KEY']}\n")
+    path.chmod(0o600)
+    env = {**os.environ, **values}
+    postgres_port = env.get("AGENTFLOW_LOCAL_POSTGRES_PORT", "15432")
+    redis_port = env.get("AGENTFLOW_LOCAL_REDIS_PORT", "16379")
+    for port in (postgres_port, redis_port, env.get("AGENTFLOW_LOCAL_API_PORT", "8001")):
+        if not port.isdecimal() or not 1024 <= int(port) <= 65535:
+            raise ValueError("Local ports must be integers between 1024 and 65535")
+    env.update(
+        ENVIRONMENT="development",
+        LOCAL_DEVELOPMENT="true",
+        DEV_AUTH_BYPASS="true",
+        DEV_TENANT_NAME="agentflow",
+        TENANT="agentflow",
+        TENANT_NAMES="agentflow",
+        PREWARM_TENANTS="agentflow",
+        DATABASE_URL=f"postgresql://postgres:postgres@127.0.0.1:{postgres_port}/agentflow",
+        REDIS_URL=f"redis://127.0.0.1:{redis_port}/0",
+        AGENTFLOW_TENANT_ROUTING_MODE="configured",
+        AGENTFLOW_EXTENSION_MODULES="",
+        AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED="false",
+        PLATFORM_LLM_API_KEY_SOURCE="environment",
+        DD_TRACE_ENABLED="false",
+        DD_LLMOBS_ENABLED="false",
+        WORKER_MODE="both",
+    )
+    return env
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("start", "stop"), nargs="?", default="start")
+    args = parser.parse_args()
+    env = local_environment()
+    project = "agentflow-local-" + hashlib.sha256(str(ROOT).encode()).hexdigest()[:8]
+    compose = ["docker", "compose", "-p", project, "-f", str(ROOT / "compose.local.yml")]
+    if args.action == "stop":
+        subprocess.run([*compose, "down"], cwd=ROOT, env=env, check=True)
+        return
+    subprocess.run([*compose, "up", "-d", "--wait"], cwd=ROOT, env=env, check=True)
+    subprocess.run([sys.executable, "scripts/migrate_tenants.py"], cwd=ROOT, env=env, check=True)
+    port = env.get("AGENTFLOW_LOCAL_API_PORT", "8001")
+    print(f"Local Core: http://127.0.0.1:{port} (one installation, no sign-in)", flush=True)
+    print("Open standalone with `pnpm dev:local`. Ctrl-C stops the API; `make local-stop` stops storage.", flush=True)
+    os.chdir(ROOT)
+    os.execve(
+        sys.executable,
+        [
+            sys.executable,
+            "-m",
+            "uvicorn",
+            "main:app",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            port,
+            "--log-config",
+            "config/uvicorn_logging.json",
+        ],
+        env,
+    )
+
+
+if __name__ == "__main__":
+    main()
