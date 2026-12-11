@@ -19397,12 +19397,23 @@ class EvaluationCandidateReportResponse(BaseModel):
         description='Planned attempts whose latest judging did not complete, counted by error category.',
         title='Judge Errors',
     )
+    label: str | None = Field(
+        ...,
+        description="The experiment's name as launched; null when it was launched unnamed.",
+        title='Label',
+    )
     latency: EvaluationReportMetricResponse
     model_id: str | None = Field(..., title='Model Id')
     passed_attempts: int = Field(..., title='Passed Attempts')
     planned_attempts: int = Field(..., title='Planned Attempts')
     planned_task_success: EvaluationReportMetricResponse
-    reasoning: ReasoningConfig
+    reasoning: ReasoningConfig = Field(
+        ..., description='The reasoning the candidate requested, as stored.'
+    )
+    reasoning_in_use: ReasoningConfig = Field(
+        ...,
+        description='The reasoning the model ran with: an enabled or omitted request named by the effort it used.',
+    )
     scored_attempts: int = Field(..., title='Scored Attempts')
     scoring_coverage: EvaluationReportMetricResponse
     tokens: EvaluationReportMetricResponse

@@ -11119,6 +11119,12 @@ export type EvaluationCandidateReportResponse = {
     judge_errors: {
         [key: string]: number;
     };
+    /**
+     * Label
+     *
+     * The experiment's name as launched; null when it was launched unnamed.
+     */
+    label: string | null;
     latency: EvaluationReportMetricResponse;
     /**
      * Model Id
@@ -11133,7 +11139,14 @@ export type EvaluationCandidateReportResponse = {
      */
     planned_attempts: number;
     planned_task_success: EvaluationReportMetricResponse;
+    /**
+     * The reasoning the candidate requested, as stored.
+     */
     reasoning: ReasoningConfig;
+    /**
+     * The reasoning the model ran with: an enabled or omitted request named by the effort it used.
+     */
+    reasoning_in_use: ReasoningConfig;
     /**
      * Scored Attempts
      */

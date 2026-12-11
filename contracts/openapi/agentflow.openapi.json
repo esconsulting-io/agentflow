@@ -21304,6 +21304,18 @@
             "title": "Judge Errors",
             "type": "object"
           },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The experiment's name as launched; null when it was launched unnamed.",
+            "title": "Label"
+          },
           "latency": {
             "$ref": "#/components/schemas/EvaluationReportMetricResponse"
           },
@@ -21330,7 +21342,12 @@
             "$ref": "#/components/schemas/EvaluationReportMetricResponse"
           },
           "reasoning": {
-            "$ref": "#/components/schemas/ReasoningConfig"
+            "$ref": "#/components/schemas/ReasoningConfig",
+            "description": "The reasoning the candidate requested, as stored."
+          },
+          "reasoning_in_use": {
+            "$ref": "#/components/schemas/ReasoningConfig",
+            "description": "The reasoning the model ran with: an enabled or omitted request named by the effort it used."
           },
           "scored_attempts": {
             "title": "Scored Attempts",
@@ -21345,9 +21362,11 @@
         },
         "required": [
           "candidate_position",
+          "label",
           "agent_id",
           "model_id",
           "reasoning",
+          "reasoning_in_use",
           "planned_attempts",
           "eligible_attempts",
           "scored_attempts",

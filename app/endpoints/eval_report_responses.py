@@ -15,8 +15,9 @@ from app.endpoints.eval_request_models import (
 )
 from framework.budget.funder_admission import AdmissionLimit
 from framework.evals.run_status import EvaluationRunStatus
-from framework.llm.reasoning import ReasoningConfig
+from framework.llm.reasoning import ReasoningConfig, reasoning_in_use
 from framework.services.evaluation_run_service import (
+    EvaluationCandidateReport,
     EvaluationModelConfig,
     EvaluationReportMetric,
     EvaluationReportMetricStatus,
@@ -61,9 +62,13 @@ class EvaluationCandidateReportResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     candidate_position: int
+    label: str | None = Field(description="The experiment's name as launched; null when it was launched unnamed.")
     agent_id: str
     model_id: str | None
-    reasoning: ReasoningConfig
+    reasoning: ReasoningConfig = Field(description="The reasoning the candidate requested, as stored.")
+    reasoning_in_use: ReasoningConfig = Field(
+        description="The reasoning the model ran with: an enabled or omitted request named by the effort it used."
+    )
     planned_attempts: int
     eligible_attempts: int
     scored_attempts: int
@@ -169,12 +174,21 @@ def _errors_by_category(attempts: list[Any]) -> dict[str, int]:
     )
 
 
+def _reasoning_in_use(candidate: EvaluationCandidateReport) -> ReasoningConfig:
+    """The effort the candidate's model ran at; a candidate recorded without a model has no catalog to resolve it."""
+    return (
+        candidate.reasoning if candidate.model_id is None else reasoning_in_use(candidate.reasoning, candidate.model_id)
+    )
+
+
 def evaluation_run_report_response(
     run: Any, report: EvaluationRunReport, run_budget: EvaluationRunBudgetResponse | None
 ) -> EvaluationRunReportResponse:
     executions: dict[int, list[Any]] = {candidate.candidate_position: [] for candidate in report.candidates}
+    labels: dict[int, str | None] = {}
     for attempt in latest_candidate_attempts(run.questions):
         executions[attempt.candidate_position].append(attempt)
+        labels[attempt.candidate_position] = attempt.label
     judgings = {
         position: [
             (attempt.question_id, max(attempt.judge_attempts, key=lambda judge: judge.attempt_number))
@@ -209,9 +223,11 @@ def evaluation_run_report_response(
         candidates=[
             EvaluationCandidateReportResponse(
                 candidate_position=candidate.candidate_position,
+                label=labels[candidate.candidate_position],
                 agent_id=candidate.agent_id,
                 model_id=candidate.model_id,
                 reasoning=candidate.reasoning,
+                reasoning_in_use=_reasoning_in_use(candidate),
                 planned_attempts=candidate.planned_attempts,
                 eligible_attempts=candidate.eligible_attempts,
                 scored_attempts=candidate.scored_attempts,

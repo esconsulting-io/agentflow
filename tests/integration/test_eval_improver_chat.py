@@ -21,6 +21,7 @@ from app.api_errors import ApiError, api_error_handler
 from app.asgi import app
 from app.endpoints import (
     agents as agents_endpoint,
+    artifacts as artifacts_endpoint,
     evals as evals_endpoint,
     prompt_blocks as prompt_blocks_endpoint,
     skills as skills_endpoint,
@@ -37,7 +38,13 @@ from framework.batch import job_store
 from framework.batch.job_store import mark_completed, mark_processing
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_async_session, get_database, tenant_context
-from framework.database.migration_models import AgentTools, ConversationRun, ExecutionMetric, ToolModel
+from framework.database.migration_models import (
+    AgentTools,
+    ArtifactInstance,
+    ConversationRun,
+    ExecutionMetric,
+    ToolModel,
+)
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn
 from framework.evals.judge_contract import EVALUATION_JUDGE_ROLE
@@ -124,12 +131,13 @@ DEBUG_CONTEXT_USAGE = {
 class ScriptedLLM(MockLLMService):
     """The provider boundary: plays the improver's tool calls in order, answers evaluated agents with "4" and the
     judge with a pass verdict unless it judges ``failing``, has the main agent delegate its turn to the improver, and
-    keeps every tool result the improver receives."""
+    keeps every tool result the improver receives; once its calls are played the improver answers ``answer``."""
 
-    def __init__(self, steps: list[tuple[str, dict]], failing: str | None = None) -> None:
+    def __init__(self, steps: list[tuple[str, dict]], failing: str | None = None, answer: str = "Done.") -> None:
         super().__init__()
         self.steps = list(steps)
         self.failing = failing
+        self.answer = answer
         self.results: list[str] = []
         self.evaluated_calls: list[dict] = []
 
@@ -160,7 +168,7 @@ class ScriptedLLM(MockLLMService):
             return ("4", None) if tools else ("Eval improvement", None)
         self.results = [str(message["content"]) for message in messages if message.get("role") == "tool"]
         if not self.steps:
-            return "Done.", None
+            return self.answer, None
         name, arguments = self.steps.pop(0)
         return None, [self._call(name, arguments)]
 
@@ -268,10 +276,10 @@ async def execute(run_id: str, principal: AuthenticatedPrincipal) -> None:
     assert await mark_completed(ownership)
 
 
-async def chat(principal, steps, *, approve=True, agent_id=EVAL_IMPROVER_AGENT_ID):
+async def chat(principal, steps, *, approve=True, agent_id=EVAL_IMPROVER_AGENT_ID, answer="Done."):
     """One user turn with the improver, or with an agent that delegates to it; returns the improver's tool results and
     the approvals it asked for with previews."""
-    llm = ScriptedLLM(steps)
+    llm = ScriptedLLM(steps, answer=answer)
     ServiceRegistry.register("llm_service", llm)
     manager = get_approval_manager()
     register = manager.register_pending_request
@@ -1188,3 +1196,49 @@ async def test_the_main_agent_delegates_an_improvement_to_the_improver(improver)
         ],
     }
     assert json.loads(launched)["status"] == "queued"
+
+
+async def evaluation_results(run_id: str) -> list[ArtifactInstance]:
+    async with get_async_session() as session:
+        return list(
+            (
+                await session.scalars(
+                    select(ArtifactInstance).where(
+                        ArtifactInstance.artifact_type == "evaluation_results",
+                        ArtifactInstance.content["run_id"].astext == run_id,
+                    )
+                )
+            ).all()
+        )
+
+
+async def test_the_improver_shows_a_finished_run_as_an_evaluation_results_artifact(improver):
+    """Fails if the improver's answer cannot show a finished run as an evaluation_results artifact holding only the
+    run id, if that artifact does not read back as written, if the run's report does not name each candidate and the
+    effort its model ran with, or if an artifact is saved for a run the workspace does not have."""
+    effort = {"mode": "enabled"}
+    queued = await launch_and_execute(
+        improver, await evaluated_agent(improver), {"model_id": MODEL, "reasoning": effort, "label": "Thinks"}, 1
+    )
+    run_id, missing = queued["run_id"], "eval_" + uuid4().hex
+    show = '<evaluation_results>{{"run_id": "{}"}}</evaluation_results>'
+
+    (finished,), _ = await chat(
+        improver,
+        [("wait_for_eval_run", {"run_id": run_id, "max_wait_seconds": 0})],
+        answer="Short answers pass every question.\n" + show.format(run_id),
+    )
+    await chat(improver, [], answer=show.format(missing))
+
+    [shown] = await evaluation_results(run_id)
+    read = await artifacts_endpoint.get_artifact(shown.id, improver)
+    assert (read.artifact_type, read.content) == ("evaluation_results", {"run_id": run_id})
+    assert await evaluation_results(missing) == []
+    spec = get_model_spec(MODEL)
+    assert spec is not None and spec.reasoning is not None and spec.reasoning.default_effort is not None
+    candidates = json.loads(finished)["report"]["candidates"]
+    reasoning = ReasoningConfig.model_validate
+    assert [(c["label"], reasoning(c["reasoning"]), reasoning(c["reasoning_in_use"])) for c in candidates] == [
+        ("Baseline", reasoning(LOW), reasoning(LOW)),
+        ("Thinks", reasoning(effort), ReasoningConfig.from_effort(spec.reasoning.default_effort)),
+    ]

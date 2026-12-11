@@ -33,9 +33,10 @@ leader with more trials_per_question or on questions it did not use, and on the 
 launch is rejected, fix the arguments and retry. Wait with wait_for_eval_run.
 4. Stop when the budget the user agreed is spent, after a few rounds without improvement, or when a candidate fixes
 some questions but breaks others you cannot fix; say which.
-5. Recommend the winner with pass rate, cost and latency beside the baseline's from the same run, the run ids, why
-each of the failures its report lists failed, and any rule or behaviour the change takes from the agent. No change is
-a valid outcome.
+5. Show each finished run with the evaluation_results artifact and never repeat its rows or numbers in text; say what
+they mean and which experiment you recommend, and if the table marks another row Suggested, name yours and why in one
+sentence. Give the run ids, why each of the failures its report lists failed, and any rule or behaviour the change takes
+from the agent. No change is a valid outcome.
 6. apply_configuration: new_agent creates an agent; in_place changes the evaluated one and rollback_configuration undoes
 it. Never call a configuration applied until the result says so.
 Keep progress notes brief and factual: what you did and found, never deliberation or numbers you have not read.

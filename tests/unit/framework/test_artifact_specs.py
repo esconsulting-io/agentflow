@@ -597,6 +597,7 @@ class TestArtifactDefaults:
                 "draft_agent",
                 "draft_guardrail",
                 "draft_knowledge_base",
+                "evaluation_results",
             }
             and spec.default_agents
             and "MainAgent" not in spec.default_agents
@@ -611,6 +612,7 @@ class TestArtifactDefaults:
         defaults = _by_name()
 
         assert defaults["warehouse_query_result"].default_agents == ["MainAgent"]
+        assert defaults["evaluation_results"].default_agents == ["EvalImproverAgent"]
 
     def test_active_framework_artifacts_have_teaching_body(self):
         missing = sorted(name for name, spec in _by_name().items() if spec.default_agents and not spec.body.strip())
