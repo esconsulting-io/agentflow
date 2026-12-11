@@ -520,6 +520,117 @@ class ErrorCode(StrEnum):
         "knowledge_bases",
         "Example message: Knowledge base '...' is unavailable and cannot be assigned to an agent.",
     )
+    KNOWLEDGE_BASE_ANIMATION_INVALID = (auto(), "knowledge_bases", "The knowledge-base animation type is unsupported.")
+    KNOWLEDGE_BASE_ARCHIVE_EMPTY = (auto(), "knowledge_bases", "The uploaded knowledge-base archive is empty.")
+    KNOWLEDGE_BASE_ARCHIVE_INVALID = (
+        auto(),
+        "knowledge_bases",
+        "The uploaded knowledge-base archive is invalid or unsupported.",
+    )
+    KNOWLEDGE_BASE_ARCHIVE_TOO_LARGE = (
+        auto(),
+        "knowledge_bases",
+        "The uploaded knowledge-base archive exceeds the size limit.",
+    )
+    KNOWLEDGE_BASE_CHUNKING_STRATEGY_INVALID = (
+        auto(),
+        "knowledge_bases",
+        "The knowledge-base chunking strategy is unsupported.",
+    )
+    KNOWLEDGE_BASE_CHUNK_OVERLAP_INVALID = (
+        auto(),
+        "knowledge_bases",
+        "The requested chunk overlap is invalid for the selected chunk size.",
+    )
+    KNOWLEDGE_BASE_CHUNK_SIZE_INVALID = (
+        auto(),
+        "knowledge_bases",
+        "The requested chunk size is outside the supported range.",
+    )
+    KNOWLEDGE_BASE_CRAWL_DELAY_INVALID = (
+        auto(),
+        "knowledge_bases",
+        "The requested website crawl delay is outside the supported range.",
+    )
+    KNOWLEDGE_BASE_CRAWL_DEPTH_INVALID = (
+        auto(),
+        "knowledge_bases",
+        "The requested website crawl depth is outside the supported range.",
+    )
+    KNOWLEDGE_BASE_CRAWL_PAGES_INVALID = (
+        auto(),
+        "knowledge_bases",
+        "The requested website page count is outside the supported range.",
+    )
+    KNOWLEDGE_BASE_CREATE_FAILED = (auto(), "knowledge_bases", "The knowledge base could not be created.")
+    KNOWLEDGE_BASE_CREATE_INVALID = (auto(), "knowledge_bases", "The knowledge-base creation request is invalid.")
+    KNOWLEDGE_BASE_CREATION_BUDGET_UNAVAILABLE = (
+        auto(),
+        "knowledge_bases",
+        "The trusted budget context for knowledge-base creation is unavailable.",
+    )
+    KNOWLEDGE_BASE_DESCRIPTION_TOO_LONG = (
+        auto(),
+        "knowledge_bases",
+        "The knowledge-base description exceeds the size limit.",
+    )
+    KNOWLEDGE_BASE_EMBEDDING_MODEL_INVALID = (auto(), "knowledge_bases", "The requested embedding model is invalid.")
+    KNOWLEDGE_BASE_FIELD_WEIGHTS_INVALID = (
+        auto(),
+        "knowledge_bases",
+        "Knowledge-base field weights must map fields to numbers between zero and one.",
+    )
+    KNOWLEDGE_BASE_FILES_REQUIRED = (
+        auto(),
+        "knowledge_bases",
+        "Knowledge-base creation requires at least one uploaded file.",
+    )
+    KNOWLEDGE_BASE_FILE_PATTERNS_INVALID = (
+        auto(),
+        "knowledge_bases",
+        "The knowledge-base file patterns must be a bounded list of unique nonempty strings.",
+    )
+    KNOWLEDGE_BASE_ICON_INVALID = (auto(), "knowledge_bases", "The knowledge-base icon is unsupported.")
+    KNOWLEDGE_BASE_METADATA_INVALID = (
+        auto(),
+        "knowledge_bases",
+        "Knowledge-base metadata must be an object without reserved ownership keys.",
+    )
+    KNOWLEDGE_BASE_NAME_INVALID = (
+        auto(),
+        "knowledge_bases",
+        "The knowledge-base name is empty, too long or contains unsafe characters.",
+    )
+    KNOWLEDGE_BASE_NAME_TAKEN = (auto(), "knowledge_bases", "The knowledge-base name is already in use.")
+    KNOWLEDGE_BASE_PREVIEW_FILES_REQUIRED = (
+        auto(),
+        "knowledge_bases",
+        "Knowledge-base preview requires at least one valid uploaded file.",
+    )
+    KNOWLEDGE_BASE_SETTINGS_INVALID = (auto(), "knowledge_bases", "The knowledge-base settings are invalid.")
+    KNOWLEDGE_BASE_SETTINGS_JSON_INVALID = (
+        auto(),
+        "knowledge_bases",
+        "A knowledge-base settings field contains invalid JSON.",
+    )
+    KNOWLEDGE_BASE_UPLOAD_READ_FAILED = (
+        auto(),
+        "knowledge_bases",
+        "The uploaded knowledge-base file or archive could not be read.",
+    )
+    KNOWLEDGE_BASE_URL_INVALID = (auto(), "knowledge_bases", "The knowledge-base website URL is invalid or unsafe.")
+    KNOWLEDGE_BASE_URL_REQUIRED = (auto(), "knowledge_bases", "The knowledge-base website URL is required.")
+    KNOWLEDGE_BASE_VECTOR_STORE_UNSUPPORTED = (
+        auto(),
+        "knowledge_bases",
+        "The requested knowledge-base vector store is unsupported.",
+    )
+    KNOWLEDGE_BASE_WEBSITE_CRAWL_FAILED = (
+        auto(),
+        "knowledge_bases",
+        "The website could not be crawled or returned no readable pages.",
+    )
+
     KNOWLEDGE_BASE_UPLOAD_INVALID = "knowledge_base_upload_invalid", "core", "The knowledge base upload was rejected."
     KNOWLEDGE_BASE_URL_NOT_ALLOWED = (
         "knowledge_base_url_not_allowed",

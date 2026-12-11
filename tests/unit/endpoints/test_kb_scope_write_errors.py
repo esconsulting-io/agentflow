@@ -112,7 +112,7 @@ async def test_scope_write_errors_have_safe_http_responses(
     assert response.status_code == (500 if seam == "file-parse-error" else 503 if unavailable else 400)
     assert response.json() == (
         {
-            "code": "server_error",
+            "code": "knowledge_base_create_failed",
             "message": "Error creating knowledge base",
             "details": None,
             "request_id": "unknown",

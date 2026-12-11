@@ -10,6 +10,7 @@ import zipfile
 from fastapi import HTTPException, Request, UploadFile
 import pytest
 
+from app.api_errors import ApiError
 from app.endpoints.knowledge_bases import create_from_files
 from framework.knowledge.upload_staging import ZipExtractionError, safe_extract_zip
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -278,10 +279,11 @@ async def test_explicitly_supplied_empty_archive_returns_400(
 ) -> None:
     created = _patch_inline_creation_success(monkeypatch, tmp_path)
 
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApiError) as exc_info:
         await _call_create_kb_from_files(archive=UploadFile(file=io.BytesIO(b""), filename="empty.zip"))
 
     assert exc_info.value.status_code == 400
+    assert exc_info.value.code == "knowledge_base_archive_empty"
     assert exc_info.value.detail == "Archive file is empty"
     assert created == []
 
@@ -293,7 +295,7 @@ async def test_empty_zip_in_files_list_returns_400(
 ) -> None:
     created = _patch_inline_creation_success(monkeypatch, tmp_path)
 
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApiError) as exc_info:
         await _call_create_kb_from_files(
             files=[
                 UploadFile(file=io.BytesIO(b"plain text"), filename="notes.txt"),
@@ -302,6 +304,7 @@ async def test_empty_zip_in_files_list_returns_400(
         )
 
     assert exc_info.value.status_code == 400
+    assert exc_info.value.code == "knowledge_base_archive_empty"
     assert exc_info.value.detail == "Archive file is empty"
     assert created == []
 

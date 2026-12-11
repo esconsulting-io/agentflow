@@ -11,7 +11,7 @@ from typing import Any
 from fastapi import Depends, File, Form, UploadFile
 from starlette.responses import StreamingResponse
 
-from app.api_errors import ApiError, default_error_code
+from app.api_errors import ApiError
 from app.authorization import CALLER_OWNED, authorize
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.processors import (
@@ -60,7 +60,7 @@ def _parse_strategy_or_400(name: str | None):
     try:
         return parse_chunking_strategy(name)
     except ValueError as e:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, str(e)) from e
+        raise ApiError(400, ErrorCode.KNOWLEDGE_BASE_CREATE_INVALID, str(e)) from e
 
 
 def _cleanup_preview_materialized(temp_files: list[str], temp_dirs: list[str]) -> None:
@@ -107,7 +107,7 @@ async def _materialize_uploads(files: list[UploadFile]) -> tuple[list[dict[str, 
                             data={"reason": redact_text(e.detail)},
                         )
                         detail = ARCHIVE_TOO_LARGE_DETAIL if e.status_code == 413 else ARCHIVE_ENTRY_INVALID_DETAIL
-                        raise ApiError(e.status_code, default_error_code(e.status_code), detail) from e
+                        raise ApiError(e.status_code, ErrorCode.KNOWLEDGE_BASE_UPLOAD_INVALID, detail) from e
                 else:
                     data = await f.read()
                     if not data:
@@ -180,12 +180,16 @@ async def preview_knowledge_base(
     cleanup_deferred = False
     try:
         if not files or len(files) == 0:
-            raise ApiError(400, ErrorCode.BAD_REQUEST, "At least one file is required for preview")
+            raise ApiError(
+                400, ErrorCode.KNOWLEDGE_BASE_PREVIEW_FILES_REQUIRED, "At least one file is required for preview"
+            )
 
         # Materialize uploads to temp paths
         paths, temp_files, temp_dirs = await _materialize_uploads(files)
         if not paths:
-            raise ApiError(400, ErrorCode.BAD_REQUEST, "No valid files found in upload for preview")
+            raise ApiError(
+                400, ErrorCode.KNOWLEDGE_BASE_PREVIEW_FILES_REQUIRED, "No valid files found in upload for preview"
+            )
 
         overlap_percentage = resolve_overlap_percentage(
             chunk_size=chunk_size,
@@ -428,12 +432,12 @@ async def preview_website_knowledge_base(
     the same URL safety, redirect, same-origin, include, and exclude behavior.
     """
     if not website_url or not website_url.strip():
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "website_url is required for website preview")
+        raise ApiError(400, ErrorCode.KNOWLEDGE_BASE_URL_REQUIRED, "website_url is required for website preview")
 
     try:
         website_url = await assert_url_fetch_allowed(website_url)
     except UnsafeUrlError as e:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, str(e)) from e
+        raise ApiError(400, ErrorCode.KNOWLEDGE_BASE_URL_INVALID, str(e)) from e
 
     include_list = parse_url_patterns(include_patterns, "include_patterns")
     exclude_list = parse_url_patterns(exclude_patterns, "exclude_patterns")
@@ -548,7 +552,7 @@ async def preview_website_knowledge_base(
         )
         raise ApiError(
             502,
-            ErrorCode.SERVER_ERROR,
+            ErrorCode.KNOWLEDGE_BASE_WEBSITE_CRAWL_FAILED,
             "The website could not be crawled. Its robots.txt may disallow crawling or be unreachable, "
             "or the site returned no readable HTML pages.",
         ) from e

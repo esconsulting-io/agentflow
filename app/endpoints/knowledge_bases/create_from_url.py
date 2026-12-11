@@ -109,16 +109,20 @@ async def create_kb_from_url(
     owner_scope = owner_path[-1] if owner_path else None
     budget_context = current_user.runtime_budget_context
     if budget_context is None:
-        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Budget context is unavailable for knowledge-base creation.")
+        raise ApiError(
+            503,
+            ErrorCode.KNOWLEDGE_BASE_CREATION_BUDGET_UNAVAILABLE,
+            "Budget context is unavailable for knowledge-base creation.",
+        )
 
     # Validate URL format
     if not website_url or not website_url.strip():
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "website_url is required")
+        raise ApiError(400, ErrorCode.KNOWLEDGE_BASE_URL_REQUIRED, "website_url is required")
 
     try:
         website_url = await assert_url_fetch_allowed(website_url)
     except UnsafeUrlError as e:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, str(e)) from e
+        raise ApiError(400, ErrorCode.KNOWLEDGE_BASE_URL_INVALID, str(e)) from e
 
     overlap_percentage = resolve_overlap_percentage(
         chunk_size=chunk_size,

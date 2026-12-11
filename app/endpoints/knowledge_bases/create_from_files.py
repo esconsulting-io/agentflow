@@ -18,7 +18,7 @@ from fastapi import Depends, File, Form, HTTPException, Request, UploadFile, sta
 from pydantic import ValidationError
 from starlette.datastructures import Headers
 
-from app.api_errors import ApiError, api_error_responses, default_error_code
+from app.api_errors import ApiError, api_error_responses
 from app.authorization import RESOURCE_ACCESS, authorize
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.api_errors import knowledge_base_scope_write_error
@@ -132,9 +132,9 @@ async def _append_archive_bytes(
     label: str,
 ) -> None:
     if not data_bytes:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "Archive file is empty")
+        raise ApiError(400, ErrorCode.KNOWLEDGE_BASE_ARCHIVE_EMPTY, "Archive file is empty")
     if len(data_bytes) > MAX_ARCHIVE_BYTES:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "Archive file is too large")
+        raise ApiError(400, ErrorCode.KNOWLEDGE_BASE_ARCHIVE_TOO_LARGE, "Archive file is too large")
 
     tmp_path = await save_temp_file(data_bytes, suffix=".zip", prefix="kb_")
     temp_paths.append(tmp_path)
@@ -169,19 +169,19 @@ async def _append_archive_bytes(
                     "error": redact_text(str(e.detail), max_chars=500),
                 },
             )
-            raise ApiError(400, ErrorCode.BAD_REQUEST, "Invalid or unsupported archive") from e
+            raise ApiError(400, ErrorCode.KNOWLEDGE_BASE_ARCHIVE_INVALID, "Invalid or unsupported archive") from e
         logger.warning(
             "Rejected archive", event="kb.archive_rejected", data={"label": label, "reason": redact_text(e.detail)}
         )
         detail = ARCHIVE_TOO_LARGE_DETAIL if e.status_code == 413 else ARCHIVE_ENTRY_INVALID_DETAIL
-        raise ApiError(e.status_code, default_error_code(e.status_code), detail) from e
+        raise ApiError(e.status_code, ErrorCode.KNOWLEDGE_BASE_UPLOAD_INVALID, detail) from e
     except OSError as e:
         logger.warning(
             "Failed to process archive",
             event="kb_create.archive.read_failed",
             data={"label": label, **exception_log_data(e)},
         )
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "Invalid or unsupported archive") from e
+        raise ApiError(400, ErrorCode.KNOWLEDGE_BASE_ARCHIVE_INVALID, "Invalid or unsupported archive") from e
 
 
 def _cleanup_archive_temps(temp_paths: list[str], temp_dirs: list[str]) -> None:
@@ -258,7 +258,11 @@ async def create_kb_from_files(
     owner_scope = owner_path[-1] if owner_path else None
     budget_context = current_user.runtime_budget_context
     if budget_context is None:
-        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Budget context is unavailable for knowledge-base creation.")
+        raise ApiError(
+            503,
+            ErrorCode.KNOWLEDGE_BASE_CREATION_BUDGET_UNAVAILABLE,
+            "Budget context is unavailable for knowledge-base creation.",
+        )
     target_kb_id = uuid.uuid4()
 
     opened_archive_files: list[Any] = []
@@ -425,7 +429,9 @@ async def _collect_uploaded_files(
                         data={"filename": getattr(file_obj, "filename", "unknown"), **exception_log_data(e)},
                     )
                     raise ApiError(
-                        400, ErrorCode.BAD_REQUEST, f"Failed to read uploaded file '{file_obj.filename or 'unknown'}'"
+                        400,
+                        ErrorCode.KNOWLEDGE_BASE_UPLOAD_READ_FAILED,
+                        f"Failed to read uploaded file '{file_obj.filename or 'unknown'}'",
                     ) from e
                 await _append_archive_bytes(
                     zip_bytes,
@@ -452,7 +458,9 @@ async def _collect_uploaded_files(
                     event="kb_create.upload.archive_read_failed",
                     data={"filename": getattr(archive, "filename", "unknown"), **exception_log_data(e)},
                 )
-                raise ApiError(400, ErrorCode.BAD_REQUEST, "Failed to read uploaded archive") from e
+                raise ApiError(
+                    400, ErrorCode.KNOWLEDGE_BASE_UPLOAD_READ_FAILED, "Failed to read uploaded archive"
+                ) from e
 
         await _append_archive_bytes(
             data_bytes,
@@ -465,7 +473,9 @@ async def _collect_uploaded_files(
 
     # Validate files
     if not all_files:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "No files provided. Upload at least one file or archive.")
+        raise ApiError(
+            400, ErrorCode.KNOWLEDGE_BASE_FILES_REQUIRED, "No files provided. Upload at least one file or archive."
+        )
     return all_files
 
 
@@ -476,7 +486,7 @@ async def _file_source_config(all_files: list[UploadFile], tenant_name: str) -> 
     try:
         image_text_config = await default_file_image_text_config(tenant_name)
     except TenantModelPolicyError as exc:
-        raise ApiError(422, ErrorCode.REQUEST_INVALID, str(exc)) from exc
+        raise ApiError(422, ErrorCode.KNOWLEDGE_BASE_CREATE_INVALID, str(exc)) from exc
     return {"file": {"image_text": image_text_config.model_dump()}}
 
 
@@ -553,4 +563,4 @@ async def _clean_up_failed_creation(
     if isinstance(e, (PluginProviderUnavailableError, KnowledgeBaseOwnerError)):
         return knowledge_base_scope_write_error(e)
 
-    return ApiError(500, ErrorCode.SERVER_ERROR, "Error creating knowledge base")
+    return ApiError(500, ErrorCode.KNOWLEDGE_BASE_CREATE_FAILED, "Error creating knowledge base")
