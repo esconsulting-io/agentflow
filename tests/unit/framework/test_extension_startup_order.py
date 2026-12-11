@@ -63,7 +63,7 @@ async def test_startup_registers_extension_prompts_after_prompt_discovery_alread
         encoding="utf-8",
     )
     monkeypatch.syspath_prepend(str(tmp_path))
-    monkeypatch.setattr(config_settings, "AGENTFLOW_EXTENSION_MODULES", [_MODULE_NAME])
+    monkeypatch.setattr(config_settings.settings, "AGENTFLOW_EXTENSION_MODULES", [_MODULE_NAME])
     monkeypatch.setattr("framework.bootstrap.startup.AGENTFLOW_ALLOW_NO_DATABASE", True)
     monkeypatch.delenv("PREWARM_TENANTS", raising=False)
     monkeypatch.delenv("TENANT", raising=False)

@@ -51,7 +51,7 @@ _SYSTEM_AGENTS = (
 async def conversation_block_tenant(processing_tenant: str, monkeypatch: pytest.MonkeyPatch) -> str:
     register_runtime_catalog_modules()
     await bootstrap_tenant(await get_database())
-    monkeypatch.setattr(config_settings, "WEB_BASE_URL", _ORIGIN)
+    monkeypatch.setattr(config_settings.settings, "WEB_BASE_URL", _ORIGIN)
     try:
         yield processing_tenant
     finally:

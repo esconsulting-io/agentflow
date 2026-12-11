@@ -86,8 +86,8 @@ async def test_turn_below_both_limits_proceeds_without_checkpoint(monkeypatch: p
     from framework.services import goal_background_run_guard
 
     record_checkpoint = AsyncMock()
-    monkeypatch.setattr(settings, "GOAL_MAX_BACKGROUND_TURNS_PER_DAY", 2)
-    monkeypatch.setattr(settings, "GOAL_MAX_BACKGROUND_TURNS_TOTAL", 4)
+    monkeypatch.setattr(settings.settings, "GOAL_MAX_BACKGROUND_TURNS_PER_DAY", 2)
+    monkeypatch.setattr(settings.settings, "GOAL_MAX_BACKGROUND_TURNS_TOTAL", 4)
     monkeypatch.setattr(
         goal_background_run_guard.ConversationService,
         "count_goal_background_turns",
@@ -114,8 +114,8 @@ async def test_daily_budget_records_needs_reply_waiting_checkpoint_and_uses_roll
     waiting = _waiting_snapshot(snapshot)
     count_turns = AsyncMock(return_value=GoalBackgroundTurnCountsData(daily_count=2, total_count=3))
     record_checkpoint = AsyncMock(return_value=waiting)
-    monkeypatch.setattr(settings, "GOAL_MAX_BACKGROUND_TURNS_PER_DAY", 2)
-    monkeypatch.setattr(settings, "GOAL_MAX_BACKGROUND_TURNS_TOTAL", 200)
+    monkeypatch.setattr(settings.settings, "GOAL_MAX_BACKGROUND_TURNS_PER_DAY", 2)
+    monkeypatch.setattr(settings.settings, "GOAL_MAX_BACKGROUND_TURNS_TOTAL", 200)
     monkeypatch.setattr(goal_background_run_guard.ConversationService, "count_goal_background_turns", count_turns)
     monkeypatch.setattr(goal_background_run_guard.GoalService, "record_checkpoint", record_checkpoint)
     log_info = Mock()
@@ -163,8 +163,8 @@ async def test_total_budget_records_waiting_checkpoint_before_another_turn(
     snapshot = _snapshot()
     waiting = _waiting_snapshot(snapshot)
     record_checkpoint = AsyncMock(return_value=waiting)
-    monkeypatch.setattr(settings, "GOAL_MAX_BACKGROUND_TURNS_PER_DAY", 20)
-    monkeypatch.setattr(settings, "GOAL_MAX_BACKGROUND_TURNS_TOTAL", 3)
+    monkeypatch.setattr(settings.settings, "GOAL_MAX_BACKGROUND_TURNS_PER_DAY", 20)
+    monkeypatch.setattr(settings.settings, "GOAL_MAX_BACKGROUND_TURNS_TOTAL", 3)
     monkeypatch.setattr(
         goal_background_run_guard.ConversationService,
         "count_goal_background_turns",

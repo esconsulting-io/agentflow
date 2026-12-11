@@ -7,10 +7,9 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Literal, Protocol, cast, get_args, overload
 
-import httpx
 from slack_sdk.errors import SlackApiError
 
-from config import settings as deployment_settings
+from config.settings import settings as deployment_settings
 from framework.artifacts.defaults import artifact_server_managed_content_keys
 from framework.artifacts.markers import iter_artifact_markers
 from framework.attachments import collect_file_ids_from_artifact_content
@@ -76,6 +75,7 @@ from framework.slack.stream_sink import (
 )
 from framework.slack.workspace_access import SlackWorkspaceAccessService
 from framework.utils.conversation_links import conversation_url
+from framework.utils.http_client import create_http_client
 
 logger = get_logger()
 
@@ -848,7 +848,7 @@ class SlackAgentTurnHandler:
             raise SlackFileIngestError(f"Slack turns support at most {MAX_ATTACHMENT_FILE_COUNT} attachments")
         resolved_agent_id = agent_id or await self._resolve_runtime_agent_id()
         attachment_ids: list[str] = []
-        async with httpx.AsyncClient(timeout=30) as session:
+        async with create_http_client(timeout=30) as session:
             for file_id in turn.file_ids:
                 try:
                     result = await ingest_slack_file(

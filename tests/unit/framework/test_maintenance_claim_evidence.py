@@ -101,7 +101,7 @@ def test_parked_claim_builds_the_token_fenced_completion_claim():
 
 async def test_disabled_switch_reconciles_nothing_and_touches_no_claim():
     with (
-        patch("config.settings.AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED", False),
+        patch("config.settings.settings.AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED", False),
         patch(
             "framework.memory.maintenance_progress.reconcile_maintenance_claims", new_callable=AsyncMock
         ) as reconcile,
@@ -113,7 +113,7 @@ async def test_disabled_switch_reconciles_nothing_and_touches_no_claim():
 
 async def test_enabled_switch_passes_validated_bounds_to_the_reconciliation_pass():
     with (
-        patch("config.settings.AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED", True),
+        patch("config.settings.settings.AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED", True),
         patch(
             "framework.memory.maintenance_progress.reconcile_maintenance_claims", new_callable=AsyncMock
         ) as reconcile,

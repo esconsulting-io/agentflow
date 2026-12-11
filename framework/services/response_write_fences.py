@@ -19,8 +19,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 import sqlalchemy as sa
 
-from config import settings
-from config.settings import ASYNC_STALE_RECOVERY_MAX_ATTEMPTS
+from config.settings import ASYNC_STALE_RECOVERY_MAX_ATTEMPTS, settings
 from framework.artifacts.json_contract import canonical_json_bytes, json_values_equal
 from framework.context.tool_context import get_auth_principal
 from framework.database.base import compare_variant_group

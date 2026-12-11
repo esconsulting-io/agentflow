@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict
 import sqlalchemy as sa
 from sqlalchemy.orm import aliased
 
-from config import settings
+from config.settings import settings
 from framework.batch.job_store import JobMetadata, create_job_in_session, current_job_claim
 from framework.cancellation import owned_call_cancellation_outcome
 from framework.context.tool_context import get_auth_principal

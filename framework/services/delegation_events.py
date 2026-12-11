@@ -14,7 +14,7 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from config import settings as config_settings
+from config.settings import settings as config_settings
 from framework.agents._models import _RunState
 from framework.batch.job_store import (
     BatchJobClaimLost,

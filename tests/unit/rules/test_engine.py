@@ -113,7 +113,7 @@ def test_update_seeds_a_rule_the_baseline_has_never_seen(repo: FakeRepo, capsys:
     _write(repo.root, "framework/a.py", "import os\nfrom config import settings\nA = os.getenv('A')\n")
     assert _run(repo, "--regenerate", rules=env) == 0
 
-    both = {**env, **_family("CFG-1/settings-module-import")}
+    both = {**env, **_family("CFG-1/settings-module-import", ratchet=True)}
     assert _run(repo, rules=both) == 1
     assert "new rule: `make rules-update` records today's count" in capsys.readouterr().out
     assert _run(repo, "--update", rules=both) == 0

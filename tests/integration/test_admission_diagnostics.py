@@ -23,6 +23,7 @@ from framework.budget.policy_store import append_budget_policy_version_in_sessio
 from framework.budget.user_reconciliation import reconcile_users
 from framework.budget.user_redis import UserCounter, UserRedisCounter
 from framework.identity.principal import canonical_principal_id
+from tests.fixtures.funder_redis_scripts import around_redis_scripts
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.test_durable_attempt_evidence import record, scope
 from tests.integration.test_funder_admission import prepared
@@ -193,22 +194,21 @@ async def test_bulk_diagnostics_are_bounded_read_only_and_fail_closed(monkeypatc
     """One or 500 users cost the same I/O; an unhealthy baseline cannot manufacture zero or recovery writes."""
     async with recovery_stack(monkeypatch, user_cap=Decimal("7")) as (_, database, context, fence, authority):
         sql, redis_calls = [], []
-        original_eval = authority.redis.eval
         original_hset = authority.redis.hset
 
         def observed(_conn, _cursor, statement, *_):
             assert statement.lstrip().upper().startswith("SELECT"), statement
             sql.append(statement)
 
-        async def read_only_eval(script, *args, **kwargs):
+        async def read_only_script(script, keys, args, run):
             assert database.pool.checkedout() == 0
-            redis_calls.append(args)
-            return await original_eval(script, *args, **kwargs)
+            redis_calls.append((keys, args))
+            return await run()
 
         async def forbidden_write(*args, **kwargs):
             raise AssertionError("Diagnostic GET requested recovery")
 
-        monkeypatch.setattr(authority.redis, "eval", read_only_eval)
+        around_redis_scripts(monkeypatch, authority, read_only_script)
         monkeypatch.setattr(authority.redis, "hset", forbidden_write)
         async with api(monkeypatch, context, authority) as client:
             sa.event.listen(database.sync_engine, "before_cursor_execute", observed)

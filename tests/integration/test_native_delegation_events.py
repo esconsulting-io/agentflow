@@ -245,7 +245,7 @@ async def native_scenario(
 ):
     redis_url = os.environ.get("PROVIDER_ACCOUNTING_TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
     monkeypatch.setenv("REDIS_URL", redis_url)
-    monkeypatch.setattr(settings, "REDIS_URL", redis_url)
+    monkeypatch.setattr(settings.settings, "REDIS_URL", redis_url)
     plugin_snapshot = plugin_registry.snapshot()
     from app.endpoints import shared
     from framework.agents.database_registry import DatabaseBackedRegistry
@@ -270,10 +270,10 @@ async def native_scenario(
                     plugin_registry.register_provider("scope_resolver", directory.ref.provider, directory)
                     plugin_registry.register_provider("tenant_mapping", directory.ref.provider, directory)
                     monkeypatch.setattr(
-                        settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", session_mode != "unpartitioned_paths"
+                        settings.settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", session_mode != "unpartitioned_paths"
                     )
-                    monkeypatch.setattr(settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", directory.ref.provider)
-                    monkeypatch.setattr(settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", directory.ref.provider)
+                    monkeypatch.setattr(settings.settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", directory.ref.provider)
+                    monkeypatch.setattr(settings.settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", directory.ref.provider)
                     if session_mode is None:
                         path = await directory.resolve_validated_scope_path(
                             principal=to_plugin_auth_principal(principal), path=(directory.ref,)
@@ -328,7 +328,7 @@ async def native_scenario(
                         "AGENTFLOW_RUNTIME_SESSION_SECRET",
                         SecretStr(f"native-session-{uuid4().hex}"),
                     )
-                    monkeypatch.setattr(settings, "AGENTFLOW_RUNTIME_AUTH_PROVIDER", directory.ref.provider)
+                    monkeypatch.setattr(settings.settings, "AGENTFLOW_RUNTIME_AUTH_PROVIDER", directory.ref.provider)
                     directory.auth_principal = to_plugin_auth_principal(principal)
                     plugin_registry.register_provider("runtime_auth", directory.ref.provider, directory)
                     # Exchange and every token use go through the real issuer/verifier, without an auth override.

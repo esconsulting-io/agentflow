@@ -24,7 +24,9 @@ def recovery_wake_redis(monkeypatch):
     from framework.utils import redis_pool
 
     monkeypatch.setattr(
-        settings, "REDIS_URL", os.environ.get("PROVIDER_ACCOUNTING_TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
+        settings.settings,
+        "REDIS_URL",
+        os.environ.get("PROVIDER_ACCOUNTING_TEST_REDIS_URL", "redis://127.0.0.1:6379/15"),
     )
     redis_pool.reset_shared_redis()
 

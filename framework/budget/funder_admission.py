@@ -10,7 +10,7 @@ import uuid
 import sqlalchemy as sa
 from sqlalchemy.exc import DBAPIError
 
-from config import settings as config
+from config.settings import settings as config
 from framework.billing.attempt_evidence import claim_prepared_attempt_in_session, transition_attempt_in_session
 from framework.billing.attempt_funding import AttemptFundingEvidence
 from framework.billing.attempt_price_snapshot import AttemptPriceSnapshot
@@ -107,7 +107,7 @@ async def read_admission_headroom(
 
 async def read_run_headroom(authority: FunderRedisAuthority, *, tenant_id: str, budget: RunBudget) -> AdmissionLimit:
     """Read a run's cap and counter exactly as admission reserves against it."""
-    shard = TenantShardIdentity.from_tenant_database(environment=config.settings.ENVIRONMENT, tenant_database=tenant_id)
+    shard = TenantShardIdentity.from_tenant_database(environment=config.ENVIRONMENT, tenant_database=tenant_id)
     _, settled, reserved = await RunRedisCounter(authority.redis).read(RunCounter(shard, budget.run_id))
     return AdmissionLimit(cap_usd=budget.cap_usd, settled_usd=settled, held_usd=reserved)
 

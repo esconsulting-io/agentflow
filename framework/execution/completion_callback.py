@@ -3,7 +3,7 @@
 from typing import Any
 from urllib.parse import urlparse
 
-from config import settings
+from config.settings import settings
 from framework.batch.job_metadata import parse_metadata_dict
 from framework.services import outbox_service
 from framework.services.run_callback_delivery import RUN_CALLBACK_HANDLER

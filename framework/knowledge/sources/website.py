@@ -20,6 +20,7 @@ from framework.security.url_safety import (
     fetch_text_with_safe_redirects,
     parse_http_url,
 )
+from framework.utils.http_client import create_http_session
 
 # The bare stdlib module logger never reaches output under the app's logging
 # config (only uvicorn.* loggers get handlers; everything else inherits the
@@ -338,7 +339,7 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
         self.urls_to_visit = [(self.start_url, 0)]  # (url, depth)
 
         connector = TCPConnector(resolver=PublicNetworkResolver())
-        async with aiohttp.ClientSession(connector=connector) as session:
+        async with create_http_session(connector=connector) as session:
             robots_crawl_delay = await self._load_robots_rules(session)
             parsed_start = parse_http_url(self.start_url)
             seed_rules = self._robots_rules_for(parsed_start)

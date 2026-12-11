@@ -5,11 +5,11 @@ import json
 import threading
 import time
 
-import boto3
 from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError
 
 from config import environment as envvars
 from config.settings import settings
+from framework.llm.providers.bedrock_identity import create_aws_client
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.async_tasks import fire_and_forget
 
@@ -69,7 +69,7 @@ class SecretsManagerService:
         if self.client is None:
             with self._client_lock:
                 if self.client is None:
-                    self.client = boto3.client("secretsmanager", region_name=self.region)
+                    self.client = create_aws_client("secretsmanager", region_name=self.region)
         return self.client
 
     def _cache_fetch_result(self, provider: str, result: str | None) -> None:

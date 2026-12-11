@@ -19,6 +19,7 @@ from framework.execution.scoped_runtime import resource_is_enabled_by_runtime_de
 from framework.integrations import custom_api_service
 from framework.integrations.custom_api_models import custom_api_storage_integration_id, validate_custom_api_test_config
 from framework.security.url_safety import PublicNetworkResolver, UnsafeUrlError, assert_url_fetch_allowed
+from framework.utils.http_client import create_http_session
 
 if TYPE_CHECKING:
     from framework.integrations.custom_api_service import CustomApiRuntimeDefinition
@@ -81,7 +82,7 @@ async def test_custom_api_connection(tenant_id: str, integration_id: str) -> tup
         key = await resolve_custom_api_key(definition, tenant_id)
         headers, query = custom_api_auth(definition, key)
         async with (
-            aiohttp.ClientSession(
+            create_http_session(
                 connector=aiohttp.TCPConnector(resolver=PublicNetworkResolver()),
                 timeout=aiohttp.ClientTimeout(total=10),
             ) as session,

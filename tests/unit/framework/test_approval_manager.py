@@ -24,6 +24,7 @@ from framework.services import (
 from framework.services.approval_manager import ApprovalManager
 from framework.services.artifact_service import ArtifactService
 from tests.fixtures.process_settings import configure_process_settings, reset_process_settings
+from tests.fixtures.redis_scripts import RegisteredScriptRedis
 from tests.utils.approval_artifacts import install_approval_artifact_store
 
 
@@ -95,7 +96,7 @@ async def test_registration_rejects_escalation_without_request_timeout() -> None
         )
 
 
-class _FakeApprovalRedis:
+class _FakeApprovalRedis(RegisteredScriptRedis):
     def __init__(self):
         self.values: dict[str, str] = {}
         self.ttls: dict[str, int] = {}
@@ -137,7 +138,7 @@ class _FakeApprovalRedis:
         assert transaction is False
         redis = self
 
-        class _Pipeline:
+        class _Pipeline(RegisteredScriptRedis):
             def __init__(self):
                 self.operations: list[tuple[str, str, int | None, str | None]] = []
 

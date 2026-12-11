@@ -21,7 +21,9 @@ from framework.llm.model_registry import (
     sort_model_ids_for_display,
 )
 from framework.llm.provider_ids import BEDROCK_PROVIDER_ID
+from framework.llm.providers.bedrock_identity import create_aws_client
 from framework.security.fingerprints import credential_fingerprint
+from framework.utils.http_client import create_http_client
 from framework.utils.validation import is_unpadded_str
 
 _BEDROCK_MODEL_DISCOVERY_CACHE_TTL = 300
@@ -71,7 +73,6 @@ class BedrockModelDiscoveryError(ValueError):
 
 @contextmanager
 def _discovery_client(credentials: BedrockCredentialPayload) -> Iterator[Any]:
-    import boto3
 
     client_kwargs: dict[str, str] = {"region_name": credentials.aws_region}
     if credentials.aws_access_key_id:
@@ -82,7 +83,7 @@ def _discovery_client(credentials: BedrockCredentialPayload) -> Iterator[Any]:
         client_kwargs["aws_session_token"] = credentials.aws_session_token
 
     try:
-        client = boto3.client("bedrock", **client_kwargs)
+        client = create_aws_client("bedrock", **client_kwargs)
     except NoCredentialsError as exc:
         raise BedrockModelDiscoveryError("Bedrock AWS credentials are unavailable for model discovery.") from exc
     except (BotoCoreError, ClientError) as exc:
@@ -492,7 +493,7 @@ class BedrockModelDiscovery:
         # The response is only an availability signal; model metadata stays in our registry.
         url = f"https://bedrock-mantle.{credentials.aws_region}.api.aws/v1/models"
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
+            async with create_http_client(timeout=10.0) as client:
                 response = await client.get(
                     url,
                     headers={"Authorization": f"Bearer {credentials.api_key}"},

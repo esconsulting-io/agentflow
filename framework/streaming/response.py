@@ -10,7 +10,7 @@ from typing import Any
 import anyio
 from fastapi.responses import StreamingResponse
 
-from config import settings
+from config.settings import settings
 from framework import cancellation
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import Event

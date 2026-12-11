@@ -11,7 +11,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config import settings as config_settings
+from config.settings import settings as config_settings
 from framework.batch.subtree_cancellation import (
     SUBTREE_CANCELLATION_OPERATION,
     AdmissionCancellationSource,

@@ -26,11 +26,18 @@ def check(file: SourceFile):
 RULE = Rule(
     id="CONN-3/http-client",
     title="HTTP or AWS client built outside a factory",
-    mode="ratchet",
+    mode="block",
     detector=Visitor(check),
-    scope=PRODUCTION.but(exclude=["framework/llm/http_client.py", "framework/llm/providers/bedrock_identity.py"]),
+    scope=PRODUCTION.but(
+        exclude=[
+            "framework/utils/http_client.py",
+            "framework/llm/http_client.py",
+            "framework/llm/providers/bedrock_identity.py",
+        ]
+    ),
     fix=(
-        "Get the client from a factory that sets timeouts, limits and lifetime: framework.llm.http_client for httpx, "
+        "Get the client from a factory that sets timeouts, limits and lifetime: framework.utils.http_client for "
+        "caller-owned HTTP clients, framework.llm.http_client for the shared LLM pool, "
         "framework.llm.providers.bedrock_identity for boto3. Do not construct httpx.AsyncClient/httpx.Client, "
         "aiohttp.ClientSession or boto3.client/resource per call."
     ),

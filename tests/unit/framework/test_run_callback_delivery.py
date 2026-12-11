@@ -359,6 +359,9 @@ def _fake_transport(
 
     monkeypatch.setattr(delivery_mod, "PublicNetworkResolver", _FakeResolver)
     monkeypatch.setattr(
+        delivery_mod, "create_http_session", lambda **_kwargs: _FakeSession(_FakeResponse(status), calls, error)
+    )
+    monkeypatch.setattr(
         delivery_mod,
         "aiohttp",
         SimpleNamespace(

@@ -12,7 +12,7 @@ from fastapi.encoders import jsonable_encoder
 import jwt
 from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator, model_validator
 
-import config.settings as config_settings
+from config.settings import settings as config_settings
 from framework.budget import BudgetContext
 from framework.budget.contributed_context import resolve_budget_context
 from framework.database.connection import get_database, tenant_context, validate_tenant_name
@@ -104,7 +104,7 @@ def _session_scopes(principal: AuthPrincipal) -> tuple[str, ...]:
             return _validate_grants(principal.scopes)
         except ValueError as exc:
             raise RuntimeSessionError(status_code=403, detail=str(exc)) from exc
-    raw_scopes = config_settings.settings.AGENTFLOW_RUNTIME_SESSION_SCOPES
+    raw_scopes = config_settings.AGENTFLOW_RUNTIME_SESSION_SCOPES
     scopes = tuple(item for item in str(raw_scopes or "").split() if item)
     if not scopes:
         scopes = DEFAULT_RUNTIME_SESSION_SCOPES
@@ -112,7 +112,7 @@ def _session_scopes(principal: AuthPrincipal) -> tuple[str, ...]:
 
 
 def _runtime_session_ttl_seconds() -> int:
-    ttl = config_settings.settings.AGENTFLOW_RUNTIME_SESSION_TTL_SECONDS
+    ttl = config_settings.AGENTFLOW_RUNTIME_SESSION_TTL_SECONDS
     return min(3600, max(60, int(ttl)))
 
 

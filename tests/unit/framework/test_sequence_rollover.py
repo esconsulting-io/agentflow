@@ -55,7 +55,7 @@ async def test_delayed_rollover_coalesces_and_never_moves_back_past_a_child_adop
 @pytest.fixture
 def owned_sequence_store(monkeypatch):
     monkeypatch.setattr(ConversationService, "DEFAULT_SEQ_BLOCK_SIZE", 128)
-    monkeypatch.setattr(settings, "REDIS_URL", None)
+    monkeypatch.setattr(settings.settings, "REDIS_URL", None)
     monkeypatch.setattr(tool_concurrency, "get_shared_redis", AsyncMock(return_value=None))
     # The first range belongs to the producer; another writer already owns the next one.
     state = {"next": 256, "ranges": [(0, 128)], "fail": False}

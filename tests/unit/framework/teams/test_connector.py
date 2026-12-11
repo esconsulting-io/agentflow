@@ -32,7 +32,7 @@ async def test_member_lookup_uses_token_from_registered_tenant(monkeypatch):
         return client_class(transport=httpx.MockTransport(respond), **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr("framework.teams.client.httpx.AsyncClient", create_client)
+        patch.setattr("framework.teams.client.create_http_client", create_client)
         patch.setattr(
             "framework.teams.client.get_encryption_service",
             Mock(

@@ -63,7 +63,7 @@ def posts(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
 
 
 def _install_session(monkeypatch: pytest.MonkeyPatch, posts: list[dict[str, Any]], *, status: int) -> None:
-    monkeypatch.setattr(webhooks.aiohttp, "ClientSession", lambda **_kwargs: _Session(status, posts))
+    monkeypatch.setattr(webhooks, "create_http_session", lambda **_kwargs: _Session(status, posts))
 
 
 async def test_webhook_body_is_signed_with_the_request_secret(monkeypatch, posts):

@@ -92,7 +92,7 @@ class _AcceptingScopeResolver:
 
 def _accept_runtime_scope_paths(monkeypatch: pytest.MonkeyPatch) -> None:
     resolver = _AcceptingScopeResolver()
-    monkeypatch.setattr(config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "runtime-provider")
+    monkeypatch.setattr(config_settings.settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "runtime-provider")
     monkeypatch.setattr(plugin_registry, "get_scope_resolver", lambda _provider_id: resolver)
 
 
@@ -769,7 +769,7 @@ async def test_get_current_user_ignores_scope_tenant_override_when_mapping_provi
 
     try:
         _replace_provider("tenant_mapping", "contoso", provider)
-        monkeypatch.setattr(config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "default")
+        monkeypatch.setattr(config_settings.settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "default")
         monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda tenant: seen.append(tenant))
 
         user = await auth0_middleware.get_current_user(
@@ -807,7 +807,7 @@ async def test_get_current_user_applies_verified_scope_tenant_override(legacy_au
 
     try:
         _replace_provider("tenant_mapping", "contoso", provider)
-        monkeypatch.setattr(config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "contoso")
+        monkeypatch.setattr(config_settings.settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "contoso")
         monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda tenant: seen.append(tenant))
 
         user = await auth0_middleware.get_current_user(
@@ -852,7 +852,7 @@ async def test_get_current_user_requires_scope_headers_when_external_mapping_pro
 
     try:
         _replace_provider("tenant_mapping", "contoso", provider)
-        monkeypatch.setattr(config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "contoso")
+        monkeypatch.setattr(config_settings.settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "contoso")
         monkeypatch.setattr(
             auth0_middleware,
             "set_current_tenant",
@@ -885,7 +885,7 @@ async def test_get_current_user_rejects_scope_tenant_override_mismatch(legacy_au
 
     try:
         _replace_provider("tenant_mapping", "contoso", provider)
-        monkeypatch.setattr(config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "contoso")
+        monkeypatch.setattr(config_settings.settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "contoso")
         monkeypatch.setattr(
             auth0_middleware,
             "set_current_tenant",

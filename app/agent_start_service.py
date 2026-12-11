@@ -111,7 +111,7 @@ from app.middleware.auth0_middleware import (
 from app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY
 from app.runtime_call_ids import ensure_runtime_call_id_available
 from app.sse_admission import acquire_sse_slot_or_503
-from config import settings as config_settings
+from config.settings import settings as config_settings
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.conversation_memory import (
     HistoryBudgetExceeded,

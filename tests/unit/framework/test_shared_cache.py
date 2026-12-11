@@ -30,7 +30,7 @@ def _no_redis(monkeypatch):
     """Force ``REDIS_URL`` to be None so SharedCache takes the local path."""
     from config import settings as config_settings
 
-    monkeypatch.setattr(config_settings, "REDIS_URL", None, raising=False)
+    monkeypatch.setattr(config_settings.settings, "REDIS_URL", None, raising=False)
     yield
 
 

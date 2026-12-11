@@ -23,7 +23,7 @@ def test_unscoped_installation_loads() -> None:
 )
 def test_scoped_installations_fail_closed_at_startup(monkeypatch: pytest.MonkeyPatch, name: str, value: object) -> None:
     # A tenant-level MCP principal on a scoped installation would see tenant-wide KBs and skills.
-    monkeypatch.setattr(settings_module, name, value)
+    monkeypatch.setattr(settings_module.settings, name, value)
 
     with pytest.raises(RuntimeError, match=f"not supported on scoped installations.*{name}"):
         load_oauth_server_config()

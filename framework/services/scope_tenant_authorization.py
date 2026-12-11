@@ -1,6 +1,6 @@
 """Require validated directory ancestry to remain mapped to the authenticated tenant."""
 
-from config import settings as config_settings
+from config.settings import settings as config_settings
 from framework.plugins.contracts import AuthPrincipal, ScopeRef
 from framework.plugins.registry import is_builtin_provider, plugin_registry
 

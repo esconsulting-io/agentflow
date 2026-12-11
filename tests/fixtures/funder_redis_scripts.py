@@ -1,8 +1,7 @@
 """Intercept the Lua scripts a funder authority runs, at its Redis client.
 
-Recovery tests inject failures and races at precise steps of a funder rebuild (BEGIN, PAGE, OPEN). The rebuild sends
-each step to Redis as one ``EVAL``, so the test wraps that call on the authority's own client and leaves every
-production function in place.
+Recovery tests inject failures and races at precise steps of a funder rebuild (BEGIN, PAGE, OPEN),
+wrapping registered scripts on the authority's own client and leaving production functions in place.
 """
 
 from __future__ import annotations
@@ -12,22 +11,33 @@ from typing import Any
 
 import pytest
 
+from framework.utils.redis_scripts import get_redis_script
+
 RunScript = Callable[[], Awaitable[Any]]
 AroundScript = Callable[[str, list[Any], list[Any], RunScript], Awaitable[Any]]
 
 
 def around_redis_scripts(monkeypatch: pytest.MonkeyPatch, authority: Any, around: AroundScript) -> Callable[[], None]:
-    """Route each ``EVAL`` on ``authority.redis`` through ``around(script, keys, args, run)``.
+    """Route registered scripts through ``around(script, keys, args, run)``.
 
     ``run()`` sends the script to Redis unchanged and returns its reply. Scripts the test does not care about should
-    be passed straight to ``run()``. Returns a function that puts the original ``eval`` back.
+    be passed straight to ``run()``. Returns a function that restores registration.
     """
     redis = authority.redis
-    original = redis.eval
+    original = redis.register_script
+    get_redis_script.cache_clear()
 
-    async def eval_(script: str, numkeys: int, *keys_and_args: Any) -> Any:
-        keys, args = list(keys_and_args[:numkeys]), list(keys_and_args[numkeys:])
-        return await around(script, keys, args, lambda: original(script, numkeys, *keys_and_args))
+    def register(script: str):
+        registered = original(script)
 
-    monkeypatch.setattr(redis, "eval", eval_)
-    return lambda: monkeypatch.setattr(redis, "eval", original)
+        async def execute(*, keys, args):
+            return await around(script, list(keys), list(args), lambda: registered(keys=keys, args=args))
+
+        return execute
+
+    def restore():
+        monkeypatch.setattr(redis, "register_script", original)
+        get_redis_script.cache_clear()
+
+    monkeypatch.setattr(redis, "register_script", register)
+    return restore

@@ -178,7 +178,7 @@ async def test_an_unregistered_call_is_stopped_through_the_run_stop_fallback(chi
     task_id = await _claimed_unregistered(harness)
 
     with pytest.MonkeyPatch.context() as redis_opt_in:
-        redis_opt_in.setattr(config_settings, "REDIS_URL", _TEST_REDIS_URL)
+        redis_opt_in.setattr(config_settings.settings, "REDIS_URL", _TEST_REDIS_URL)
         await close_shared_redis()
         try:
             stopped = (await harness.run_tool("stop_agent", {"task_id": task_id}, harness.runtime())).ok()

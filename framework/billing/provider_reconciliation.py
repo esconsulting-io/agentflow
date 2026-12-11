@@ -12,6 +12,7 @@ from sqlalchemy import text
 
 from config import environment as envvars
 from framework.database.connection import get_database, tenant_context
+from framework.llm.providers.bedrock_identity import create_aws_client
 from framework.utils.db_session import session_scope
 
 
@@ -150,10 +151,9 @@ async def compare_day(
         raise ValueError("Supply a completed UTC billing day")
     readers = {"openai": openai_project_cost, "anthropic": anthropic_workspace_cost}
     if provider == "bedrock":
-        import boto3  # noqa: PLC0415  # LAYER-1: boto3 loads only for AWS cost reconciliation
 
         def read_cost():
-            with closing(boto3.client("ce", region_name="us-east-1")) as cost_client:
+            with closing(create_aws_client("ce", region_name="us-east-1")) as cost_client:
                 return bedrock_tagged_cost(cost_client, provider_scope, start, end)
 
         billed = await asyncio.to_thread(read_cost)

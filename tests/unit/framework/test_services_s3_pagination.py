@@ -70,7 +70,7 @@ def _build_service(monkeypatch, fake: _FakeS3Client) -> module.S3Service:
     def _client_factory(*_args, **_kwargs):
         return fake
 
-    monkeypatch.setattr(module.boto3, "client", _client_factory)
+    monkeypatch.setattr(module, "create_aws_client", _client_factory)
     return module.S3Service("acme")
 
 

@@ -14,6 +14,7 @@ from pydantic import JsonValue
 from framework.artifacts.view_models import ViewCredential, ViewOutcome, ViewReceipt, ViewRegistration, ViewTarget
 from framework.json_types import JsonObject
 from framework.utils.redis_pool import get_blocking_redis, get_shared_redis
+from framework.utils.redis_scripts import get_redis_script
 
 # The viewer has this long to answer; the request itself expires after the same 25 seconds. A BLPOP wait must stay
 # within redis_pool.BLOCKING_COMMAND_MAX_SECONDS.
@@ -103,15 +104,14 @@ async def acknowledge_view(tenant: str, user: str, command_id: UUID, receipt: Vi
     if time.time() > request["expires_at"]:
         return False
     # Only a live request may enqueue one outcome. The request and queue share a bounded lifetime.
-    accepted = await redis.eval(
+    accepted = await get_redis_script(
+        redis,
         "if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end "
         "if not redis.call('SET', KEYS[2], '1', 'NX', 'EX', 30) then return 0 end "
         "redis.call('LPUSH', KEYS[3], ARGV[1]); redis.call('EXPIRE', KEYS[3], 30); return 1",
-        3,
-        request_key,
-        _key(tenant, "received", str(command_id)),
-        _key(tenant, "response", str(command_id)),
-        receipt.outcome.model_dump_json(),
+    )(
+        keys=[request_key, _key(tenant, "received", str(command_id)), _key(tenant, "response", str(command_id))],
+        args=[receipt.outcome.model_dump_json()],
     )
     return bool(accepted)
 

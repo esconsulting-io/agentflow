@@ -215,7 +215,7 @@ async def test_production_stream_admission_refuses_redis_outage_before_provider(
         async def delete(self, *_args):
             return 0
 
-    monkeypatch.setattr(capacity.settings.settings, "ENVIRONMENT", "production")
+    monkeypatch.setattr(capacity.settings, "ENVIRONMENT", "production")
     monkeypatch.setattr(capacity.settings, "REDIS_URL", None if outage == "missing" else "redis://shared")
     installed = install_sse_capacity(monkeypatch, semaphore=asyncio.Semaphore(1))
     monkeypatch.setattr(

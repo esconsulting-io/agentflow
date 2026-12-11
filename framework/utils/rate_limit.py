@@ -2,6 +2,8 @@
 
 from typing import Any
 
+from framework.utils.redis_scripts import get_redis_script
+
 _RATE_LIMIT_INCREMENT_SCRIPT = """
 local count = redis.call("INCR", KEYS[1])
 if count == 1 then
@@ -13,7 +15,7 @@ return count
 
 async def increment_window_counter(redis: Any, key: str, *, ttl_seconds: int) -> int:
     """Increment and expire a new bucket in one Redis command."""
-    return int(await redis.eval(_RATE_LIMIT_INCREMENT_SCRIPT, 1, key, ttl_seconds))
+    return int(await get_redis_script(redis, _RATE_LIMIT_INCREMENT_SCRIPT)(keys=[key], args=[ttl_seconds]))
 
 
 _ADMIT_WITHIN_TENANT = """
@@ -36,5 +38,7 @@ async def exceeded_request_limit(
 ) -> int:
     """Charge both quotas on admission. A denied principal cannot drain shared tenant capacity."""
     return int(
-        await redis.eval(_ADMIT_WITHIN_TENANT, 2, tenant_key, principal_key, tenant_limit, principal_limit, ttl_seconds)
+        await get_redis_script(redis, _ADMIT_WITHIN_TENANT)(
+            keys=[tenant_key, principal_key], args=[tenant_limit, principal_limit, ttl_seconds]
+        )
     )

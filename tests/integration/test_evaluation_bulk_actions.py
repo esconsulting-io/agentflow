@@ -167,7 +167,7 @@ async def evaluation_harness(funded_processing_tenant, monkeypatch, provider: _S
     if not _CONFIGURED_REDIS_URL:
         pytest.fail("REDIS_URL is required for evaluation integration tests")
     monkeypatch.setenv("REDIS_URL", _CONFIGURED_REDIS_URL)
-    monkeypatch.setattr(config, "REDIS_URL", _CONFIGURED_REDIS_URL)
+    monkeypatch.setattr(config.settings, "REDIS_URL", _CONFIGURED_REDIS_URL)
     await redis_pool.close_shared_redis()
     register_runtime_catalog_modules()
     registry = DatabaseBackedRegistry(cache_enabled=False)

@@ -10,6 +10,7 @@ import sqlalchemy as sa
 from framework.budget.funder_admission import admit_prepared_attempt
 from framework.budget.funder_authority import AuthorityUnavailable, ReservationDenied
 from framework.budget.user_redis import UserCounter, UserRedisCounter
+from tests.fixtures.funder_redis_scripts import around_redis_scripts
 from tests.integration.test_funder_admission import prepared
 from tests.integration.test_funder_recovery import recovery_stack
 
@@ -84,16 +85,15 @@ async def test_incomplete_rebuilt_user_snapshot_preserves_live_capacity(monkeypa
         assert await users.publish(counter, expected_revision=await users.revision(counter), balances={}, attempts={})
         await users.reserve(counter, uuid.uuid4(), "a" * 64, Decimal(1), Decimal(1))
         before = await users.read(counter)
-        redis_eval = authority.redis.eval
 
-        async def expire_first_page(script, key_count, *args):
-            if key_count == 7:
-                staged_balances = args[4]
+        async def expire_first_page(script, keys, args, run):
+            if len(keys) == 7:
+                staged_balances = keys[4]
                 await authority.redis.pexpire(staged_balances, 0)
                 await authority.redis.hset(staged_balances, "last-page-member", '["0","0"]')
-            return await redis_eval(script, key_count, *args)
+            return await run()
 
-        monkeypatch.setattr(authority.redis, "eval", expire_first_page)
+        around_redis_scripts(monkeypatch, authority, expire_first_page)
         assert not await users.publish(
             counter, expected_revision=before[0], balances={counter.member_key: (Decimal(2), Decimal(0))}, attempts={}
         )
@@ -134,13 +134,12 @@ async def test_delivery_worker_recovers_missing_user_projection_without_losing_c
         monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
         monkeypatch.setattr(worker, "get_async_session", sessions)
         token = worker._authority.set(authority)
-        original_eval = authority.redis.eval
 
-        async def no_database_lease(*args, **kwargs):
+        async def no_database_lease(script, keys, args, run):
             assert database.pool.checkedout() == 0
-            return await original_eval(*args, **kwargs)
+            return await run()
 
-        monkeypatch.setattr(authority.redis, "eval", no_database_lease)
+        around_redis_scripts(monkeypatch, authority, no_database_lease)
         try:
             assert await worker.handle_funder_settlement_delivery(attempt.tenant_id, {}) == {"delivered": 1}
             assert (await users.read(counter))[1:] == (Decimal("0.25"), 0)

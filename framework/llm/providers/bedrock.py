@@ -14,7 +14,6 @@ import re
 from typing import Any
 from urllib.parse import quote
 
-import boto3
 from botocore import UNSIGNED
 from botocore.auth import SigV4Auth
 from botocore.awsrequest import AWSRequest
@@ -25,6 +24,7 @@ import httpx
 
 from framework.billing.provider_receipts import ProviderBillingEvidence
 from framework.llm.model_registry import get_model_spec
+from framework.llm.providers.bedrock_identity import create_aws_client
 from framework.llm.providers.chat import (
     ChatChoice,
     ChatMessage,
@@ -45,6 +45,7 @@ from framework.llm.providers.errors import (
 )
 from framework.llm.providers.http import ProviderHTTPResponse, open_provider_response
 from framework.llm.reasoning import REASONING_BUDGET_TOKENS
+from framework.utils.http_client import create_http_client
 
 _STOP_REASONS = {
     "end_turn": "stop",
@@ -412,7 +413,7 @@ def _output(raw: dict[str, Any], model: str, headers: Mapping[str, str]) -> Chat
 def _runtime_endpoint(region: str) -> str:
     # Resolve partitions/FIPS through the SDK public client metadata. UNSIGNED prevents credential-chain I/O;
     # the temporary client sends no requests and never owns the actual chat transport.
-    client = boto3.client("bedrock-runtime", region_name=region, config=Config(signature_version=UNSIGNED))
+    client = create_aws_client("bedrock-runtime", region_name=region, config=Config(signature_version=UNSIGNED))
     try:
         return client.meta.endpoint_url
     finally:
@@ -580,7 +581,7 @@ class BedrockChatAdapter(NativeChatTransport):
             if not isinstance(request.client, httpx.AsyncClient):
                 raise ProviderRequestNotSent("Bedrock chat requires a raw async HTTP client")
             return request.client, False
-        return httpx.AsyncClient(trust_env=False, follow_redirects=False), True
+        return create_http_client(trust_env=False, follow_redirects=False), True
 
     async def _open(self, request: ChatRequest, *, stream: bool) -> ProviderHTTPResponse:
         client, own = self._client(request)

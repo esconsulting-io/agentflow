@@ -72,7 +72,7 @@ async def test_ordinary_root_recovers_only_its_certified_join(
     db = await get_database()
     await bootstrap_tenant(db)
     configure_test_internal_proxy(monkeypatch)
-    monkeypatch.setattr(settings, "AGENTFLOW_FOREGROUND_STEP_RECOVERY_ENABLED", True)
+    monkeypatch.setattr(settings.settings, "AGENTFLOW_FOREGROUND_STEP_RECOVERY_ENABLED", True)
     monkeypatch.setenv("OPENROUTER_API_KEY", "local-ordinary-key")
     model = "openrouter/anthropic/claude-sonnet-4.6"
     principal = authenticated_principal_fixture(user_id=OWNER, tenant_name=processing_tenant)
@@ -110,7 +110,7 @@ async def test_ordinary_root_recovers_only_its_certified_join(
         assert await db.assign_tool_to_agent(agent_id, str(bundled.id))
     approved = None
     if scenario == "approval-after-recovery":
-        monkeypatch.setattr(settings, "AGENTFLOW_DURABLE_FOREGROUND_APPROVALS_ENABLED", True)
+        monkeypatch.setattr(settings.settings, "AGENTFLOW_DURABLE_FOREGROUND_APPROVALS_ENABLED", True)
 
         async def approved_delivery(body: str, *, runtime: ToolRuntimeContext):
             assert runtime.execution.user_approved is True

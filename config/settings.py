@@ -10,7 +10,7 @@ from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
-from pydantic import Field, SecretStr, ValidationInfo, field_validator
+from pydantic import Field, SecretStr, ValidationInfo, field_validator, model_validator
 from pydantic_core import PydanticUseDefault
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
@@ -117,10 +117,9 @@ def _optional_deadline_seconds_env(name: str) -> float | None:
 WEB_BASE_URL_TENANT_PLACEHOLDER = "{tenant}"
 
 
-def _web_base_url_env() -> str | None:
+def _validate_web_base_url(raw: str | None) -> str | None:
     """Read the externally reachable web app origin used to build conversation deep links."""
     name = "AGENTFLOW_WEB_BASE_URL"
-    raw = os.getenv(name)
     if raw is None:
         return None
     if raw != raw.strip():
@@ -381,7 +380,7 @@ AGENTFLOW_PROVIDER_BATCH_HOLD_MARGIN_HOURS = _positive_int_env(
 # no web search key of their own; validated when search_web resolves a provider.
 WEB_SEARCH_PROVIDER = os.getenv("WEB_SEARCH_PROVIDER", "").strip() or None
 # Web app origin for conversation deep links (``<origin>/agent/c/<id>``); None when links are not configured.
-WEB_BASE_URL = _web_base_url_env()
+WEB_BASE_URL = _validate_web_base_url(os.getenv("AGENTFLOW_WEB_BASE_URL"))
 
 # Background MCP OAuth token refresh worker. Proactively refreshes active,
 # refreshable oauth credentials before they expire so the request path rarely
@@ -718,6 +717,217 @@ class Settings(BaseSettings):
     """Environment-based settings that can override defaults."""
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    REDIS_URL: str | None = Field(
+        default=REDIS_URL, description="Redis connection URL for shared coordination and event delivery."
+    )
+    REDIS_MAX_CONNECTIONS: int = Field(
+        default=REDIS_MAX_CONNECTIONS, gt=0, description="Maximum connections in the shared Redis command pool."
+    )
+    REDIS_BLOCKING_MAX_CONNECTIONS: int = Field(
+        default=REDIS_BLOCKING_MAX_CONNECTIONS,
+        gt=0,
+        description="Maximum connections reserved for blocking Redis commands.",
+    )
+    REDIS_POOL_TIMEOUT_MS: int = Field(
+        default=REDIS_POOL_TIMEOUT_MS, gt=0, description="Maximum milliseconds waiting for a shared Redis connection."
+    )
+    REDIS_SOCKET_TIMEOUT_MS: int = Field(
+        default=REDIS_SOCKET_TIMEOUT_MS, gt=0, description="Maximum milliseconds waiting for a Redis command response."
+    )
+    REDIS_SOCKET_CONNECT_TIMEOUT_MS: int = Field(
+        default=REDIS_SOCKET_CONNECT_TIMEOUT_MS,
+        gt=0,
+        description="Maximum milliseconds establishing a Redis connection.",
+    )
+    REDIS_HEALTH_CHECK_INTERVAL_SECONDS: int = Field(
+        default=REDIS_HEALTH_CHECK_INTERVAL_SECONDS, gt=0, description="Seconds between Redis connection health checks."
+    )
+    AGENTFLOW_BUDGET_REDIS_MAX_CONNECTIONS: int = Field(
+        default=AGENTFLOW_BUDGET_REDIS_MAX_CONNECTIONS,
+        gt=0,
+        description="Maximum connections for the budget authority Redis pool.",
+    )
+    AGENTFLOW_BUDGET_UNKNOWN_HOLD_HOURS: int = Field(
+        default=AGENTFLOW_BUDGET_UNKNOWN_HOLD_HOURS,
+        gt=0,
+        description="Hours before an uncertain provider charge is estimated at its reserved ceiling.",
+    )
+    AGENTFLOW_PROVIDER_BATCH_HOLD_MARGIN_HOURS: int = Field(
+        default=AGENTFLOW_PROVIDER_BATCH_HOLD_MARGIN_HOURS,
+        gt=0,
+        description="Additional hours to retain provider batch holds after their completion window.",
+    )
+    TOOL_ROOT_CONCURRENCY_LIMIT: int = Field(
+        default=TOOL_ROOT_CONCURRENCY_LIMIT,
+        gt=0,
+        description="Maximum concurrent tool operations across branches of one root call.",
+    )
+    TOOL_TENANT_CONCURRENCY_LIMIT: int = Field(
+        default=TOOL_TENANT_CONCURRENCY_LIMIT,
+        gt=0,
+        description="Maximum concurrent tool operations across roots in one tenant.",
+    )
+    TOOL_CONCURRENCY_WAIT_SECONDS: int = Field(
+        default=TOOL_CONCURRENCY_WAIT_SECONDS, gt=0, description="Maximum seconds waiting for shared tool capacity."
+    )
+    GOAL_BACKGROUND_JOB_MAX_ATTEMPTS: int = Field(
+        default=GOAL_BACKGROUND_JOB_MAX_ATTEMPTS, gt=0, description="Maximum attempts for a goal background job."
+    )
+    GOAL_MAX_BACKGROUND_TURNS_PER_DAY: int = Field(
+        default=GOAL_MAX_BACKGROUND_TURNS_PER_DAY, gt=0, description="Maximum unattended goal turns per day."
+    )
+    GOAL_MAX_BACKGROUND_TURNS_TOTAL: int = Field(
+        default=GOAL_MAX_BACKGROUND_TURNS_TOTAL, gt=0, description="Maximum unattended turns over a goal lifetime."
+    )
+    MAX_SSE_CONNECTIONS_FLEET: int = Field(
+        default=MAX_SSE_CONNECTIONS_FLEET,
+        ge=0,
+        description="Maximum concurrent SSE connections across replicas; zero refuses all streams.",
+    )
+    MAX_SSE_CONNECTIONS_PER_REPLICA: int = Field(
+        default=MAX_SSE_CONNECTIONS_PER_REPLICA,
+        ge=0,
+        description="Maximum concurrent SSE connections in a replica; zero refuses all streams.",
+    )
+    MAX_SSE_CONNECTIONS_PER_TENANT: int = Field(
+        default=MAX_SSE_CONNECTIONS_PER_TENANT, ge=0, description="Maximum concurrent SSE connections for one tenant."
+    )
+    MAX_SSE_CONNECTIONS_PER_USER: int = Field(
+        default=MAX_SSE_CONNECTIONS_PER_USER, ge=0, description="Maximum concurrent SSE connections for one user."
+    )
+    SSE_CONNECTION_SLOT_TTL_SECONDS: int = Field(
+        default=SSE_CONNECTION_SLOT_TTL_SECONDS,
+        gt=0,
+        description="Seconds before a distributed SSE connection slot expires.",
+    )
+    SSE_HEARTBEAT_INTERVAL_SECONDS: float = Field(
+        default=SSE_HEARTBEAT_INTERVAL_SECONDS,
+        gt=0,
+        allow_inf_nan=False,
+        description="Seconds of producer silence before an SSE heartbeat.",
+    )
+    UNATTENDED_APPROVAL_TIMEOUT_SECONDS: int = Field(
+        default=UNATTENDED_APPROVAL_TIMEOUT_SECONDS,
+        validation_alias="AGENTFLOW_UNATTENDED_APPROVAL_TIMEOUT_SECONDS",
+        ge=30,
+        le=86400,
+        description="Seconds an automated run waits for owner approval before expiring.",
+    )
+    WEB_BASE_URL: str | None = Field(
+        default=WEB_BASE_URL,
+        validation_alias="AGENTFLOW_WEB_BASE_URL",
+        description="External web app origin; one tenant hostname label may use the {tenant} placeholder.",
+    )
+    AGENTFLOW_ALLOW_INSECURE_CALLBACK_URL: StrictEnvBool = Field(
+        default=AGENTFLOW_ALLOW_INSECURE_CALLBACK_URL,
+        description="Permit HTTP completion callbacks in addition to HTTPS.",
+    )
+    AGENTFLOW_SLEEP_TIME_ENABLED: StrictEnvBool = Field(
+        default=AGENTFLOW_SLEEP_TIME_ENABLED, description="Enable sleep-time memory maintenance."
+    )
+    AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED: StrictEnvBool = Field(
+        default=AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED,
+        description="Enable recovery of interrupted sleep-time maintenance.",
+    )
+    AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED: StrictEnvBool = Field(
+        default=AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED, description="Enable scheduled sleep-time reconciliation."
+    )
+    AGENTFLOW_DURABLE_BACKGROUND_APPROVALS_ENABLED: StrictEnvBool = Field(
+        default=AGENTFLOW_DURABLE_BACKGROUND_APPROVALS_ENABLED,
+        description="Use durable approval waits for background runs.",
+    )
+    AGENTFLOW_DURABLE_FOREGROUND_APPROVALS_ENABLED: StrictEnvBool = Field(
+        default=AGENTFLOW_DURABLE_FOREGROUND_APPROVALS_ENABLED,
+        description="Use durable approval waits for foreground runs.",
+    )
+    AGENTFLOW_FOREGROUND_STEP_RECOVERY_ENABLED: StrictEnvBool = Field(
+        default=AGENTFLOW_FOREGROUND_STEP_RECOVERY_ENABLED,
+        description="Enable foreground step recovery after interrupted execution.",
+    )
+    AGENTFLOW_FOREGROUND_APPROVAL_SUCCESSORS_ENABLED: StrictEnvBool = Field(
+        default=AGENTFLOW_FOREGROUND_APPROVAL_SUCCESSORS_ENABLED,
+        description="Enable successor turns for durable foreground approvals.",
+    )
+    AGENTFLOW_LEGACY_M2M_AUTH_ENABLED: StrictEnvBool = Field(
+        default=AGENTFLOW_LEGACY_M2M_AUTH_ENABLED,
+        description="Enable the configured legacy machine-to-machine authentication provider.",
+    )
+    AGENTFLOW_ADMIN_AUTH_PROVIDER: str = Field(
+        default=AGENTFLOW_ADMIN_AUTH_PROVIDER,
+        description="Extension provider for administrator authentication; default selects the builtin provider.",
+    )
+    AGENTFLOW_RUNTIME_AUTH_PROVIDER: str = Field(
+        default=AGENTFLOW_RUNTIME_AUTH_PROVIDER,
+        description="Extension provider for runtime authentication; default selects the builtin provider.",
+    )
+    AGENTFLOW_SCOPE_DIRECTORY_PROVIDER: str = Field(
+        default=AGENTFLOW_SCOPE_DIRECTORY_PROVIDER, description="Extension provider for the runtime scope directory."
+    )
+    AGENTFLOW_SCOPE_RESOLVER_PROVIDER: str = Field(
+        default=AGENTFLOW_SCOPE_RESOLVER_PROVIDER,
+        description="Extension provider for resolving selected runtime scopes.",
+    )
+    AGENTFLOW_TENANT_MAPPING_PROVIDER: str = Field(
+        default=AGENTFLOW_TENANT_MAPPING_PROVIDER, description="Extension provider for mapping principals to tenants."
+    )
+    AGENTFLOW_EXTENSION_MODULES: Annotated[list[str], NoDecode] = Field(
+        default=AGENTFLOW_EXTENSION_MODULES,
+        description="Comma-separated extension module paths loaded by this installation.",
+    )
+    AGENTFLOW_FIRST_PARTY_MODULES: Annotated[tuple[str, ...], NoDecode] = Field(
+        default=AGENTFLOW_FIRST_PARTY_MODULES,
+        description="Distinct exact module paths selecting bundled first-party contributions.",
+    )
+    RUNTIME_SCOPE_PARTITIONING_ENABLED: StrictEnvBool = Field(
+        default=RUNTIME_SCOPE_PARTITIONING_ENABLED,
+        description="Enable runtime scope partitioning after the claim-aware rollout is drained.",
+    )
+    RUNTIME_SCOPE_PARTITIONING_DRAIN_CONFIRMED: StrictEnvBool = Field(
+        default=False, description="Confirm the claim-aware rollout is drained before enabling scope partitioning."
+    )
+
+    @field_validator("WEB_BASE_URL")
+    @classmethod
+    def _web_base_url(cls, value: str | None) -> str | None:
+        return _validate_web_base_url(value)
+
+    @field_validator("AGENTFLOW_EXTENSION_MODULES", mode="before")
+    @classmethod
+    def _extension_modules(cls, value: object) -> object:
+        return [part.strip() for part in value.split(",") if part.strip()] if isinstance(value, str) else value
+
+    @field_validator("AGENTFLOW_FIRST_PARTY_MODULES", mode="before")
+    @classmethod
+    def _first_party_modules(cls, value: object) -> object:
+        modules = (tuple(value.split(",")) if value else ()) if isinstance(value, str) else value
+        if not isinstance(modules, tuple):
+            raise ValueError("AGENTFLOW_FIRST_PARTY_MODULES must be a tuple or comma-separated module paths")
+        if len(set(modules)) != len(modules) or any(module not in DEFAULT_FIRST_PARTY_MODULES for module in modules):
+            raise ValueError(
+                "AGENTFLOW_FIRST_PARTY_MODULES must list distinct exact supported first-party module paths"
+            )
+        return modules
+
+    @field_validator(
+        "AGENTFLOW_ADMIN_AUTH_PROVIDER",
+        "AGENTFLOW_RUNTIME_AUTH_PROVIDER",
+        "AGENTFLOW_SCOPE_DIRECTORY_PROVIDER",
+        "AGENTFLOW_SCOPE_RESOLVER_PROVIDER",
+        "AGENTFLOW_TENANT_MAPPING_PROVIDER",
+    )
+    @classmethod
+    def _provider_name(cls, value: str) -> str:
+        return value.strip() or "default"
+
+    @model_validator(mode="after")
+    def _partitioning_activation(self) -> "Settings":
+        if self.RUNTIME_SCOPE_PARTITIONING_ENABLED and not self.RUNTIME_SCOPE_PARTITIONING_DRAIN_CONFIRMED:
+            raise ValueError(
+                "RUNTIME_SCOPE_PARTITIONING_ENABLED requires "
+                "RUNTIME_SCOPE_PARTITIONING_DRAIN_CONFIRMED=true after the claim-aware rollout is drained"
+            )
+        return self
 
     CUSTOMER_TOOLKITS_ENABLED: StrictEnvBool = Field(
         default=True,
@@ -1694,9 +1904,9 @@ def _validate_production_security_config() -> None:
     if settings.DEV_AUTH_BYPASS:
         raise RuntimeError("DEV_AUTH_BYPASS=true is not allowed in production-like environments")
     required: dict[str, object] = {"ENCRYPTION_KEY": settings.ENCRYPTION_KEY}
-    if is_builtin_provider(AGENTFLOW_ADMIN_AUTH_PROVIDER):
+    if is_builtin_provider(settings.AGENTFLOW_ADMIN_AUTH_PROVIDER):
         required["AUTH0_USER_TRUSTED_ISSUER_AUDIENCES"] = settings.AUTH0_USER_TRUSTED_ISSUER_AUDIENCES
-    if AGENTFLOW_LEGACY_M2M_AUTH_ENABLED:
+    if settings.AGENTFLOW_LEGACY_M2M_AUTH_ENABLED:
         required["AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES"] = settings.AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES
     missing = [name for name, value in required.items() if not value]
     if missing:

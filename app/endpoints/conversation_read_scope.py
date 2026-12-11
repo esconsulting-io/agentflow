@@ -10,7 +10,7 @@ from app.api_errors import ApiError
 from app.endpoints.scope_payload import scope_path_payload
 from app.endpoints.scope_selection import resolve_verified_scope_selection
 from app.scope_headers import selected_scope_headers_present
-from config import settings
+from config.settings import settings
 from framework.conversation_visibility import ConversationReadVisibility
 from framework.database.connection import get_current_tenant
 from framework.error_codes import ErrorCode

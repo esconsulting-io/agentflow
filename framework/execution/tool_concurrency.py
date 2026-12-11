@@ -16,14 +16,14 @@ import hashlib
 from typing import Any
 import uuid
 
-from config import settings
-from config.settings import production_like_environment
+from config.settings import production_like_environment, settings
 from framework.cancellation import await_with_cancellation
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.async_tasks import every
 from framework.utils.loop_local import LoopLocal
 from framework.utils.redis_pool import get_shared_redis
+from framework.utils.redis_scripts import get_redis_script
 
 logger = get_logger()
 
@@ -159,10 +159,10 @@ class _ToolSlot:
             is_retryable=not self.acquired,
         )
 
-    async def eval(self, script: str, *args: object) -> int:
+    async def execute_script(self, script: str, *args: object) -> int:
         try:
             return await asyncio.wait_for(
-                self.redis.eval(script, len(self.keys), *self.keys, *args), timeout=_REDIS_TIMEOUT_SECONDS
+                get_redis_script(self.redis, script)(keys=self.keys, args=[*args]), timeout=_REDIS_TIMEOUT_SECONDS
             )
         except Exception as exc:
             raise self.capacity_error("Shared tool capacity is unavailable; the operation cannot continue.") from exc
@@ -171,7 +171,7 @@ class _ToolSlot:
         if self.local is not None:
             await self.local.acquire(self)
             return
-        while not await self.eval(  # noqa: ASYNC110  # ASYNC-1: polls shared Redis state; no local event exists
+        while not await self.execute_script(  # noqa: ASYNC110  # ASYNC-1: polls shared Redis state; no local event exists
             _ACQUIRE,
             self.owner,
             settings.TOOL_ROOT_CONCURRENCY_LIMIT,
@@ -184,7 +184,7 @@ class _ToolSlot:
 
     async def renew(self) -> None:
         async for _tick in every(_RENEW_SECONDS):
-            if not await self.eval(_RENEW, self.owner, _LEASE_SECONDS, int(self.parallel_safe)):
+            if not await self.execute_script(_RENEW, self.owner, _LEASE_SECONDS, int(self.parallel_safe)):
                 raise self.capacity_error("Shared tool capacity ownership was lost; the operation cannot continue.")
 
     async def release(self) -> None:
@@ -193,7 +193,7 @@ class _ToolSlot:
         else:
             # Release even after an interrupted acquire: Redis may have admitted
             # the owner before the caller observed its reply.
-            await self.eval(_RELEASE, self.owner)
+            await self.execute_script(_RELEASE, self.owner)
             self.acquired = False
 
 

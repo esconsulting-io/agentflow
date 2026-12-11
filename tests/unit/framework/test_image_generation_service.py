@@ -39,7 +39,7 @@ def image_provider(monkeypatch):
 
     real_client = httpx.AsyncClient
     monkeypatch.setattr(
-        images, "AsyncClient", lambda **kwargs: real_client(**kwargs, transport=httpx.MockTransport(respond))
+        images, "create_http_client", lambda **kwargs: real_client(**kwargs, transport=httpx.MockTransport(respond))
     )
     credentials = SimpleNamespace(
         params={"api_key": "test-provider-key"},
@@ -115,7 +115,7 @@ async def test_provider_rejecting_model_releases_admission_without_settlement_or
 
     real_client = httpx.AsyncClient
     monkeypatch.setattr(
-        images, "AsyncClient", lambda **kwargs: real_client(**kwargs, transport=httpx.MockTransport(refuse))
+        images, "create_http_client", lambda **kwargs: real_client(**kwargs, transport=httpx.MockTransport(refuse))
     )
     with pytest.raises(images.ImageModelUnavailableError, match="^The image provider no longer accepts this model\\.$"):
         await generate()

@@ -42,7 +42,7 @@ async def traced_conversation(owned_agent_runtime, monkeypatch):
     tenant_token = current_tenant_id.set(resolved_tenant_name())
     conversation_id = f"history-trace-{uuid4().hex}"
     hashes = []
-    monkeypatch.setattr(config_settings, "REDIS_URL", None)
+    monkeypatch.setattr(config_settings.settings, "REDIS_URL", None)
     async with db.async_session_factory() as session:
         session.add(
             Conversation(

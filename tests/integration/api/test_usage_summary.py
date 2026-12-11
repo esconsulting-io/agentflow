@@ -1036,7 +1036,7 @@ async def test_daily_reconciliation_reports_adjusted_provider_drift(provider, mo
             assert (service, region_name) == ("ce", "us-east-1")
             return ce
 
-        monkeypatch.setattr(boto3, "client", cost_client)
+        monkeypatch.setattr("framework.billing.provider_reconciliation.create_aws_client", cost_client)
 
     scope = {
         "tenant": TENANT,
@@ -1051,7 +1051,7 @@ async def test_daily_reconciliation_reports_adjusted_provider_drift(provider, mo
     monkeypatch.setenv("OPENAI_ADMIN_KEY", "test-admin")
     monkeypatch.setenv("ANTHROPIC_ADMIN_KEY", "test-admin")
     monkeypatch.setattr(
-        billing_job, "AsyncClient", lambda **kw: AsyncClient(transport=MockTransport(cost_response), **kw)
+        billing_job, "create_http_client", lambda **kw: AsyncClient(transport=MockTransport(cost_response), **kw)
     )
     assert all(spec["job_type"] != billing_job.JOB_TYPE for spec in get_scheduled_job_specs("unmapped"))
     register_all_handlers()

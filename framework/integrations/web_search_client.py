@@ -35,6 +35,7 @@ from framework.services.tenant_config_service import get_tenant_web_search_provi
 from framework.tools.content_trust import UNTRUSTED_WEB
 from framework.tools.result_summarizers import TTL_REALTIME
 from framework.utils.client_registry import ClientRegistry
+from framework.utils.http_client import create_http_client
 from framework.utils.http_headers import parse_retry_after
 from framework.utils.loop_local import LoopKeyed
 from framework.utils.single_flight_cache import SingleFlightTtlCache
@@ -76,7 +77,7 @@ _search_responses: SingleFlightTtlCache[SearchCacheKey, tuple[WebSearchSource, .
 
 
 def _new_http_client(_loop: asyncio.AbstractEventLoop) -> httpx.AsyncClient:
-    return httpx.AsyncClient(
+    return create_http_client(
         timeout=PROVIDER_HTTP_TIMEOUT,
         limits=httpx.Limits(max_keepalive_connections=20, max_connections=50),
         http2=True,

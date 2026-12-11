@@ -28,7 +28,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 async def prewarm_run(monkeypatch: pytest.MonkeyPatch):
     redis_url = require_session_redis_url("the prewarm cache is shared through a real Redis")
     monkeypatch.setenv("REDIS_URL", redis_url)
-    monkeypatch.setattr(config_settings, "REDIS_URL", redis_url)
+    monkeypatch.setattr(config_settings.settings, "REDIS_URL", redis_url)
     await redis_pool.close_shared_redis()
     client = await redis_pool.get_shared_redis()
     run = uuid.uuid4().hex

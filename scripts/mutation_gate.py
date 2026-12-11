@@ -414,8 +414,8 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M127-parent-watchdog-ignores-capacity-wait",
         "framework/agents/tool_executor.py",
-        "                    + TOOL_CONCURRENCY_WAIT_SECONDS\n",
-        "                    + (0 if is_sub_agent else TOOL_CONCURRENCY_WAIT_SECONDS)\n",
+        "                    + settings.TOOL_CONCURRENCY_WAIT_SECONDS\n",
+        "                    + (0 if is_sub_agent else settings.TOOL_CONCURRENCY_WAIT_SECONDS)\n",
         "A parent sub-agent times out while its descendant is legitimately waiting for operation capacity.",
         (
             "tests/component/agents/test_delegation_tool_concurrency.py::"

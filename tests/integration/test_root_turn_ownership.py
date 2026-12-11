@@ -57,7 +57,7 @@ async def conversation(processing_tenant):
 async def budget_redis(monkeypatch):
     from config import settings as config_settings
 
-    monkeypatch.setattr(config_settings, "REDIS_URL", os.environ["BUDGET_TEST_REDIS_URL"])
+    monkeypatch.setattr(config_settings.settings, "REDIS_URL", os.environ["BUDGET_TEST_REDIS_URL"])
     redis_pool.reset_shared_redis()
     yield
     await redis_pool.close_shared_redis()

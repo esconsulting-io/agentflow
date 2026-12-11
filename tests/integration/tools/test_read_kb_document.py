@@ -155,7 +155,7 @@ async def kb_document_world(
 ) -> AsyncIterator[World]:
     if not _REDIS_URL:
         pytest.fail("KB document integration tests require REDIS_URL for admission")
-    monkeypatch.setattr(config, "REDIS_URL", _REDIS_URL)
+    monkeypatch.setattr(config.settings, "REDIS_URL", _REDIS_URL)
     provider = DeterministicEmbeddingProvider()
     previous_session = litellm.aclient_session
     client = httpx.AsyncClient(transport=httpx.MockTransport(provider.handle))

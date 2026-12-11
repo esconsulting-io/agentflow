@@ -516,9 +516,9 @@ async def test_disabled_brand_preserves_storage_and_grants_and_reenables_without
             await session.commit()
         try:
             monkeypatch.setattr(content_paths, "AGENTFLOW_DEFAULT_CONTENT_ENABLED", not bare)
-            monkeypatch.setattr(settings, "AGENTFLOW_FIRST_PARTY_MODULES", ())
+            monkeypatch.setattr(settings.settings, "AGENTFLOW_FIRST_PARTY_MODULES", ())
             monkeypatch.setattr(registries, "extension_registry", registries.ExtensionRegistry())
-            monkeypatch.setattr(settings, "AGENTFLOW_EXTENSION_MODULES", ())
+            monkeypatch.setattr(settings.settings, "AGENTFLOW_EXTENSION_MODULES", ())
             default_content_roots.cache_clear()
             await _upsert_resource_defaults(db)
             assert "brand" not in {skill.name for skill in await list_skills(db=db, agent_id=str(agent_ids[0]))}
@@ -554,7 +554,7 @@ async def test_disabled_brand_preserves_storage_and_grants_and_reenables_without
                         {"id": brand_id, "ids": agent_ids},
                     )
                 ).all() == [(True, "user"), (False, "user")]
-            monkeypatch.setattr(settings, "AGENTFLOW_FIRST_PARTY_MODULES", (BRAND_MODULE,))
+            monkeypatch.setattr(settings.settings, "AGENTFLOW_FIRST_PARTY_MODULES", (BRAND_MODULE,))
             default_content_roots.cache_clear()
             await _upsert_resource_defaults(db)
             assert "brand" in {skill.name for skill in await list_skills(db=db, agent_id=str(agent_ids[0]))}
@@ -589,8 +589,8 @@ async def test_independent_static_brand_survives_disabled_pack_and_template_refu
     root.mkdir(parents=True)
     document = "---\ndescription: Independent customer brand\n---\nCustomer-owned static brand content.\n"
     (root / "SKILL.md").write_text(document)
-    monkeypatch.setattr(settings, "AGENTFLOW_FIRST_PARTY_MODULES", ())
-    monkeypatch.setattr(settings, "AGENTFLOW_EXTENSION_MODULES", ())
+    monkeypatch.setattr(settings.settings, "AGENTFLOW_FIRST_PARTY_MODULES", ())
+    monkeypatch.setattr(settings.settings, "AGENTFLOW_EXTENSION_MODULES", ())
     monkeypatch.setattr(registry, "extension_registry", registry.ExtensionRegistry())
     monkeypatch.setattr(content_paths, "AGENTFLOW_BASE_CONTENT_PATHS", (str(tmp_path),))
     content_paths._base_content_dirs.cache_clear()

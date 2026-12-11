@@ -92,7 +92,7 @@ async def test_inherited_worker_controls_its_own_nested_background_task(children
     nested_id = ""
     # Nested Stop must prove distributed inactivity before the manager finishes; other Stop tests own outage behavior.
     monkeypatch.setattr(
-        config_settings,
+        config_settings.settings,
         "REDIS_URL",
         os.environ.get("PROVIDER_ACCOUNTING_TEST_REDIS_URL", "redis://127.0.0.1:6379/15"),
     )

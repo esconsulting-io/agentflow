@@ -32,6 +32,7 @@ from framework.services.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
 )
 from framework.utils import redis_pool
+from tests.fixtures.redis_scripts import RegisteredScriptRedis
 
 
 async def _flush_distributed_cancel_keys():
@@ -56,7 +57,7 @@ async def _flush_distributed_cancel_keys():
             await redis.delete(key)
 
 
-class _FakeRedis:
+class _FakeRedis(RegisteredScriptRedis):
     def __init__(self):
         self.values: dict[str, str] = {}
         self.scan_returns_bytes = False
@@ -90,7 +91,7 @@ class _FakeRedis:
         assert transaction is False
         redis = self
 
-        class Pipeline:
+        class Pipeline(RegisteredScriptRedis):
             def __init__(self):
                 self.commands = []
 

@@ -551,7 +551,7 @@ async def test_http_provider_search_maps_configured_json_response(monkeypatch):
             return _Response()
 
     monkeypatch.setattr(http_provider, "assert_url_fetch_allowed", fake_assert_url_fetch_allowed)
-    monkeypatch.setattr(http_provider.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(http_provider, "create_http_client", _Client)
 
     definition = MentionDefinition(
         id="9f07e681-ae50-4719-96bc-92ddc08723e8",
@@ -613,7 +613,7 @@ async def test_http_provider_metadata_cannot_override_context_ref_contract(monke
             return _Response()
 
     monkeypatch.setattr(http_provider, "assert_url_fetch_allowed", fake_assert_url_fetch_allowed)
-    monkeypatch.setattr(http_provider.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(http_provider, "create_http_client", _Client)
 
     definition = MentionDefinition(
         id="9f07e681-ae50-4719-96bc-92ddc08723e8",
@@ -657,7 +657,7 @@ async def test_http_provider_rejects_non_string_result_identity(monkeypatch):
             return _Response()
 
     monkeypatch.setattr(http_provider, "assert_url_fetch_allowed", fake_assert_url_fetch_allowed)
-    monkeypatch.setattr(http_provider.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(http_provider, "create_http_client", _Client)
 
     definition = MentionDefinition(
         id="9f07e681-ae50-4719-96bc-92ddc08723e8",
@@ -1284,7 +1284,7 @@ async def test_http_provider_hydrate_rejects_missing_or_blank_names(monkeypatch,
             return _Response()
 
     monkeypatch.setattr(http_provider, "assert_url_fetch_allowed", fake_assert_url_fetch_allowed)
-    monkeypatch.setattr(http_provider.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(http_provider, "create_http_client", _Client)
 
     definition = MentionDefinition(
         id="9f07e681-ae50-4719-96bc-92ddc08723e8",

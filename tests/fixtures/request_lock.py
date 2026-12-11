@@ -7,6 +7,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 from framework.execution.request_lock import RequestLockLease
+from tests.fixtures.redis_scripts import RegisteredScriptRedis
 
 TEST_LOCK_OWNER = "test-lock-owner"
 
@@ -43,7 +44,7 @@ def request_lock_outcomes(*outcomes: bool | BaseException) -> Callable[..., Awai
 _LOCK_KEY_PREFIX = "agentflow_request_lock:"
 
 
-class _ReleaseRecordingRedis:
+class _ReleaseRecordingRedis(RegisteredScriptRedis):
     """Redis stand-in that answers only the release compare-and-delete, reporting each to ``release``."""
 
     def __init__(self, release: Callable[..., Awaitable[Any]]) -> None:

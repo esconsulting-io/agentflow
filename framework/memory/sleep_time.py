@@ -11,7 +11,7 @@ from typing import Any
 
 import redis.exceptions
 
-from config import settings
+from config.settings import settings
 from framework.billing.errors import ModelPricingMissingError
 from framework.citations.egress import expand_citation_arguments, expand_visible_citation_parts
 from framework.context.tool_context import (

@@ -143,7 +143,7 @@ async def test_an_unattended_approval_waits_for_the_owner_then_resumes_on_approv
 
     required, request = await _pending_request(run)
     # The run is paused on a durable pending approval for the owner, with an expiry instead of no timeout.
-    assert required.content["timeout"] == settings.UNATTENDED_APPROVAL_TIMEOUT_SECONDS == 86400
+    assert required.content["timeout"] == settings.settings.UNATTENDED_APPROVAL_TIMEOUT_SECONDS == 86400
     assert request.status == ApprovalStatus.PENDING
     assert request.user_id == _OWNER
     assert request.timeout_seconds == 86400
@@ -196,7 +196,7 @@ async def test_an_unattended_denial_records_the_outcome_and_does_not_run_the_too
 
 @pytest.mark.asyncio
 async def test_an_unanswered_unattended_approval_expires_with_a_timeout_outcome(monkeypatch) -> None:
-    monkeypatch.setattr(settings, "UNATTENDED_APPROVAL_TIMEOUT_SECONDS", 30)
+    monkeypatch.setattr(settings.settings, "UNATTENDED_APPROVAL_TIMEOUT_SECONDS", 30)
     executed: list[str] = []
     run = _Run(_delete_tool(executed, ApprovalConfig(enabled=True)), {"record_id": "opp-3"}, _automated())
     await run.start()

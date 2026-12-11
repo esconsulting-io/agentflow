@@ -81,13 +81,13 @@ async def job_row(job_id: str) -> sa.Row:
 @contextlib.contextmanager
 def redis_unavailable(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """A configured Redis that refuses every connection, as during an outage."""
-    original = config_settings.REDIS_URL
-    monkeypatch.setattr(config_settings, "REDIS_URL", "redis://127.0.0.1:1/0")
+    original = config_settings.settings.REDIS_URL
+    monkeypatch.setattr(config_settings.settings, "REDIS_URL", "redis://127.0.0.1:1/0")
     redis_pool.reset_shared_redis()
     try:
         yield
     finally:
-        monkeypatch.setattr(config_settings, "REDIS_URL", original)
+        monkeypatch.setattr(config_settings.settings, "REDIS_URL", original)
         redis_pool.reset_shared_redis()
 
 
@@ -184,7 +184,7 @@ async def test_sigkilled_worker_lease_expires_so_stop_settles_without_it(complet
     orphan_call, orphan_job = await background_child(state, parent_call_id=manager_call, depth=2)
     holder = subprocess.Popen(  # noqa: S603 — fixed interpreter and test module
         [sys.executable, "-m", "tests.fixtures.leased_call_holder", orphan_call, state.tenant, state.owner, "2"],
-        env={**os.environ, "REDIS_URL": config_settings.REDIS_URL or ""},
+        env={**os.environ, "REDIS_URL": config_settings.settings.REDIS_URL or ""},
         stdout=subprocess.PIPE,
         text=True,
     )
@@ -232,7 +232,7 @@ async def test_client_stop_recovers_killed_producer_without_inventing_its_cleanu
             env={
                 **os.environ,
                 "TENANT": state.tenant,
-                "REDIS_URL": config_settings.REDIS_URL,
+                "REDIS_URL": config_settings.settings.REDIS_URL,
                 "DATABASE_URL": make_url(os.environ["DATABASE_URL"])
                 .set(database=state.tenant)
                 .render_as_string(hide_password=False),

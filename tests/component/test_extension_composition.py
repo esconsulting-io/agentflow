@@ -59,9 +59,9 @@ def test_configured_composition_runs_readiness_checks_once_per_process(
         version="1.0.0",
         register=lambda: register_readiness_check("composition.probe", lambda: readiness_runs.append("checked")),
     )
-    monkeypatch.setattr(config_settings, "AGENTFLOW_EXTENSION_MODULES", [extension_module.__name__])
+    monkeypatch.setattr(config_settings.settings, "AGENTFLOW_EXTENSION_MODULES", [extension_module.__name__])
     monkeypatch.setattr(
-        config_settings,
+        config_settings.settings,
         "AGENTFLOW_FIRST_PARTY_MODULES",
         ("framework.first_party.brand", "framework.first_party.model_council"),
     )

@@ -68,7 +68,7 @@ async def test_real_agent_resumes_after_owned_integration_add_and_reads_document
     monkeypatch.setattr(settings, "MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS", "https://api.example.com")
     monkeypatch.setattr(settings, "MCP_OAUTH_COMPLETION_ORIGINS", "https://app.example.com")
     redis_url = os.environ["PROVIDER_ACCOUNTING_TEST_REDIS_URL"]
-    monkeypatch.setattr(deployment_settings, "REDIS_URL", redis_url)
+    monkeypatch.setattr(deployment_settings.settings, "REDIS_URL", redis_url)
     monkeypatch.setenv("REDIS_URL", redis_url)
     model = os.environ.get("INTEGRATION_QUALIFICATION_MODEL", "openrouter/openai/gpt-5.4-mini")
     key = qualification_openrouter_key

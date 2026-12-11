@@ -39,6 +39,7 @@ from framework.services.outbox_service import (
     register_outbox_handler,
     schedule_outbox_apply,
 )
+from framework.utils.http_client import create_http_session
 from framework.utils.validation import require_trimmed_str
 
 logger = get_logger()
@@ -89,7 +90,7 @@ async def _deliver(url: str, secret: str, body: bytes) -> None:
         connector = aiohttp.TCPConnector(resolver=resolver)
         timeout = aiohttp.ClientTimeout(total=CALLBACK_TIMEOUT_SECONDS)
         async with (
-            aiohttp.ClientSession(connector=connector, timeout=timeout) as session,
+            create_http_session(connector=connector, timeout=timeout) as session,
             session.post(url, data=body, headers=headers, allow_redirects=False) as response,
         ):
             if response.status in _REDIRECT_STATUSES:

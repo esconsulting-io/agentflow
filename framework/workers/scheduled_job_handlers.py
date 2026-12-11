@@ -27,7 +27,6 @@ from typing import Any
 
 from sqlalchemy import TextClause
 
-from config import settings as config_settings
 from config.settings import (
     AGENT_LAB_TRACE_PHASE_RETENTION_DAYS,
     CLIENT_REQUEST_FENCE_RETENTION_DAYS,
@@ -36,6 +35,7 @@ from config.settings import (
     RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_RUN_LIMIT,
     SCHEDULED_JOB_EXECUTION_RETENTION_DAYS,
     SLACK_EVENT_RECEIPT_RETENTION_DAYS,
+    settings as config_settings,
 )
 from framework.billing.usage_summary import handle_usage_summary_daily
 from framework.conversation_topics import SCHEDULED_JOB_TYPE as CONVERSATION_TOPICS_JOB_TYPE

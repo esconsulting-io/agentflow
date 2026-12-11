@@ -88,7 +88,7 @@ async def restartable_redis(monkeypatch, tmp_path):
                             raise
                     await asyncio.sleep(0.02)
 
-    monkeypatch.setattr(settings, "REDIS_URL", url)
+    monkeypatch.setattr(settings.settings, "REDIS_URL", url)
     monkeypatch.setenv("REDIS_URL", url)
     try:
         await restart()
@@ -108,7 +108,7 @@ async def _dispatch(monkeypatch, tenant, *, with_evidence=False):
     # qualified by the background-completion journeys.
     monkeypatch.setattr("framework.batch.processor.schedule_outbox_apply", lambda *_args: None)
     configure_test_internal_proxy(monkeypatch)
-    monkeypatch.setattr(settings, "AGENTFLOW_DURABLE_BACKGROUND_APPROVALS_ENABLED", True)
+    monkeypatch.setattr(settings.settings, "AGENTFLOW_DURABLE_BACKGROUND_APPROVALS_ENABLED", True)
     principal = set_full_context_fixture(None, tenant, canonical_test_user_id(f"approval-owner-{uuid4().hex}"))
     executed = []
 

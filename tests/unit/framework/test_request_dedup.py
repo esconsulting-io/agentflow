@@ -18,7 +18,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -30,6 +30,7 @@ from framework.execution.request_lock import (
     _local_acquire,
     try_acquire_request_lock,
 )
+from tests.fixtures.redis_scripts import RegisteredScriptRedis
 from tests.utils.real_data_factory import RealTestDataFactory
 
 
@@ -269,6 +270,8 @@ async def test_redis_acquire_uses_px_for_subsecond_ttls(monkeypatch, _mock_metri
     """
     mock_redis = AsyncMock()
     mock_redis.set.return_value = True
+    script = AsyncMock()
+    mock_redis.register_script = Mock(return_value=script)
 
     async def _fake_get_redis():
         return mock_redis
@@ -375,7 +378,7 @@ async def test_ambiguous_redis_acquire_never_falls_back_locally(
     _mock_metrics_client,
     command_applied: bool,
 ):
-    class _AmbiguousRedis:
+    class _AmbiguousRedis(RegisteredScriptRedis):
         def __init__(self):
             self.values = {"request-key": "foreign-owner"} if not command_applied else {}
 
@@ -416,7 +419,7 @@ async def test_ambiguous_redis_acquire_never_falls_back_locally(
 
 
 async def test_cancelled_redis_acquire_removes_applied_owner_token(monkeypatch, _mock_metrics_client):
-    class _CancelledRedis:
+    class _CancelledRedis(RegisteredScriptRedis):
         def __init__(self):
             self.values: dict[str, str] = {}
             self.applied = asyncio.Event()
@@ -459,7 +462,7 @@ async def test_cancelled_redis_acquire_removes_applied_owner_token(monkeypatch, 
 
 
 async def test_unconfirmed_ambiguous_acquire_advertises_lock_ttl(monkeypatch):
-    class _UnconfirmedRedis:
+    class _UnconfirmedRedis(RegisteredScriptRedis):
         def __init__(self):
             self.values: dict[str, str] = {}
 
@@ -499,6 +502,8 @@ async def test_release_redis_compare_and_deletes_with_owner_token(monkeypatch):
     """
     mock_redis = AsyncMock()
     mock_redis.set.return_value = True
+    script = AsyncMock()
+    mock_redis.register_script = Mock(return_value=script)
 
     async def _fake_get_redis():
         return mock_redis
@@ -515,18 +520,16 @@ async def test_release_redis_compare_and_deletes_with_owner_token(monkeypatch):
     # No unconditional delete — the compare-and-delete Lua script runs
     # with the key and this request's owner token.
     mock_redis.delete.assert_not_awaited()
-    mock_redis.eval.assert_awaited_once()
-    eval_args = mock_redis.eval.call_args.args
-    assert "redis.call('get', KEYS[1]) == ARGV[1]" in eval_args[0]
-    assert eval_args[1] == 1
-    assert eval_args[2] == key
-    assert eval_args[3] == owner_token
+    mock_redis.register_script.assert_called_once()
+    assert "redis.call('get', KEYS[1]) == ARGV[1]" in mock_redis.register_script.call_args.args[0]
+    script.assert_awaited_once_with(keys=[key], args=[owner_token])
 
 
 async def test_release_redis_error_does_not_raise(monkeypatch):
     mock_redis = AsyncMock()
     mock_redis.set.return_value = True
-    mock_redis.eval.side_effect = ConnectionError("redis down")
+    script = AsyncMock(side_effect=ConnectionError("redis down"))
+    mock_redis.register_script = Mock(return_value=script)
 
     async def _fake_get_redis():
         return mock_redis
@@ -536,6 +539,7 @@ async def test_release_redis_error_does_not_raise(monkeypatch):
     lease = await try_acquire_request_lock(tenant_id="tenant-a", conversation_id="conv-1", message_id="msg-1")
     # Must not raise even when the compare-and-delete Lua call errors.
     await lease.release()
+    script.assert_awaited_once()
 
 
 # ---------------------------------------------------------------------------
@@ -543,7 +547,7 @@ async def test_release_redis_error_does_not_raise(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-class _FakeRedis:
+class _FakeRedis(RegisteredScriptRedis):
     """Minimal in-memory Redis honouring the exact subset the dedup helper
     uses: ``SET NX PX``, ``GET``, ``DELETE`` and the compare-and-delete
     ``EVAL`` Lua script. Faithful enough that an unconditional release

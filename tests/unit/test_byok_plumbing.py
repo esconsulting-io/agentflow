@@ -595,7 +595,7 @@ class TestResolveLiteLLMCredentials:
             captured_client_kwargs.update({"service_name": service_name, **kwargs})
             return FakeBedrockClient()
 
-        monkeypatch.setattr("boto3.client", fake_boto3_client)
+        monkeypatch.setattr("framework.llm.providers.bedrock_access.create_aws_client", fake_boto3_client)
 
         models = tenant_llm_service._bedrock_discovery._discover_bedrock_foundation_models_sync(
             BedrockCredentialPayload(

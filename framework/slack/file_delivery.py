@@ -3,7 +3,6 @@
 from typing import Any, Literal
 import uuid
 
-import httpx
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from slack_sdk.errors import SlackApiError
 from slack_sdk.web.async_client import AsyncWebClient
@@ -24,6 +23,7 @@ from framework.slack.identity import slack_member_identity
 from framework.slack.mrkdwn import apply_slack_broad_mention_policy
 from framework.slack.stream_sink import delete_slack_message
 from framework.slack.workspace_access import SlackWorkspaceAccessError, SlackWorkspaceAccessService
+from framework.utils.http_client import create_http_client
 
 _UPLOAD = "slack_upload_file"
 _SHARE = "slack_share_file"
@@ -117,7 +117,7 @@ async def upload_file(payload: dict[str, Any], *, session: AsyncSession) -> None
         upload_url = upload["upload_url"]
         if not isinstance(upload_url, str):
             raise RuntimeError("Slack did not return a valid upload URL.")
-        async with httpx.AsyncClient(timeout=20) as http:
+        async with create_http_client(timeout=20) as http:
             response = await http.post(upload_url, content=data)
             if response.status_code != 200:
                 raise RuntimeError(f"Slack file upload failed (HTTP {response.status_code}).")

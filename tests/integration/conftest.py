@@ -487,7 +487,7 @@ async def _agent_runtime(processing_tenant, monkeypatch) -> AsyncIterator[Comple
     # Real admission and cancellation run against an isolated Redis database.
     redis_url = os.environ.get("PROVIDER_ACCOUNTING_TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
     monkeypatch.setenv("REDIS_URL", redis_url)
-    monkeypatch.setattr(config_settings, "REDIS_URL", redis_url)
+    monkeypatch.setattr(config_settings.settings, "REDIS_URL", redis_url)
     monkeypatch.setattr("framework.llm.counter_redis.REDIS_URL", redis_url)
     redis_pool.reset_shared_redis()
     await close_funder_runtime()

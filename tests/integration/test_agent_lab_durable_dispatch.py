@@ -42,7 +42,7 @@ async def fake_lab_provider(monkeypatch):
     from framework.utils import redis_pool
 
     redis_url = os.environ["PROVIDER_ACCOUNTING_TEST_REDIS_URL"]
-    monkeypatch.setattr(config_settings, "REDIS_URL", redis_url)
+    monkeypatch.setattr(config_settings.settings, "REDIS_URL", redis_url)
     monkeypatch.setattr("framework.llm.counter_redis.REDIS_URL", redis_url)
     redis_pool.reset_shared_redis()
     await close_funder_runtime()

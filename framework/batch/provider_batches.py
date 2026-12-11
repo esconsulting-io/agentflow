@@ -33,6 +33,7 @@ from framework.llm.task_executor import build_message_builder
 from framework.llm.utils import extract_provider, parse_batch_json_response
 from framework.logging.enhanced_logger import get_logger
 from framework.services.tenant_llm_service import resolve_tenant_litellm_credentials, resolve_tenant_model
+from framework.utils.http_client import create_http_client
 
 logger = get_logger()
 
@@ -365,7 +366,7 @@ async def cancel_provider_batch(*, provider_metadata: dict[str, Any], credential
         return
     if provider == "anthropic":
         api_key = _captured_api_key(credential_params)
-        async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
+        async with create_http_client(timeout=_HTTP_TIMEOUT) as client:
             response = await client.post(
                 f"https://api.anthropic.com/v1/messages/batches/{batch_id}/cancel",
                 headers=_anthropic_headers(api_key),
@@ -374,7 +375,7 @@ async def cancel_provider_batch(*, provider_metadata: dict[str, Any], credential
         return
     if provider == "xai":
         api_key = _captured_api_key(credential_params)
-        async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
+        async with create_http_client(timeout=_HTTP_TIMEOUT) as client:
             response = await client.post(
                 f"https://api.x.ai/v1/batches/{batch_id}:cancel",
                 headers={"Authorization": f"Bearer {api_key}"},
@@ -383,7 +384,7 @@ async def cancel_provider_batch(*, provider_metadata: dict[str, Any], credential
         return
     if provider == "google":
         api_key = _captured_api_key(credential_params)
-        async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
+        async with create_http_client(timeout=_HTTP_TIMEOUT) as client:
             response = await client.post(
                 f"https://generativelanguage.googleapis.com/v1beta/{batch_id}:cancel",
                 headers={"x-goog-api-key": api_key},
@@ -536,7 +537,7 @@ async def _submit_anthropic_batch(
             for item in work_items
         ]
     }
-    async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
+    async with create_http_client(timeout=_HTTP_TIMEOUT) as client:
         response = await client.post(
             "https://api.anthropic.com/v1/messages/batches",
             headers=_anthropic_headers(api_key),
@@ -565,7 +566,7 @@ async def _poll_anthropic_batch(
 ) -> ProviderBatchPollResult:
     api_key = _captured_api_key(credential_params)
     batch_id = _required_str(provider_metadata, "provider_batch_id")
-    async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
+    async with create_http_client(timeout=_HTTP_TIMEOUT) as client:
         response = await client.get(
             f"https://api.anthropic.com/v1/messages/batches/{batch_id}",
             headers=_anthropic_headers(api_key),
@@ -608,7 +609,7 @@ async def _submit_xai_batch(
 ) -> dict[str, Any]:
     model = request_model(request)
     jsonl = _openai_compatible_jsonl(request, work_items, response_format).encode("utf-8")
-    async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
+    async with create_http_client(timeout=_HTTP_TIMEOUT) as client:
         upload = await client.post(
             "https://api.x.ai/v1/files",
             headers={"Authorization": f"Bearer {api_key}"},
@@ -646,7 +647,7 @@ async def _poll_xai_batch(
 ) -> ProviderBatchPollResult:
     api_key = _captured_api_key(credential_params)
     batch_id = _required_str(provider_metadata, "provider_batch_id")
-    async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
+    async with create_http_client(timeout=_HTTP_TIMEOUT) as client:
         response = await client.get(
             f"https://api.x.ai/v1/batches/{batch_id}",
             headers={"Authorization": f"Bearer {api_key}"},
@@ -708,7 +709,7 @@ async def _submit_gemini_batch(
     model = request_model(request)
     jsonl = _gemini_jsonl(request, work_items, response_format).encode("utf-8")
     provider_model = provider_model_name(model)
-    async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
+    async with create_http_client(timeout=_HTTP_TIMEOUT) as client:
         input_file_id = await _upload_gemini_file(client, api_key, job_id, jsonl)
         created = await client.post(
             f"https://generativelanguage.googleapis.com/v1beta/models/{provider_model}:batchGenerateContent",
@@ -737,7 +738,7 @@ async def _poll_gemini_batch(
 ) -> ProviderBatchPollResult:
     api_key = _captured_api_key(credential_params)
     batch_id = _required_str(provider_metadata, "provider_batch_id")
-    async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
+    async with create_http_client(timeout=_HTTP_TIMEOUT) as client:
         response = await client.get(
             f"https://generativelanguage.googleapis.com/v1beta/{batch_id}",
             headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},

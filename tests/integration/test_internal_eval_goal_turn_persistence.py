@@ -71,7 +71,7 @@ async def _use_real_redis(clean_test_environment: None, monkeypatch: pytest.Monk
     if not _CONFIGURED_REDIS_URL:
         pytest.fail("REDIS_URL is required for durable goal continuation integration tests")
     monkeypatch.setenv("REDIS_URL", _CONFIGURED_REDIS_URL)
-    monkeypatch.setattr(config_settings, "REDIS_URL", _CONFIGURED_REDIS_URL)
+    monkeypatch.setattr(config_settings.settings, "REDIS_URL", _CONFIGURED_REDIS_URL)
     await redis_pool.close_shared_redis()
     yield
     await redis_pool.close_shared_redis()

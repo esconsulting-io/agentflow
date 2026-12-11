@@ -8,6 +8,7 @@ import httpx
 from framework.budget.principals import TEAMS_BOT_PROVIDER
 from framework.domain_errors import DomainOperationError
 from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
+from framework.utils.http_client import create_http_client
 
 
 async def current_user_email(principal: AuthenticatedPrincipal, bearer: str | None) -> str:
@@ -28,7 +29,7 @@ async def current_user_email(principal: AuthenticatedPrincipal, bearer: str | No
     ):
         raise DomainOperationError("conflict", "Your identity provider must supply a verified email to connect Teams.")
     try:
-        async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
+        async with create_http_client(timeout=10, follow_redirects=False) as client:
             response = await client.get(
                 f"{identity.issuer.rstrip('/')}/userinfo",
                 headers={"Authorization": f"Bearer {bearer}"},

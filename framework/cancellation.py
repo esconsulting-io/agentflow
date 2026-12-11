@@ -26,8 +26,7 @@ import time
 from typing import TypeVar
 import uuid
 
-from config import settings as config_settings
-from config.settings import settings
+from config.settings import settings, settings as config_settings
 from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data
@@ -38,6 +37,7 @@ from framework.services.execution_contract import (
 )
 from framework.utils import redis_pool
 from framework.utils.redis_pool import redis_key_segment
+from framework.utils.redis_scripts import get_redis_script
 
 logger = get_logger()
 
@@ -256,7 +256,7 @@ async def _retire_distributed_active_call(call_id: str, generation: str | None) 
     redis = await _get_redis()
     if redis is None or generation is None:
         return
-    await redis.eval(_RETIRE_ACTIVE_LUA, 1, _active_key(call_id), generation)
+    await get_redis_script(redis, _RETIRE_ACTIVE_LUA)(keys=[_active_key(call_id)], args=[generation])
 
 
 async def _read_distributed_active_call(call_id: str) -> _ActiveCall | None:
@@ -461,14 +461,15 @@ async def _poll_distributed_cancellations() -> None:
                     renewal_started_at = time.monotonic()
                     pipeline = redis.pipeline(transaction=False)
                     for call_id, active in batch:
-                        pipeline.eval(
-                            _RENEW_ACTIVE_LUA,
-                            1,
-                            _active_key(call_id),
-                            active.generation,
-                            _DISTRIBUTED_ACTIVE_LEASE_SECONDS
-                            if active.lease_deadline is not None
-                            else _DISTRIBUTED_CANCEL_TTL_SECONDS,
+                        await get_redis_script(redis, _RENEW_ACTIVE_LUA)(
+                            keys=[_active_key(call_id)],
+                            args=[
+                                active.generation,
+                                _DISTRIBUTED_ACTIVE_LEASE_SECONDS
+                                if active.lease_deadline is not None
+                                else _DISTRIBUTED_CANCEL_TTL_SECONDS,
+                            ],
+                            client=pipeline,
                         )
                     renewed = await pipeline.execute()
                     if len(renewed) != len(batch):

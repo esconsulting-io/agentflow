@@ -12,21 +12,40 @@ Typed `Settings` fields, read once at startup through `config.settings.settings`
 
 | Variable | Type | Default | Flag | Description |
 |---|---|---|---|---|
+| `AGENTFLOW_ADMIN_AUTH_PROVIDER` | str | `'default'` |  | Extension provider for administrator authentication; default selects the builtin provider. |
+| `AGENTFLOW_ALLOW_INSECURE_CALLBACK_URL` | bool | `False` | development | Permit HTTP completion callbacks in addition to HTTPS. |
 | `AGENTFLOW_BACKGROUND_SERVICE_TIER` | Optional[Literal['auto', 'default', 'flex', 'priority']] | `None` |  | Provider service tier for background and capability LLM calls when the tenant sets none; None leaves the provider default. |
 | `AGENTFLOW_BILLING_RECONCILIATION_SCOPES_FILE` | str \| None | `None` |  | Path to a JSON file mapping tenants to provider billing accounts for daily provider cost reconciliation; None configures no scopes. |
+| `AGENTFLOW_BUDGET_REDIS_MAX_CONNECTIONS` | int | `64` |  | Maximum connections for the budget authority Redis pool. |
+| `AGENTFLOW_BUDGET_UNKNOWN_HOLD_HOURS` | int | `24` |  | Hours before an uncertain provider charge is estimated at its reserved ceiling. |
 | `AGENTFLOW_CHAT_SERVICE_TIER` | Optional[Literal['auto', 'default', 'flex', 'priority']] | `None` |  | Provider service tier for interactive chat LLM calls when the tenant sets none; None leaves the provider default. |
+| `AGENTFLOW_DURABLE_BACKGROUND_APPROVALS_ENABLED` | bool | `False` | rollout, remove by 0.30.0 | Use durable approval waits for background runs. |
+| `AGENTFLOW_DURABLE_FOREGROUND_APPROVALS_ENABLED` | bool | `False` | rollout, remove by 0.30.0 | Use durable approval waits for foreground runs. |
 | `AGENTFLOW_ENABLE_PUBLIC_DOCS` | bool \| None | `None` |  | Serve public Swagger, ReDoc and OpenAPI docs; None enables them only when ENVIRONMENT is dev, development, test, testing or local. |
+| `AGENTFLOW_EXTENSION_MODULES` | list[str] | `[]` |  | Comma-separated extension module paths loaded by this installation. |
 | `AGENTFLOW_FILE_TOOL_MAX_KB_DOCUMENT_BYTES` | int | `67108864` |  | Maximum size in bytes of a knowledge-base source document read by file tools or legacy extraction backfill (at most 256 MiB). |
+| `AGENTFLOW_FIRST_PARTY_MODULES` | tuple[str, ...] | `('framework.first_party.brand', 'framework.first_party.model_council')` |  | Distinct exact module paths selecting bundled first-party contributions. |
+| `AGENTFLOW_FOREGROUND_APPROVAL_SUCCESSORS_ENABLED` | bool | `False` | rollout, remove by 0.30.0 | Enable successor turns for durable foreground approvals. |
+| `AGENTFLOW_FOREGROUND_STEP_RECOVERY_ENABLED` | bool | `False` | rollout, remove by 0.30.0 | Enable foreground step recovery after interrupted execution. |
+| `AGENTFLOW_LEGACY_M2M_AUTH_ENABLED` | bool | `True` | rollout, remove by 0.30.0 | Enable the configured legacy machine-to-machine authentication provider. |
 | `AGENTFLOW_MAX_REQUEST_BODY_BYTES` | int | `109051904` |  | Maximum accepted HTTP request body size in bytes (default 104 MiB); larger requests get 413, and 0 disables the limit. |
 | `AGENTFLOW_MIGRATION_LOCK_TIMEOUT_SECONDS` | int | `5` |  | PostgreSQL lock_timeout in seconds for Alembic migrations; a blocked migration fails and can resume once the conflict drains. |
 | `AGENTFLOW_MIGRATION_STATEMENT_TIMEOUT_SECONDS` | int | `1800` |  | PostgreSQL statement_timeout in seconds per migration SQL statement; 0 disables it, for reviewed maintenance windows only. |
+| `AGENTFLOW_PROVIDER_BATCH_HOLD_MARGIN_HOURS` | int | `48` |  | Additional hours to retain provider batch holds after their completion window. |
 | `AGENTFLOW_PYODIDE_DIR` | str \| None | `None` |  | Directory holding the pinned Pyodide sandbox assets; None uses /opt/agentflow/pyodide. |
+| `AGENTFLOW_RUNTIME_AUTH_PROVIDER` | str | `'default'` |  | Extension provider for runtime authentication; default selects the builtin provider. |
 | `AGENTFLOW_RUNTIME_SESSION_AUDIENCE` | str \| None | `None` |  | Audience stamped on new runtime session tokens; the built-in agentflow-api audience stays accepted. None uses agentflow-api. |
 | `AGENTFLOW_RUNTIME_SESSION_ISSUER` | str \| None | `None` |  | Issuer stamped on new runtime session tokens; the built-in agentflow-runtime issuer stays accepted. None uses agentflow-runtime. |
 | `AGENTFLOW_RUNTIME_SESSION_SCOPES` | str \| None | `None` |  | Space-separated scopes for runtime sessions issued to users; None grants agentflow:conversations and agentflow:agent:chat. |
 | `AGENTFLOW_RUNTIME_SESSION_SECRET` | SecretStr \| None | `None` |  | Signing secret for runtime session tokens; when unset, local development uses a fixed key and other environments refuse them. |
 | `AGENTFLOW_RUNTIME_SESSION_TTL_SECONDS` | int | `3600` |  | Lifetime in seconds of issued runtime session tokens, clamped to 60..3600. |
+| `AGENTFLOW_SCOPE_DIRECTORY_PROVIDER` | str | `'default'` |  | Extension provider for the runtime scope directory. |
+| `AGENTFLOW_SCOPE_RESOLVER_PROVIDER` | str | `'default'` |  | Extension provider for resolving selected runtime scopes. |
 | `AGENTFLOW_SECRET_PREFIX` | str | `'agentflow'` |  | Prefix of platform LLM secret names in AWS Secrets Manager: {prefix}/{ENVIRONMENT}/llm/{provider}. |
+| `AGENTFLOW_SLEEP_TIME_ENABLED` | bool | `False` | operational | Enable sleep-time memory maintenance. |
+| `AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED` | bool | `False` | operational | Enable scheduled sleep-time reconciliation. |
+| `AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED` | bool | `False` | operational | Enable recovery of interrupted sleep-time maintenance. |
+| `AGENTFLOW_TENANT_MAPPING_PROVIDER` | str | `'default'` |  | Extension provider for mapping principals to tenants. |
 | `AGENTFLOW_TENANT_PROVISIONING_WORKER_ENABLED` | bool | `False` | operational | Queue tenant provisioning requests and run the provisioning worker; enable on API and worker processes together. |
 | `AGENTFLOW_TENANT_ROUTING_MODE` | Literal['configured', 'context'] | `'configured'` |  | Tenant database selection: configured uses the standalone TENANT/URL setting; context requires an explicit request or worker tenant binding. |
 | `AGENTFLOW_TOOL_EVENT_MAX_CHARS` | int | `262144` |  | Maximum characters of tool result content in client-facing tool events; the full result is kept for model history and persistence. |
@@ -84,11 +103,18 @@ Typed `Settings` fields, read once at startup through `config.settings.settings`
 | `DOCUMENT_PARSER_WALL_SECONDS` | int | `120` |  | Wall-clock limit in seconds for each native document parser run; a smaller per-call limit takes precedence. |
 | `ENCRYPTION_KEY` | SecretStr \| None | `None` |  | Platform master key (64 hex characters, 32 bytes) for tenant secrets saved through the API; validated at startup when set and required in production-like environments. Code reads it through config.master_key.master_key_bytes(). |
 | `ENVIRONMENT` | str | `'dev'` |  | Deployment environment name (e.g. dev, prod); used in S3 bucket, secret and Redis key names and to select environment-specific policy. |
+| `GOAL_BACKGROUND_JOB_MAX_ATTEMPTS` | int | `3` |  | Maximum attempts for a goal background job. |
+| `GOAL_MAX_BACKGROUND_TURNS_PER_DAY` | int | `20` |  | Maximum unattended goal turns per day. |
+| `GOAL_MAX_BACKGROUND_TURNS_TOTAL` | int | `200` |  | Maximum unattended turns over a goal lifetime. |
 | `GUNICORN_WORKERS` | int \| None | `None` |  | HTTP worker count hint used when UVICORN_WORKERS and WEB_CONCURRENCY are unset; with none set the count is 1. |
 | `HTML_CANVAS_IMAGE_HOSTS` | tuple[str, ...] | `()` |  | Lowercase hostnames HTML canvases may load https images from (comma-separated); never list hosts serving user-controlled content. |
 | `INTERIM_WAKE_CONCURRENCY` | int | `8` |  | Per-process limit on concurrently executing agent-message wakes, taken after the durable wake is admitted. |
 | `LOCAL_DEVELOPMENT` | bool | `False` | development | Enable local-only conveniences such as the default localhost CORS regex and local runtime session key; refused in production-like environments. |
 | `LOG_LEVEL` | Literal['CRITICAL', 'FATAL', 'ERROR', 'WARN', 'WARNING', 'INFO', 'DEBUG', 'NOTSET'] | `'INFO'` |  | Application log verbosity (level name, case-insensitive), applied at API startup. |
+| `MAX_SSE_CONNECTIONS_FLEET` | int | `200` |  | Maximum concurrent SSE connections across replicas; zero refuses all streams. |
+| `MAX_SSE_CONNECTIONS_PER_REPLICA` | int | `200` |  | Maximum concurrent SSE connections in a replica; zero refuses all streams. |
+| `MAX_SSE_CONNECTIONS_PER_TENANT` | int | `50` |  | Maximum concurrent SSE connections for one tenant. |
+| `MAX_SSE_CONNECTIONS_PER_USER` | int | `10` |  | Maximum concurrent SSE connections for one user. |
 | `MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS` | str | `''` |  | Comma-separated MCP OAuth redirect origin allowlist (exact or https single-label wildcard); empty allows only the callback's origin. |
 | `MCP_OAUTH_COMPLETION_ORIGINS` | str | `''` |  | App origins whose pages complete MCP OAuth flows as the signed-in user; empty derives the tenant origin from AGENTFLOW_WEB_BASE_URL. |
 | `MCP_OAUTH_PUBLIC_CALLBACK_URL` | str | `''` |  | Public MCP OAuth callback URL registered with providers; empty uses AGENT_MCP_PUBLIC_BASE_URL + /api/v1/mcp/oauth/callback. |
@@ -103,6 +129,15 @@ Typed `Settings` fields, read once at startup through `config.settings.settings`
 | `PLATFORM_LLM_API_KEY_SOURCE` | Literal['secrets_manager_then_environment', 'secrets_manager', 'environment'] | `'environment'` |  | Where platform LLM provider keys come from: environment only (default), Secrets Manager then environment, or Secrets Manager only. Hosted deployments that keep keys in Secrets Manager set it explicitly. |
 | `QUESTION_REDIS_POLL_INTERVAL_SECONDS` | float | `0.5` |  | Seconds between Redis polls while waiting for a question answer coordinated across workers. |
 | `QUESTION_TIMEOUT_SECONDS` | int \| None | `None` |  | Seconds an agent question waits for an answer before timing out; None waits indefinitely. |
+| `REDIS_BLOCKING_MAX_CONNECTIONS` | int | `512` |  | Maximum connections reserved for blocking Redis commands. |
+| `REDIS_HEALTH_CHECK_INTERVAL_SECONDS` | int | `30` |  | Seconds between Redis connection health checks. |
+| `REDIS_MAX_CONNECTIONS` | int | `256` |  | Maximum connections in the shared Redis command pool. |
+| `REDIS_POOL_TIMEOUT_MS` | int | `2000` |  | Maximum milliseconds waiting for a shared Redis connection. |
+| `REDIS_SOCKET_CONNECT_TIMEOUT_MS` | int | `2000` |  | Maximum milliseconds establishing a Redis connection. |
+| `REDIS_SOCKET_TIMEOUT_MS` | int | `5000` |  | Maximum milliseconds waiting for a Redis command response. |
+| `REDIS_URL` | str \| None | `None` |  | Redis connection URL for shared coordination and event delivery. |
+| `RUNTIME_SCOPE_PARTITIONING_DRAIN_CONFIRMED` | bool | `False` | rollout, remove by 0.30.0 | Confirm the claim-aware rollout is drained before enabling scope partitioning. |
+| `RUNTIME_SCOPE_PARTITIONING_ENABLED` | bool | `False` | rollout, remove by 0.30.0 | Enable runtime scope partitioning after the claim-aware rollout is drained. |
 | `S3_ALLOW_UNHARDENED_LOCAL_ENDPOINT` | bool | `False` | development | Local-only opt-in for S3-compatible endpoints lacking bucket public-access and encryption APIs; remote or unknown endpoints still fail closed. |
 | `S3_UNHARDENED_LOCAL_ENDPOINT_HOSTS` | str | `''` |  | Comma-separated non-loopback endpoint hosts accepted by S3_ALLOW_UNHARDENED_LOCAL_ENDPOINT; loopback hosts are always accepted. |
 | `SANDBOX_RAW_INTEGRATION_CREDENTIALS_ENABLED` | bool | `True` | rollout, remove by 0.30.0 | Compatibility switch letting sandboxed code read raw integration credentials; false makes such reads fail in favour of integration.client. |
@@ -119,8 +154,15 @@ Typed `Settings` fields, read once at startup through `config.settings.settings`
 | `SLACK_SOCKET_MODE_TENANT_DISCOVERY_INTERVAL_SECONDS` | int | `60` |  | Seconds between Slack Socket Mode tenant discovery scans, also the retry delay for dormant bots (at least 1). |
 | `SLACK_USER_LINK_REDIRECT_URIS` | str \| None | `None` |  | Comma-separated exact callback allowlist for Sign in with Slack user self-linking; None allows no callbacks. |
 | `SLACK_USER_SCOPES` | str \| None | `None` |  | Comma-separated optional Slack user-token scopes requested at install; must not include openid, profile or email. |
+| `SSE_CONNECTION_SLOT_TTL_SECONDS` | int | `2100` |  | Seconds before a distributed SSE connection slot expires. |
+| `SSE_HEARTBEAT_INTERVAL_SECONDS` | float | `15.0` |  | Seconds of producer silence before an SSE heartbeat. |
 | `SUGARBUN_CLI` | str \| None | `None` |  | Path to the sugarbun CLI the sandbox runs; None uses the CLI bundled with the sugarbun package, else sugarbun on PATH. The sugarbun binding reads the same variable. |
+| `TOOL_CONCURRENCY_WAIT_SECONDS` | int | `30` |  | Maximum seconds waiting for shared tool capacity. |
+| `TOOL_ROOT_CONCURRENCY_LIMIT` | int | `10` |  | Maximum concurrent tool operations across branches of one root call. |
+| `TOOL_TENANT_CONCURRENCY_LIMIT` | int | `40` |  | Maximum concurrent tool operations across roots in one tenant. |
+| `UNATTENDED_APPROVAL_TIMEOUT_SECONDS` | int | `86400` |  | Seconds an automated run waits for owner approval before expiring. |
 | `UVICORN_WORKERS` | int \| None | `None` |  | HTTP worker count hint for cross-worker approval and question coordination; first set of UVICORN_WORKERS, WEB_CONCURRENCY, GUNICORN_WORKERS wins. |
+| `WEB_BASE_URL` | str \| None | `None` |  | External web app origin; one tenant hostname label may use the {tenant} placeholder. |
 | `WEB_CONCURRENCY` | int \| None | `None` |  | HTTP worker count hint used when UVICORN_WORKERS is unset; with none of the three hints set the count is 1. |
 | `WORKER_CONCURRENCY` | int | `5` |  | Maximum tenants each background worker loop polls concurrently. |
 | `WORKER_MODE` | Optional[Literal['web', 'worker', 'both']] | `None` |  | Process role: web (HTTP only), worker (background loops) or both; None means both in local development and fails startup elsewhere. |
@@ -131,41 +173,24 @@ Read once when `config.settings` (or `config.tenant_database`) is imported, and 
 
 | Variable | Type | Default | Flag | Description |
 |---|---|---|---|---|
-| `AGENTFLOW_ADMIN_AUTH_PROVIDER` | string | `"default"` |  |  |
 | `AGENTFLOW_AGENT_PACKAGES` | string | `"agents"` |  | The default installation composes bundled agents; an explicit empty value is extension-only. |
-| `AGENTFLOW_ALLOW_INSECURE_CALLBACK_URL` | bool | `False` | development | Run-completion callbacks are delivered over https because the body carries conversation and run identifiers. Local development frequently has no TLS terminator in front of the receiver, so plaintext http is available behind an explicit flag rather than by inferring intent from ENVIRONMENT — a deployment that accidentally looks like development must not silently downgrade a customer's callback to cleartext. |
 | `AGENTFLOW_ALLOW_NO_DATABASE` | bool | `False` | operational | Health/docs-only mode: start the API with no database configuration; readiness stays unhealthy. |
-| `AGENTFLOW_BUDGET_REDIS_MAX_CONNECTIONS` | positive int | `"64"` |  |  |
 | `AGENTFLOW_BUDGET_REDIS_POOL_WAIT_MS` | positive int | `"500"` |  |  |
 | `AGENTFLOW_BUDGET_REDIS_SOCKET_TIMEOUT_MS` | positive int | `"1000"` |  |  |
 | `AGENTFLOW_BUDGET_STATEMENT_TIMEOUT_MS` | positive int | `"1000"` |  |  |
-| `AGENTFLOW_BUDGET_UNKNOWN_HOLD_HOURS` | positive int | `"24"` |  | How long a dispatched call whose charge is still unknown keeps its budget hold. At expiry its budget charge is estimated at the captured ceiling. A late provider receipt replaces the estimate. |
 | `AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED` | bool | `True` | capability | load bundled content packs under content_packs/ |
 | `AGENTFLOW_DATA_VIEW_FIXTURE_TOOLS_ENABLED` | bool | `False` | development | Development-only deterministic sales dataset tools for data-bound view verification. |
 | `AGENTFLOW_DATA_VIEW_FIXTURE_TTL_SECONDS` | positive int | `"1800"` |  |  |
 | `AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED` | bool | `True` | rollout, remove by 0.30.0 | gate tools on declared integrations instead of the legacy availability path |
 | `AGENTFLOW_DEFAULT_CONTENT_ENABLED` | bool | `True` | capability | load the bundled default agents, tools and prompts |
-| `AGENTFLOW_DURABLE_BACKGROUND_APPROVALS_ENABLED` | bool | `False` | rollout, remove by 0.30.0 | Activate only after all approval API readers and workers support durable dispatch waits. |
-| `AGENTFLOW_DURABLE_FOREGROUND_APPROVALS_ENABLED` | bool | `False` | rollout, remove by 0.30.0 | durable foreground approvals cutover |
 | `AGENTFLOW_EVALUATION_CHAT_TIMEOUT_SECONDS` | positive int | `"600"` |  | Wall-clock limit on one evaluation candidate or judge chat, including delegated sub-agents. On expiry the harness cancels the chat and records the attempt as ``evaluation_timeout``. |
-| `AGENTFLOW_FIRST_PARTY_MODULES` | string | `unset` |  |  |
-| `AGENTFLOW_FOREGROUND_APPROVAL_SUCCESSORS_ENABLED` | bool | `False` | rollout, remove by 0.30.0 | Older reconcilers treat a completed predecessor as failure of the still-waiting run. Enable only after all readers/workers support linked successor checkpoints. |
-| `AGENTFLOW_FOREGROUND_STEP_RECOVERY_ENABLED` | bool | `False` | rollout, remove by 0.30.0 | Capture new approval phases and fully joined ordinary roots; historical work remains outcome-unknown. |
 | `AGENTFLOW_HEAVY_ROUTE_PRINCIPAL_RPM` | int (>= 1) | `15` |  |  |
 | `AGENTFLOW_HEAVY_ROUTE_RPM` | int (>= 0) | `30` |  | 0 turns the per-tenant heavy-route limit off. |
-| `AGENTFLOW_LEGACY_M2M_AUTH_ENABLED` | bool | `True` | rollout, remove by 0.30.0 | legacy direct machine-to-machine authentication path |
-| `AGENTFLOW_PROVIDER_BATCH_HOLD_MARGIN_HOURS` | positive int | `"48"` |  | A native provider batch can still be billed until its provider completion window closes, so its hold outlives the generic unknown window: it expires only after that window (``PROVIDER_BATCH_COMPLETION_WINDOW_HOURS``) plus this margin for providers that finish late and for poll/settlement retries. |
-| `AGENTFLOW_RUNTIME_AUTH_PROVIDER` | string | `"default"` |  |  |
 | `AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED` | bool | `True` | rollout, remove by 0.30.0 | startup catalog sync until release and provisioning own catalog convergence |
-| `AGENTFLOW_SCOPE_DIRECTORY_PROVIDER` | string | `"default"` |  |  |
-| `AGENTFLOW_SCOPE_RESOLVER_PROVIDER` | string | `"default"` |  |  |
 | `AGENTFLOW_SHARED_INTEGRATION_ACTIONS_ENABLED` | bool | `False` | rollout, remove by 0.30.0 | shared integration actions cutover |
-| `AGENTFLOW_SLEEP_TIME_ENABLED` | bool | `False` | operational | Operational containment for both memory and Wiki maintenance. This does not disable interactive memory reads/writes or provider accounting settlement. |
-| `AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED` | bool | `False` | operational | Evidence-based reconciliation of interrupted maintenance claims. It makes no provider call and can never complete an interval whose call is not shown to have settled, so it is independent of the two spend switches above; it still fails closed so a rollout can enable claim repair deliberately. |
-| `AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED` | bool | `False` | operational | Resume newly active conversations separately from the historical recovery scan. |
-| `AGENTFLOW_TENANT_MAPPING_PROVIDER` | string | `"default"` |  |  |
 | `AGENTFLOW_TOOL_PACKAGES` | string | `"tools"` |  |  |
 | `AGENTFLOW_UNATTENDED_APPROVAL_TIMEOUT_SECONDS` | int (>= 30, <= 86400) | `86400` |  | An approval requested by an automated (workflow) run waits this long for the owner (24 hours by default, A7) before it expires with a recorded timeout outcome. Bounded by the shared approval timeout contract (30..86400 seconds). |
+| `AGENTFLOW_WEB_BASE_URL` | string | `unset` |  | Web app origin for conversation deep links (``<origin>/agent/c/<id>``); None when links are not configured. |
 | `AGENT_LAB_TRACE_PHASE_RETENTION_DAYS` | positive int | `"21"` |  | Waterfall/debug rows are profiling data, not conversation history. Datadog carries long-tail operational observability; this sidecar keeps short-term UI debugging data on its own retention clock. |
 | `ASYNC_STALE_RECOVERY_MAX_ATTEMPTS` | positive int | `"3"` |  |  |
 | `AUTH0_CLAIM_KEY` | string | `"agentflow"` |  |  |
@@ -181,12 +206,9 @@ Read once when `config.settings` (or `config.tenant_database`) is imported, and 
 | `EVALUATION_JUDGE_CONCURRENCY_LIMIT` | positive int | `"4"` |  | Maximum concurrent scoring continuations per evaluation job; also bounds its scoring handoff queue. |
 | `GOAL_ATTENTION_NUDGE_AFTER_SECONDS` | int (>= 1) | `GOAL_CONTINUATION_STALE_AFTER_SECONDS` |  |  |
 | `GOAL_ATTENTION_REMINDER_AFTER_SECONDS` | int (>= 1) | `2 * 24 * 60 * 60` |  |  |
-| `GOAL_BACKGROUND_JOB_MAX_ATTEMPTS` | positive int | `"3"` |  |  |
 | `GOAL_CONTINUATION_RECONCILE_LIMIT` | int (>= 1) | `25` |  |  |
 | `GOAL_CONTINUATION_STALE_AFTER_SECONDS` | int (>= 1) | `7 * 24 * 60 * 60` |  |  |
 | `GOAL_DEFAULT_WAIT_CHECK_IN_SECONDS` | int (>= 1) | `3 * 24 * 60 * 60` |  |  |
-| `GOAL_MAX_BACKGROUND_TURNS_PER_DAY` | positive int | `"20"` |  |  |
-| `GOAL_MAX_BACKGROUND_TURNS_TOTAL` | positive int | `"200"` |  |  |
 | `GOAL_TIMED_CONTINUATION_STALE_GRACE_SECONDS` | int (>= 0) | `300` |  |  |
 | `GOAL_UNDECLARED_TURN_DEFAULT_WAIT_SECONDS` | positive int | `"3600"` |  |  |
 | `GUARDRAIL_BACKGROUND_LLM_TIMEOUT_SECONDS` | positive int | `"120"` |  |  |
@@ -217,10 +239,6 @@ Read once when `config.settings` (or `config.tenant_database`) is imported, and 
 | `LLM_STREAM_RETRY_MAX_TOTAL` | positive float | `"30.0"` |  |  |
 | `LLM_STREAM_TERMINAL_RECEIPT_TIMEOUT` | positive float | `"5"` |  | Total receipt collection after a consumer exits; a chatty provider cannot renew this deadline. |
 | `MAX_SSE_CONNECTIONS` | string | `unset` |  | Deprecated alias: the value of MAX_SSE_CONNECTIONS_PER_REPLICA and MAX_SSE_CONNECTIONS_FLEET when either is unset. Honoured for one release; startup logs a warning while it is set. |
-| `MAX_SSE_CONNECTIONS_FLEET` | int (>= 0) | `_LEGACY_SSE_CAP` |  | Concurrent SSE streams across every replica (Redis sorted set agentflow:sse:active_connections). 0 refuses every stream. Without reachable Redis, production-like environments refuse new streams. |
-| `MAX_SSE_CONNECTIONS_PER_REPLICA` | int (>= 0) | `_LEGACY_SSE_CAP` |  | Concurrent SSE streams in one API process (local semaphore; applies with or without Redis). 0 refuses every stream. |
-| `MAX_SSE_CONNECTIONS_PER_TENANT` | int (>= 0) | `50` |  | Concurrent SSE streams per tenant, fleet-wide (Redis). |
-| `MAX_SSE_CONNECTIONS_PER_USER` | int (>= 0) | `10` |  | Concurrent SSE streams per user, fleet-wide (Redis). |
 | `MCP_CATALOG_MAX_CACHE_SECONDS` | positive int | `"3600"` |  | Server freshness hints control refresh scheduling, independently of authorization staleness. |
 | `MCP_TOKEN_REFRESH_LEAD_SECONDS` | positive int | `"600"` |  | Refresh credentials that expire within this lead time on each scan. |
 | `MCP_TOKEN_REFRESH_WORKER_ENABLED` | bool | `True` | operational | Background MCP OAuth token refresh worker. Proactively refreshes active, refreshable oauth credentials before they expire so the request path rarely pays the refresh round trip. Enabled by default; set to false to disable on replicas that should not run it. |
@@ -232,28 +250,14 @@ Read once when `config.settings` (or `config.tenant_database`) is imported, and 
 | `MCP_TOOL_PROJECTION_REFRESH_WORKER_ENABLED` | bool | `True` | operational | run the MCP tool projection refresh worker in this process |
 | `MCP_TOOL_PROJECTION_REFRESH_WORKER_INTERVAL_SECONDS` | positive int | `"60"` |  |  |
 | `MCP_TOOL_PROJECTION_TTL_SECONDS` | positive int | `"900"` |  | Per-user MCP tool projections are refreshed independently from OAuth tokens. Worker replicas refresh stored snapshots; conversation startup performs no remote I/O. |
-| `REDIS_BLOCKING_MAX_CONNECTIONS` | positive int | `"512"` |  | Separate per-process pool for commands that wait server-side (BLPOP, XREAD BLOCK, pub/sub waits). Each waiting stream or tool call holds one connection for the whole wait; its read timeout is the longest allowed wait plus REDIS_SOCKET_TIMEOUT_MS. |
-| `REDIS_HEALTH_CHECK_INTERVAL_SECONDS` | positive int | `"30"` |  | An idle pooled connection is PINGed before reuse once it has been idle this many seconds, so a connection the server or a load balancer dropped is replaced instead of failing the next command. |
-| `REDIS_MAX_CONNECTIONS` | positive int | `"256"` |  | The shared Redis client (framework/utils/redis_pool.py) keeps at most this many connections per process. A caller that finds them all busy waits up to REDIS_POOL_TIMEOUT_MS for one, then fails with a Redis ConnectionError. |
-| `REDIS_POOL_TIMEOUT_MS` | positive int | `"2000"` |  | How long, in milliseconds, a caller waits for a free connection from a full Redis pool before failing with a Redis ConnectionError. |
-| `REDIS_SOCKET_CONNECT_TIMEOUT_MS` | positive int | `"2000"` |  | Opening a new Redis connection fails after this many milliseconds instead of waiting on an unreachable server. |
-| `REDIS_SOCKET_TIMEOUT_MS` | positive int | `"5000"` |  | A Redis command that gets no reply within this many milliseconds fails with a Redis TimeoutError instead of hanging its request. |
-| `REDIS_URL` | string | `unset` |  |  |
 | `RETRIEVAL_QUERY_CAPTION_MAX_CHARS` | int (>= 1) | `600` |  |  |
 | `RETRIEVAL_QUERY_CAPTION_MAX_IMAGES` | int (>= 0) | `4` |  | Caption-first retrieval: when a chat turn carries image attachments, the KB search query text is enriched with a short vision-model caption of each image (instead of dropping the image). These bound the per-turn captioning cost. |
-| `RUNTIME_SCOPE_PARTITIONING_DRAIN_CONFIRMED` | bool | `False` | rollout, remove by 0.30.0 | operator confirmation that pre-partitioning work drained |
-| `RUNTIME_SCOPE_PARTITIONING_ENABLED` | bool | `False` | rollout, remove by 0.30.0 | runtime scope partitioning cutover |
 | `RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_BATCH_SIZE` | positive int (capped) (<= 5000) | `"1000"` |  | Cap each scheduled runtime-policy cleanup transaction so retention cannot produce an unbounded delete or long-running lock footprint. |
 | `RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_RUN_LIMIT` | positive int (capped) (<= 50000) | `"10000"` |  | A run may use several independently committed batches to catch up after an outage, but cannot monopolize the worker indefinitely. |
 | `S3_EXECUTOR_MAX_WORKERS` | positive int | `"16"` |  | The dedicated pool for blocking S3 SDK calls, so long transfers can't starve the default executor. |
 | `SCHEDULED_JOB_EXECUTION_RETENTION_DAYS` | positive int | `"7"` |  | The scheduled_job_execution_reaper deletes completed and failed scheduler execution rows older than this, keeping each job's latest failure for diagnosis. |
 | `SLACK_EVENT_RECEIPT_RETENTION_DAYS` | positive int | `"7"` |  | The slack_event_receipt_reaper deletes processed, failed and ignored Slack event receipts older than this; Slack stops retrying a delivery within hours. |
-| `SSE_CONNECTION_SLOT_TTL_SECONDS` | positive int | `str(30 * 60 + 5 * 60)` |  | Age after which a distributed SSE slot lease counts as stale: the 30-minute SSE connection timeout plus a 5-minute margin. |
-| `SSE_HEARTBEAT_INTERVAL_SECONDS` | positive float | `"15"` |  | Seconds of producer silence before an SSE stream sends a heartbeat comment. |
 | `SUB_AGENT_MAX_DEPTH` | positive int | `"4"` |  |  |
-| `TOOL_CONCURRENCY_WAIT_SECONDS` | positive int | `"30"` |  |  |
-| `TOOL_ROOT_CONCURRENCY_LIMIT` | positive int | `"10"` |  |  |
-| `TOOL_TENANT_CONCURRENCY_LIMIT` | positive int | `"40"` |  |  |
 | `TOOL_THREADPOOL_MAX_WORKERS` | positive int | `"96"` |  | Blocking sync tools run on threads so they don't pin the event loop. They must NOT share the asyncio default ThreadPoolExecutor (min(32, cpu+4) ≈ 8–12 threads on prod), which is also used by run_with_timeout and every other run_in_executor(None, …): ~12 concurrent blocking sync tools (any tenant) would starve all other offloaded work, causing unrelated requests to spend timeout budget while queued behind tools. The pool is app-owned, generously sized, and shut down with the application. Bounding it is also the err#3 mitigation: sync tools run on uncancellable threads, so a finite pool caps how many leaked/abandoned tool threads can accumulate across cancel/timeout (a best-effort bound — threads are never forcibly killed). |
 | `USAGE_METRICS_DEADLINE_SECONDS` | seconds, 0 = none | `unset` |  | Opt-in deadline for GET /admin/usage/metrics, covering the wait for the reporting gate, the pool wait, and the queries. Disabled by default: a slow or overlapping report completes. When set, a report still unfinished after this many seconds is cancelled and returns 504 with Retry-After. |
 | `USAGE_METRICS_SHARED_GATE` | bool | `False` | operational | Opt-in for unmanaged pools: overlapping metrics reports for one tenant database share one gate of four sessions in this process, so R dashboards take 4 connections instead of 4R. Disabled by default: each report has its own four sessions, so a fast report is not queued behind a slow one. With DB_TENANT_REGISTRY_ENABLED the gate is always shared, because bounded admission waits would otherwise fail overlapping reports. |

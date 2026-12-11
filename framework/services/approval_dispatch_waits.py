@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import sqlalchemy as sa
 
-from config import settings
+from config.settings import settings
 from framework.artifacts.json_contract import json_values_equal
 from framework.batch.job_store import BatchJobOwnership, current_job_claim, lock_processing_claim_in_session
 from framework.database.connection import tenant_session_scope, tenant_write_scope

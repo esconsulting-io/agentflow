@@ -37,6 +37,7 @@ from framework.services.tenant_llm_service import (
     ResolvedTenantModel,
     TenantModelPolicy,
 )
+from tests.fixtures.redis_scripts import RegisteredScriptRedis
 
 FAKE_BILLING_SCOPE_ID = "billing-scope-test"
 FAKE_CREDENTIAL_VERSION_ID = "credential-version-test"
@@ -171,8 +172,8 @@ def recorded_metrics(monkeypatch: pytest.MonkeyPatch) -> RecordedMetrics:
     return recorder
 
 
-@dataclass
-class RecordedAdmission:
+@dataclass(eq=False)
+class RecordedAdmission(RegisteredScriptRedis):
     """In-memory rate-limit counter Redis: each admitted request reserves one key per configured limit."""
 
     store: dict[str, int] = field(default_factory=dict)

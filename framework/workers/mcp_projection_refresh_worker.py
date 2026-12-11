@@ -27,6 +27,7 @@ from framework.mcp.service import McpService
 from framework.security.redaction import redact_text
 from framework.tools.registry import tool_registry
 from framework.utils.redis_pool import get_shared_redis, redis_key_segment
+from framework.utils.redis_scripts import get_redis_script
 
 logger = get_logger()
 
@@ -131,7 +132,7 @@ async def poll_tenant(
             if redis is not None:
                 try:
                     async with asyncio.timeout(_LEASE_RELEASE_SECONDS):
-                        await redis.eval(_RELEASE_OWNED_LEASE_SCRIPT, 1, lease_key, lease_owner)
+                        await get_redis_script(redis, _RELEASE_OWNED_LEASE_SCRIPT)(keys=[lease_key], args=[lease_owner])
                 except Exception:  # noqa: BLE001 - lease expiry remains the cleanup backstop.
                     logger.warning(
                         "MCP projection refresh lease release failed; it expires on its own",

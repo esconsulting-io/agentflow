@@ -7,8 +7,7 @@ from urllib.parse import urlsplit
 
 from pydantic import SecretStr
 
-from config import settings as settings_module
-from config.settings import settings
+from config.settings import settings, settings as settings_module
 from framework.agent_mcp.tokens import agent_mcp_issuer, agent_mcp_token_secret
 from framework.utils.encryption import get_encryption_service
 

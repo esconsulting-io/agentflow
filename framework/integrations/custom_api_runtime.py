@@ -23,6 +23,7 @@ from framework.security.redaction import redact_text, redact_value
 from framework.security.url_safety import PublicNetworkResolver, UnsafeUrlError, assert_url_fetch_allowed
 from framework.tools.runtime_context import ToolRuntimeContext
 from framework.tools.tool import Tool
+from framework.utils.http_client import create_http_session
 
 _MAX_RESPONSE_BYTES = 1024 * 1024
 
@@ -171,7 +172,7 @@ class CustomApiTool(Tool):
         connector = aiohttp.TCPConnector(resolver=PublicNetworkResolver())
         request_timeout = aiohttp.ClientTimeout(total=float(timeout))
         async with (
-            aiohttp.ClientSession(connector=connector, timeout=request_timeout) as session,
+            create_http_session(connector=connector, timeout=request_timeout) as session,
             session.request(
                 self.api_config.method,
                 url,

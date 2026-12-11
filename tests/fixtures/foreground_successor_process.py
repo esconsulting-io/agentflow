@@ -37,9 +37,9 @@ async def main() -> None:
     from tests.fixtures.internal_proxy import configure_test_internal_proxy
 
     configure_test_internal_proxy(patch)
-    settings.AGENTFLOW_DURABLE_FOREGROUND_APPROVALS_ENABLED = True
-    settings.AGENTFLOW_FOREGROUND_STEP_RECOVERY_ENABLED = True
-    settings.AGENTFLOW_FOREGROUND_APPROVAL_SUCCESSORS_ENABLED = True
+    settings.settings.AGENTFLOW_DURABLE_FOREGROUND_APPROVALS_ENABLED = True
+    settings.settings.AGENTFLOW_FOREGROUND_STEP_RECOVERY_ENABLED = True
+    settings.settings.AGENTFLOW_FOREGROUND_APPROVAL_SUCCESSORS_ENABLED = True
     register_agent_implementations()
     import_tool_modules()
     ServiceRegistry._services["llm_service"] = LiteLLMService()

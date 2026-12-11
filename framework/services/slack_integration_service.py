@@ -60,6 +60,7 @@ from framework.tools.integration_dependencies import ToolIntegrationDependency, 
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
 from framework.utils.encryption import get_encryption_service
+from framework.utils.http_client import create_http_client
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -767,7 +768,7 @@ class SlackIntegrationService:
             payload["redirect_uri"] = resolved_redirect_uri
 
         try:
-            async with httpx.AsyncClient(timeout=15) as client:
+            async with create_http_client(timeout=15) as client:
                 response = await client.post(SLACK_OAUTH_ACCESS_URL, data=payload)
                 response.raise_for_status()
                 response_payload = response.json()
@@ -1346,7 +1347,7 @@ class SlackIntegrationService:
 
         response_payload: Any
         try:
-            async with httpx.AsyncClient(timeout=15) as client:
+            async with create_http_client(timeout=15) as client:
                 response = await client.post(
                     SLACK_AUTH_TEST_URL,
                     headers={"Authorization": f"Bearer {tokens.bot_token}"},

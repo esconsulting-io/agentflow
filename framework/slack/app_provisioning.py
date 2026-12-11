@@ -42,6 +42,7 @@ from framework.slack.user_links import slack_user_link_redirect_uris
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope
 from framework.utils.encryption import get_encryption_service
+from framework.utils.http_client import create_http_client
 
 AUTHORIZATION_INTEGRATION_ID = "slack_app_provisioner"
 _ROTATION_PENDING = "rotation_pending"
@@ -732,7 +733,7 @@ class SlackAppProvisioningService:
         try:
             async with (
                 asyncio.timeout(_HTTP_TIMEOUT),
-                httpx.AsyncClient(transport=self._transport, timeout=_HTTP_TIMEOUT) as client,
+                create_http_client(transport=self._transport, timeout=_HTTP_TIMEOUT) as client,
             ):
                 response = await client.post(
                     f"https://slack.com/api/{method}",

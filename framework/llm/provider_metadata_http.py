@@ -5,10 +5,11 @@ from http.cookiejar import CookieJar, DefaultCookiePolicy
 import httpx
 
 from framework.utils.client_registry import ClientRegistry
+from framework.utils.http_client import create_http_client
 
 
 def _new_client(_origin: bytes) -> httpx.AsyncClient:
-    return httpx.AsyncClient(
+    return create_http_client(
         limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
         follow_redirects=False,
         cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),

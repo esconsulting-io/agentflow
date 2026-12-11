@@ -10,6 +10,7 @@ import aiohttp
 
 from framework.evals.context import guard_business_egress
 from framework.security.url_safety import PublicNetworkResolver, assert_url_fetch_allowed
+from framework.utils.http_client import create_http_session
 
 MAX_SANDBOX_HTTP_BYTES = 1024 * 1024
 
@@ -34,7 +35,7 @@ async def sandbox_http_request(
     guard_business_egress(boundary="sandbox", operation="http_request")
     try:
         async with (
-            aiohttp.ClientSession(
+            create_http_session(
                 connector=aiohttp.TCPConnector(resolver=PublicNetworkResolver()),
                 timeout=aiohttp.ClientTimeout(total=20),
                 trust_env=False,

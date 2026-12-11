@@ -32,7 +32,7 @@ async def test_cancel_provider_batch_uses_gemini_cancel_endpoint(monkeypatch: py
             calls.append({"url": url, **kwargs})
             return _Response()
 
-    monkeypatch.setattr(provider_batches.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(provider_batches, "create_http_client", _Client)
 
     await provider_batches.cancel_provider_batch(
         provider_metadata={

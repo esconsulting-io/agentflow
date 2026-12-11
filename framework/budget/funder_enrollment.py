@@ -6,7 +6,7 @@ from typing import Any
 
 import sqlalchemy as sa
 
-from config import settings as config
+from config.settings import settings as config
 from framework.billing.canonical_json import canonical_json_digest
 from framework.budget import funder_rebuild
 from framework.budget.context import BudgetContext, BudgetSubject
@@ -338,7 +338,7 @@ async def reconcile_missing_funder(
     require_tenant(tenant)
     assert tenant is not None
     fence, inventory = await inspect_tenant_activation(
-        sessions, environment=config.settings.ENVIRONMENT, context=context, period_start=period_start
+        sessions, environment=config.ENVIRONMENT, context=context, period_start=period_start
     )
     if inventory["status"] != "not_enrolled":
         return "existing"

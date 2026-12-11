@@ -82,7 +82,7 @@ async def test_probe_uses_saved_auth_no_redirects_and_never_reads_body(monkeypat
             captured.update(method=method, url=url, **kwargs)
             return Response()
 
-    monkeypatch.setattr(connection.aiohttp, "ClientSession", Session)
+    monkeypatch.setattr(connection, "create_http_session", Session)
     result = await connection.test_custom_api_connection("tenant-a", "customer_api")
     assert result[0] is ok
     assert "secret" not in str(result)

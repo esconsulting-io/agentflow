@@ -13,8 +13,8 @@ async def test_tenant_only_catalog_and_execution_need_no_scope_provider(monkeypa
     from framework.models.enums import ExecutionType
     from tests.fixtures.principals import authenticated_principal_fixture
 
-    monkeypatch.setattr(settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", partition_enabled)
-    monkeypatch.setattr(settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "default")
+    monkeypatch.setattr(settings.settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", partition_enabled)
+    monkeypatch.setattr(settings.settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "default")
     principal = authenticated_principal_fixture(
         user_id="auth0|tenant-user", tenant_name="contoso", principal_type="user"
     )

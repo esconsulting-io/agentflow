@@ -6,7 +6,6 @@ import re
 from urllib.parse import quote, urlsplit
 from uuid import UUID
 
-import httpx
 import jwt
 from microsoft_teams.api.auth.cloud_environment import PUBLIC
 from microsoft_teams.apps.auth.token_validator import JWT_LEEWAY_SECONDS
@@ -15,6 +14,7 @@ from framework.database.migration_models import TeamsBot
 from framework.llm.http_client import fetch_jwks
 from framework.security.jwks import AsyncJwksCache
 from framework.utils.encryption import get_encryption_service
+from framework.utils.http_client import create_http_client
 
 BOT_FRAMEWORK_ISSUER = "https://api.botframework.com"
 # The Bot Framework signing keys, fetched on the event loop (the SDK validator uses blocking PyJWKClient I/O).
@@ -72,7 +72,7 @@ class TeamsConnector:
 
     async def _request(self, method: str, path: str, *, payload: dict | None = None) -> dict:
         secret = get_encryption_service().decrypt(self.bot.encrypted_client_secret)
-        async with httpx.AsyncClient(timeout=15, follow_redirects=False) as client:
+        async with create_http_client(timeout=15, follow_redirects=False) as client:
             token_response = await client.post(
                 f"https://login.microsoftonline.com/{self.bot.microsoft_tenant_id}/oauth2/v2.0/token",
                 data={

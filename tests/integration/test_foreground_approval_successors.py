@@ -167,9 +167,9 @@ async def test_second_root_wait_survives_worker_and_redis_loss_without_repeating
         "AGENTFLOW_FOREGROUND_STEP_RECOVERY_ENABLED",
         "AGENTFLOW_FOREGROUND_APPROVAL_SUCCESSORS_ENABLED",
     ):
-        monkeypatch.setattr(settings, setting, True)
+        monkeypatch.setattr(settings.settings, setting, True)
     monkeypatch.setenv("OPENROUTER_API_KEY", "local-chain-wire-key")
-    monkeypatch.setattr("framework.llm.counter_redis.REDIS_URL", settings.REDIS_URL)
+    monkeypatch.setattr("framework.llm.counter_redis.REDIS_URL", settings.settings.REDIS_URL)
     sink = tmp_path / "chain-deliveries.jsonl"
     requests = []
     model = "openrouter/anthropic/claude-sonnet-4.6"
@@ -402,7 +402,7 @@ async def test_second_root_wait_survives_worker_and_redis_loss_without_repeating
                 assert repeated.json()["detail"]["approval_status"] == "approved"
                 assert await ArtifactService.get_approval_response(second.id) == saved_decision
                 # Disabling new admissions never abandons an already accepted wait.
-                monkeypatch.setattr(settings, "AGENTFLOW_FOREGROUND_APPROVAL_SUCCESSORS_ENABLED", False)
+                monkeypatch.setattr(settings.settings, "AGENTFLOW_FOREGROUND_APPROVAL_SUCCESSORS_ENABLED", False)
                 await worker.poll()
                 await asyncio.wait_for(asyncio.gather(*worker._async_job_tasks.values()), 20)
                 deferred = await get_status(second.dispatch_wait_job_id)

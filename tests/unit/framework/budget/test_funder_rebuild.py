@@ -5,7 +5,7 @@ from __future__ import annotations
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 import uuid
 
 import pytest
@@ -113,7 +113,8 @@ def test_rebuildable_authority_refusals(overrides: dict[str, Any], initial: bool
 
 
 async def test_stage_replay_page_folds_totals_and_stages_page() -> None:
-    redis = SimpleNamespace(eval=AsyncMock(return_value=b"applied"))
+    script = AsyncMock(return_value=b"applied")
+    redis = Mock(register_script=Mock(return_value=script))
     authority = SimpleNamespace(redis=redis)
     rows = [
         {
@@ -159,8 +160,9 @@ async def test_stage_replay_page_folds_totals_and_stages_page() -> None:
     assert cursor == 9
     assert checksum == funder_rebuild.hashlib.sha256(("prior" + encoded).encode()).hexdigest()
     assert totals == (Decimal("1.20"), Decimal("0.50"), 1)
-    redis.eval.assert_awaited_once_with(
-        funder_rebuild._PAGE, 4, "guard", "stage", "attempt:a", "attempt:b", str(token), 2, 9, checksum, encoded
+    redis.register_script.assert_called_once_with(funder_rebuild._PAGE)
+    script.assert_awaited_once_with(
+        keys=["guard", "stage", "attempt:a", "attempt:b"], args=[str(token), 2, 9, checksum, encoded]
     )
 
 

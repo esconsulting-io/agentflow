@@ -9,8 +9,7 @@ import asyncio
 from collections.abc import Awaitable, Callable, Coroutine
 from typing import Any
 
-from config import settings
-from config.settings import settings as process_settings
+from config.settings import settings, settings as process_settings
 from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.artifacts.follow_up import (
     ARTIFACT_ACTION_FOLLOW_UP_OPERATION,

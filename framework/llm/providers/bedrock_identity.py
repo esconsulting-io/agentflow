@@ -31,6 +31,19 @@ _identity_refreshes: dict[str, Thread] = {}
 _credential_presence: OrderedDict[str, tuple[float, bool]] = OrderedDict()
 
 
+def create_aws_client(service_name: str, **kwargs: Any) -> Any:
+    """Create a caller-owned AWS client with bounded connections and I/O.
+
+    Keep caller credentials, endpoint, signing and retry policies intact. The service or
+    context that owns the returned client must close it when its work finishes.
+    """
+    config = Config(connect_timeout=10, read_timeout=60, max_pool_connections=100)
+    explicit_config = kwargs.pop("config", None)
+    if explicit_config is not None:
+        config = config.merge(explicit_config)
+    return boto3.client(service_name, config=config, **kwargs)
+
+
 def _digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 

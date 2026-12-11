@@ -244,7 +244,7 @@ async def view_file_world(
 ) -> AsyncIterator[World]:
     if not _REDIS_URL:
         pytest.fail("view_file integration tests require REDIS_URL for KB admission")
-    monkeypatch.setattr(config, "REDIS_URL", _REDIS_URL)
+    monkeypatch.setattr(config.settings, "REDIS_URL", _REDIS_URL)
     previous_session = litellm.aclient_session
     client = httpx.AsyncClient(transport=httpx.MockTransport(_Provider().handle))
     from framework.llm import http_client as provider_http

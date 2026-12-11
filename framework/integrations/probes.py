@@ -36,6 +36,7 @@ from framework.integrations.web_search_providers import WEB_SEARCH_PROVIDERS
 from framework.integrations.web_search_providers.contract import WebSearchProvider
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
+from framework.utils.http_client import create_http_client
 
 logger = get_logger()
 
@@ -104,7 +105,7 @@ _PROBE_TRANSPORT_ERRORS = (httpx.HTTPError, httpx.InvalidURL, httpx.CookieConfli
 
 
 def new_probe_client() -> httpx.AsyncClient:
-    return httpx.AsyncClient(timeout=_PROBE_TIMEOUT)
+    return create_http_client(timeout=_PROBE_TIMEOUT)
 
 
 def _web_search_probe(provider: WebSearchProvider) -> ProbeFn:

@@ -17,6 +17,7 @@ from framework.json_types import JsonObject
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalRequest, ApprovalResponse, ApprovalStatus
 from framework.security.redaction import exception_log_data
+from framework.utils.redis_scripts import get_redis_script
 
 logger = get_logger()
 
@@ -294,12 +295,10 @@ class ApprovalRedisCoordinator:
         try:
             pipeline = redis.pipeline(transaction=False)
             for request in requests:
-                pipeline.eval(
-                    _HEARTBEAT_OWNED_LEASE_SCRIPT,
-                    1,
-                    self.request_key(request.id, self.owner._request_tenant(request.id)),
-                    request.model_dump_json(),
-                    _REDIS_REQUEST_LIVENESS_TTL_SECONDS,
+                await get_redis_script(redis, _HEARTBEAT_OWNED_LEASE_SCRIPT)(
+                    keys=[self.request_key(request.id, self.owner._request_tenant(request.id))],
+                    args=[request.model_dump_json(), _REDIS_REQUEST_LIVENESS_TTL_SECONDS],
+                    client=pipeline,
                 )
             results = await pipeline.execute()
             if len(results) != len(requests):
@@ -565,14 +564,13 @@ class ApprovalRedisCoordinator:
             escalated=request.escalated,
         )
         try:
-            result = await redis.eval(
-                _RESPOND_TO_OWNED_REQUEST_SCRIPT,
-                2,
-                request_key,
-                response_key,
-                _REDIS_ORPHAN_CLAIM,
-                response.model_dump_json(),
-                self.ttl_seconds(request.timeout_seconds, False),
+            result = await get_redis_script(redis, _RESPOND_TO_OWNED_REQUEST_SCRIPT)(
+                keys=[request_key, response_key],
+                args=[
+                    _REDIS_ORPHAN_CLAIM,
+                    response.model_dump_json(),
+                    self.ttl_seconds(request.timeout_seconds, False),
+                ],
             )
         except Exception as exc:  # noqa: BLE001 - caller must not see false success
             logger.warning(

@@ -18,7 +18,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 async def detached_redis(monkeypatch):
     from config import settings as config_settings
 
-    monkeypatch.setattr(config_settings, "REDIS_URL", os.environ["BUDGET_TEST_REDIS_URL"])
+    monkeypatch.setattr(config_settings.settings, "REDIS_URL", os.environ["BUDGET_TEST_REDIS_URL"])
     redis_pool.reset_shared_redis()
     client = await redis_pool.get_shared_redis()
     assert client is not None

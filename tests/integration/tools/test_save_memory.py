@@ -355,7 +355,7 @@ async def test_unavailable_budget_authority_surfaces_the_typed_error(
     try:
         error = tool_error(await tenant.run(save_memory, {"content": "Codename is BLUEHERON.", "kind": "archival"}))
     finally:
-        monkeypatch.setattr(config, "REDIS_URL", _REDIS_URL)
+        monkeypatch.setattr(config.settings, "REDIS_URL", _REDIS_URL)
         await start_funder_runtime()
         runtime_authority()
 

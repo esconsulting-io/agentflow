@@ -15,6 +15,7 @@ from framework.integrations.manifests import integration_error_details
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.tools.result_summarizers import TTL_REALTIME
+from framework.utils.http_client import create_http_client
 from framework.utils.single_flight_cache import SingleFlightTtlCache
 
 logger = get_logger()
@@ -66,7 +67,7 @@ class YouTubeClient:
     BASE_URL = "https://www.googleapis.com/youtube/v3"
 
     def __init__(self) -> None:
-        self._client = httpx.AsyncClient(base_url=self.BASE_URL, timeout=YOUTUBE_HTTP_TIMEOUT)
+        self._client = create_http_client(base_url=self.BASE_URL, timeout=YOUTUBE_HTTP_TIMEOUT)
 
     async def close(self) -> None:
         await self._client.aclose()

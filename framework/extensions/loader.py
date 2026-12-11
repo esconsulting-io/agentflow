@@ -8,7 +8,7 @@ import importlib
 from pathlib import Path
 import re
 
-from config import settings as config_settings
+from config.settings import settings as config_settings
 from framework.extensions.contracts import (
     EXTENSION_API_VERSION,
     EXTENSION_EXPORT_NAME,

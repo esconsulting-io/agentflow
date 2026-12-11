@@ -12,7 +12,7 @@ import sqlalchemy as sa
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config import settings
+from config.settings import settings
 from framework.artifacts.json_contract import canonical_json_hash, json_values_equal
 from framework.batch.job_store import (
     BatchJobOwnership,

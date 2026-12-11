@@ -30,6 +30,7 @@ from framework.budget.policy_store import get_active_budget_policy_in_session
 from framework.budget.principals import BOT_PRINCIPAL_SQL_PATTERNS
 from framework.database.connection import get_current_tenant
 from framework.services.scoped_config_override_service import ScopedConfigOverrideService
+from framework.utils.redis_scripts import get_redis_script
 from framework.utils.validation import is_exact_str
 
 LEASE_SECONDS = 600
@@ -173,7 +174,7 @@ return 'applied'
 
 
 async def _run_script(authority: FunderRedisAuthority, script: str, keys: list[str], args: list[Any]) -> None:
-    result = await authority.redis.eval(script, len(keys), *keys, *args)
+    result = await get_redis_script(authority.redis, script)(keys=keys, args=[*args])
     if isinstance(result, bytes):
         result = result.decode()
     if result not in {"applied", "existing"}:

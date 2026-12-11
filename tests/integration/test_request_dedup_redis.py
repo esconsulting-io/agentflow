@@ -17,7 +17,7 @@ async def test_real_redis_request_lock_isolates_scopes_and_releases(monkeypatch)
     redis_url = require_session_redis_url("request locks are held in a real Redis")
 
     monkeypatch.setenv("REDIS_URL", redis_url)
-    monkeypatch.setattr(config_settings, "REDIS_URL", redis_url)
+    monkeypatch.setattr(config_settings.settings, "REDIS_URL", redis_url)
     await redis_pool.close_shared_redis()
 
     unique = uuid.uuid4().hex

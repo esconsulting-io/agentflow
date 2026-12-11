@@ -14,9 +14,10 @@ from redis.asyncio import Redis
 
 from config import settings
 from framework.execution import tool_concurrency as capacity
+from tests.fixtures.redis_scripts import RegisteredScriptRedis
 
 
-class ObservedRedis:
+class ObservedRedis(RegisteredScriptRedis):
     def __init__(self, client, on_wait):
         self.client = client
         self.on_wait = on_wait
@@ -36,8 +37,8 @@ def slot_worker(
     """An independent worker process; observe real Redis replies without replacing admission."""
 
     async def run():
-        settings.TOOL_ROOT_CONCURRENCY_LIMIT, settings.TOOL_TENANT_CONCURRENCY_LIMIT = limits
-        settings.REDIS_URL = url
+        settings.settings.TOOL_ROOT_CONCURRENCY_LIMIT, settings.settings.TOOL_TENANT_CONCURRENCY_LIMIT = limits
+        settings.settings.REDIS_URL = url
         client = Redis.from_url(url, decode_responses=True)
 
         observed = ObservedRedis(client, lambda: pipe.send("waiting"))

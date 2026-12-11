@@ -14,7 +14,7 @@ from redis.exceptions import RedisError
 import sqlalchemy as sa
 from sqlalchemy.exc import SQLAlchemyError
 
-from config import settings as config
+from config.settings import settings as config
 from framework.budget import funder_enrollment_requests
 from framework.budget.context import BudgetContext
 from framework.budget.contributed_context import resolve_scoped_budget_funding
@@ -45,6 +45,7 @@ from framework.budget.policy_store import (
 from framework.database.connection import get_current_tenant
 from framework.logging.enhanced_logger import get_logger
 from framework.services.scoped_config_override_service import ScopedConfigOverrideService
+from framework.utils.redis_scripts import get_redis_script
 
 _OPEN_EMPTY = """
 if redis.call('EXISTS', KEYS[1], KEYS[2]) ~= 0 then return 0 end
@@ -84,7 +85,7 @@ async def ensure_runtime_fence(
     except (AuthorityNotEnrolled, AuthorityInitializing):
         pass
     identity = FunderFence(
-        TenantShardIdentity.from_tenant_database(environment=config.settings.ENVIRONMENT, tenant_database=tenant),
+        TenantShardIdentity.from_tenant_database(environment=config.ENVIRONMENT, tenant_database=tenant),
         canonical_budget_subject_key(context),
         BudgetPeriod.from_instant(instant).period_start,
         uuid.uuid4(),
@@ -110,14 +111,9 @@ async def ensure_runtime_fence(
                     pass
                 get_logger().info("Initializing unused funding pool", event="budget.first_use.started", data=data)
                 fence = await _create_empty_pool(sessions, identity, context=context, tenant=tenant)
-                opened = await authority.redis.eval(
-                    _OPEN_EMPTY,
-                    2,
-                    fence.state_key,
-                    f"{fence.prefix}:recovery",
-                    str(fence.generation),
-                    fence.policy_digest,
-                    str(usd_units(fence.cap_usd)),
+                opened = await get_redis_script(authority.redis, _OPEN_EMPTY)(
+                    keys=[fence.state_key, f"{fence.prefix}:recovery"],
+                    args=[str(fence.generation), fence.policy_digest, str(usd_units(fence.cap_usd))],
                 )
                 if opened != 1:
                     raise AuthorityUnavailable(

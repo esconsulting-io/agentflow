@@ -5515,7 +5515,7 @@ async def test_chat_new_thread_lock_is_per_user_so_two_users_same_message_id_bot
     from config import settings as config_settings
     from framework.execution import request_lock
 
-    monkeypatch.setattr(config_settings, "REDIS_URL", None)
+    monkeypatch.setattr(config_settings.settings, "REDIS_URL", None)
 
     # Patch everything EXCEPT the request lock so its real keying logic arbitrates.
     _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)

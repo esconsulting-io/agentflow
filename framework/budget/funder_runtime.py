@@ -6,7 +6,7 @@ import uuid
 
 import sqlalchemy as sa
 
-from config import settings as config
+from config.settings import settings as config
 from framework.budget.context import BudgetContext
 from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority
 from framework.budget.funder_delivery import (
@@ -199,8 +199,6 @@ async def load_runtime_fence_in_session(session: Any, *, context: BudgetContext,
     if context.allowance_override_usd is not None and row["cap_usd"] != context.allowance_override_usd:
         raise AuthorityUnavailable("Budget override changed; refresh the scope before dispatch")
     fence = fence_from_row(row)
-    if fence.shard != TenantShardIdentity.from_tenant_database(
-        environment=config.settings.ENVIRONMENT, tenant_database=tenant
-    ):
+    if fence.shard != TenantShardIdentity.from_tenant_database(environment=config.ENVIRONMENT, tenant_database=tenant):
         raise AuthorityUnavailable("Budget authority belongs to a different runtime shard")
     return fence

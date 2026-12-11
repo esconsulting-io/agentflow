@@ -36,7 +36,7 @@ def _isolate_sub_agent_history_cache(monkeypatch):
     """
     from config import settings as config_settings
 
-    monkeypatch.setattr(config_settings, "REDIS_URL", None, raising=False)
+    monkeypatch.setattr(config_settings.settings, "REDIS_URL", None, raising=False)
 
     history_rebuilder.clear_history_cache_for_testing()
     yield

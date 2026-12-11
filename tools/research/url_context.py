@@ -37,6 +37,7 @@ from framework.tools.content_trust import UNTRUSTED_WEB
 from framework.tools.result_summarizers import TTL_REALTIME
 from framework.utils import pdf_pages
 from framework.utils.client_registry import ClientRegistry
+from framework.utils.http_client import create_http_session
 from framework.utils.single_flight_cache import SingleFlightTtlCache
 
 logger = get_logger()
@@ -141,7 +142,7 @@ _pages: SingleFlightTtlCache[PageCacheKey, dict[str, Any]] = SingleFlightTtlCach
 
 def _new_session(_loop: asyncio.AbstractEventLoop) -> aiohttp.ClientSession:
     connector = aiohttp.TCPConnector(resolver=PublicNetworkResolver(), limit=MAX_POOLED_CONNECTIONS)
-    return aiohttp.ClientSession(connector=connector)
+    return create_http_session(connector=connector)
 
 
 # One SSRF-safe session per event loop, closed by lifespan shutdown.

@@ -35,6 +35,7 @@ from framework.services.conversation_root_turn_service import (
 )
 from framework.services.conversation_service import ConversationService
 from framework.utils.redis_pool import get_shared_redis, redis_key_segment
+from framework.utils.redis_scripts import get_redis_script
 
 logger = get_logger()
 
@@ -79,14 +80,11 @@ class _LegacyTurnKey:
         """Extend the key only while it still holds this owner's token, so a renewed turn never outlives it."""
         if self._redis is None:
             return
-        renewed = await self._redis.eval(
+        renewed = await get_redis_script(
+            self._redis,
             "if redis.call('get', KEYS[1]) == ARGV[1] then "
             "return redis.call('pexpire', KEYS[1], ARGV[2]) else return 0 end",
-            1,
-            self.key,
-            self.token,
-            self.ttl_ms,
-        )
+        )(keys=[self.key], args=[self.token, self.ttl_ms])
         if not renewed:
             raise RootTurnAuthorityLost("Root-turn compatibility key no longer belongs to this owner")
 
@@ -95,12 +93,10 @@ class _LegacyTurnKey:
         if redis is None:
             return
         try:
-            await redis.eval(
+            await get_redis_script(
+                redis,
                 "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
-                1,
-                self.key,
-                self.token,
-            )
+            )(keys=[self.key], args=[self.token])
         except Exception as exc:  # noqa: BLE001 - the key's TTL bounds a missed release
             logger.warning(
                 "Legacy root-turn key release failed; it expires on its own",

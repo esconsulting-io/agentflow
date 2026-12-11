@@ -18,8 +18,8 @@ from sqlalchemy import event as sa_event
 from sqlalchemy.exc import IntegrityError, MultipleResultsFound, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config import environment as envvars, settings as config_settings
-from config.settings import DEFAULT_EMBEDDING_MODEL
+from config import environment as envvars
+from config.settings import DEFAULT_EMBEDDING_MODEL, local_development_features_enabled
 from framework.agents.configuration_errors import AgentConfigurationConflict
 from framework.billing.bedrock_billing_dimensions import (
     BedrockBillingDimensionError,
@@ -485,7 +485,7 @@ def resolve_effective_platform_bedrock_region() -> str:
         )
     if distinct_regions:
         return distinct_regions.pop()
-    if config_settings.local_development_features_enabled():
+    if local_development_features_enabled():
         return _LOCAL_DEVELOPMENT_BEDROCK_REGION
     raise RuntimeError(
         "An explicit Bedrock source region is required outside local development; set AWS_REGION_NAME, "

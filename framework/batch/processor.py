@@ -23,7 +23,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
-from config import settings
+from config.settings import settings
 from framework.agent_request_options import validate_selected_tools
 from framework.agents import shared_registry
 from framework.agents._models import resolve_sub_agent_tool_overrides

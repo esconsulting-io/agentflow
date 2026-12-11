@@ -235,8 +235,8 @@ async def test_unknown_provider_batch_keeps_its_hold_until_the_completion_window
     from framework.workers import funder_recovery_worker as worker
     from tests.integration.test_budget_hold_release import admitted
 
-    monkeypatch.setattr(config, "AGENTFLOW_BUDGET_UNKNOWN_HOLD_HOURS", 24)
-    monkeypatch.setattr(config, "AGENTFLOW_PROVIDER_BATCH_HOLD_MARGIN_HOURS", 48)
+    monkeypatch.setattr(config.settings, "AGENTFLOW_BUDGET_UNKNOWN_HOLD_HOURS", 24)
+    monkeypatch.setattr(config.settings, "AGENTFLOW_PROVIDER_BATCH_HOLD_MARGIN_HOURS", 48)
     batch_hold = timedelta(hours=PROVIDER_BATCH_COMPLETION_WINDOW_HOURS + 48)
     async with recovery_stack(monkeypatch) as (sessions, _database, context, fence, authority):
         monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")

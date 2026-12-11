@@ -6,13 +6,13 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from httpx import AsyncClient
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter
 
 from config.settings import settings
 from framework.billing.provider_reconciliation import compare_day, provider_billing_headers
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
+from framework.utils.http_client import create_http_client
 
 JOB_TYPE = "provider_cost_reconciliation_daily"
 ScopeId = Annotated[str, StringConstraints(min_length=1, pattern=r"^\S(?:.*\S)?$")]
@@ -55,7 +55,7 @@ async def reconcile_daily_provider_costs(tenant: str, config: dict[str, Any]) ->
     failures = 0
     for scope in configured_scopes(tenant):
         try:
-            async with AsyncClient(headers=provider_billing_headers(scope.provider)) as client:
+            async with create_http_client(headers=provider_billing_headers(scope.provider)) as client:
                 report = await compare_day(client, day=day, **scope.model_dump())
         except Exception as exc:  # noqa: BLE001 - isolate independent provider reads and fail the occurrence below
             # Independent provider accounts must still be checked if another provider is unavailable.

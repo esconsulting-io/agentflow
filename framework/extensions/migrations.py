@@ -15,7 +15,7 @@ from alembic.script import Script, ScriptDirectory
 from alembic.script.revision import ResolutionError
 from alembic.util import CommandError
 
-from config import settings as config_settings
+from config.settings import settings as config_settings
 from framework.extensions.contracts import _KEBAB_NAME_RE
 from framework.extensions.loader import ExtensionLoadError, discover_extensions
 

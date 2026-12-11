@@ -74,7 +74,7 @@ async def _start_run(handoff_conversation):
 
 @pytest.fixture
 async def journal_client(handoff_conversation, processing_tenant, monkeypatch):
-    monkeypatch.setattr(settings, "REDIS_URL", os.environ["BUDGET_TEST_REDIS_URL"])
+    monkeypatch.setattr(settings.settings, "REDIS_URL", os.environ["BUDGET_TEST_REDIS_URL"])
     await close_shared_redis()
     redis = await get_shared_redis()
     assert redis is not None

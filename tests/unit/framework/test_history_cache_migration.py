@@ -44,7 +44,7 @@ async def _isolate_history_cache(monkeypatch):
     would persist cache entries across tests via the shared Redis
     namespace, poisoning later tests with earlier tests' data.
     """
-    monkeypatch.setattr(config_settings, "REDIS_URL", None, raising=False)
+    monkeypatch.setattr(config_settings.settings, "REDIS_URL", None, raising=False)
 
     caches = (history_rebuilder._history_cache, history_rebuilder._sub_agent_history_cache)
     for cache in caches:

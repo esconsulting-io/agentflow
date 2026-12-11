@@ -25,9 +25,9 @@ from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant
 
 @pytest.fixture(autouse=True)
 def _local_capacity(monkeypatch):
-    monkeypatch.setattr(settings, "REDIS_URL", None)
-    monkeypatch.setattr(settings, "TOOL_ROOT_CONCURRENCY_LIMIT", 2)
-    monkeypatch.setattr(settings, "TOOL_TENANT_CONCURRENCY_LIMIT", 3)
+    monkeypatch.setattr(settings.settings, "REDIS_URL", None)
+    monkeypatch.setattr(settings.settings, "TOOL_ROOT_CONCURRENCY_LIMIT", 2)
+    monkeypatch.setattr(settings.settings, "TOOL_TENANT_CONCURRENCY_LIMIT", 3)
     use_tenant_model_policy(
         monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4", "openai/gpt-5.4-mini"}), tenant_id="tenant-a"
     )
@@ -152,7 +152,7 @@ async def test_nested_delegations_share_capacity_and_all_results_reach_the_paren
 
 @pytest.mark.asyncio
 async def test_queued_cancellation_never_starts_the_operation_or_leaks_capacity(monkeypatch):
-    monkeypatch.setattr(settings, "TOOL_ROOT_CONCURRENCY_LIMIT", 1)
+    monkeypatch.setattr(settings.settings, "TOOL_ROOT_CONCURRENCY_LIMIT", 1)
     entered = asyncio.Event()
     release = asyncio.Event()
     calls = 0
@@ -199,7 +199,7 @@ async def test_queued_cancellation_never_starts_the_operation_or_leaks_capacity(
 
 @pytest.mark.asyncio
 async def test_local_tenant_capacity_is_shared_between_roots_and_isolates_other_tenants(monkeypatch):
-    monkeypatch.setattr(settings, "TOOL_TENANT_CONCURRENCY_LIMIT", 1)
+    monkeypatch.setattr(settings.settings, "TOOL_TENANT_CONCURRENCY_LIMIT", 1)
     first_entered = asyncio.Event()
     other_tenant_entered = asyncio.Event()
     release = asyncio.Event()
@@ -233,8 +233,8 @@ async def test_local_tenant_capacity_is_shared_between_roots_and_isolates_other_
 
 @pytest.mark.asyncio
 async def test_sub_agent_watchdog_allows_a_descendants_capacity_wait(monkeypatch):
-    monkeypatch.setattr(settings, "TOOL_ROOT_CONCURRENCY_LIMIT", 1)
-    monkeypatch.setattr(settings, "TOOL_CONCURRENCY_WAIT_SECONDS", 600)
+    monkeypatch.setattr(settings.settings, "TOOL_ROOT_CONCURRENCY_LIMIT", 1)
+    monkeypatch.setattr(settings.settings, "TOOL_CONCURRENCY_WAIT_SECONDS", 600)
     root = str(uuid4())
     occupied, queued, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
     calls = 0
@@ -280,7 +280,7 @@ async def test_sub_agent_watchdog_allows_a_descendants_capacity_wait(monkeypatch
             # Advance the timer only once the real child tool is queued. The
             # old parent watchdog expires before this allowed admission wait;
             # a sufficient deadline lets the occupied slot become free.
-            if timeout < settings.TOOL_CONCURRENCY_WAIT_SECONDS:
+            if timeout < settings.settings.TOOL_CONCURRENCY_WAIT_SECONDS:
                 raise TimeoutError
             release.set()
             return await pending

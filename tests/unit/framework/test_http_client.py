@@ -14,6 +14,7 @@ import pytest
 from framework.llm import http_client
 from framework.llm.llm_clock import LLMClock, use_llm_clock_for_testing
 from framework.llm.providers import litellm_transport
+from framework.utils import http_client as owned_http
 
 
 @pytest.fixture(autouse=True)
@@ -25,6 +26,41 @@ def _reset_http_client_state():
 
 class _FakeLiteLLMModule:
     """Minimal stand-in for the litellm module — we only set aclient_session."""
+
+
+@pytest.mark.parametrize("factory", [owned_http.create_http_client, owned_http.create_http2_client])
+async def test_owned_http_client_bounds_io_and_closes_its_pool(factory):
+    async with factory() as client:
+        assert client.timeout.as_dict() == {"connect": 10.0, "read": 30.0, "write": 30.0, "pool": 30.0}
+        assert client._transport._pool._max_connections == 100
+        assert client._transport._pool._max_keepalive_connections == 50
+        assert client.follow_redirects is False
+    assert client.is_closed
+
+
+async def test_owned_http_client_preserves_request_policy():
+    requests = []
+
+    async def handle(request):
+        requests.append(request)
+        return httpx.Response(302, headers={"location": "https://untrusted.example/"})
+
+    async with owned_http.create_http_client(
+        transport=httpx.MockTransport(handle), timeout=7, trust_env=False, follow_redirects=False
+    ) as client:
+        response = await client.get("https://provider.example/")
+    assert response.status_code == 302
+    assert [str(request.url) for request in requests] == ["https://provider.example/"]
+    assert requests[0].extensions["timeout"] == {"connect": 7, "read": 7, "write": 7, "pool": 7}
+    assert client.is_closed
+
+
+async def test_owned_aiohttp_session_bounds_io_and_closes_its_pool():
+    async with owned_http.create_http_session() as client:
+        assert client.timeout.total == 30
+        assert client.timeout.connect == 10
+        assert client.connector.limit == 100
+    assert client.closed
 
 
 async def test_install_shared_http_client_falls_back_when_h2_missing(monkeypatch):

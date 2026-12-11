@@ -12,6 +12,7 @@ from framework.execution import root_turn_authority
 from framework.models.executable import Event
 from framework.services.artifact_draft_projection import LiveDraftWithholder
 from framework.streaming.event_json import event_to_public_dict, is_trace_phase_event
+from framework.utils.redis_scripts import get_redis_script
 from framework.utils.serialization import safe_json_serialize
 
 # Retain an hour after the last append. An explicit gap tells clients to load the durable conversation.
@@ -141,19 +142,19 @@ class RunEventJournal:
     ) -> None:
         self._capture_generation()
         async with asyncio.timeout(2):
-            seq = await self.redis.eval(
-                _APPEND,
-                1,
-                self.key,
-                operation,
-                self._producer_token,
-                self._generation,
-                previous_generation,
-                self._seq,
-                json.dumps(fields),
-                _MAX_FRAMES,
-                _TTL,
-                json.dumps(previous_generations or []),
+            seq = await get_redis_script(self.redis, _APPEND)(
+                keys=[self.key],
+                args=[
+                    operation,
+                    self._producer_token,
+                    self._generation,
+                    previous_generation,
+                    self._seq,
+                    json.dumps(fields),
+                    _MAX_FRAMES,
+                    _TTL,
+                    json.dumps(previous_generations or []),
+                ],
             )
         if seq == -1:
             raise RunReplayExpired()

@@ -29,6 +29,7 @@ from framework.services.xai_tts_service import (
     resolve_xai_tts_execution_plan,
     synthesize_xai_tts_segment,
 )
+from framework.utils.http_client import create_http_client
 
 logger = get_logger()
 
@@ -154,7 +155,7 @@ async def synthesize_segments(
             tool_name=ARTIFACT_TYPE,
         )
 
-    async with httpx.AsyncClient(timeout=TTS_HTTP_TIMEOUT) as client:
+    async with create_http_client(timeout=TTS_HTTP_TIMEOUT) as client:
 
         async def _run_segment(index: int, segment: dict[str, Any]) -> bytes:
             async with _tts_semaphore:

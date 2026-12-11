@@ -6,6 +6,7 @@ from framework.context.tool_context import clear_context, set_auth_principal
 from framework.llm import counter_redis, litellm_service
 from framework.llm.litellm_service import LLMRateLimitExceeded, admit_llm_request
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.fixtures.redis_scripts import RegisteredScriptRedis
 
 _ALICE_USER_ID = canonical_test_user_id("auth0|alice")
 
@@ -21,7 +22,7 @@ def _isolate_rate_limit_state(monkeypatch):
     clear_context()
 
 
-class _RateLimitRedis:
+class _RateLimitRedis(RegisteredScriptRedis):
     def __init__(self) -> None:
         self.store: dict[str, int] = {}
 

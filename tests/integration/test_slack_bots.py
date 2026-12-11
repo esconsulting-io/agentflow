@@ -359,7 +359,6 @@ async def test_unlinked_user_link_is_hidden_from_readers_and_relinking_makes_the
 async def test_file_delivery_resumes_saved_upload_without_regenerating_and_rejects_relinked_user(
     processing_tenant, monkeypatch, pending_file_error, workspace_member
 ):
-    from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
     import httpx
@@ -513,8 +512,8 @@ async def test_file_delivery_resumes_saved_upload_without_regenerating_and_rejec
     real_http = httpx.AsyncClient
     monkeypatch.setattr(
         file_delivery,
-        "httpx",
-        SimpleNamespace(AsyncClient=lambda **kwargs: real_http(**kwargs, transport=httpx.MockTransport(accept_upload))),
+        "create_http_client",
+        lambda **kwargs: real_http(**kwargs, transport=httpx.MockTransport(accept_upload)),
     )
     delivery = file_delivery.SlackResponseDelivery(
         tenant_id=processing_tenant,

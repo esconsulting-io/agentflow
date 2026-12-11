@@ -20,6 +20,8 @@ from mcp.shared.auth import OAuthClientInformationFull
 from framework.logging.enhanced_logger import get_logger
 from framework.security.public_http import public_http_transport
 from framework.security.redaction import redact_text
+from framework.utils.http_client import create_http_client
+from framework.utils.redis_scripts import get_redis_script
 
 logger = get_logger()
 
@@ -49,7 +51,7 @@ class OAuthOriginError(ValueError):
 
 def oauth_http_client(*, timeout_seconds: float = OAUTH_HTTP_TIMEOUT_SECONDS) -> httpx.AsyncClient:
     """An HTTP client for OAuth endpoints: public addresses only, no redirects, no environment proxies."""
-    return httpx.AsyncClient(
+    return create_http_client(
         follow_redirects=False,
         timeout=httpx.Timeout(timeout_seconds),
         transport=public_http_transport(),
@@ -331,12 +333,10 @@ def validate_url_in_origin_allowlist(url: str, *, allowed_origins_raw: str, sett
 async def release_redis_lock(redis_client: Any, key: str, owner_token: str) -> None:
     """Compare-and-delete release so a holder only ever drops its own lock."""
     try:
-        await redis_client.eval(
+        await get_redis_script(
+            redis_client,
             "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
-            1,
-            key,
-            owner_token,
-        )
+        )(keys=[key], args=[owner_token])
     except Exception as exc:  # noqa: BLE001 — release is best-effort; TTL covers a missed delete
         logger.debug(
             "OAuth refresh: Redis lock release failed",

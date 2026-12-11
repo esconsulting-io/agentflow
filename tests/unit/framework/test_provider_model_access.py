@@ -725,7 +725,7 @@ async def test_inventory_reuses_transport_without_reusing_tenant_auth(monkeypatc
         clients.append(client)
         return client
 
-    monkeypatch.setattr(provider_metadata_http.httpx, "AsyncClient", create)
+    monkeypatch.setattr(provider_metadata_http, "create_http_client", create)
     try:
         for tenant, key in (("tenant-a", "key-a"), ("tenant-b", "key-b"), ("tenant-a", "key-a")):
             credentials = _credentials(tenant)

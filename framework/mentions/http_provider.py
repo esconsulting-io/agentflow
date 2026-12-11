@@ -12,6 +12,7 @@ from framework.mentions.provider_contract import MentionProviderError, MentionSe
 from framework.mentions.templates import render_mention_template
 from framework.security.redaction import redact_text, redact_value
 from framework.security.url_safety import UnsafeUrlError, assert_url_fetch_allowed
+from framework.utils.http_client import create_http_client
 
 HTTP_PROVIDER_CONFIG_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -312,7 +313,7 @@ class HttpMentionProvider(MentionSearchProvider):
         if method == "POST" and body is not None:
             request_kwargs["json"] = _render_json_template(body, fields)
 
-        async with httpx.AsyncClient(follow_redirects=False) as client:
+        async with create_http_client(follow_redirects=False) as client:
             try:
                 response = await client.request(method, safe_url, **request_kwargs)
             except httpx.HTTPError as exc:

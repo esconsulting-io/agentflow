@@ -18,7 +18,7 @@ import uuid
 
 import sqlalchemy as sa
 
-from config import settings as config
+from config.settings import settings as config
 from framework.billing.canonical_json import canonical_json_digest
 from framework.budget.context import BudgetContext
 from framework.budget.contributed_context import (
@@ -70,7 +70,7 @@ class InventoryTarget:
         return {"tenant": self.tenant, "environment": self.environment, "period": self.period.isoformat()}
 
     def verify_binding(self) -> None:
-        if get_current_tenant() != self.tenant or self.environment != config.settings.ENVIRONMENT:
+        if get_current_tenant() != self.tenant or self.environment != config.ENVIRONMENT:
             raise RepairRefused("target_binding_mismatch")
 
 

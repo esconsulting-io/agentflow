@@ -139,7 +139,7 @@ async def _clean_loop_environment(monkeypatch):
     # prevents sync TestClient portal loops from leaking real connections
     # and prevents stable test IDs from sharing locks/counters across runs.
     monkeypatch.delenv("REDIS_URL", raising=False)
-    monkeypatch.setattr(config_settings, "REDIS_URL", None)
+    monkeypatch.setattr(config_settings.settings, "REDIS_URL", None)
     counter_redis = sys.modules.get("framework.llm.counter_redis")
     if counter_redis is not None:
         monkeypatch.setattr(counter_redis, "REDIS_URL", None)
@@ -170,7 +170,7 @@ def _service_free_environment(monkeypatch):
     from config import settings as config_settings
 
     monkeypatch.delenv("REDIS_URL", raising=False)
-    monkeypatch.setattr(config_settings, "REDIS_URL", None)
+    monkeypatch.setattr(config_settings.settings, "REDIS_URL", None)
     counter_redis = sys.modules.get("framework.llm.counter_redis")
     if counter_redis is not None:
         monkeypatch.setattr(counter_redis, "REDIS_URL", None)

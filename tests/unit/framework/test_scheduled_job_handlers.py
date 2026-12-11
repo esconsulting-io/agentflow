@@ -62,8 +62,8 @@ async def test_sleep_time_recovery_defaults_to_the_scan_ceiling_and_rejects_a_ma
     from config import settings
     from framework.memory import maintenance_progress
 
-    monkeypatch.setattr(settings, "AGENTFLOW_SLEEP_TIME_ENABLED", True)
-    monkeypatch.setattr(settings, "AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED", True)
+    monkeypatch.setattr(settings.settings, "AGENTFLOW_SLEEP_TIME_ENABLED", True)
+    monkeypatch.setattr(settings.settings, "AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED", True)
     select = AsyncMock(return_value=[])
     monkeypatch.setattr(maintenance_progress, "select_pending_maintenance", select)
 
@@ -81,8 +81,8 @@ async def test_sleep_time_containment_prevents_recovery_work(monkeypatch, reason
     from config import settings
     from framework.memory import maintenance_progress, sleep_time
 
-    monkeypatch.setattr(settings, "AGENTFLOW_SLEEP_TIME_ENABLED", reason != "paused")
-    monkeypatch.setattr(settings, "AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED", reason != "recovery_paused")
+    monkeypatch.setattr(settings.settings, "AGENTFLOW_SLEEP_TIME_ENABLED", reason != "paused")
+    monkeypatch.setattr(settings.settings, "AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED", reason != "recovery_paused")
     monkeypatch.setattr(
         sleep_time._local, "pricing_blocked_tenants", {_TENANT_ID} if reason == "pricing_blocked" else set()
     )

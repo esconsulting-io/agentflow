@@ -9,7 +9,7 @@ from typing import Any, NoReturn
 
 import sqlalchemy as sa
 
-from config import settings as config_settings
+from config.settings import settings as config_settings
 from framework.batch.provider_batches import PROVIDER_BATCH_COMPLETION_WINDOW_HOURS
 from framework.budget.funder_authority import AuthorityUnavailable, FunderRedisAuthority
 from framework.budget.funder_delivery import (
@@ -95,7 +95,7 @@ async def reconcile_user_counters(tenant_id: str, *, only_missing: bool = False)
     flagged for recovery is skipped. Failures are logged and reported as ``False`` so funder recovery continues.
     """
     shard = TenantShardIdentity.from_tenant_database(
-        environment=config_settings.settings.ENVIRONMENT,
+        environment=config_settings.ENVIRONMENT,
         tenant_database=tenant_id,
     )
     period = datetime.now(timezone.utc).date().replace(day=1)
@@ -154,7 +154,7 @@ async def reconcile_run_counters(tenant_id: str, *, only_missing: bool = False) 
     and reported as ``False`` so funder recovery continues.
     """
     shard = TenantShardIdentity.from_tenant_database(
-        environment=config_settings.settings.ENVIRONMENT,
+        environment=config_settings.ENVIRONMENT,
         tenant_database=tenant_id,
     )
     counter = RunCounter(shard, "baseline")
@@ -226,7 +226,7 @@ async def handle_funder_hourly_reconciliation(tenant_id: str, _config: dict[str,
             status = await inspect_budget_initialization(
                 get_async_session,
                 context=context,
-                environment=config_settings.settings.ENVIRONMENT,
+                environment=config_settings.ENVIRONMENT,
                 period_start=datetime.now(timezone.utc).date().replace(day=1),
                 live_reader=_authority.get().read,
             )

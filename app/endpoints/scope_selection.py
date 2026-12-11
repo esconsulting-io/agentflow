@@ -17,7 +17,7 @@ from app.scope_headers import (
     InvalidSelectedScopeHeaders,
     selected_scope_ref_from_headers,
 )
-from config import settings as config_settings
+from config.settings import settings as config_settings
 from framework.budget.contributed_context import resolve_budget_context
 from framework.error_codes import ErrorCode
 from framework.plugins.contracts import (

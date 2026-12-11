@@ -15,7 +15,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
-from config import settings
+from config.settings import settings
 from framework.artifacts.json_contract import json_values_equal
 from framework.cancellation import OperationCancelled, await_with_cancellation
 from framework.context.tool_context import (

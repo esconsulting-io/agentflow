@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from config import settings
+from config.settings import settings
 from framework.database import clock as database_clock
 from framework.database.base import CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES, ConversationRunData
 from framework.goals.models import GoalCheckpoint, GoalSnapshot

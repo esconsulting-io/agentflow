@@ -24,13 +24,13 @@ import unicodedata
 from urllib.parse import urlparse
 from uuid import UUID
 
-import boto3
 from botocore.exceptions import ClientError, NoCredentialsError, PartialCredentialsError
 
 from config import environment as envvars
 from config.settings import settings
 from framework.database.connection import validate_tenant_name
 from framework.knowledge.sources.slide_asset_keys import slide_asset_original_key
+from framework.llm.providers.bedrock_identity import create_aws_client
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.async_tasks import await_cancellation_safe
 from framework.utils.executors import get_s3_executor, run_in_executor_with_context
@@ -238,7 +238,7 @@ class S3Service:
         logger.info(f"S3Service initialized for tenant '{tenant}': " + ", ".join(log_parts))
 
     def _client_kwargs(self) -> dict[str, Any]:
-        """Build the kwargs for ``boto3.client('s3', ...)`` based on configured settings."""
+        """Build the kwargs for ``create_aws_client('s3', ...)`` based on configured settings."""
         kwargs: dict[str, Any] = {"region_name": self.aws_region}
         if self.endpoint_url:
             kwargs["endpoint_url"] = self.endpoint_url
@@ -254,7 +254,7 @@ class S3Service:
         if self.s3_client is None:
             with self._s3_client_lock:
                 if self.s3_client is None:
-                    self.s3_client = boto3.client("s3", **self._client_kwargs())
+                    self.s3_client = create_aws_client("s3", **self._client_kwargs())
         return self.s3_client
 
     async def ensure_bucket_provisioned(self) -> bool:

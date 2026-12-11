@@ -15,6 +15,7 @@ from framework.security.url_safety import (
     UnsafeUrlError,
     assert_url_fetch_allowed,
 )
+from framework.utils.http_client import create_http_session
 
 logger = get_logger()
 
@@ -72,7 +73,7 @@ async def deliver_batch_webhook(
     try:
         connector = aiohttp.TCPConnector(resolver=resolver)
         timeout = aiohttp.ClientTimeout(total=WEBHOOK_TIMEOUT_SECONDS)
-        async with aiohttp.ClientSession(connector=connector, timeout=timeout) as session:
+        async with create_http_session(connector=connector, timeout=timeout) as session:
             for attempt in range(3):
                 try:
                     async with session.post(

@@ -27,7 +27,7 @@ def test_maintenance_discovers_extension_tools(tmp_path: Path, monkeypatch: pyte
         "extension = AgentFlowExtension(id='catalog-probe', version='1.0.0', register=register)\n"
     )
     monkeypatch.syspath_prepend(str(tmp_path))
-    monkeypatch.setattr(config_settings, "AGENTFLOW_EXTENSION_MODULES", ["catalog_probe"])
+    monkeypatch.setattr(config_settings.settings, "AGENTFLOW_EXTENSION_MODULES", ["catalog_probe"])
     assert tool_registry.get_tool("catalog_probe") is None
 
     extensions_snapshot = extension_registry.snapshot()

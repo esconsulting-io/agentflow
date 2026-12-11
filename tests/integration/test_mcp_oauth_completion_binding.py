@@ -346,7 +346,7 @@ async def test_callback_and_completion_configuration_derive_from_public_origins(
     monkeypatch.setattr(settings, "MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS", "")
     monkeypatch.setattr(settings, "MCP_OAUTH_COMPLETION_ORIGINS", "")
     monkeypatch.setattr(settings, "AGENT_MCP_PUBLIC_BASE_URL", "https://agentflow.binding.example.com")
-    monkeypatch.setattr(deployment_settings, "WEB_BASE_URL", "https://{tenant}.binding.example.com")
+    monkeypatch.setattr(deployment_settings.settings, "WEB_BASE_URL", "https://{tenant}.binding.example.com")
     completion_url = f"https://{session_tenant()}.binding.example.com/mcp/oauth/complete"
     browser = browsers["initiator"]
     response = await browser.client.post(

@@ -8,8 +8,7 @@ import time
 from typing import Any
 import uuid
 
-from config import settings
-from config.settings import production_like_environment
+from config.settings import production_like_environment, settings
 from framework.logging.enhanced_logger import get_logger
 from framework.observability import metrics
 from framework.security.redaction import exception_log_data

@@ -57,6 +57,7 @@ from framework.security.redaction import redact_text
 from framework.services.tenant_config_service import get_tenant_web_search_provider
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope
+from framework.utils.http_client import create_http_client
 from framework.utils.http_headers import parse_retry_after
 
 if TYPE_CHECKING:
@@ -365,7 +366,7 @@ class ToolConnections:
     def client(self, provider: str) -> ConnectionHttpClient:
         binding = self._binding(provider)
         if self._http is None:
-            self._http = httpx.AsyncClient(
+            self._http = create_http_client(
                 transport=connection_http_transport(),
                 timeout=httpx.Timeout(OAUTH_HTTP_TIMEOUT_SECONDS),
                 follow_redirects=False,

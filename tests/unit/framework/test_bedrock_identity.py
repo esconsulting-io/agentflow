@@ -1,16 +1,37 @@
 """Platform identity reuse must not conceal refreshed credentials or STS failures."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import logging
 import threading
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+from botocore import UNSIGNED
+from botocore.config import Config
 import pytest
 
 from framework.llm.providers import bedrock_identity as identity
 from framework.logging.enhanced_logger import get_logger
 from framework.services.tenant_llm_service import _platform_bedrock_default_chain_components as resolve
+
+
+def test_owned_aws_client_bounds_io_and_preserves_signing_and_service_options():
+    with closing(
+        identity.create_aws_client(
+            "s3",
+            region_name="us-east-1",
+            endpoint_url="https://storage.example/",
+            config=Config(signature_version=UNSIGNED, read_timeout=17, s3={"addressing_style": "path"}),
+        )
+    ) as client:
+        config = client.meta.config
+        assert config.connect_timeout == 10
+        assert config.read_timeout == 17
+        assert config.max_pool_connections == 100
+        assert config.signature_version is UNSIGNED
+        assert config.s3 == {"addressing_style": "path"}
+        assert client.meta.endpoint_url == "https://storage.example/"
 
 
 @pytest.fixture

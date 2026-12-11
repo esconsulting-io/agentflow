@@ -13,7 +13,7 @@ import uuid
 
 import sqlalchemy as sa
 
-from config import settings as config
+from config.settings import settings as config
 from framework.budget.context import BudgetContext
 from framework.budget.contributed_context import resolve_budget_primary_context
 from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority
@@ -59,7 +59,7 @@ async def request_funder_enrollment(sessions: SessionFactory, *, context: Budget
                 "tenant": tenant,
                 "subject": subject,
                 "period": period_start,
-                "environment": config.settings.ENVIRONMENT,
+                "environment": config.ENVIRONMENT,
                 "context": identity.model_dump_json(by_alias=True),
             },
         )
@@ -99,7 +99,7 @@ async def reconcile_requested_funders(sessions: SessionFactory, authority: Funde
                     (due.tenant_name,due.subject_key,due.period_start)
                 RETURNING r.subject_key,r.period_start,r.context
             """),
-                    {"tenant": tenant, "environment": config.settings.ENVIRONMENT, "token": token},
+                    {"tenant": tenant, "environment": config.ENVIRONMENT, "token": token},
                 )
             )
             .mappings()
@@ -149,9 +149,7 @@ async def reconcile_requested_funders(sessions: SessionFactory, authority: Funde
                 # an earlier missing-policy attempt. This identity-only fence
                 # supplies the canonical key; it never authorizes dispatch.
                 identity = FunderFence(
-                    TenantShardIdentity.from_tenant_database(
-                        environment=config.settings.ENVIRONMENT, tenant_database=tenant
-                    ),
+                    TenantShardIdentity.from_tenant_database(environment=config.ENVIRONMENT, tenant_database=tenant),
                     row["subject_key"],
                     row["period_start"],
                     uuid.UUID(int=0),

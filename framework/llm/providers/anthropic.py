@@ -35,6 +35,7 @@ from framework.llm.providers.http import ProviderHTTPResponse, open_provider_res
 from framework.llm.reasoning import REASONING_BUDGET_TOKENS
 from framework.llm.thinking_history import CONTEXT_MANAGEMENT_BETA, thinking_history_context
 from framework.llm.usage_helpers import extract_cache_tokens
+from framework.utils.http_client import create_http_client
 
 
 def _blocks(content: Any) -> list[dict[str, Any]]:
@@ -416,7 +417,7 @@ class AnthropicChatAdapter(NativeChatTransport):
             url = f"{base_url}/v1/messages"
         if count_tokens:
             url = f"{url}/count_tokens"
-        client = request.client if request.client is not None else httpx.AsyncClient()
+        client = request.client if request.client is not None else create_http_client()
         owns_client = client is not request.client
         return await open_provider_response(
             client,

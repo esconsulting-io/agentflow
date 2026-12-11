@@ -19,6 +19,7 @@ from framework.models.executable import EventType
 from framework.tools.progress import ToolProgress
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool
+from tests.fixtures.redis_scripts import RegisteredScriptRedis
 from tests.fixtures.tool_concurrency import ObservedRedis, slot_worker
 
 pytestmark = pytest.mark.integration
@@ -31,9 +32,9 @@ async def shared_capacity(monkeypatch):
     client = Redis.from_url(url, decode_responses=True)
     await client.ping()
     tenant = f"tool-capacity-{uuid4()}"
-    monkeypatch.setattr(settings, "REDIS_URL", url)
-    monkeypatch.setattr(settings, "TOOL_ROOT_CONCURRENCY_LIMIT", 1)
-    monkeypatch.setattr(settings, "TOOL_TENANT_CONCURRENCY_LIMIT", 1)
+    monkeypatch.setattr(settings.settings, "REDIS_URL", url)
+    monkeypatch.setattr(settings.settings, "TOOL_ROOT_CONCURRENCY_LIMIT", 1)
+    monkeypatch.setattr(settings.settings, "TOOL_TENANT_CONCURRENCY_LIMIT", 1)
 
     async def get_redis():
         return client
@@ -62,8 +63,8 @@ async def test_independent_workers_obey_shared_caps_without_blocking_unrelated_s
 ):
     _client, tenant, url = shared_capacity
     limits = (1, 2) if scope == "root" else (2, 1)
-    monkeypatch.setattr(settings, "TOOL_ROOT_CONCURRENCY_LIMIT", limits[0])
-    monkeypatch.setattr(settings, "TOOL_TENANT_CONCURRENCY_LIMIT", limits[1])
+    monkeypatch.setattr(settings.settings, "TOOL_ROOT_CONCURRENCY_LIMIT", limits[0])
+    monkeypatch.setattr(settings.settings, "TOOL_TENANT_CONCURRENCY_LIMIT", limits[1])
     root = str(uuid4())
     context = multiprocessing.get_context("spawn")
     workers = []
@@ -115,7 +116,7 @@ async def test_lease_loss_drains_a_stream_even_while_its_consumer_is_paused(shar
     real_sleep = asyncio.sleep
     unavailable = False
 
-    class RedisFault:
+    class RedisFault(RegisteredScriptRedis):
         async def eval(self, script, *args):
             if script == capacity._RENEW and unavailable:
                 raise ConnectionError("injected renewal outage")
@@ -194,7 +195,7 @@ async def test_configured_redis_failure_refuses_operation_without_local_fallback
     _client, tenant, _url = shared_capacity
     calls = 0
 
-    class UnavailableRedis:
+    class UnavailableRedis(RegisteredScriptRedis):
         async def eval(self, *_args):
             raise ConnectionError("injected Redis outage")
 
@@ -227,7 +228,7 @@ async def test_release_cleanup_failure_preserves_a_completed_tool_result(shared_
     client, tenant, _url = shared_capacity
     effects = []
 
-    class ReleaseUnavailable:
+    class ReleaseUnavailable(RegisteredScriptRedis):
         async def eval(self, script, *args):
             if script == capacity._RELEASE:
                 raise ConnectionError("injected release outage")
@@ -262,7 +263,7 @@ async def test_cancellation_after_redis_admission_but_before_its_reply_releases_
     committed = asyncio.Event()
     never = asyncio.Event()
 
-    class LostReply:
+    class LostReply(RegisteredScriptRedis):
         first_admission = True
 
         async def eval(self, script, *args):
@@ -331,7 +332,9 @@ async def test_expired_owner_can_neither_renew_nor_release_its_replacement(share
         for key in old.keys:
             await client.zadd(key, {old.owner: 0})
         await asyncio.wait_for(successor.acquire(), timeout=5)
-        assert await old.eval(capacity._RENEW, old.owner, capacity._LEASE_SECONDS, int(old.parallel_safe)) == 0
+        assert (
+            await old.execute_script(capacity._RENEW, old.owner, capacity._LEASE_SECONDS, int(old.parallel_safe)) == 0
+        )
         await old.release()
         waiting = asyncio.Event()
         observed = ObservedRedis(client, waiting.set)
@@ -373,8 +376,8 @@ async def test_expired_owner_can_neither_renew_nor_release_its_replacement(share
 async def test_independent_workers_share_safe_reads_but_exclude_root_mutations(shared_capacity, monkeypatch):
     _client, tenant, url = shared_capacity
     limits = (4, 8)
-    monkeypatch.setattr(settings, "TOOL_ROOT_CONCURRENCY_LIMIT", limits[0])
-    monkeypatch.setattr(settings, "TOOL_TENANT_CONCURRENCY_LIMIT", limits[1])
+    monkeypatch.setattr(settings.settings, "TOOL_ROOT_CONCURRENCY_LIMIT", limits[0])
+    monkeypatch.setattr(settings.settings, "TOOL_TENANT_CONCURRENCY_LIMIT", limits[1])
     root = str(uuid4())
     context = multiprocessing.get_context("spawn")
     workers = []

@@ -24,7 +24,7 @@ from app.scope_headers import (
     InvalidSelectedScopeHeaders,
     selected_scope_ref_from_headers,
 )
-from config import environment as envvars, settings as config_settings
+from config import environment as envvars
 from config.settings import (
     AUTH0_CLAIM_KEY,
     AUTH0_CLAIM_NAMESPACE,
@@ -32,6 +32,7 @@ from config.settings import (
     AUTH0_LEGACY_CLAIM_NAMESPACES,
     local_development_features_enabled,
     settings,
+    settings as config_settings,
 )
 from framework.budget import BudgetContext, tenant_budget_context
 from framework.budget.contributed_context import attach_budget_guardrail_identity

@@ -433,7 +433,7 @@ class TestDrainOutbox:
                 assert current_personal_scope_partition() == scope_partition_key
                 return "completed"
 
-            monkeypatch.setattr("config.settings.RUNTIME_SCOPE_PARTITIONING_ENABLED", True)
+            monkeypatch.setattr("config.settings.settings.RUNTIME_SCOPE_PARTITIONING_ENABLED", True)
             wake_parent = AsyncMock(side_effect=_wake_parent_in_conversation_partition)
             monkeypatch.setattr(child_message_wake_jobs, "wake_parent_with_child_message", wake_parent)
             # The batch worker runs each job inside its tick's tenant_context; the job clears context on exit.

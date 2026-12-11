@@ -20,7 +20,7 @@ from app.middleware.auth0_middleware import (
     AuthenticatedPrincipal,
     get_current_principal,
 )
-import config.settings as config_settings
+from config.settings import settings as config_settings
 from framework.budget import BudgetContext
 from framework.error_codes import ErrorCode
 from framework.execution.runtime_session_tokens import RuntimeSessionError

@@ -20,6 +20,7 @@ from framework.budget.identity import canonical_budget_subject_key
 from framework.llm import litellm_service as llm
 from framework.llm.providers import litellm_transport
 from framework.observability.usage_context import LLMUsageContext
+from tests.fixtures.funder_redis_scripts import around_redis_scripts
 from tests.fixtures.provider_prices import captured_chat_price_snapshot
 from tests.integration.test_durable_attempt_evidence import record, scope
 from tests.integration.test_funder_enrollment import enrollment_stack
@@ -282,20 +283,19 @@ async def test_interrupted_initialization_is_recovered_by_worker(monkeypatch):
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
     async with recovery_stack(monkeypatch) as (sessions, _, _, _, authority):
         context = scope(uuid.uuid4().hex, independent=True)
-        original_eval = authority.redis.eval
 
-        async def lost_reply(script, *args):
-            result = await original_eval(script, *args)
+        async def lost_reply(script, keys, args, run):
+            result = await run()
             if script == funder_first_use._OPEN_EMPTY:
                 raise ConnectionError("lost initialization reply")
             return result
 
-        monkeypatch.setattr(authority.redis, "eval", lost_reply)
+        restore = around_redis_scripts(monkeypatch, authority, lost_reply)
         with pytest.raises(AuthorityUnavailable):
             await funder_first_use.ensure_runtime_fence(
                 sessions, authority, context=context, instant=datetime.now(timezone.utc)
             )
-        monkeypatch.setattr(authority.redis, "eval", original_eval)
+        restore()
         subject = canonical_budget_subject_key(context)
         async with sessions() as session:
             row = (
@@ -368,14 +368,13 @@ async def test_redis_initialization_failure_blocks_unbound_chat(monkeypatch):
     monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)
     async with recovery_stack(monkeypatch) as (sessions, _, _, _, authority):
         monkeypatch.setattr(funder_runtime.funder_runtime, "authority", authority)
-        original_eval = authority.redis.eval
 
-        async def fail_open(script, *args):
+        async def fail_open(script, keys, args, run):
             if script == funder_first_use._OPEN_EMPTY:
                 raise ConnectionError("initialization unavailable")
-            return await original_eval(script, *args)
+            return await run()
 
-        monkeypatch.setattr(authority.redis, "eval", fail_open)
+        around_redis_scripts(monkeypatch, authority, fail_open)
         context = scope(uuid.uuid4().hex, independent=True)
         with pytest.raises(llm.BudgetEnforcementUnavailable, match="First-use budget initialization unavailable"):
             await dispatch(context)

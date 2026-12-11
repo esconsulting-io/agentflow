@@ -4,7 +4,7 @@ from functools import cache
 import importlib
 from pathlib import Path
 
-from config import settings
+from config.settings import settings
 from framework.extensions import loader
 
 BRAND_MODULE = "framework.first_party.brand"

@@ -85,11 +85,8 @@ async def test_access_token_email_is_resolved_only_from_the_matching_verified_pr
 
     real_client = httpx.AsyncClient
     monkeypatch.setattr(
-        "framework.teams.identity.httpx",
-        SimpleNamespace(
-            AsyncClient=lambda **kwargs: real_client(**kwargs, transport=httpx.MockTransport(provider)),
-            HTTPError=httpx.HTTPError,
-        ),
+        "framework.teams.identity.create_http_client",
+        lambda **kwargs: real_client(**kwargs, transport=httpx.MockTransport(provider)),
     )
     if status is None:
         assert await current_user_email(principal, "disposable-test-bearer") == "member@example.test"

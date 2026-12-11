@@ -69,7 +69,7 @@ def legacy_auth0(monkeypatch: pytest.MonkeyPatch) -> Iterator[LegacyAuth0Issuer]
     monkeypatch.setattr(auth0_middleware.settings, "AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES", trusted)
     monkeypatch.setattr(auth0_middleware.settings, "AUTH0_ALGORITHMS", ["RS256"])
     monkeypatch.setattr(auth0_middleware.settings, "AUTH0_M2M_REQUIRED_SCOPE", None)
-    monkeypatch.setattr(config_settings, "AGENTFLOW_LEGACY_M2M_AUTH_ENABLED", True)
+    monkeypatch.setattr(config_settings.settings, "AGENTFLOW_LEGACY_M2M_AUTH_ENABLED", True)
     jwks = _jwks()
 
     async def fetch_jwks(_url: str) -> dict:

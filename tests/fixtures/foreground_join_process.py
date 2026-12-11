@@ -38,8 +38,8 @@ async def main():
         return await send(client, request, **kwargs)
 
     patch.setattr(httpx.AsyncClient, "send", local_only)
-    settings.AGENTFLOW_FOREGROUND_STEP_RECOVERY_ENABLED = True
-    settings.AGENTFLOW_DURABLE_FOREGROUND_APPROVALS_ENABLED = phase == "approval-after-recovery"
+    settings.settings.AGENTFLOW_FOREGROUND_STEP_RECOVERY_ENABLED = True
+    settings.settings.AGENTFLOW_DURABLE_FOREGROUND_APPROVALS_ENABLED = phase == "approval-after-recovery"
     register_agent_implementations()
     ServiceRegistry._services["llm_service"] = LiteLLMService()
     shared.set_agent_registry(DatabaseBackedRegistry())

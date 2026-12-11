@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from fastapi import Response
-import httpx
 from pydantic import BaseModel
 
 from app.api_errors import ApiError
@@ -15,6 +14,7 @@ from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services import xai_tts_service
+from framework.utils.http_client import create_http_client
 from framework.utils.local_ttl_cache import MISSING
 from framework.utils.lru_cache import LruCache
 
@@ -70,7 +70,7 @@ async def preview_podcast_voice(*, voice_id: str, current_user: AuthenticatedPri
 
     try:
         execution_plan = await xai_tts_service.resolve_xai_tts_execution_plan(current_user.tenant_name)
-        async with httpx.AsyncClient(timeout=podcast_audio.TTS_HTTP_TIMEOUT) as client:
+        async with create_http_client(timeout=podcast_audio.TTS_HTTP_TIMEOUT) as client:
             audio = await xai_tts_service.synthesize_xai_tts_segment(
                 client,
                 api_key=execution_plan.api_key,

@@ -90,7 +90,7 @@ def test_secrets_manager_does_not_create_boto_client_on_init(monkeypatch):
         created_clients.append((service_name, kwargs))
         return object()
 
-    monkeypatch.setattr(module.boto3, "client", _fake_boto3_client)
+    monkeypatch.setattr(module, "create_aws_client", _fake_boto3_client)
 
     module.SecretsManagerService()
 
@@ -107,7 +107,7 @@ def test_secrets_manager_creates_client_only_when_fetching(monkeypatch):
         created_clients.append((service_name, kwargs))
         return fake_client
 
-    monkeypatch.setattr(module.boto3, "client", _fake_boto3_client)
+    monkeypatch.setattr(module, "create_aws_client", _fake_boto3_client)
 
     service = module.SecretsManagerService()
 
@@ -337,7 +337,7 @@ def test_s3_service_does_not_create_boto_client_on_init(monkeypatch):
         created_clients.append((service_name, kwargs))
         return object()
 
-    monkeypatch.setattr(module.boto3, "client", _fake_boto3_client)
+    monkeypatch.setattr(module, "create_aws_client", _fake_boto3_client)
 
     module.S3Service("tenant-a")
 
@@ -368,7 +368,7 @@ def test_s3_service_normalizes_bucket_unsafe_tenant_name_without_client_init(mon
         created_clients.append((service_name, kwargs))
         return object()
 
-    monkeypatch.setattr(module.boto3, "client", _fake_boto3_client)
+    monkeypatch.setattr(module, "create_aws_client", _fake_boto3_client)
     digest = hashlib.sha256(b"tenant_with_underscore").hexdigest()[:8]
 
     service = module.S3Service("tenant_with_underscore")
@@ -413,7 +413,7 @@ def test_s3_service_creates_client_on_first_use(monkeypatch):
         created_clients.append((service_name, kwargs))
         return fake_client
 
-    monkeypatch.setattr(module.boto3, "client", _fake_boto3_client)
+    monkeypatch.setattr(module, "create_aws_client", _fake_boto3_client)
 
     service = module.S3Service("tenant-a")
 
@@ -435,7 +435,7 @@ def test_s3_service_passes_explicit_credentials_when_set(monkeypatch):
         created_clients.append((service_name, kwargs))
         return fake_client
 
-    monkeypatch.setattr(module.boto3, "client", _fake_boto3_client)
+    monkeypatch.setattr(module, "create_aws_client", _fake_boto3_client)
 
     service = module.S3Service("tenant-a")
     assert service._get_s3_client() is fake_client
@@ -468,7 +468,7 @@ def test_s3_service_omits_endpoint_url_when_unset(monkeypatch):
         created_clients.append((service_name, kwargs))
         return fake_client
 
-    monkeypatch.setattr(module.boto3, "client", _fake_boto3_client)
+    monkeypatch.setattr(module, "create_aws_client", _fake_boto3_client)
 
     service = module.S3Service("tenant-a")
 
@@ -493,7 +493,7 @@ def test_s3_service_passes_endpoint_url_from_env(monkeypatch):
         captured.append(kwargs)
         return fake_client
 
-    monkeypatch.setattr(module.boto3, "client", _fake_boto3_client)
+    monkeypatch.setattr(module, "create_aws_client", _fake_boto3_client)
 
     service = module.S3Service("tenant-a")
     assert service.endpoint_url == "http://[::1]:4569"
@@ -516,7 +516,7 @@ def test_s3_service_falls_back_to_aws_endpoint_url_s3_env(monkeypatch):
         captured.append(kwargs)
         return fake_client
 
-    monkeypatch.setattr(module.boto3, "client", _fake_boto3_client)
+    monkeypatch.setattr(module, "create_aws_client", _fake_boto3_client)
 
     service = module.S3Service("tenant-a")
     assert service.endpoint_url == "http://localhost:4569"
@@ -539,7 +539,7 @@ def test_s3_service_constructor_endpoint_url_overrides_env(monkeypatch):
         captured.append(kwargs)
         return fake_client
 
-    monkeypatch.setattr(module.boto3, "client", _fake_boto3_client)
+    monkeypatch.setattr(module, "create_aws_client", _fake_boto3_client)
 
     service = module.S3Service("tenant-a", endpoint_url="http://[::1]:4569")
     assert service.endpoint_url == "http://[::1]:4569"
@@ -564,7 +564,7 @@ def test_s3_service_endpoint_url_combines_with_credentials(monkeypatch):
         captured.append(kwargs)
         return fake_client
 
-    monkeypatch.setattr(module.boto3, "client", _fake_boto3_client)
+    monkeypatch.setattr(module, "create_aws_client", _fake_boto3_client)
 
     service = module.S3Service("tenant-a", endpoint_url="http://[::1]:4569")
     assert service._get_s3_client() is fake_client
@@ -597,7 +597,7 @@ def test_s3_service_empty_string_endpoint_falls_back(monkeypatch):
         captured.append(kwargs)
         return fake_client
 
-    monkeypatch.setattr(module.boto3, "client", _fake_boto3_client)
+    monkeypatch.setattr(module, "create_aws_client", _fake_boto3_client)
 
     service = module.S3Service("tenant-a")
     assert service.endpoint_url == "http://localhost:4569"

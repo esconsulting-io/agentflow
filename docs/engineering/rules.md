@@ -26,14 +26,14 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [ASYNC-3/while-true](#async_3_while_true) | hand-rolled forever loop | block | visitor |
 | [CFG-1/config-reference](#cfg_1_config_reference) | configuration reference is out of date | block | script |
 | [CFG-1/env-access](#cfg_1_env_access) | process environment read outside config/ | block | visitor |
-| [CFG-1/settings-module-import](#cfg_1_settings_module_import) | `from config import settings` imports the settings module | ratchet | visitor |
+| [CFG-1/settings-module-import](#cfg_1_settings_module_import) | `from config import settings` imports the settings module | block | visitor |
 | [CFG-2/env-bool-parse](#cfg_2_env_bool_parse) | environment value parsed as a boolean outside config/env_types.py | block | visitor |
 | [CFG-2/env-numeric-parse](#cfg_2_env_numeric_parse) | environment value converted with bare int()/float(), without bounds | block | visitor |
 | [CFG-3/master-key-read](#cfg_3_master_key_read) | ENCRYPTION_KEY read outside config/master_key.py | block | visitor |
 | [CONN-2/redis-client](#conn_2_redis_client) | Redis client or pool built outside the factory | block | visitor |
-| [CONN-2/redis-eval](#conn_2_redis_eval) | inline Redis EVAL | ratchet | visitor |
+| [CONN-2/redis-eval](#conn_2_redis_eval) | inline Redis EVAL | block | visitor |
 | [CONN-2/redis-incr](#conn_2_redis_incr) | Redis INCR outside a pipeline | block | visitor |
-| [CONN-3/http-client](#conn_3_http_client) | HTTP or AWS client built outside a factory | ratchet | visitor |
+| [CONN-3/http-client](#conn_3_http_client) | HTTP or AWS client built outside a factory | block | visitor |
 | [CONN-3/per-call-validator](#conn_3_per_call_validator) | validator or TypeAdapter built on every call | block | visitor |
 | [DATA-2/naive-clock](#data_2_naive_clock) | UTC-naive clock helper | block | visitor |
 | [DATA-3/jsonb-gin-index](#data_3_jsonb_gin_index) | GIN index over a whole JSONB column | block | visitor |
@@ -1410,10 +1410,10 @@ TOKEN = envvars.GITHUB_TOKEN.get()
 
 ## CFG-1/settings-module-import: `from config import settings` imports the settings module
 
-- Mode: ratchet
+- Mode: block
 - Detector: visitor in `rules/cfg_1_settings_module_import.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# allow[CFG-1/settings-module-import:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Waiver: `# allow[CFG-1/settings-module-import:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Import the validated object: `from config.settings import settings`, then read `settings.NAME`. The module also holds import-time constants that bypass validation and test overrides. `from config import environment as envvars` stays the accessor for EnvVar reads.
 - Good example in the tree: `framework/cancellation.py:29`
 
@@ -1608,10 +1608,10 @@ CLIENT = redis.Redis.from_pool(POOL)
 
 ## CONN-2/redis-eval: inline Redis EVAL
 
-- Mode: ratchet
+- Mode: block
 - Detector: visitor in `rules/conn_2_redis_eval.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# allow[CONN-2/redis-eval:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Waiver: `# allow[CONN-2/redis-eval:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Register Lua once with `redis.register_script(SCRIPT)` at module level and call the returned script object; it uses EVALSHA and reloads on NOSCRIPT.
 - Good example in the tree: `framework/utils/rate_limit.py:16`
 
@@ -1670,11 +1670,11 @@ async def hit(redis, key: str, ttl: int) -> int:
 
 ## CONN-3/http-client: HTTP or AWS client built outside a factory
 
-- Mode: ratchet
+- Mode: block
 - Detector: visitor in `rules/conn_3_http_client.py`
-- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/llm/http_client.py, framework/llm/providers/bedrock_identity.py
-- Waiver: `# allow[CONN-3/http-client:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
-- Fix: Get the client from a factory that sets timeouts, limits and lifetime: framework.llm.http_client for httpx, framework.llm.providers.bedrock_identity for boto3. Do not construct httpx.AsyncClient/httpx.Client, aiohttp.ClientSession or boto3.client/resource per call.
+- Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/utils/http_client.py, framework/llm/http_client.py, framework/llm/providers/bedrock_identity.py
+- Waiver: `# allow[CONN-3/http-client:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
+- Fix: Get the client from a factory that sets timeouts, limits and lifetime: framework.utils.http_client for caller-owned HTTP clients, framework.llm.http_client for the shared LLM pool, framework.llm.providers.bedrock_identity for boto3. Do not construct httpx.AsyncClient/httpx.Client, aiohttp.ClientSession or boto3.client/resource per call.
 - Good example in the tree: `framework/llm/http_client.py:164`
 
 Violation (`framework/rules_fixture.py`):

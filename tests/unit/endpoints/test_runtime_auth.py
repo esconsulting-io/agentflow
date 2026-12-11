@@ -428,10 +428,10 @@ def registry_snapshot():
 @pytest.fixture
 def configured_runtime(monkeypatch: pytest.MonkeyPatch, registry_snapshot):
     auth_provider = _FakeRuntimeAuthProvider()
-    monkeypatch.setattr(config_settings, "AGENTFLOW_RUNTIME_AUTH_PROVIDER", "fake")
-    monkeypatch.setattr(config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "fake")
-    monkeypatch.setattr(config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "fake")
-    monkeypatch.setattr(config_settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", True)
+    monkeypatch.setattr(config_settings.settings, "AGENTFLOW_RUNTIME_AUTH_PROVIDER", "fake")
+    monkeypatch.setattr(config_settings.settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "fake")
+    monkeypatch.setattr(config_settings.settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "fake")
+    monkeypatch.setattr(config_settings.settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", True)
     monkeypatch.setattr(
         config_settings.settings,
         "AGENTFLOW_RUNTIME_SESSION_SECRET",
@@ -511,7 +511,7 @@ def _test_app(
 async def test_runtime_exchange_issues_scoped_session_for_existing_principal(
     configured_runtime, monkeypatch, partition_enabled
 ):
-    monkeypatch.setattr(config_settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", partition_enabled)
+    monkeypatch.setattr(config_settings.settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", partition_enabled)
     budget_tenant_contexts: list[str | None] = []
     budget_contribution_snapshot = snapshot_budget_contributions()
 
@@ -778,7 +778,7 @@ async def test_runtime_request_admission_rejects_a_changed_scope_provider(config
         exchanged = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
         assert exchanged.status_code == 200, exchanged.text
         _replace_provider("scope_resolver", "replacement", _FakeScopeResolver())
-        monkeypatch.setattr(config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "replacement")
+        monkeypatch.setattr(config_settings.settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "replacement")
         denied = await client.get(
             "/api/v1/probe",
             headers={"Authorization": f"Bearer {exchanged.json()['accessToken']}"},
@@ -810,7 +810,7 @@ async def test_runtime_request_admission_fails_closed_during_scope_provider_outa
 async def test_runtime_request_admission_allows_an_explicit_tenant_level_session(
     configured_runtime, monkeypatch, partition_enabled
 ):
-    monkeypatch.setattr(config_settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", partition_enabled)
+    monkeypatch.setattr(config_settings.settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", partition_enabled)
     configured_runtime.assert_scope = False
     configured_runtime.tenant_name = "runtime_tenant"
     _replace_provider("scope_resolver", "fake", _FakeScopeResolver(fail=True))
@@ -1023,7 +1023,7 @@ async def test_tenant_level_refresh_supports_builtin_noop_tenant_mapper(configur
     configured_runtime.assert_scope = False
     configured_runtime.tenant_name = "runtime_tenant"
     _replace_provider("scope_resolver", "fake", _FakeScopeResolver(fail=True))
-    monkeypatch.setattr(config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "default")
+    monkeypatch.setattr(config_settings.settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "default")
     app = _test_app(_FakeEffectiveConfigService())
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -1082,7 +1082,7 @@ async def test_scoped_exchange_fails_closed_without_current_tenant_mapping_autho
     elif provider_name == "missing-mapping":
         _replace_provider("tenant_mapping", "fake", _FakeTenantMappingProvider(missing=True))
     else:
-        monkeypatch.setattr(config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "missing-mapper")
+        monkeypatch.setattr(config_settings.settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "missing-mapper")
     app = _test_app(_FakeEffectiveConfigService())
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -1534,7 +1534,7 @@ async def test_machine_exchange_requires_active_partitioning(configured_runtime,
         return principal.model_copy(update={"principal_type": principal_type, "scopes": ("agentflow:agent:chat",)})
 
     monkeypatch.setattr(configured_runtime, "authenticate", authenticate)
-    monkeypatch.setattr(config_settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", False)
+    monkeypatch.setattr(config_settings.settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", False)
     encode = Mock(side_effect=AssertionError("must not sign"))
     monkeypatch.setattr(runtime_sessions.jwt, "encode", encode)
     async with AsyncClient(

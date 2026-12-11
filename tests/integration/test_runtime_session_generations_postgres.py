@@ -396,7 +396,7 @@ async def test_machine_session_restores_identity_partition_settings_and_budget(m
     monkeypatch.setattr(_scoped_storage_common, "get_database", database)
     monkeypatch.setattr(runtime_session_service, "get_database", database)
     monkeypatch.setattr(runtime_session_service.config_settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", True)
-    monkeypatch.setattr(config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", provider)
+    monkeypatch.setattr(config_settings.settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", provider)
     monkeypatch.setattr(
         auth.settings, "AGENTFLOW_RUNTIME_SESSION_SECRET", SecretStr("test-runtime-session-secret-32-bytes")
     )

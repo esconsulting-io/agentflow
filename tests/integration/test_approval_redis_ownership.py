@@ -9,6 +9,7 @@ from sqlalchemy import delete
 from framework.models.approval_models import ApprovalRequest, ApprovalStatus
 from framework.services.approval_redis_coordination import ApprovalRedisCoordinator, RemoteApprovalOutcome
 from tests.fixtures.prerequisites import require_env
+from tests.fixtures.redis_scripts import RegisteredScriptRedis
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -40,7 +41,7 @@ async def test_remote_decision_cannot_follow_orphan_takeover(approval_redis):
     request_key = cleanup.request_key(request.id, tenant)
     response_key = cleanup.response_key(request.id, tenant)
 
-    class Takeover:
+    class Takeover(RegisteredScriptRedis):
         def __getattr__(self, name):
             return getattr(approval_redis, name)
 

@@ -12,6 +12,7 @@ from app.middleware.rate_limit import (
     HeavyRouteRateLimitMiddleware,
     _bucket_identity,
 )
+from tests.fixtures.redis_scripts import RegisteredScriptRedis
 
 
 def _bearer(payload: dict[str, object]) -> str:
@@ -107,7 +108,7 @@ async def test_forged_claim_rotation_shares_one_bucket_and_throttles(monkeypatch
     # single IP-keyed bucket, so the throttle trips on the second request.
     counts: dict[str, int] = {}
 
-    class CountingRedis:
+    class CountingRedis(RegisteredScriptRedis):
         async def eval(self, _script, _keys, key: str, _ttl) -> int:
             counts[key] = counts.get(key, 0) + 1
             return counts[key]
@@ -169,7 +170,7 @@ async def test_rate_limit_redis_outage_obeys_environment_policy(monkeypatch, env
     calls: list[tuple[str, list[str] | None]] = []
     app_called = False
 
-    class FailingRedis:
+    class FailingRedis(RegisteredScriptRedis):
         async def eval(self, _script, _keys, _key: str, _ttl) -> int:
             if outage == "stalled":
                 await asyncio.Event().wait()

@@ -498,7 +498,7 @@ async def test_anthropic_submission_uses_deterministic_job_bound_custom_ids(
             captured_payloads.append(kwargs["json"])
             return _BatchPollResponse({"id": "msgbatch_1", "processing_status": "in_progress"})
 
-    monkeypatch.setattr(provider_batches.httpx, "AsyncClient", lambda *_args, **_kwargs: _Client())
+    monkeypatch.setattr(provider_batches, "create_http_client", lambda *_args, **_kwargs: _Client())
     schema = {
         "type": "object",
         "properties": {"name": {"type": "string"}},
@@ -525,7 +525,7 @@ async def test_malformed_anthropic_batch_schema_is_refused_before_dispatch(monke
     from framework.llm.providers.errors import ProviderRequestNotSent
 
     transport = AsyncMock()
-    monkeypatch.setattr(provider_batches.httpx, "AsyncClient", transport)
+    monkeypatch.setattr(provider_batches, "create_http_client", transport)
     request = _request(model="anthropic/claude-sonnet-4-6", response_format={"type": "json_schema"})
     with pytest.raises(ProviderRequestNotSent):
         await provider_batches.submit_provider_batch(
@@ -559,7 +559,7 @@ async def test_native_submission_classifies_only_authoritative_rejections(
         async def post(self, _url: str, **_kwargs: Any) -> httpx.Response:
             return response
 
-    monkeypatch.setattr(provider_batches.httpx, "AsyncClient", lambda *_args, **_kwargs: _Client())
+    monkeypatch.setattr(provider_batches, "create_http_client", lambda *_args, **_kwargs: _Client())
     request = _request(model="anthropic/claude-sonnet-4-6")
     work_items, _ = provider_batches.build_provider_batch_work_items(request)
     error_type = (
@@ -653,7 +653,7 @@ async def test_xai_submission_uses_documented_file_batch_shape(monkeypatch: pyte
                 return _Response({"batch_id": "batch-1"})
             raise AssertionError(f"unexpected xAI POST {url}")
 
-    monkeypatch.setattr(provider_batches.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(provider_batches, "create_http_client", _Client)
     request = _request(model="xai/grok-4-1-fast-reasoning", operation="sentiment")
     work_items, response_format = provider_batches.build_provider_batch_work_items(request)
 
@@ -710,7 +710,7 @@ async def test_xai_polling_keeps_missing_pending_count_non_terminal(monkeypatch:
                 raise AssertionError("missing num_pending must not trigger result fetching")
             return _Response()
 
-    monkeypatch.setattr(provider_batches.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(provider_batches, "create_http_client", _Client)
 
     result = await provider_batches._poll_xai_batch(
         request=_request(model="xai/grok-4-1-fast-reasoning", operation="sentiment"),
@@ -764,7 +764,7 @@ async def test_anthropic_poll_maps_native_statuses_to_closed_results(
     if results_row is not None:
         responses.append(_BatchPollResponse({}, text=json.dumps(results_row)))
     client = _BatchPollClient(responses)
-    monkeypatch.setattr(provider_batches.httpx, "AsyncClient", lambda *_args, **_kwargs: client)
+    monkeypatch.setattr(provider_batches, "create_http_client", lambda *_args, **_kwargs: client)
 
     result = await provider_batches._poll_anthropic_batch(
         request=_request(model="anthropic/claude-sonnet-4-6"),
@@ -811,7 +811,7 @@ async def test_anthropic_recovery_proves_exact_job_bound_result_identity(
             ),
         ),
     ]
-    monkeypatch.setattr(provider_batches.httpx, "AsyncClient", lambda *_args, **_kwargs: _BatchPollClient(responses))
+    monkeypatch.setattr(provider_batches, "create_http_client", lambda *_args, **_kwargs: _BatchPollClient(responses))
 
     result = await provider_batches._poll_anthropic_batch(
         request=_request(model="anthropic/claude-sonnet-4-6"),
@@ -853,7 +853,7 @@ async def test_anthropic_recovery_rejects_results_bound_to_another_job(
             ),
         ),
     ]
-    monkeypatch.setattr(provider_batches.httpx, "AsyncClient", lambda *_args, **_kwargs: _BatchPollClient(responses))
+    monkeypatch.setattr(provider_batches, "create_http_client", lambda *_args, **_kwargs: _BatchPollClient(responses))
 
     with pytest.raises(ProviderBatchError, match="does not match AgentFlow job"):
         await provider_batches._poll_anthropic_batch(
@@ -933,7 +933,7 @@ async def test_xai_poll_maps_native_statuses_to_closed_results(
         ]
     }
     client = _BatchPollClient([_BatchPollResponse(payload), _BatchPollResponse(results_page)])
-    monkeypatch.setattr(provider_batches.httpx, "AsyncClient", lambda *_args, **_kwargs: client)
+    monkeypatch.setattr(provider_batches, "create_http_client", lambda *_args, **_kwargs: client)
     results_url = "https://api.x.ai/v1/batches/batch-1/results"
 
     result = await provider_batches._poll_xai_batch(
@@ -1031,7 +1031,7 @@ async def test_gemini_poll_maps_native_statuses_to_closed_results(
     if response_payload is not None:
         payload["response"] = response_payload
     client = _BatchPollClient([_BatchPollResponse(payload)])
-    monkeypatch.setattr(provider_batches.httpx, "AsyncClient", lambda *_args, **_kwargs: client)
+    monkeypatch.setattr(provider_batches, "create_http_client", lambda *_args, **_kwargs: client)
 
     result = await provider_batches._poll_gemini_batch(
         request=_request(model="google/gemini-3.5-flash-lite"),

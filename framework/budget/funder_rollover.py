@@ -8,7 +8,7 @@ import uuid
 
 import sqlalchemy as sa
 
-from config import settings as config
+from config.settings import settings as config
 from framework.billing.canonical_json import canonical_json_digest
 from framework.budget.context import BudgetContext
 from framework.budget.contributed_context import resolve_scoped_budget_funding
@@ -39,9 +39,7 @@ async def roll_over_due_funders(
     require_tenant(tenant)
     if tenant is None:
         raise AuthorityUnavailable("Month rollover requires a tenant database")
-    runtime_shard = TenantShardIdentity.from_tenant_database(
-        environment=config.settings.ENVIRONMENT, tenant_database=tenant
-    )
+    runtime_shard = TenantShardIdentity.from_tenant_database(environment=config.ENVIRONMENT, tenant_database=tenant)
     period = BudgetPeriod.from_instant(instant or datetime.now(timezone.utc)).period_start
     async with bounded_session(sessions) as session:
         # Check even when no month is due. A misconfigured worker must not report

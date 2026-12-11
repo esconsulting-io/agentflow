@@ -11,6 +11,7 @@ import pytest
 from framework.billing import provider_usage_pricing
 from framework.billing.errors import ModelPricingMissingError
 from framework.llm.capacity import ProviderCapacity
+from tests.fixtures.redis_scripts import RegisteredScriptRedis
 
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 
@@ -423,7 +424,7 @@ async def test_non_stream_provider_failure_exits_tracing_span_with_redacted_exce
 async def test_chat_preflight_failures_do_not_report_provider_dispatch(failure_stage, fake_tenant_llm, monkeypatch):
     from framework.llm.litellm_service import LiteLLMService
 
-    class FailingCounterRedis:
+    class FailingCounterRedis(RegisteredScriptRedis):
         async def eval(self, *_args):
             raise RuntimeError("tenant budget exceeded")
 

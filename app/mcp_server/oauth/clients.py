@@ -25,6 +25,7 @@ from urllib.parse import SplitResult, urlsplit
 import httpx
 
 from app.mcp_server.oauth.tickets import TicketError, sign_ticket, verify_ticket
+from framework.utils.http_client import create_http_client
 from framework.utils.local_ttl_cache import MISSING, TtlLruCache
 
 DCR_CLIENT_ID_PREFIX: Final = "mcpc_"
@@ -257,7 +258,7 @@ async def _fetch_cimd_document(url: str) -> Any:
     pinned_url = f"https://{pinned_host}{parts.path}" + (f"?{parts.query}" if parts.query else "")
     try:
         async with (
-            httpx.AsyncClient(
+            create_http_client(
                 transport=cimd_transport, follow_redirects=False, timeout=CIMD_TIMEOUT_SECONDS, trust_env=False
             ) as client,
             client.stream(

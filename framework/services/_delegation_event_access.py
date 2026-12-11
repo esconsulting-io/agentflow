@@ -9,7 +9,7 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from config import settings as config_settings
+from config.settings import settings as config_settings
 from framework.batch.job_store import (
     BatchJobOwnership,
     current_job_claim,

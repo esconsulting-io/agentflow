@@ -24,7 +24,7 @@ from tests.fixtures.principals import authenticated_principal_fixture, canonical
 def _isolate_views_history_cache(monkeypatch):
     from config import settings as config_settings
 
-    monkeypatch.setattr(config_settings, "REDIS_URL", None, raising=False)
+    monkeypatch.setattr(config_settings.settings, "REDIS_URL", None, raising=False)
     from framework.services.artifact_draft_projection import ArtifactPrivacyContext
 
     monkeypatch.setattr(

@@ -28,7 +28,7 @@ from tests.fixtures.principals import authenticated_principal_fixture
 @pytest.mark.integration
 async def test_http_reconnect_tails_live_frames_and_reports_trimmed_history(processing_tenant, monkeypatch):
     url = require_env("BUDGET_TEST_REDIS_URL", "the run event journal is replayed from a disposable Redis")
-    monkeypatch.setattr(settings, "REDIS_URL", url)
+    monkeypatch.setattr(settings.settings, "REDIS_URL", url)
     await close_shared_redis()
     redis = await get_shared_redis()
     assert redis is not None
@@ -132,7 +132,7 @@ async def test_http_reconnect_tails_live_frames_and_reports_trimmed_history(proc
 @pytest.mark.integration
 async def test_concurrent_progress_from_one_producer_keeps_a_single_replay_sequence(processing_tenant, monkeypatch):
     url = require_env("BUDGET_TEST_REDIS_URL", "the run event journal is replayed from a disposable Redis")
-    monkeypatch.setattr(settings, "REDIS_URL", url)
+    monkeypatch.setattr(settings.settings, "REDIS_URL", url)
     await close_shared_redis()
     redis = await get_shared_redis()
     root = f"concurrent_{uuid4().hex}"

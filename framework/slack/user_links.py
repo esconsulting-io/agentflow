@@ -36,6 +36,7 @@ from framework.slack.user_link_store import WorkspaceIdentityConflict, bind_work
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
 from framework.utils.encryption import get_encryption_service
+from framework.utils.http_client import create_http_client
 from framework.utils.validation import is_exact_str
 
 if TYPE_CHECKING:
@@ -383,7 +384,7 @@ class SlackUserLinkService:
         client: httpx.AsyncClient | None,
     ) -> VerifiedSlackIdentity:
         owns_client = client is None
-        http = client or httpx.AsyncClient(timeout=15)
+        http = client or create_http_client(timeout=15)
         try:
             token_response = await http.post(
                 SLACK_OPENID_EXCHANGE_URL,

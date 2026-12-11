@@ -28,7 +28,7 @@ class _FailingUploadClient:
 
 
 def _build_service(monkeypatch, error: ClientError) -> module.S3Service:
-    monkeypatch.setattr(module.boto3, "client", lambda *_args, **_kwargs: _FailingUploadClient(error))
+    monkeypatch.setattr(module, "create_aws_client", lambda *_args, **_kwargs: _FailingUploadClient(error))
     return module.S3Service("acme")
 
 

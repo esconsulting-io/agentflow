@@ -59,6 +59,7 @@ from framework.security.public_http2 import public_http2_transport
 from framework.security.redaction import redact_text, redact_value
 from framework.security.url_safety import UnsafeUrlError, assert_url_fetch_allowed
 from framework.utils.async_tasks import event_signals
+from framework.utils.http_client import create_http2_client
 
 _Result = TypeVar("_Result")
 
@@ -290,7 +291,7 @@ def _create_mcp_http_client(
     clean_headers = _headers_for_sdk(headers)
     if clean_headers is not None:
         kwargs["headers"] = clean_headers
-    return httpx.AsyncClient(**kwargs)
+    return create_http2_client(**kwargs)
 
 
 def validate_mcp_resource_uri(uri: str) -> AnyUrl:

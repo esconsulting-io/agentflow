@@ -533,13 +533,13 @@ async def test_daily_goal_budget_uses_database_window_despite_application_clock_
                 )
             )
         await session.commit()
-    monkeypatch.setattr(settings, "GOAL_MAX_BACKGROUND_TURNS_TOTAL", 50)
+    monkeypatch.setattr(settings.settings, "GOAL_MAX_BACKGROUND_TURNS_TOTAL", 50)
     for days in (-1, 1):
         with _application_clock_skew(monkeypatch, days):
             current = await GoalService.get_goal(initial.goal.id)
-            monkeypatch.setattr(settings, "GOAL_MAX_BACKGROUND_TURNS_PER_DAY", 3)
+            monkeypatch.setattr(settings.settings, "GOAL_MAX_BACKGROUND_TURNS_PER_DAY", 3)
             assert await enforce_goal_background_turn_budget(current, root_call_id=f"goal_wake_{uuid4().hex}") is None
-            monkeypatch.setattr(settings, "GOAL_MAX_BACKGROUND_TURNS_PER_DAY", 2)
+            monkeypatch.setattr(settings.settings, "GOAL_MAX_BACKGROUND_TURNS_PER_DAY", 2)
             stopped = await enforce_goal_background_turn_budget(current, root_call_id=f"goal_wake_{uuid4().hex}")
             assert stopped is not None
             assert stopped.goal.status == "waiting"

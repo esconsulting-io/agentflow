@@ -154,8 +154,8 @@ async def test_custom_api_runtime_injects_tenant_key_into_fixed_header_and_hides
     monkeypatch.setattr(custom_api_runtime, "assert_url_fetch_allowed", AsyncMock())
     monkeypatch.setattr(custom_api_runtime.aiohttp, "TCPConnector", lambda **_kwargs: SimpleNamespace())
     monkeypatch.setattr(
-        custom_api_runtime.aiohttp,
-        "ClientSession",
+        custom_api_runtime,
+        "create_http_session",
         lambda **kwargs: _Session(captured, _Response(401), **kwargs),
     )
     tool = CustomApiTool(

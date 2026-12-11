@@ -256,7 +256,7 @@ async def budget_runtime(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]
     """Own a real admission pool on the test loop; ordinary tests disable Redis."""
     if not _REDIS_URL:
         pytest.fail("retrieval integration tests require REDIS_URL for admission")
-    monkeypatch.setattr(config, "REDIS_URL", _REDIS_URL)
+    monkeypatch.setattr(config.settings, "REDIS_URL", _REDIS_URL)
     await start_funder_runtime()
     try:
         yield

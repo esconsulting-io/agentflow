@@ -9,7 +9,6 @@ import io
 from typing import Any
 
 import httpx
-from httpx import AsyncClient
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -38,6 +37,7 @@ from framework.services.tenant_llm_service import (
     resolve_tenant_litellm_credentials,
 )
 from framework.utils.async_tasks import await_cancellation_safe
+from framework.utils.http_client import create_http_client
 
 IMAGE_OPERATION = "image_generation"
 
@@ -276,7 +276,7 @@ async def generate_image(
             model, prompt, options, hashlib.sha256(f"{tenant_id}:{principal_user_id}".encode()).hexdigest()
         )
         headers = {"Authorization": f"Bearer {api_key}"} if spec.provider == "openai" else {"x-goog-api-key": api_key}
-        async with AsyncClient(timeout=httpx.Timeout(180, connect=10)) as client:
+        async with create_http_client(timeout=httpx.Timeout(180, connect=10)) as client:
             response = await client.post(url, headers=headers, json=params)
         if response.status_code != 200:
             if spec.provider == "openai" and response.status_code == 400:

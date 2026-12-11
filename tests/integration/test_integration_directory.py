@@ -684,7 +684,7 @@ async def test_explicit_oauth_configuration_fails_before_startup_when_incomplete
     monkeypatch.setattr(settings, "MCP_OAUTH_PUBLIC_CALLBACK_URL", "https://api.example.com/api/v1/mcp/oauth/callback")
     monkeypatch.setattr(settings, "MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS", "")
     monkeypatch.setattr(settings, "MCP_OAUTH_COMPLETION_ORIGINS", "")
-    monkeypatch.setattr(deployment_settings, "WEB_BASE_URL", None)
+    monkeypatch.setattr(deployment_settings.settings, "WEB_BASE_URL", None)
     with pytest.raises(ValueError, match="MCP_OAUTH_COMPLETION_ORIGINS"):
         await startup.Application().startup()
 
@@ -698,7 +698,7 @@ async def test_installed_oauth_tenant_cannot_become_ready_without_oauth_configur
     monkeypatch.setattr(settings, "MCP_OAUTH_PUBLIC_CALLBACK_URL", "")
     monkeypatch.setattr(settings, "AGENT_MCP_PUBLIC_BASE_URL", None)
     monkeypatch.setattr(settings, "MCP_OAUTH_COMPLETION_ORIGINS", "")
-    monkeypatch.setattr(deployment_settings, "WEB_BASE_URL", None)
+    monkeypatch.setattr(deployment_settings.settings, "WEB_BASE_URL", None)
     application = Application()
     await application._prewarm_tenant(directory_world.tenant)
     readiness = application.startup_tenant_readiness()[directory_world.tenant]
@@ -717,7 +717,7 @@ async def test_oauth_configuration_derives_tenant_urls_and_rejects_invalid_expli
     monkeypatch.setattr(settings, "MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS", "")
     monkeypatch.setattr(settings, "AGENT_MCP_PUBLIC_BASE_URL", "https://api.example.com")
     monkeypatch.setattr(settings, "MCP_OAUTH_COMPLETION_ORIGINS", "")
-    monkeypatch.setattr(deployment_settings, "WEB_BASE_URL", "https://{tenant}.example.com")
+    monkeypatch.setattr(deployment_settings.settings, "WEB_BASE_URL", "https://{tenant}.example.com")
     assert oauth_callback_url() == "https://api.example.com/api/v1/mcp/oauth/callback"
     assert oauth_completion_origins(tenant_id=directory_world.tenant) == f"https://{directory_world.tenant}.example.com"
     monkeypatch.setattr(settings, "MCP_OAUTH_COMPLETION_ORIGINS", "not-an-origin")

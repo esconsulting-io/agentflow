@@ -30,7 +30,7 @@ def test_shared_redis_client_is_rebuilt_when_event_loop_changes(monkeypatch):
         clients.append(client)
         return client
 
-    monkeypatch.setattr(config_settings, "REDIS_URL", "redis://localhost:6379/0", raising=False)
+    monkeypatch.setattr(config_settings.settings, "REDIS_URL", "redis://localhost:6379/0", raising=False)
     monkeypatch.setattr(redis_pool, "build_redis_client", _build)
     _reset_pool_state()
 
@@ -63,7 +63,7 @@ def test_a_live_loop_keeps_its_client_when_another_loop_asks(monkeypatch):
         clients.append(_FakeRedis())
         return clients[-1]
 
-    monkeypatch.setattr(config_settings, "REDIS_URL", "redis://localhost:6379/0", raising=False)
+    monkeypatch.setattr(config_settings.settings, "REDIS_URL", "redis://localhost:6379/0", raising=False)
     monkeypatch.setattr(redis_pool, "build_redis_client", _build)
     _reset_pool_state()
 
@@ -148,12 +148,12 @@ def test_factory_bounds_the_pool_and_sets_every_timeout():
 
 
 def test_shared_and_blocking_clients_take_their_bounds_from_settings(monkeypatch):
-    monkeypatch.setattr(config_settings, "REDIS_MAX_CONNECTIONS", 9)
-    monkeypatch.setattr(config_settings, "REDIS_BLOCKING_MAX_CONNECTIONS", 13)
-    monkeypatch.setattr(config_settings, "REDIS_POOL_TIMEOUT_MS", 250)
-    monkeypatch.setattr(config_settings, "REDIS_SOCKET_TIMEOUT_MS", 4000)
-    monkeypatch.setattr(config_settings, "REDIS_SOCKET_CONNECT_TIMEOUT_MS", 1500)
-    monkeypatch.setattr(config_settings, "REDIS_HEALTH_CHECK_INTERVAL_SECONDS", 20)
+    monkeypatch.setattr(config_settings.settings, "REDIS_MAX_CONNECTIONS", 9)
+    monkeypatch.setattr(config_settings.settings, "REDIS_BLOCKING_MAX_CONNECTIONS", 13)
+    monkeypatch.setattr(config_settings.settings, "REDIS_POOL_TIMEOUT_MS", 250)
+    monkeypatch.setattr(config_settings.settings, "REDIS_SOCKET_TIMEOUT_MS", 4000)
+    monkeypatch.setattr(config_settings.settings, "REDIS_SOCKET_CONNECT_TIMEOUT_MS", 1500)
+    monkeypatch.setattr(config_settings.settings, "REDIS_HEALTH_CHECK_INTERVAL_SECONDS", 20)
 
     shared = redis_pool.shared_client_limits()
     blocking = redis_pool.blocking_client_limits()

@@ -344,7 +344,7 @@ async def test_system_recheck_job_requeues_a_transient_failure(
     from config import settings as config_settings
     from framework.services import goal_wake
 
-    monkeypatch.setattr(config_settings, "GOAL_BACKGROUND_JOB_MAX_ATTEMPTS", 7)
+    monkeypatch.setattr(config_settings.settings, "GOAL_BACKGROUND_JOB_MAX_ATTEMPTS", 7)
     retry = AsyncMock(return_value=RetryProcessingOutcome.REQUEUED)
     monkeypatch.setattr(processor, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
     monkeypatch.setattr(processor, "retry_processing_job", retry)

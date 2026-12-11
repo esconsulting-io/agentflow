@@ -9,7 +9,7 @@ from fastapi import Depends, Request, status
 from app.api_errors import ApiError
 from app.endpoints.execution_principal import get_scoped_personal_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
-from config import settings
+from config.settings import settings
 from framework.error_codes import ErrorCode
 from framework.execution.runtime_partition import (
     PERSONAL_SCOPE_REQUIRED_DETAIL,

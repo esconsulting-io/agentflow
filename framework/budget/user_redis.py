@@ -21,6 +21,7 @@ from redis.exceptions import RedisError
 
 from framework.budget.funder_authority import AuthorityConflict, AuthorityUnavailable, ReservationDenied, usd_units
 from framework.budget.identity import TenantShardIdentity, require_sha256_digest
+from framework.utils.redis_scripts import get_redis_script
 
 
 class MemberProjectionMissing(AuthorityUnavailable):
@@ -184,14 +185,9 @@ class MemberRedisCounter:
         for key in member_keys:
             require_sha256_digest(key, field_name="member key")
         try:
-            result = await self.redis.eval(
-                _OPERATE,
-                3,
-                counter.prefix + ":state",
-                counter.prefix + ":users",
-                counter.prefix + ":attempts",
-                "read_many",
-                *member_keys,
+            result = await get_redis_script(self.redis, _OPERATE)(
+                keys=[counter.prefix + ":state", counter.prefix + ":users", counter.prefix + ":attempts"],
+                args=["read_many", *member_keys],
             )
         except RedisError as exc:
             raise AuthorityUnavailable(f"{self.label.capitalize()} Redis operation unavailable") from exc
@@ -204,15 +200,9 @@ class MemberRedisCounter:
 
     async def _operate(self, counter: MemberCounter, action: str, *args: str) -> list[str]:
         try:
-            result = await self.redis.eval(
-                _OPERATE,
-                3,
-                counter.prefix + ":state",
-                counter.prefix + ":users",
-                counter.prefix + ":attempts",
-                action,
-                counter.member_key,
-                *args,
+            result = await get_redis_script(self.redis, _OPERATE)(
+                keys=[counter.prefix + ":state", counter.prefix + ":users", counter.prefix + ":attempts"],
+                args=[action, counter.member_key, *args],
             )
         except RedisError as exc:
             raise AuthorityUnavailable(f"{self.label.capitalize()} Redis operation unavailable") from exc
@@ -339,16 +329,9 @@ class MemberRedisCounter:
                     pipe.expire(key, 60)
                     await pipe.execute()
             return bool(
-                await self.redis.eval(
-                    _PUBLISH,
-                    7,
-                    *live,
-                    *staged,
-                    counter.prefix + ":recovery",
-                    expected_revision or "",
-                    1,
-                    len(users),
-                    len(journal),
+                await get_redis_script(self.redis, _PUBLISH)(
+                    keys=[*live, *staged, counter.prefix + ":recovery"],
+                    args=[expected_revision or "", 1, len(users), len(journal)],
                 )
             )
         except RedisError as exc:

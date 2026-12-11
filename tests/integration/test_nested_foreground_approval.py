@@ -83,7 +83,7 @@ async def test_nested_approval_restores_child_then_parent_after_worker_and_redis
         "AGENTFLOW_FOREGROUND_STEP_RECOVERY_ENABLED",
         "AGENTFLOW_FOREGROUND_APPROVAL_SUCCESSORS_ENABLED",
     ):
-        monkeypatch.setattr(settings, flag, True)
+        monkeypatch.setattr(settings.settings, flag, True)
     model = "openrouter/anthropic/claude-sonnet-4.6"
     monkeypatch.setenv("OPENROUTER_API_KEY", "local-nested-key")
     sink = tmp_path / "deliveries.jsonl"

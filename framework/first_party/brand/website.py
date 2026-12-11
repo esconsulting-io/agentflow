@@ -53,6 +53,7 @@ from framework.security.url_safety import (
 )
 from framework.services import tenant_llm_service
 from framework.utils.async_tasks import bounded_gather
+from framework.utils.http_client import create_http_session
 
 logger = get_logger()
 BRAND_PROFILE_MAX_TOKENS = 4096
@@ -191,7 +192,7 @@ _HIERARCHY_CASINGS: tuple[str, ...] = ("normal", "uppercase", "lowercase")
 
 
 def _make_safe_session(*, timeout: aiohttp.ClientTimeout) -> aiohttp.ClientSession:
-    return aiohttp.ClientSession(
+    return create_http_session(
         timeout=timeout,
         connector=aiohttp.TCPConnector(resolver=PublicNetworkResolver()),
     )

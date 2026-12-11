@@ -23,7 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
 import sqlalchemy as sa
 from sqlalchemy.engine import RowMapping
 
-from config import settings as config_settings
+from config.settings import settings as config_settings
 from framework.artifacts.json_contract import json_values_equal
 from framework.cancellation import OperationCancelled, deliver_call_cancellation, wait_for_call_inactive
 from framework.database.connection import get_database

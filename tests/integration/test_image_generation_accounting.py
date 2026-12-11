@@ -72,7 +72,7 @@ async def test_image_spend_is_admitted_and_settled_with_real_financial_evidence(
 
     real_client = httpx.AsyncClient
     monkeypatch.setattr(
-        images, "AsyncClient", lambda **kwargs: real_client(**kwargs, transport=httpx.MockTransport(provider))
+        images, "create_http_client", lambda **kwargs: real_client(**kwargs, transport=httpx.MockTransport(provider))
     )
     monkeypatch.setattr(
         images,

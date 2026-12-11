@@ -203,8 +203,8 @@ async def test_disabled_brand_skips_managed_guidance_and_queued_autofill(monkeyp
     from config import settings
     from framework.services import brand_profile_service as profile, tenant_config_service as assets
 
-    monkeypatch.setattr(settings, "AGENTFLOW_FIRST_PARTY_MODULES", ())
-    monkeypatch.setattr(settings, "AGENTFLOW_EXTENSION_MODULES", ())
+    monkeypatch.setattr(settings.settings, "AGENTFLOW_FIRST_PARTY_MODULES", ())
+    monkeypatch.setattr(settings.settings, "AGENTFLOW_EXTENSION_MODULES", ())
     with patch.object(profile, "get_database", new_callable=AsyncMock) as database:
         assert await profile.get_artifact_brand_guidance() == ""
         await assets._maybe_kick_off_brand_autofill(tenant="absent", website_url="https://example.com", updated_by=None)
@@ -233,8 +233,8 @@ def test_static_brand_override_is_not_managed_but_template_requires_brand(monkey
     from framework.services import brand_profile_service as profile
 
     template = next(default for default in profile.load_skill_defaults() if default.name == "brand")
-    monkeypatch.setattr(settings, "AGENTFLOW_FIRST_PARTY_MODULES", ())
-    monkeypatch.setattr(settings, "AGENTFLOW_EXTENSION_MODULES", ())
+    monkeypatch.setattr(settings.settings, "AGENTFLOW_FIRST_PARTY_MODULES", ())
+    monkeypatch.setattr(settings.settings, "AGENTFLOW_EXTENSION_MODULES", ())
     monkeypatch.setattr(profile, "load_skill_defaults", lambda: [replace(template, is_templated=False)])
     profile.validate_brand_rendering()
     assert not profile.is_managed_brand_skill("brand", is_system_skill=True)

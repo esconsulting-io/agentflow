@@ -24,6 +24,7 @@ from framework.budget.funder_delivery import SessionFactory, bounded_session, re
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.logging.enhanced_logger import get_logger
 from framework.services.tenant_llm_service import resolve_tenant_litellm_credentials
+from framework.utils.http_client import create_http_client
 
 # OpenRouter credentials carry ``base_url`` only when OPENROUTER_API_BASE is set
 # (``openrouter_litellm_params``); without it LiteLLM dispatches to this route.
@@ -116,7 +117,7 @@ async def _openrouter_generation(
         )
         return None
     base_url = credentials.params.get("base_url", LITELLM_OPENROUTER_API_BASE).rstrip("/")
-    async with httpx.AsyncClient(timeout=5) as client:
+    async with create_http_client(timeout=5) as client:
         response = await client.get(
             f"{base_url}/generation",
             params={"id": generation_id},

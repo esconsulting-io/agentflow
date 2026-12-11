@@ -14,6 +14,7 @@ from framework.budget.funder_authority import AuthorityUnavailable, RetiredAutho
 from framework.budget.funder_delivery import deliver_funder_events
 from framework.budget.funder_period_retirement import retire_closed_funder_receipts
 from framework.budget.funder_rebuild import rebuild_funder
+from tests.fixtures.funder_redis_scripts import around_redis_scripts
 from tests.integration.test_durable_attempt_evidence import record
 from tests.integration.test_funder_recovery import enroll, expire_operator_lease, recovery_stack
 
@@ -97,20 +98,20 @@ async def test_terminal_cleanup_retains_balance_replay_and_late_correction(monke
             fault.setattr(retirement, "_run_script", lost_delete_reply)
             with pytest.raises(AuthorityUnavailable, match="lost deletion reply"):
                 await retire_closed_funder_receipts(sessions, authority)
-        eval_script = authority.redis.eval
 
-        async def lost_member_publish_reply(script, *args):
+        async def lost_member_publish_reply(script, keys, args, run):
             assert db.pool.checkedout() == 0
-            result = await eval_script(script, *args)
+            result = await run()
             if script == user_redis._PUBLISH:
                 raise ConnectionError("lost member publication reply")
             return result
 
         with monkeypatch.context() as fault:
-            fault.setattr(authority.redis, "eval", lost_member_publish_reply)
+            restore = around_redis_scripts(fault, authority, lost_member_publish_reply)
             with pytest.raises(AuthorityUnavailable, match="snapshot publication unavailable"):
                 for _ in range(5):
                     await retire_closed_funder_receipts(sessions, authority)
+        restore()
         async with sessions() as session:
             assert await session.scalar(sa.text("SELECT completed_at FROM funder_period_retirements")) is None
         for _ in range(5):

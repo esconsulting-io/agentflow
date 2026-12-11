@@ -85,7 +85,7 @@ async def test_foreground_tool_resumes_the_same_approved_call_after_redis_restar
     terminal_successor = crash_phase == "prepared-deadjob"
     if stop_after_crash or terminal_successor:
         crash_phase = "prepared"
-    monkeypatch.setattr(settings, "AGENTFLOW_FOREGROUND_STEP_RECOVERY_ENABLED", crash_phase is not None)
+    monkeypatch.setattr(settings.settings, "AGENTFLOW_FOREGROUND_STEP_RECOVERY_ENABLED", crash_phase is not None)
     denied = outcome == "chat-denied"
     final_answer = "The request was denied." if denied else "The approved delivery is complete."
     principal = authenticated_principal_fixture(
@@ -94,8 +94,8 @@ async def test_foreground_tool_resumes_the_same_approved_call_after_redis_restar
         email="approved-owner@example.test",
         name="Approved owner",
     )
-    monkeypatch.setattr(settings, "AGENTFLOW_DURABLE_FOREGROUND_APPROVALS_ENABLED", True)
-    monkeypatch.setattr(settings, "AGENTFLOW_DURABLE_BACKGROUND_APPROVALS_ENABLED", False)
+    monkeypatch.setattr(settings.settings, "AGENTFLOW_DURABLE_FOREGROUND_APPROVALS_ENABLED", True)
+    monkeypatch.setattr(settings.settings, "AGENTFLOW_DURABLE_BACKGROUND_APPROVALS_ENABLED", False)
     sink = tmp_path / "delivered.jsonl"
 
     async def deliver(body: str, *, runtime: ToolRuntimeContext):

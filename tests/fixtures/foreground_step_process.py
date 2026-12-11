@@ -23,7 +23,7 @@ from tests.utils.mock_services import MockLLMService
 
 async def main() -> None:
     job_id, tenant, user_id, tool_name, sink_path, phase = sys.argv[1:]
-    settings.AGENTFLOW_FOREGROUND_STEP_RECOVERY_ENABLED = True
+    settings.settings.AGENTFLOW_FOREGROUND_STEP_RECOVERY_ENABLED = True
     configure_test_internal_proxy(pytest.MonkeyPatch())
     register_agent_implementations()
     ServiceRegistry._services["llm_service"] = MockLLMService()

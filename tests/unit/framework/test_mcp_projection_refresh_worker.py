@@ -13,6 +13,7 @@ import framework.mcp.projection_refresh as projection_refresh
 from framework.mcp.projection_refresh import refresh_projection_candidates
 from framework.mcp.service import McpService
 from framework.workers import mcp_projection_refresh_worker
+from tests.fixtures.redis_scripts import RegisteredScriptRedis
 
 
 async def test_user_projection_refresh_merges_catalog_and_projection_in_one_transaction(
@@ -274,8 +275,12 @@ def notified_poll(monkeypatch):
         if lease.owner == owner:
             lease.owner = None
 
+    class LeaseRedis(RegisteredScriptRedis):
+        set = staticmethod(acquire)
+        eval = staticmethod(release)
+
     async def redis():
-        return SimpleNamespace(set=acquire, eval=release)
+        return LeaseRedis()
 
     async def candidates(**_kwargs):
         return []

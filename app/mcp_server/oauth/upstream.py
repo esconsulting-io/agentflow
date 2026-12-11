@@ -26,6 +26,7 @@ from app.middleware.auth0_middleware import _extract_token_scopes, build_user_pr
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
+from framework.utils.http_client import create_http_client
 
 logger = get_logger()
 
@@ -79,7 +80,7 @@ def auth0_authorize_url(config: OAuthServerConfig, *, state: str) -> str:
 async def exchange_auth0_code(config: OAuthServerConfig, code: str) -> Auth0Tokens:
     """Exchange an Auth0 authorization code for the user's Auth0 access token and OIDC ID token."""
     try:
-        async with httpx.AsyncClient(
+        async with create_http_client(
             transport=auth0_transport, timeout=AUTH0_TIMEOUT_SECONDS, follow_redirects=False
         ) as client:
             response = await client.post(
@@ -135,7 +136,7 @@ async def refresh_auth0_tokens(config: OAuthServerConfig, refresh_token: str) ->
     With refresh-token rotation on, Auth0 also returns a replacement refresh token that the caller must persist.
     """
     try:
-        async with httpx.AsyncClient(
+        async with create_http_client(
             transport=auth0_transport, timeout=AUTH0_TIMEOUT_SECONDS, follow_redirects=False
         ) as client:
             response = await client.post(
@@ -191,7 +192,7 @@ async def refresh_auth0_tokens(config: OAuthServerConfig, refresh_token: str) ->
 async def revoke_auth0_refresh_token(config: OAuthServerConfig, refresh_token: str) -> None:
     """Best effort: end the upstream Auth0 session behind a grant that is being revoked."""
     try:
-        async with httpx.AsyncClient(
+        async with create_http_client(
             transport=auth0_transport, timeout=AUTH0_TIMEOUT_SECONDS, follow_redirects=False
         ) as client:
             response = await client.post(

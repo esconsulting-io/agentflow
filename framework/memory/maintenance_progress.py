@@ -20,7 +20,7 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import text
 
-from config import settings
+from config.settings import settings
 from framework.database.connection import tenant_session_scope, tenant_write_scope
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, capture_current_runtime_scope_snapshot

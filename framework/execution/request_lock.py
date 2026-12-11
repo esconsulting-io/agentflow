@@ -58,11 +58,12 @@ import time
 from typing import Any
 import uuid
 
-from config import settings as config_settings
+from config.settings import settings as config_settings
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.security.redaction import exception_log_data
 from framework.utils.redis_pool import get_shared_redis
+from framework.utils.redis_scripts import get_redis_script
 
 logger = get_logger()
 
@@ -156,12 +157,10 @@ def _local_release(key: str, owner_token: str) -> None:
 
 async def _compare_and_delete_redis_lock(redis_client: Any, key: str, owner_token: str) -> None:
     async with asyncio.timeout(REQUEST_LOCK_REDIS_TIMEOUT_SECONDS):
-        await redis_client.eval(
+        await get_redis_script(
+            redis_client,
             "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
-            1,
-            key,
-            owner_token,
-        )
+        )(keys=[key], args=[owner_token])
 
 
 async def _release_lock(tenant_id: str, conversation_id: str, message_id: str, *, owner_token: str) -> None:

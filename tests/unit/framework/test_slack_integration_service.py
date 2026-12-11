@@ -617,7 +617,7 @@ async def test_slack_installation_connection_records_success(monkeypatch: pytest
         "bot_id": "B123",
     }
     _SlackAuthTestClient.requests = []
-    monkeypatch.setattr("framework.services.slack_integration_service.httpx.AsyncClient", _SlackAuthTestClient)
+    monkeypatch.setattr("framework.services.slack_integration_service.create_http_client", _SlackAuthTestClient)
 
     recorded_results = []
     service = SlackIntegrationService()
@@ -653,7 +653,7 @@ async def test_slack_installation_connection_records_success(monkeypatch: pytest
 async def test_slack_installation_connection_records_slack_api_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     _SlackAuthTestClient.payload = {"ok": False, "error": "invalid_auth"}
     _SlackAuthTestClient.requests = []
-    monkeypatch.setattr("framework.services.slack_integration_service.httpx.AsyncClient", _SlackAuthTestClient)
+    monkeypatch.setattr("framework.services.slack_integration_service.create_http_client", _SlackAuthTestClient)
 
     recorded_results = []
     service = SlackIntegrationService()

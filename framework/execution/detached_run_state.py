@@ -53,8 +53,7 @@ import asyncio
 import time
 import uuid
 
-from config import settings as settings_module
-from config.settings import production_like_environment, settings
+from config.settings import production_like_environment, settings, settings as settings_module
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.security.redaction import exception_log_data

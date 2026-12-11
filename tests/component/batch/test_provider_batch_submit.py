@@ -63,7 +63,7 @@ async def test_native_submission_without_a_captured_key_fails_before_any_provide
     def _no_client(*_args: Any, **_kwargs: Any) -> Any:
         raise AssertionError("no provider request may be built without the captured credential")
 
-    monkeypatch.setattr(provider_batches.httpx, "AsyncClient", _no_client)
+    monkeypatch.setattr(provider_batches, "create_http_client", _no_client)
 
     with pytest.raises(provider_batches.ProviderBatchError, match="Captured provider batch credentials"):
         await provider_batches.submit_provider_batch(

@@ -21,7 +21,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
-from config import settings
+from config.settings import settings
 from framework.context.tool_context import get_auth_principal
 from framework.conversation_scope import ConversationCreationScope, ConversationScopeSegment
 from framework.execution.runtime_scope_keys import canonical_scope_partition

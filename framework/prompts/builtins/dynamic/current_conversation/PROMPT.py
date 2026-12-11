@@ -13,7 +13,7 @@ caches intact across conversations.
 
 from __future__ import annotations
 
-from config import settings
+from config.settings import settings
 from framework.context.tool_context import get_conversation_id, get_tenant_id
 from framework.prompts.block_registry import PromptBlockEmpty, prompt_block
 from framework.utils.conversation_links import conversation_url

@@ -542,9 +542,9 @@ async def scope_api_client(app_dependency_overrides, monkeypatch: pytest.MonkeyP
     binding_service = _FakeBindingService()
     tenant_mapping_service = _FakeTenantMappingService()
 
-    monkeypatch.setattr(config_settings, "AGENTFLOW_SCOPE_DIRECTORY_PROVIDER", "teams")
-    monkeypatch.setattr(config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "teams")
-    monkeypatch.setattr(config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "teams")
+    monkeypatch.setattr(config_settings.settings, "AGENTFLOW_SCOPE_DIRECTORY_PROVIDER", "teams")
+    monkeypatch.setattr(config_settings.settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "teams")
+    monkeypatch.setattr(config_settings.settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "teams")
 
     _replace_provider("scope_directory", "teams", directory_provider)
     _replace_provider("scope_resolver", "teams", _FakeScopeResolver())

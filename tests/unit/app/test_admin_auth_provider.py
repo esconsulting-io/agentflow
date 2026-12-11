@@ -10,6 +10,7 @@ import pytest
 from starlette.requests import Request
 
 from app.middleware import auth0_middleware as auth
+import config.settings as settings_module
 from framework.plugins.contracts import AuthPrincipal
 from framework.plugins.registry import plugin_registry
 
@@ -150,13 +151,13 @@ async def test_mapping_receives_verified_provider_principal(configured, monkeypa
 
 @pytest.mark.protected_behavior("security-0122")
 def test_custom_provider_production_config_does_not_require_auth0(configured, monkeypatch):
-    monkeypatch.setattr(auth.config_settings, "production_like_environment", lambda: True)
+    monkeypatch.setattr(settings_module, "production_like_environment", lambda: True)
     monkeypatch.setattr(auth.settings, "LOCAL_DEVELOPMENT", False)
     monkeypatch.setattr(auth.settings, "ENCRYPTION_KEY", SecretStr("ab" * 32))
     monkeypatch.setattr(auth.settings, "AUTH0_USER_TRUSTED_ISSUER_AUDIENCES", ())
     monkeypatch.setattr(auth.settings, "AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES", ())
     monkeypatch.setattr(auth.config_settings, "AGENTFLOW_LEGACY_M2M_AUTH_ENABLED", False)
-    auth.config_settings._validate_production_security_config()
+    settings_module._validate_production_security_config()
 
 
 @pytest.mark.protected_behavior("security-0126")
@@ -342,7 +343,7 @@ async def test_optional_tenant_mapping_outage_is_retryable(configured, mapped_ad
     ],
 )
 def test_production_still_requires_enabled_legacy_trust(configured, monkeypatch, provider_id, machine_enabled, missing):
-    monkeypatch.setattr(auth.config_settings, "production_like_environment", lambda: True)
+    monkeypatch.setattr(settings_module, "production_like_environment", lambda: True)
     monkeypatch.setattr(auth.settings, "LOCAL_DEVELOPMENT", False)
     monkeypatch.setenv("ENCRYPTION_KEY", "configured")
     monkeypatch.setattr(auth.config_settings, "AGENTFLOW_ADMIN_AUTH_PROVIDER", provider_id)
@@ -350,7 +351,7 @@ def test_production_still_requires_enabled_legacy_trust(configured, monkeypatch,
     monkeypatch.setattr(auth.settings, "AUTH0_USER_TRUSTED_ISSUER_AUDIENCES", ())
     monkeypatch.setattr(auth.settings, "AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES", ())
     with pytest.raises(RuntimeError, match=missing):
-        auth.config_settings._validate_production_security_config()
+        settings_module._validate_production_security_config()
 
 
 @pytest.mark.protected_behavior("security-0124")
