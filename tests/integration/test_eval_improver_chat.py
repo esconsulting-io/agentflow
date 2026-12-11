@@ -484,6 +484,32 @@ async def test_chat_reads_as_the_user_and_refuses_other_routes_and_tenants(impro
     assert asked == []
 
 
+async def test_reads_keep_only_the_requested_fields_and_name_the_fields_of_a_missing_path(improver):
+    """Fails if fields does not reduce a read or a table to the listed paths, if a reduced report loses agent_now, or
+    if an unknown path is not refused with the fields available where it stops."""
+    run_id = await seed_run(improver, agent_id=await evaluated_agent(improver))
+    await execute(run_id, improver)
+    report_path = f"/api/v1/evals/runs/{run_id}/report"
+
+    (report, missing, table), _ = await chat(
+        improver,
+        [
+            ("agentflow_get", {"path": report_path, "fields": ["status", "candidates[].passed_attempts"]}),
+            ("agentflow_get", {"path": report_path, "fields": ["candidates[].pass_rate"]}),
+            (
+                "agentflow_get_table",
+                {"path": f"/api/v1/evals/runs/{run_id}", "rows": "questions[]", "fields": ["questions[].scenario_id"]},
+            ),
+        ],
+    )
+
+    reduced = json.loads(report)
+    assert reduced == {"agent_now": reduced["agent_now"], "status": "completed", "candidates": [{"passed_attempts": 2}]}
+    assert reduced["agent_now"]["model_id"] == MODEL
+    assert "VALIDATION_ERROR" in missing and "'candidates[].pass_rate'" in missing and "passed_attempts" in missing
+    assert "cr_" in table and "scenario_id" in table and "question_set_id" not in table
+
+
 @pytest.mark.parametrize(("budget", "expected_asks"), [("1.5", [False, True, False]), (None, [True, True, True])])
 async def test_launches_unasked_within_the_auto_approve_budget_and_asks_beyond_it(improver, budget, expected_asks):
     """Fails if a launch within the locked budget of unasked launches waits for approval, if one beyond it (or any
