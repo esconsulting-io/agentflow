@@ -29,7 +29,7 @@ repos:
         exclude: ^(\.venv/|venv/|migrations/)
       - id: check-added-large-files
         args: [--maxkb=1000]
-        exclude: ^(\.venv/|venv/|migrations/|datasets/|knowledge_bases/|framework/services/fonts/droid_sans_fallback/DroidSansFallback\.ttf$)
+        exclude: ^(\.venv/|venv/|migrations/|datasets/|knowledge_bases/|contracts/openapi/agentflow\.openapi\.json$|packages/sdk-ts/tests/contract/backend-openapi-contract\.json$|framework/services/fonts/droid_sans_fallback/DroidSansFallback\.ttf$)
       - id: check-case-conflict
         exclude: ^(\.venv/|venv/|migrations/)
       - id: check-merge-conflict
@@ -130,6 +130,8 @@ exclude: |
     \.pytest_cache/|
     \.mypy_cache/|
     \.ruff_cache/|
+    packages/sdk-ts/src/generated/|
+    packages/sdk-python/src/agentflow/generated/|
     node_modules/|
     static/|
     media/|

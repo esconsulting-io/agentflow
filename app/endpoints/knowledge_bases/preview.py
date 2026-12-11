@@ -174,7 +174,21 @@ def _base_preview_suggestions(
     return suggestions
 
 
-@router.post("/preview", response_model=KnowledgeBasePreviewResponse, dependencies=[authorize(CALLER_OWNED)])
+@router.post(
+    "/preview",
+    response_model=KnowledgeBasePreviewResponse,
+    dependencies=[authorize(CALLER_OWNED)],
+    responses={
+        200: {
+            "content": {
+                "text/event-stream": {
+                    "schema": {"type": "string"},
+                    "x-sse-data-schema": {"$ref": "#/components/schemas/KnowledgeBasePreviewEvent"},
+                }
+            }
+        }
+    },
+)
 async def preview_knowledge_base(
     files: list[UploadFile] = File(...),
     # ``chunk_size`` omitted/null = auto: each file's per-document-type YAML
@@ -194,7 +208,9 @@ async def preview_knowledge_base(
 ):
     """
     Preview chunking/enrichment on a small subset of uploaded files without persisting a KB.
-    Returns sample chunks with metadata and lightweight suggestions.
+    Returns sample chunks with metadata and lightweight suggestions. Set the multipart form field
+    `stream=true` to receive header, file, suggestions, and done events as the preview progresses.
+    A terminal error event reports a failure after the stream opens.
     """
     temp_files: list[str] = []
     temp_dirs: list[str] = []

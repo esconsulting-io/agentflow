@@ -1,0 +1,12 @@
+{
+  "filename": "contract.txt",
+  "text": "A short file for the AgentFlow SDK contract test.",
+  "events": ["header", "file", "suggestions", "done"],
+  "invalidStatus": 422,
+  "runEvent": {
+    "type": "delta",
+    "content": "first token",
+    "call_id": "run-1",
+    "metadata": {}
+  }
+}

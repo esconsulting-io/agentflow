@@ -411,3 +411,74 @@ urls: ## Show application URLs
 	@echo -e "Redis:        $(GREEN)redis://localhost:6379$(NC)"
 	@echo -e "Liveness:     $(GREEN)curl http://localhost:8000/health$(NC)"
 	@echo -e "Readiness:    $(GREEN)curl http://localhost:8000/ready$(NC)"
+
+SDK_GEN_DIR := .scratch/sdk-generation
+SDK_SCHEMA := contracts/openapi/agentflow.openapi.json
+
+.PHONY: sdk-schema sdk-schema-check cli-build cli-pack
+sdk-schema: ## Export bare Core's public v1 API for SDK generation
+	AGENTFLOW_EXTENSION_MODULES='' AGENTFLOW_ALLOW_NO_DATABASE=true PYTHONPATH=. \
+		$(PYTHON_BIN) scripts/export_openapi.py $(SDK_SCHEMA) --path-prefix /api/v1
+
+sdk-schema-check: ## Fail if the committed public API spec differs from bare Core
+	@mkdir -p $(SDK_GEN_DIR)
+	@$(MAKE) sdk-schema SDK_SCHEMA=$(SDK_GEN_DIR)/candidate.openapi.json
+	@diff -u $(SDK_SCHEMA) $(SDK_GEN_DIR)/candidate.openapi.json
+
+SDK_TS := packages/sdk-ts
+SDK_PY := packages/sdk-python
+SDK_ARTIFACTS := $(CURDIR)/.scratch/packages
+SDK_GEN_BIN := scripts/sdk/generator/node_modules/.bin
+ARGS ?= --help
+
+.PHONY: sdk-gen sdk-gen-ts sdk-gen-python sdk-typescript-client sdk-python-client sdk-generated-check
+sdk-gen: sdk-gen-ts sdk-gen-python ## Refresh spec and both checked-in clients
+sdk-gen-ts: sdk-schema
+	$(MAKE) sdk-typescript-client
+sdk-gen-python: sdk-schema
+	$(MAKE) sdk-python-client
+
+sdk-typescript-client: ## Regenerate the Fetch client from the reviewed spec
+	npm --prefix scripts/sdk/generator ci --no-fund --no-audit
+	node scripts/sdk/generator/generate.mjs $(SDK_SCHEMA) $(SDK_TS)/src/generated
+	$(SDK_GEN_BIN)/tsc --project $(SDK_TS)/tsconfig.generated.json --noEmit
+
+sdk-python-client: ## Regenerate Python models and sync and async clients
+	bash scripts/sdk/generator/generate-python.sh $(SDK_SCHEMA)
+
+sdk-generated-check: sdk-typescript-client sdk-python-client ## Detect edited, deleted or untracked generated files
+	@git diff --exit-code HEAD -- $(SDK_TS)/src/generated $(SDK_PY)/src/agentflow/generated
+	@test -z "$$(git ls-files --others --exclude-standard -- $(SDK_TS)/src/generated $(SDK_PY)/src/agentflow/generated)" || \
+		{ echo "Commit the newly generated SDK files."; exit 1; }
+
+.PHONY: cli-setup sdk-ts-build cli-test cli-run cli-pack sdk-ts-pack sdk-python-build sdk-python-test sdk-ts-test cli-pack-test
+cli-setup: ## Install the CLI and local SDK from the root lockfile
+	npm ci --no-audit --no-fund
+sdk-ts-build: ## Build the generated SDK for ESM and CommonJS
+	npm run build --workspace @useagentflow/sdk
+cli-build: sdk-ts-build ## Build the CLI against the local TypeScript SDK
+	npm run build --workspace @useagentflow/cli
+cli-run: cli-build ## Run the local CLI (ARGS="agents list")
+	node cli/dist/cli.js $(ARGS)
+cli-test: cli-build ## Exercise the CLI in isolated profiles against a local HTTP fixture
+	node --test cli/test/*.test.mjs
+sdk-ts-test: sdk-ts-build ## Test the TypeScript SDK
+	npm test --workspace @useagentflow/sdk
+sdk-python-test: ## Test the generated Python clients
+	cd $(SDK_PY) && $(UV_RUN) pytest tests/unit
+sdk-python-build: ## Build the Python wheel and sdist
+	cd $(SDK_PY) && uv build --out-dir $(SDK_ARTIFACTS)
+sdk-ts-pack: sdk-ts-build ## Pack the local TypeScript SDK
+	mkdir -p $(SDK_ARTIFACTS)
+	npm pack --workspace @useagentflow/sdk --pack-destination $(SDK_ARTIFACTS)
+cli-pack: cli-build ## Pack the local CLI
+	mkdir -p $(SDK_ARTIFACTS)
+	npm pack --workspace @useagentflow/cli --pack-destination $(SDK_ARTIFACTS)
+cli-pack-test: cli-pack sdk-ts-pack ## Install and exercise the two npm archives together
+	bash scripts/sdk/test-npm-packages.sh $(SDK_ARTIFACTS)
+
+.PHONY: sdk-core-test sdk-python-pack-test
+sdk-core-test: sdk-ts-pack sdk-python-build ## Exercise both generated clients against local bare Core
+	bash scripts/sdk/test-core-clients.sh
+sdk-python-pack-test: sdk-python-build ## Install the wheel outside the checkout and exercise sync and async requests
+	bash scripts/sdk/test-python-package.sh $(SDK_ARTIFACTS)

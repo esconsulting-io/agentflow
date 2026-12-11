@@ -264,6 +264,11 @@ async def list_available_models(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
     limit: Annotated[int, Query(ge=1, le=MODEL_LIST_LIMIT, description="Most models to return")] = MODEL_LIST_LIMIT,
 ) -> list[dict]:
+    """List chat models for the signed-in tenant. Use catalog scope to browse the full chat model catalog.
+
+    Tenant results include provider access and model availability. If access verification is temporarily
+    unavailable and no model can be confirmed available, retry after the delay in the Retry-After header.
+    """
     # Provider access is probed once inside ``tenant_model_payloads`` (bounded
     # deadline, folded into the dispatch-availability verdict) and every payload
     # carries the raw verdict -- there is no opt-in second probe.

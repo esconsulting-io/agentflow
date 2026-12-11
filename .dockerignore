@@ -162,3 +162,11 @@ terraform/
 # SugarBun source checked out by CI and image publishing; it reaches the
 # build only through the named sugarbun-source build context.
 .sugarbun-source/
+
+# The CLI and local code generation outputs have independent builds.
+/cli/
+
+/packages/
+/scripts/sdk/generator/
+/contracts/openapi/
+/.changeset/

@@ -14,6 +14,8 @@ concurrency:
 
 jobs:
   analyze:
+    env:
+      AGENTFLOW_EXTENSION_MODULES: ""
     name: Analyze destructive v1 changes
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     steps:
@@ -76,6 +78,11 @@ jobs:
             ../api-contract-impact/candidate-openapi.json \
             --path-prefix /api/v1
 
+      - name: Save the full v1 spec diff for review
+        run: |
+          diff -u --label base --label candidate api-contract-impact/{base,candidate}-openapi.json \
+            > api-contract-impact/openapi.patch || test "$?" -eq 1
+
       - name: Check the error wire against its golden fixtures
         working-directory: candidate
         run: uv run pytest tests/unit/app/test_error_wire_golden.py --no-cov -q -p no:cacheprovider
@@ -135,9 +142,36 @@ jobs:
           github-token: ""
 
       - name: Upload contract impact report
+        if: always() && !cancelled() && hashFiles('api-contract-impact/candidate-openapi.json') != ''
         uses: actions/upload-artifact@v7
         with:
           name: api-contract-impact
           path: api-contract-impact/
           if-no-files-found: error
           retention-days: 14
+
+      - name: Check documentation for changed operations
+        run: python candidate/scripts/check_openapi_docs.py api-contract-impact/{base,candidate}-openapi.json
+
+      - name: Verify the committed v1 API specification
+        working-directory: candidate
+        run: |
+          if ! cmp contracts/openapi/agentflow.openapi.json ../api-contract-impact/candidate-openapi.json; then
+            echo "::error::The OpenAPI spec is stale. Run make sdk-gen and commit the updated spec."
+            exit 1
+          fi
+
+      - name: Identify SDK generation changes
+        id: sdk
+        working-directory: candidate
+        run: |
+          if ! cmp -s ../api-contract-impact/{base,candidate}-openapi.json ||
+             ! git diff --quiet HEAD^1 HEAD -- contracts/openapi scripts/sdk/generator packages/sdk-ts/src/generated packages/sdk-python/src/agentflow/generated Makefile \
+                  .github/workflows/api-contract-impact.yml pyproject.toml uv.lock; then
+            echo "generate=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Generate and validate both SDK clients from the reviewed spec
+        if: steps.sdk.outputs.generate == 'true'
+        working-directory: candidate
+        run: make sdk-generated-check

@@ -204,7 +204,7 @@ include = [
     "tools",
     "tools.*",
 ]
-exclude = ["tests*", "scripts.manual", "scripts.manual.*"]
+exclude = ["packages", "packages.*", "scripts.sdk", "scripts.sdk.*", "tests*", "scripts.manual", "scripts.manual.*"]
 
 [tool.setuptools.package-data]
 config = ["*.json", "*.yaml"]

@@ -1,0 +1,127 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agentflow"
+version = "1.0.5"
+description = "Python SDK for AgentFlow enterprise deployments."
+readme = "README.md"
+requires-python = ">=3.11,<3.15"
+license = "LicenseRef-Proprietary"
+authors = [{ name = "Syncly", email = "engineering@useagentflow.co" }]
+keywords = ["agentflow", "agents", "llm", "sdk"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Typing :: Typed",
+]
+dependencies = ["httpx2>=2.13.0", "pydantic>=2.14", "typing-extensions>=4.16"]
+
+[project.urls]
+Documentation = "https://docs.useagentflow.co"
+Source = "https://github.com/esconsulting-io/agentflow/tree/main/packages/sdk-python"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["agentflow*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+agentflow = ["py.typed"]
+"agentflow.generated" = ["openapi.sha256"]
+
+[tool.uv]
+default-groups = ["dev"]
+required-version = ">=0.13.4,<0.14"
+constraint-dependencies = ["virtualenv>=21.14.9"]
+
+[dependency-groups]
+dev = [
+    { include-group = "lint" },
+    { include-group = "test" },
+    { include-group = "typecheck" },
+    "pre-commit>=3.0.0",
+]
+lint = [
+    "ruff>=0.6.0",
+]
+test = [
+    "pytest>=7.0.0",
+    "pytest-asyncio>=1.2.0",
+    "pytest-timeout>=2.3.0",
+]
+typecheck = [
+    "mypy>=1.0.0",
+    "pyright>=1.1.0",
+]
+
+[tool.ruff]
+extend-exclude = ["src/agentflow/generated"]
+line-length = 120
+target-version = "py311"
+exclude = [
+    ".git",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".venv",
+    "__pycache__",
+    "build",
+    "dist",
+]
+
+[tool.ruff.lint]
+select = [
+    "E",
+    "W",
+    "F",
+    "I",
+    "UP",
+    "B",
+    "BLE",
+    "C4",
+    "SIM",
+    "TID",
+    "ARG",
+]
+ignore = [
+    "B008",
+    "UP017",
+    "UP035",
+    "UP041",
+    "UP042",
+]
+dummy-variable-rgx = "^(_+|(_[a-zA-Z0-9_]*[a-zA-Z0-9]+?))$"
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["ARG001", "ARG002"]
+"examples/**/*.py" = ["T201"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["agentflow"]
+force-sort-within-sections = true
+combine-as-imports = true
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests/unit"]
+python_files = ["test_*.py", "*_test.py"]
+addopts = "-v --tb=short --strict-markers"
+markers = [
+    "unit: marks tests as unit tests",
+    "integration: marks tests that exercise a backend server contract",
+    "api: marks tests as API endpoint tests",
+    "streaming: marks streaming-related tests",
+    "sub_agents: marks sub-agent delegation and coordination tests",
+    "regression: marks regression tests",
+]

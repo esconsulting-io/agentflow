@@ -1,0 +1,163 @@
+name: Client packages
+
+on:
+  pull_request:
+    paths: ['packages/**', 'cli/**', 'scripts/sdk/**', 'contracts/openapi/**', '.changeset/**', 'package*.json', 'Makefile', '.github/workflows/client-packages.yml']
+  push:
+    branches: [main]
+    paths: ['packages/**', 'cli/**', 'scripts/sdk/**', '.changeset/**', 'package*.json', '.github/workflows/client-packages.yml']
+  workflow_dispatch:
+    inputs:
+      compatibility:
+        description: Exercise the installed CLI on the minimum and candidate QA deployments
+        type: boolean
+        default: false
+      publish:
+        description: Publish missing client packages from main
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      npm: ${{ steps.plan.outputs.sdk == 'true' || steps.plan.outputs.cli == 'true' }}
+      python: ${{ steps.plan.outputs.python }}
+    steps:
+      - uses: actions/checkout@v6
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-node@v6
+        with: { node-version: '24.22.3', cache: npm }
+      - uses: actions/setup-python@v6
+        with: { python-version: '3.11' }
+      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b
+        with: { version: '0.13.4' }
+      - run: make cli-setup sdk-python-test
+      - name: Test the generated TypeScript SDK and CLI
+        run: make sdk-ts-test cli-test
+      - name: Set client package versions for this build
+        id: plan
+        env:
+          RELEASE_BEFORE: ${{ github.event.before }}
+        run: node scripts/sdk/prepare-release.mjs
+      - name: Build and test versioned distribution archives
+        run: |
+          make cli-pack-test sdk-python-build
+          bash scripts/sdk/test-python-package.sh "$PWD/.scratch/packages"
+      - name: Exercise both installed SDKs against the current Core API
+        run: |
+          uv sync --locked --no-install-project
+          bash scripts/sdk/test-core-clients.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: agentflow-client-packages
+          path: |
+            .scratch/packages/*.tgz
+            .scratch/packages/*.whl
+            .scratch/packages/*.tar.gz
+            .scratch/packages/release.json
+          include-hidden-files: true
+          if-no-files-found: error
+      - name: Show tested versions
+        run: |
+          echo '### Tested client packages' >> "$GITHUB_STEP_SUMMARY"
+          jq -r '.packages | to_entries[] | "- \(.key) \(.value.version)"' .scratch/packages/release.json >> "$GITHUB_STEP_SUMMARY"
+
+  installed-cli:
+    needs: build
+    strategy:
+      matrix:
+        include:
+          - { runner: windows-latest, node: '24.22.3' }
+          - { runner: macos-latest, node: '22.23.4' }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v6
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v8
+        with: { name: agentflow-client-packages, path: archives }
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Exercise the installed CLI
+        shell: pwsh
+        run: |
+          $archives = (Get-ChildItem archives/*.tgz).FullName
+          $tests = (Resolve-Path cli/test/installed.test.mjs).Path
+          Set-Location $env:RUNNER_TEMP
+          New-Item -ItemType Directory cli-consumer | Out-Null
+          Set-Location cli-consumer
+          '{"private":true}' | Set-Content package.json
+          npm install --ignore-scripts --no-fund --no-audit @archives
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm exec --offline -- agentflow --version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:AGENTFLOW_TEST_CLI = (Resolve-Path node_modules/@useagentflow/cli/dist/cli.js).Path
+          node --test $tests
+
+  deployed-cli:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.compatibility
+    strategy:
+      matrix:
+        environment: [sdk-compat-minimum, sdk-compat-candidate]
+    runs-on: ubuntu-latest
+    environment: ${{ matrix.environment }}
+    steps:
+      - uses: actions/checkout@v6
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v8
+        with: { name: agentflow-client-packages, path: archives }
+      - uses: actions/setup-node@v6
+        with: { node-version: '24.22.3' }
+      - name: Check installed CLI against the configured QA deployment
+        env:
+          SDK_TEST_ENDPOINT: ${{ vars.SDK_TEST_ENDPOINT }}
+          SDK_TEST_AGENT: ${{ vars.SDK_TEST_AGENT }}
+          SDK_TEST_REPLY: ${{ vars.SDK_TEST_REPLY }}
+          SDK_TEST_TOKEN: ${{ secrets.SDK_TEST_TOKEN }}
+        run: |
+          consumer=$(mktemp -d)
+          cd "$consumer"
+          echo '{"private":true}' > package.json
+          npm install --ignore-scripts --no-fund --no-audit "$GITHUB_WORKSPACE"/archives/*.tgz
+          node "$GITHUB_WORKSPACE/scripts/sdk/test-deployed-cli.mjs"
+
+  publish:
+    needs: [build, installed-cli, deployed-cli]
+    if: >-
+      ${{ !cancelled() && needs.build.result == 'success' && needs.installed-cli.result == 'success' &&
+      (needs.deployed-cli.result == 'success' || needs.deployed-cli.result == 'skipped') &&
+      github.ref == 'refs/heads/main' && vars.CLIENT_PACKAGES_PUBLISH == 'true' && (github.event_name == 'push' || inputs.publish) && (needs.build.outputs.npm == 'true' || needs.build.outputs.python == 'true') }}
+    runs-on: ubuntu-latest
+    environment: client-packages
+    concurrency: { group: client-package-publish, cancel-in-progress: false }
+    permissions: { contents: read, id-token: write }
+    steps:
+      - uses: actions/checkout@v6
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v8
+        with: { name: agentflow-client-packages, path: archives }
+      - uses: actions/setup-node@v6
+        with: { node-version: '24.22.3' }
+      - if: needs.build.outputs.npm == 'true'
+        run: bash scripts/sdk/publish-npm-release.sh archives
+      - if: needs.build.outputs.python == 'true'
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b
+        with: { version: '0.13.4' }
+      - name: Publish Python release candidate
+        if: needs.build.outputs.python == 'true'
+        env:
+          UV_PUBLISH_URL: ${{ vars.PYTHON_PACKAGE_UPLOAD_URL }}
+          UV_PUBLISH_CHECK_URL: ${{ vars.PYTHON_PACKAGE_SIMPLE_URL }}
+          UV_PUBLISH_TOKEN: ${{ secrets.PYTHON_PACKAGE_TOKEN }}
+        run: |
+          : "${UV_PUBLISH_URL:?Set the Python package registry upload URL}"
+          : "${UV_PUBLISH_CHECK_URL:?Set the Python package registry simple index URL}"
+          version=$(jq -r .packages.python.version archives/release.json)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+rc[0-9]+$ ]]
+          if [[ -z "$UV_PUBLISH_TOKEN" ]]; then unset UV_PUBLISH_TOKEN; fi
+          uv publish --check-url "$UV_PUBLISH_CHECK_URL" "archives/agentflow-$version.tar.gz" "archives/agentflow-$version-py3-none-any.whl"

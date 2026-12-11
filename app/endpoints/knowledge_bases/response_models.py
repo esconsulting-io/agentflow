@@ -7,7 +7,7 @@ from enum import Enum
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictFloat, StrictInt, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, RootModel, StrictFloat, StrictInt, StrictStr
 
 from app.endpoints.resource_models import CatalogResourceBase
 from framework.knowledge.scope_policy import KnowledgeBaseScopeRelation
@@ -395,6 +395,60 @@ class KnowledgeBasePreviewSuggestions(BaseModel):
     llm_enrichment_recommended: bool
     kb_description: str | None = None
     metadata_suggestions: list[JsonValue] = Field(default_factory=list)
+
+
+class PreviewStreamChunking(BaseModel):
+    chunk_size: int | None
+    overlap_percentage: float
+    chunking_strategy: str | None
+
+
+class PreviewHeaderEvent(BaseModel):
+    seq: int
+    type: Literal["header"]
+    chunking: PreviewStreamChunking
+    supported_strategies: list[dict[str, Any]]
+    warnings: list[str]
+
+
+class PreviewFileEvent(KnowledgeBasePreviewFile):
+    seq: int
+    type: Literal["file"]
+
+
+class PreviewSuggestionsEvent(BaseModel):
+    seq: int
+    type: Literal["suggestions"]
+    kb_metadata_keys: list[str]
+    multi_vector_fields: list[str]
+    llm_enrichment_recommended: bool
+
+
+class PreviewDoneEvent(BaseModel):
+    seq: int
+    type: Literal["done"]
+    metrics: KnowledgeBasePreviewMetrics
+    warnings: list[str]
+
+
+class PreviewErrorEvent(BaseModel):
+    type: Literal["error"]
+    seq: int
+    call_id: str
+    content: dict[str, JsonValue]
+    timestamp: str
+    timestamp_unix: float
+
+
+class KnowledgeBasePreviewEvent(
+    RootModel[
+        Annotated[
+            PreviewHeaderEvent | PreviewFileEvent | PreviewSuggestionsEvent | PreviewDoneEvent | PreviewErrorEvent,
+            Field(discriminator="type"),
+        ]
+    ]
+):
+    """One decoded data frame from a streaming file preview."""
 
 
 class KnowledgeBaseFilePreview(BaseModel):

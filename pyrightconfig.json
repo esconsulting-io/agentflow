@@ -16,6 +16,8 @@
     ".sugarbun-source",
     "build",
     "dist",
+    "packages",
+    "cli",
     "tests",
     "tools",
     "scripts",

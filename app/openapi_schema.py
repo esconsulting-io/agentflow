@@ -1,5 +1,6 @@
 """Precise JSON wire descriptions for generated HTTP consumers."""
 
+from app.endpoints.knowledge_bases.response_models import KnowledgeBasePreviewEvent
 from app.schemas.conversation_stream import ConversationStreamEvent
 from framework.utils.json_types import JsonObject
 
@@ -27,15 +28,16 @@ def document_json_values(schema: JsonObject) -> JsonObject:
 
 
 def document_sse_models(schema: JsonObject) -> JsonObject:
-    """Register decoded data schemas for SSE-only routes, without a fake JSON response.
+    """Register decoded data schemas for routes that can stream.
 
     The media schema remains a string; x-sse-data-schema describes each decoded
     data object. The normal exporter follows those component references.
     """
 
-    event = ConversationStreamEvent.model_json_schema(mode="serialization", ref_template="#/components/schemas/{model}")
     schemas = schema.setdefault("components", {}).setdefault("schemas", {})
-    for name, definition in event.pop("$defs", {}).items():
-        schemas.setdefault(name, definition)
-    schemas["ConversationStreamEvent"] = event
+    for model in (ConversationStreamEvent, KnowledgeBasePreviewEvent):
+        event = model.model_json_schema(mode="serialization", ref_template="#/components/schemas/{model}")
+        for name, definition in event.pop("$defs", {}).items():
+            schemas.setdefault(name, definition)
+        schemas[model.__name__] = event
     return schema

@@ -5,6 +5,12 @@ tool sharing, knowledge bases (RAG with PGVector), SSE streaming,
 database-per-tenant isolation, and cooperative cancellation. This repository is
 the backend only; clients talk to it over HTTP and Server-Sent Events.
 
+## Working on the clients
+
+[CLI development](cli/README.md) · [TypeScript SDK](packages/sdk-ts/README.md) · [Python SDK](packages/sdk-python/README.md) · [API changes and releases](docs/sdk-generation.md)
+
+Run `make cli-setup` for the local JavaScript workspace, `make sdk-gen` after an API change, and `make cli-pack-test` to exercise the CLI and SDK as installed packages.
+
 ## Quick start
 
 Requirements: Python 3.11 or 3.12, Docker, an API key for one LLM provider, and
