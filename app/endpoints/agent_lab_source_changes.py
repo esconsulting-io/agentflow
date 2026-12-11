@@ -59,9 +59,9 @@ async def compare_source_change(agent_id: str, change_id: str, current_user: Cur
     try:
         row: Any = await get_source_change(agent_id, change_id, current_user)
     except PermissionError as exc:
-        raise ApiError(403, ErrorCode.PERMISSION_DENIED, str(exc)) from exc
+        raise ApiError(403, ErrorCode.AGENT_LAB_SOURCE_CHANGE_FORBIDDEN, str(exc)) from exc
     if row is None:
-        raise ApiError(404, ErrorCode.NOT_FOUND, "Source change not found")
+        raise ApiError(404, ErrorCode.AGENT_LAB_SOURCE_CHANGE_NOT_FOUND, "Source change not found")
     current = await capture_configuration(agent_id, current_user.user_id)
     current_revision = next(agent["revision"] for agent in current.definition["agents"] if agent["id"] == agent_id)
     try:
@@ -76,7 +76,7 @@ async def compare_source_change(agent_id: str, change_id: str, current_user: Cur
             after=RetainedSourceConfiguration.model_validate(row.after_configuration),
         )
     except ValidationError as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, "The retained source change is invalid") from exc
+        raise ApiError(409, ErrorCode.AGENT_LAB_SOURCE_CHANGE_INVALID, "The retained source change is invalid") from exc
 
 
 @router.post(
@@ -110,8 +110,8 @@ async def rollback_source_change_endpoint(
             principal=principal,
         )
     except PermissionError as exc:
-        raise ApiError(403, ErrorCode.PERMISSION_DENIED, str(exc)) from exc
+        raise ApiError(403, ErrorCode.AGENT_LAB_SOURCE_CHANGE_FORBIDDEN, str(exc)) from exc
     except (SourceChangeConflict, EvaluationConfigurationConflict) as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
+        raise ApiError(409, ErrorCode.AGENT_LAB_SOURCE_CHANGE_CONFLICT, str(exc)) from exc
     except ValidationError as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, "The retained source change is invalid") from exc
+        raise ApiError(409, ErrorCode.AGENT_LAB_SOURCE_CHANGE_INVALID, "The retained source change is invalid") from exc

@@ -400,6 +400,8 @@ class ErrorCode(StrEnum):
         "knowledge_bases",
         "Example message: Use the exact next-page cursor returned by this endpoint.",
     )
+    EVALUATION_ATTEMPT_NOT_FOUND = (auto(), "agent_lab", "The requested evaluation candidate attempt does not exist.")
+
     INVALID_EVAL_ENVIRONMENT = "invalid_eval_environment", "evals", "A question set names an unknown eval environment."
     INVALID_IDEMPOTENCY_KEY = (
         "invalid_idempotency_key",
@@ -1480,6 +1482,306 @@ class ErrorCode(StrEnum):
         "The requested action conflicts with the current goal state.",
     )
     GOAL_VERSION_CONFLICT = ("goal_version_conflict", "conversations", "The goal changed since it was read.")
+
+    AGENT_LAB_ACCEPTED_EVALUATION_UNAVAILABLE = (
+        auto(),
+        "agent_lab",
+        "The accepted evaluation could not be loaded; refresh to recover it.",
+    )
+    AGENT_LAB_BASELINE_JUDGE_REQUEST_UNAVAILABLE = (auto(), "agent_lab", "The original judge request is unavailable.")
+    AGENT_LAB_BASELINE_LAYOUT_INVALID = (auto(), "agent_lab", "The retained repeated-question layout is inconsistent.")
+    AGENT_LAB_BASELINE_MODEL_MISMATCH = (
+        auto(),
+        "agent_lab",
+        "The retained provider model differs from the evaluation baseline.",
+    )
+    AGENT_LAB_BASELINE_QUESTIONS_INVALID = (
+        auto(),
+        "agent_lab",
+        "The retained questions do not satisfy the current evaluation contract.",
+    )
+    AGENT_LAB_BASELINE_QUESTION_UNAVAILABLE = (auto(), "agent_lab", "The original evaluation question is unavailable.")
+    AGENT_LAB_BASELINE_SETTINGS_INVALID = (
+        auto(),
+        "agent_lab",
+        "The retained baseline parameters do not satisfy the current contract.",
+    )
+    AGENT_LAB_BASELINE_SNAPSHOT_INCOMPLETE = (
+        auto(),
+        "agent_lab",
+        "The original request snapshot lacks the settings needed to reproduce the baseline.",
+    )
+    AGENT_LAB_BUDGET_CONTEXT_REQUIRED = (
+        auto(),
+        "agent_lab",
+        "The Lab operation requires the caller's trusted budget context.",
+    )
+    AGENT_LAB_CANDIDATES_LOCKED = (auto(), "agent_lab", "Candidates cannot change after comparison prompts are sent.")
+    AGENT_LAB_CANDIDATE_CONFLICT = (
+        auto(),
+        "agent_lab",
+        "The candidate changed while the Lab operation was in progress.",
+    )
+    AGENT_LAB_CANDIDATE_IDENTITIES_DUPLICATED = (
+        auto(),
+        "agent_lab",
+        "The Lab comparison has duplicate candidate identities.",
+    )
+    AGENT_LAB_CANDIDATE_LIMIT_EXCEEDED = (auto(), "agent_lab", "The Lab session exceeds the supported candidate limit.")
+    AGENT_LAB_CANDIDATE_NOT_FOUND = (auto(), "agent_lab", "The requested Lab candidate does not exist in this session.")
+    AGENT_LAB_CANDIDATE_REFERENCE_INVALID = (
+        auto(),
+        "agent_lab",
+        "The saved response references an unknown Lab candidate.",
+    )
+    AGENT_LAB_CANDIDATE_REQUIRED = (
+        auto(),
+        "agent_lab",
+        "The Lab operation requires at least one configured candidate.",
+    )
+    AGENT_LAB_CANDIDATE_UNAVAILABLE = (auto(), "agent_lab", "The selected Lab candidate cannot run.")
+    AGENT_LAB_COMPARISON_ADMISSION_UNAVAILABLE = (
+        auto(),
+        "agent_lab",
+        "Comparison admission is unavailable; no model request was started.",
+    )
+    AGENT_LAB_COMPARISON_ANSWERS_INVALID = (
+        auto(),
+        "agent_lab",
+        "A comparison requires two to six completed nonempty answers.",
+    )
+    AGENT_LAB_COMPARISON_INVALID = (auto(), "agent_lab", "The advisory comparison request is invalid.")
+    AGENT_LAB_COMPARISON_TOO_LARGE = (
+        auto(),
+        "agent_lab",
+        "The selected answers exceed the advisory comparison size limit.",
+    )
+    AGENT_LAB_DISPATCH_CONFLICT = (
+        auto(),
+        "agent_lab",
+        "The accepted Lab dispatch no longer matches the current candidate state.",
+    )
+    AGENT_LAB_EVALUATION_AGENT_MISMATCH = (auto(), "agent_lab", "Evaluation improvements must use the original agent.")
+    AGENT_LAB_EVALUATION_ORIGIN_REQUIRED = (auto(), "agent_lab", "The Lab session must originate from an evaluation.")
+    AGENT_LAB_EVALUATION_REQUEST_INVALID = (auto(), "agent_lab", "The Lab evaluation request is invalid.")
+    AGENT_LAB_EVALUATION_REQUIRED = (auto(), "agent_lab", "The Lab session has no evaluation configuration to select.")
+    AGENT_LAB_EVIDENCE_TOO_LARGE = (auto(), "agent_lab", "The source evidence exceeds the recommendation size limit.")
+    AGENT_LAB_FORK_NAME_REQUIRED = (auto(), "agent_lab", "Fork promotion requires an agent name.")
+    AGENT_LAB_HELD_OUT_VALIDATION_REQUIRED = (
+        auto(),
+        "agent_lab",
+        "Promotion requires questions held out from the original evaluation.",
+    )
+    AGENT_LAB_INITIAL_CONFIG_UNAVAILABLE = (
+        auto(),
+        "agent_lab",
+        "The promoted agent has no retained initial configuration.",
+    )
+    AGENT_LAB_MESSAGE_INVALID = (auto(), "agent_lab", "The Lab message request is invalid.")
+    AGENT_LAB_MESSAGE_NOT_FOUND = (auto(), "agent_lab", "The requested Lab message does not exist.")
+    AGENT_LAB_MODEL_SETTINGS_REQUIRED = (
+        auto(),
+        "agent_lab",
+        "The proposed model and reasoning settings must be selected explicitly.",
+    )
+    AGENT_LAB_NO_MEASURED_IMPROVEMENT = (
+        auto(),
+        "agent_lab",
+        "The candidate has no measured improvement over its paired baseline.",
+    )
+    AGENT_LAB_ORIGINAL_RESPONSE_READONLY = (
+        auto(),
+        "agent_lab",
+        "The preserved original response cannot be changed or promoted.",
+    )
+    AGENT_LAB_PAIRED_BASELINE_MISMATCH = (
+        auto(),
+        "agent_lab",
+        "The paired baseline does not match the preserved source configuration.",
+    )
+    AGENT_LAB_PAIRED_BASELINE_REQUIRED = (
+        auto(),
+        "agent_lab",
+        "Promotion requires validation against a paired baseline.",
+    )
+    AGENT_LAB_PROMOTED_CONFIG_INVALID = (auto(), "agent_lab", "The saved promoted agent configuration is invalid.")
+    AGENT_LAB_PROMOTION_CONFIG_CONFLICT = (
+        auto(),
+        "agent_lab",
+        "The promoted configuration conflicts with the current agent or resource definitions.",
+    )
+    AGENT_LAB_PROMOTION_FORBIDDEN = (auto(), "agent_lab", "The caller may not promote this Lab configuration.")
+    AGENT_LAB_PROMPT_BLOCK_CONFLICT = (
+        auto(),
+        "agent_lab",
+        "A promoted prompt block already exists on the source agent.",
+    )
+    AGENT_LAB_PROMPT_BLOCK_NOT_FOUND = (auto(), "agent_lab", "A prompt block selected for removal is unavailable.")
+    AGENT_LAB_PROPOSED_CANDIDATE_REQUIRED = (
+        auto(),
+        "agent_lab",
+        "The operation requires a proposed configuration rather than the original response.",
+    )
+    AGENT_LAB_RECOMMENDATION_APPROVAL_INVALID = (
+        auto(),
+        "agent_lab",
+        "The recommendation cannot be approved with the supplied configuration.",
+    )
+    AGENT_LAB_RECOMMENDATION_ASSIGNMENTS_DUPLICATED = (
+        auto(),
+        "agent_lab",
+        "The recommendation assigns a resource more than once.",
+    )
+    AGENT_LAB_RECOMMENDATION_CONFIG_INVALID = (
+        auto(),
+        "agent_lab",
+        "The recommendation configuration violates the current agent contract.",
+    )
+    AGENT_LAB_RECOMMENDATION_ID_MISMATCH = (
+        auto(),
+        "agent_lab",
+        "The recommendation identifier does not match the route.",
+    )
+    AGENT_LAB_RECOMMENDATION_MODELS_UNAVAILABLE = (
+        auto(),
+        "agent_lab",
+        "No accessible models are available to generate recommendations.",
+    )
+    AGENT_LAB_RECOMMENDATION_NOT_EDITABLE = (auto(), "agent_lab", "The recommendation can no longer be edited.")
+    AGENT_LAB_RECOMMENDATION_NOT_FOUND = (auto(), "agent_lab", "The requested recommendation does not exist.")
+    AGENT_LAB_RECOMMENDATION_RESOURCE_NOT_FOUND = (
+        auto(),
+        "agent_lab",
+        "The recommendation references unavailable resources.",
+    )
+    AGENT_LAB_RECOMMENDATION_REVISION_CONFLICT = (auto(), "agent_lab", "The recommendation changed since it was read.")
+    AGENT_LAB_RECOMMENDATION_STATE_CONFLICT = (
+        auto(),
+        "agent_lab",
+        "The recommendation's current state prevents this action.",
+    )
+    AGENT_LAB_RECORD_INVALID = (auto(), "agent_lab", "The stored Lab record is missing required data.")
+    AGENT_LAB_REQUEST_KEY_CONFLICT = (auto(), "agent_lab", "The Lab request key belongs to another accepted prompt.")
+    AGENT_LAB_RESPONSE_IDENTITIES_DUPLICATED = (
+        auto(),
+        "agent_lab",
+        "The Lab comparison has duplicate response identities.",
+    )
+    AGENT_LAB_RESPONSE_NOT_COMPLETED = (auto(), "agent_lab", "Promotion requires a completed candidate response.")
+    AGENT_LAB_RESPONSE_NOT_FOUND = (auto(), "agent_lab", "The requested Lab response does not exist.")
+    AGENT_LAB_RUNTIME_SETTINGS_INVALID = (auto(), "agent_lab", "The candidate runtime settings cannot run in Lab.")
+    AGENT_LAB_SAVED_EVALUATION_MISMATCH = (
+        auto(),
+        "agent_lab",
+        "The evaluation belongs to a different saved agent configuration.",
+    )
+    AGENT_LAB_SAVED_MODEL_MISMATCH = (
+        auto(),
+        "agent_lab",
+        "The persisted agent does not retain the validated model and reasoning settings.",
+    )
+    AGENT_LAB_SAVED_SOURCE_UNAVAILABLE = (
+        auto(),
+        "agent_lab",
+        "The saved source must be reloaded before it can be copied.",
+    )
+    AGENT_LAB_SCORING_CONTRACT_CHANGED = (auto(), "agent_lab", "The scoring contract changed since validation.")
+    AGENT_LAB_SEED_REQUIRED = (
+        auto(),
+        "agent_lab",
+        "The operation requires a Lab session seeded from an original response.",
+    )
+    AGENT_LAB_SESSION_INVALID = (auto(), "agent_lab", "The Lab session request is invalid.")
+    AGENT_LAB_SESSION_NOT_FOUND = (auto(), "agent_lab", "The requested Lab session does not exist.")
+    AGENT_LAB_SESSION_OWNER_MISSING = (auto(), "agent_lab", "The Lab session has no owner.")
+    AGENT_LAB_SETTINGS_NOT_PERSISTABLE = (
+        auto(),
+        "agent_lab",
+        "The candidate includes per-call settings that cannot be saved on an agent.",
+    )
+    AGENT_LAB_SKILL_SAVE_REQUIRED = (
+        auto(),
+        "agent_lab",
+        "The skill draft must be saved before improving its agent in Lab.",
+    )
+    AGENT_LAB_SOURCE_AGENT_CHANGED = (auto(), "agent_lab", "The agent changed since the baseline evaluation.")
+    AGENT_LAB_SOURCE_CANDIDATE_REQUIRED = (
+        auto(),
+        "agent_lab",
+        "A seeded Lab experiment must retain its source agent candidate.",
+    )
+    AGENT_LAB_SOURCE_CHANGE_CONFLICT = (
+        auto(),
+        "agent_lab",
+        "The source agent configuration conflicts with the saved Lab change.",
+    )
+    AGENT_LAB_SOURCE_CHANGE_FORBIDDEN = (
+        auto(),
+        "agent_lab",
+        "The caller may not access or change the saved source change.",
+    )
+    AGENT_LAB_SOURCE_CHANGE_INVALID = (auto(), "agent_lab", "The retained source change is invalid.")
+    AGENT_LAB_SOURCE_CHANGE_NOT_FOUND = (auto(), "agent_lab", "The requested Lab source change does not exist.")
+    AGENT_LAB_SOURCE_CHANGE_ROLLED_BACK = (
+        auto(),
+        "agent_lab",
+        "The source change was rolled back; validate the current configuration.",
+    )
+    AGENT_LAB_SOURCE_PROMPT_CONFIG_UNAVAILABLE = (
+        auto(),
+        "agent_lab",
+        "The source agent prompt configuration is unavailable.",
+    )
+    AGENT_LAB_SOURCE_PROMPT_MISMATCH = (auto(), "agent_lab", "The selected source prompt did not trigger the response.")
+    AGENT_LAB_SOURCE_PROMPT_TOO_LARGE = (auto(), "agent_lab", "The source prompt exceeds the Lab size limit.")
+    AGENT_LAB_SOURCE_PROMPT_UNAVAILABLE = (auto(), "agent_lab", "The retained source prompt is unavailable.")
+    AGENT_LAB_SOURCE_RESPONSE_TOO_LARGE = (auto(), "agent_lab", "The source response exceeds the Lab size limit.")
+    AGENT_LAB_SOURCE_RESPONSE_UNAVAILABLE = (
+        auto(),
+        "agent_lab",
+        "The retained source response is unavailable or invalid.",
+    )
+    AGENT_LAB_SOURCE_SNAPSHOT_UNAVAILABLE = (
+        auto(),
+        "agent_lab",
+        "The source request snapshot is missing or ambiguous.",
+    )
+    AGENT_LAB_TENANT_REQUIRED = (auto(), "agent_lab", "Generating Lab recommendations requires tenant context.")
+    AGENT_LAB_VALIDATION_CANDIDATE_MISMATCH = (
+        auto(),
+        "agent_lab",
+        "The selected evaluation configuration does not belong to the tested Lab candidate.",
+    )
+    AGENT_LAB_VALIDATION_CONFIG_INCONSISTENT = (
+        auto(),
+        "agent_lab",
+        "The validation answers contain inconsistent configurations.",
+    )
+    AGENT_LAB_VALIDATION_COVERAGE_INCOMPLETE = (
+        auto(),
+        "agent_lab",
+        "Validation must cover the original question set under the original judge settings.",
+    )
+    AGENT_LAB_VALIDATION_INCOMPLETE = (auto(), "agent_lab", "The validation evidence is incomplete.")
+    AGENT_LAB_VALIDATION_JUDGE_MISMATCH = (
+        auto(),
+        "agent_lab",
+        "Validation verdicts must use the original judge model, reasoning and versioned rubric.",
+    )
+    AGENT_LAB_VALIDATION_PROVENANCE_MISSING = (auto(), "agent_lab", "The question-set check lacks Lab provenance.")
+    AGENT_LAB_VALIDATION_QUESTIONS_UNAVAILABLE = (
+        auto(),
+        "agent_lab",
+        "The retained validation questions are unavailable or incomplete.",
+    )
+    AGENT_LAB_VALIDATION_QUESTION_SETS_DUPLICATED = (auto(), "agent_lab", "Validation requires distinct question sets.")
+    AGENT_LAB_VALIDATION_VERDICT_INVALID = (auto(), "agent_lab", "The paired comparison contains an invalid verdict.")
+    AGENT_LAB_VERSIONED_RUBRIC_REQUIRED = (
+        auto(),
+        "agent_lab",
+        "The original judge rubric must be versioned for promotion.",
+    )
+    KNOWLEDGE_BASE_NOT_ASSIGNABLE = (auto(), "agent_lab", "A selected knowledge base cannot be assigned.")
 
 
 # Per-status codes that carry no meaning beyond the HTTP status. Mechanical HTTPException conversions use them so the

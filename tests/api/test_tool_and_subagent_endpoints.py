@@ -4275,7 +4275,7 @@ async def test_normal_lab_dispatch_requires_durable_claim_before_run_admission(t
     assert response.status_code == 409, response.text
     detail = "Agent Lab runs must use the session's durable Start or Retry action."
     error = response.json()
-    assert error["code"] == "conflict"
+    assert error["code"] == "agent_lab_dispatch_conflict"
     assert error["detail"] == error["message"] == detail
     assert isinstance(error["request_id"], str) and error["request_id"]
     admit.assert_not_awaited()

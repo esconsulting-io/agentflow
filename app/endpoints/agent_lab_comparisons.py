@@ -40,16 +40,24 @@ async def comparison_input(session_id: str, message_id: str, current_user: Authe
         part is None
         or part.extra_metadata.get(agent_lab_sessions.AGENT_LAB_EVENT_KEY) != agent_lab_sessions.AGENT_LAB_MESSAGE_EVENT
     ):
-        raise ApiError(404, ErrorCode.NOT_FOUND, "Agent Lab message not found")
+        raise ApiError(404, ErrorCode.AGENT_LAB_MESSAGE_NOT_FOUND, "Agent Lab message not found")
     stored_candidates = agent_lab_sessions.stored_candidates(conversation)
     candidates = {candidate.id: candidate for candidate in stored_candidates}
     if len(candidates) != len(stored_candidates):
-        raise ApiError(409, ErrorCode.CONFLICT, "Agent Lab candidate identities are duplicated")
+        raise ApiError(
+            409, ErrorCode.AGENT_LAB_CANDIDATE_IDENTITIES_DUPLICATED, "Agent Lab candidate identities are duplicated"
+        )
     responses = agent_lab_sessions.stored_message_responses(part)
     if len({response.candidate_id for response in responses}) != len(responses):
-        raise ApiError(409, ErrorCode.CONFLICT, "Agent Lab response identities are duplicated")
+        raise ApiError(
+            409, ErrorCode.AGENT_LAB_RESPONSE_IDENTITIES_DUPLICATED, "Agent Lab response identities are duplicated"
+        )
     if any(response.candidate_id not in candidates for response in responses):
-        raise ApiError(409, ErrorCode.CONFLICT, "Agent Lab response references an unavailable candidate")
+        raise ApiError(
+            409,
+            ErrorCode.AGENT_LAB_CANDIDATE_REFERENCE_INVALID,
+            "Agent Lab response references an unavailable candidate",
+        )
     pairs = [
         (candidates[response.candidate_id].conversation_id, response.message_id)
         for response in responses
@@ -69,10 +77,16 @@ async def comparison_input(session_id: str, message_id: str, current_user: Authe
             answers[response.candidate_id] = text
             response_ids[response.candidate_id] = response.message_id
     if not 2 <= len(answers) <= 6:
-        raise ApiError(409, ErrorCode.CONFLICT, "Comparison requires between two and six completed, nonempty answers")
+        raise ApiError(
+            409,
+            ErrorCode.AGENT_LAB_COMPARISON_ANSWERS_INVALID,
+            "Comparison requires between two and six completed, nonempty answers",
+        )
     evidence = ComparisonInput(session_id, message_id, part.content or "", answers, response_ids)
     if len(json.dumps({"prompt": evidence.prompt, "answers": evidence.answers})) > 500_000:
-        raise ApiError(422, ErrorCode.REQUEST_INVALID, "These answers are too large for an advisory comparison")
+        raise ApiError(
+            422, ErrorCode.AGENT_LAB_COMPARISON_TOO_LARGE, "These answers are too large for an advisory comparison"
+        )
     return evidence
 
 
@@ -93,7 +107,9 @@ async def create_comparison(
     evidence = await comparison_input(session_id, message_id, current_user)
     if current_user.runtime_budget_context is None:
         if current_user.runtime_scope_path:
-            raise ApiError(409, ErrorCode.CONFLICT, "The selected scope has no trusted budget context")
+            raise ApiError(
+                409, ErrorCode.AGENT_LAB_BUDGET_CONTEXT_REQUIRED, "The selected scope has no trusted budget context"
+            )
         funding = await resolve_budget_context(
             principal=to_plugin_auth_principal(current_user),
             tenant_name=current_user.tenant_name,
@@ -104,10 +120,12 @@ async def create_comparison(
         return await compare_answers(evidence, principal=current_user, idempotency_key=idempotency_key)
     except RequestLockUnavailable as exc:
         raise ApiError(
-            503, ErrorCode.SERVICE_UNAVAILABLE, "Comparison admission is unavailable; no model request was started"
+            503,
+            ErrorCode.AGENT_LAB_COMPARISON_ADMISSION_UNAVAILABLE,
+            "Comparison admission is unavailable; no model request was started",
         ) from exc
     except ValueError as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
+        raise ApiError(409, ErrorCode.AGENT_LAB_COMPARISON_INVALID, str(exc)) from exc
 
 
 @router.get("/sessions/{session_id}/comparisons", response_model=AgentLabComparisonList)

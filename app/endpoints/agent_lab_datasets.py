@@ -45,7 +45,11 @@ async def _prepare(
                 scoped, kind=kind, conversation_id=conversation_id, part_id=part_id, user_id=current_user.user_id
             )
     except (DatasetSourceChanged, ValidationError) as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, "The saved source is unavailable. Reload it before copying.") from exc
+        raise ApiError(
+            409,
+            ErrorCode.AGENT_LAB_SAVED_SOURCE_UNAVAILABLE,
+            "The saved source is unavailable. Reload it before copying.",
+        ) from exc
 
 
 @router.get("/{session_id}/messages/{message_id}/dataset-question", response_model=PreparedDatasetQuestion)

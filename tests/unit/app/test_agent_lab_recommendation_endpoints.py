@@ -446,7 +446,7 @@ async def test_generation_losing_the_start_race_identifies_only_an_active_winner
     assert failure.value.status_code == 409
     if winning_status == "completed":
         assert (failure.value.code, failure.value.message) == (
-            "conflict",
+            "agent_lab_recommendation_revision_conflict",
             "This recommendation changed; reload and try again",
         )
     else:
