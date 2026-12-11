@@ -483,7 +483,11 @@ class TestRescueOnBufferOverflow:
         _install_artifact_fakes(monkeypatch, artifact_id="art_warning_once_001")
         warnings: list[str] = []
 
-        def record_warning(message: str) -> None:
+        def record_warning(message: str, *, event: str, data: dict) -> None:
+            assert event == "artifact.stream.buffer_large"
+            assert data["buffer_bytes"] > 20
+            assert data["in_tag"] is True
+            assert data["tag_type"] == "report"
             warnings.append(str(message))
 
         monkeypatch.setattr("framework.streaming.artifact_middleware.BUFFER_WARNING_SIZE", 20)

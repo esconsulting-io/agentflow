@@ -12,7 +12,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [AF-5/protected-tests](#af_5_protected_tests) | protected security behavior lost or duplicated | block | script |
 | [AF-6/dev-auth-bypass](#af_6_dev_auth_bypass) | test switches the dev auth bypass | block | visitor |
 | [AF-7/app-dependency-override](#af_7_app_dependency_override) | hand-written override on the shared app | block | visitor |
-| [ASYNC-1/ASYNC](#async_1_async) | blocking call in async code | ratchet | ruff |
+| [ASYNC-1/ASYNC](#async_1_async) | blocking call in async code | block | ruff |
 | [ASYNC-1/asyncio-run](#async_1_asyncio_run) | asyncio.run outside a process entrypoint | block | visitor |
 | [ASYNC-1/default-executor](#async_1_default_executor) | auth or S3 work on the shared default executor | block | visitor |
 | [ASYNC-2/cancel-swallow](#async_2_cancel_swallow) | CancelledError caught on its own and not re-raised | block | visitor |
@@ -91,7 +91,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [OBS-1/expected-error-level](#obs_1_expected_error_level) | expected condition (not_found / validation_failed) logged at ERROR | block | visitor |
 | [OBS-1/log-and-reraise](#obs_1_log_and_reraise) | except block logs at ERROR and re-raises | block | visitor |
 | [OBS-2/stdlib-logger](#obs_2_stdlib_logger) | stdlib logging.getLogger outside framework/logging | block | visitor |
-| [OBS-2/warning-event](#obs_2_warning_event) | warning-or-above log call without event= | ratchet | visitor |
+| [OBS-2/warning-event](#obs_2_warning_event) | warning-or-above log call without event= | block | visitor |
 | [ORG-1/C901](#org_1_c901) | function cyclomatic complexity over 25 | ratchet | ruff |
 | [ORG-1/function-length](#org_1_function_length) | function body longer than 150 lines | ratchet | visitor |
 | [ORG-1/module-size](#org_1_module_size) | module longer than 2000 lines | ratchet | visitor |
@@ -117,7 +117,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [SEC-6/sandbox-stdio](#sec_6_sandbox_stdio) | sandbox worker output read outside SugarBun | block | visitor |
 | [SEC-6/unbounded-pipe-read](#sec_6_unbounded_pipe_read) | subprocess output read without a bound | block | visitor |
 | [SEC-6/unsanitised-path-join](#sec_6_unsanitised_path_join) | caller-supplied file name joined into a path | block | visitor |
-| [STRM-1/streaming-response](#strm_1_streaming_response) | StreamingResponse built outside framework/streaming/response.py | ratchet | visitor |
+| [STRM-1/streaming-response](#strm_1_streaming_response) | StreamingResponse built outside framework/streaming/response.py | block | visitor |
 | [TEST-1/test-docs](#test_1_test_docs) | test docs name a marker, directory, script or make target that does not exist | block | script |
 | [TEST-2/env-skipif](#test_2_env_skipif) | skipif conditioned on the environment or settings | block | visitor |
 | [TEST-2/unconditional-skip](#test_2_unconditional_skip) | unconditional pytest skip | block | visitor |
@@ -386,10 +386,10 @@ def test_harness_client_app(harness, principal):
 
 ## ASYNC-1/ASYNC: blocking call in async code
 
-- Mode: ratchet
+- Mode: block
 - Detector: ruff `ASYNC`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# noqa: ASYNC  # ASYNC-1[<case>]: <reason>`; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Waiver: `# noqa: ASYNC  # ASYNC-1[<case>]: <reason>`; allowed cases: `admission-poll`: capacity admission must be re-evaluated with fairness or shared Redis state on each poll; `cancellation-cleanup`: local temporary-file cleanup runs synchronously during unwinding so re-cancellation cannot skip it; `owned-deadline`: the function implements its own bounded wait, drain, or per-chunk idle deadline; `path-absolutization`: Path.absolute only reads the process working directory and builds a path; it does not access the file; `transport-timeout`: the timeout parameter is required by an async transport protocol or passed to its client. A waiver without an allowed case is debt (a violation).
 - Fix: Keep the event loop free: `await asyncio.to_thread(...)` for blocking file/SDK work, async clients for network I/O, `asyncio.sleep` instead of `time.sleep`.
 - Good example in the tree: `framework/knowledge/upload_staging.py:440`
 
@@ -401,6 +401,16 @@ import time
 
 async def wait() -> None:
     time.sleep(1)
+```
+
+Violation (`framework/rules_fixture.py`):
+
+```python
+import asyncio
+
+
+async def wait(timeout):  # noqa: ASYNC109  # ASYNC-1: enforces a deadline
+    await asyncio.wait_for(asyncio.sleep(1), timeout)
 ```
 
 Compliant (`framework/rules_fixture.py`):
@@ -3989,10 +3999,10 @@ logger = get_logger()
 
 ## OBS-2/warning-event: warning-or-above log call without event=
 
-- Mode: ratchet
+- Mode: block
 - Detector: visitor in `rules/obs_2_warning_event.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# allow[OBS-2/warning-event:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Waiver: `# allow[OBS-2/warning-event:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Give the call a stable dotted event name and put identifiers in data=: `logger.warning("Tenant poll timed out", event="scheduler.poll.timeout", data={"tenant": name})`.
 - Good example in the tree: `app/endpoints/llm.py:400`
 
@@ -5590,10 +5600,10 @@ def stage(temp_dir, file_id, filename, upload):
 
 ## STRM-1/streaming-response: StreamingResponse built outside framework/streaming/response.py
 
-- Mode: ratchet
+- Mode: block
 - Detector: visitor in `rules/strm_1_streaming_response.py`
 - Scope: agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/streaming/response.py
-- Waiver: `# allow[STRM-1/streaming-response:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (counted in the shrink-only `-waived` ratchet).
+- Waiver: `# allow[STRM-1/streaming-response:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Return `create_sse_response(...)` from framework.streaming.response: it holds the SSE slot lease, sets the headers and picks an explicit disconnect mode.
 - Good example in the tree: `framework/streaming/response.py:92`
 

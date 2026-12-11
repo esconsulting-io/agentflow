@@ -68,7 +68,7 @@ def get_tool_executor() -> ThreadPoolExecutor:
     return _tool_executor
 
 
-async def shutdown_tool_pools(timeout: float = 5.0) -> None:  # noqa: ASYNC109  # ASYNC-1: thread drain window, not a cancel scope
+async def shutdown_tool_pools(timeout: float = 5.0) -> None:  # noqa: ASYNC109  # ASYNC-1[owned-deadline]: thread drain window, not a cancel scope
     """Shut down the tool executor and the sandbox worker pools at application teardown.
 
     ``cancel_futures=True`` drops work that hasn't started a thread yet.

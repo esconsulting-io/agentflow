@@ -43,6 +43,7 @@ from framework.llm.reasoning import (
     reasoning_artifacts_replay_to,
 )
 from framework.llm.usage_helpers import count_local_tokens
+from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
 from framework.models.child_notice import CHILD_NOTICE_RESULT_KEY, render_child_notice_message
 from framework.models.enums import INJECTED_CONTINUATION_KEY, MessageRole, normalize_role
@@ -1456,13 +1457,8 @@ class ConversationMemoryManager:
                             expected_updated_at=checkpoint.updated_at,
                         )
                 except (RuntimeError, ValueError, OSError) as e:
-                    logger.warning(
-                        "Failed to repair memory checkpoint summary",
-                        data={
-                            "conversation_id": conversation_id,
-                            "checkpoint_scope": checkpoint_scope_key,
-                            "error": str(e),
-                        },
+                    runtime_events.log_memory_checkpoint_repair_failed(
+                        logger, conversation_id, checkpoint_scope_key, str(e)
                     )
                 logger.warning(
                     "Sanitized stored memory checkpoint summary",
@@ -1479,10 +1475,7 @@ class ConversationMemoryManager:
                 checkpoint = repaired_checkpoint
             return checkpoint
         except (RuntimeError, ValueError, OSError) as e:
-            logger.warning(
-                "Failed to load memory checkpoint",
-                data={"conversation_id": conversation_id, "checkpoint_scope": checkpoint_scope_key, "error": str(e)},
-            )
+            runtime_events.log_memory_checkpoint_load_failed(logger, conversation_id, checkpoint_scope_key, str(e))
             return None
 
     async def _persist_checkpoint(
@@ -1569,16 +1562,10 @@ class ConversationMemoryManager:
                     prior_covered_seq = latest.covered_until_seq
                 expected_updated_at = latest.updated_at if latest else None
 
-            logger.warning(
-                "Failed to persist memory checkpoint after retries",
-                data={"conversation_id": conversation_id, "checkpoint_scope": checkpoint_scope_key},
-            )
+            runtime_events.log_memory_checkpoint_retries_exhausted(logger, conversation_id, checkpoint_scope_key)
             return False
         except (RuntimeError, ValueError, OSError) as e:
-            logger.warning(
-                "Failed to persist memory checkpoint",
-                data={"conversation_id": conversation_id, "checkpoint_scope": checkpoint_scope_key, "error": str(e)},
-            )
+            runtime_events.log_memory_checkpoint_persist_failed(logger, conversation_id, checkpoint_scope_key, str(e))
             return False
 
     @staticmethod
@@ -1600,10 +1587,7 @@ class ConversationMemoryManager:
                 },
             )
         except (RuntimeError, ValueError, OSError) as e:
-            logger.warning(
-                "Failed to write compaction context",
-                data={"conversation_id": conversation_id, "error": str(e)},
-            )
+            runtime_events.log_memory_compaction_context_persist_failed(logger, conversation_id, str(e))
 
     @staticmethod
     async def _record_compaction_event(
@@ -1658,10 +1642,7 @@ class ConversationMemoryManager:
                 root_call_id=root_call_id,
             )
         except (RuntimeError, ValueError, OSError) as e:
-            logger.warning(
-                "Failed to record compaction visibility event",
-                data={"conversation_id": conversation_id, "error": str(e)},
-            )
+            runtime_events.log_memory_compaction_event_persist_failed(logger, conversation_id, str(e))
 
     @staticmethod
     def _split_body_messages(

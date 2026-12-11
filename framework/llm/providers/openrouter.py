@@ -97,7 +97,7 @@ def _decode(raw: str | bytes, response: httpx.Response, *, stream: bool) -> Chat
     return output
 
 
-async def _post(url: str, *, credentials: dict, body: dict, timeout: Any) -> bytes:  # noqa: ASYNC109  # ASYNC-1: httpx request timeout
+async def _post(url: str, *, credentials: dict, body: dict, timeout: Any) -> bytes:  # noqa: ASYNC109  # ASYNC-1[transport-timeout]: httpx request timeout
     client = get_shared_http_client()
     if not isinstance(client, httpx.AsyncClient):
         raise ProviderRequestNotSent("OpenRouter requires the shared HTTP client")

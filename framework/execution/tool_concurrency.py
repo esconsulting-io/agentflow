@@ -171,7 +171,7 @@ class _ToolSlot:
         if self.local is not None:
             await self.local.acquire(self)
             return
-        while not await self.execute_script(  # noqa: ASYNC110  # ASYNC-1: polls shared Redis state; no local event exists
+        while not await self.execute_script(  # noqa: ASYNC110  # ASYNC-1[admission-poll]: polls shared Redis state; no local event exists
             _ACQUIRE,
             self.owner,
             settings.TOOL_ROOT_CONCURRENCY_LIMIT,

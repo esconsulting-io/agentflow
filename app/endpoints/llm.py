@@ -115,6 +115,7 @@ from framework.llm.reasoning import (
 )
 from framework.llm.response_formats import strict_json_schema
 from framework.llm.usage_helpers import usage_field
+from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventMetadata, ExecutionContext
@@ -595,10 +596,7 @@ async def llm_chat(
         except _LLM_ENDPOINT_ERRORS as e:
             llm_ms = (time.perf_counter() - llm_start) * 1000.0
             total_ms = (time.perf_counter() - handler_start) * 1000.0
-            logger.warning(
-                "LLM chat request failed",
-                data={"agent_id": agent_id, "error": str(e), "error_type": type(e).__name__},
-            )
+            runtime_events.log_llm_chat_request_failed(logger, agent_id, str(e), type(e).__name__)
             _emit_llm_chat_completion_observability(
                 source=observability_source,
                 model=model,
@@ -694,10 +692,7 @@ async def llm_chat(
                 legacy_detail=error_detail,
             ) from e
         except _LLM_ENDPOINT_ERRORS as e:
-            logger.warning(
-                "LLM chat stream setup failed",
-                data={"agent_id": agent_id, "error": str(e), "error_type": type(e).__name__},
-            )
+            runtime_events.log_llm_chat_stream_setup_failed(logger, agent_id, str(e), type(e).__name__)
             raise _classified_llm_api_error(e, "LLM chat stream setup failed", model=model, agent_id=agent_id) from e
 
         async def normalized_stream():
@@ -916,10 +911,7 @@ async def llm_recommend(
             context=_utility_usage_context(agent_id, budget_context=current_user.runtime_budget_context),
         )
     except _LLM_ENDPOINT_ERRORS as e:
-        logger.warning(
-            "LLM recommendation request failed",
-            data={"agent_id": agent_id, "error": str(e), "error_type": type(e).__name__},
-        )
+        runtime_events.log_llm_recommendation_request_failed(logger, agent_id, str(e), type(e).__name__)
         raise _classified_llm_api_error(e, "LLM recommendation request failed", model=model, agent_id=agent_id) from e
 
     if not result.choices:
@@ -999,10 +991,7 @@ Rules:
             _resolved_model=resolved,
         )
     except _LLM_ENDPOINT_ERRORS as e:
-        logger.warning(
-            "LLM autocomplete request failed",
-            data={"agent_id": agent_id, "error": str(e), "error_type": type(e).__name__},
-        )
+        runtime_events.log_llm_autocomplete_request_failed(logger, agent_id, str(e), type(e).__name__)
         raise _classified_llm_api_error(e, "LLM autocomplete request failed", model=model, agent_id=agent_id) from e
     llm_ms = (time.perf_counter() - llm_start) * 1000.0
 
@@ -2223,10 +2212,7 @@ async def resolve_llm_api_key(provider: str, current_user: AuthenticatedPrincipa
         # malformed key. Log the exception via exc_info, which is captured by
         # a structured logger and shipped to the error-tracking backend where
         # access is restricted.
-        logger.error(
-            f"Failed to resolve API key for tenant={current_user.tenant_name} provider={provider}",
-            exc_info=True,
-        )
+        runtime_events.log_llm_api_key_resolve_failed(logger, current_user.tenant_name, provider, exc_info=True)
         raise ApiError(500, ErrorCode.SERVER_ERROR, "Failed to resolve API key") from e
 
 

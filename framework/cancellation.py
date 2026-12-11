@@ -140,7 +140,7 @@ async def await_with_cancellation(
     *,
     cancellation_token: asyncio.Event | None,
     call_id: str,
-    timeout: float | None = None,  # noqa: ASYNC109  # ASYNC-1: the function enforces this deadline itself
+    timeout: float | None = None,  # noqa: ASYNC109  # ASYNC-1[owned-deadline]: the function enforces this deadline itself
 ) -> _T:
     """Await work while racing it against a cooperative cancellation token."""
     if cancellation_token is None:
@@ -908,7 +908,7 @@ async def _call_activity_state(call_id: str, *, require_visibility: bool) -> boo
 async def wait_for_call_inactive(
     call_id: str,
     *,
-    timeout: float,  # noqa: ASYNC109  # ASYNC-1: the function enforces this deadline itself
+    timeout: float,  # noqa: ASYNC109  # ASYNC-1[owned-deadline]: the function enforces this deadline itself
     poll_interval: float = 0.05,
     require_visibility: bool = False,
 ) -> bool:

@@ -86,6 +86,7 @@ from framework.llm.reasoning import (
     ReasoningConfig,
 )
 from framework.llm.response_formats import ResponseFormat, validate_response_format
+from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.conversation_records import count_rendered_conversations
 from framework.memory.recall import (
@@ -2001,15 +2002,7 @@ async def _recover_stale_replay_run(
 
     recovered = await ConversationService.reap_orphaned_run(run)
     if recovered is not None:
-        logger.warning(
-            f"Recovered stale conversation run {run.id} during dedup replay",
-            data={
-                "conversation_id": conversation_id,
-                "message_id": message_id,
-                "run_id": run.id,
-                "observed_status": run.status,
-            },
-        )
+        runtime_events.log_conversation_stale_run_recovered(logger, conversation_id, message_id, run.id, run.status)
         return recovered
 
     refreshed = await ConversationService.list_runs(conversation_id, message_id=message_id, limit=1)
@@ -2329,6 +2322,4 @@ async def _persist_error_assistant_message(
             ),
         )
     except Exception as e:  # noqa: BLE001 — must not mask original endpoint failure
-        logger.error(
-            f"Failed to persist error for conversation_id={conversation_id}: {redact_text(str(e))}", exc_info=True
-        )
+        runtime_events.log_chat_error_persist_failed(logger, conversation_id, redact_text(str(e)), exc_info=True)

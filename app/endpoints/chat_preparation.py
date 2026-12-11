@@ -87,6 +87,7 @@ from framework.knowledge.automatic_search import automatic_knowledge_search
 from framework.knowledge.query_media import build_retrieval_query_text
 from framework.knowledge.retrieval_mode import RetrievalMode, resolve_retrieval_mode, validate_retrieval_tool_access
 from framework.knowledge.search_models import ConversationHistoryMessage
+from framework.logging import runtime_events
 from framework.memory.auto_recall import (
     AutoRecallOutcome,
     auto_recall_archival_memory,
@@ -246,7 +247,7 @@ async def _with_timeout_tracked(coro, timeout_sec: float, default, label: str) -
     try:
         return _GatherOutcome(await asyncio.wait_for(coro, timeout=timeout_sec), False)
     except asyncio.TimeoutError:
-        logger.warning(f"Pre-LLM gather task '{label}' timed out after {timeout_sec:.1f}s — proceeding without it")
+        runtime_events.log_chat_preparation_optional_task_timeout(logger, label, timeout_sec)
         return _GatherOutcome(default, True)
 
 
@@ -255,7 +256,7 @@ async def _with_required_timeout(coro, timeout_sec: float, label: str):
     try:
         return await asyncio.wait_for(coro, timeout=timeout_sec)
     except asyncio.TimeoutError as exc:
-        logger.warning(f"Required pre-LLM task '{label}' timed out after {timeout_sec:.1f}s")
+        runtime_events.log_chat_preparation_required_task_timeout(logger, label, timeout_sec)
         raise ApiError(504, ErrorCode.SERVER_ERROR, f"Required preparation step timed out: {label}") from exc
 
 
@@ -303,7 +304,7 @@ async def _load_child_sub_agents(parent_agent: Any) -> list[tuple[str, Any]]:
     loaded: list[tuple[str, Any]] = []
     for sub_agent_id, result in zip(sub_agent_ids, results, strict=False):
         if isinstance(result, BaseException):
-            logger.warning(f"Could not load sub-agent {sub_agent_id!r} for prompt-block preload: {result}")
+            runtime_events.log_chat_prompt_preload_sub_agent_load_failed(logger, sub_agent_id, str(result), result)
             continue
         if result is not None:
             loaded.append((sub_agent_id, result))
@@ -369,7 +370,7 @@ async def _warm_sub_agent_prompt_blocks(
     )
     for (sub_agent_id, _sub_agent), result in zip(sub_agents, results, strict=False):
         if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError):
-            logger.warning(f"Could not warm prompt blocks for sub-agent {sub_agent_id!r}: {result}")
+            runtime_events.log_chat_prompt_preload_sub_agent_warm_failed(logger, sub_agent_id, str(result), result)
 
 
 async def _build_prompt_block_sources_for_agent(
@@ -434,7 +435,7 @@ async def _build_prompt_block_sources_for_agent(
     except (PromptBlockRowsLoadError, PromptBlockContractError):
         raise
     except Exception as exc:  # noqa: BLE001 - user-placed block failures degrade with a model warning
-        logger.warning(f"Prompt block preload failed for agent {agent.name!r}: {type(exc).__name__}", exc_info=True)
+        runtime_events.log_chat_prompt_preload_failed(logger, agent.name, type(exc).__name__, exc_info=True)
         return None, fallback_db_prompt_blocks
 
 
@@ -473,7 +474,7 @@ async def _persist_conversation_start_prompt_snapshots(
         await db.merge_conversation_metadata(conversation_id, metadata, preserve_existing=True)
     except Exception as exc:  # noqa: BLE001 - prompt snapshot persistence must not break chat preparation
         safe_increment("conversation_start_prompt_snapshot_persist_failed")
-        logger.warning(f"Failed to persist conversation-start prompt snapshots: {type(exc).__name__}", exc_info=True)
+        runtime_events.log_chat_prompt_snapshot_persist_failed(logger, type(exc).__name__, exc_info=True)
 
 
 async def _persist_user_message(
@@ -513,20 +514,14 @@ async def _persist_user_message(
         db_sqlstate = sqlstate(e)
         db_constraint = constraint_name(e)
         if is_conversation_part_seq_collision(e):
-            logger.warning(
-                f"User message conversation seq collision conversation_id={conversation_id} "
-                f"message_id={message_id} seq={seq} constraint={db_constraint} sqlstate={db_sqlstate}; "
-                "will retry with a fresh reserved seq",
-                exc_info=True,
+            runtime_events.log_chat_user_message_seq_collision(
+                logger, conversation_id, message_id, seq, db_constraint, db_sqlstate, exc_info=True
             )
             raise _UserMessageSeqCollision() from e
 
         if not _is_user_message_duplicate_part(e):
-            logger.error(
-                f"Failed to persist {log_label} user message due to database integrity error "
-                f"conversation_id={conversation_id} message_id={message_id} seq={seq} "
-                f"constraint={db_constraint} sqlstate={db_sqlstate}",
-                exc_info=True,
+            runtime_events.log_chat_user_message_integrity_error(
+                logger, log_label, conversation_id, message_id, seq, db_constraint, db_sqlstate, exc_info=True
             )
             raise
 
@@ -591,10 +586,7 @@ async def _persist_user_message(
                 started_at=started_at,
             )
 
-        logger.error(
-            f"Failed to link attachments to user message conversation_id={conversation_id} "
-            f"message_id={message_id} attachment_ids={list(e.attachment_ids)}"
-        )
+        runtime_events.log_chat_attachment_link_failed(logger, conversation_id, message_id, list(e.attachment_ids))
         raise ApiError(400, ErrorCode.BAD_REQUEST, str(e)) from e
     except HTTPException:
         raise
@@ -673,10 +665,13 @@ async def reserve_seq_and_persist_user_message(
                             f"error_code:{ERROR_CODE_SEQ_RESERVATION_EXHAUSTED}",
                         ],
                     )
-                    logger.error(
-                        f"Exhausted user message seq collision retries conversation_id={conversation_id} "
-                        f"message_id={message_id} attempts={attempt} last_seq={seq_to_persist} "
-                        f"error_code={ERROR_CODE_SEQ_RESERVATION_EXHAUSTED}",
+                    runtime_events.log_chat_user_message_seq_retries_exhausted(
+                        logger,
+                        conversation_id,
+                        message_id,
+                        attempt,
+                        seq_to_persist,
+                        ERROR_CODE_SEQ_RESERVATION_EXHAUSTED,
                         exc_info=True,
                     )
                     raise ApiError(
@@ -688,10 +683,8 @@ async def reserve_seq_and_persist_user_message(
                     ) from exc
 
                 recovered_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id)
-                logger.warning(
-                    f"Recovered user message seq collision conversation_id={conversation_id} "
-                    f"message_id={message_id} attempt={attempt} original_seq={seq_to_persist} "
-                    f"recovered_seq={recovered_seq}"
+                runtime_events.log_chat_user_message_seq_recovered(
+                    logger, conversation_id, message_id, attempt, seq_to_persist, recovered_seq
                 )
                 seq_to_persist = recovered_seq
     else:
@@ -760,7 +753,7 @@ async def _resolve_context_refs(
         resolution = await resolve_entities(context_refs, db=await get_database())
         return ContextResolutionOutcome(resolution.entities, resolution.unavailable, [])
     except Exception as e:  # noqa: BLE001 — non-fatal; entity resolution can fail for many reasons
-        logger.warning(f"{failure_label} failed (non-fatal): {type(e).__name__}", exc_info=True)
+        runtime_events.log_chat_context_refs_resolve_failed(logger, failure_label, type(e).__name__, exc_info=True)
         return ContextResolutionOutcome(
             [],
             _all_context_refs_unavailable(context_refs, "error"),
@@ -806,7 +799,7 @@ async def search_knowledge_bases_best_effort(
         # selected. The agent's own configured KBs degrade just as silently
         # as an explicit request.knowledge_bases selection — without the
         # warning the model answers confidently with no retrieval.
-        logger.warning(f"{failure_label} failed (non-fatal): {type(e).__name__}", exc_info=True)
+        runtime_events.log_chat_knowledge_search_failed(logger, failure_label, type(e).__name__, exc_info=True)
         return KnowledgeSearchOutcome(
             None,
             [

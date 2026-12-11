@@ -99,7 +99,7 @@ async def _run_native_parser_admitted(
     payload = json.dumps(
         {
             "reader": reader,
-            "path": str(Path(file_path).absolute()),  # noqa: ASYNC240  # ASYNC-1: reads cwd only, no file I/O
+            "path": str(Path(file_path).absolute()),  # noqa: ASYNC240  # ASYNC-1[path-absolutization]: reads cwd only, no file I/O
             "options": options,
             "package_max_bytes": MAX_EXPANDED_PACKAGE_BYTES if package_max_bytes is None else package_max_bytes,
         },

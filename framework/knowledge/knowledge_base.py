@@ -1366,7 +1366,7 @@ class KnowledgeBase:
                 "s3_key": s3_key,
             }
         finally:
-            if Path(local_path).exists():  # noqa: ASYNC240  # ASYNC-1: local_path cleanup in finally stays synchronous so a re-cancel cannot skip it
+            if Path(local_path).exists():  # noqa: ASYNC240  # ASYNC-1[cancellation-cleanup]: local_path cleanup in finally stays synchronous so a re-cancel cannot skip it
                 os.remove(local_path)
 
     async def add_content(self, *, s3_key: str, force_reprocess: bool = False) -> dict[str, Any]:

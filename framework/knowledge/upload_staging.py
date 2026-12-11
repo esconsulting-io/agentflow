@@ -392,7 +392,7 @@ async def save_uploaded_files(files: list[UploadFile], *, tenant: str, kb_id: st
             saved_files.append(str(file_path))
     except BaseException:
         for saved_path in saved_files:
-            Path(saved_path).unlink(missing_ok=True)  # noqa: ASYNC240  # ASYNC-1: unlink each saved_path synchronously so a re-cancel cannot leak partial uploads
+            Path(saved_path).unlink(missing_ok=True)  # noqa: ASYNC240  # ASYNC-1[cancellation-cleanup]: unlink each saved_path synchronously so a re-cancel cannot leak partial uploads
         raise
 
     return saved_files
@@ -424,7 +424,7 @@ async def save_temp_file(content: bytes, suffix: str = "", prefix: str = "kb_") 
         # A timed-out worker may still hold its own file handle, but the caller
         # owns no descriptor and unlinking prevents a partial temp-file leak.
         with contextlib.suppress(OSError):
-            Path(path).unlink()  # noqa: ASYNC240  # ASYNC-1: unlink the timed-out temp path synchronously so a re-cancel cannot leak it
+            Path(path).unlink()  # noqa: ASYNC240  # ASYNC-1[cancellation-cleanup]: unlink the timed-out temp path synchronously so a re-cancel cannot leak it
         raise
     return path
 

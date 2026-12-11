@@ -1,15 +1,14 @@
 # pyright: reportArgumentType=false
 import asyncio
 from collections import OrderedDict
+from collections.abc import AsyncGenerator, AsyncIterator
 import contextlib
-import json
 from pathlib import Path
 import shutil
 import tempfile
 from typing import Any
 
 from fastapi import Depends, File, Form, UploadFile
-from starlette.responses import StreamingResponse
 
 from app.api_errors import ApiError
 from app.authorization import CALLER_OWNED, authorize
@@ -29,6 +28,7 @@ from app.endpoints.knowledge_bases.response_models import (
     KnowledgeBaseWebsitePreviewResponse,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.sse_admission import acquire_sse_slot_or_503
 from framework.error_codes import ErrorCode
 from framework.knowledge.chunking import (
     ChunkingOverrides,
@@ -51,9 +51,30 @@ from framework.knowledge.upload_staging import (
 from framework.knowledge.utils import get_document_type_from_extension
 from framework.security.redaction import exception_log_data, redact_text
 from framework.security.url_safety import UnsafeUrlError, assert_url_fetch_allowed
+from framework.streaming.response import create_sse_response
 from framework.utils.async_tasks import await_cancellation_safe
 
 _MAX_PREVIEW_CRAWL_DELAY_SECONDS = 1.0
+
+
+class _PreviewEventStream(AsyncIterator[dict[str, Any]]):
+    """Own materialized uploads even when SSE closes before consuming the first preview event."""
+
+    def __init__(
+        self, source: AsyncGenerator[dict[str, Any], None], temp_files: list[str], temp_dirs: list[str]
+    ) -> None:
+        self.source = source
+        self.temp_files = temp_files
+        self.temp_dirs = temp_dirs
+
+    async def __anext__(self) -> dict[str, Any]:
+        return await anext(self.source)
+
+    async def aclose(self) -> None:
+        try:
+            await self.source.aclose()
+        finally:
+            _cleanup_preview_materialized(self.temp_files, self.temp_dirs)
 
 
 def _parse_strategy_or_400(name: str | None):
@@ -321,6 +342,7 @@ async def preview_knowledge_base(
                 try:
                     # Emit header event
                     header = {
+                        "type": "header",
                         "chunking": {
                             "chunk_size": chunk_size,
                             "overlap_percentage": overlap_percentage,
@@ -329,45 +351,40 @@ async def preview_knowledge_base(
                         "supported_strategies": supported_strategies,
                         "warnings": warnings,
                     }
-                    yield f"event: header\ndata: {json.dumps(header)}\n\n"
+                    yield header
 
                     for file_item in preview_files:
                         file_result = await _process_file(file_item)
                         total_chunks += len(file_result.get("chunks", []))
-                        yield f"event: file\ndata: {json.dumps(file_result)}\n\n"
+                        yield {"type": "file", **file_result}
 
                     suggestions = _base_preview_suggestions(
                         metadata_keys,
                         enable_llm_enrichment=enable_llm_enrichment,
                         include_extended_fields=False,
                     )
-                    yield f"event: suggestions\ndata: {json.dumps(suggestions)}\n\n"
+                    yield {"type": "suggestions", **suggestions}
 
                     # Done summary; warnings again in full so per-file load
                     # failures appended after the header event are not lost.
                     done = {
+                        "type": "done",
                         "metrics": {
                             "total_files_sampled": len(preview_files),
                             "total_sampled_chunks": total_chunks,
                         },
                         "warnings": warnings,
                     }
-                    yield f"event: done\ndata: {json.dumps(done)}\n\n"
-                except (RuntimeError, OSError):
-                    err = {"error": "Preview stream failed"}
-                    yield f"event: error\ndata: {json.dumps(err)}\n\n"
+                    yield done
                 finally:
                     _cleanup_preview_materialized(temp_files, temp_dirs)
 
-            response = StreamingResponse(
-                _sse_gen(),
-                media_type="text/event-stream",
-                headers={
-                    "Cache-Control": "no-cache",
-                    "Connection": "keep-alive",
-                    # Allow immediate rendering in some proxies
-                    "X-Accel-Buffering": "no",
-                },
+            lease = await acquire_sse_slot_or_503(tenant_id=current_user.tenant_name, user_id=current_user.user_id)
+            response = create_sse_response(
+                _PreviewEventStream(_sse_gen(), temp_files, temp_dirs),
+                cancel_on_disconnect=False,
+                sse_lease=lease,
+                named_events=True,
             )
             cleanup_deferred = True
             return response

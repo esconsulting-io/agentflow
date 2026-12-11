@@ -390,28 +390,36 @@ async def test_unknown_contract_fields_are_rejected_with_422(
 
 
 @pytest.mark.parametrize(
-    ("path", "payload", "message"),
+    ("path", "payload", "message", "event_name"),
     [
-        ("/llm/chat", CHAT_PAYLOAD, "LLM chat request failed"),
+        ("/llm/chat", CHAT_PAYLOAD, "LLM chat request failed", "llm.chat.request_failed"),
         (
             "/llm/chat",
             {"messages": [{"role": "user", "content": "hi"}], "stream": True},
             "LLM chat stream setup failed",
+            "llm.chat.stream_setup_failed",
         ),
-        ("/llm/recommend", RECOMMEND_PAYLOAD, "LLM recommendation request failed"),
-        ("/llm/autocomplete", AUTOCOMPLETE_PAYLOAD, "LLM autocomplete request failed"),
+        ("/llm/recommend", RECOMMEND_PAYLOAD, "LLM recommendation request failed", "llm.recommendation.request_failed"),
+        (
+            "/llm/autocomplete",
+            AUTOCOMPLETE_PAYLOAD,
+            "LLM autocomplete request failed",
+            "llm.autocomplete.request_failed",
+        ),
     ],
 )
 async def test_llm_failures_include_agent_id_in_error_detail(
     path: str,
     payload: dict[str, Any],
     message: str,
+    event_name: str,
     failing_llm_service: _RecordingLLMService,
     monkeypatch,
 ):
     warnings: list[tuple[str, dict[str, Any] | None]] = []
 
-    def _warning(log_message: str, data: dict[str, Any] | None = None) -> None:
+    def _warning(log_message: str, *, event: str, data: dict[str, Any] | None = None) -> None:
+        assert event == event_name
         warnings.append((log_message, data))
 
     monkeypatch.setattr(llm_endpoint.logger, "warning", _warning)
@@ -449,7 +457,8 @@ async def test_streaming_setup_failure_logs_before_sse_generator(
 ):
     warnings: list[tuple[str, dict[str, Any] | None]] = []
 
-    def _warning(log_message: str, data: dict[str, Any] | None = None) -> None:
+    def _warning(log_message: str, *, event: str, data: dict[str, Any] | None = None) -> None:
+        assert event == "llm.chat.stream_setup_failed"
         warnings.append((log_message, data))
 
     monkeypatch.setattr(llm_endpoint.logger, "warning", _warning)

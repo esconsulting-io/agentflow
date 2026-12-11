@@ -76,7 +76,7 @@ async def append_company_context_update(
     baseline: str | None,
     *,
     agent_name: str,
-    timeout: float,  # noqa: ASYNC109  # ASYNC-1: the function enforces this deadline itself
+    timeout: float,  # noqa: ASYNC109  # ASYNC-1[owned-deadline]: the function enforces this deadline itself
 ) -> None:
     if baseline is None:
         return  # Legacy/custom bytes never grant ownership of a company block.

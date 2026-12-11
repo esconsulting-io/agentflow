@@ -197,9 +197,8 @@ from framework.llm.reasoning import (
     cheapest_supported_reasoning,
 )
 from framework.llm.utils import extract_provider
+from framework.logging import runtime_events
 from framework.memory.sleep_time import schedule_memory_creation
-
-# Third-party / framework imports
 from framework.models.approval_models import ApprovalConfig
 from framework.models.memory_policy import effective_memory_policy
 from framework.observability.request_debug import request_debug_capture
@@ -1303,7 +1302,7 @@ class _ExecutionLifecycle:
         try:
             await lease.release()
         except Exception:  # noqa: BLE001 — cleanup must never mask the turn outcome
-            logger.warning(f"Turn lock release failed for {lease.conversation_id}", exc_info=True)
+            runtime_events.log_chat_turn_lock_release_failed(logger, lease.conversation_id, exc_info=True)
 
     async def release_lock_if_unhanded(self) -> None:
         try:
@@ -2143,7 +2142,7 @@ async def execute_non_stream_run(
                 try:
                     await lock_lease.release()
                 except Exception:  # noqa: BLE001 — cleanup must not mask the run outcome
-                    logger.warning(f"Chat lock release failed for {conversation_id}", exc_info=True)
+                    runtime_events.log_chat_lock_release_failed(logger, conversation_id, exc_info=True)
 
 
 async def execute_prepared_run(
@@ -3617,7 +3616,7 @@ async def execute_agent_chat(
         await _cancel_and_drain_tasks(chat_setup_tasks)
         retryable_registry_error = isinstance(e, (TenantBootstrapDeferred, AgentRegistryUnavailable))
         if not retryable_registry_error:
-            logger.exception("Error chatting with agent")
+            runtime_events.log_chat_execution_failed(logger, exc_info=True)
         await _fail_unhanded_chat_turn(
             lifecycle,
             status="failed",

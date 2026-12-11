@@ -178,6 +178,7 @@ from framework.llm.response_formats import (
     validate_response_format,
 )
 from framework.llm.retry_manager import log_provider_retry_exhausted, provider_retry_after_seconds
+from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
 from framework.models.enums import (
@@ -1430,7 +1431,7 @@ class Agent(PromptMixin, Executable):
                 return None
 
             except Exception as e:  # noqa: BLE001 — load failures are distinct from not-found
-                logger.error(f"Failed to load sub-agent {lookup}: {redact_text(str(e), max_chars=500)}", exc_info=True)
+                runtime_events.log_sub_agent_failure(logger, lookup, redact_text(str(e), max_chars=500), exc_info=True)
                 raise RuntimeError(f"Failed to load sub-agent {lookup}") from e
 
     def list_sub_agent_ids(self) -> list[str]:
@@ -2685,7 +2686,7 @@ class Agent(PromptMixin, Executable):
                         # ``_process_chat_turn`` branches on that identity
                         # (``cancelled_partial`` vs ``failed_partial``), which a
                         # substituted bare ``CancelledError`` would corrupt.
-                        logger.warning("Artifact rescue on stream cancel/timeout failed", exc_info=True)
+                        runtime_events.log_agent_artifact_rescue_failed(logger, exc_info=True)
                 raise
             except GeneratorExit as stream_exc:
                 _persist_aborted_phase(model_stream_phase, stream_exc)
@@ -2995,7 +2996,7 @@ class Agent(PromptMixin, Executable):
                         tool_calls_buffer[buffer_key]["function"]["arguments"] += delta.function.arguments
 
             except (ValueError, TypeError, KeyError) as e:
-                logger.warning(f"Error processing tool call delta: {redact_text(str(e), max_chars=500)}")
+                runtime_events.log_agent_tool_delta_processing_failed(logger, redact_text(str(e), max_chars=500))
                 continue
         return updated_buffer_keys
 
@@ -3442,10 +3443,8 @@ class Agent(PromptMixin, Executable):
                                         None,
                                     )
                             else:
-                                logger.warning(
-                                    f"Streamed content diverged from final_response "
-                                    f"(streamed {len(content_buffer)} chars, final {len(final_response)} chars); "
-                                    f"keeping streamed buffer"
+                                runtime_events.log_agent_response_stream_diverged(
+                                    logger, len(content_buffer), len(final_response)
                                 )
                         tool_calls = payload.tool_calls
                         turn_reasoning = payload.reasoning_summary or reasoning_buffer
@@ -4012,7 +4011,7 @@ class Agent(PromptMixin, Executable):
                     conversation_context=dialogue,
                 )
             except Exception as failure:
-                logger.error("Blocking prompt guardrail evaluation failed", exc_info=failure)
+                runtime_events.log_agent_prompt_guardrail_failed(logger, exc_info=failure)
                 await _record_blocking_guardrail_evaluation(
                     run_id,
                     prompt_blocking,
@@ -4282,9 +4281,7 @@ class Agent(PromptMixin, Executable):
                     )
                     history_result["message_count"] = len(context.conversation_history)
             except (ConnectionError, RuntimeError, OSError) as e:
-                logger.warning(
-                    f"LLM history rebuild from parts failed for '{context.conversation_id}': {redact_text(str(e))}"
-                )
+                runtime_events.log_agent_history_rebuild_failed(logger, context.conversation_id, redact_text(str(e)))
                 raise RuntimeError(f"Failed to rebuild LLM history for conversation '{context.conversation_id}'") from e
 
         prior_history = context.conversation_history
@@ -5101,7 +5098,7 @@ class Agent(PromptMixin, Executable):
                 input_error = exc
             except Exception as exc:  # noqa: BLE001 — record the failed boundary read in the trace
                 input_error = exc
-                logger.warning(f"Pending message check failed ({context.conversation_id}): {redact_text(str(exc))}")
+                runtime_events.log_pending_message_check_failed(logger, context.conversation_id, redact_text(str(exc)))
             yield (
                 await _complete_trace_phase(
                     context,
@@ -5464,9 +5461,7 @@ class Agent(PromptMixin, Executable):
         # No content, no tool calls — empty response.
         if ts.empty_response_retries < _EMPTY_RESPONSE_MAX_RETRIES:
             ts.empty_response_retries += 1
-            logger.warning(
-                f"LLM returned empty response on turn {ts.turn}, retrying (attempt {ts.empty_response_retries})"
-            )
+            runtime_events.log_agent_response_empty_retry(logger, ts.turn, ts.empty_response_retries)
             # ``ts.turn`` was incremented at the top of this method before the
             # LLM call. An empty response made zero progress, so roll the
             # increment back: the next loop iteration re-increments to the
@@ -6104,7 +6099,7 @@ class Agent(PromptMixin, Executable):
         except OperationCancelled:
             raise
         except Exception as exc:  # noqa: BLE001 - blocking enforcement fails closed
-            logger.exception("Blocking response guardrail evaluation failed")
+            runtime_events.log_agent_response_guardrail_failed(logger, exc_info=True)
             await _record_blocking_guardrail_evaluation(
                 run_id,
                 guardrails,
@@ -6721,10 +6716,8 @@ class Agent(PromptMixin, Executable):
             )
         except Exception as e:  # noqa: BLE001 — metrics are best-effort
             _record_context_error(context, "Agent._log_final_metrics", e)
-            logger.error(
-                f"log_execution_metrics failed for agent call: {redact_text(str(e), max_chars=500)} | "
-                f"call={context.call_id} conversation={context.conversation_id}",
-                exc_info=True,
+            runtime_events.log_agent_metrics_record_failed(
+                logger, redact_text(str(e), max_chars=500), context.call_id, context.conversation_id, exc_info=True
             )
 
     @staticmethod
@@ -6774,7 +6767,7 @@ class Agent(PromptMixin, Executable):
                 },
             )
         except Exception as e:  # noqa: BLE001 — observability must never break _do's finally
-            logger.warning(f"LLMObs completion annotation failed for agent '{self.name}': {redact_text(str(e))}")
+            runtime_events.log_agent_llm_observation_completion_failed(logger, self.name, redact_text(str(e)))
         run_state.llmobs_handle.close()
 
     # --- Persistence helpers: history rebuild + segment recording ---
@@ -6836,10 +6829,14 @@ class Agent(PromptMixin, Executable):
                 completed_at=completed_at,
             )
         except Exception as e:
-            logger.error(
-                f"record_agent_text_segment ({phase}) failed: {redact_text(str(e), max_chars=500)} | "
-                f"conv={context.conversation_id} call={context.call_id} "
-                f"seq={seq} len={len(content)}",
+            runtime_events.log_agent_text_segment_persist_failed(
+                logger,
+                phase,
+                redact_text(str(e), max_chars=500),
+                context.conversation_id,
+                context.call_id,
+                seq,
+                len(content),
                 exc_info=True,
             )
             if persistence_required:

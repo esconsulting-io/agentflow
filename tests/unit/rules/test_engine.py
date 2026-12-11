@@ -189,7 +189,9 @@ def test_noqa_without_rule_reason_counts_as_a_violation_and_reasoned_waivers_are
     found = sorted(
         (finding.rule, finding.line)
         for rule_id in ("QRY-5/S608", "ORG-1/C901", "LAYER-1/PLC0415", "ASYNC-1/ASYNC")
-        for finding in core.ruff_waivers(file, {**RULES, **S608_RATCHET}[rule_id])
+        for finding in core.ruff_waivers(
+            file, {**RULES, **S608_RATCHET, **_family("ASYNC-1/ASYNC", ratchet=True)}[rule_id]
+        )
     )
     assert found == [
         ("ASYNC-1/ASYNC-waived", 8),

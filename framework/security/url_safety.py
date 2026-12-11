@@ -228,7 +228,7 @@ async def fetch_text_with_safe_redirects(
     raw_url: str,
     *,
     headers: Mapping[str, str] | None = None,
-    timeout: float | int | None = None,  # noqa: ASYNC109  # ASYNC-1: the function enforces this deadline itself
+    timeout: float | int | None = None,  # noqa: ASYNC109  # ASYNC-1[transport-timeout]: the function enforces this deadline itself
     allowed_hosts: Container[str] | None = None,
     allowed_netlocs: Container[str] | None = None,
     max_redirects: int = URL_MAX_REDIRECTS,

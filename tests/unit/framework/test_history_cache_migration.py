@@ -1555,6 +1555,7 @@ async def test_rebuild_filters_hidden_compaction_context_marker(monkeypatch):
     assert warnings == [
         {
             "message": "Hidden history compaction system event has unknown block name; replaying to LLM history",
+            "event": "history.compaction.unknown_block",
             "data": {
                 "part_id": "p7",
                 "part_type": "system_event",

@@ -26,6 +26,7 @@ from framework.database.base import (
 from framework.database.connection import resolved_tenant_name
 from framework.llm.message_metadata import REASONING_PROVENANCE_KEY, TOOL_IMAGE_BLOCKS_KEY
 from framework.llm.model_registry import get_model_spec
+from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import CACHED_TOOL_RESULT_KEY, MessageRole, normalize_role
 from framework.prompts.context_aggregation import TURN_INPUT_ENRICHMENT_KEY, extract_turn_input_content
@@ -250,7 +251,9 @@ def _cache_key(conversation_id: str) -> str | None:
     """
     tenant_id = get_tenant_id()
     if tenant_id is None:
-        logger.error("History cache access without tenant context; skipping cache")
+        logger.error(
+            "History cache access without tenant context; skipping cache", event="history.cache.tenant_missing"
+        )
         return None
     return f"{tenant_id}:{conversation_id}"
 
@@ -266,7 +269,10 @@ def _sub_agent_history_cache_key(
     # not see future scoped rows.
     tenant_id = get_tenant_id()
     if tenant_id is None:
-        logger.error("Sub-agent history cache access without tenant context; skipping cache")
+        logger.error(
+            "Sub-agent history cache access without tenant context; skipping cache",
+            event="history.sub_agent_cache.tenant_missing",
+        )
         return None
     return f"{tenant_id}:{conversation_id}:sub-agent:{tool_name}:struct:{structural_version}"
 
@@ -815,13 +821,8 @@ def _is_history_hidden_system_event_part(part: Any) -> bool:
         return True
 
     if metadata.get("trigger_type") == "history_compaction":
-        logger.warning(
-            "Hidden history compaction system event has unknown block name; replaying to LLM history",
-            data={
-                "part_id": getattr(part, "id", None),
-                "part_type": getattr(part, "part_type", None),
-                "inner_block_name": inner_block_name,
-            },
+        runtime_events.log_history_compaction_unknown_block(
+            logger, getattr(part, "id", None), getattr(part, "part_type", None), inner_block_name
         )
     return False
 
@@ -1028,29 +1029,20 @@ class _HistoryRebuilder:
             if is_execution_request_part_type(part.part_type):
                 existing = self._request_parts_by_call_id.get(call_id)
                 if existing is not None and existing.id != part.id:
-                    logger.warning(
-                        "Duplicate execution request rows; keeping latest",
-                        data={"call_id": call_id, "conversation_id": conv, "parent_call_id": parent},
-                    )
+                    runtime_events.log_history_execution_request_duplicate(logger, call_id, conv, parent)
                 self._request_parts_by_call_id[call_id] = part
 
             elif is_execution_response_part_type(part.part_type):
                 existing = self._response_parts_by_call_id.get(call_id)
                 if existing is not None and existing.id != part.id:
-                    logger.warning(
-                        "Duplicate execution response rows; keeping latest",
-                        data={"call_id": call_id, "conversation_id": conv, "parent_call_id": parent},
-                    )
+                    runtime_events.log_history_execution_response_duplicate(logger, call_id, conv, parent)
                 self._response_parts_by_call_id[call_id] = part
 
         orphan_response_ids = [
             cid for cid in self._response_parts_by_call_id if cid not in self._request_parts_by_call_id
         ]
         for cid in orphan_response_ids:
-            logger.warning(
-                "Skipping orphan execution response without matching request",
-                data={"call_id": cid, "conversation_id": conv, "parent_call_id": parent},
-            )
+            runtime_events.log_history_execution_response_orphan(logger, cid, conv, parent)
             del self._response_parts_by_call_id[cid]
 
     # -- Stage 3: build messages -----------------------------------------------
@@ -1264,6 +1256,7 @@ class _HistoryRebuilder:
                         logger.warning(
                             "Stripping assistant message with tool call missing id",
                             data={"conversation_id": conv, "parent_call_id": parent},
+                            event="history.tool_call.id_missing",
                         )
                         removable.add(idx)
                         declared_here.clear()
@@ -1272,6 +1265,7 @@ class _HistoryRebuilder:
                         logger.warning(
                             "Stripping assistant message with duplicate tool call id",
                             data={"tool_call_id": tc_id, "conversation_id": conv, "parent_call_id": parent},
+                            event="history.tool_call.id_duplicate",
                         )
                         removable.add(idx)
                         declared_here.clear()
@@ -1288,6 +1282,7 @@ class _HistoryRebuilder:
                     logger.warning(
                         "Stripping tool message missing tool_call_id",
                         data={"conversation_id": conv, "parent_call_id": parent},
+                        event="history.tool_result.id_missing",
                     )
                     removable.add(idx)
                     continue
@@ -1299,16 +1294,10 @@ class _HistoryRebuilder:
         #   the parent *and* any tool-result messages it co-declared.
         for tc_id, result_indices in tool_call_result.items():
             if tc_id not in tool_call_parent:
-                logger.warning(
-                    "Stripping orphan tool result",
-                    data={"tool_call_id": tc_id, "conversation_id": conv, "parent_call_id": parent},
-                )
+                runtime_events.log_history_tool_result_orphan(logger, tc_id, conv, parent)
                 removable.update(result_indices)
             elif len(result_indices) > 1:
-                logger.warning(
-                    "Stripping duplicate tool results",
-                    data={"tool_call_id": tc_id, "conversation_id": conv, "parent_call_id": parent},
-                )
+                runtime_events.log_history_tool_result_duplicate(logger, tc_id, conv, parent)
                 removable.update(result_indices[1:])
 
         incomplete_parents: set[int] = {
@@ -1320,10 +1309,7 @@ class _HistoryRebuilder:
             missing_ids = sorted(
                 tc_id for tc_id, parent_idx in tool_call_parent.items() if parent_idx in incomplete_parents
             )
-            logger.warning(
-                "Tool calls missing results; stripping those tool turns",
-                data={"missing_tool_call_ids": missing_ids, "conversation_id": conv, "parent_call_id": parent},
-            )
+            runtime_events.log_history_tool_call_results_missing(logger, missing_ids, conv, parent)
             removable.update(incomplete_parents)
             # Also strip any sibling tool-result messages declared by the now-stripped parents.
             for tc_id, parent_idx in tool_call_parent.items():
@@ -1357,10 +1343,7 @@ class _HistoryRebuilder:
         try:
             replay_content = extract_turn_input_content(enrichment_data.get(TURN_INPUT_ENRICHMENT_KEY))
         except (ValueError, TypeError, KeyError):
-            logger.warning(
-                "Invalid persisted user turn input; falling back to raw content",
-                data={"conversation_id": self._conversation_id, "part_id": getattr(part, "part_id", "?")},
-            )
+            runtime_events.log_history_user_turn_invalid(logger, self._conversation_id, getattr(part, "part_id", "?"))
             replay_content = None
         user_content = replay_content if replay_content is not None else (part.content or "")
         message: dict[str, Any] = {"role": MessageRole.USER, "content": user_content}
@@ -1392,13 +1375,8 @@ class _HistoryRebuilder:
         for tp in tool_parts:
             tc_id = tp.call_id
             if not isinstance(tc_id, str) or not tc_id.strip():
-                logger.warning(
-                    "Skipping tool/sub-agent part missing call_id",
-                    data={
-                        "conversation_id": self._conversation_id,
-                        "parent_call_id": self._parent_call_id,
-                        "part_id": getattr(tp, "part_id", "?"),
-                    },
+                runtime_events.log_history_part_call_id_missing(
+                    logger, self._conversation_id, self._parent_call_id, getattr(tp, "part_id", "?")
                 )
                 continue
             tool_call: dict[str, Any] = {

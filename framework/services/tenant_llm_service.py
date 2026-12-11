@@ -114,6 +114,7 @@ from framework.llm.tenant_default_models import (
     set_credentialed_default,
 )
 from framework.llm.tenant_llm_types import OpenRouterLiteLLMParams, ResolvedAgentLlmConfig
+from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.security.fingerprints import credential_fingerprint
@@ -1589,10 +1590,7 @@ class TenantLLMService(TenantCredentialEncryptionMixin):
 
         if not is_supported_provider_id(provider):
             if uses_custom_keys:
-                logger.error(
-                    f"Tenant {tenant_id} is configured for BYO LLMs but provider {provider!r} is not supported "
-                    "for encrypted tenant key storage."
-                )
+                runtime_events.log_llm_tenant_key_provider_unsupported(logger, tenant_id, provider)
             return None
 
         if uses_custom_keys and provider == BEDROCK_PROVIDER_ID:
@@ -1603,10 +1601,7 @@ class TenantLLMService(TenantCredentialEncryptionMixin):
             if credentials and credentials.auth_mode == BEDROCK_AUTH_MODE_AWS_CREDENTIALS:
                 logger.debug(f"Tenant {tenant_id} uses Bedrock AWS credentials; no API key to return")
                 return None
-            logger.error(
-                f"Tenant {tenant_id} opted in to use custom keys but no Bedrock credentials were found. "
-                "Tenant must provide Bedrock credentials before calling this provider."
-            )
+            runtime_events.log_llm_tenant_key_bedrock_missing(logger, tenant_id)
             return None
 
         if uses_custom_keys:
@@ -1617,10 +1612,7 @@ class TenantLLMService(TenantCredentialEncryptionMixin):
                 return tenant_key
             else:
                 # Tenant opted in but key not found - this is an error condition
-                logger.error(
-                    f"Tenant {tenant_id} opted in to use custom keys but no key found for provider {provider}. "
-                    "Tenant must provide their own key before calling this provider."
-                )
+                runtime_events.log_llm_tenant_key_missing(logger, tenant_id, provider)
                 return None
         default_key = await self._get_platform_api_key(provider)
         if default_key:

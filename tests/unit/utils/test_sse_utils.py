@@ -36,6 +36,21 @@ def test_stream_error_retains_known_provider_rate_limit_classification():
     assert event["content"]["request_id"] == "rate_limited_root"
 
 
+@pytest.mark.parametrize("delimiter", ["\n", "\r", "\x00"])
+async def test_named_sse_rejects_event_type_delimiters(delimiter):
+    async def source():
+        yield {"type": f"header{delimiter}event: injected", "content": "must not be sent"}
+
+    response = sse_response.create_sse_response(source(), cancel_on_disconnect=False, named_events=True)
+    frames = [frame async for frame in response.body_iterator]
+    assert len(frames) == 2
+    assert frames[1].startswith("event: error\n")
+    payload = json.loads(frames[1].split("data: ", 1)[1])
+    assert payload["type"] == "error"
+    assert payload["content"]["code"] == "internal_error"
+    assert "event: injected" not in frames[1]
+
+
 @pytest.fixture(autouse=True)
 def reset_sse_slot_context():
     clear_context()

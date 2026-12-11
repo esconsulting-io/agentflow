@@ -69,6 +69,7 @@ from framework.execution.root_turn_authority import check_current_root_turn
 from framework.execution.runtime_context import RuntimeContext
 from framework.extensions.registry import extension_registry
 from framework.llm.model_registry import normalize_supported_model_id
+from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.auto_recall import (
     auto_recall_archival_memory,
@@ -532,10 +533,7 @@ async def _cache_tool_result(
         )
     except Exception as exc:  # noqa: BLE001 — caching is an optimization, never the tool result
         cache_phase_error = exc
-        logger.warning(
-            "Tool result caching failed after successful execution; preserving the full result",
-            data={"tool_name": tool_name, "tool_call_id": tool_call_id, "error": str(exc)},
-        )
+        runtime_events.log_tool_result_cache_failed(logger, tool_name, tool_call_id, str(exc))
     except (asyncio.CancelledError, GeneratorExit) as exc:
         cache_phase_error = exc
         raise
@@ -925,14 +923,7 @@ async def _consume_runner_events(
                     error_type=type(exc).__name__,
                     error_message=str(exc),
                 )
-                logger.error(
-                    f"Tool/sub-agent {tool_name} ({tool_call_id}) timed out waiting for next event",
-                    data={
-                        "tool_name": tool_name,
-                        "call_id": tool_call_id,
-                        "timeout_seconds": event_timeout,
-                    },
-                )
+                runtime_events.log_tool_event_timeout(logger, tool_name, tool_call_id, event_timeout)
                 raise TimeoutError(
                     f"Tool '{tool_name}' timed out after {event_timeout}s without producing events"
                 ) from None
@@ -1665,13 +1656,8 @@ class ToolExecutor:
                 continue
             name = _tool_call_function_name(tool_call)
             malformed = ValueError(f"Dropped malformed tool call (id={tool_call.get('id')!r}, name={name!r})")
-            logger.warning(
-                str(malformed),
-                data={
-                    "agent.name": self.agent_name,
-                    "tool_call_id": tool_call.get("id"),
-                    "function_name": name,
-                },
+            runtime_events.log_tool_arguments_malformed(
+                logger, self.agent_name, tool_call.get("id"), name, str(malformed)
             )
             _record_context_error(context, "ToolExecutor.malformed_tool_call", malformed)
         if rejected := len(tool_calls) - len(well_formed):
@@ -2038,15 +2024,8 @@ class ToolExecutor:
                     drain_timeout = None if pending_user_interactions else queue_drain_timeout
                     event = await asyncio.wait_for(batch.event_queue.get(), timeout=drain_timeout)
                 except asyncio.TimeoutError:
-                    logger.error(
-                        f"ToolExecutor event queue drain timed out after {queue_drain_timeout}s — "
-                        f"possible hung tool task "
-                        f"(expected={batch.expected_tools}, completed={batch.completed_count})",
-                        data={
-                            "timeout_seconds": queue_drain_timeout,
-                            "expected_tools": batch.expected_tools,
-                            "completed_count": batch.completed_count,
-                        },
+                    runtime_events.log_tool_event_queue_drain_timeout(
+                        logger, queue_drain_timeout, batch.expected_tools, batch.completed_count
                     )
                     abort = True
                     break
@@ -2094,10 +2073,7 @@ class ToolExecutor:
                     unwind.cancel()
                     with contextlib.suppress(asyncio.CancelledError, Exception):
                         await unwind
-                    logger.error(
-                        "ToolExecutor tasks did not unwind within 5s after abort; "
-                        "some tool-result messages may be missing"
-                    )
+                    runtime_events.log_tool_abort_drain_timeout(logger)
                 token = context.cancellation_token
                 request_cancelled = token is not None and token.is_set()
                 for tool_call in tool_calls:
@@ -2224,7 +2200,11 @@ class ToolExecutor:
                                     request_messages, model=active_model
                                 )
                             except Exception as exc:  # noqa: BLE001 - return a compact error instead of unmeasured source text
-                                logger.warning(f"KB document context budget unavailable ({type(exc).__name__})")
+                                logger.warning(
+                                    f"KB document context budget unavailable ({type(exc).__name__})",
+                                    event="tool.kb_context.budget_unavailable",
+                                    data={"error_type": type(exc).__name__},
+                                )
                                 history_result = kb_document_context_budget_unavailable()
                             else:
                                 history_result = await asyncio.to_thread(
@@ -2661,10 +2641,7 @@ class ToolExecutor:
             return
         if event.seq is None:
             error_message = f"Interaction event missing seq after reassignment (call_id={event.call_id})"
-            logger.warning(
-                f"Skipping interaction persistence: {error_message}",
-                data={"call_id": event.call_id, "event_type": event.type.value},
-            )
+            runtime_events.log_tool_interaction_persist_skipped(logger, event.call_id, event.type.value, error_message)
             _record_context_error(
                 context,
                 "ExecutionService.record_interaction_event (missing seq)",
@@ -3525,11 +3502,17 @@ class ToolExecutor:
                             tags={**tool_llmobs_tags, "status": dispatch_outcome.kind},
                         )
                     except Exception as _llmobs_err:  # noqa: BLE001 — observability must never crash the tool path
-                        logger.warning(f"LLMObs output annotation failed ({tool_name}): {type(_llmobs_err).__name__}")
+                        runtime_events.log_tool_llm_observation_output_failed(
+                            logger, tool_name, type(_llmobs_err).__name__
+                        )
                     try:
                         tool_llmobs_handle.close()
                     except Exception as _llmobs_err:  # noqa: BLE001 — observability must never wedge tool completion
-                        logger.warning(f"LLMObs span close failed ({tool_name}): {type(_llmobs_err).__name__}")
+                        logger.warning(
+                            f"LLMObs span close failed ({tool_name}): {type(_llmobs_err).__name__}",
+                            event="tool.llm_observation.close_failed",
+                            data={"tool_name": tool_name, "error_type": type(_llmobs_err).__name__},
+                        )
             except BaseException as exc:
                 finalize_error = exc
                 if not isinstance(exc, (OperationCancelled, asyncio.CancelledError, GeneratorExit)):
@@ -3608,7 +3591,7 @@ class ToolExecutor:
                     tags={**tool_llmobs_tags, "tool.blocking": str(tool_blocking).lower()},
                 )
             except Exception as _llmobs_err:  # noqa: BLE001 — observability must never crash the tool path
-                logger.warning(f"LLMObs input annotation failed ({tool_name}): {type(_llmobs_err).__name__}")
+                runtime_events.log_tool_llm_observation_input_failed(logger, tool_name, type(_llmobs_err).__name__)
 
             # Resolve sub-agent-vs-tool dispatch constants once. The non-blocking
             # start event surfaces ``require_approval`` for approval-gated

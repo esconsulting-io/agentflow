@@ -102,7 +102,7 @@ async def extract_file_bytes(content: bytes, *, source_name: str) -> str:
         return text
     finally:
         with contextlib.suppress(OSError):
-            Path(temp_path).unlink()  # noqa: ASYNC240  # ASYNC-1: unlink temp_path in finally synchronously so a re-cancel cannot leak it
+            Path(temp_path).unlink()  # noqa: ASYNC240  # ASYNC-1[cancellation-cleanup]: unlink temp_path in finally synchronously so a re-cancel cannot leak it
 
 
 @dataclass(frozen=True)

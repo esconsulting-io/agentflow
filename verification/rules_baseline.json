@@ -1,30 +1,6 @@
 {
   "_comment": "Shrink-only rule baseline (scripts/af_rules.py). Per rule, per key (usually a file): today's count. Counts only go down: run `make rules-update` after fixing violations. Never raise a count by hand.",
   "rules": {
-    "ASYNC-1/ASYNC": {},
-    "ASYNC-1/ASYNC-waived": {
-      "framework/cancellation.py": 2,
-      "framework/document_parsing/native_parser.py": 1,
-      "framework/execution/tool_concurrency.py": 1,
-      "framework/integrations/custom_api_runtime.py": 1,
-      "framework/knowledge/knowledge_base.py": 1,
-      "framework/knowledge/refresh.py": 1,
-      "framework/knowledge/sources/file.py": 1,
-      "framework/knowledge/upload_staging.py": 2,
-      "framework/llm/litellm_service.py": 1,
-      "framework/llm/providers/openrouter.py": 1,
-      "framework/prompts/block_registry.py": 1,
-      "framework/prompts/company_context_deltas.py": 1,
-      "framework/prompts/resource_catalog_deltas.py": 1,
-      "framework/security/public_http.py": 1,
-      "framework/security/public_http2.py": 1,
-      "framework/security/public_network.py": 1,
-      "framework/security/url_safety.py": 1,
-      "framework/tools/tool_pool.py": 1,
-      "framework/utils/async_tasks.py": 1,
-      "framework/utils/timeout_utils.py": 1,
-      "framework/workers/batch_capacity.py": 1
-    },
     "DATA-5/lifecycle-flag": {
       "agent_artifacts.is_active": 1,
       "agent_guardrails.is_active": 1,
@@ -628,24 +604,6 @@
       "tests/release/test_auto_promote.py": 2,
       "tests/release/test_evidence.py": 1
     },
-    "OBS-2/warning-event": {
-      "app/agent_start_service.py": 3,
-      "app/endpoints/agent_lab.py": 1,
-      "app/endpoints/chat_preparation.py": 13,
-      "app/endpoints/conversations.py": 4,
-      "app/endpoints/llm.py": 5,
-      "app/endpoints/shared.py": 2,
-      "app/middleware/auth0_middleware.py": 13,
-      "framework/agents/agent.py": 12,
-      "framework/agents/conversation_memory.py": 6,
-      "framework/agents/history_rebuilder.py": 14,
-      "framework/agents/tool_executor.py": 10,
-      "framework/llm/litellm_service.py": 3,
-      "framework/services/tenant_llm_service.py": 3,
-      "framework/streaming/artifact_middleware.py": 11,
-      "framework/tools/tool.py": 1
-    },
-    "OBS-2/warning-event-waived": {},
     "ORG-1/C901": {
       "app/agent_start_service.py": 1,
       "app/endpoints/chat_preparation.py": 1,
@@ -699,31 +657,31 @@
     },
     "ORG-1/function-length-waived": {},
     "ORG-1/module-size": {
-      "app/agent_start_service.py": 3632,
-      "app/endpoints/agent_lab.py": 3545,
-      "app/endpoints/chat_preparation.py": 2209,
-      "app/endpoints/conversations.py": 4086,
+      "app/agent_start_service.py": 3631,
+      "app/endpoints/agent_lab.py": 3543,
+      "app/endpoints/chat_preparation.py": 2202,
+      "app/endpoints/conversations.py": 4077,
       "app/endpoints/evals.py": 2677,
-      "app/endpoints/llm.py": 2283,
-      "app/endpoints/shared.py": 2334,
+      "app/endpoints/llm.py": 2269,
+      "app/endpoints/shared.py": 2325,
       "app/endpoints/usage.py": 3282,
-      "framework/agents/agent.py": 7066,
-      "framework/agents/conversation_memory.py": 2147,
-      "framework/agents/history_rebuilder.py": 2028,
-      "framework/agents/tool_executor.py": 3987,
+      "framework/agents/agent.py": 7063,
+      "framework/agents/conversation_memory.py": 2128,
+      "framework/agents/history_rebuilder.py": 2006,
+      "framework/agents/tool_executor.py": 3970,
       "framework/batch/job_store.py": 3250,
       "framework/batch/processor.py": 3870,
       "framework/database/_conversation_parts_mixin.py": 2166,
       "framework/database/postgresql.py": 5537,
-      "framework/llm/litellm_service.py": 6108,
+      "framework/llm/litellm_service.py": 6107,
       "framework/mcp/service.py": 2444,
       "framework/services/conversation_service.py": 2440,
       "framework/services/evaluation_run_service.py": 2876,
       "framework/services/goal_service.py": 2423,
       "framework/services/response_write_fences.py": 2366,
-      "framework/services/tenant_llm_service.py": 3466,
-      "framework/streaming/artifact_middleware.py": 2715,
-      "framework/tools/tool.py": 2643
+      "framework/services/tenant_llm_service.py": 3458,
+      "framework/streaming/artifact_middleware.py": 2709,
+      "framework/tools/tool.py": 2641
     },
     "ORG-2/re-export-shim": {
       "framework/registry.py": 1
@@ -731,10 +689,6 @@
     "ORG-2/re-export-shim-waived": {},
     "ORG-2/services-files": {
       "framework/services/__init__.py": 163
-    },
-    "STRM-1/streaming-response": {
-      "app/endpoints/knowledge_bases/preview.py": 1
-    },
-    "STRM-1/streaming-response-waived": {}
+    }
   }
 }

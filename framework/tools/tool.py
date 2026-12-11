@@ -47,6 +47,7 @@ from framework.execution.approval_dispatch import ApprovalDispatchParked
 from framework.execution.tool_concurrency import tool_operation_slot
 from framework.goals.outbound_actions import enforce_unattended_goal_outbound_policy
 from framework.integrations.tool_dependencies import IntegrationToolDependency
+from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig, ApprovalStatus, RequiredApproval
 from framework.models.enums import ExecutionType
@@ -1564,10 +1565,7 @@ class Tool(Executable):
                     "but no singleton is registered in this process"
                 )
             except (RuntimeError, OSError, TypeError) as e:
-                logger.warning(
-                    f"Failed to initialize client dependency '{client_name}' "
-                    f"for tool '{self.name}': {redact_text(str(e))}"
-                )
+                runtime_events.log_tool_client_initialize_failed(logger, client_name, self.name, redact_text(str(e)))
 
     @property
     def returns_external_content(self) -> bool:

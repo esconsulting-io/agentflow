@@ -17,7 +17,7 @@ class _PublicNetworkBackend(httpcore.AsyncNetworkBackend):
         self,
         host: str,
         port: int,
-        timeout: float | None = None,  # noqa: ASYNC109  # ASYNC-1: httpcore backend protocol signature
+        timeout: float | None = None,  # noqa: ASYNC109  # ASYNC-1[transport-timeout]: httpcore backend protocol signature
         local_address: str | None = None,
         socket_options: Iterable[SocketOption] | None = None,
     ) -> httpcore.AsyncNetworkStream:

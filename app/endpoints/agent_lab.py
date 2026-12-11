@@ -89,6 +89,7 @@ from framework.llm.llm_config import (
 )
 from framework.llm.model_registry import JsonSchemaModelId, get_model_spec
 from framework.llm.reasoning import ReasoningNotSupportedError, supported_reasoning_efforts_payload
+from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_lab_recommendations import (
     AgentLabAutoState,
@@ -2097,10 +2098,7 @@ async def generate_agent_lab_recommendations(
             try:
                 await _update_agent_lab_auto(updated, failed_auto, expected_auto=queued_auto)
             except Exception:  # noqa: BLE001 - preserve the queue failure while still removing evidence below.
-                logger.exception(
-                    "Failed to publish Agent Lab recommendation queue failure",
-                    data={"session_id": session_id},
-                )
+                runtime_events.log_agent_lab_recommendation_failure_publish_failed(logger, session_id, exc_info=True)
         await remove_agent_lab_recommendation_evidence(session_id, evidence_part_id, job_id)
         raise
     return await _agent_lab_session_response(updated)

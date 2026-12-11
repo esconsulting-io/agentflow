@@ -67,13 +67,18 @@ def _extract_sse_id(payload: Any) -> str | None:
     )
 
 
-def _encode_sse_frame(payload: Any, *, include_id: bool = True) -> str:
+def _encode_sse_frame(payload: Any, *, include_id: bool = True, named_events: bool = False) -> str:
     """Serialize a payload into an SSE frame with ``id:`` when available."""
     event_id = _extract_sse_id(payload) if include_id else None
     data = _SSE_JSON_ENCODER.encode(payload)
+    event_line = ""
+    if named_events and isinstance(payload, dict) and isinstance(event_type := payload.get("type"), str):
+        if any(char in event_type for char in "\r\n\x00"):
+            raise ValueError("SSE event type must not contain control delimiters")
+        event_line = f"event: {event_type}\n"
     if event_id is not None:
-        return f"id: {event_id}\ndata: {data}\n\n"
-    return f"data: {data}\n\n"
+        return f"{event_line}id: {event_id}\ndata: {data}\n\n"
+    return f"{event_line}data: {data}\n\n"
 
 
 # Upper bound for each disconnect cleanup step (root-call cancellation, source
@@ -154,6 +159,7 @@ class _SseEventStream:
         sse_lease: SseSlotLease | None,
         include_trace_phases: bool,
         journaled: bool,
+        named_events: bool,
     ) -> None:
         self.event_generator = event_generator
         self.retry_timeout = retry_timeout
@@ -163,6 +169,7 @@ class _SseEventStream:
         self.sse_lease = sse_lease
         self.include_trace_phases = include_trace_phases
         self.journaled = journaled
+        self.named_events = named_events
         self.sse_metrics: Any | None = None
         self.sse_start = 0.0
         self.connection_start = 0.0
@@ -211,7 +218,7 @@ class _SseEventStream:
         if self.last_root_call_id:
             payload["root_call_id"] = self.last_root_call_id
         payload["seq"] = (self.last_emitted_seq + 1) if self.last_emitted_seq is not None else self.seq
-        return _encode_sse_frame(payload, include_id=not self.journaled)
+        return _encode_sse_frame(payload, include_id=not self.journaled, named_events=self.named_events)
 
     def _open_metrics(self) -> None:
         try:
@@ -260,7 +267,7 @@ class _SseEventStream:
         self._record_emitted_seq(event.seq)
 
         # Send as SSE data event
-        return _encode_sse_frame(event_data)
+        return _encode_sse_frame(event_data, named_events=self.named_events)
 
     def _payload_frame(self, event: Any) -> str:
         # A plain payload is the complete wire frame, so it must not be
@@ -274,7 +281,7 @@ class _SseEventStream:
             safe_event.setdefault("seq", self.seq)
             self._record_emitted_seq(safe_event.get("seq"))
         self.seq += 1
-        return _encode_sse_frame(safe_event)
+        return _encode_sse_frame(safe_event, named_events=self.named_events)
 
     async def _close_source(self) -> None:
         if self.pump_task is not None and not self.pump_task.done():
@@ -387,6 +394,7 @@ def create_sse_response(
     sse_lease: SseSlotLease | None = None,
     include_trace_phases: bool = False,
     journaled: bool = False,
+    named_events: bool = False,
 ) -> StreamingResponse:
     """
     Create a Server-Sent Events (SSE) response from an event generator.
@@ -407,6 +415,7 @@ def create_sse_response(
             the client disconnects; false only detaches, for streams backed by
             detached background execution that continue after navigation.
         journaled: The producer owns replay positions. Transport errors leave the browser cursor intact.
+        named_events: Emit an SSE event name from the payload's type, including terminal errors.
         sse_lease: Exact capacity lease owned by this response. Omit only when
             the caller did not acquire managed SSE capacity.
         include_trace_phases: When true, include internal trace-phase diagnostic
@@ -425,6 +434,7 @@ def create_sse_response(
         sse_lease=sse_lease,
         include_trace_phases=include_trace_phases,
         journaled=journaled,
+        named_events=named_events,
     )
     # Return StreamingResponse with proper SSE configuration. Construction can
     # fail before ASGI receives the response, so keep lease cleanup in this

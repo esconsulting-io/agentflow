@@ -116,7 +116,7 @@ async def append_frozen_catalog_updates(
     names: list[str],
     *,
     agent_name: str,
-    timeout: float,  # noqa: ASYNC109  # ASYNC-1: the function enforces this deadline itself
+    timeout: float,  # noqa: ASYNC109  # ASYNC-1[owned-deadline]: the function enforces this deadline itself
 ) -> None:
     stored = context.stored_system_prompt
     if stored is None or stored.provenance is None:

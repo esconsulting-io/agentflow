@@ -1268,7 +1268,7 @@ class PromptBlockRegistry:
         agent_name: str,
         user_timezone: str | None,
         *,
-        timeout: float | None,  # noqa: ASYNC109  # ASYNC-1: the function enforces this deadline itself
+        timeout: float | None,  # noqa: ASYNC109  # ASYNC-1[owned-deadline]: the function enforces this deadline itself
     ) -> tuple[str | None, float]:
         return await asyncio.wait_for(
             PromptBlockRegistry._run_builder_timed(reg, agent_name, user_timezone),

@@ -70,6 +70,7 @@ from framework.citations.handles import CitationHandleContractError
 from framework.context.tool_context import get_tenant_context
 from framework.database.base import ArtifactData
 from framework.database.connection import resolved_tenant_name
+from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.artifact_service import (
@@ -522,11 +523,7 @@ class ArtifactMiddleware:
         self.buffer += chunk
 
         if previous_buffer_size <= BUFFER_WARNING_SIZE < len(self.buffer):
-            logger.warning(
-                f"Stream buffer is large: {len(self.buffer)} bytes "
-                f"(in_tag={self.in_tag}, tag={self.tag_type}). "
-                f"Possible unclosed tag or very large content."
-            )
+            runtime_events.log_artifact_stream_buffer_large(logger, len(self.buffer), self.in_tag, self.tag_type)
 
         # In-tag overflow is enforced before parsing unless the chunk that
         # crossed the cap also completed the tag. That close-tag check keeps a
@@ -537,10 +534,7 @@ class ArtifactMiddleware:
             if closing_tag and self._find_closing_tag(closing_tag) != -1:
                 return await self._process_tag_buffer()
             else:
-                logger.error(
-                    f"Tag buffer for <{self.tag_type}> exceeded max size ({MAX_BUFFER_SIZE} bytes). "
-                    f"Flushing incomplete tag as raw content."
-                )
+                runtime_events.log_artifact_stream_tag_buffer_exceeded(logger, self.tag_type, MAX_BUFFER_SIZE)
                 return await self._rescue_partial_artifact("buffer_overflow")
 
         if self.in_tag:
@@ -573,10 +567,7 @@ class ArtifactMiddleware:
         # resolving; emitting it as visible content would leak half-formed
         # markup to the client, so it is dropped with an error log instead.
         if not self.in_tag and len(self.buffer) > MAX_BUFFER_SIZE:
-            logger.error(
-                f"Stream buffer exceeded max size ({MAX_BUFFER_SIZE} bytes) on an unresolved "
-                f"partial tag outside any tag. Releasing the malformed partial-tag prefix as text."
-            )
+            runtime_events.log_artifact_stream_partial_tag_buffer_exceeded(logger, MAX_BUFFER_SIZE)
             output += self.buffer
             self._advance_markdown_code_context(self.buffer)
             self.buffer = ""
@@ -680,10 +671,7 @@ class ArtifactMiddleware:
                 )
                 continue
             if cache_id is None or RESULT_CACHE_ID_PATTERN.fullmatch(cache_id) is None:
-                logger.warning(
-                    "Malformed cache ref tag; dropping tag",
-                    data={"cache_id": cache_id, "conversation_id": self.conversation_id, "tag_name": tag_name},
-                )
+                runtime_events.log_artifact_cache_ref_malformed(logger, cache_id, self.conversation_id, tag_name)
                 dropped.add(i)
                 continue
             if not self.expand_cache_refs:
@@ -712,7 +700,7 @@ class ArtifactMiddleware:
         await self._prefetch_public_result_sources(legacy_refs)
         for cache_key, result in zip(pending, await lookups, strict=True):
             if isinstance(result, BaseException):
-                logger.warning(f"Cache lookup failed for {cache_key[1]}: {result}")
+                runtime_events.log_artifact_cache_ref_lookup_failed(logger, cache_key[1], str(result), result)
             self._resolved_cache_refs[cache_key] = None if isinstance(result, BaseException) else result
 
         parts: list[str] = []
@@ -1989,7 +1977,7 @@ class ArtifactMiddleware:
                 )
                 self.artifact_execution_marked = True
             except (TypeError, RuntimeError, SQLAlchemyError) as e:
-                logger.warning(f"Failed to mark streaming artifact as executing: {redact_text(str(e), max_chars=500)}")
+                runtime_events.log_artifact_stream_executing_failed(logger, redact_text(str(e), max_chars=500))
 
         if renderable_unit_count < self.last_partial_renderable_unit_count:
             return ""
@@ -2199,7 +2187,9 @@ class ArtifactMiddleware:
                 state=state_update,
             )
         except (TypeError, RuntimeError, ValueError, SQLAlchemyError) as e:
-            logger.warning(f"Failed to persist {self.tag_type} artifact progress: {redact_text(str(e), max_chars=500)}")
+            runtime_events.log_artifact_stream_progress_failed(
+                logger, self.tag_type, redact_text(str(e), max_chars=500)
+            )
             return ""
 
         self._queue_artifact_progress(artifact_default=artifact_default, index=next_index)
@@ -2246,9 +2236,13 @@ class ArtifactMiddleware:
         try:
             self._assert_stream_status_transition(stream_status)
         except ValueError as transition_error:
-            logger.warning(
-                f"Skipping incomplete streaming artifact {stream_status} transition for "
-                f"{artifact_type}:{artifact_id} ({reason}): {redact_text(str(transition_error), max_chars=500)}"
+            runtime_events.log_artifact_stream_transition_skipped(
+                logger,
+                stream_status,
+                artifact_type,
+                artifact_id,
+                reason,
+                redact_text(str(transition_error), max_chars=500),
             )
             return ""
 
@@ -2316,8 +2310,8 @@ class ArtifactMiddleware:
         try:
             partial_content = self._parse_partial_streaming_artifact_content(artifact_type, synthetic_xml)
         except (ValueError, TypeError, RuntimeError) as e:
-            logger.warning(
-                f"Rescue parse failed for partial {artifact_type}:{artifact_id} ({failure_reason}): {type(e).__name__}"
+            runtime_events.log_artifact_stream_rescue_parse_failed(
+                logger, artifact_type, artifact_id, failure_reason, type(e).__name__
             )
             return
         if not partial_content:
@@ -2522,7 +2516,7 @@ class ArtifactMiddleware:
                 validate_content=False,
             )
         except (ValueError, TypeError, RuntimeError, SQLAlchemyError) as e:
-            logger.warning(f"Failed to initialize streaming artifact: {redact_text(str(e), max_chars=500)}")
+            runtime_events.log_artifact_stream_initialize_failed(logger, redact_text(str(e), max_chars=500))
             return ""
 
         self._assert_stream_status_transition("in_progress")
@@ -2709,7 +2703,7 @@ class ArtifactMiddleware:
                                 "message_id": self.message_id,
                             },
                         )
-            logger.warning(f"Stream ended with incomplete {self.tag_type} tag")
+            runtime_events.log_artifact_stream_incomplete_tag(logger, self.tag_type)
             return await self._rescue_partial_artifact("stream_end_with_incomplete_tag")
 
         return self._drain_non_tag_buffer(report_view_failures=True)

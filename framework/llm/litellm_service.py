@@ -207,6 +207,7 @@ from framework.llm.usage_helpers import (
     usage_int,
 )
 from framework.llm.utils import extract_provider
+from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
 from framework.models.child_notice import render_child_notice_message
 from framework.models.enums import (
@@ -1809,7 +1810,7 @@ async def _await_stream_chunk(
     stream_iter: AsyncIterator[Any],
     *,
     model: str,
-    timeout: float,  # noqa: ASYNC109  # ASYNC-1: per-chunk idle budget re-armed by the Responses heartbeat
+    timeout: float,  # noqa: ASYNC109  # ASYNC-1[owned-deadline]: per-chunk idle budget re-armed by the Responses heartbeat
     stage: str,
     responses_event_heartbeat: _ResponsesEventHeartbeat | None,
     provider_accepted: bool = False,
@@ -4669,9 +4670,7 @@ class LiteLLMService:
         know their provider's usage shape can skip passing them.
         """
         if context_window_size is None or context_usage_percentage is None:
-            logger.warning(
-                f"Missing context window info for model {model!r} in {label} completion - metrics will be partial"
-            )
+            runtime_events.log_llm_context_window_unavailable(logger, model, label)
         context.add_custom_metric("primary_input_tokens", input_tokens)
         context.add_custom_metric("primary_output_tokens", output_tokens)
         context.add_custom_metric("primary_total_tokens", total_tokens)
@@ -6047,7 +6046,7 @@ class LiteLLMService:
                     }
                 except (ConnectionError, TimeoutError, ValueError, RuntimeError) as e:
                     redacted_error = _redact_provider_diagnostic(e)
-                    logger.error(f"Batch completion item failed: {redacted_error}")
+                    runtime_events.log_llm_batch_item_failed(logger, redacted_error)
                     return {
                         "success": False,
                         "content": None,
@@ -6079,7 +6078,7 @@ class LiteLLMService:
                 if not isinstance(result, Exception):
                     raise result
                 redacted_error = _redact_provider_diagnostic(result)
-                logger.error(f"Unexpected error in batch completion: {redacted_error}")
+                runtime_events.log_llm_batch_failed(logger, redacted_error)
                 final_results.append(
                     {
                         "success": False,

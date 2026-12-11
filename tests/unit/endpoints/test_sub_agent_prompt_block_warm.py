@@ -152,7 +152,7 @@ async def test_one_broken_sub_agent_does_not_stop_its_siblings(monkeypatch):
 
 
 async def test_reports_broken_sub_agent_without_stopping_its_siblings(monkeypatch):
-    warnings: list[str] = []
+    warnings: list[dict] = []
 
     async def _fake_build(agent_name, **_kwargs):
         if agent_name == "Sub0":
@@ -160,7 +160,11 @@ async def test_reports_broken_sub_agent_without_stopping_its_siblings(monkeypatc
         return {}, []
 
     monkeypatch.setattr(prep_mod, "build_registered_prompt_blocks", _fake_build)
-    monkeypatch.setattr(prep_mod.logger, "warning", warnings.append)
+
+    def warning(message, *, event, data):
+        warnings.append({"message": message, "event": event, "data": data})
+
+    monkeypatch.setattr(prep_mod.logger, "warning", warning)
 
     await prep_mod._warm_sub_agent_prompt_blocks(
         _agent("MainAgent", sub_agent_ids=["sub-a", "sub-b"]),
@@ -168,4 +172,10 @@ async def test_reports_broken_sub_agent_without_stopping_its_siblings(monkeypatc
         eval_environment=None,
     )
 
-    assert warnings == ["Could not warm prompt blocks for sub-agent 'sub-a': prompt block contract violated"]
+    assert warnings == [
+        {
+            "message": "Could not warm prompt blocks for sub-agent 'sub-a': prompt block contract violated",
+            "event": "chat.prompt_preload.sub_agent_warm_failed",
+            "data": {"sub_agent_id": "sub-a", "error": "prompt block contract violated"},
+        }
+    ]

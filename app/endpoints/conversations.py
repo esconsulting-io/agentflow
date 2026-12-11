@@ -197,6 +197,7 @@ from framework.guardrails.review import (
 from framework.guardrails.settlement import recover_stale_settlements, run_has_pending_settlement
 from framework.identity.display import PrincipalDisplay, load_principal_displays
 from framework.json_types import JsonObject
+from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalTimelineState
 from framework.models.child_notice import CHILD_NOTICE_RESULT_KEY
@@ -1129,10 +1130,7 @@ async def _list_conversation_stream_runs(
         )
         for run, result in zip(stale_runs, stale_results, strict=True):
             if isinstance(result, Exception):
-                logger.warning(
-                    f"Failed to mark stale conversation run {run.id}",
-                    data={"conversation_id": conversation_id, "run_id": run.id, "error": str(result)},
-                )
+                runtime_events.log_conversation_stale_run_mark_failed(logger, conversation_id, run.id, str(result))
         recent_runs, active_status_runs = await asyncio.gather(
             ConversationService.list_runs(conversation_id, limit=CONVERSATION_STREAM_RUN_LIMIT),
             ConversationService.list_runs(
@@ -1559,9 +1557,7 @@ async def _conversation_stream_events(
         try:
             subscriber_token = await detached_run_subscriber_attached(root_call_id)
         except Exception as exc:  # noqa: BLE001 - recovery should still stream the current snapshot.
-            logger.warning(
-                f"Stream subscriber attach failed for root call {root_call_id}: {redact_text(str(exc))}", exc_info=True
-            )
+            runtime_events.log_subscriber_attach_failed(logger, root_call_id, redact_text(str(exc)), exc_info=True)
             failed_attach_root_call_ids.append(root_call_id)
             continue
         attached_subscribers.append((root_call_id, subscriber_token))
@@ -1577,9 +1573,7 @@ async def _conversation_stream_events(
                 try:
                     await detached_run_subscriber_refresh(root_call_id, subscriber_token)
                 except Exception as exc:  # noqa: BLE001 - presence refresh is best-effort.
-                    logger.warning(
-                        f"Stream subscriber refresh failed for {root_call_id}: {type(exc).__name__}", exc_info=True
-                    )
+                    runtime_events.log_subscriber_refresh_error(logger, root_call_id, type(exc).__name__, exc_info=True)
             wake_cursor = await capture_conversation_stream_wake_cursor(conversation_id, tenant_id=tenant_id)
             if snapshot is None:
                 if db is None:
@@ -1726,10 +1720,7 @@ async def _conversation_stream_events(
             try:
                 await detached_run_subscriber_detached(root_call_id, subscriber_token)
             except Exception as exc:  # noqa: BLE001 - cleanup must continue for sibling root calls.
-                logger.warning(
-                    f"Stream subscriber detach failed for root call {root_call_id}: {redact_text(str(exc))}",
-                    exc_info=True,
-                )
+                runtime_events.log_subscriber_detach_failed(logger, root_call_id, redact_text(str(exc)), exc_info=True)
 
 
 async def _conversation_stream_wire_events(
