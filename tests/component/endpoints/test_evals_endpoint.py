@@ -618,6 +618,8 @@ def test_eval_question_set_read_reports_retired_packaged_ids_as_not_found(monkey
     response = client.get(f"/api/v1/evals/question-sets/{question_set_id}")
 
     assert response.status_code == 404
+    assert response.json()["code"] == "evaluation_question_set_not_found"
+    assert response.headers["X-AgentFlow-Error-Code"] == "evaluation_question_set_not_found"
 
 
 @pytest.mark.parametrize("set_environment,question_environment", [("inactive_test", None), (None, "inactive_test")])

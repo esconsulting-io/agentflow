@@ -72,7 +72,7 @@ async def get_eval_conversation_run_context(
     )
     run = await ConversationService.get_run(run_id)
     if run is None:
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Conversation run {run_id} not found")
+        raise ApiError(404, ErrorCode.CONVERSATION_RUN_NOT_FOUND, f"Conversation run {run_id} not found")
 
     guardrails: dict[str, Any] | None = None
     if isinstance(run.metadata, dict):
@@ -93,7 +93,7 @@ def validate_eval_environment_header(eval_environment: str | None) -> str | None
     if eval_environment is None:
         return None
     if eval_environment_registry.get(eval_environment) is None:
-        raise ApiError(422, ErrorCode.REQUEST_INVALID, f"Unknown eval environment {eval_environment!r}.")
+        raise ApiError(422, ErrorCode.EVALUATION_ENVIRONMENT_INVALID, f"Unknown eval environment {eval_environment!r}.")
     return eval_environment
 
 
@@ -140,7 +140,7 @@ async def _internal_experiment_id(conversation_id: str | None, principal: Authen
         return str(uuid4())
     conversation = await ConversationService.get_conversation(conversation_id, user_id=principal.user_id)
     if conversation is None or conversation.origin_type != EXPERIMENT_ORIGIN_TYPE or not conversation.origin_id:
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Conversation {conversation_id} not found.")
+        raise ApiError(404, ErrorCode.CONVERSATION_NOT_FOUND, f"Conversation {conversation_id} not found.")
     return conversation.origin_id
 
 
@@ -192,31 +192,43 @@ async def run_goal_turn_internal(
     """Run one eval-environment-backed unattended goal turn through its production driver."""
     eval_environment = validate_eval_environment_header(eval_environment)
     if eval_environment is None:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "Internal eval goal turns require an eval environment.")
+        raise ApiError(
+            400, ErrorCode.EVALUATION_ENVIRONMENT_REQUIRED, "Internal eval goal turns require an eval environment."
+        )
 
     conversation = await ConversationService.get_conversation(request.conversation_id)
     if conversation is None:
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Conversation {request.conversation_id} not found")
+        raise ApiError(404, ErrorCode.CONVERSATION_NOT_FOUND, f"Conversation {request.conversation_id} not found")
     eval_principal = principal_for_eval_environment(current_principal, eval_environment=eval_environment)
     if conversation.owner_user_id not in {current_principal.user_id, eval_principal.user_id}:
-        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Internal eval goal turn conversation owner mismatch.")
+        raise ApiError(
+            403,
+            ErrorCode.EVALUATION_CONVERSATION_OWNER_MISMATCH,
+            "Internal eval goal turn conversation owner mismatch.",
+        )
     if conversation.agent_id != agent_id:
-        raise ApiError(409, ErrorCode.CONFLICT, "Internal eval goal turn agent mismatch.")
+        raise ApiError(409, ErrorCode.CONVERSATION_AGENT_MISMATCH, "Internal eval goal turn agent mismatch.")
 
     try:
         if request.trigger == "start":
             result = await GoalService.get_latest_conversation_goal(conversation.id)
             if result is None:
-                raise ApiError(409, ErrorCode.CONFLICT, "Conversation has no seeded goal turn to collect.")
+                raise ApiError(
+                    409, ErrorCode.EVALUATION_SEEDED_GOAL_REQUIRED, "Conversation has no seeded goal turn to collect."
+                )
             root_call_id = goal_start_follow_up_call_id(result.goal.id)
             run = await ConversationService.get_run_by_root_call_id(root_call_id)
             if run is None:
-                raise ApiError(409, ErrorCode.CONFLICT, "Seeded goal has no completed start driver run.")
+                raise ApiError(
+                    409, ErrorCode.EVALUATION_GOAL_START_INCOMPLETE, "Seeded goal has no completed start driver run."
+                )
             conversation_run_id = run.id
         else:
             snapshot = await GoalService.get_active_goal(conversation.id)
             if snapshot is None:
-                raise ApiError(409, ErrorCode.CONFLICT, "Conversation has no agent-active goal to continue.")
+                raise ApiError(
+                    409, ErrorCode.EVALUATION_ACTIVE_GOAL_REQUIRED, "Conversation has no agent-active goal to continue."
+                )
             active_continuations = [
                 continuation
                 for continuation in await GoalService.list_continuations(snapshot.goal.id, limit=20)
@@ -224,14 +236,16 @@ async def run_goal_turn_internal(
             ]
             if len(active_continuations) != 1:
                 raise ApiError(
-                    409, ErrorCode.CONFLICT, "Continuation eval turns require exactly one active continuation."
+                    409,
+                    ErrorCode.EVALUATION_CONTINUATION_COUNT_INVALID,
+                    "Continuation eval turns require exactly one active continuation.",
                 )
             continuation = active_continuations[0]
             if request.trigger == "continuation":
                 if continuation.workflow_run_id is None:
                     raise ApiError(
                         409,
-                        ErrorCode.CONFLICT,
+                        ErrorCode.EVALUATION_WORKFLOW_CONTINUATION_REQUIRED,
                         "Continuation eval turns require an active workflow-backed continuation.",
                     )
                 record = await GoalService.record_continuation_request(
@@ -247,7 +261,11 @@ async def run_goal_turn_internal(
                 timer_job_id = goal_timer_job_id(continuation.id, request.branch_id)
                 timer_job = await get_status(timer_job_id)
                 if timer_job is None:
-                    raise ApiError(409, ErrorCode.CONFLICT, "Active continuation has no matching persisted timer.")
+                    raise ApiError(
+                        409,
+                        ErrorCode.EVALUATION_CONTINUATION_TIMER_MISSING,
+                        "Active continuation has no matching persisted timer.",
+                    )
                 metadata = parse_metadata_dict(timer_job.get("metadata"))
                 config = metadata.get("config") if metadata is not None else None
                 if (
@@ -261,7 +279,11 @@ async def run_goal_turn_internal(
                     or not isinstance(config.get("wake_reason"), str)
                     or not isinstance(config.get("wake_payload"), dict)
                 ):
-                    raise ApiError(409, ErrorCode.CONFLICT, "Active continuation has no matching persisted timer.")
+                    raise ApiError(
+                        409,
+                        ErrorCode.EVALUATION_CONTINUATION_TIMER_MISSING,
+                        "Active continuation has no matching persisted timer.",
+                    )
                 with eval_environment_scope(eval_environment):
                     wake = await process_goal_timer_job(
                         job_id=timer_job_id,
@@ -272,7 +294,11 @@ async def run_goal_turn_internal(
                         wake_payload=config["wake_payload"],
                     )
                     if wake is None or wake.record is None:
-                        raise ApiError(409, ErrorCode.CONFLICT, "Goal timer is not due or was claimed concurrently.")
+                        raise ApiError(
+                            409,
+                            ErrorCode.EVALUATION_GOAL_TIMER_UNAVAILABLE,
+                            "Goal timer is not due or was claimed concurrently.",
+                        )
                     record = wake.record
                     root_call_id = goal_wake_follow_up_call_id(record)
                     await process_goal_continuation_follow_up_job(
@@ -293,7 +319,7 @@ async def run_goal_turn_internal(
                 raise RuntimeError("Goal continuation driver did not persist its conversation run.")
             conversation_run_id = run.id
     except GoalServiceError as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
+        raise ApiError(409, ErrorCode.EVALUATION_GOAL_TURN_CONFLICT, str(exc)) from exc
 
     if result is None:
         raise RuntimeError("Unattended goal driver did not return durable goal state.")

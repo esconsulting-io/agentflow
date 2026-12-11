@@ -18,7 +18,6 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
-    StrictBool,
     computed_field,
 )
 from starlette.requests import Request as StarletteRequest
@@ -40,6 +39,16 @@ from app.endpoints.eval_question_sets import (
     EvaluationSavedQuestionTurn,
     evaluation_question_set_response,
     question_set_input,
+)
+from app.endpoints.eval_request_models import (
+    EvaluationBudgetLimitResponse,
+    EvaluationBulkActionResponse,
+    EvaluationBulkActivityResponse,
+    EvaluationJudgeResponse,
+    EvaluationRejudgeRequest,
+    EvaluationRerunFailedRequest,
+    EvaluationRunBudgetResponse,
+    EvaluationRunPreflightResponse,
 )
 from app.endpoints.eval_run_again import run_again_configurations, run_again_questions
 from app.endpoints.eval_tool_behavior import validate_question_tool_mocks
@@ -194,7 +203,6 @@ from framework.services.evaluation_run_service import (
     EvaluationRunListItem,
     EvaluationRunReport,
     EvaluationRunService,
-    EvaluationVerdict,
     failed_candidate_attempts,
     rejudge_candidate_attempts,
     run_judge,
@@ -313,15 +321,6 @@ def _require_completed_evaluation_chat(response: dict[str, Any], *, role: str) -
     raise _EvaluationChatFailure(message, error_category)
 
 
-class EvaluationJudgeResponse(BaseModel):
-    """The judge model and reasoning every judge attempt of a run dispatches with, reruns included."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    model_id: str
-    reasoning: ReasoningConfig
-
-
 class EvaluationJudgeAttemptResponse(BaseModel):
     system_prompt_provenance: list[SystemPromptUse] = Field(default_factory=list)
     judge_contract: EvaluationJudgeContract | None = None
@@ -386,19 +385,6 @@ class EvaluationQuestionResponse(BaseModel):
     candidate_attempts: list[EvaluationCandidateAttemptResponse]
 
 
-class EvaluationBulkActivityResponse(BaseModel):
-    """The bulk job the run is processing: ``enqueued`` work items, ``done`` of them finished.
-
-    A rerun-failed item is one candidate attempt and its judge; a re-judge item is one judge attempt.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    kind: EvaluationBulkKind
-    enqueued: int
-    done: int
-
-
 class EvaluationRunResponse(BaseModel):
     name: str | None = None
     is_skill_preview: bool = False
@@ -419,87 +405,6 @@ class EvaluationRunResponse(BaseModel):
         description="The bulk rerun or re-judge the run is processing; null when it is processing none."
     )
     questions: list[EvaluationQuestionResponse]
-
-
-class EvaluationBudgetLimitResponse(BaseModel):
-    """A cap and its admission counter.
-
-    ``settled_usd`` is exact charges only. ``held_usd`` is retained holds on calls
-    that were admitted and have no exact charge yet, so money may have moved; it
-    is never a cost. ``remaining_usd`` is the cap less both.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    cap_usd: Decimal
-    settled_usd: Decimal
-    held_usd: Decimal
-    remaining_usd: Decimal
-
-
-class EvaluationRunBudgetResponse(BaseModel):
-    """The run cap's live counter; ``limit`` is null (unknown, never zero) while it cannot be read."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    status: Literal["available", "unavailable"]
-    unavailable_reason: str | None
-    limit: EvaluationBudgetLimitResponse | None
-
-
-class EvaluationRunPreflightResponse(BaseModel):
-    """What a run would dispatch and the enforced limits each provider call is admitted against.
-
-    Slots are agent turns; each can make several provider calls. Without
-    ``max_cost_usd`` the run draws on these monthly limits until they deny;
-    with it, every call is also admitted against that run cap.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    candidate_slots: int
-    judge_slots: int
-    judge: EvaluationJudgeResponse
-    max_cost_usd: Decimal | None
-    budget_status: Literal["available", "unavailable"]
-    budget_unavailable_reason: str | None
-    shared_budget: EvaluationBudgetLimitResponse | None
-    user_budget: EvaluationBudgetLimitResponse | None
-
-
-class EvaluationRerunFailedRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    include_unknown: StrictBool = Field(
-        default=True,
-        description="Also rerun slots whose latest attempt is unknown: it may have reached its provider and spent.",
-    )
-
-
-class EvaluationRejudgeRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    judge: EvaluationJudgeCreateRequest | None = Field(
-        default=None,
-        description="The judge for these judge attempts only; omit to use the run's judge. The run's judge is kept.",
-    )
-    only_verdict: EvaluationVerdict | None = Field(
-        default=None,
-        description="Re-judge only attempts whose latest verdict is this; omit to re-judge every completed attempt.",
-    )
-
-
-class EvaluationBulkActionResponse(BaseModel):
-    """What one bulk request queued as a single job on the run."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    run_id: str
-    kind: EvaluationBulkKind
-    count: int
-    attempt_ids: list[str] = Field(
-        description="New candidate attempts (each with its judge) for rerun_failed; new judge attempts for rejudge."
-    )
 
 
 class EvaluationBulkActionPreflightResponse(BaseModel):
@@ -953,10 +858,14 @@ async def require_tenant_evaluation_run(
     require_user_principal(current_user, detail="Evaluation runs require a user principal.")
     private_preview = await _require_private_preview_access(run_id, current_user)
     if private_preview and not allow_skill_preview:
-        raise ApiError(409, ErrorCode.CONFLICT, "Start or recover skill previews from their draft Save panel")
+        raise ApiError(
+            409,
+            ErrorCode.EVALUATION_SKILL_PREVIEW_DRAFT_REQUIRED,
+            "Start or recover skill previews from their draft Save panel",
+        )
     run = await EvaluationRunService.get_run(run_id=run_id)
     if run is None:
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Evaluation run '{run_id}' was not found")
+        raise ApiError(404, ErrorCode.EVALUATION_RUN_NOT_FOUND, f"Evaluation run '{run_id}' was not found")
     return run
 
 
@@ -984,12 +893,18 @@ async def _evaluation_request_lookup(
     require_user_principal(current_user, detail="Evaluation request recovery requires a user principal.")
     if idempotency_key != idempotency_key.strip():
         raise ApiError(
-            422, ErrorCode.REQUEST_INVALID, "Use the exact evaluation request key without surrounding whitespace"
+            422,
+            ErrorCode.EVALUATION_REQUEST_KEY_INVALID,
+            "Use the exact evaluation request key without surrounding whitespace",
         )
     retained = await EvaluationRunService.get_request_receipt(caller=current_user, idempotency_key=idempotency_key)
     run_id = retained.run_id if retained is not None else None
     if retained is not None and run_id is None and not retained.cancel_requested:
-        raise ApiError(409, ErrorCode.CONFLICT, "The accepted evaluation was removed; its request key cannot be reused")
+        raise ApiError(
+            409,
+            ErrorCode.EVALUATION_REQUEST_KEY_RETIRED,
+            "The accepted evaluation was removed; its request key cannot be reused",
+        )
     if run_id is not None:
         await _require_private_preview_access(run_id, current_user)
 
@@ -1034,7 +949,7 @@ async def _require_private_preview_access(run_id: str, principal: AuthenticatedP
     try:
         return await require_private_preview_access(run_id, principal.user_id)
     except (ConversationAccessDenied, CatalogDraftError) as exc:
-        raise ApiError(404, ErrorCode.NOT_FOUND, "Evaluation run was not found") from exc
+        raise ApiError(404, ErrorCode.EVALUATION_RUN_NOT_FOUND, "Evaluation run was not found") from exc
 
 
 @router.get("/runs/{run_id}/judge-calibration", response_model=RunJudgeCalibration)
@@ -1046,7 +961,7 @@ async def show_judge_calibration(
     try:
         return await get_run_judge_calibration(run_id)
     except JudgeReviewNotFound as exc:
-        raise ApiError(404, ErrorCode.NOT_FOUND, str(exc)) from exc
+        raise ApiError(404, ErrorCode.EVALUATION_JUDGE_REVIEW_NOT_FOUND, str(exc)) from exc
 
 
 @router.get("/runs/{run_id}/judge-reviews", response_model=RunJudgeReviews)
@@ -1058,7 +973,7 @@ async def list_judge_reviews(
     try:
         return await get_run_judge_reviews(run_id)
     except JudgeReviewNotFound as exc:
-        raise ApiError(404, ErrorCode.NOT_FOUND, str(exc)) from exc
+        raise ApiError(404, ErrorCode.EVALUATION_JUDGE_REVIEW_NOT_FOUND, str(exc)) from exc
 
 
 @router.put("/runs/{run_id}/judge-attempts/{attempt_id}/review", response_model=JudgeReview)
@@ -1072,9 +987,9 @@ async def review_judge_attempt(
     try:
         return await record_judge_review(run_id, attempt_id, current_user.user_id, body)
     except JudgeReviewNotFound as exc:
-        raise ApiError(404, ErrorCode.NOT_FOUND, str(exc)) from exc
+        raise ApiError(404, ErrorCode.EVALUATION_JUDGE_REVIEW_NOT_FOUND, str(exc)) from exc
     except JudgeReviewConflict as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
+        raise ApiError(409, ErrorCode.EVALUATION_JUDGE_REVIEW_CONFLICT, str(exc)) from exc
 
 
 async def validate_run_agent(agent_id: str) -> None:
@@ -1082,10 +997,12 @@ async def validate_run_agent(agent_id: str) -> None:
     result = await registry.get_agents_by_id([agent_id])
     if result.errors_by_id:
         raise ApiError(
-            503, ErrorCode.SERVICE_UNAVAILABLE, "The agent catalog could not validate the requested evaluation agent."
+            503,
+            ErrorCode.AGENT_REGISTRY_UNAVAILABLE,
+            "The agent catalog could not validate the requested evaluation agent.",
         )
     if result.agents_by_id.get(agent_id) is None:
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Evaluation agent was not found: {agent_id}")
+        raise ApiError(404, ErrorCode.AGENT_NOT_FOUND, f"Evaluation agent was not found: {agent_id}")
 
 
 async def evaluation_judge_config(
@@ -1097,13 +1014,17 @@ async def evaluation_judge_config(
     """
     judge = await get_agent_registry().get_agent_by_name(EVALUATION_JUDGE_AGENT_NAME)
     if judge is None:
-        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "The evaluation judge agent is not available.")
+        raise ApiError(503, ErrorCode.EVALUATION_JUDGE_UNAVAILABLE, "The evaluation judge agent is not available.")
     judge_agent_id = getattr(judge, "_db_agent_id", None)
     judge_config = getattr(judge, "config", None)
     judge_llm_config = getattr(judge_config, "llm_config", None)
     judge_model_id = judge_llm_config.get("model") if isinstance(judge_llm_config, dict) else None
     if not isinstance(judge_agent_id, str) or not judge_agent_id or judge_agent_id != judge_agent_id.strip():
-        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "The evaluation judge agent has invalid persisted identity.")
+        raise ApiError(
+            503,
+            ErrorCode.EVALUATION_JUDGE_IDENTITY_INVALID,
+            "The evaluation judge agent has invalid persisted identity.",
+        )
     if requested is not None:
         return judge_agent_id, EvaluationModelConfig(model_id=requested.model_id, reasoning=requested.reasoning)
     if judge_model_id is None:
@@ -1118,10 +1039,10 @@ async def evaluation_judge_config(
                 )
             ).model
         except TenantModelPolicyError as exc:
-            raise ApiError(422, ErrorCode.REQUEST_INVALID, str(exc)) from exc
+            raise ApiError(422, ErrorCode.TENANT_MODEL_POLICY_VIOLATION, str(exc)) from exc
     if not isinstance(judge_model_id, str) or not judge_model_id or judge_model_id != judge_model_id.strip():
         raise ApiError(
-            503, ErrorCode.SERVICE_UNAVAILABLE, "The evaluation judge agent has an invalid configured model."
+            503, ErrorCode.EVALUATION_JUDGE_MODEL_INVALID, "The evaluation judge agent has an invalid configured model."
         )
     configured_reasoning = agent_turn_reasoning(
         judge_llm_config if isinstance(judge_llm_config, dict) else {}, judge_model_id
@@ -1173,7 +1094,7 @@ async def require_runnable_evaluation_models(
         }
         raise ApiError(
             422,
-            ErrorCode.REQUEST_INVALID,
+            ErrorCode.EVALUATION_MODELS_UNAVAILABLE,
             legacy_detail_message(error_detail),
             error_detail,
             legacy_detail=error_detail,
@@ -1182,7 +1103,7 @@ async def require_runnable_evaluation_models(
         if (reason := await unavailable_reason(model_id, judge=True)) is not None:
             raise ApiError(
                 422,
-                ErrorCode.REQUEST_INVALID,
+                ErrorCode.EVALUATION_JUDGE_MODEL_UNAVAILABLE,
                 f"The evaluation judge model '{model_id}' cannot run for this tenant: {reason}",
             )
 
@@ -1197,7 +1118,11 @@ def require_recorded_model_in_catalog(model_id: str) -> None:
         "models": [{"model_id": model_id, "reason": reason}],
     }
     raise ApiError(
-        422, ErrorCode.REQUEST_INVALID, legacy_detail_message(error_detail), error_detail, legacy_detail=error_detail
+        422,
+        ErrorCode.EVALUATION_MODELS_UNAVAILABLE,
+        legacy_detail_message(error_detail),
+        error_detail,
+        legacy_detail=error_detail,
     )
 
 
@@ -2125,7 +2050,11 @@ async def get_evaluation_question_set(
         return evaluation_question_set_response(packaged_question_set)
     question_set = await EvaluationRunService.get_question_set(question_set_id=question_set_id)
     if question_set is None:
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Evaluation question set '{question_set_id}' was not found")
+        raise ApiError(
+            404,
+            ErrorCode.EVALUATION_QUESTION_SET_NOT_FOUND,
+            f"Evaluation question set '{question_set_id}' was not found",
+        )
     return evaluation_question_set_response(question_set)
 
 
@@ -2144,9 +2073,13 @@ async def replace_evaluation_question_set(
             expected_updated_at=request.expected_updated_at,
         )
     except EvaluationQuestionSetConflictError as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
+        raise ApiError(409, ErrorCode.EVALUATION_QUESTION_SET_CONFLICT, str(exc)) from exc
     if replaced is None:
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Evaluation question set '{question_set_id}' was not found")
+        raise ApiError(
+            404,
+            ErrorCode.EVALUATION_QUESTION_SET_NOT_FOUND,
+            f"Evaluation question set '{question_set_id}' was not found",
+        )
     return evaluation_question_set_response(replaced)
 
 
@@ -2163,17 +2096,23 @@ async def save_evaluation_question_set_item(
             current_user, detail="Tenant admin permission required to copy evaluation questions"
         )
     if cast(datetime, current.updated_at) != request.expected_updated_at:
-        raise ApiError(409, ErrorCode.CONFLICT, "The question set changed. Reload it before saving.")
+        raise ApiError(
+            409, ErrorCode.EVALUATION_QUESTION_SET_CONFLICT, "The question set changed. Reload it before saving."
+        )
     saved = next((item for item in current.questions if item.id == item_id), None)
     if (saved is None) != request.create:
-        raise ApiError(409, ErrorCode.CONFLICT, "The question is no longer at the expected saved version.")
+        raise ApiError(
+            409,
+            ErrorCode.EVALUATION_QUESTION_VERSION_CONFLICT,
+            "The question is no longer at the expected saved version.",
+        )
     environment = request.question.eval_environment
     if (
         environment is not None
         and (saved is None or environment != saved.eval_environment)
         and eval_environment_registry.get(environment) is None
     ):
-        raise ApiError(422, ErrorCode.REQUEST_INVALID, "Choose a registered evaluation environment.")
+        raise ApiError(422, ErrorCode.EVALUATION_ENVIRONMENT_INVALID, "Choose a registered evaluation environment.")
     if saved is None or saved.tool_mocks != [mock.model_dump(mode="json") for mock in request.question.tool_mocks]:
         await validate_question_tool_mocks([request.question])
     try:
@@ -2188,13 +2127,17 @@ async def save_evaluation_question_set_item(
             ),
         )
     except ConversationAccessDenied as exc:
-        raise ApiError(404, ErrorCode.NOT_FOUND, "Source conversation not found") from exc
+        raise ApiError(404, ErrorCode.CONVERSATION_NOT_FOUND, "Source conversation not found") from exc
     except DatasetSourceChanged as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
+        raise ApiError(409, ErrorCode.EVALUATION_SOURCE_CHANGED, str(exc)) from exc
     except EvaluationQuestionSetConflictError as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
+        raise ApiError(409, ErrorCode.EVALUATION_QUESTION_SET_CONFLICT, str(exc)) from exc
     if result is None:
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Evaluation question set '{question_set_id}' was not found")
+        raise ApiError(
+            404,
+            ErrorCode.EVALUATION_QUESTION_SET_NOT_FOUND,
+            f"Evaluation question set '{question_set_id}' was not found",
+        )
     return evaluation_question_set_response(result)
 
 
@@ -2206,7 +2149,11 @@ async def delete_evaluation_question_set(
     await require_question_set_editor(question_set_id, current_user)
     deleted = await EvaluationRunService.delete_question_set(question_set_id=question_set_id)
     if not deleted:
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Evaluation question set '{question_set_id}' was not found")
+        raise ApiError(
+            404,
+            ErrorCode.EVALUATION_QUESTION_SET_NOT_FOUND,
+            f"Evaluation question set '{question_set_id}' was not found",
+        )
     return Response(status_code=204)
 
 
@@ -2219,7 +2166,9 @@ async def create_evaluation_run(
 ) -> EvaluationRunResponse:
     """Queue every question against the selected agent with each model override."""
     if idempotency_key != idempotency_key.strip():
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "Idempotency-Key must not include surrounding whitespace")
+        raise ApiError(
+            400, ErrorCode.EVALUATION_REQUEST_KEY_INVALID, "Idempotency-Key must not include surrounding whitespace"
+        )
     current_user = await get_execution_principal(http_request, current_user)
     await validate_run_agent(request.agent_id)
     snapshot_questions = await run_again_questions(request)
@@ -2251,14 +2200,20 @@ async def create_evaluation_run(
             idempotency_key=idempotency_key,
         )
     except EvaluationQuestionSetNotFoundError as exc:
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Evaluation question set '{exc.args[0]}' was not found") from exc
+        raise ApiError(
+            404, ErrorCode.EVALUATION_QUESTION_SET_NOT_FOUND, f"Evaluation question set '{exc.args[0]}' was not found"
+        ) from exc
     except EvalEnvironmentError as exc:
         error_detail = {"code": "eval_environment_unavailable", "message": str(exc)}
         raise ApiError(
-            409, ErrorCode.CONFLICT, legacy_detail_message(error_detail), error_detail, legacy_detail=error_detail
+            409,
+            ErrorCode.EVAL_ENVIRONMENT_UNAVAILABLE,
+            legacy_detail_message(error_detail),
+            error_detail,
+            legacy_detail=error_detail,
         ) from exc
     except ValueError as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
+        raise ApiError(409, ErrorCode.EVALUATION_RUN_REQUEST_INVALID, str(exc)) from exc
     run = await EvaluationRunService.get_run(run_id=run_id)
     if run is None:
         raise RuntimeError(f"Evaluation run '{run_id}' disappeared after queueing")
@@ -2298,14 +2253,20 @@ async def preflight_evaluation_run(
             else await EvaluationRunService.count_questions(question_set_ids=request.question_set_ids)
         )
     except EvaluationQuestionSetNotFoundError as exc:
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Evaluation question set '{exc.args[0]}' was not found") from exc
+        raise ApiError(
+            404, ErrorCode.EVALUATION_QUESTION_SET_NOT_FOUND, f"Evaluation question set '{exc.args[0]}' was not found"
+        ) from exc
     except EvalEnvironmentError as exc:
         error_detail = {"code": "eval_environment_unavailable", "message": str(exc)}
         raise ApiError(
-            409, ErrorCode.CONFLICT, legacy_detail_message(error_detail), error_detail, legacy_detail=error_detail
+            409,
+            ErrorCode.EVAL_ENVIRONMENT_UNAVAILABLE,
+            legacy_detail_message(error_detail),
+            error_detail,
+            legacy_detail=error_detail,
         ) from exc
     except ValueError as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
+        raise ApiError(409, ErrorCode.EVALUATION_RUN_REQUEST_INVALID, str(exc)) from exc
     slots = question_count * len(request.candidates) * request.trials_per_question
     return EvaluationRunPreflightResponse(
         candidate_slots=slots,
@@ -2396,7 +2357,7 @@ async def _cancel_evaluation_run_for_user(run_id: str, current_user: Authenticat
     try:
         conversation_ids = await EvaluationRunService.cancel_run(run_id=run_id)
     except ValueError as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
+        raise ApiError(409, ErrorCode.EVALUATION_CANCEL_CONFLICT, str(exc)) from exc
     await bounded_gather(
         *(
             cancel_evaluation_chat(conversation_id, tenant=current_user.tenant_name)
@@ -2442,7 +2403,9 @@ async def rerun_failed_evaluation_attempts(
     """
     run = await require_tenant_evaluation_run(run_id, current_user, allow_skill_preview=False)
     if idempotency_key != idempotency_key.strip():
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "Idempotency-Key must not include surrounding whitespace")
+        raise ApiError(
+            400, ErrorCode.EVALUATION_REQUEST_KEY_INVALID, "Idempotency-Key must not include surrounding whitespace"
+        )
     current_user = await get_execution_principal(http_request, current_user)
 
     async def admit(sources: list[Any]) -> None:
@@ -2462,7 +2425,7 @@ async def rerun_failed_evaluation_attempts(
             idempotency_key=idempotency_key,
         )
     except ValueError as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
+        raise ApiError(409, ErrorCode.EVALUATION_RERUN_CONFLICT, str(exc)) from exc
     return EvaluationBulkActionResponse(
         run_id=run_id, kind="rerun_failed", count=len(attempt_ids), attempt_ids=attempt_ids
     )
@@ -2498,7 +2461,9 @@ async def rejudge_evaluation_attempts(
     """
     run = await require_tenant_evaluation_run(run_id, current_user, allow_skill_preview=False)
     if idempotency_key != idempotency_key.strip():
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "Idempotency-Key must not include surrounding whitespace")
+        raise ApiError(
+            400, ErrorCode.EVALUATION_REQUEST_KEY_INVALID, "Idempotency-Key must not include surrounding whitespace"
+        )
     current_user = await get_execution_principal(http_request, current_user)
     judge = _rejudge_config(run, request)
 
@@ -2523,7 +2488,7 @@ async def rejudge_evaluation_attempts(
             idempotency_key=idempotency_key,
         )
     except ValueError as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
+        raise ApiError(409, ErrorCode.EVALUATION_REJUDGE_CONFLICT, str(exc)) from exc
     return EvaluationBulkActionResponse(
         run_id=run_id, kind="rejudge", count=len(judge_attempt_ids), attempt_ids=judge_attempt_ids
     )
@@ -2541,14 +2506,18 @@ async def rerun_evaluation_candidate_attempt(
 ) -> EvaluationRunResponse:
     run = await require_tenant_evaluation_run(run_id, current_user, allow_skill_preview=False)
     if idempotency_key != idempotency_key.strip():
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "Idempotency-Key must not include surrounding whitespace")
+        raise ApiError(
+            400, ErrorCode.EVALUATION_REQUEST_KEY_INVALID, "Idempotency-Key must not include surrounding whitespace"
+        )
     current_user = await get_execution_principal(http_request, current_user)
     source = next(
         (attempt for question in run.questions for attempt in question.candidate_attempts if attempt.id == attempt_id),
         None,
     )
     if source is None:
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Evaluation candidate attempt '{attempt_id}' was not found")
+        raise ApiError(
+            404, ErrorCode.EVALUATION_ATTEMPT_NOT_FOUND, f"Evaluation candidate attempt '{attempt_id}' was not found"
+        )
     await _require_runnable_candidate_reruns(current_user.tenant_name, run, [source], principal=current_user)
     try:
         await EvaluationRunService.rerun_candidate_attempt(
@@ -2558,7 +2527,7 @@ async def rerun_evaluation_candidate_attempt(
             idempotency_key=idempotency_key,
         )
     except ValueError as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
+        raise ApiError(409, ErrorCode.EVALUATION_RERUN_CONFLICT, str(exc)) from exc
     return await evaluation_run_response(await require_tenant_evaluation_run(run_id, current_user))
 
 
@@ -2572,11 +2541,15 @@ async def rerun_evaluation_question(
 ) -> EvaluationRunResponse:
     run = await require_tenant_evaluation_run(run_id, current_user, allow_skill_preview=False)
     if idempotency_key != idempotency_key.strip():
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "Idempotency-Key must not include surrounding whitespace")
+        raise ApiError(
+            400, ErrorCode.EVALUATION_REQUEST_KEY_INVALID, "Idempotency-Key must not include surrounding whitespace"
+        )
     current_user = await get_execution_principal(http_request, current_user)
     question = next((item for item in run.questions if item.id == question_id), None)
     if question is None:
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Evaluation question '{question_id}' was not found")
+        raise ApiError(
+            404, ErrorCode.EVALUATION_QUESTION_NOT_FOUND, f"Evaluation question '{question_id}' was not found"
+        )
     await _require_runnable_candidate_reruns(
         current_user.tenant_name,
         run,
@@ -2591,7 +2564,7 @@ async def rerun_evaluation_question(
             idempotency_key=idempotency_key,
         )
     except ValueError as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
+        raise ApiError(409, ErrorCode.EVALUATION_RERUN_CONFLICT, str(exc)) from exc
     return await evaluation_run_response(await require_tenant_evaluation_run(run_id, current_user))
 
 
@@ -2607,7 +2580,9 @@ async def rerun_evaluation_judge_attempt(
 ) -> EvaluationRunResponse:
     run = await require_tenant_evaluation_run(run_id, current_user, allow_skill_preview=False)
     if idempotency_key != idempotency_key.strip():
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "Idempotency-Key must not include surrounding whitespace")
+        raise ApiError(
+            400, ErrorCode.EVALUATION_REQUEST_KEY_INVALID, "Idempotency-Key must not include surrounding whitespace"
+        )
     current_user = await get_execution_principal(http_request, current_user)
     judge = next(
         (
@@ -2620,7 +2595,11 @@ async def rerun_evaluation_judge_attempt(
         None,
     )
     if judge is None:
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Evaluation judge attempt '{judge_attempt_id}' was not found")
+        raise ApiError(
+            404,
+            ErrorCode.EVALUATION_JUDGE_ATTEMPT_NOT_FOUND,
+            f"Evaluation judge attempt '{judge_attempt_id}' was not found",
+        )
     await require_runnable_evaluation_models(
         current_user.tenant_name,
         principal=current_user,
@@ -2635,7 +2614,7 @@ async def rerun_evaluation_judge_attempt(
             idempotency_key=idempotency_key,
         )
     except ValueError as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
+        raise ApiError(409, ErrorCode.EVALUATION_REJUDGE_CONFLICT, str(exc)) from exc
     return await evaluation_run_response(await require_tenant_evaluation_run(run_id, current_user))
 
 

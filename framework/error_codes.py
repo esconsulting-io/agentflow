@@ -740,6 +740,107 @@ class ErrorCode(StrEnum):
     METHOD_NOT_ALLOWED = "method_not_allowed", "core", "The route does not accept this HTTP method."
     NOT_FOUND = "not_found", "core", "The requested resource does not exist or is not visible to the caller."
     PERMISSION_DENIED = "permission_denied", "core", "The caller is not allowed to perform this operation."
+    EVALUATION_ACTIVE_GOAL_REQUIRED = (auto(), "evals", "The conversation has no agent-active goal to continue.")
+    EVALUATION_CANCEL_CONFLICT = (auto(), "evals", "The evaluation run cannot be cancelled in its current state.")
+    EVALUATION_COMPARISON_INCOMPLETE = (auto(), "evals", "The comparison must finish before selecting a configuration.")
+    EVALUATION_CONFIG_ANSWERS_INCOMPLETE = (auto(), "evals", "The selected configuration must complete every question.")
+    EVALUATION_CONFIG_INCONSISTENT = (auto(), "evals", "The selected answers have inconsistent configurations.")
+    EVALUATION_CONFIG_INVALID = (auto(), "evals", "The evaluation configuration is invalid.")
+    EVALUATION_CONFIG_VERDICTS_INCOMPLETE = (auto(), "evals", "Every selected answer must have a verdict.")
+    EVALUATION_CONTINUATION_COUNT_INVALID = (
+        auto(),
+        "evals",
+        "The evaluation turn requires exactly one active continuation.",
+    )
+    EVALUATION_CONTINUATION_TIMER_MISSING = (
+        auto(),
+        "evals",
+        "The active continuation has no matching persisted timer.",
+    )
+    EVALUATION_CONVERSATION_OWNER_MISMATCH = (
+        auto(),
+        "evals",
+        "The evaluation conversation belongs to a different owner.",
+    )
+    EVALUATION_ENVIRONMENT_INVALID = (auto(), "evals", "The selected evaluation environment is not registered.")
+    EVALUATION_ENVIRONMENT_REQUIRED = (
+        auto(),
+        "evals",
+        "An internal evaluation goal turn requires an evaluation environment.",
+    )
+    EVALUATION_GOAL_START_INCOMPLETE = (auto(), "evals", "The seeded goal has no completed start driver run.")
+    EVALUATION_GOAL_TIMER_UNAVAILABLE = (auto(), "evals", "The goal timer is not due or was claimed concurrently.")
+    EVALUATION_GOAL_TURN_CONFLICT = (
+        auto(),
+        "evals",
+        "The internal evaluation goal turn conflicts with the current goal state.",
+    )
+    EVALUATION_JUDGE_ATTEMPT_NOT_FOUND = (auto(), "evals", "The requested evaluation judge attempt does not exist.")
+    EVALUATION_JUDGE_IDENTITY_INVALID = (auto(), "evals", "The evaluation judge has an invalid persisted identity.")
+    EVALUATION_JUDGE_MODEL_INVALID = (auto(), "evals", "The evaluation judge has an invalid configured model.")
+    EVALUATION_JUDGE_MODEL_UNAVAILABLE = (auto(), "evals", "The requested judge model cannot run for this tenant.")
+    EVALUATION_JUDGE_REVIEW_CONFLICT = (
+        auto(),
+        "evals",
+        "The judge review conflicts with the current evaluation state.",
+    )
+    EVALUATION_JUDGE_REVIEW_NOT_FOUND = (
+        auto(),
+        "evals",
+        "The requested evaluation judge review target does not exist.",
+    )
+    EVALUATION_JUDGE_SETTINGS_CHANGED = (auto(), "evals", "Judge settings changed since the comparison.")
+    EVALUATION_JUDGE_UNAVAILABLE = (auto(), "evals", "The evaluation judge agent is unavailable.")
+    EVALUATION_LAB_REVIEW_REQUIRED = (auto(), "evals", "The agent draft must be reviewed in Lab before promotion.")
+    EVALUATION_MODELS_UNAVAILABLE = (auto(), "evals", "The requested evaluation models cannot run for this tenant.")
+    EVALUATION_QUESTION_NOT_FOUND = (auto(), "evals", "The requested evaluation question does not exist.")
+    EVALUATION_QUESTION_SETS_DUPLICATED = (auto(), "evals", "The evaluation requires distinct question sets.")
+    EVALUATION_QUESTION_SET_CONFLICT = (auto(), "evals", "The evaluation question set changed since it was read.")
+    EVALUATION_QUESTION_SET_NOT_FOUND = (auto(), "evals", "The requested evaluation question set does not exist.")
+    EVALUATION_QUESTION_VERSION_CONFLICT = (
+        auto(),
+        "evals",
+        "The evaluation question is not at its expected saved version.",
+    )
+    EVALUATION_REJUDGE_CONFLICT = (auto(), "evals", "The evaluation answers cannot be rejudged in their current state.")
+    EVALUATION_REQUEST_KEY_INVALID = (
+        auto(),
+        "evals",
+        "The evaluation request key must not contain surrounding whitespace.",
+    )
+    EVALUATION_REQUEST_KEY_RETIRED = (
+        auto(),
+        "evals",
+        "The accepted evaluation was removed and its request key cannot be reused.",
+    )
+    EVALUATION_RERUN_CONFLICT = (auto(), "evals", "The evaluation answers cannot be rerun in their current state.")
+    EVALUATION_RUN_NOT_FOUND = (auto(), "evals", "The requested evaluation run does not exist.")
+    EVALUATION_RUN_REQUEST_INVALID = (auto(), "evals", "The evaluation run request violates its launch constraints.")
+    EVALUATION_SAVED_CONFIG_MISMATCH = (
+        auto(),
+        "evals",
+        "The selected answers do not match the saved agent configuration.",
+    )
+    EVALUATION_SAVED_CONFIG_MISSING = (auto(), "evals", "The evaluation run has no retained agent configuration.")
+    EVALUATION_SEEDED_GOAL_REQUIRED = (auto(), "evals", "The conversation has no seeded goal turn to collect.")
+    EVALUATION_SKILL_PREVIEW_DRAFT_REQUIRED = (
+        auto(),
+        "evals",
+        "Skill previews must be started or recovered from their draft Save panel.",
+    )
+    EVALUATION_SKILL_SAVE_REQUIRED = (
+        auto(),
+        "evals",
+        "The skill draft must be saved before adopting an agent configuration.",
+    )
+    EVALUATION_SOURCE_CHANGED = (auto(), "evals", "The evaluation question's source changed since it was read.")
+    EVALUATION_WORKFLOW_CONTINUATION_REQUIRED = (
+        auto(),
+        "evals",
+        "The evaluation turn requires a workflow-backed continuation.",
+    )
+    EVAL_ENVIRONMENT_UNAVAILABLE = (auto(), "evals", "The evaluation environment is unavailable.")
+
     PERSONAL_SCOPE_REQUIRED = "personal_scope_required", "scopes", "The operation needs a personal scope."
     PLATFORM_CREDENTIAL_UNAVAILABLE = (
         "platform_credential_unavailable",
