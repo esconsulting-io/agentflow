@@ -9,7 +9,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
-from app.api_errors import ApiError, api_error_handler, default_error_code
+from app.api_errors import ApiError, api_error_handler
 from app.endpoints import integrations
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.connections.key_provider import ConnectionSecretDecryptionError
@@ -106,18 +106,20 @@ def _empty_custom_api_catalog(monkeypatch):
     monkeypatch.setattr(service, "list_integrations", AsyncMock(return_value=[]))
 
 
-def _error_message(response) -> str:
-    """The coded body production sends: the status's generic code, the message, and ``detail`` mirroring it."""
+def _error_message(response, expected_code: str) -> str:
+    """The specific code and message with its deprecated detail mirror."""
     body = response.json()
-    assert body["code"] == default_error_code(response.status_code)
+    assert body["code"] == expected_code
+    assert response.headers["X-AgentFlow-Error-Code"] == expected_code
     assert body["detail"] == body["message"]
     return body["message"]
 
 
-def _error_object(response) -> dict:
+def _error_object(response, expected_code: str) -> dict:
     """A coded body whose error carries an object: ``details`` and the deprecated ``detail`` are that object."""
     body = response.json()
-    assert body["code"] == default_error_code(response.status_code)
+    assert body["code"] == expected_code
+    assert response.headers["X-AgentFlow-Error-Code"] == expected_code
     assert body["message"] == body["details"]["message"]
     assert body["detail"] == body["details"]
     return body["details"]
@@ -388,7 +390,7 @@ def test_list_integrations_rejects_non_admin_user():
     response = client.get("/api/v1/integrations")
 
     assert response.status_code == 403
-    assert _error_message(response) == "This endpoint requires a tenant admin principal."
+    assert _error_message(response, "permission_denied") == "This endpoint requires a tenant admin principal."
 
 
 # ---------------------------------------------------------------------------
@@ -655,7 +657,7 @@ def test_create_custom_api_requires_header_for_api_key_auth(monkeypatch):
 
     assert response.status_code == 400
     assert "top-secret" not in response.text
-    assert _error_message(response) == "auth.header_name must be a string"
+    assert _error_message(response, "integration_definition_invalid") == "auth.header_name must be a string"
 
 
 def test_list_integrations_reports_a_key_split_across_sources_as_unconfigured(monkeypatch):
@@ -1035,7 +1037,7 @@ def test_save_rejects_top_level_non_object_json_without_echoing_secret(monkeypat
     )
 
     assert response.status_code == 400
-    assert _error_message(response) == "Request body must be a JSON object."
+    assert _error_message(response, "integration_request_invalid") == "Request body must be a JSON object."
     assert "plaintext-secret" not in response.text
     service.save_integration_credentials.assert_not_called()
 
@@ -1054,7 +1056,10 @@ def test_save_rejects_non_object_credentials_without_echoing_secret(monkeypatch)
     )
 
     assert response.status_code == 400
-    assert _error_message(response) == "credentials must be an object mapping field ids to string values."
+    assert (
+        _error_message(response, "integration_credentials_invalid")
+        == "credentials must be an object mapping field ids to string values."
+    )
     assert "plaintext-secret" not in response.text
     service.save_integration_credentials.assert_not_called()
 
@@ -1073,7 +1078,7 @@ def test_save_rejects_non_string_credential_without_echoing_secret(monkeypatch):
     )
 
     assert response.status_code == 400
-    assert _error_message(response) == "Credential field 'api_key' must be a string."
+    assert _error_message(response, "integration_credentials_invalid") == "Credential field 'api_key' must be a string."
     assert "plaintext-secret" not in response.text
     service.save_integration_credentials.assert_not_called()
 
@@ -1092,7 +1097,7 @@ def test_save_rejects_unknown_top_level_field_without_echoing_secret(monkeypatch
     )
 
     assert response.status_code == 400
-    assert _error_message(response) == "Unsupported request field(s): api_key"
+    assert _error_message(response, "integration_request_invalid") == "Unsupported request field(s): api_key"
     assert "plaintext-secret" not in response.text
     service.save_integration_credentials.assert_not_called()
 
@@ -1111,7 +1116,7 @@ def test_save_redacts_service_error(monkeypatch):
     response = client.put("/api/v1/integrations/perplexity", json={"credentials": {"api_key": "tenant-pplx"}})
 
     assert response.status_code == 400
-    assert _error_message(response) == "provider rejected api_key=[REDACTED]"
+    assert _error_message(response, "integration_credentials_invalid") == "provider rejected api_key=[REDACTED]"
     assert "plaintext-secret" not in response.text
 
 
@@ -1140,7 +1145,7 @@ def test_save_native_integration_rejects_external_key_storage(monkeypatch):
     response = client.put(f"/api/v1/integrations/{_NATIVE_PROVIDER_ID}", json={"credentials": {}})
 
     assert response.status_code == 400
-    assert _error_message(response) == (
+    assert _error_message(response, "integration_credential_update_unsupported") == (
         f"Integration '{_NATIVE_PROVIDER_ID}' does not support credential updates through this endpoint."
     )
     service.save_integration_credentials.assert_not_called()
@@ -1244,7 +1249,17 @@ def test_test_integration_rejects_unsaved_credentials_it_cannot_use(monkeypatch,
     response = client.post(f"/api/v1/integrations/{integration_id}/test", json={"credentials": credentials})
 
     assert response.status_code == 422
-    assert _error_message(response) == detail
+    assert (
+        _error_message(
+            response,
+            (
+                "integration_saved_connection_required"
+                if integration_id == _NATIVE_PROVIDER_ID
+                else "integration_credentials_invalid"
+            ),
+        )
+        == detail
+    )
     assert "unsaved-secret-value" not in response.text
     probe.assert_not_called()
 
@@ -1659,7 +1674,7 @@ def test_test_managed_oauth_uses_only_declared_requester_probe(monkeypatch, mode
         assert response.json() == {"ok": False, "error": "Slack app credentials are not configured."}
     elif mode == "undeclared_managed":
         assert response.status_code == 400
-        assert _error_message(response) == (
+        assert _error_message(response, "integration_test_unsupported") == (
             "Managed OAuth integration 'requester_managed' does not support connection tests."
         )
     else:
@@ -1812,7 +1827,7 @@ def test_install_native_integration_unexpected_failure_returns_safe_500(
     response = client.post(f"/api/v1/integrations/{_NATIVE_PROVIDER_ID}/install")
 
     assert response.status_code == 500
-    assert _error_message(response) == (
+    assert _error_message(response, "native_install_unconfirmed") == (
         "Installation could not be confirmed. Refresh integration status before starting another install."
     )
     assert secret not in response.text
@@ -1836,7 +1851,7 @@ def test_install_native_integration_failure_keeps_safe_response_when_cache_inval
     response = client.post(f"/api/v1/integrations/{_NATIVE_PROVIDER_ID}/install")
 
     assert response.status_code == 500
-    assert _error_message(response) == (
+    assert _error_message(response, "native_install_unconfirmed") == (
         "Installation could not be confirmed. Refresh integration status before starting another install."
     )
     integrations.tool_registry.invalidate_tenant_state.assert_called_once()
@@ -1851,7 +1866,7 @@ def test_install_external_key_integration_rejects_catalog_install(monkeypatch):
     response = client.post("/api/v1/integrations/perplexity/install")
 
     assert response.status_code == 400
-    assert _error_message(response) == (
+    assert _error_message(response, "integration_catalog_install_unsupported") == (
         "Integration 'perplexity' is configured by saving credentials, not catalog install."
     )
 
@@ -1864,7 +1879,10 @@ def test_install_slack_rejects_catalog_install(monkeypatch):
     response = client.post("/api/v1/integrations/slack_agent/install")
 
     assert response.status_code == 400
-    assert _error_message(response) == "Integration 'slack_agent' is managed through its dedicated OAuth endpoints."
+    assert (
+        _error_message(response, "integration_catalog_install_unsupported")
+        == "Integration 'slack_agent' is managed through its dedicated OAuth endpoints."
+    )
 
 
 def test_install_unknown_integration_returns_404(monkeypatch):
@@ -1875,7 +1893,7 @@ def test_install_unknown_integration_returns_404(monkeypatch):
     response = client.post("/api/v1/integrations/not_an_integration/install")
 
     assert response.status_code == 404
-    assert _error_message(response) == "Unknown integration id 'not_an_integration'."
+    assert _error_message(response, "integration_not_found") == "Unknown integration id 'not_an_integration'."
 
 
 # ---------------------------------------------------------------------------
@@ -1913,7 +1931,7 @@ def test_delete_unknown_integration_returns_404(monkeypatch):
     response = client.delete("/api/v1/integrations/nope")
 
     assert response.status_code == 404
-    assert _error_message(response) == "Unknown integration id 'nope'."
+    assert _error_message(response, "integration_not_found") == "Unknown integration id 'nope'."
     service.delete_integration.assert_not_called()
 
 
@@ -1928,7 +1946,7 @@ def test_delete_native_integration_rejects_external_key_storage(monkeypatch):
     response = client.delete(f"/api/v1/integrations/{_NATIVE_PROVIDER_ID}")
 
     assert response.status_code == 400
-    assert _error_message(response) == (
+    assert _error_message(response, "integration_credential_update_unsupported") == (
         f"Integration '{_NATIVE_PROVIDER_ID}' does not support credential updates through this endpoint."
     )
     service.delete_integration.assert_not_called()
@@ -1973,7 +1991,10 @@ def test_only_true_custom_api_revision_conflicts_return_409(
     assert response.status_code == (409 if revision_conflict else 500)
     assert "never-expose-this-secret" not in response.text
     if revision_conflict:
-        assert _error_message(response) == "Integration revision conflict: expected 1, found 2"
+        assert (
+            _error_message(response, "integration_revision_conflict")
+            == "Integration revision conflict: expected 1, found 2"
+        )
     call = getattr(service, service_method).await_args.kwargs
     assert call["actor_principal_kind"] == "human"
 
@@ -2015,13 +2036,13 @@ def test_native_install_audit_errors_distinguish_unstarted_from_possibly_committ
     response = TestClient(app).post(f"/api/v1/integrations/{_NATIVE_PROVIDER_ID}/install")
     assert response.status_code == 503
     if intent_failed:
-        assert _error_object(response) == {
+        assert _error_object(response, "native_install_not_started") == {
             "error": "native_install_not_started",
             "message": "The install was not started because its audit record could not be written. Try again.",
         }
         invalidation.assert_not_awaited()
     else:
-        assert _error_object(response) == {
+        assert _error_object(response, "native_install_unconfirmed") == {
             "message": ("Installation may have completed. Refresh integration status before starting another install."),
             "operation_id": operation_id,
             "error": "native_install_unconfirmed",

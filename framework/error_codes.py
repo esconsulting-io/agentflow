@@ -8,7 +8,7 @@ released; add a member instead. Extensions register their own namespaced codes w
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import StrEnum
+from enum import StrEnum, auto
 import re
 
 
@@ -316,6 +316,74 @@ class ErrorCode(StrEnum):
         "integrations",
         "Example message: The integration is still unavailable. Retry later.",
     )
+    INTEGRATION_CACHE_INVALIDATION_FAILED = (
+        auto(),
+        "integrations",
+        "The integration mutation committed but cache invalidation failed.",
+    )
+    INTEGRATION_CATALOG_INSTALL_UNSUPPORTED = (
+        auto(),
+        "integrations",
+        "The integration must be configured through its credential or OAuth endpoints.",
+    )
+    INTEGRATION_CODE_MANAGED = (
+        auto(),
+        "integrations",
+        "The first-party integration definition and operations are code-managed.",
+    )
+    INTEGRATION_CREDENTIALS_INVALID = (
+        auto(),
+        "integrations",
+        "The integration credentials do not satisfy the provider's field requirements.",
+    )
+    INTEGRATION_CREDENTIAL_UPDATE_UNSUPPORTED = (
+        auto(),
+        "integrations",
+        "The integration does not support credential updates through this endpoint.",
+    )
+    INTEGRATION_DEFINITION_INVALID = (auto(), "integrations", "The custom API integration definition is invalid.")
+    INTEGRATION_DELETE_INVALID = (
+        auto(),
+        "integrations",
+        "The custom integration cannot be deleted with the supplied request.",
+    )
+    INTEGRATION_INSTALL_INVALID = (auto(), "integrations", "The integration installation request is invalid.")
+    INTEGRATION_INSTALL_UNAVAILABLE = (
+        auto(),
+        "integrations",
+        "The integration is unavailable for catalog installation.",
+    )
+    INTEGRATION_NAME_TAKEN = (
+        auto(),
+        "integrations",
+        "An integration with this slug or generated tool name already exists.",
+    )
+    INTEGRATION_OPERATIONS_INVALID = (auto(), "integrations", "The custom integration operations are invalid.")
+    INTEGRATION_REQUEST_INVALID = (
+        auto(),
+        "integrations",
+        "The integration request body has an invalid JSON shape or unsupported fields.",
+    )
+    INTEGRATION_REVISION_CONFLICT = (auto(), "integrations", "The integration definition changed since it was read.")
+    INTEGRATION_SAVED_CONNECTION_REQUIRED = (
+        auto(),
+        "integrations",
+        "The integration test requires its saved connection and cannot accept supplied credentials.",
+    )
+    INTEGRATION_STATUS_UNAVAILABLE = (auto(), "integrations", "The integration status could not be resolved.")
+    INTEGRATION_TEST_INVALID = (auto(), "integrations", "The integration connection test request is invalid.")
+    INTEGRATION_TEST_UNSUPPORTED = (auto(), "integrations", "The integration does not support connection tests.")
+    NATIVE_INSTALL_NOT_STARTED = (
+        auto(),
+        "integrations",
+        "The install was not started because its audit record could not be written.",
+    )
+    NATIVE_INSTALL_UNCONFIRMED = (
+        auto(),
+        "integrations",
+        "Installation may have completed; refresh status before starting another install.",
+    )
+
     INTEGRATION_NOT_FOUND = "integration_not_found", "integrations", "Example message: Integration was not found."
     INTEGRATION_NOT_INSTALLED = (
         "integration_not_installed",

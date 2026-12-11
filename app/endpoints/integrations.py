@@ -311,25 +311,35 @@ class CustomApiOperationsReplaceRequest(BaseModel):
 def _validate_save_integration_payload(payload: Any) -> dict[str, str]:
     """Validate the secret-bearing save body without echoing rejected values."""
     if not isinstance(payload, dict):
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "Request body must be a JSON object.")
+        raise ApiError(400, ErrorCode.INTEGRATION_REQUEST_INVALID, "Request body must be a JSON object.")
 
     extra_fields = sorted(set(payload) - {"credentials"})
     if extra_fields:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, f"Unsupported request field(s): {', '.join(extra_fields)}")
+        raise ApiError(
+            400, ErrorCode.INTEGRATION_REQUEST_INVALID, f"Unsupported request field(s): {', '.join(extra_fields)}"
+        )
 
     if "credentials" not in payload:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "Request body requires credentials.")
+        raise ApiError(400, ErrorCode.INTEGRATION_CREDENTIALS_INVALID, "Request body requires credentials.")
 
     raw_credentials = payload["credentials"]
     if not isinstance(raw_credentials, dict):
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "credentials must be an object mapping field ids to string values.")
+        raise ApiError(
+            400,
+            ErrorCode.INTEGRATION_CREDENTIALS_INVALID,
+            "credentials must be an object mapping field ids to string values.",
+        )
 
     credentials: dict[str, str] = {}
     for field_id, raw_value in raw_credentials.items():
         if not isinstance(field_id, str) or not field_id:
-            raise ApiError(400, ErrorCode.BAD_REQUEST, "Credential field ids must be non-empty strings.")
+            raise ApiError(
+                400, ErrorCode.INTEGRATION_CREDENTIALS_INVALID, "Credential field ids must be non-empty strings."
+            )
         if not isinstance(raw_value, str):
-            raise ApiError(400, ErrorCode.BAD_REQUEST, f"Credential field {field_id!r} must be a string.")
+            raise ApiError(
+                400, ErrorCode.INTEGRATION_CREDENTIALS_INVALID, f"Credential field {field_id!r} must be a string."
+            )
         credentials[field_id] = raw_value
     return credentials
 
@@ -598,7 +608,7 @@ def _custom_integration_response(record: CustomApiIntegrationRecord) -> Integrat
 def _require_known_integration(integration_id: str) -> IntegrationManifest:
     spec = INTEGRATION_SPECS.get(integration_id)
     if spec is None:
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Unknown integration id {integration_id!r}.")
+        raise ApiError(404, ErrorCode.INTEGRATION_NOT_FOUND, f"Unknown integration id {integration_id!r}.")
     return spec
 
 
@@ -607,7 +617,7 @@ def _require_external_api_key_integration(integration_id: str) -> IntegrationMan
     if not spec.uses_external_api_keys:
         raise ApiError(
             400,
-            ErrorCode.BAD_REQUEST,
+            ErrorCode.INTEGRATION_CREDENTIAL_UPDATE_UNSUPPORTED,
             f"Integration {integration_id!r} does not support credential updates through this endpoint.",
         )
     return spec
@@ -621,7 +631,9 @@ async def _integration_status_or_404(tenant_id: str, integration_id: str) -> Int
             return status
     # ``list_integration_statuses`` always returns a row per spec; a miss here
     # means the spec drifted from the service and must surface, not 404.
-    raise ApiError(500, ErrorCode.SERVER_ERROR, f"Integration {integration_id!r} status could not be resolved.")
+    raise ApiError(
+        500, ErrorCode.INTEGRATION_STATUS_UNAVAILABLE, f"Integration {integration_id!r} status could not be resolved."
+    )
 
 
 async def _native_states_for_statuses(
@@ -697,7 +709,7 @@ async def _test_managed_oauth_integration(
     if spec.provider_id != "slack_agent":
         raise ApiError(
             400,
-            ErrorCode.BAD_REQUEST,
+            ErrorCode.INTEGRATION_TEST_UNSUPPORTED,
             f"Managed OAuth integration {spec.provider_id!r} does not support connection tests.",
         )
 
@@ -752,7 +764,9 @@ async def _invalidate_integration_caches(operation: str) -> None:
             exc_info=True,
         )
         raise ApiError(
-            500, ErrorCode.SERVER_ERROR, "Integration mutation committed but cache invalidation failed"
+            500,
+            ErrorCode.INTEGRATION_CACHE_INVALIDATION_FAILED,
+            "Integration mutation committed but cache invalidation failed",
         ) from exc
 
 
@@ -817,12 +831,14 @@ async def create_custom_api_integration(
             actor_principal_kind=current_user.principal_kind,
         )
     except (TypeError, ValueError) as exc:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, redact_text(str(exc))) from exc
+        raise ApiError(400, ErrorCode.INTEGRATION_DEFINITION_INVALID, redact_text(str(exc))) from exc
     except ConstraintViolation as exc:
         if sqlstate(exc) != PG_UNIQUE_VIOLATION:
             raise
         raise ApiError(
-            409, ErrorCode.CONFLICT, "A custom API integration with this slug or generated tool name already exists."
+            409,
+            ErrorCode.INTEGRATION_NAME_TAKEN,
+            "A custom API integration with this slug or generated tool name already exists.",
         ) from exc
     await _invalidate_integration_caches("custom API integration create")
     return _custom_integration_response(record)
@@ -839,10 +855,10 @@ async def get_integration(
     await set_request_tool_context(current_user=current_user, credentials=credentials)
     if integration_id not in INTEGRATION_SPECS:
         if not _is_custom_integration_id(integration_id):
-            raise ApiError(404, ErrorCode.NOT_FOUND, f"Unknown integration id {integration_id!r}.")
+            raise ApiError(404, ErrorCode.INTEGRATION_NOT_FOUND, f"Unknown integration id {integration_id!r}.")
         custom = await get_custom_api_integration_service().get_integration(current_user.tenant_name, integration_id)
         if custom is None:
-            raise ApiError(404, ErrorCode.NOT_FOUND, f"Unknown integration id {integration_id!r}.")
+            raise ApiError(404, ErrorCode.INTEGRATION_NOT_FOUND, f"Unknown integration id {integration_id!r}.")
         return _custom_integration_response(custom)
     status = await _integration_status_or_404(current_user.tenant_name, integration_id)
     native_state = None
@@ -870,14 +886,16 @@ async def save_integration(
     try:
         payload = await request.json()
     except ValueError as exc:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "Request body must be valid JSON.") from exc
+        raise ApiError(400, ErrorCode.INTEGRATION_REQUEST_INVALID, "Request body must be valid JSON.") from exc
     credentials = _validate_save_integration_payload(payload)
 
     if integration_id not in INTEGRATION_SPECS:
         if not _is_custom_integration_id(integration_id):
-            raise ApiError(404, ErrorCode.NOT_FOUND, f"Unknown integration id {integration_id!r}.")
+            raise ApiError(404, ErrorCode.INTEGRATION_NOT_FOUND, f"Unknown integration id {integration_id!r}.")
         if set(credentials) != {"api_key"}:
-            raise ApiError(400, ErrorCode.BAD_REQUEST, "Custom API credentials must contain exactly api_key.")
+            raise ApiError(
+                400, ErrorCode.INTEGRATION_CREDENTIALS_INVALID, "Custom API credentials must contain exactly api_key."
+            )
         try:
             saved = await get_custom_api_integration_service().save_api_key(
                 tenant_id=current_user.tenant_name,
@@ -887,15 +905,15 @@ async def save_integration(
                 actor_principal_kind=current_user.principal_kind,
             )
         except ValueError as exc:
-            raise ApiError(400, ErrorCode.BAD_REQUEST, redact_text(str(exc))) from exc
+            raise ApiError(400, ErrorCode.INTEGRATION_CREDENTIALS_INVALID, redact_text(str(exc))) from exc
         if not saved:
-            raise ApiError(404, ErrorCode.NOT_FOUND, f"Unknown integration id {integration_id!r}.")
+            raise ApiError(404, ErrorCode.INTEGRATION_NOT_FOUND, f"Unknown integration id {integration_id!r}.")
         await invalidate_agent_runtime_cache(
             "custom API credential save", registry_factory=get_agent_registry, raise_on_failure=False
         )
         custom = await get_custom_api_integration_service().get_integration(current_user.tenant_name, integration_id)
         if custom is None:
-            raise ApiError(404, ErrorCode.NOT_FOUND, f"Unknown integration id {integration_id!r}.")
+            raise ApiError(404, ErrorCode.INTEGRATION_NOT_FOUND, f"Unknown integration id {integration_id!r}.")
         return _custom_integration_response(custom)
 
     spec = _require_external_api_key_integration(integration_id)
@@ -906,7 +924,7 @@ async def save_integration(
         allowed = ", ".join(sorted(valid_field_ids))
         raise ApiError(
             400,
-            ErrorCode.BAD_REQUEST,
+            ErrorCode.INTEGRATION_CREDENTIALS_INVALID,
             f"Integration {integration_id!r} has no field(s) {unknown}. Allowed fields: {allowed}",
         )
 
@@ -926,13 +944,13 @@ async def save_integration(
     if missing:
         raise ApiError(
             400,
-            ErrorCode.BAD_REQUEST,
+            ErrorCode.INTEGRATION_CREDENTIALS_INVALID,
             f"Integration {integration_id!r} requires non-empty value(s) for: {', '.join(sorted(missing))}",
         )
     if blank:
         raise ApiError(
             400,
-            ErrorCode.BAD_REQUEST,
+            ErrorCode.INTEGRATION_CREDENTIALS_INVALID,
             f"Integration {integration_id!r} received empty value(s) for: {', '.join(sorted(blank))}",
         )
 
@@ -947,7 +965,7 @@ async def save_integration(
             )
             await session.commit()
     except ValueError as exc:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, redact_text(str(exc))) from exc
+        raise ApiError(400, ErrorCode.INTEGRATION_CREDENTIALS_INVALID, redact_text(str(exc))) from exc
 
     await invalidate_agent_runtime_cache(
         "integration credential save",
@@ -970,15 +988,15 @@ async def _unsaved_test_credentials(request: Request, integration_id: str) -> di
     try:
         payload = json.loads(body)
     except ValueError as exc:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "Request body must be valid JSON.") from exc
+        raise ApiError(400, ErrorCode.INTEGRATION_REQUEST_INVALID, "Request body must be valid JSON.") from exc
     credentials = _validate_save_integration_payload(payload)
     spec = INTEGRATION_SPECS.get(integration_id)
     if spec is None and not _is_custom_integration_id(integration_id):
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Unknown integration id {integration_id!r}.")
+        raise ApiError(404, ErrorCode.INTEGRATION_NOT_FOUND, f"Unknown integration id {integration_id!r}.")
     if spec is None or not spec.uses_external_api_keys:
         raise ApiError(
             422,
-            ErrorCode.REQUEST_INVALID,
+            ErrorCode.INTEGRATION_SAVED_CONNECTION_REQUIRED,
             f"Integration {integration_id!r} tests its saved connection only and does not accept credentials.",
         )
     field_ids = {field.field_id for field in spec.fields}
@@ -986,14 +1004,14 @@ async def _unsaved_test_credentials(request: Request, integration_id: str) -> di
     if unknown:
         raise ApiError(
             422,
-            ErrorCode.REQUEST_INVALID,
+            ErrorCode.INTEGRATION_CREDENTIALS_INVALID,
             f"Integration {integration_id!r} has no field(s) {unknown}. Allowed fields: {', '.join(sorted(field_ids))}",
         )
     blank = sorted(field_id for field_id, value in credentials.items() if not value.strip())
     if blank:
         raise ApiError(
             422,
-            ErrorCode.REQUEST_INVALID,
+            ErrorCode.INTEGRATION_CREDENTIALS_INVALID,
             f"Integration {integration_id!r} received empty value(s) for: {', '.join(blank)}",
         )
     return credentials
@@ -1027,10 +1045,10 @@ async def test_integration(
     unsaved_credentials = await _unsaved_test_credentials(request, integration_id)
     if integration_id not in INTEGRATION_SPECS:
         if not _is_custom_integration_id(integration_id):
-            raise ApiError(404, ErrorCode.NOT_FOUND, f"Unknown integration id {integration_id!r}.")
+            raise ApiError(404, ErrorCode.INTEGRATION_NOT_FOUND, f"Unknown integration id {integration_id!r}.")
         custom = await get_custom_api_integration_service().get_integration(current_user.tenant_name, integration_id)
         if custom is None:
-            raise ApiError(404, ErrorCode.NOT_FOUND, f"Unknown integration id {integration_id!r}.")
+            raise ApiError(404, ErrorCode.INTEGRATION_NOT_FOUND, f"Unknown integration id {integration_id!r}.")
 
         ok, error = await test_custom_api_connection(current_user.tenant_name, integration_id)
         async with _tenant_session(current_user.tenant_name) as session:
@@ -1046,7 +1064,7 @@ async def test_integration(
             result = await get_native_integration_provisioning_service().test_connection(integration_id, tenant_id)
             return IntegrationTestResponse(ok=result.ok, error=result.error)
         except ValueError as exc:
-            raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
+            raise ApiError(400, ErrorCode.INTEGRATION_TEST_INVALID, str(exc)) from exc
     if _uses_managed_oauth_installation(spec):
         return await _test_managed_oauth_integration(spec, tenant_id)
 
@@ -1159,17 +1177,19 @@ async def install_integration(
     if spec.uses_external_api_keys:
         raise ApiError(
             400,
-            ErrorCode.BAD_REQUEST,
+            ErrorCode.INTEGRATION_CATALOG_INSTALL_UNSUPPORTED,
             f"Integration {integration_id!r} is configured by saving credentials, not catalog install.",
         )
     if not _uses_native_provisioning(spec):
         raise ApiError(
             400,
-            ErrorCode.BAD_REQUEST,
+            ErrorCode.INTEGRATION_CATALOG_INSTALL_UNSUPPORTED,
             f"Integration {integration_id!r} is managed through its dedicated OAuth endpoints.",
         )
     if any(not is_tool_exposed_in_catalog(binding["tool_name"]) for binding in spec.tool_bindings_to_dicts()):
-        raise ApiError(409, ErrorCode.CONFLICT, "Integration is unavailable for catalog installation.")
+        raise ApiError(
+            409, ErrorCode.INTEGRATION_INSTALL_UNAVAILABLE, "Integration is unavailable for catalog installation."
+        )
     try:
         result = await get_native_integration_provisioning_service().install(
             integration_id, current_user.tenant_name, audit_principal=current_user
@@ -1187,7 +1207,7 @@ async def install_integration(
         }
         raise ApiError(
             503,
-            ErrorCode.SERVICE_UNAVAILABLE,
+            ErrorCode.NATIVE_INSTALL_NOT_STARTED,
             legacy_detail_message(error_detail),
             error_detail,
             legacy_detail=error_detail,
@@ -1201,13 +1221,13 @@ async def install_integration(
         }
         raise ApiError(
             503,
-            ErrorCode.SERVICE_UNAVAILABLE,
+            ErrorCode.NATIVE_INSTALL_UNCONFIRMED,
             legacy_detail_message(error_detail),
             error_detail,
             legacy_detail=error_detail,
         ) from exc
     except ValueError as exc:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, redact_text(str(exc))) from exc
+        raise ApiError(400, ErrorCode.INTEGRATION_INSTALL_INVALID, redact_text(str(exc))) from exc
     except Exception as exc:  # noqa: BLE001 - native install failures must not expose raw backend details
         await _invalidate_integration_caches_best_effort("failed native integration install")
         logger.error(
@@ -1218,7 +1238,7 @@ async def install_integration(
         )
         raise ApiError(
             500,
-            ErrorCode.SERVER_ERROR,
+            ErrorCode.NATIVE_INSTALL_UNCONFIRMED,
             "Installation could not be confirmed. Refresh integration status before starting another install.",
         ) from exc
     await _invalidate_integration_caches("native integration install")
@@ -1255,9 +1275,9 @@ async def update_custom_api_integration(
 ) -> IntegrationResponse:
     """Update mutable custom API metadata with optimistic concurrency."""
     if integration_id in INTEGRATION_SPECS:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "First-party integration definitions are code-managed.")
+        raise ApiError(400, ErrorCode.INTEGRATION_CODE_MANAGED, "First-party integration definitions are code-managed.")
     if not _is_custom_integration_id(integration_id):
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Unknown integration id {integration_id!r}.")
+        raise ApiError(404, ErrorCode.INTEGRATION_NOT_FOUND, f"Unknown integration id {integration_id!r}.")
     try:
         record = await get_custom_api_integration_service().update_integration(
             tenant_id=current_user.tenant_name,
@@ -1272,11 +1292,11 @@ async def update_custom_api_integration(
             **cast(dict[str, Any], {"test_path": payload.test_path} if "test_path" in payload.model_fields_set else {}),
         )
     except CustomApiRevisionConflict as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, redact_text(str(exc))) from exc
+        raise ApiError(409, ErrorCode.INTEGRATION_REVISION_CONFLICT, redact_text(str(exc))) from exc
     except (ValueError, TypeError) as exc:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, redact_text(str(exc))) from exc
+        raise ApiError(400, ErrorCode.INTEGRATION_DEFINITION_INVALID, redact_text(str(exc))) from exc
     if record is None:
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Unknown integration id {integration_id!r}.")
+        raise ApiError(404, ErrorCode.INTEGRATION_NOT_FOUND, f"Unknown integration id {integration_id!r}.")
     await _invalidate_integration_caches("custom API integration update")
     return _custom_integration_response(record)
 
@@ -1289,9 +1309,9 @@ async def replace_custom_api_operations(
 ) -> IntegrationResponse:
     """Atomically replace reviewed operations while preserving stable tool rows."""
     if integration_id in INTEGRATION_SPECS:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "First-party integration operations are code-managed.")
+        raise ApiError(400, ErrorCode.INTEGRATION_CODE_MANAGED, "First-party integration operations are code-managed.")
     if not _is_custom_integration_id(integration_id):
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Unknown integration id {integration_id!r}.")
+        raise ApiError(404, ErrorCode.INTEGRATION_NOT_FOUND, f"Unknown integration id {integration_id!r}.")
     try:
         record = await get_custom_api_integration_service().replace_operations(
             tenant_id=current_user.tenant_name,
@@ -1303,11 +1323,11 @@ async def replace_custom_api_operations(
             actor_principal_kind=current_user.principal_kind,
         )
     except CustomApiRevisionConflict as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, redact_text(str(exc))) from exc
+        raise ApiError(409, ErrorCode.INTEGRATION_REVISION_CONFLICT, redact_text(str(exc))) from exc
     except (ValueError, TypeError) as exc:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, redact_text(str(exc))) from exc
+        raise ApiError(400, ErrorCode.INTEGRATION_OPERATIONS_INVALID, redact_text(str(exc))) from exc
     if record is None:
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Unknown integration id {integration_id!r}.")
+        raise ApiError(404, ErrorCode.INTEGRATION_NOT_FOUND, f"Unknown integration id {integration_id!r}.")
     await _invalidate_integration_caches("custom API operations replace")
     return _custom_integration_response(record)
 
@@ -1320,7 +1340,7 @@ async def delete_integration(
     """Delete the workspace's own key for an integration; the platform key, if offered, becomes the default."""
     if integration_id not in INTEGRATION_SPECS:
         if not _is_custom_integration_id(integration_id):
-            raise ApiError(404, ErrorCode.NOT_FOUND, f"Unknown integration id {integration_id!r}.")
+            raise ApiError(404, ErrorCode.INTEGRATION_NOT_FOUND, f"Unknown integration id {integration_id!r}.")
         try:
             deleted = await get_custom_api_integration_service().delete_integration(
                 tenant_id=current_user.tenant_name,
@@ -1329,9 +1349,9 @@ async def delete_integration(
                 actor_principal_kind=current_user.principal_kind,
             )
         except (ValueError, TypeError) as exc:
-            raise ApiError(400, ErrorCode.BAD_REQUEST, redact_text(str(exc))) from exc
+            raise ApiError(400, ErrorCode.INTEGRATION_DELETE_INVALID, redact_text(str(exc))) from exc
         if not deleted:
-            raise ApiError(404, ErrorCode.NOT_FOUND, f"Unknown integration id {integration_id!r}.")
+            raise ApiError(404, ErrorCode.INTEGRATION_NOT_FOUND, f"Unknown integration id {integration_id!r}.")
         await _invalidate_integration_caches("custom API integration delete")
         return SuccessResponse(success=True)
     _require_external_api_key_integration(integration_id)
