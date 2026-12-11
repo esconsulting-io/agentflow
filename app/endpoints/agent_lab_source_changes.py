@@ -114,13 +114,22 @@ async def rollback_source_change_endpoint(
     agent_id: str, change_id: str, body: RollbackSourceChangeRequest, request: Request, current_user: CurrentUser
 ) -> AgentLabSourceChangeReceipt:
     principal = await get_execution_principal(request, current_user)
+    return await roll_back_change(
+        agent_id, change_id, request_id=body.request_id, expected_revision=body.expected_revision, principal=principal
+    )
+
+
+async def roll_back_change(
+    agent_id: str, change_id: str, *, request_id: UUID, expected_revision: int, principal: AuthenticatedPrincipal
+) -> AgentLabSourceChangeReceipt:
+    """Roll back a source change of an agent ``principal`` may see; failures carry the route's status and code."""
     await load_assignment_agent(agent_id, principal)
     try:
         return await rollback_source_change(
             agent_id=agent_id,
             change_id=change_id,
-            request_id=body.request_id,
-            expected_revision=body.expected_revision,
+            request_id=request_id,
+            expected_revision=expected_revision,
             principal=principal,
         )
     except PermissionError as exc:

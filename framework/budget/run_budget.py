@@ -1,19 +1,22 @@
 """Optional per-run spend cap: a third admission counter beside the user and funder caps.
 
 A run (for example an evaluation run) may carry a cap. Every provider call made
-under it, by any agent turn, is reserved against one tenant-wide run projection
-before dispatch, with the same hold, settle and release semantics as the user
-counter. The projection is rebuilt from the same attempt bindings and delivery
-events as the user and funder counters; there is no run spend ledger.
+under it, by any agent turn, is registered on one tenant-wide run projection
+before dispatch and adds its settled charge there. An enforced call is refused
+once the run's settled spend has reached the cap; a call that is not enforced,
+such as an evaluation judge's, is only counted. Nothing is held for calls in
+flight, so they can take the run's spend past the cap.
 
-The projection is tenant-wide, not per month, so a run that crosses a month
-boundary keeps one counter.
+The projection is rebuilt from the same attempt bindings and delivery events as
+the user and funder counters; there is no run spend ledger. It is tenant-wide,
+not per month, so a run that crosses a month boundary keeps one counter.
 """
 
 from dataclasses import dataclass
 from decimal import Decimal
 import hashlib
 import json
+import uuid
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -24,7 +27,7 @@ from framework.utils.validation import is_unpadded_str
 
 
 class RunReservationDenied(ReservationDenied):
-    """The run's own cap denied the reservation; the user and funder caps were not the reason."""
+    """The run's settled spend has reached its cap; the user and funder caps were not the reason."""
 
 
 class RunBudget(BaseModel):
@@ -34,6 +37,7 @@ class RunBudget(BaseModel):
 
     run_id: str = Field(min_length=1, strict=True)
     cap_usd: Decimal
+    enforced: bool = Field(default=True, description="Whether reaching the cap refuses the call or only counts it.")
 
     @field_validator("run_id")
     @classmethod
@@ -70,3 +74,7 @@ class RunCounter:
 class RunRedisCounter(MemberRedisCounter):
     label = "run"
     denied = RunReservationDenied
+
+    async def admit(self, counter: RunCounter, attempt_id: uuid.UUID, digest: str, budget: RunBudget) -> str:
+        """Register a call whose outcome will add its charge, or deny an enforced one at the cap."""
+        return await self.reserve(counter, attempt_id, digest, Decimal(0), budget.cap_usd, enforce=budget.enforced)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -13,9 +14,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.base import PromptBlockDefinition
 from framework.database.connection import get_async_session
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.llm_config import TENANT_OWNED_SYSTEM_AGENT_LLM_CONFIG_KEYS
 from framework.llm.reasoning import (
     ReasoningConfig,
+    agent_turn_reasoning,
     configured_llm_reasoning,
 )
 from framework.models.agent_models import SYSTEM_AGENT_OVERRIDDEN_FIELDS
@@ -28,6 +31,7 @@ from framework.prompts.catalog import (
     project_prompt_block_ids,
 )
 from framework.security.redaction import is_sensitive_key, redact_text
+from framework.services.tenant_llm_service import resolve_tenant_model
 from framework.utils.json_types import JsonObject
 
 
@@ -135,6 +139,30 @@ async def capture_configuration(
 ) -> EvaluationAgentConfiguration:
     """Capture sanitized authored definitions and a stable hash in one consistent read."""
     return (await _capture_configuration(agent_id, user_id, session=session))[0]
+
+
+@dataclass(frozen=True)
+class AgentInUse:
+    """An agent as its chats run now, which is what a launched run's baseline runs."""
+
+    revision: int
+    llm_config: JsonObject
+    model_id: str
+    reasoning: ReasoningConfig
+
+
+async def agent_in_use(agent_id: str, principal: AuthenticatedPrincipal) -> AgentInUse:
+    configuration = await capture_configuration(agent_id, principal.user_id)
+    agent = next(row for row in configuration.definition["agents"] if row["id"] == agent_id)
+    resolved = await resolve_tenant_model(
+        principal.tenant_name, configuration.model_id, task=f"agent '{configuration.name}'", principal=principal
+    )
+    return AgentInUse(
+        revision=agent["revision"],
+        llm_config=agent["llm_config"],
+        model_id=resolved.model,
+        reasoning=agent_turn_reasoning(agent["llm_config"], resolved.model),
+    )
 
 
 async def _capture_configuration(

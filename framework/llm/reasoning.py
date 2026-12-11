@@ -158,6 +158,18 @@ def agent_turn_reasoning(llm_config: Mapping[str, Any], model: str) -> Reasoning
     return ReasoningConfig(mode="enabled")
 
 
+def reasoning_in_use(config: ReasoningConfig, model: str) -> ReasoningConfig:
+    """``config`` as the effort ``model`` thinks at: its catalog default when enabled, the provider's when omitted.
+
+    An intent the catalog names no effort for, such as disabled, stays as it is.
+    """
+    spec = get_model_spec(model)
+    if spec is None or spec.reasoning is None or config.mode not in {"enabled", "omitted"}:
+        return config
+    effort = spec.reasoning.default_effort if config.mode == "enabled" else spec.reasoning.provider_default_effort
+    return config if effort is None else ReasoningConfig.from_effort(effort)
+
+
 @dataclass(frozen=True)
 class ReasoningDecision:
     """Runtime-only semantic result; provider IDs and wire evidence stay elsewhere."""

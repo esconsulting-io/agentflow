@@ -2866,6 +2866,18 @@ class EmptyBody(BaseModel):
     )
 
 
+class EvaluationAttemptFailureResponse(BaseModel):
+    question_id: str = Field(..., title='Question Id')
+    reason: str = Field(
+        ..., description='Why the judge failed the answer.', title='Reason'
+    )
+    scenario_id: str | None = Field(
+        ...,
+        description="The question's own id, the same in every run that asks it.",
+        title='Scenario Id',
+    )
+
+
 class Status20(StrEnum):
     available = 'available'
     incomplete = 'incomplete'
@@ -3290,6 +3302,37 @@ class EvaluationRunBudgetResponse(BaseModel):
     limit: EvaluationBudgetLimitResponse | None
     status: Status24 = Field(..., title='Status')
     unavailable_reason: str | None = Field(..., title='Unavailable Reason')
+
+
+QuestionSetIds = TypeAliasType(
+    "QuestionSetIds",
+    Annotated[
+        list[str],
+        Field(
+            description="Saved question sets to run. Omit with source_run_id to reuse the source run's.",
+            min_length=1,
+            title='Question Set Ids',
+        ),
+    ],
+)
+
+
+SourceQuestionIds = TypeAliasType(
+    "SourceQuestionIds",
+    Annotated[
+        list[str],
+        Field(
+            description="Ids of source_run_id questions to run again, instead of all of them. A repeated trial's id selects its question. Requires source_run_id and the source run's own question snapshots.",
+            min_length=1,
+            title='Source Question Ids',
+        ),
+    ],
+)
+
+
+class SourceReuse(StrEnum):
+    replay = 'replay'
+    questions_and_judge = 'questions_and_judge'
 
 
 class Status25(StrEnum):
@@ -19338,7 +19381,22 @@ class EvaluationCandidateReportResponse(BaseModel):
     conditional_accuracy: EvaluationReportMetricResponse
     cost: EvaluationReportMetricResponse
     eligible_attempts: int = Field(..., title='Eligible Attempts')
+    execution_errors: dict[str, int] = Field(
+        ...,
+        description='Planned attempts whose latest execution did not complete, counted by error category.',
+        title='Execution Errors',
+    )
     failed_attempts: int = Field(..., title='Failed Attempts')
+    failures: list[EvaluationAttemptFailureResponse] = Field(
+        ...,
+        description='Every planned attempt whose latest verdict is fail, in question order.',
+        title='Failures',
+    )
+    judge_errors: dict[str, int] = Field(
+        ...,
+        description='Planned attempts whose latest judging did not complete, counted by error category.',
+        title='Judge Errors',
+    )
     latency: EvaluationReportMetricResponse
     model_id: str | None = Field(..., title='Model Id')
     passed_attempts: int = Field(..., title='Passed Attempts')
@@ -19475,10 +19533,29 @@ class EvaluationQuestionReportResponse(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
     )
-    position: int = Field(..., title='Position')
+    position: int = Field(
+        ...,
+        description="The row's place among every question and trial of the run.",
+        title='Position',
+    )
     question_id: str = Field(..., title='Question Id')
+    question_position: int = Field(
+        ...,
+        description='The question, counted from 0; every trial of a question shares it.',
+        title='Question Position',
+    )
+    scenario_id: str | None = Field(
+        ...,
+        description="The question's own id, the same in every run that asks it.",
+        title='Scenario Id',
+    )
     total_cost: EvaluationReportMetricResponse
     total_execution_time: EvaluationReportMetricResponse
+    trial_number: int = Field(
+        ...,
+        description='This trial of the question, counted from 1.',
+        title='Trial Number',
+    )
 
 
 class EvaluationRejudgeRequest(BaseModel):
@@ -19582,6 +19659,9 @@ class EvaluationRunReportResponse(BaseModel):
         ..., title='Max Cost Usd'
     )
     planned_attempts: int = Field(..., title='Planned Attempts')
+    question_count: int = Field(
+        ..., description='Distinct questions the run asks.', title='Question Count'
+    )
     questions: list[EvaluationQuestionReportResponse] = Field(..., title='Questions')
     run_budget: EvaluationRunBudgetResponse | None
     run_id: str = Field(..., title='Run Id')
@@ -19589,6 +19669,11 @@ class EvaluationRunReportResponse(BaseModel):
     status: Status25 = Field(..., title='Status')
     total_cost: EvaluationReportMetricResponse
     total_execution_time: EvaluationReportMetricResponse
+    trials_per_question: int = Field(
+        ...,
+        description='Times each candidate answers every question; questions holds one entry per question and trial.',
+        title='Trials Per Question',
+    )
 
 
 class EvaluationToolMock(BaseModel):
@@ -23174,10 +23259,28 @@ class EvaluationQuestionResponse(BaseModel):
     )
     eval_environment: str | None = Field(..., title='Eval Environment')
     id: str = Field(..., title='Id')
-    position: int = Field(..., title='Position')
-    scenario_id: str | None = Field(..., title='Scenario Id')
+    position: int = Field(
+        ...,
+        description="The row's place among every question and trial of the run.",
+        title='Position',
+    )
+    question_position: int = Field(
+        ...,
+        description='The question, counted from 0; every trial of a question shares it.',
+        title='Question Position',
+    )
+    scenario_id: str | None = Field(
+        ...,
+        description="The question's own id, the same in every run that asks it.",
+        title='Scenario Id',
+    )
     tool_effects_mode: ToolEffectsMode | None = Field(None, title='Tool Effects Mode')
     tool_mocks: list[EvaluationToolMock] | None = Field(None, title='Tool Mocks')
+    trial_number: int = Field(
+        ...,
+        description='This trial of the question, counted from 1.',
+        title='Trial Number',
+    )
     turns: list[EvaluationSavedQuestionTurn] = Field(..., title='Turns')
 
 
@@ -23191,19 +23294,33 @@ class EvaluationRunCreateRequest(BaseModel):
     )
     judge: EvaluationJudgeCreateRequest | None = Field(
         None,
-        description="The judge model and reasoning every judge attempt of this run uses, reruns included. Omit to use the evaluation judge agent's configured model and reasoning.",
+        description="The judge model and reasoning every judge attempt of this run uses, reruns included. Omit to reuse the source run's judge, or without source_run_id the evaluation judge agent's configured model and reasoning.",
     )
     max_cost_usd: constr(pattern=r'^(0|[1-9][0-9]{0,6})(\.[0-9]{1,8})?$') | None = (
         Field(
             None,
-            description='Optional exact USD cap on every provider call this run makes, candidate and judge, including reruns. A decimal string with at most eight fractional digits. Omit to rely on the monthly caps only.',
+            description="Optional USD cap on this run's spend, candidate and judge calls and reruns included. Once settled spend reaches it the run makes no new candidate calls. Calls in progress finish and every completed attempt is still judged, which can take spend past the cap. A decimal string with at most eight fractional digits. Omit to rely on the monthly caps only.",
             title='Max Cost Usd',
         )
     )
     name: constr(pattern=r'\S', min_length=1, max_length=160) | None = Field(
         None, title='Name'
     )
-    question_set_ids: list[str] = Field(..., min_length=1, title='Question Set Ids')
+    question_set_ids: QuestionSetIds | None = Field(
+        None,
+        description="Saved question sets to run. Omit with source_run_id to reuse the source run's.",
+        title='Question Set Ids',
+    )
+    source_question_ids: SourceQuestionIds | None = Field(
+        None,
+        description="Ids of source_run_id questions to run again, instead of all of them. A repeated trial's id selects its question. Requires source_run_id and the source run's own question snapshots.",
+        title='Source Question Ids',
+    )
+    source_reuse: SourceReuse | None = Field(
+        'replay',
+        description='What source_run_id contributes. replay runs again with the agent configuration the source run captured, which the agent must still have. questions_and_judge takes only its questions and judge and runs the agent as it is now.',
+        title='Source Reuse',
+    )
     source_run_id: constr(pattern=r'^\S+$', min_length=1) | None = Field(
         None,
         description='Reuse source settings and questions; use_current_question_sets selects current questions.',

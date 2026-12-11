@@ -106,7 +106,7 @@ async def read_admission_headroom(
 
 
 async def read_run_headroom(authority: FunderRedisAuthority, *, tenant_id: str, budget: RunBudget) -> AdmissionLimit:
-    """Read a run's cap and counter exactly as admission reserves against it."""
+    """Read a run's cap and counter exactly as admission checks them; a run holds nothing for calls in flight."""
     shard = TenantShardIdentity.from_tenant_database(environment=config.ENVIRONMENT, tenant_database=tenant_id)
     _, settled, reserved = await RunRedisCounter(authority.redis).read(RunCounter(shard, budget.run_id))
     return AdmissionLimit(cap_usd=budget.cap_usd, settled_usd=settled, held_usd=reserved)
@@ -332,18 +332,14 @@ async def _reserve_and_claim(
         if funding.run_budget is not None:
             run_budget = funding.run_budget
 
-            async def reserve_run() -> str:
-                return await RunRedisCounter(authority.redis).reserve(
-                    RunCounter(fence.shard, run_budget.run_id),
-                    attempt_id,
-                    digest,
-                    snapshot.ceiling_usd,
-                    run_budget.cap_usd,
+            async def admit_run() -> str:
+                return await RunRedisCounter(authority.redis).admit(
+                    RunCounter(fence.shard, run_budget.run_id), attempt_id, digest, run_budget
                 )
 
             # First, so a run's own cap denies before the monthly counters are touched.
             await _reserve_opening_unused_projection(
-                reserve_run,
+                admit_run,
                 lambda: open_unused_run_projection(sessions, authority, tenant_id=attempt.tenant_id, shard=fence.shard),
             )
         if has_individual_budget(funding.principal_type, funding.user_id) and funding.user_id is not None:

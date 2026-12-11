@@ -78,7 +78,7 @@ async def test_run_again_preserves_frozen_inputs_and_reports_union_of_approval_w
             ],
             max_cost_usd="1.50",
         )
-        frozen = await run_again_questions(request)
+        _, _, frozen = await run_again_questions(request)
         assert frozen == [question]
         configurations, judge_overrides, lineage, saved_configuration = await run_again_configurations(request)
         assert lineage is None
@@ -86,7 +86,7 @@ async def test_run_again_preserves_frozen_inputs_and_reports_union_of_approval_w
         assert configurations[0].request_overrides == config.request_overrides
         assert configurations[0].reasoning.effort == "high"
         assert judge_overrides == config.request_overrides
-        assert await run_again_questions(request.model_copy(update={"use_current_question_sets": True})) is None
+        assert (await run_again_questions(request.model_copy(update={"use_current_question_sets": True})))[2] is None
         with pytest.raises(HTTPException, match="source configuration"):
             await run_again_configurations(request.model_copy(update={"agent_id": "another-agent"}))
 

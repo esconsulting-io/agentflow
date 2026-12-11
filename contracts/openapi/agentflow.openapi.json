@@ -20431,6 +20431,39 @@
         "title": "EmptyBody",
         "type": "object"
       },
+      "EvaluationAttemptFailureResponse": {
+        "description": "An answer the judge failed.",
+        "properties": {
+          "question_id": {
+            "title": "Question Id",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why the judge failed the answer.",
+            "title": "Reason",
+            "type": "string"
+          },
+          "scenario_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The question's own id, the same in every run that asks it.",
+            "title": "Scenario Id"
+          }
+        },
+        "required": [
+          "question_id",
+          "scenario_id",
+          "reason"
+        ],
+        "title": "EvaluationAttemptFailureResponse",
+        "type": "object"
+      },
       "EvaluationAttemptMetricsResponse": {
         "additionalProperties": false,
         "description": "Measures of one candidate or judge attempt, each read from that attempt's own conversation.",
@@ -20612,7 +20645,7 @@
       },
       "EvaluationBudgetLimitResponse": {
         "additionalProperties": false,
-        "description": "A cap and its admission counter.\n\n``settled_usd`` is exact charges only. ``held_usd`` is retained holds on calls\nthat were admitted and have no exact charge yet, so money may have moved; it\nis never a cost. ``remaining_usd`` is the cap less both.",
+        "description": "A cap and its admission counter.\n\n``settled_usd`` is exact charges only. ``held_usd`` is retained holds on calls\nthat were admitted and have no exact charge yet, so money may have moved; it\nis never a cost. ``remaining_usd`` is the cap less both. A run cap holds\nnothing: calls in flight can take its settled spend past the cap.",
         "properties": {
           "cap_usd": {
             "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
@@ -21243,9 +21276,33 @@
             "title": "Eligible Attempts",
             "type": "integer"
           },
+          "execution_errors": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "Planned attempts whose latest execution did not complete, counted by error category.",
+            "title": "Execution Errors",
+            "type": "object"
+          },
           "failed_attempts": {
             "title": "Failed Attempts",
             "type": "integer"
+          },
+          "failures": {
+            "description": "Every planned attempt whose latest verdict is fail, in question order.",
+            "items": {
+              "$ref": "#/components/schemas/EvaluationAttemptFailureResponse"
+            },
+            "title": "Failures",
+            "type": "array"
+          },
+          "judge_errors": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "Planned attempts whose latest judging did not complete, counted by error category.",
+            "title": "Judge Errors",
+            "type": "object"
           },
           "latency": {
             "$ref": "#/components/schemas/EvaluationReportMetricResponse"
@@ -21296,6 +21353,9 @@
           "scored_attempts",
           "passed_attempts",
           "failed_attempts",
+          "execution_errors",
+          "judge_errors",
+          "failures",
           "planned_task_success",
           "conditional_accuracy",
           "scoring_coverage",
@@ -22367,6 +22427,7 @@
         "additionalProperties": false,
         "properties": {
           "position": {
+            "description": "The row's place among every question and trial of the run.",
             "title": "Position",
             "type": "integer"
           },
@@ -22374,16 +22435,41 @@
             "title": "Question Id",
             "type": "string"
           },
+          "question_position": {
+            "description": "The question, counted from 0; every trial of a question shares it.",
+            "title": "Question Position",
+            "type": "integer"
+          },
+          "scenario_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The question's own id, the same in every run that asks it.",
+            "title": "Scenario Id"
+          },
           "total_cost": {
             "$ref": "#/components/schemas/EvaluationReportMetricResponse"
           },
           "total_execution_time": {
             "$ref": "#/components/schemas/EvaluationReportMetricResponse"
+          },
+          "trial_number": {
+            "description": "This trial of the question, counted from 1.",
+            "title": "Trial Number",
+            "type": "integer"
           }
         },
         "required": [
-          "question_id",
           "position",
+          "question_position",
+          "trial_number",
+          "scenario_id",
+          "question_id",
           "total_cost",
           "total_execution_time"
         ],
@@ -22415,7 +22501,13 @@
             "type": "string"
           },
           "position": {
+            "description": "The row's place among every question and trial of the run.",
             "title": "Position",
+            "type": "integer"
+          },
+          "question_position": {
+            "description": "The question, counted from 0; every trial of a question shares it.",
+            "title": "Question Position",
             "type": "integer"
           },
           "scenario_id": {
@@ -22427,6 +22519,7 @@
                 "type": "null"
               }
             ],
+            "description": "The question's own id, the same in every run that asks it.",
             "title": "Scenario Id"
           },
           "tool_effects_mode": {
@@ -22451,6 +22544,11 @@
             "title": "Tool Mocks",
             "type": "array"
           },
+          "trial_number": {
+            "description": "This trial of the question, counted from 1.",
+            "title": "Trial Number",
+            "type": "integer"
+          },
           "turns": {
             "items": {
               "$ref": "#/components/schemas/EvaluationSavedQuestionTurn"
@@ -22460,9 +22558,11 @@
           }
         },
         "required": [
-          "id",
           "position",
+          "question_position",
+          "trial_number",
           "scenario_id",
+          "id",
           "turns",
           "eval_environment",
           "candidate_attempts"
@@ -23229,7 +23329,7 @@
                 "type": "null"
               }
             ],
-            "description": "The judge model and reasoning every judge attempt of this run uses, reruns included. Omit to use the evaluation judge agent's configured model and reasoning."
+            "description": "The judge model and reasoning every judge attempt of this run uses, reruns included. Omit to reuse the source run's judge, or without source_run_id the evaluation judge agent's configured model and reasoning."
           },
           "max_cost_usd": {
             "anyOf": [
@@ -23241,7 +23341,7 @@
                 "type": "null"
               }
             ],
-            "description": "Optional exact USD cap on every provider call this run makes, candidate and judge, including reruns. A decimal string with at most eight fractional digits. Omit to rely on the monthly caps only.",
+            "description": "Optional USD cap on this run's spend, candidate and judge calls and reruns included. Once settled spend reaches it the run makes no new candidate calls. Calls in progress finish and every completed attempt is still judged, which can take spend past the cap. A decimal string with at most eight fractional digits. Omit to rely on the monthly caps only.",
             "title": "Max Cost Usd"
           },
           "name": {
@@ -23259,12 +23359,46 @@
             "title": "Name"
           },
           "question_set_ids": {
-            "items": {
-              "type": "string"
-            },
-            "minItems": 1,
-            "title": "Question Set Ids",
-            "type": "array"
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Saved question sets to run. Omit with source_run_id to reuse the source run's.",
+            "title": "Question Set Ids"
+          },
+          "source_question_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Ids of source_run_id questions to run again, instead of all of them. A repeated trial's id selects its question. Requires source_run_id and the source run's own question snapshots.",
+            "title": "Source Question Ids"
+          },
+          "source_reuse": {
+            "default": "replay",
+            "description": "What source_run_id contributes. replay runs again with the agent configuration the source run captured, which the agent must still have. questions_and_judge takes only its questions and judge and runs the agent as it is now.",
+            "enum": [
+              "replay",
+              "questions_and_judge"
+            ],
+            "title": "Source Reuse",
+            "type": "string"
           },
           "source_run_id": {
             "anyOf": [
@@ -23294,7 +23428,6 @@
           }
         },
         "required": [
-          "question_set_ids",
           "agent_id",
           "candidates"
         ],
@@ -23520,7 +23653,7 @@
       },
       "EvaluationRunPreflightResponse": {
         "additionalProperties": false,
-        "description": "What a run would dispatch and the enforced limits each provider call is admitted against.\n\nSlots are agent turns; each can make several provider calls. Without\n``max_cost_usd`` the run draws on these monthly limits until they deny;\nwith it, every call is also admitted against that run cap.",
+        "description": "What a run would dispatch and the enforced limits each provider call is admitted against.\n\nSlots are agent turns; each can make several provider calls. Without\n``max_cost_usd`` the run draws on these monthly limits until they deny;\nwith it, the run also makes no new candidate calls once its spend reaches it.",
         "properties": {
           "budget_status": {
             "enum": [
@@ -23631,6 +23764,11 @@
             "title": "Planned Attempts",
             "type": "integer"
           },
+          "question_count": {
+            "description": "Distinct questions the run asks.",
+            "title": "Question Count",
+            "type": "integer"
+          },
           "questions": {
             "items": {
               "$ref": "#/components/schemas/EvaluationQuestionReportResponse"
@@ -23675,11 +23813,18 @@
           },
           "total_execution_time": {
             "$ref": "#/components/schemas/EvaluationReportMetricResponse"
+          },
+          "trials_per_question": {
+            "description": "Times each candidate answers every question; questions holds one entry per question and trial.",
+            "title": "Trials Per Question",
+            "type": "integer"
           }
         },
         "required": [
           "run_id",
           "status",
+          "question_count",
+          "trials_per_question",
           "planned_attempts",
           "eligible_attempts",
           "total_cost",
@@ -98332,12 +98477,6 @@
       "transitional": false
     },
     {
-      "code": "eval_candidate_not_applicable",
-      "description": "The run candidate has no single configuration to apply.",
-      "owner": "evals",
-      "transitional": false
-    },
-    {
       "code": "eval_candidate_not_found",
       "description": "The run has no candidate at that position.",
       "owner": "evals",
@@ -100147,6 +100286,12 @@
       "code": "source_inventory_untracked",
       "description": "Example message: This knowledge base has files added before file tracking. Its content stays searchable; recreate the knowledge base to change its files.",
       "owner": "knowledge_bases",
+      "transitional": false
+    },
+    {
+      "code": "source_questions_not_in_run",
+      "description": "A rerun selects question ids that are not in its source run.",
+      "owner": "evals",
       "transitional": false
     },
     {

@@ -26,7 +26,8 @@ class EvaluationBudgetLimitResponse(BaseModel):
 
     ``settled_usd`` is exact charges only. ``held_usd`` is retained holds on calls
     that were admitted and have no exact charge yet, so money may have moved; it
-    is never a cost. ``remaining_usd`` is the cap less both.
+    is never a cost. ``remaining_usd`` is the cap less both. A run cap holds
+    nothing: calls in flight can take its settled spend past the cap.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -52,7 +53,7 @@ class EvaluationRunPreflightResponse(BaseModel):
 
     Slots are agent turns; each can make several provider calls. Without
     ``max_cost_usd`` the run draws on these monthly limits until they deny;
-    with it, every call is also admitted against that run cap.
+    with it, the run also makes no new candidate calls once its spend reaches it.
     """
 
     model_config = ConfigDict(extra="forbid")

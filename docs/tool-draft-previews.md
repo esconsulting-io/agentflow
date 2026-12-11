@@ -46,7 +46,8 @@ run/job transaction.
 Each case compares the saved agent with the same agent carrying the exact draft overlay. The production catalog,
 description renderer and `load_skill` loader serve the overlay without registering a skill or changing assignments.
 Both lanes and their product judges run in isolated evaluation mode. The shared model cost cap applies to candidate
-and judge calls; it is not a promise that the provider's final charge can never exceed an estimate. No live-write tool
+and judge calls: once their spend reaches it the preview makes no new candidate calls. Calls already in progress
+finish and every completed attempt is still judged, which can take spend past the cap. No live-write tool
 body is enabled by the preview. Typed agent output remains unrestricted by this feature.
 
 The existing durable evaluation queue owns execution, cancellation and results. A client request UUID binds the

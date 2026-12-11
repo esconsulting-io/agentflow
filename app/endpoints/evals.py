@@ -29,6 +29,7 @@ from app.candidate_config import resolve_run_candidates
 from app.endpoints.cancellation import cancel_active_runs_for_conversation
 from app.endpoints.detached_stream import agent_turn_http_response
 from app.endpoints.eval_bulk_headroom import require_bulk_action_headroom
+from app.endpoints.eval_environment_responses import EvaluationEnvironmentListResponse, EvaluationEnvironmentResponse
 from app.endpoints.eval_question_set_listing import evaluation_page_context, list_evaluation_question_sets
 from app.endpoints.eval_question_sets import (
     EvaluationQuestionSetItemRequest,
@@ -42,12 +43,14 @@ from app.endpoints.eval_question_sets import (
     question_set_input,
 )
 from app.endpoints.eval_report_responses import (
+    EvaluationQuestionTrialResponse,
     EvaluationReportMetricResponse,
     EvaluationRunReportResponse,
     budget_limit_response,
     evaluation_judge_response,
     evaluation_report_metric_response,
     evaluation_run_report_response,
+    question_trial,
 )
 from app.endpoints.eval_request_models import (
     EvaluationBudgetLimitResponse,
@@ -383,10 +386,8 @@ class EvaluationCandidateAttemptResponse(BaseModel):
     judge_attempts: list[EvaluationJudgeAttemptResponse]
 
 
-class EvaluationQuestionResponse(BaseModel):
+class EvaluationQuestionResponse(EvaluationQuestionTrialResponse):
     id: str
-    position: int
-    scenario_id: str | None
     turns: list[EvaluationSavedQuestionTurn]
     eval_environment: str | None
     tool_mocks: list[EvaluationToolMock] = Field(default_factory=list)
@@ -638,8 +639,7 @@ async def evaluation_run_response(run: Any) -> EvaluationRunResponse:
         questions=[
             EvaluationQuestionResponse(
                 id=question.id,
-                position=question.position,
-                scenario_id=question.scenario_id,
+                **question_trial(question, run.trials_per_question).model_dump(),
                 tool_mocks=question.tool_mocks,
                 tool_effects_mode=question.tool_effects_mode,
                 turns=question.turns,
@@ -729,25 +729,6 @@ def _evaluation_run_list_item_response(
         completed_candidate_attempt_count=run.completed_candidate_attempt_count,
         total_cost=evaluation_report_metric_response(run.total_cost),
         total_execution_time=evaluation_report_metric_response(run.total_execution_time),
-    )
-
-
-class EvaluationEnvironmentResponse(BaseModel):
-    name: str
-    mocked_tools: list[str] = Field(description="Exact tool names answered by this environment's fixture data.")
-    live_tools: list[str] | None = Field(
-        description="Unmocked tools allowed to execute live; null means every unmocked tool."
-    )
-    reference_datetime: datetime | None = Field(
-        description="The fixed instant the environment's questions are asked at; null when they are asked now."
-    )
-    reference_timezone: str | None = Field(description="Fixed IANA business timezone; null when none is declared.")
-
-
-class EvaluationEnvironmentListResponse(BaseModel):
-    eval_environments: list[str]
-    environments: list[EvaluationEnvironmentResponse] = Field(
-        description="Every environment in eval_environments, in the same order, with its reference datetime."
     )
 
 
@@ -1380,7 +1361,7 @@ async def execute_evaluation_run(
                                     execute_agent_chat,
                                     request=judge_request,
                                     id=judge.judge_agent_id,
-                                    current_user=current_user,
+                                    current_user=current_user.past_run_cap(),
                                     credentials=None,
                                     evaluation=EvalChatContext(
                                         experiment_id=judge.id,
@@ -2070,7 +2051,7 @@ async def queue_evaluation_run(
     ``idempotency_key`` with the same request returns the same run.
     """
     await validate_run_agent(request.agent_id)
-    snapshot_questions = await run_again_questions(request)
+    request, question_set_ids, snapshot_questions = await run_again_questions(request)
     configurations, judge_overrides, lineage, saved_configuration = await run_again_configurations(request)
     judge_agent_id, judge = await evaluation_judge_config(request.judge, principal=principal)
     await require_runnable_evaluation_models(
@@ -2084,7 +2065,7 @@ async def queue_evaluation_run(
         run_id = await EvaluationRunService.create_run(
             name=request.name,
             repeat_questions=request.trials_per_question,
-            question_set_ids=request.question_set_ids,
+            question_set_ids=question_set_ids,
             snapshot_questions=snapshot_questions,
             source_evaluation=lineage,
             record_agent_configuration=True,
@@ -2147,16 +2128,23 @@ async def preflight_evaluation_run(
     current_user: AuthenticatedPrincipal = _RUN_USER,
 ) -> EvaluationRunPreflightResponse:
     """Show the planned slots and enforced budget headroom before anything is queued."""
-    current_user = await get_execution_principal(http_request, current_user)
+    return await evaluation_run_preflight(request, await get_execution_principal(http_request, current_user))
+
+
+async def evaluation_run_preflight(
+    request: EvaluationRunCreateRequest, current_user: AuthenticatedPrincipal
+) -> EvaluationRunPreflightResponse:
+    """Every check queueing ``request`` makes, without queueing it: the planned slots and budget headroom."""
+    await validate_run_agent(request.agent_id)
+    request, question_set_ids, snapshot_questions = await run_again_questions(request)
     _judge_agent_id, judge = await evaluation_judge_config(request.judge, principal=current_user)
     await require_runnable_evaluation_models(
         current_user.tenant_name,
         principal=current_user,
-        candidate_model_ids=[],
+        candidate_model_ids=[candidate.model_id for candidate in request.candidates],
         judge_model_ids=[judge.model_id],
     )
     try:
-        snapshot_questions = await run_again_questions(request)
         configurations, _, lineage, saved_configuration = await run_again_configurations(request)
         await resolve_run_candidates(request, configurations, current_user)
         expected = (
@@ -2171,7 +2159,7 @@ async def preflight_evaluation_run(
         question_count = (
             len(snapshot_questions)
             if snapshot_questions is not None
-            else await EvaluationRunService.count_questions(question_set_ids=request.question_set_ids)
+            else await EvaluationRunService.count_questions(question_set_ids=question_set_ids)
         )
     except EvaluationQuestionSetNotFoundError as exc:
         raise ApiError(
@@ -2546,7 +2534,7 @@ async def get_evaluation_run_report(
 ) -> EvaluationRunReportResponse:
     run = await require_tenant_evaluation_run(run_id, current_user)
     report = (await EvaluationRunService.get_reports([run]))[run.id]
-    return evaluation_run_report_response(report, await _run_budget_response(run, current_user.tenant_name))
+    return evaluation_run_report_response(run, report, await _run_budget_response(run, current_user.tenant_name))
 
 
 @router.post("/{agent_id}/chat")

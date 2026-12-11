@@ -119,7 +119,7 @@ async def test_repeated_trials_persist_fresh_slots_replay_and_retain_every_promo
         ],
         max_cost_usd="0.50",
     )
-    frozen = await run_again_questions(request)
+    _, _, frozen = await run_again_questions(request)
     assert frozen == questions
     contract = capture_judge_contract(
         instructions=evals.JUDGE_INSTRUCTIONS,

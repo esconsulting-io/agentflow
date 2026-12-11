@@ -1,7 +1,7 @@
 """Strict request contracts for creating a frozen evaluation matrix."""
 
 from decimal import Decimal
-from typing import Self
+from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, model_validator
 
@@ -9,6 +9,15 @@ from framework.llm.model_registry import JsonSchemaModelId, SupportedModelId, ge
 from framework.llm.reasoning import ReasoningConfig, ReasoningNotSupportedError, resolve_reasoning
 from framework.models.candidate_config_overrides import EvaluationCandidateOverrides
 from framework.utils.validation import is_exact_str
+
+
+def exact_question_set_ids(value: list[str]) -> list[str]:
+    """Saved question set ids: non-empty, unpadded and unique."""
+    if any(not item or item != item.strip() for item in value):
+        raise ValueError("question_set_ids must contain non-empty strings without surrounding whitespace")
+    if len(set(value)) != len(value):
+        raise ValueError("question_set_ids must not contain duplicates")
+    return value
 
 
 class _EvaluationModelRequest(BaseModel):
@@ -75,23 +84,46 @@ class EvaluationRunCreateRequest(BaseModel):
         pattern=r"^\S+$",
         description="Reuse source settings and questions; use_current_question_sets selects current questions.",
     )
+    source_reuse: Literal["replay", "questions_and_judge"] = Field(
+        default="replay",
+        description=(
+            "What source_run_id contributes. replay runs again with the agent configuration the source run captured, "
+            "which the agent must still have. questions_and_judge takes only its questions and judge and runs the "
+            "agent as it is now."
+        ),
+    )
     trials_per_question: int = Field(default=1, ge=1, le=5, strict=True)
     use_current_question_sets: bool = Field(default=False, strict=True)
-    question_set_ids: list[StrictStr] = Field(..., min_length=1)
+    source_question_ids: list[StrictStr] | None = Field(
+        default=None,
+        min_length=1,
+        description=(
+            "Ids of source_run_id questions to run again, instead of all of them. A repeated trial's id selects its "
+            "question. Requires source_run_id and the source run's own question snapshots."
+        ),
+    )
+    question_set_ids: list[StrictStr] | None = Field(
+        default=None,
+        min_length=1,
+        description="Saved question sets to run. Omit with source_run_id to reuse the source run's.",
+    )
     agent_id: StrictStr
     candidates: list[EvaluationCandidateCreateRequest] = Field(..., min_length=1)
     judge: EvaluationJudgeCreateRequest | None = Field(
         default=None,
         description=(
             "The judge model and reasoning every judge attempt of this run uses, reruns included. "
-            "Omit to use the evaluation judge agent's configured model and reasoning."
+            "Omit to reuse the source run's judge, or without source_run_id the evaluation judge agent's "
+            "configured model and reasoning."
         ),
     )
     max_cost_usd: StrictStr | None = Field(
         default=None,
         pattern=r"^(0|[1-9][0-9]{0,6})(\.[0-9]{1,8})?$",
         description=(
-            "Optional exact USD cap on every provider call this run makes, candidate and judge, including reruns. "
+            "Optional USD cap on this run's spend, candidate and judge calls and reruns included. Once settled spend "
+            "reaches it the run makes no new candidate calls. Calls in progress finish and every completed attempt is "
+            "still judged, which can take spend past the cap. "
             "A decimal string with at most eight fractional digits. Omit to rely on the monthly caps only."
         ),
     )
@@ -102,14 +134,36 @@ class EvaluationRunCreateRequest(BaseModel):
             raise ValueError("Repeated evaluations require a positive run cap")
         return self
 
+    @model_validator(mode="after")
+    def validate_source_question_subset(self) -> Self:
+        if self.source_question_ids is None:
+            return self
+        if self.source_run_id is None or self.use_current_question_sets:
+            raise ValueError("source_question_ids requires source_run_id and the source run's question snapshots")
+        if len(set(self.source_question_ids)) != len(self.source_question_ids):
+            raise ValueError("source_question_ids must not contain duplicates")
+        return self
+
+    @model_validator(mode="after")
+    def validate_source_reuse(self) -> Self:
+        if self.source_reuse == "replay":
+            return self
+        if self.source_run_id is None:
+            raise ValueError("source_reuse questions_and_judge requires source_run_id")
+        if any(candidate.source_candidate_position is not None for candidate in self.candidates):
+            raise ValueError("source_reuse questions_and_judge takes no source candidate configuration")
+        return self
+
+    @model_validator(mode="after")
+    def validate_question_set_source(self) -> Self:
+        if self.question_set_ids is None and self.source_run_id is None:
+            raise ValueError("question_set_ids is required without source_run_id")
+        return self
+
     @field_validator("question_set_ids")
     @classmethod
-    def validate_question_set_ids(cls, value: list[str]) -> list[str]:
-        if any(not item or item != item.strip() for item in value):
-            raise ValueError("question_set_ids must contain non-empty strings without surrounding whitespace")
-        if len(set(value)) != len(value):
-            raise ValueError("question_set_ids must not contain duplicates")
-        return value
+    def validate_question_set_ids(cls, value: list[str] | None) -> list[str] | None:
+        return None if value is None else exact_question_set_ids(value)
 
     @field_validator("agent_id")
     @classmethod

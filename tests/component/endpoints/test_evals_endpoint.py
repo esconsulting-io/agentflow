@@ -1013,14 +1013,15 @@ def test_eval_run_requires_question_set_ids_before_execution(monkeypatch) -> Non
         "/api/v1/evals/runs",
         headers={"Idempotency-Key": "missing-question-set"},
         json={
-            "questions": [{"question": "What changed?"}],
             "agent_id": "agent-a",
             "candidates": [{"model_id": "openai/gpt-5.4-mini", "reasoning": {"mode": "omitted"}}],
         },
     )
 
     assert response.status_code == 422
-    assert any(error["loc"] == ["body", "question_set_ids"] for error in response.json()["detail"])
+    assert any(
+        "question_set_ids is required without source_run_id" in error["msg"] for error in response.json()["detail"]
+    )
     registry.get_agents_by_id.assert_not_awaited()
     create_mock.assert_not_awaited()
     chat_mock.assert_not_awaited()

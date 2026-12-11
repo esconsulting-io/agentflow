@@ -29,8 +29,7 @@ class RunBudgetReached(RuntimeError):
 
     def __init__(self) -> None:
         super().__init__(
-            "Not enough unreserved budget for this provider call. "
-            "The run cap includes settled charges and pending reservations. No provider request was sent."
+            "This run's spend has reached its cap, so this call was refused. No provider request was sent."
         )
 
 

@@ -7,8 +7,9 @@ from pydantic import ValidationError
 from app.api_errors import ApiError
 from app.endpoints.shared import AgentRuntimeOverrides
 from framework.error_codes import ErrorCode
-from framework.evals.run_requests import EvaluationRunCreateRequest
+from framework.evals.run_requests import EvaluationJudgeCreateRequest, EvaluationRunCreateRequest
 from framework.llm.llm_config import LLMGenerationConfig
+from framework.llm.reasoning import ReasoningConfig
 from framework.models.evaluation_configuration import EvaluationAgentConfiguration
 from framework.models.evaluation_lab import EvaluationLabRunLink
 from framework.services.evaluation_run_service import (
@@ -19,33 +20,64 @@ from framework.services.evaluation_run_service import (
 from framework.utils.json_types import JsonObject
 
 
-async def run_again_questions(request: EvaluationRunCreateRequest) -> list[EvaluationQuestionInput] | None:
+async def run_again_questions(
+    request: EvaluationRunCreateRequest,
+) -> tuple[EvaluationRunCreateRequest, list[str], list[EvaluationQuestionInput] | None]:
+    """The request with the question sets and judge it omits taken from its source run, its question set ids, and
+    the source run's questions it reruns (None to run the question sets as they are now)."""
     if request.source_run_id is None:
-        return None
+        assert request.question_set_ids is not None, "a request without source_run_id carries question_set_ids"
+        return request, request.question_set_ids, None
     source = await EvaluationRunService.get_run(run_id=request.source_run_id)
     if source is None:
         raise ApiError(404, ErrorCode.NOT_FOUND, "Original evaluation run was not found")
+    question_set_ids = source.question_set_ids if request.question_set_ids is None else request.question_set_ids
+    judge = (
+        EvaluationJudgeCreateRequest(
+            model_id=source.judge_model_id, reasoning=ReasoningConfig.model_validate(source.judge_reasoning)
+        )
+        if request.judge is None
+        else request.judge
+    )
+    request = request.model_copy(update={"question_set_ids": question_set_ids, "judge": judge})
     if source.agent_configuration is not None and source.agent_configuration.get("skill_preview") is not None:
         raise ApiError(409, ErrorCode.CONFLICT, "Start or recover skill previews from their draft Save panel")
     if request.use_current_question_sets:
-        return None
-    if request.question_set_ids != source.question_set_ids:
+        return request, question_set_ids, None
+    if question_set_ids != source.question_set_ids:
         raise ApiError(
             422,
             ErrorCode.REQUEST_INVALID,
             "Choose the original question sets or omit source_run_id to use different sets",
         )
-    try:
-        return [
-            EvaluationQuestionInput(
-                turns=q.turns,
-                scenario_id=q.scenario_id,
-                eval_environment=q.eval_environment,
-                tool_mocks=q.tool_mocks,
-                tool_effects_mode=q.tool_effects_mode,
+    questions = sorted(source.questions, key=lambda question: question.position)
+    groups = [
+        questions[start : start + source.trials_per_question]
+        for start in range(0, len(questions), source.trials_per_question)
+    ]
+    if request.source_question_ids is not None:
+        selected = set(request.source_question_ids)
+        unknown = selected - {question.id for question in questions}
+        if unknown:
+            raise ApiError(
+                422, ErrorCode.SOURCE_QUESTIONS_NOT_IN_RUN, f"Questions not in the original run: {sorted(unknown)}"
             )
-            for q in source.questions[:: source.trials_per_question]
-        ]
+        groups = [group for group in groups if selected & {question.id for question in group}]
+    try:
+        return (
+            request,
+            question_set_ids,
+            [
+                EvaluationQuestionInput(
+                    turns=q.turns,
+                    scenario_id=q.scenario_id,
+                    eval_environment=q.eval_environment,
+                    tool_mocks=q.tool_mocks,
+                    tool_effects_mode=q.tool_effects_mode,
+                )
+                for q in (group[0] for group in groups)
+            ],
+        )
     except ValidationError as exc:
         raise ApiError(
             409,
@@ -60,6 +92,12 @@ async def run_again_configurations(
     source = await EvaluationRunService.get_run(run_id=request.source_run_id) if request.source_run_id else None
     if request.source_run_id and source is None:
         raise ApiError(404, ErrorCode.NOT_FOUND, "Original evaluation run was not found")
+    if source is not None and request.source_reuse == "questions_and_judge":
+        configurations = [
+            EvaluationModelConfig(model_id=candidate.model_id, reasoning=candidate.reasoning, label=candidate.label)
+            for candidate in request.candidates
+        ]
+        return configurations, await EvaluationRunService.get_judge_request_overrides(run_id=source.id), None, None
     originals = (
         {
             attempt.candidate_position: attempt

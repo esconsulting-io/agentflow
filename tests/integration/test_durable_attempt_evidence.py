@@ -269,7 +269,7 @@ async def arm(context, *, ceiling=None, dispatchable=True):
     return attempt
 
 
-async def record(attempt, *, context=None, model="openai/gpt-5.4-mini"):
+async def record(attempt, *, context=None, model="openai/gpt-5.4-mini", amount=Decimal("0.25"), conversation_id=None):
     charge = ExecutionCharge(
         source="provider_receipt",
         source_reference="receipt:" + attempt.usage_event_key,
@@ -279,22 +279,22 @@ async def record(attempt, *, context=None, model="openai/gpt-5.4-mini"):
                 quantity=Decimal(1),
                 unit="request",
                 unit_size=Decimal(1),
-                unit_price=Decimal("0.25"),
-                amount=Decimal("0.25"),
+                unit_price=amount,
+                amount=amount,
             ),
         ),
-        total=Decimal("0.25"),
+        total=amount,
     )
     return await usage_recording.record_llm_usage_event(
         tenant_id=attempt.tenant_id,
-        context=LLMUsageContext(budget_context=context),
+        context=LLMUsageContext(budget_context=context, conversation_id=conversation_id),
         model=model,
         input_tokens=10,
         output_tokens=2,
         cached_tokens=0,
         cache_write_tokens=0,
         success=True,
-        total_cost_usd=Decimal("0.25"),
+        total_cost_usd=amount,
         execution_charge=charge,
         installation_id=None,
         billing_scope_id="local-development",

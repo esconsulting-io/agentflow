@@ -24,6 +24,7 @@ EXPECTED_CORE_AGENTS = {
     "EvaluationJudgeAgent": "e1a1f5f0-7f30-4d2b-8fc6-2b8c8e0d1b2a",
     "SlackAgent": "67029aec-da5c-4895-8855-0bb6a725c503",
     "DefaultSubAgent": "bb51bde8-27ee-42fe-bf31-477315067b8f",
+    "EvalImproverAgent": "7c07bebd-a1d8-4b35-8a93-f6a930e854df",
 }
 EXTENSION_OWNED_AGENTS = {"RecordsAgent", "TasksAgent"}
 

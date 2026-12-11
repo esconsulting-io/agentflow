@@ -270,7 +270,14 @@ def _keeps_applied_state(
     )
 
 
-def _restored_settings(
+async def current_source_settings(agent_id: str) -> RetainedSourceSettings:
+    agent = present(await (await get_database()).get_agent(agent_id), "the source change's agent exists")
+    return RetainedSourceSettings.model_validate(
+        {name: getattr(agent, name) for name in RetainedSourceSettings.model_fields}
+    )
+
+
+def restored_settings(
     actual: RetainedSourceSettings, before: RetainedSourceConfiguration, after: RetainedSourceConfiguration
 ) -> RetainedSourceSettings:
     """The current settings with each one the change wrote back at its earlier value."""
@@ -718,7 +725,7 @@ async def _rollback_source_change(
             set() if follows_code else await _restore_prompts(db, write_session, agent_id, before, after, principal)
         )
         await _restore_assignments(db, write_session, agent_id, actual, before, after)
-        settings = _restored_settings(actual.settings, before, after)
+        settings = restored_settings(actual.settings, before, after)
         updated = await _write_settings(db, write_session, agent, settings, principal, restoring=True)
         stored: Any = await write_session.get(Agent, agent_id)
         metadata = dict(stored.extra_metadata or {})

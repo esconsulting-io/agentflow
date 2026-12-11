@@ -51,7 +51,7 @@ def comparison(monkeypatch):
         question_set_ids=["working-set"],
         judge_model_id="openai/gpt-5.4-mini",
         judge_reasoning=deepcopy(reasoning),
-        questions=[SimpleNamespace(candidate_attempts=[selected()]) for _ in range(2)],
+        questions=[SimpleNamespace(id=f"question-{n}", candidate_attempts=[selected()]) for n in range(2)],
     )
     # A sibling's execution failure must not hide the healthy selected configuration.
     run.questions[0].candidate_attempts.append(SimpleNamespace(candidate_position=0, attempt_number=1, status="failed"))

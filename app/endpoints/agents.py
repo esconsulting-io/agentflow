@@ -525,7 +525,7 @@ def _resolved_llm_config(model_policy: TenantModelPolicy, llm_config: dict[str, 
     return resolved_agent_llm_config(model_policy, llm_config)
 
 
-async def _tenant_model_policy(current_user: AuthenticatedPrincipal) -> TenantModelPolicy:
+async def tenant_model_policy(current_user: AuthenticatedPrincipal) -> TenantModelPolicy:
     """The caller's effective model policy: the tenant's, narrowed by the caller's runtime scope."""
     policy = await get_tenant_llm_service().get_model_policy(current_user.tenant_name)
     return merge_runtime_effective_model_policy(policy, current_user)
@@ -594,7 +594,7 @@ async def _detail(agent_id: str, current_user: AuthenticatedPrincipal) -> AgentD
             parent_ids=parents.get(agent_id, []),
             names=names,
             is_admin=is_admin,
-            model_policy=await _tenant_model_policy(current_user),
+            model_policy=await tenant_model_policy(current_user),
         ),
         revision=config.revision,
         tenant_configurable_llm=config.is_system_agent,
@@ -645,7 +645,7 @@ async def list_agents(
         parents,
         agent_ids,
         is_admin=await _is_admin(current_user),
-        model_policy=await _tenant_model_policy(current_user),
+        model_policy=await tenant_model_policy(current_user),
     )
 
 
@@ -661,7 +661,7 @@ async def get_new_agent_template(current_user: CurrentUser) -> NewAgentTemplateR
     return NewAgentTemplateResponse(
         **asdict(template),
         resolved_llm_config=ResolvedLLMConfig.model_validate(
-            _resolved_llm_config(await _tenant_model_policy(current_user), {})
+            _resolved_llm_config(await tenant_model_policy(current_user), {})
         ),
     )
 
@@ -921,7 +921,7 @@ async def _list_sub_agents(
         parents,
         child_ids,
         is_admin=await _is_admin(current_user),
-        model_policy=await _tenant_model_policy(current_user),
+        model_policy=await tenant_model_policy(current_user),
     )
 
 
@@ -932,7 +932,7 @@ async def _sub_agent_summary(child_id: str, current_user: AuthenticatedPrincipal
         parents,
         [child_id],
         is_admin=await _is_admin(current_user),
-        model_policy=await _tenant_model_policy(current_user),
+        model_policy=await tenant_model_policy(current_user),
     )
     if not summaries:
         raise _not_found(child_id)

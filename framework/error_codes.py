@@ -259,7 +259,6 @@ class ErrorCode(StrEnum):
     DUPLICATE_IN_FLIGHT = "duplicate_in_flight", "conversations", "The same request is already being processed."
     EVAL_AGENT_CONFIGURATION_CHANGED = (auto(), "evals", "The evaluated agent changed after the run captured it.")
     EVAL_CANDIDATE_NOT_FOUND = "eval_candidate_not_found", "evals", "The run has no candidate at that position."
-    EVAL_CANDIDATE_NOT_APPLICABLE = (auto(), "evals", "The run candidate has no single configuration to apply.")
     EVAL_CANDIDATE_SETTINGS_INVALID = (auto(), "evals", "The run candidate's settings cannot run together.")
     GONE = (
         "http_410",
@@ -1170,6 +1169,11 @@ class ErrorCode(StrEnum):
             "Example message: This knowledge base has files added before file tracking. Its content stays"
             " searchable; recreate the knowledge base to change its files."
         ),
+    )
+    SOURCE_QUESTIONS_NOT_IN_RUN = (
+        "source_questions_not_in_run",
+        "evals",
+        "A rerun selects question ids that are not in its source run.",
     )
     SOURCE_REMOVAL_CONFLICT = (
         "source_removal_conflict",

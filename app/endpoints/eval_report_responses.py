@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from decimal import Decimal
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -21,6 +22,7 @@ from framework.services.evaluation_run_service import (
     EvaluationReportMetricStatus,
     EvaluationReportMetricUnit,
     EvaluationRunReport,
+    latest_candidate_attempts,
 )
 
 
@@ -47,6 +49,14 @@ class EvaluationReportMetricResponse(BaseModel):
     reason: str | None
 
 
+class EvaluationAttemptFailureResponse(BaseModel):
+    """An answer the judge failed."""
+
+    question_id: str
+    scenario_id: str | None = Field(description="The question's own id, the same in every run that asks it.")
+    reason: str = Field(description="Why the judge failed the answer.")
+
+
 class EvaluationCandidateReportResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -59,6 +69,15 @@ class EvaluationCandidateReportResponse(BaseModel):
     scored_attempts: int
     passed_attempts: int
     failed_attempts: int
+    execution_errors: dict[str, int] = Field(
+        description="Planned attempts whose latest execution did not complete, counted by error category."
+    )
+    judge_errors: dict[str, int] = Field(
+        description="Planned attempts whose latest judging did not complete, counted by error category."
+    )
+    failures: list[EvaluationAttemptFailureResponse] = Field(
+        description="Every planned attempt whose latest verdict is fail, in question order."
+    )
     planned_task_success: EvaluationReportMetricResponse
     conditional_accuracy: EvaluationReportMetricResponse
     scoring_coverage: EvaluationReportMetricResponse
@@ -67,11 +86,19 @@ class EvaluationCandidateReportResponse(BaseModel):
     tokens: EvaluationReportMetricResponse
 
 
-class EvaluationQuestionReportResponse(BaseModel):
+class EvaluationQuestionTrialResponse(BaseModel):
+    """Which question one row of a run's question matrix asks, and which of its trials the row is."""
+
+    position: int = Field(description="The row's place among every question and trial of the run.")
+    question_position: int = Field(description="The question, counted from 0; every trial of a question shares it.")
+    trial_number: int = Field(description="This trial of the question, counted from 1.")
+    scenario_id: str | None = Field(description="The question's own id, the same in every run that asks it.")
+
+
+class EvaluationQuestionReportResponse(EvaluationQuestionTrialResponse):
     model_config = ConfigDict(extra="forbid")
 
     question_id: str
-    position: int
     total_cost: EvaluationReportMetricResponse
     total_execution_time: EvaluationReportMetricResponse
 
@@ -81,6 +108,10 @@ class EvaluationRunReportResponse(BaseModel):
 
     run_id: str
     status: EvaluationRunStatus
+    question_count: int = Field(description="Distinct questions the run asks.")
+    trials_per_question: int = Field(
+        description="Times each candidate answers every question; questions holds one entry per question and trial."
+    )
     planned_attempts: int
     eligible_attempts: int
     total_cost: EvaluationReportMetricResponse
@@ -91,6 +122,16 @@ class EvaluationRunReportResponse(BaseModel):
     total_execution_time: EvaluationReportMetricResponse
     questions: list[EvaluationQuestionReportResponse]
     candidates: list[EvaluationCandidateReportResponse]
+
+
+def question_trial(question: Any, trials_per_question: int) -> EvaluationQuestionTrialResponse:
+    question_position, repetition = divmod(question.position, trials_per_question)
+    return EvaluationQuestionTrialResponse(
+        position=question.position,
+        question_position=question_position,
+        trial_number=repetition + 1,
+        scenario_id=question.scenario_id,
+    )
 
 
 def evaluation_judge_response(judge: EvaluationModelConfig) -> EvaluationJudgeResponse:
@@ -120,12 +161,34 @@ def budget_limit_response(limit: AdmissionLimit) -> EvaluationBudgetLimitRespons
     )
 
 
+def _errors_by_category(attempts: list[Any]) -> dict[str, int]:
+    return dict(
+        Counter(
+            attempt.error_category or "uncategorized" for attempt in attempts if attempt.status in {"failed", "unknown"}
+        )
+    )
+
+
 def evaluation_run_report_response(
-    report: EvaluationRunReport, run_budget: EvaluationRunBudgetResponse | None
+    run: Any, report: EvaluationRunReport, run_budget: EvaluationRunBudgetResponse | None
 ) -> EvaluationRunReportResponse:
+    executions: dict[int, list[Any]] = {candidate.candidate_position: [] for candidate in report.candidates}
+    for attempt in latest_candidate_attempts(run.questions):
+        executions[attempt.candidate_position].append(attempt)
+    judgings = {
+        position: [
+            (attempt.question_id, max(attempt.judge_attempts, key=lambda judge: judge.attempt_number))
+            for attempt in attempts
+            if attempt.judge_attempts
+        ]
+        for position, attempts in executions.items()
+    }
+    trials = {question.id: question_trial(question, run.trials_per_question) for question in run.questions}
     return EvaluationRunReportResponse(
         run_id=report.run_id,
         status=report.status,
+        question_count=len(run.questions) // run.trials_per_question,
+        trials_per_question=run.trials_per_question,
         planned_attempts=report.planned_attempts,
         eligible_attempts=report.eligible_attempts,
         total_cost=evaluation_report_metric_response(report.total_cost),
@@ -137,7 +200,7 @@ def evaluation_run_report_response(
         questions=[
             EvaluationQuestionReportResponse(
                 question_id=question.question_id,
-                position=question.position,
+                **trials[question.question_id].model_dump(),
                 total_cost=evaluation_report_metric_response(question.total_cost),
                 total_execution_time=evaluation_report_metric_response(question.total_execution_time),
             )
@@ -154,6 +217,17 @@ def evaluation_run_report_response(
                 scored_attempts=candidate.scored_attempts,
                 passed_attempts=candidate.passed_attempts,
                 failed_attempts=candidate.failed_attempts,
+                execution_errors=_errors_by_category(executions[candidate.candidate_position]),
+                judge_errors=_errors_by_category([judge for _, judge in judgings[candidate.candidate_position]]),
+                failures=[
+                    EvaluationAttemptFailureResponse(
+                        question_id=question_id,
+                        scenario_id=trials[question_id].scenario_id,
+                        reason=judge.verdict["reason"],
+                    )
+                    for question_id, judge in judgings[candidate.candidate_position]
+                    if judge.verdict is not None and judge.verdict["verdict"] == "fail"
+                ],
                 planned_task_success=evaluation_report_metric_response(candidate.planned_task_success),
                 conditional_accuracy=evaluation_report_metric_response(candidate.conditional_accuracy),
                 scoring_coverage=evaluation_report_metric_response(candidate.scoring_coverage),

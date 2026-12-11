@@ -96,11 +96,12 @@ async def test_public_skill_preview_is_atomic_private_recoverable_and_revocation
     actor = [principal]
     calls = []
 
+    def is_judge(call) -> bool:
+        return JUDGE_INSTRUCTIONS.splitlines()[0] in json.dumps(call["input"])
+
     async def provider(**kwargs):
         calls.append(kwargs)
-        messages = json.dumps(kwargs["input"])
-        judge = JUDGE_INSTRUCTIONS.splitlines()[0] in messages
-        if judge:
+        if is_judge(kwargs):
             output = [
                 SimpleNamespace(
                     type="response.output_text.delta",
@@ -217,11 +218,15 @@ async def test_public_skill_preview_is_atomic_private_recoverable_and_revocation
         assert capped.status_code == 202, capped.text
         await drain_lane_worker(state.tenant)
         limited = (await client.get(path)).json()["receipt"]
-        assert all(
-            result["status"] == "failed" and result["triggered"] is None and result["quality_verdict"] is None
-            for result in limited["results"]
-        ), limited
-        assert len(calls) == 5, "Run admission refuses the paid call before the provider SDK"
+        # Any settled call reaches this cap: only a lane's first call can start before it, and the skill lane needs two.
+        capped_calls = calls[5:]
+        candidate_calls = [call for call in capped_calls if not is_judge(call)]
+        assert 1 <= len(candidate_calls) <= 2
+        assert not any(item.get("type") == "function_call_output" for call in candidate_calls for item in call["input"])
+        completed = [result for result in limited["results"] if result["status"] == "completed"]
+        assert len(capped_calls) - len(candidate_calls) == len(completed), "One judge call per completed attempt"
+        assert all(result["quality_verdict"] == "pass" for result in completed), limited
+        assert limited["results"][1]["status"] == "failed", limited
         with pytest.raises(ArtifactStatePermissionError):
             await ArtifactService.update_artifact_state_for_user(artifact.id, {"preview": receipt}, state.owner)
         for suffix in ("", "/judge-reviews", "/judge-calibration", "/report"):
@@ -235,7 +240,7 @@ async def test_public_skill_preview_is_atomic_private_recoverable_and_revocation
             f"/api/v1/evals/runs/{run_id}/candidate-attempts/{attempt_id}/rerun",
             headers={"Idempotency-Key": "private-preview-qa-must-not-retry"},
         )
-        assert retry.status_code == 409 and len(calls) == 5
+        assert retry.status_code == 409 and calls[5:] == capped_calls
         human = await client.put(review_path, json={"verdict": "fail", "expected_revision": 0})
         assert human.status_code == 200 and human.json()["verdict"] == "fail", human.text
         assert (await client.get(f"/api/v1/evals/runs/{run_id}")).json()["is_skill_preview"] is True

@@ -146,9 +146,9 @@ async def reconcile_runs(
 ) -> bool:
     """Stage the complete tenant run baseline from the same bindings and outcomes as users.
 
-    Only enrolled attempts can hold a run reservation: admission enrolls before
-    any Redis reserve. Each contributes its latest absolute charge or, with no
-    outcome yet, its hold. Absent runs are zero once this baseline is published.
+    Each enrolled attempt contributes its latest absolute charge. One with no
+    outcome yet is journaled at zero, so its charge applies once when it settles.
+    Absent runs are zero once this baseline is published.
     """
     require_tenant(tenant_id)
     if shard != TenantShardIdentity.from_tenant_database(environment=shard.environment, tenant_database=tenant_id):
@@ -164,9 +164,8 @@ async def reconcile_runs(
                     sa.text(
                         f"""
             SELECT p.evidence #>> '{{dispatch_evidence,funding,run_budget,run_id}}' AS run_id,
-                b.attempt_id, b.evidence_digest, b.ceiling_usd,
+                b.attempt_id, b.evidence_digest,
                 coalesce(e.sequence,0) AS sequence, coalesce(e.budget_charge_usd,0) AS charge,
-                CASE WHEN e.sequence IS NULL THEN b.ceiling_usd ELSE 0 END AS reserved,
                 {_RETIRED_JOURNAL_SQL} AS retired_journal
             FROM funder_attempt_bindings b JOIN provider_attempt_evidence p USING(attempt_id)
             LEFT JOIN LATERAL (
@@ -184,21 +183,21 @@ async def reconcile_runs(
             .mappings()
             .all()
         )
-    balances: dict[str, tuple[Decimal, Decimal]] = defaultdict(lambda: (Decimal(0), Decimal(0)))
+    spend: dict[str, Decimal] = defaultdict(Decimal)
     attempts = {}
     for row in rows:
         run = RunCounter(shard, row["run_id"]).member_key
-        settled, reserved = balances[run]
-        balances[run] = (settled + row["charge"], reserved + row["reserved"])
+        spend[run] += row["charge"]
         if row["retired_journal"]:
             continue
         attempts[str(row["attempt_id"])] = (
             run,
             row["evidence_digest"],
-            str(usd_units(row["ceiling_usd"])),
+            "0",
             str(row["sequence"]),
             str(usd_units(row["charge"])),
         )
+    balances = {run: (settled, Decimal(0)) for run, settled in spend.items()}
     published = await projection.publish(scope, expected_revision=revision, balances=balances, attempts=attempts)
     logger.info(
         "Run exposure baseline publication completed",

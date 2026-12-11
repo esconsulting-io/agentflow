@@ -1183,8 +1183,8 @@ class EvaluationRunService:
     ) -> str:
         """Create one run and its complete question-model attempt matrix.
 
-        ``max_cost_usd`` caps every provider call the run makes, candidate and
-        judge, including reruns; ``None`` leaves only the monthly caps.
+        Once the run's spend, reruns included, reaches ``max_cost_usd`` it makes
+        no new candidate calls; completed attempts are still judged. ``None`` leaves only the monthly caps.
         """
         skill_preview = preview_plan(agent_configuration)
         validate_run_request(
@@ -2523,7 +2523,7 @@ class EvaluationRunService:
 
     @staticmethod
     async def get_run_budget(*, run_id: str, session: AsyncSession | None = None) -> RunBudget | None:
-        """The cap every provider call of this run is admitted against, if the run has one."""
+        """The spend at which this run stops making candidate calls, if it has a cap."""
         async with session_scope(await get_database(), session) as read_session:
             row = (
                 await read_session.execute(select(EvaluationRun.max_cost_usd).where(EvaluationRun.id == run_id))

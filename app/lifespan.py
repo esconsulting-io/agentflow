@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from psycopg import Error as PsycopgError
 
 from app.endpoints.shared import set_agent_registry
+from app.eval_improvement import register_eval_improvement
 from app.job_runtimes import register_app_job_runtimes
 from app.mcp_server.server import agent_mcp_lifespan
 from app.middleware.auth0_middleware import get_current_principal, get_current_user
@@ -233,6 +234,8 @@ async def lifespan(app: FastAPI):
     register_app_job_runtimes()
 
     register_resource_authoring_runtime()
+
+    register_eval_improvement(app)
 
     app.state.worker_tasks = []
     try:

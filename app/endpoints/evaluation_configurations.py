@@ -1,5 +1,6 @@
 """Validate, adopt, or apply to its source agent an evaluated candidate configuration without a Lab detour."""
 
+from collections import Counter
 from copy import deepcopy
 from decimal import Decimal
 from typing import Annotated, Any, cast
@@ -17,7 +18,7 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from framework.artifacts.json_contract import sorted_json_sha256
 from framework.database.connection import get_database
 from framework.error_codes import ErrorCode
-from framework.evals.run_requests import EvaluationRunCreateRequest
+from framework.evals.run_requests import EvaluationRunCreateRequest, exact_question_set_ids
 from framework.extensions.eval_environments import EvalEnvironmentError
 from framework.llm.reasoning import ReasoningConfig
 from framework.models.agent_lab_source_change import AgentLabSourceApplyIntent
@@ -32,8 +33,10 @@ from framework.services.evaluation_run_service import (
     EvaluationModelConfig,
     EvaluationQuestionSetNotFoundError,
     EvaluationRunService,
+    latest_candidate_attempts,
 )
 from framework.services.tenant_llm_service import resolve_tenant_model
+from framework.utils.json_types import JsonObject
 from framework.utils.validation import is_unpadded_str
 
 router = APIRouter(prefix="/evals", tags=["Evaluations"])
@@ -62,7 +65,7 @@ class EvaluationConfigurationValidationRequest(BaseModel):
     @field_validator("question_set_ids")
     @classmethod
     def exact_sets(cls, value: list[str]) -> list[str]:
-        return EvaluationRunCreateRequest.validate_question_set_ids(value)
+        return exact_question_set_ids(value)
 
     @field_validator("max_cost_usd")
     @classmethod
@@ -71,27 +74,23 @@ class EvaluationConfigurationValidationRequest(BaseModel):
         return value
 
 
-async def _selected_configuration(
-    run_id: str, position: int, current_user: AuthenticatedPrincipal, *, verify_current: bool = True
-) -> tuple[Any, Any, dict[str, Any]]:
-    run = await evals.require_tenant_evaluation_run(run_id, current_user)
+async def _run_candidate(
+    run_id: str, position: int, principal: AuthenticatedPrincipal
+) -> tuple[Any, list[Any], dict[str, Any]]:
+    """The run, the candidate's latest attempt at every question and the agent setup the run saved.
+
+    The run must be of the agent itself, not of a draft, and the attempts must share one configuration.
+    """
+    run = await evals.require_tenant_evaluation_run(run_id, principal)
     if run.agent_configuration is not None and run.agent_configuration.get("skill_preview") is not None:
         raise ApiError(
             409,
             ErrorCode.EVALUATION_SKILL_SAVE_REQUIRED,
-            "Save the skill from its draft before adopting an agent configuration",
+            "Save the skill from its draft before selecting an agent configuration",
         )
     if run.source_evaluation is not None:
         raise ApiError(
-            409,
-            ErrorCode.EVALUATION_LAB_REVIEW_REQUIRED,
-            "Review this agent draft in Lab before creating an improved agent",
-        )
-    if cast(str, run.status) != "completed" or not run.questions:
-        raise ApiError(
-            409,
-            ErrorCode.EVALUATION_COMPARISON_INCOMPLETE,
-            "Wait for the comparison to finish before selecting a configuration",
+            409, ErrorCode.EVALUATION_LAB_REVIEW_REQUIRED, "Review this agent draft in Lab before selecting it"
         )
     configuration = await EvaluationRunService.get_agent_configuration(run_id=run_id)
     if configuration is None:
@@ -100,20 +99,43 @@ async def _selected_configuration(
             ErrorCode.EVALUATION_SAVED_CONFIG_MISSING,
             "This run has no saved agent setup. Run a new baseline before continuing",
         )
-    selected = None
-    signature = None
-    for question in run.questions:
-        attempt = max(
-            (item for item in question.candidate_attempts if item.candidate_position == position),
-            key=lambda item: item.attempt_number,
-            default=None,
+    attempts = [
+        attempt for attempt in latest_candidate_attempts(run.questions) if attempt.candidate_position == position
+    ]
+    if not attempts:
+        raise ApiError(
+            404, ErrorCode.EVAL_CANDIDATE_NOT_FOUND, f"Run '{run_id}' has no candidate at position {position}"
         )
-        if attempt is None or attempt.status != "completed":
-            raise ApiError(
-                409,
-                ErrorCode.EVALUATION_CONFIG_ANSWERS_INCOMPLETE,
-                "The selected configuration must complete every question",
-            )
+    signatures = {sorted_json_sha256([a.agent_id, a.model_id, a.reasoning, a.request_overrides]) for a in attempts}
+    if len(signatures) != 1:
+        raise ApiError(
+            409, ErrorCode.EVALUATION_CONFIG_INCONSISTENT, "The selected answers have inconsistent configurations"
+        )
+    if attempts[0].model_id is None or attempts[0].agent_id != configuration["agent_id"]:
+        raise ApiError(
+            409, ErrorCode.EVALUATION_SAVED_CONFIG_MISMATCH, "The selected answers do not match the saved agent setup"
+        )
+    return run, attempts, configuration
+
+
+async def _selected_configuration(
+    run_id: str, position: int, current_user: AuthenticatedPrincipal
+) -> tuple[Any, Any, dict[str, Any]]:
+    """A candidate that completed and was judged on every question of a finished run."""
+    run, attempts, configuration = await _run_candidate(run_id, position, current_user)
+    if cast(str, run.status) != "completed":
+        raise ApiError(
+            409,
+            ErrorCode.EVALUATION_COMPARISON_INCOMPLETE,
+            "Wait for the comparison to finish before selecting a configuration",
+        )
+    if len(attempts) != len(run.questions) or any(attempt.status != "completed" for attempt in attempts):
+        raise ApiError(
+            409,
+            ErrorCode.EVALUATION_CONFIG_ANSWERS_INCOMPLETE,
+            "The selected configuration must complete every question",
+        )
+    for attempt in attempts:
         judge = max(attempt.judge_attempts, key=lambda item: item.attempt_number, default=None)
         if judge is None or judge.status != "completed" or judge.verdict is None:
             raise ApiError(
@@ -127,25 +149,7 @@ async def _selected_configuration(
                 ErrorCode.EVALUATION_JUDGE_SETTINGS_CHANGED,
                 "Judge settings changed. Run a new comparison under consistent judging settings",
             )
-        current_signature = (attempt.agent_id, attempt.model_id, attempt.reasoning, attempt.request_overrides)
-        if signature is not None and signature != current_signature:
-            raise ApiError(
-                409, ErrorCode.EVALUATION_CONFIG_INCONSISTENT, "The selected answers have inconsistent configurations"
-            )
-        selected, signature = attempt, current_signature
-    assert selected is not None
-    if selected.model_id is None or selected.agent_id != configuration["agent_id"]:
-        raise ApiError(
-            409, ErrorCode.EVALUATION_SAVED_CONFIG_MISMATCH, "The selected answers do not match the saved agent setup"
-        )
-    if verify_current:
-        try:
-            await require_person_editable_configuration(
-                selected.agent_id, current_user.user_id, configuration["definition"]
-            )
-        except EvaluationConfigurationConflict as exc:
-            raise ApiError(409, ErrorCode.EVALUATION_CONFIG_INVALID, str(exc)) from exc
-    return run, selected, configuration
+    return run, attempts[-1], configuration
 
 
 class EvaluationConfigurationApplyRequest(BaseModel):
@@ -155,16 +159,21 @@ class EvaluationConfigurationApplyRequest(BaseModel):
     expected_revision: int = Field(strict=True, ge=1, description="The source agent revision the change replaces.")
 
 
-class EvaluationRunApplyCheck(BaseModel):
-    """A run candidate that can be applied to the run's agent now, and the agent state the apply replaces."""
+async def check_run_candidate_adoption(
+    run_id: str, candidate_position: int, *, principal: AuthenticatedPrincipal
+) -> tuple[Any, JsonObject]:
+    """The attempt and saved agent setup a new agent is created from, once every check passes.
 
-    model_config = ConfigDict(extra="forbid")
-
-    run_id: str
-    candidate_position: int
-    agent_id: str
-    agent_revision: int
-    configuration_fingerprint: str
+    The candidate must have completed and been judged on every question, on a model still in the catalog, and
+    nothing a person can edit on the agent may have changed since the run captured it.
+    """
+    _, attempt, configuration = await _selected_configuration(run_id, candidate_position, principal)
+    try:
+        await require_person_editable_configuration(attempt.agent_id, principal.user_id, configuration["definition"])
+    except EvaluationConfigurationConflict as exc:
+        raise ApiError(409, ErrorCode.EVALUATION_CONFIG_INVALID, str(exc)) from exc
+    evals.require_recorded_model_in_catalog(attempt.model_id)
+    return attempt, configuration
 
 
 async def adopt_run_candidate(
@@ -176,9 +185,8 @@ async def adopt_run_candidate(
     principal: AuthenticatedPrincipal,
 ) -> lab.AgentLabPromotedAgent:
     """Create a new agent from a completed run candidate, carrying its model, runtime and resource overrides."""
-    _, attempt, configuration = await _selected_configuration(run_id, candidate_position, principal)
+    attempt, configuration = await check_run_candidate_adoption(run_id, candidate_position, principal=principal)
     overrides = attempt.request_overrides if attempt.request_overrides is not None else {}
-    evals.require_recorded_model_in_catalog(attempt.model_id)
     runtime = lab._evaluated_agent_runtime(
         attempt.model_id, ReasoningConfig.model_validate(attempt.reasoning), overrides
     )
@@ -197,76 +205,22 @@ async def adopt_run_candidate(
     )
 
 
-async def _apply_target(
-    run_id: str, candidate_position: int, principal: AuthenticatedPrincipal
-) -> tuple[Any, Any, Any]:
-    """The run, the candidate's latest attempt and the run's saved agent configuration, without scoring gates."""
-    run = await evals.require_tenant_evaluation_run(run_id, principal)
-    if run.agent_configuration is not None and run.agent_configuration.get("skill_preview") is not None:
-        raise ApiError(
-            409,
-            ErrorCode.EVAL_CANDIDATE_NOT_APPLICABLE,
-            "Save the skill from its draft before applying an agent configuration",
-        )
-    if run.source_evaluation is not None:
-        raise ApiError(
-            409,
-            ErrorCode.EVAL_CANDIDATE_NOT_APPLICABLE,
-            "Review this agent draft in Lab before changing the source agent",
-        )
-    configuration = await EvaluationRunService.get_agent_configuration(run_id=run_id)
-    if configuration is None:
-        raise ApiError(
-            409,
-            ErrorCode.EVAL_CANDIDATE_NOT_APPLICABLE,
-            "This run has no saved agent setup. Run a new comparison before continuing",
-        )
-    attempts = [
-        attempt
-        for question in run.questions
-        for attempt in question.candidate_attempts
-        if attempt.candidate_position == candidate_position
-    ]
-    if not attempts:
-        raise ApiError(
-            404, ErrorCode.EVAL_CANDIDATE_NOT_FOUND, f"Run '{run_id}' has no candidate at position {candidate_position}"
-        )
-    signatures = {sorted_json_sha256([a.agent_id, a.model_id, a.reasoning, a.request_overrides]) for a in attempts}
-    if len(signatures) != 1:
-        raise ApiError(
-            409, ErrorCode.EVAL_CANDIDATE_NOT_APPLICABLE, "The candidate's attempts have inconsistent configurations"
-        )
-    attempt = attempts[0]
-    if attempt.model_id is None or attempt.agent_id != configuration["agent_id"]:
-        raise ApiError(
-            409, ErrorCode.EVAL_CANDIDATE_NOT_APPLICABLE, "The candidate does not match the run's saved agent setup"
-        )
-    return run, attempt, configuration
-
-
 async def check_run_candidate_apply(
     run_id: str, candidate_position: int, *, expected_revision: int, principal: AuthenticatedPrincipal
-) -> EvaluationRunApplyCheck:
+) -> None:
     """Run every check ``apply_run_candidate_to_source`` makes, without changing anything.
 
     The candidate must exist with a recorded configuration, nothing a person can edit on the agent may have
     changed since the run captured it (a deploy's own definitions may), and the agent must still be at
     ``expected_revision``. Scores are not checked: the human who approves the apply decides from them.
     """
-    _, attempt, configuration = await _apply_target(run_id, candidate_position, principal)
-    revision = await _require_unchanged_agent(attempt.agent_id, configuration, expected_revision, principal)
-    return EvaluationRunApplyCheck(
-        run_id=run_id,
-        candidate_position=candidate_position,
-        agent_id=attempt.agent_id,
-        agent_revision=revision,
-        configuration_fingerprint=configuration["fingerprint"],
-    )
+    _, attempts, configuration = await _run_candidate(run_id, candidate_position, principal)
+    await _require_unchanged_agent(attempts[0].agent_id, configuration, expected_revision, principal)
 
 
 async def _require_unchanged_agent(
     agent_id: str, configuration: dict[str, Any], expected_revision: int, principal: AuthenticatedPrincipal
-) -> int:
+) -> None:
     try:
         await require_person_editable_configuration(agent_id, principal.user_id, configuration["definition"])
     except EvaluationConfigurationConflict as exc:
@@ -280,37 +234,27 @@ async def _require_unchanged_agent(
             ErrorCode.AGENT_REVISION_CONFLICT,
             f"The agent is at revision {agent.revision}, not {expected_revision}. Reload before applying.",
         )
-    return agent.revision
 
 
-def _run_scores(run: Any) -> list[EvaluationRunCandidateScore]:
-    """Each candidate's latest attempts and verdicts, whatever their state."""
-    latest: dict[tuple[int, str], Any] = {}
-    for question in run.questions:
-        for attempt in question.candidate_attempts:
-            key = (attempt.candidate_position, question.id)
-            if key not in latest or attempt.attempt_number > latest[key].attempt_number:
-                latest[key] = attempt
-    scores = []
-    for position in sorted({position for position, _ in latest}):
-        attempts = [attempt for (candidate_position, _), attempt in latest.items() if candidate_position == position]
-        verdicts = []
-        for attempt in attempts:
-            judge = max(attempt.judge_attempts, key=lambda item: item.attempt_number, default=None)
-            if attempt.status == "completed" and judge is not None and judge.verdict is not None:
-                verdicts.append(judge.verdict["verdict"])
-        scores.append(
-            EvaluationRunCandidateScore(
-                candidate_position=position,
-                model_id=attempts[0].model_id,
-                reasoning=ReasoningConfig.model_validate(attempts[0].reasoning),
-                attempts=len(attempts),
-                completed_attempts=sum(attempt.status == "completed" for attempt in attempts),
-                judged_attempts=len(verdicts),
-                passed_attempts=verdicts.count("pass"),
-            )
+async def _run_scores(run: Any) -> list[EvaluationRunCandidateScore]:
+    """Each candidate's latest attempts and verdicts as the run's report counts them."""
+    completed = Counter(
+        attempt.candidate_position
+        for attempt in latest_candidate_attempts(run.questions)
+        if cast(str, attempt.status) == "completed"
+    )
+    return [
+        EvaluationRunCandidateScore(
+            candidate_position=candidate.candidate_position,
+            model_id=candidate.model_id,
+            reasoning=candidate.reasoning,
+            attempts=candidate.planned_attempts,
+            completed_attempts=completed[candidate.candidate_position],
+            judged_attempts=candidate.scored_attempts,
+            passed_attempts=candidate.passed_attempts,
         )
-    return scores
+        for candidate in (await EvaluationRunService.get_reports([run]))[run.id].candidates
+    ]
 
 
 async def apply_run_candidate_to_source(
@@ -329,7 +273,7 @@ async def apply_run_candidate_to_source(
     restores the retained before-state. Repeating ``request_id`` with the same selection returns the original
     receipt.
     """
-    run, attempt, configuration = await _apply_target(run_id, candidate_position, principal)
+    run, (attempt, *_), configuration = await _run_candidate(run_id, candidate_position, principal)
     request_sha256 = sorted_json_sha256(
         {
             "run_id": run_id,
@@ -408,7 +352,7 @@ async def _apply_run_candidate(
         source_agent_id=attempt.agent_id,
         question_count=len(run.questions),
         trials_per_question=run.trials_per_question,
-        scores=_run_scores(run),
+        scores=await _run_scores(run),
     )
     overrides = attempt.request_overrides if attempt.request_overrides is not None else {}
     evals.require_recorded_model_in_catalog(attempt.model_id)
@@ -522,9 +466,7 @@ async def validate_evaluation_configuration(
             400, ErrorCode.EVALUATION_REQUEST_KEY_INVALID, "Idempotency-Key must not include surrounding whitespace"
         )
     current_user = await get_execution_principal(http_request, current_user)
-    source, attempt, configuration = await _selected_configuration(
-        run_id, candidate_position, current_user, verify_current=False
-    )
+    source, attempt, configuration = await _selected_configuration(run_id, candidate_position, current_user)
     if set(request.question_set_ids) & set(source.question_set_ids):
         raise ApiError(
             422, ErrorCode.EVALUATION_QUESTION_SETS_DUPLICATED, "Choose different question sets for this check"

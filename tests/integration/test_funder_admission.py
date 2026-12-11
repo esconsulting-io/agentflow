@@ -1,6 +1,7 @@
 """Provider permission requires durable preparation AND an atomic Redis hold."""
 
 import asyncio
+from dataclasses import replace
 from datetime import datetime, timezone
 from decimal import Decimal
 import uuid
@@ -283,49 +284,57 @@ def _run_budget(cap: str) -> RunBudget:
     return RunBudget(run_id=f"eval_{uuid.uuid4().hex[:24]}", cap_usd=Decimal(cap))
 
 
-async def test_concurrent_calls_racing_for_a_runs_last_dollar_admit_exactly_one(monkeypatch):
-    """Fails when the run cap is not reserved atomically before dispatch: both racers would be admitted.
-
-    The denied racer must also leave the monthly counters untouched, because the
-    run cap is reserved first and is the reason for the denial.
-    """
+async def test_concurrent_run_calls_all_get_through_without_waiting_while_monthly_budgets_reserve_each(monkeypatch):
+    """Fails when a run refuses or delays a call because other calls are in flight, or when a capped run's call stops
+    reserving its worst-case cost against the monthly user and funder budgets."""
     from framework.budget.funder_admission import admit_prepared_attempt
 
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
-        budget = _run_budget("2")
+        budget = _run_budget("0.10")
+        calls = [await prepared(context, ceiling=Decimal("0.25"), run_budget=budget) for _ in range(12)]
+
+        await asyncio.gather(*(admit_prepared_attempt(sessions, authority, call, fence) for call in calls))
+
+        assert await _phases(sessions) == {"dispatchable": 12}
+        assert (await RunRedisCounter(authority.redis).read(RunCounter(fence.shard, budget.run_id)))[1:] == (0, 0)
+        assert (await authority.read(fence)).reserved_usd == 3
+        users = UserRedisCounter(authority.redis)
+        assert (await users.read(UserCounter(fence.shard, fence.period_start, "qa")))[1:] == (0, 3)
+
+
+async def test_a_run_refuses_calls_once_settled_spend_reaches_its_cap_and_counts_calls_in_flight(monkeypatch):
+    """Fails when a call is admitted after settled spend reached the cap, when the refusal touches the monthly
+    budgets, or when a call in flight at the cap does not settle and count."""
+    from framework.budget.funder_admission import admit_prepared_attempt
+    from tests.integration.test_durable_attempt_evidence import record
+
+    async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
+        budget = _run_budget("0.60")
         runs = RunRedisCounter(authority.redis)
         run = RunCounter(fence.shard, budget.run_id)
-        await admit_prepared_attempt(sessions, authority, await prepared(context, run_budget=budget), fence)
-        racers = [await prepared(context, run_budget=budget) for _ in range(2)]
-
-        results = await asyncio.gather(
-            *(admit_prepared_attempt(sessions, authority, racer, fence) for racer in racers), return_exceptions=True
-        )
-
-        assert results.count(None) == 1
-        assert [(type(result), str(result)) for result in results if result is not None] == [
-            (RunReservationDenied, "run_capacity")
-        ]
-        assert (await runs.read(run))[1:] == (0, 2)
-        assert (await authority.read(fence)).reserved_usd == 2
-        users = UserRedisCounter(authority.redis)
-        assert (await users.read(UserCounter(fence.shard, fence.period_start, "qa")))[1:] == (0, 2)
-        assert await _phases(sessions) == {"dispatchable": 2, "rejected": 1}
-        # The denial's no-spend release reaches every counter once and changes none of them.
+        reaching, in_flight = [await prepared(context, run_budget=budget) for _ in range(2)]
+        for call in (reaching, in_flight):
+            await admit_prepared_attempt(sessions, authority, call, fence)
+        await record(reaching, amount=Decimal("0.60"))
         assert await deliver_funder_events(sessions, authority, tenant_id="budget-disposable") == 1
-        assert (await runs.read(run))[1:] == (0, 2)
-        assert (await authority.read(fence)).reserved_usd == 2
+
+        with pytest.raises(RunReservationDenied, match="run_capacity"):
+            await admit_prepared_attempt(sessions, authority, await prepared(context, run_budget=budget), fence)
+        state = await authority.read(fence)
+        assert (state.settled_usd, state.reserved_usd) == (Decimal("0.60"), 1)
+
+        await record(in_flight, amount=Decimal("0.15"))
+        assert await deliver_funder_events(sessions, authority, tenant_id="budget-disposable") == 2
+        assert (await runs.read(run))[1:] == (Decimal("0.75"), 0)
+        assert await _phases(sessions) == {"settled": 2, "rejected": 1}
 
 
-async def test_uncertain_run_hold_is_kept_until_the_actual_charge_replaces_it_exactly_once(monkeypatch):
-    """Fails when an interrupted dispatch frees run capacity, or settlement releases the hold twice.
+async def test_run_spend_is_rebuilt_from_the_ledger_and_counts_each_charge_exactly_once(monkeypatch):
+    """Fails when a rebuild loses or repeats a charge, or a call in flight during a rebuild settles uncounted.
 
-    Admission checks the pre-dispatch estimate; the settled charge is recorded in
-    full even above it, and then denies further calls. The rebuilt projection must
-    equal the live one: the run counter has no ledger of its own.
+    The run counter has no ledger of its own, so the rebuilt projection must equal the live one.
     """
     from config import settings as config
-    from framework.budget import funder_delivery
     from framework.budget.funder_admission import admit_prepared_attempt
     from framework.workers import funder_recovery_worker as worker
     from tests.integration.test_durable_attempt_evidence import record
@@ -334,36 +343,35 @@ async def test_uncertain_run_hold_is_kept_until_the_actual_charge_replaces_it_ex
         budget = _run_budget("0.15")
         runs = RunRedisCounter(authority.redis)
         run = RunCounter(fence.shard, budget.run_id)
-        attempt = await prepared(context, ceiling=Decimal("0.10"), run_budget=budget)
-        await admit_prepared_attempt(sessions, authority, attempt, fence)
-        monkeypatch.setattr(funder_delivery, "STALE_AGE_SECONDS", 0)
-        assert await funder_delivery.recover_funder_reservations(sessions, tenant_id="budget-disposable") == 1
-        assert await deliver_funder_events(sessions, authority, tenant_id="budget-disposable") == 0
-        assert (await runs.read(run))[1:] == (0, Decimal("0.10"))
-        with pytest.raises(RunReservationDenied, match="run_capacity"):
-            await admit_prepared_attempt(
-                sessions, authority, await prepared(context, ceiling=Decimal("0.10"), run_budget=budget), fence
-            )
-
-        # The late receipt (0.25) exceeds the 0.10 estimate and is charged in full, once.
-        await record(attempt)
-        assert await deliver_funder_events(sessions, authority, tenant_id="budget-disposable") == 2
-        assert await deliver_funder_events(sessions, authority, tenant_id="budget-disposable") == 0
-        assert (await runs.read(run))[1:] == (Decimal("0.25"), 0)
-
-        await authority.redis.delete(run.prefix + ":users")
         monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
         monkeypatch.setattr(worker, "get_async_session", sessions)
-        token = worker._authority.set(authority)
-        try:
-            assert await worker.reconcile_run_counters("budget-disposable", only_missing=True)
-        finally:
-            worker._authority.reset(token)
-        assert (await runs.read(run))[1:] == (Decimal("0.25"), 0)
+
+        async def lose_and_rebuild() -> None:
+            await authority.redis.delete(run.prefix + ":users")
+            token = worker._authority.set(authority)
+            try:
+                assert await worker.reconcile_run_counters("budget-disposable", only_missing=True)
+            finally:
+                worker._authority.reset(token)
+
+        settled, in_flight = [await prepared(context, run_budget=budget) for _ in range(2)]
+        for call in (settled, in_flight):
+            await admit_prepared_attempt(sessions, authority, call, fence)
+        await record(settled, amount=Decimal("0.10"))
+        # The rebuild reads this charge from the ledger before its delivery reaches the counter.
+        await lose_and_rebuild()
+        assert (await runs.read(run))[1:] == (Decimal("0.10"), 0)
+        assert await deliver_funder_events(sessions, authority, tenant_id="budget-disposable") == 1
+        assert (await runs.read(run))[1:] == (Decimal("0.10"), 0)
+
+        await record(in_flight, amount=Decimal("0.25"))
+        assert await deliver_funder_events(sessions, authority, tenant_id="budget-disposable") == 1
+        assert await deliver_funder_events(sessions, authority, tenant_id="budget-disposable") == 0
+        assert (await runs.read(run))[1:] == (Decimal("0.35"), 0)
+        await lose_and_rebuild()
+        assert (await runs.read(run))[1:] == (Decimal("0.35"), 0)
         with pytest.raises(RunReservationDenied, match="run_capacity"):
-            await admit_prepared_attempt(
-                sessions, authority, await prepared(context, ceiling=Decimal("0.01"), run_budget=budget), fence
-            )
+            await admit_prepared_attempt(sessions, authority, await prepared(context, run_budget=budget), fence)
 
 
 async def test_run_and_monthly_caps_each_deny_when_tighter_with_distinct_errors(monkeypatch):
@@ -380,6 +388,7 @@ async def test_run_and_monthly_caps_each_deny_when_tighter_with_distinct_errors(
     from tests.component.llm.test_litellm_service_core import _local_charge_plan
     from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
     from tests.fixtures.provider_prices import captured_chat_price_snapshot
+    from tests.integration.test_durable_attempt_evidence import record
 
     async with recovery_stack(monkeypatch, user_cap=Decimal("0.60")) as (sessions, _, context, fence, authority):
         monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)
@@ -408,21 +417,25 @@ async def test_run_and_monthly_caps_each_deny_when_tighter_with_distinct_errors(
                     model="openai/gpt-5.4-mini",
                     usage_event_key=uuid.uuid4().hex,
                     price_snapshot=captured_chat_price_snapshot(),
-                    charge_plan=_local_charge_plan("openai/gpt-5.4-mini"),
+                    # Settled below by `record`, which reports the local-development billing scope.
+                    charge_plan=replace(
+                        _local_charge_plan("openai/gpt-5.4-mini"),
+                        billing_scope_id="local-development",
+                        credential_version_id="local-development",
+                    ),
                     request_params={"messages": [{"role": "user", "content": "hello"}], "max_tokens": 125000},
                     context=LLMUsageContext(budget_context=context),
                 )
             finally:
                 current_auth_principal.reset(token)
 
-        tight_run = _run_budget("0.30")
-        assert await dispatch(tight_run) is not None
+        tight_run = _run_budget("0.25")
+        await record(await dispatch(tight_run), amount=Decimal("0.25"))
         with pytest.raises(RunBudgetReached) as run_denial:
             await dispatch(tight_run)
         assert str(run_denial.value.__cause__) == "run_capacity"
         assert str(run_denial.value) == (
-            "Not enough unreserved budget for this provider call. "
-            "The run cap includes settled charges and pending reservations. No provider request was sent."
+            "This run's spend has reached its cap, so this call was refused. No provider request was sent."
         )
         assert classify_agent_chat_error(exc=run_denial.value)["error_category"] == "run_budget"
 
@@ -433,14 +446,15 @@ async def test_run_and_monthly_caps_each_deny_when_tighter_with_distinct_errors(
         assert str(monthly_denial.value.__cause__) == "user_capacity"
 
         runs = RunRedisCounter(authority.redis)
-        assert (await runs.read(RunCounter(fence.shard, tight_run.run_id)))[1:] == (0, Decimal("0.25025"))
-        # The monthly denial came after the roomy run's reservation; its release is delivered below.
-        assert (await runs.read(RunCounter(fence.shard, roomy_run.run_id)))[1:] == (0, Decimal("0.50050"))
-        assert await _phases(sessions) == {"dispatchable": 2, "rejected": 2}
+        assert (await runs.read(RunCounter(fence.shard, tight_run.run_id)))[1:] == (Decimal("0.25"), 0)
+        assert await _phases(sessions) == {"settled": 1, "dispatchable": 1, "rejected": 2}
         assert await deliver_funder_events(sessions, authority, tenant_id="budget-disposable") == 2
-        assert (await runs.read(RunCounter(fence.shard, roomy_run.run_id)))[1:] == (0, Decimal("0.25025"))
-        async with sessions() as session:
-            assert await session.scalar(sa.text("SELECT count(*) FROM llm_usage_events")) == 0
+        assert (await runs.read(RunCounter(fence.shard, roomy_run.run_id)))[1:] == (0, 0)
+        users = UserRedisCounter(authority.redis)
+        assert (await users.read(UserCounter(fence.shard, fence.period_start, user_id)))[1:] == (
+            Decimal("0.25"),
+            Decimal("0.25025"),
+        )
 
 
 async def test_uncapped_call_is_admitted_on_monthly_caps_alone_without_a_run_projection(monkeypatch):

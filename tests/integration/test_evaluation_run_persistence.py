@@ -25,12 +25,14 @@ from sqlalchemy import delete, event, select, text
 
 from app.agent_start_service import _error_info
 from app.api_errors import ApiError, api_error_handler
+from app.asgi import app as main_app
 from app.endpoints import (
     batches as batches_endpoint,
     cancellation as cancellation_endpoint,
     conversations as conversations_endpoint,
     evals as evals_endpoint,
 )
+from app.eval_improvement import ApplicationEvalImprovement
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
 from framework.agents import shared_registry
 from framework.agents.database_registry import DatabaseBackedRegistry
@@ -84,9 +86,11 @@ from framework.database.tenant_provisioning import TenantProvisioner
 from framework.evals import run_job
 from framework.evals.context import EvalChatContext
 from framework.evals.datasets import QuestionTurn
+from framework.evals.improvement import auto_launch_spend, launch_idempotency_key
 from framework.evals.judge_input import JUDGE_INSTRUCTIONS
 from framework.evals.question_set_persistence import EvaluationQuestionSetInput
 from framework.evals.question_sets import packaged_question_set_page
+from framework.evals.run_requests import EvaluationCandidateCreateRequest, EvaluationRunCreateRequest
 from framework.extensions.eval_environment_registry import EvalEnvironmentRegistry
 from framework.llm import litellm_service as llm
 from framework.llm.providers import litellm_transport
@@ -1918,7 +1922,12 @@ async def test_run_preflight_reports_planned_slots_and_live_admission_headroom(
     monkeypatch.setattr(
         evals_endpoint,
         "get_agent_registry",
-        lambda: SimpleNamespace(get_agent_by_name=AsyncMock(return_value=judge_agent)),
+        lambda: SimpleNamespace(
+            get_agent_by_name=AsyncMock(return_value=judge_agent),
+            get_agents_by_id=AsyncMock(
+                return_value=SimpleNamespace(errors_by_id={}, agents_by_id={"agent-a": object()})
+            ),
+        ),
     )
     owner_user_id = canonical_test_user_id(f"eval-preflight-{uuid4().hex}")
     principal = authenticated_principal_fixture(
@@ -2456,16 +2465,17 @@ async def test_slow_attempt_does_not_idle_the_other_slots_and_each_item_saves_as
         await database.close()
 
 
-async def test_capped_run_admits_every_candidate_judge_recovery_and_rerun_call_against_one_counter(
+async def test_capped_run_counts_every_candidate_judge_recovery_and_rerun_call_on_one_counter(
     funded_processing_tenant, monkeypatch
 ) -> None:
-    """Fails when any provider call of a capped run escapes its cap or an uncertain hold is freed.
+    """Fails when a capped run's candidate call is admitted, or a judge call refused, after its spend reached the cap,
+    or when any of its calls goes uncounted.
 
-    Each fake turn makes one call through real dispatch accounting (0.25025 USD
-    reserved per call; the cap admits two). The worker is killed mid-candidate,
-    the job is recovered, a judge is denied by the run cap after its candidate
-    completed, and a later judge rerun is denied by the same counter. Only an
-    exact late charge replaces the interrupted call's hold, exactly once.
+    Each fake turn makes one call through real dispatch accounting and settles
+    0.25 USD, the run's whole cap. The worker is killed mid-candidate, the job
+    is recovered, and the completed candidate is judged and re-judged past the cap,
+    while a rerun of the interrupted candidate is denied. The interrupted call's
+    exact late charge is counted past the cap, exactly once.
     """
 
     context, fence, authority = funded_processing_tenant
@@ -2501,7 +2511,7 @@ async def test_capped_run_admits_every_candidate_judge_recovery_and_rerun_call_a
                 model="openai/gpt-5.4-mini",
                 usage_event_key=uuid4().hex,
                 price_snapshot=captured_chat_price_snapshot(),
-                # Settled below by `record`, which reports the local-development billing scope.
+                # Settled by `record`, which reports the local-development billing scope.
                 charge_plan=replace(
                     _local_charge_plan("openai/gpt-5.4-mini"),
                     billing_scope_id="local-development",
@@ -2537,6 +2547,7 @@ async def test_capped_run_admits_every_candidate_judge_recovery_and_rerun_call_a
         if experiment_id == hang_experiment:
             interrupted.set()
             await asyncio.Event().wait()
+        await record(dispatched[experiment_id])
         answer = (
             '{"verdict":"pass","reason":"Matches.","turns":[{"turn":1,"verdict":"pass","reason":"Matches."}]}'
             if request.response_format is not None
@@ -2591,12 +2602,12 @@ async def test_capped_run_admits_every_candidate_judge_recovery_and_rerun_call_a
                     {"model_id": "openai/gpt-5.4-mini", "reasoning": {"mode": "omitted"}},
                     {"model_id": "anthropic/claude-sonnet-4-6", "reasoning": {"mode": "omitted"}},
                 ],
-                "max_cost_usd": "0.60",
+                "max_cost_usd": "0.25",
             },
         )
         assert created.status_code == 202, created.text
         run_id = created.json()["id"]
-        assert Decimal(created.json()["max_cost_usd"]) == Decimal("0.60")
+        assert Decimal(created.json()["max_cost_usd"]) == Decimal("0.25")
         run_counter = RunCounter(fence.shard, run_id)
         first, second = created.json()["questions"][0]["candidate_attempts"]
 
@@ -2608,7 +2619,7 @@ async def test_capped_run_admits_every_candidate_judge_recovery_and_rerun_call_a
         with contextlib.suppress(asyncio.CancelledError):
             await worker
         hang_experiment = None
-        assert (await runs.read(run_counter))[1:] == (0, Decimal("0.25025"))
+        assert (await runs.read(run_counter))[1:] == (0, 0)
 
         job_id = (await EvaluationRunService.get_run(run_id=run_id)).active_job_id
         async with database.async_session_factory() as session, session.begin():
@@ -2625,22 +2636,20 @@ async def test_capped_run_admits_every_candidate_judge_recovery_and_rerun_call_a
         assert (interrupted_attempt["status"], interrupted_attempt["error_category"]) == ("unknown", "unknown_outcome")
         assert interrupted_attempt["judge_attempts"][0]["status"] == "not_run"
         assert completed_attempt["status"] == "completed"
-        denied_judge = completed_attempt["judge_attempts"][0]
-        assert (denied_judge["status"], denied_judge["error_category"]) == ("failed", "run_budget")
-        assert (run["status"], Decimal(run["max_cost_usd"])) == ("completed", Decimal("0.60"))
-        # Recovery kept the uncertain hold; nothing released it as zero.
-        assert (await runs.read(run_counter))[1:] == (0, Decimal("0.50050"))
+        judge = completed_attempt["judge_attempts"][0]
+        assert (judge["status"], judge["error_category"]) == ("completed", None)
+        assert (run["status"], Decimal(run["max_cost_usd"])) == ("completed", Decimal("0.25"))
+        assert (await runs.read(run_counter))[1:] == (Decimal("0.50"), 0)
 
-        # The interrupted call's exact receipt arrives late and replaces its hold once.
+        # The interrupted call's exact receipt arrives late and is counted once.
         async with tenant_context(tenant):
             await record(dispatched[first["id"]])
-            # Settlement applied the late charge itself; the lane delivers only the denied judge's release.
-            assert await deliver_funder_events(database.async_session_factory, authority, tenant_id=tenant) == 1
+            # Settlement applied the late charge itself, so the lane has nothing to deliver.
             assert await deliver_funder_events(database.async_session_factory, authority, tenant_id=tenant) == 0
-        assert (await runs.read(run_counter))[1:] == (Decimal("0.25"), Decimal("0.25025"))
+        assert (await runs.read(run_counter))[1:] == (Decimal("0.75"), 0)
 
         rerun = await client.post(
-            f"/evals/runs/{run_id}/judge-attempts/{denied_judge['id']}/rerun",
+            f"/evals/runs/{run_id}/judge-attempts/{judge['id']}/rerun",
             headers={"Idempotency-Key": f"run-cap-rerun-{uuid4().hex}"},
         )
         assert rerun.status_code == 202, rerun.text
@@ -2655,9 +2664,23 @@ async def test_capped_run_admits_every_candidate_judge_recovery_and_rerun_call_a
         rerun_judge = run["questions"][0]["candidate_attempts"][1]["judge_attempts"][-1]
         assert (rerun_judge["attempt_number"], rerun_judge["status"], rerun_judge["error_category"]) == (
             2,
-            "failed",
-            "run_budget",
+            "completed",
+            None,
         )
+
+        rerun = await client.post(
+            f"/evals/runs/{run_id}/candidate-attempts/{first['id']}/rerun",
+            headers={"Idempotency-Key": f"run-cap-rerun-{uuid4().hex}"},
+        )
+        assert rerun.status_code == 202, rerun.text
+        await run_job(run_id)
+        run = (await client.get(f"/evals/runs/{run_id}")).json()
+        refused = next(
+            attempt
+            for attempt in run["questions"][0]["candidate_attempts"]
+            if attempt["candidate_position"] == 0 and attempt["attempt_number"] == 2
+        )
+        assert (refused["status"], refused["error_category"]) == ("failed", "run_budget")
 
         report = (await client.get(f"/evals/runs/{run_id}/report")).json()
         listed = (await client.get("/evals/runs")).json()["runs"]
@@ -2665,14 +2688,14 @@ async def test_capped_run_admits_every_candidate_judge_recovery_and_rerun_call_a
         "status": "available",
         "unavailable_reason": None,
         "limit": {
-            "cap_usd": "0.60000000",
-            "settled_usd": "0.25",
-            "held_usd": "0.25025",
-            "remaining_usd": "0.09975000",
+            "cap_usd": "0.25000000",
+            "settled_usd": "1",
+            "held_usd": "0",
+            "remaining_usd": "0",
         },
     }
     # The list is tenant-wide, so other tests' runs in this tenant are listed too.
-    assert [Decimal(item["max_cost_usd"]) for item in listed if item["id"] == run_id] == [Decimal("0.60")]
+    assert [Decimal(item["max_cost_usd"]) for item in listed if item["id"] == run_id] == [Decimal("0.25")]
     async with database.async_session_factory() as session:
         phases = dict(
             (
@@ -2685,8 +2708,191 @@ async def test_capped_run_admits_every_candidate_judge_recovery_and_rerun_call_a
                 )
             ).all()
         )
-    # Two admitted calls (one settled late, one still held) and two run-cap denials; nothing else dispatched.
-    assert phases == {"settled": 1, "dispatchable": 1, "rejected": 2}
+    # Two candidate calls, one settled late, two judge calls and one run-cap denial; nothing else dispatched.
+    assert phases == {"settled": 4, "rejected": 1}
+
+
+@pytest.mark.parametrize(
+    ("concurrent", "call_cost", "cap", "completed"),
+    [(6, Decimal("0.01"), "0.60", 6), (2, Decimal("0.20"), "0.20", 2)],
+    ids=["spend_below_cap", "executions_pass_cap"],
+)
+async def test_capped_run_judges_every_completed_attempt_and_refuses_the_ones_not_started_at_the_cap(
+    funded_processing_tenant, monkeypatch, concurrent, call_cost, cap, completed
+) -> None:
+    """Fails when a run call waits for or is denied by the run's other calls in flight, when an attempt that
+    completed is not judged because the run's spend passed its cap, or when an attempt starts after that. Also fails
+    when a follow-up is not estimated at what its own model and reasoning cost here, or when the auto-approve budget
+    counts this run at less than its cap or its settled spend.
+
+    Each call's worst case is 0.25025 USD, so the calls in flight together always exceed the cap by estimate.
+    Below the cap all six attempts complete. When the first two pass it, both are judged and the other four refused.
+    """
+
+    context, fence, authority = funded_processing_tenant
+    tenant = get_current_tenant()
+    monkeypatch.setattr(evals_endpoint, "set_request_tool_context", AsyncMock())
+    monkeypatch.setattr(evals_endpoint, "get_conversation_trace", AsyncMock(return_value={"calls": []}))
+    monkeypatch.setattr(evals_endpoint, "validate_run_agent", AsyncMock())
+    monkeypatch.setattr(shared_registry.agent_registry_slot, "value", DatabaseBackedRegistry(cache_enabled=False))
+    monkeypatch.setattr(evals_endpoint, "evaluation_judge_config", AsyncMock(return_value=("judge-agent", _JUDGE)))
+    monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)
+    owner_user_id = canonical_test_user_id(f"eval-run-headroom-{uuid4().hex}")
+    principal = authenticated_principal_fixture(
+        user_id=owner_user_id, tenant_name=tenant, runtime_budget_context=context
+    )
+    database = await get_database()
+    agent_id = f"eval-source-{uuid4().hex}"
+    async with database.async_session_factory() as session, session.begin():
+        session.add(
+            Agent(id=agent_id, name=agent_id, is_system_agent=False, llm_config={"model": "openai/gpt-5.4-mini"})
+        )
+    monkeypatch.setattr(evals_endpoint, "EVALUATION_CANDIDATE_CONCURRENCY_LIMIT", concurrent)
+    high = ReasoningConfig.from_effort("high")
+    improver_conversation = f"conv_{uuid4().hex[:12]}"
+    in_flight = 0
+    all_in_flight = asyncio.Event()
+
+    async def provider_turn(*, request, current_user, evaluation: EvalChatContext, **_kwargs):
+        nonlocal in_flight
+        conversation_id = f"conv_{uuid4().hex[:12]}"
+        usage = LLMUsageContext(budget_context=current_user.runtime_budget_context, conversation_id=conversation_id)
+        token = current_auth_principal.set(current_user)
+        try:
+            attempt = await dispatch_admission.arm_provider_dispatch_accounting(
+                tenant_id=current_user.tenant_name,
+                model="openai/gpt-5.4-mini",
+                usage_event_key=uuid4().hex,
+                price_snapshot=captured_chat_price_snapshot(),
+                charge_plan=replace(
+                    _local_charge_plan("openai/gpt-5.4-mini"),
+                    billing_scope_id="local-development",
+                    credential_version_id="local-development",
+                ),
+                request_params={"messages": [{"role": "user", "content": request.message}], "max_tokens": 125000},
+                context=usage,
+            )
+            in_flight += 1
+            if in_flight == concurrent:
+                all_in_flight.set()
+            # Holds every candidate call open until all of them run at once; a call the cap denied never arrives.
+            await asyncio.wait_for(all_in_flight.wait(), timeout=30)
+            in_flight -= 1
+            await record(
+                attempt,
+                context=current_user.runtime_budget_context,
+                amount=2 * call_cost if request.reasoning == high else call_cost,
+                conversation_id=conversation_id,
+            )
+        finally:
+            current_auth_principal.reset(token)
+        async with database.async_session_factory() as session, session.begin():
+            session.add(
+                Conversation(
+                    id=conversation_id,
+                    owner_user_id=current_user.user_id,
+                    title="Evaluation",
+                    extra_metadata={},
+                    origin_type="experiment",
+                    origin_id=evaluation.experiment_id,
+                )
+            )
+            session.add(
+                ConversationPart(
+                    id=request.message_id,
+                    conversation_id=conversation_id,
+                    part_type="user",
+                    seq=1,
+                    content=request.message,
+                )
+            )
+        answer = (
+            '{"verdict":"pass","reason":"Matches.","turns":[{"turn":1,"verdict":"pass","reason":"Matches."}]}'
+            if request.response_format is not None
+            else "42"
+        )
+        return {"conversation_id": conversation_id, "assistant_message": answer, "run_status": "completed"}
+
+    monkeypatch.setattr(evals_endpoint, "execute_agent_chat", provider_turn)
+    question_set_id = await EvaluationRunService.create_question_set(
+        owner_user_id=owner_user_id,
+        question_set=EvaluationQuestionSetInput(
+            name="Run headroom",
+            questions=[
+                EvaluationQuestionInput(turns=[QuestionTurn(question=f"What is answer {n}?", expected_answer="42")])
+                for n in range(3)
+            ],
+        ),
+    )
+    app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
+    app.include_router(evals_endpoint.router)
+    app.dependency_overrides[evals_endpoint.get_current_principal] = lambda: principal
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        created = await client.post(
+            "/evals/runs",
+            headers={"Idempotency-Key": launch_idempotency_key(improver_conversation, "auto", "first")},
+            json={
+                "question_set_ids": [question_set_id],
+                "agent_id": agent_id,
+                "candidates": [
+                    {"model_id": "openai/gpt-5.4-mini", "reasoning": {"mode": "omitted"}},
+                    {"model_id": "openai/gpt-5.4-mini", "reasoning": {"mode": "effort", "effort": "high"}},
+                ],
+                "max_cost_usd": cap,
+            },
+        )
+        assert created.status_code == 202, created.text
+        run_id = created.json()["id"]
+        run = await EvaluationRunService.get_run(run_id=run_id)
+        assert run is not None and run.active_job_id
+        async with tenant_context(tenant):
+            await evals_endpoint.process_evaluation_run_job(
+                job_id=run.active_job_id,
+                request_payload={
+                    "run_id": run_id,
+                    "principal": EvaluationRunService._principal_snapshot(principal),
+                    "model_policy_overlay": None,
+                },
+                budget_context=context.model_dump(mode="json", by_alias=True),
+                tenant_id=tenant,
+                user_id=owner_user_id,
+            )
+        questions = (await client.get(f"/evals/runs/{run_id}")).json()["questions"]
+    attempts = [attempt for question in questions for attempt in question["candidate_attempts"]]
+
+    assert all_in_flight.is_set()
+    assert Counter((attempt["status"], attempt["error_category"]) for attempt in attempts) == Counter(
+        {("completed", None): completed, ("failed", "run_budget"): 6 - completed}
+    )
+    for attempt in attempts:
+        judged = "completed" if attempt["status"] == "completed" else "not_run"
+        assert [judge["status"] for judge in attempt["judge_attempts"]] == [judged]
+    # Each candidate call costs its setup's price and each judge call call_cost; both setups answer equally often.
+    settled = completed * (Decimal("1.5") + 1) * call_cost
+
+    async def estimate(*candidates: ReasoningConfig) -> str | None:
+        follow_up = EvaluationRunCreateRequest(
+            agent_id=agent_id,
+            candidates=[
+                EvaluationCandidateCreateRequest(model_id="openai/gpt-5.4-mini", reasoning=reasoning, label=str(index))
+                for index, reasoning in enumerate(candidates)
+            ],
+            max_cost_usd="0.60",
+            source_run_id=run_id,
+            source_reuse="questions_and_judge",
+        )
+        preview = await ApplicationEvalImprovement(main_app).launch_preview(follow_up, principal)
+        return preview["estimated_cost_usd"]
+
+    async with tenant_context(tenant):
+        assert await estimate(ReasoningConfig()) == str(3 * 2 * call_cost)
+        assert await estimate(ReasoningConfig(), high) == str(3 * (2 + 3) * call_cost)
+        assert await estimate(ReasoningConfig.from_effort("low"), high) is None
+        counted = await auto_launch_spend(principal, improver_conversation, "second")
+    assert counted == max(Decimal(cap), settled)
+    runs = RunRedisCounter(authority.redis)
+    assert (await runs.read(RunCounter(fence.shard, run_id)))[1:] == (settled, 0)
 
 
 async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_and_report(
@@ -3052,6 +3258,9 @@ async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_
         (broken_stream_model, None): ("incomplete", None),
         (settled_then_refused_model, None): ("available", pytest.approx(float(receipt))),
     }
+    assert [candidate["execution_errors"] for candidate in report["candidates"]] == [
+        {} if status == "completed" else {category: 1} for status, category in outcomes.values()
+    ]
     # The run total is exactly the settled attempts' ledger charges; unsettled attempts stay out of it.
     attempt_costs = [
         attempt["metrics"]["cost"]

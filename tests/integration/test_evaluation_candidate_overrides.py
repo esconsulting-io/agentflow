@@ -295,10 +295,7 @@ async def test_candidate_overrides_dispatch_then_adopt_and_apply_with_assignment
         assert await _active_tool_ids(source.id) == source_tools
 
         revision = (await db.get_agent(source.id)).revision
-        check = await evaluation_configurations.check_run_candidate_apply(
-            run_id, 1, expected_revision=revision, principal=user
-        )
-        assert (check.agent_id, check.agent_revision) == (source.id, revision)
+        await evaluation_configurations.check_run_candidate_apply(run_id, 1, expected_revision=revision, principal=user)
         apply_body = {"request_id": str(uuid4()), "expected_revision": revision}
         apply_path = f"/api/v1/evals/runs/{run_id}/configurations/1/apply"
         stale = await client.post(apply_path, json={**apply_body, "expected_revision": revision + 1})
@@ -324,9 +321,7 @@ async def test_candidate_overrides_dispatch_then_adopt_and_apply_with_assignment
             assert refused_apply.json()["code"] == "eval_agent_configuration_changed"
             # The write repeats the comparison under its lock, so a change landing after the check is refused too.
             with monkeypatch.context() as passed_check:
-                passed_check.setattr(
-                    evaluation_configurations, "_require_unchanged_agent", AsyncMock(return_value=revision)
-                )
+                passed_check.setattr(evaluation_configurations, "_require_unchanged_agent", AsyncMock())
                 raced = await client.post(apply_path, json=fresh_apply)
             assert raced.status_code == 409, raced.text
             assert "changed" in raced.json()["message"]

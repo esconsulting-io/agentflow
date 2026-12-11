@@ -19,7 +19,7 @@ def test_python_tools_register_as_synchronous_system_tools_without_credentials(n
     assert (tool.source, tool.auth, tool.supports_async, tool.cache) == ("system", None, False, "never")
     assert tool.func is not None and tool.function_code is None
     default_consumers = {agent for agent, tool_names in SYSTEM_AGENT_TOOL_DEFAULTS.items() if name in tool_names}
-    assert default_consumers == ({MAIN_AGENT_NAME} if name == "python_analysis" else set())
+    assert default_consumers == ({MAIN_AGENT_NAME, "EvalImproverAgent"} if name == "python_analysis" else set())
 
 
 def test_python_analysis_schema_states_code_and_dataset_contract() -> None:

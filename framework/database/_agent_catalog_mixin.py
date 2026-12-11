@@ -75,6 +75,27 @@ _ASSIGNMENT_RESOURCE_COLUMNS: dict[str, str] = {
 }
 
 
+async def require_agent_name_available(
+    session: AsyncSession,
+    *,
+    name: str,
+    exclude_agent_id: str | None = None,
+) -> None:
+    """Enforce reserved and unique agent names within a tenant DB."""
+    agent_name = _validate_agent_name(name)
+    if is_reserved_usage_agent_name(agent_name):
+        raise AgentConfigurationConflict(f"Agent name '{agent_name}' is reserved")
+
+    stmt = select(Agent.id).where(func.lower(Agent.name) == agent_name.lower())
+    if exclude_agent_id:
+        stmt = stmt.where(Agent.id != exclude_agent_id)
+    stmt = stmt.limit(1)
+
+    existing_agent_id = (await session.execute(stmt)).scalar_one_or_none()
+    if existing_agent_id:
+        raise AgentConfigurationConflict(f"Agent name '{agent_name}' is already in use")
+
+
 def _assignment_identifiers(table: str, resource_column: str) -> tuple[str, str]:
     """Return ``(table, resource_column)`` only when they name a known assignment table and its resource column."""
     if _ASSIGNMENT_RESOURCE_COLUMNS.get(table) != resource_column:
@@ -188,30 +209,9 @@ class _AgentCatalogMixin(AgentCatalogHost):
                         },
                     )
 
-    async def _assert_agent_name_available(
-        self,
-        session: AsyncSession,
-        *,
-        name: str,
-        exclude_agent_id: str | None = None,
-    ) -> None:
-        """Enforce reserved and unique agent names within a tenant DB."""
-        agent_name = _validate_agent_name(name)
-        if is_reserved_usage_agent_name(agent_name):
-            raise AgentConfigurationConflict(f"Agent name '{agent_name}' is reserved")
-
-        stmt = select(Agent.id).where(func.lower(Agent.name) == agent_name.lower())
-        if exclude_agent_id:
-            stmt = stmt.where(Agent.id != exclude_agent_id)
-        stmt = stmt.limit(1)
-
-        existing_agent_id = (await session.execute(stmt)).scalar_one_or_none()
-        if existing_agent_id:
-            raise AgentConfigurationConflict(f"Agent name '{agent_name}' is already in use")
-
     async def create_agent_in_session(self, session: AsyncSession, agent: AgentConfig) -> Agent:
         agent_name = _validate_agent_name(agent.name)
-        await self._assert_agent_name_available(session, name=agent_name)
+        await require_agent_name_available(session, name=agent_name)
         await self.lock_agent_model_policy_in_session(session)
         await acquire_locks(session, [agent_lock_key(agent.id)])
         await self._validate_agent_model_change_in_session(session, None, agent.llm_config, agent.is_active)
@@ -318,7 +318,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
             agent_name = _validate_agent_name(updates["name"])
             updates["name"] = agent_name
             if agent_name.lower() != (db_agent.name or "").lower():
-                await self._assert_agent_name_available(session, name=agent_name, exclude_agent_id=agent_id)
+                await require_agent_name_available(session, name=agent_name, exclude_agent_id=agent_id)
         overridden_fields = updates.keys() | (metadata_patch or {}).keys()
         if admin_settings_update and "llm_config" in updates:
             current_config = db_agent.llm_config
@@ -663,7 +663,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
                         agent_name = _validate_agent_name(requested_name)
                         agent_data["name"] = agent_name
                         if agent_name.lower() != (db_agent.name or "").lower():
-                            await self._assert_agent_name_available(
+                            await require_agent_name_available(
                                 session,
                                 name=agent_name,
                                 exclude_agent_id=str(db_agent.id),
@@ -706,7 +706,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
                     agent_id = agent_data.get("agent_id") or str(uuid.uuid4())
                     await acquire_locks(session, [agent_lock_key(str(agent_id))])
                     agent_name = _validate_agent_name(agent_data.get("name"))
-                    await self._assert_agent_name_available(session, name=agent_name)
+                    await require_agent_name_available(session, name=agent_name)
 
                     db_agent = Agent(
                         id=agent_id,

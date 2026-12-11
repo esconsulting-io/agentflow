@@ -91,6 +91,17 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
             "read_conversation",
         }
     ),
+    "EvalImproverAgent": frozenset(
+        {
+            "agentflow_get",
+            "agentflow_get_table",
+            "python_analysis",
+            "launch_eval_run",
+            "wait_for_eval_run",
+            "apply_configuration",
+            "rollback_configuration",
+        }
+    ),
     "ResearchAgent": _DOMAIN_AGENT_TOOLS
     | {
         "get_url_context",

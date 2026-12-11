@@ -10704,6 +10704,30 @@ export type EmptyBody = {
 };
 
 /**
+ * EvaluationAttemptFailureResponse
+ *
+ * An answer the judge failed.
+ */
+export type EvaluationAttemptFailureResponse = {
+    /**
+     * Question Id
+     */
+    question_id: string;
+    /**
+     * Reason
+     *
+     * Why the judge failed the answer.
+     */
+    reason: string;
+    /**
+     * Scenario Id
+     *
+     * The question's own id, the same in every run that asks it.
+     */
+    scenario_id: string | null;
+};
+
+/**
  * EvaluationAttemptMetricsResponse
  *
  * Measures of one candidate or judge attempt, each read from that attempt's own conversation.
@@ -10802,7 +10826,8 @@ export type EvaluationAttemptTokensResponse = {
  *
  * ``settled_usd`` is exact charges only. ``held_usd`` is retained holds on calls
  * that were admitted and have no exact charge yet, so money may have moved; it
- * is never a cost. ``remaining_usd`` is the cap less both.
+ * is never a cost. ``remaining_usd`` is the cap less both. A run cap holds
+ * nothing: calls in flight can take its settled spend past the cap.
  */
 export type EvaluationBudgetLimitResponse = {
     /**
@@ -11069,9 +11094,31 @@ export type EvaluationCandidateReportResponse = {
      */
     eligible_attempts: number;
     /**
+     * Execution Errors
+     *
+     * Planned attempts whose latest execution did not complete, counted by error category.
+     */
+    execution_errors: {
+        [key: string]: number;
+    };
+    /**
      * Failed Attempts
      */
     failed_attempts: number;
+    /**
+     * Failures
+     *
+     * Every planned attempt whose latest verdict is fail, in question order.
+     */
+    failures: Array<EvaluationAttemptFailureResponse>;
+    /**
+     * Judge Errors
+     *
+     * Planned attempts whose latest judging did not complete, counted by error category.
+     */
+    judge_errors: {
+        [key: string]: number;
+    };
     latency: EvaluationReportMetricResponse;
     /**
      * Model Id
@@ -11624,14 +11671,34 @@ export type EvaluationQuestionCreateRequest = {
 export type EvaluationQuestionReportResponse = {
     /**
      * Position
+     *
+     * The row's place among every question and trial of the run.
      */
     position: number;
     /**
      * Question Id
      */
     question_id: string;
+    /**
+     * Question Position
+     *
+     * The question, counted from 0; every trial of a question shares it.
+     */
+    question_position: number;
+    /**
+     * Scenario Id
+     *
+     * The question's own id, the same in every run that asks it.
+     */
+    scenario_id: string | null;
     total_cost: EvaluationReportMetricResponse;
     total_execution_time: EvaluationReportMetricResponse;
+    /**
+     * Trial Number
+     *
+     * This trial of the question, counted from 1.
+     */
+    trial_number: number;
 };
 
 /**
@@ -11652,10 +11719,20 @@ export type EvaluationQuestionResponse = {
     id: string;
     /**
      * Position
+     *
+     * The row's place among every question and trial of the run.
      */
     position: number;
     /**
+     * Question Position
+     *
+     * The question, counted from 0; every trial of a question shares it.
+     */
+    question_position: number;
+    /**
      * Scenario Id
+     *
+     * The question's own id, the same in every run that asks it.
      */
     scenario_id: string | null;
     /**
@@ -11666,6 +11743,12 @@ export type EvaluationQuestionResponse = {
      * Tool Mocks
      */
     tool_mocks?: Array<EvaluationToolMock>;
+    /**
+     * Trial Number
+     *
+     * This trial of the question, counted from 1.
+     */
+    trial_number: number;
     /**
      * Turns
      */
@@ -12069,13 +12152,13 @@ export type EvaluationRunCreateRequest = {
      */
     candidates: Array<EvaluationCandidateCreateRequest>;
     /**
-     * The judge model and reasoning every judge attempt of this run uses, reruns included. Omit to use the evaluation judge agent's configured model and reasoning.
+     * The judge model and reasoning every judge attempt of this run uses, reruns included. Omit to reuse the source run's judge, or without source_run_id the evaluation judge agent's configured model and reasoning.
      */
     judge?: EvaluationJudgeCreateRequest | null;
     /**
      * Max Cost Usd
      *
-     * Optional exact USD cap on every provider call this run makes, candidate and judge, including reruns. A decimal string with at most eight fractional digits. Omit to rely on the monthly caps only.
+     * Optional USD cap on this run's spend, candidate and judge calls and reruns included. Once settled spend reaches it the run makes no new candidate calls. Calls in progress finish and every completed attempt is still judged, which can take spend past the cap. A decimal string with at most eight fractional digits. Omit to rely on the monthly caps only.
      */
     max_cost_usd?: string | null;
     /**
@@ -12084,8 +12167,22 @@ export type EvaluationRunCreateRequest = {
     name?: string | null;
     /**
      * Question Set Ids
+     *
+     * Saved question sets to run. Omit with source_run_id to reuse the source run's.
      */
-    question_set_ids: Array<string>;
+    question_set_ids?: Array<string> | null;
+    /**
+     * Source Question Ids
+     *
+     * Ids of source_run_id questions to run again, instead of all of them. A repeated trial's id selects its question. Requires source_run_id and the source run's own question snapshots.
+     */
+    source_question_ids?: Array<string> | null;
+    /**
+     * Source Reuse
+     *
+     * What source_run_id contributes. replay runs again with the agent configuration the source run captured, which the agent must still have. questions_and_judge takes only its questions and judge and runs the agent as it is now.
+     */
+    source_reuse?: 'replay' | 'questions_and_judge';
     /**
      * Source Run Id
      *
@@ -12225,7 +12322,7 @@ export type EvaluationRunPageResponse = {
  *
  * Slots are agent turns; each can make several provider calls. Without
  * ``max_cost_usd`` the run draws on these monthly limits until they deny;
- * with it, every call is also admitted against that run cap.
+ * with it, the run also makes no new candidate calls once its spend reaches it.
  */
 export type EvaluationRunPreflightResponse = {
     /**
@@ -12275,6 +12372,12 @@ export type EvaluationRunReportResponse = {
      */
     planned_attempts: number;
     /**
+     * Question Count
+     *
+     * Distinct questions the run asks.
+     */
+    question_count: number;
+    /**
      * Questions
      */
     questions: Array<EvaluationQuestionReportResponse>;
@@ -12293,6 +12396,12 @@ export type EvaluationRunReportResponse = {
     status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
     total_cost: EvaluationReportMetricResponse;
     total_execution_time: EvaluationReportMetricResponse;
+    /**
+     * Trials Per Question
+     *
+     * Times each candidate answers every question; questions holds one entry per question and trial.
+     */
+    trials_per_question: number;
 };
 
 /**
@@ -30955,10 +31064,20 @@ export type EvaluationQuestionResponseWritable = {
     id: string;
     /**
      * Position
+     *
+     * The row's place among every question and trial of the run.
      */
     position: number;
     /**
+     * Question Position
+     *
+     * The question, counted from 0; every trial of a question shares it.
+     */
+    question_position: number;
+    /**
      * Scenario Id
+     *
+     * The question's own id, the same in every run that asks it.
      */
     scenario_id: string | null;
     /**
@@ -30969,6 +31088,12 @@ export type EvaluationQuestionResponseWritable = {
      * Tool Mocks
      */
     tool_mocks?: Array<EvaluationToolMock>;
+    /**
+     * Trial Number
+     *
+     * This trial of the question, counted from 1.
+     */
+    trial_number: number;
     /**
      * Turns
      */

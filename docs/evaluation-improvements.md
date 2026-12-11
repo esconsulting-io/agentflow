@@ -42,7 +42,7 @@ uses the validated runtime settings rather than the source agent's current defau
 
 `POST /api/v1/evals/runs` candidates may test configuration changes directly, without a Lab session. Besides
 `model_id` and `reasoning`, a candidate takes an optional display `label` (unique within the run) and optional
-`overrides`, the same `CandidateConfigOverrides` contract Lab drafts use:
+`overrides` (`EvaluationCandidateOverrides`):
 
 ```json
 {
