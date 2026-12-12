@@ -272,7 +272,7 @@ async def test_llm_request_snapshot_reaper_deletes_in_bounded_batches_before_swe
     assert [params for _sql, params in fake_session.statements] == [
         {"days": 30, "limit": batch},
         {"days": 30, "limit": batch},
-        {"limit": batch},
+        {"days": 30, "slack_seconds": handlers.BLOB_REAP_SLACK.total_seconds(), "limit": batch},
     ]
 
 

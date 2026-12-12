@@ -592,7 +592,8 @@ async def test_request_snapshot_names_the_attachment_and_verifies_the_image_turn
                 usage_event_key=usage_event_key,
                 messages=sent,
                 tools=None,
-                params={"model": _CLAUDE, "provider_request": {"model": _CLAUDE, "messages": sent}},
+                params={"model": _CLAUDE},
+                provider_request={"model": _CLAUDE, "messages": sent},
             )
             await drain_background_tasks()
             await ConversationService.finalize_run(run.id, status="completed")

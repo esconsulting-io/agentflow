@@ -51,7 +51,6 @@ from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import build_execution_part_id
 from framework.services.execution_service import ExecutionService
 from framework.services.llm_request_snapshot_service import (
-    _compress_b64,
     _redacted_canonical_bytes,
     _sha256,
     get_request_snapshot,
@@ -64,6 +63,7 @@ from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import build_tool_runtime_context
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.fixtures.request_snapshot_payloads import compress_b64
 from tests.integration.api.canonical_usage_columns import (
     CANONICAL_USAGE_COLUMNS_SQL,
     CANONICAL_USAGE_VALUES_SQL,
@@ -204,10 +204,10 @@ async def _assert_diagnostic_visibility(
                 "usage_event_key": usage_event_key,
                 "call_id": call_id,
                 "system_hash": _sha256(system_bytes).hex(),
-                "system_blob_b64": _compress_b64(system_bytes),
+                "system_blob_b64": compress_b64(system_bytes),
                 "system_byte_size": len(system_bytes),
                 "messages_hash": _sha256(message_bytes).hex(),
-                "messages_blob_b64": _compress_b64(message_bytes),
+                "messages_blob_b64": compress_b64(message_bytes),
                 "messages_byte_size": len(message_bytes),
                 "params": {"model": "openai/gpt-5.4"},
                 "history_scope": "delegated",

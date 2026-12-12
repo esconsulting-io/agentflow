@@ -470,6 +470,18 @@ def _remember_references(resolved: Mapping[AttachmentImageRef, dict[str, Any]]) 
     _references_by_url_digest.set(MappingProxyType(known))
 
 
+def image_references_digest() -> bytes:
+    """SHA-256 of the attachment references this context resolved: the only context ``image_parts_as_references`` reads.
+
+    Two calls of ``image_parts_as_references`` on equal values return equal results whenever this digest is equal, so
+    a cache of its output keys on the digest together with the input.
+    """
+    known = _references_by_url_digest.get()
+    return hashlib.sha256(
+        json.dumps(sorted(known.items()), ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    ).digest()
+
+
 def _data_url(part: Mapping[str, Any]) -> str | None:
     image_url = part.get("image_url")
     url = image_url.get("url") if isinstance(image_url, Mapping) else image_url
@@ -538,6 +550,7 @@ __all__ = [
     "content_image_refs",
     "count_attachment_images",
     "image_parts_as_references",
+    "image_references_digest",
     "image_placeholder_text",
     "is_attachment_image_part",
     "render_summarized_images",

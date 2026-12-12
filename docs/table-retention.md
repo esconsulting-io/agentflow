@@ -117,7 +117,7 @@ Totals: bounded 45, cascade 62, kept 32, retention 15, unbounded 6.
 | `legacy_usage_outbox_archive` | kept | One-time archive from migration 0230; retained financial evidence. |
 | `llm_configurations` | bounded | one row per provider configuration; archived rows (archived_at) are kept |
 | `llm_parameter_receipts` | cascade | Deleted with its `conversations` row. |
-| `llm_request_blobs` | retention | The `llm_request_snapshot_reaper` job deletes rows by `llm_request_snapshots.created_at` after LLM_REQUEST_SNAPSHOT_RETENTION_DAYS (default 30 days); content-addressed, swept once unreferenced. |
+| `llm_request_blobs` | retention | The `llm_request_snapshot_reaper` job deletes rows by `last_referenced_at` after LLM_REQUEST_SNAPSHOT_RETENTION_DAYS (default 30 days) plus BLOB_REAP_SLACK (2 days); content-addressed, swept once no surviving snapshot references it. |
 | `llm_request_snapshots` | retention | The `llm_request_snapshot_reaper` job deletes rows by `created_at` after LLM_REQUEST_SNAPSHOT_RETENTION_DAYS (default 30 days). |
 | `llm_usage_adjustments` | kept | Append-only usage adjustments; immutable ledger. |
 | `llm_usage_events` | kept | Usage ledger: one row per provider request; immutable, reports rebuild from it. |

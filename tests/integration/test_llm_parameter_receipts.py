@@ -273,7 +273,6 @@ async def test_parameter_receipts_exclude_content_are_immutable_and_refuse_uncon
         "max_tokens": 4096,
         "response_format": response_format,
         "api_key": "PRIVATE_CREDENTIAL",
-        "provider_request": {"messages": ["PRIVATE_MESSAGE_TEXT"]},
     }
     disabled_key = f"disabled_{uuid4().hex}"
     monkeypatch.setattr(snapshots, "LLM_REQUEST_SNAPSHOT_ENABLED", False)
@@ -285,6 +284,7 @@ async def test_parameter_receipts_exclude_content_are_immutable_and_refuse_uncon
             messages=[{"role": "user", "content": "PRIVATE_MESSAGE_TEXT"}],
             tools=None,
             params=params,
+            provider_request={"messages": ["PRIVATE_MESSAGE_TEXT"]},
         )
         is False
     )

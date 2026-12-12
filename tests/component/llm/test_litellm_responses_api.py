@@ -2256,7 +2256,7 @@ class TestCreateResponse:
 
             call_kwargs = mock_litellm.aresponses.call_args[1]
 
-            provider_request = snapshot.await_args.kwargs["params"]["provider_request"]
+            provider_request = snapshot.await_args.kwargs["provider_request"]
             assert provider_request["input"] == call_kwargs["input"]
             assert (
                 provider_request["extra_headers"]["X-Client-Request-Id"]

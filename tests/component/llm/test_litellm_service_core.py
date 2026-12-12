@@ -3295,7 +3295,7 @@ async def test_transient_rate_limit_retried_by_jittered_layer_and_litellm_retrie
     ):
         assert snapshot.kwargs["params"]["temperature"] == 0.7
         assert (
-            snapshot.kwargs["params"]["provider_request"]["extra_headers"]["X-Client-Request-Id"]
+            snapshot.kwargs["provider_request"]["extra_headers"]["X-Client-Request-Id"]
             == admission.kwargs["provider_request_id"]
             == wire.kwargs["extra_headers"]["X-Client-Request-Id"]
         )
@@ -3702,7 +3702,7 @@ async def test_chat_snapshot_provider_request_records_the_wire_payload(service):
     assert mock_litellm.acompletion.await_count == 1
     sent = mock_litellm.acompletion.await_args.kwargs
 
-    provider_request = snapshot.await_args.kwargs["params"]["provider_request"]
+    provider_request = snapshot.await_args.kwargs["provider_request"]
     assert provider_request["messages"] == sent["messages"]
     assert provider_request["extra_headers"]["X-Client-Request-Id"] == sent["extra_headers"]["X-Client-Request-Id"]
     assert provider_request["tools"] == sent["tools"]

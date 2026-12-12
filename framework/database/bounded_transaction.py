@@ -56,6 +56,8 @@ class TimeoutProfile(Enum):
     VECTOR_SEARCH = Bounds(statement="30s")
     # The root-turn lease fence: one FOR SHARE read that must not queue behind a takeover for long.
     ROOT_TURN_FENCE = Bounds(lock="5s")
+    # A request snapshot capture committed before its provider call: a wait past this fails the capture, never the call.
+    REQUEST_CAPTURE = Bounds(statement="5s", lock="1s", idle_in_transaction="10s")
 
     @property
     def bounds(self) -> Bounds:

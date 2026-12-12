@@ -31,7 +31,6 @@ import sqlalchemy as sa
 
 from framework.database.connection import get_current_tenant, get_database
 from framework.services.llm_request_snapshot_service import (
-    _compress_b64,
     _redacted_canonical_bytes,
     _sha256,
     _system_prefix_messages,
@@ -44,6 +43,7 @@ from framework.services.outbox_handler_names import HANDLER_RECORD_LLM_REQUEST_S
 from framework.services.outbox_handlers import _record_llm_request_snapshot
 from framework.services.outbox_service import enqueue_outbox
 from framework.workers.scheduled_job_handlers import handle_llm_request_snapshot_reaper
+from tests.fixtures.request_snapshot_payloads import compress_b64
 from tests.integration.api.canonical_usage_columns import (
     CANONICAL_USAGE_COLUMNS_SQL,
     CANONICAL_USAGE_VALUES_SQL,
@@ -135,18 +135,18 @@ def _payload(
         "call_id": call_id,
         "system_hash": _sha256(system_bytes).hex(),
         "messages_hash": _sha256(messages_bytes).hex(),
-        "messages_blob_b64": _compress_b64(messages_bytes),
+        "messages_blob_b64": compress_b64(messages_bytes),
         "messages_byte_size": len(messages_bytes),
         "capture_reason": capture_reason,
         "history_scope": history_scope,
         "params": params if params is not None else {"model": "openai/gpt-5.4", "temperature": 1.0},
-        "system_blob_b64": _compress_b64(system_bytes),
+        "system_blob_b64": compress_b64(system_bytes),
         "system_byte_size": len(system_bytes),
     }
     if tools:
         tools_bytes = _redacted_canonical_bytes(tools)
         payload["tools_hash"] = _sha256(tools_bytes).hex()
-        payload["tools_blob_b64"] = _compress_b64(tools_bytes)
+        payload["tools_blob_b64"] = compress_b64(tools_bytes)
         payload["tools_byte_size"] = len(tools_bytes)
     return payload
 
@@ -208,6 +208,8 @@ async def _count_blobs() -> int:
 
 
 class TestRecordLlmRequestSnapshotHandler:
+    """Whole-blob payloads, as the previous release enqueues them, applied by this release's handler."""
+
     @pytest.mark.asyncio
     @pytest.mark.parametrize("with_tools", [False, True])
     async def test_direct_handler_writes_snapshot_and_blobs(self, with_tools):
@@ -813,17 +815,18 @@ class TestGetRequestSnapshotReadPath:
                 usage_event_key=usage_event_key,
                 messages=[{"role": "system", "content": "Prompt."}],
                 tools=None,
-                params={"model": "openai/gpt-5.4", "provider_request": {"input": provider_input}},
+                params={"model": "openai/gpt-5.4"},
+                provider_request={"input": provider_input},
             )
         await _drain_until_clear()
 
-        # Rows written by a previous-release worker store the redacted request inline.
+        # Rows written before provider requests had their own blob store the redacted request inline.
         db = await get_database()
         async with db.async_session_factory() as session:
             await session.execute(
                 sa.text(
                     """UPDATE llm_request_snapshots
-                       SET provider_request_hash = NULL,
+                       SET provider_request_hash = NULL, blob_hashes = NULL, request_manifest = NULL,
                            params = params || '{"provider_request":{"input":"first delta"}}'::jsonb
                        WHERE usage_event_key = 'usage_same_call_1'"""
                 )
@@ -877,6 +880,10 @@ class TestSnapshotReaper:
                     "UPDATE llm_request_snapshots SET created_at = now() - interval '90 days' "
                     "WHERE usage_event_key IN ('k_old', 'k_lonely')"
                 )
+            )
+            # No blob has been referenced since the aged snapshots were written.
+            await session.execute(
+                sa.text("UPDATE llm_request_blobs SET last_referenced_at = now() - interval '90 days'")
             )
             await session.commit()
 

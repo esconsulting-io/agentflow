@@ -263,13 +263,16 @@ TABLE_LIFECYCLE: dict[str, Lifecycle] = {
     "llm_configurations": Bounded(by="one row per provider configuration; archived rows (archived_at) are kept"),
     # docs/agent-lab-provenance.md:127 retained with the conversation
     "llm_parameter_receipts": Cascade(parent="conversations"),
-    # framework/workers/scheduled_job_handlers.py:151
+    # framework/workers/scheduled_job_handlers.py:181
     "llm_request_blobs": Retention(
         job_type="llm_request_snapshot_reaper",
-        clock="llm_request_snapshots.created_at",
-        window="LLM_REQUEST_SNAPSHOT_RETENTION_DAYS (default 30 days); content-addressed, swept once unreferenced",
+        clock="last_referenced_at",
+        window=(
+            "LLM_REQUEST_SNAPSHOT_RETENTION_DAYS (default 30 days) plus BLOB_REAP_SLACK (2 days); content-addressed, "
+            "swept once no surviving snapshot references it"
+        ),
     ),
-    # framework/workers/scheduled_job_handlers.py:146
+    # framework/workers/scheduled_job_handlers.py:169
     "llm_request_snapshots": Retention(
         job_type="llm_request_snapshot_reaper",
         clock="created_at",

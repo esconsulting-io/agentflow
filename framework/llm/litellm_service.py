@@ -151,7 +151,7 @@ from framework.llm.model_registry import (
     validate_model_response_format,
 )
 from framework.llm.provider_ids import BEDROCK_PROVIDER_ID, OPENROUTER_PROVIDER_ID
-from framework.llm.provider_request import NativeRequestSnapshot, provider_request_snapshot
+from framework.llm.provider_request import NativeRequestSnapshot
 from framework.llm.provider_request_ledger import (
     NonStreamUsage,
     ProviderRequestLedger,
@@ -4139,7 +4139,6 @@ class LiteLLMService:
 
         async def capture_chat_snapshot(event_key: str, request: dict[str, Any], representation: str) -> None:
             # Native adapters observe the encoded attempt at the shared HTTP boundary; legacy captures its kwargs.
-            snapshot_provider_request = await asyncio.to_thread(provider_request_snapshot, request)
             with _diagnostic_span(
                 response_metadata,
                 _PREPARE_MODEL_STREAM_DIAGNOSTIC,
@@ -4160,10 +4159,10 @@ class LiteLLMService:
                         "tool_choice": litellm_params.get("tool_choice"),
                         "service_tier": effective_service_tier,
                         "history_windowed": history_windowed,
-                        "provider_request": snapshot_provider_request,
                         "provider_request_representation": representation,
                         "provider_transport": type(chat_adapter).__name__,
                     },
+                    provider_request=request,
                 )
 
         async def prepare_chat_attempt(event_key: str) -> tuple[ChatRequest, ProviderDispatchAttempt]:
@@ -5483,8 +5482,8 @@ class LiteLLMService:
         # was handed; the wire payload below is what actually went to the
         # provider, after the Responses-API input and tool
         # transformations. They are different bytes, so this is the only
-        # record of the real request -- keep it whole, minus the credential
-        # fields ``provider_request_snapshot`` strips.
+        # record of the real request -- keep it whole; the snapshot removes
+        # its credential fields.
         retained_parameters = dispatched_generation_parameters(
             params,
             model=target_model,
@@ -5569,8 +5568,8 @@ class LiteLLMService:
                         "service_tier": effective_service_tier,
                         "response_format": response_format,
                         "history_windowed": history_windowed,
-                        "provider_request": await asyncio.to_thread(provider_request_snapshot, request_params),
                     },
+                    provider_request=request_params,
                 )
 
             attempt = await dispatch_admission.arm_provider_dispatch_accounting(

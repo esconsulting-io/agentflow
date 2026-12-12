@@ -3,58 +3,93 @@
 AgentFlow persists model *outputs* (``conversation_parts``) and a per-call usage
 row (``llm_usage_events``), but not the assembled *request* input. This module
 captures, for every root-level LLM call, the system/developer prefix as sent, the
-exact message array, and the serialized tool schema before provider-specific
-transport decorations, then enqueues them through the same outbox path the usage
-event uses (``framework.services.outbox_service``) so persistence is durable and
-idempotent. Exact messages are retained so failed calls can be replayed without
-relying on mutable conversation history.
+exact message array, the serialized tool schema, and the provider request as
+dispatched, so failed calls can be replayed without relying on mutable
+conversation history.
 
-Storage is content-addressed (``llm_request_blobs``): the SHA-256 of the
-redacted, canonically-serialized content keys gzip-compressed bytes, so the
-near-identical prompt prefix, message array, and tool schema shared across the
-many calls in a conversation are stored once. The message hash remains the
-logical link on the snapshot row.
+Storage is content-addressed (``llm_request_blobs``): the SHA-256 of redacted,
+canonically serialized content keys its gzip-compressed bytes. A snapshot row is
+one of two formats, and every reader, the outbox handler, prompt composition and
+the orphan sweep handle both:
+
+* whole-blob (``SNAPSHOT_FORMAT_WHOLE_BLOBS``): the system prefix, the message
+  array, the tool schema and the provider request are one blob each, and the
+  outbox payload carries them;
+* manifest (``SNAPSHOT_FORMAT_MANIFEST``): the row lists per-piece blobs that
+  the capture committed itself, and the unit of storage is one *piece*:
+
+* each element of the message array;
+* each element of the provider request's message-like arrays (``messages``,
+  ``input``, ``contents``, at the request root or under a native ``body``);
+* the provider request's stable whole values (``system``, ``instructions``,
+  ``systemInstruction``, ``tools``, ``toolConfig``), each as one piece;
+* the remaining provider request (its *skeleton*, with those fields as ``null``);
+* the system/developer prefix list and the tool schema list, each as one piece.
+
+In the manifest format a message is stored once per tenant however many calls
+resend it, and a tool-loop iteration writes only what it added. Each piece is encoded exactly as
+its position in the whole value would have been encoded (the same redaction
+bounds at the same depth), so reassembling a manifest returns the same values a
+single whole-value blob would have.
+
+``SNAPSHOT_WRITE_FORMAT`` selects the format captures write. Capture runs before
+the provider dispatch, in one transaction: the parameter receipt and the outbox
+row, plus, for a manifest, the pieces this run has not already committed. The
+outbox handler then writes the snapshot row (and a whole-blob payload's blobs).
+A bounded cache keyed by content (never by object identity) skips re-encoding
+pieces, and a per-run record skips re-sending pieces the run already committed.
 
 Inline images are stored as references, never pixels
 (``framework.vision.attachment_images.image_parts_as_references``): an uploaded image as the same
-``attachment_image`` part history holds, any other image as its SHA-256 and media type. Both the stored message
-array and the content-addressed provider request are stored this way.
+``attachment_image`` part history holds, any other image as its SHA-256 and media type.
 
 Redaction (``framework.security.redaction.redact_value``) is applied before
 hashing and before storing so secrets never land in a blob; bounds are widened
 past the diagnostics defaults so real prompt content is hashed/stored in full
-rather than truncated.
+rather than truncated. Provider requests are first scrubbed of credentials
+(``framework.llm.provider_request.scrubbed_provider_value``).
+
+Rows written before manifests existed (``request_manifest IS NULL``) store the
+message array and the provider request as single blobs and stay readable.
 """
 
 from __future__ import annotations
 
 import asyncio
 import base64
-from collections.abc import Collection
+from collections import OrderedDict
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import gzip
 import hashlib
 import json
+import threading
+import time
 from typing import TYPE_CHECKING, Any, Literal, TypedDict, get_args
 
 import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import ARRAY, BYTEA, insert as pg_insert
 
 from config.settings import LLM_REQUEST_SNAPSHOT_ENABLED
 from framework.agents.message_seq import strip_seq_keys
 from framework.artifacts.json_contract import canonical_json_bytes
+from framework.database.bounded_transaction import TimeoutProfile, apply_profile
 from framework.database.connection import get_database, tenant_context
+from framework.database.migration_models import LLMRequestBlob
+from framework.database.queue_claim import skip_locked_claim
 from framework.execution.root_turn_authority import current_root_turn
+from framework.llm.provider_request import provider_request_snapshot, scrubbed_provider_value
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import MessageRole, normalize_role
 from framework.prompts.context_aggregation import replay_turn_content
 from framework.security.redaction import exception_log_data, redact_value
-from framework.services.llm_parameter_receipts import retain_parameters
+from framework.services.llm_parameter_receipts import record_parameters, retain_parameters
 from framework.services.outbox_handler_names import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
-from framework.services.outbox_service import enqueue_outbox
-from framework.utils.db_session import session_scope
+from framework.services.outbox_service import enqueue_outbox, schedule_outbox_apply
+from framework.utils.db_session import session_scope, write_scope
 from framework.utils.json_types import JsonObject
-from framework.vision.attachment_images import image_parts_as_references
+from framework.vision.attachment_images import image_parts_as_references, image_references_digest
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -73,6 +108,36 @@ _REDACT_MAX_STRING = 1_000_000
 # bound it: a slow rebuild degrades the fidelity verdict to "unknown" rather than
 # stalling the request. Normally a cache hit, well under this ceiling.
 CAPTURE_REBUILD_TIMEOUT_S = 5.0
+
+# Outbox payload formats. A whole-blob payload carries every value as one compressed blob and has no
+# ``snapshot_format`` key; a manifest payload references per-piece blobs its capture committed.
+SNAPSHOT_FORMAT_WHOLE_BLOBS = 1
+SNAPSHOT_FORMAT_MANIFEST = 2
+# The format captures write. Readers, the outbox handler, prompt composition and the orphan sweep handle both, and a
+# release only writes manifests once every running pod handles them.
+SNAPSHOT_WRITE_FORMAT = SNAPSHOT_FORMAT_WHOLE_BLOBS
+
+# Provider request fields, relative to the request or its native ``body``, stored one piece per element and one
+# piece per whole value respectively.
+PROVIDER_ELEMENT_FIELDS = ("messages", "input", "contents")
+PROVIDER_WHOLE_FIELDS = ("system", "instructions", "systemInstruction", "tools", "toolConfig")
+
+# A reference refreshes ``llm_request_blobs.last_referenced_at`` once it is older than this, so a hot blob is
+# rewritten at most once per interval.
+BLOB_TOUCH_INTERVAL = timedelta(days=1)
+# How long a run trusts that a piece it committed is still stored and need not be sent again.
+RUN_BLOB_TTL_S = 3600.0
+# The orphan sweep considers a blob only once it has not been referenced for the retention window plus this slack.
+# Every live reference was made no later than ``last_referenced_at`` + ``BLOB_TOUCH_INTERVAL`` + ``RUN_BLOB_TTL_S``,
+# and its snapshot row lands within the snapshot outbox retry horizon (about 68 minutes for 12 attempts), so the
+# slack must exceed their sum; ``tests/integration/test_llm_request_snapshot_storage.py`` asserts it does.
+BLOB_REAP_SLACK = timedelta(days=2)
+
+_PIECE_CACHE_MAX_BYTES = 64 << 20
+# Process memory one cache entry holds beyond its content bytes: the key, the piece and its hash, and the ordered
+# dict slot. ``tests/integration/test_llm_request_snapshot_storage.py`` measures it and asserts this covers it.
+_PIECE_ENTRY_OVERHEAD_BYTES = 512
+_RUN_BLOB_MAX_ENTRIES = 200_000
 
 
 def _redact_snapshot_value(value: Any) -> Any:
@@ -108,25 +173,239 @@ class RequestBlobValues(TypedDict):
     byte_size: int
 
 
-def provider_request_blob(value: Any) -> RequestBlobValues:
-    """Encode an already redacted provider request carried by the durable outbox."""
-    content = canonical_json_bytes(value, coerce_unserializable=True)
+def request_blob(content: bytes) -> RequestBlobValues:
+    """Compress canonical bytes into the ``llm_request_blobs`` row that stores them."""
     return {"hash": _sha256(content), "content": gzip.compress(content, mtime=0), "byte_size": len(content)}
 
 
-def _compress_b64(data: bytes) -> str:
-    """gzip + base64 so the compressed blob rides the JSON outbox payload."""
-    return base64.b64encode(gzip.compress(data, mtime=0)).decode("ascii")
+def _compress_b64(content: bytes) -> str:
+    """gzip + base64, as a whole-blob payload carries each blob."""
+    return base64.b64encode(gzip.compress(content, mtime=0)).decode("ascii")
+
+
+def provider_request_blob(value: Any) -> RequestBlobValues:
+    """Encode an already redacted provider request carried by a whole-blob outbox payload."""
+    return request_blob(canonical_json_bytes(value, coerce_unserializable=True))
+
+
+# Rows per multi-row blob INSERT: three bind parameters a row keeps every statement far below asyncpg's 32767.
+_BLOB_INSERT_CHUNK = 2000
+
+_HASHES = sa.bindparam("hashes", type_=ARRAY(BYTEA))
+# Blobs already stored, share-locked on their key. Concurrent captures and applies hold that lock together, and it
+# is compatible with a concurrent refresh, so none of them waits on another; the orphan sweep's
+# ``FOR UPDATE SKIP LOCKED`` claim skips a locked blob until this transaction ends. A blob a sweep batch has
+# already claimed is waited for and, once the batch commits, is no longer found. ``stale`` marks the blobs whose
+# ``last_referenced_at`` needs refreshing.
+_LOCK_STORED_BLOBS = sa.text(
+    "SELECT hash, last_referenced_at < now() - CAST(:touch_interval AS interval) AS stale FROM llm_request_blobs "
+    "WHERE hash = ANY(:hashes) ORDER BY hash FOR KEY SHARE"
+).bindparams(_HASHES)
+# A no-key update, which a key-share lock does not block. A blob another transaction is refreshing right now is
+# skipped rather than waited for: that transaction refreshes it, and this one's key-share lock keeps it until commit.
+_TOUCH_STALE_BLOBS = skip_locked_claim(
+    "UPDATE llm_request_blobs b SET last_referenced_at = now() FROM ("
+    "SELECT hash FROM llm_request_blobs WHERE hash = ANY(:hashes) ORDER BY hash LIMIT :limit "
+    "FOR NO KEY UPDATE SKIP LOCKED"
+    ") stale WHERE b.hash = stale.hash"
+).bindparams(_HASHES)
+
+
+async def upsert_request_blobs(session: AsyncSession, blobs: Collection[RequestBlobValues]) -> None:
+    """Store blobs for a reference this transaction is about to commit, without waiting on rows other writers share.
+
+    Blobs already stored are share-locked on their key until this transaction ends, so the orphan sweep cannot
+    delete them before the reference lands, and refreshed once older than ``BLOB_TOUCH_INTERVAL`` unless another
+    transaction is refreshing them. The rest are inserted. Concurrent captures referencing the same stored blobs
+    never wait on each other; a capture waits only on a sweep batch that claimed one of its blobs, or for the
+    outcome of a concurrent first insert of the same content.
+    """
+    if not blobs:
+        return
+    rows = sorted({blob["hash"]: blob for blob in blobs}.values(), key=lambda blob: blob["hash"])
+    stored = {
+        bytes(row.hash): bool(row.stale)
+        for row in await session.execute(
+            _LOCK_STORED_BLOBS, {"hashes": [row["hash"] for row in rows], "touch_interval": BLOB_TOUCH_INTERVAL}
+        )
+    }
+    new = [row for row in rows if row["hash"] not in stored]
+    table = LLMRequestBlob.__table__
+    for start in range(0, len(new), _BLOB_INSERT_CHUNK):
+        # Content a concurrent capture inserts first is its row; the conflict waits only for that capture's outcome.
+        await session.execute(
+            pg_insert(table)
+            .values(new[start : start + _BLOB_INSERT_CHUNK])
+            .on_conflict_do_nothing(index_elements=["hash"])
+        )
+    stale = [blob_hash for blob_hash, is_stale in stored.items() if is_stale]
+    if stale:
+        await session.execute(_TOUCH_STALE_BLOBS, {"hashes": stale, "limit": len(stale)})
+
+
+@dataclass(frozen=True)
+class _Piece:
+    """One encoded piece: its canonical bytes and their SHA-256."""
+
+    hash: bytes
+    content: bytes
+
+
+class _PieceCache:
+    """Encoded pieces keyed by the digest of their raw content and encoding context.
+
+    Bounded by the memory its entries hold: each entry counts its content bytes plus ``_PIECE_ENTRY_OVERHEAD_BYTES``.
+    """
+
+    def __init__(self, max_bytes: int) -> None:
+        self._max_bytes = max_bytes
+        self._bytes = 0
+        self._entries: OrderedDict[bytes, _Piece] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, key: bytes) -> _Piece | None:
+        with self._lock:
+            piece = self._entries.get(key)
+            if piece is not None:
+                self._entries.move_to_end(key)
+            return piece
+
+    @staticmethod
+    def _size(piece: _Piece) -> int:
+        return len(piece.content) + _PIECE_ENTRY_OVERHEAD_BYTES
+
+    def put(self, key: bytes, piece: _Piece) -> None:
+        if self._size(piece) > self._max_bytes:
+            return
+        with self._lock:
+            previous = self._entries.pop(key, None)
+            if previous is not None:
+                self._bytes -= self._size(previous)
+            self._entries[key] = piece
+            self._bytes += self._size(piece)
+            while self._bytes > self._max_bytes:
+                _key, evicted = self._entries.popitem(last=False)
+                self._bytes -= self._size(evicted)
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._entries)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+            self._bytes = 0
+
+
+class _RunBlobs:
+    """Blob hashes a run committed, each trusted for ``RUN_BLOB_TTL_S`` after its commit."""
+
+    def __init__(self, max_entries: int) -> None:
+        self._max_entries = max_entries
+        self._entries: OrderedDict[bytes, float] = OrderedDict()
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def _key(run: str, blob_hash: bytes) -> bytes:
+        return hashlib.sha256(run.encode("utf-8") + b"\x00" + blob_hash).digest()
+
+    def committed(self, run: str, blob_hash: bytes) -> bool:
+        key = self._key(run, blob_hash)
+        with self._lock:
+            committed_at = self._entries.get(key)
+            return committed_at is not None and time.monotonic() - committed_at < RUN_BLOB_TTL_S
+
+    def remember(self, run: str, blob_hashes: Collection[bytes], committed_at: float) -> None:
+        with self._lock:
+            for blob_hash in blob_hashes:
+                key = self._key(run, blob_hash)
+                self._entries.pop(key, None)
+                self._entries[key] = committed_at
+            while len(self._entries) > self._max_entries:
+                self._entries.popitem(last=False)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
+
+# allow[ASYNC-3/module-global-state:locked-bounded-cache]: every mutation holds the cache lock; bounded by bytes
+_PIECES = _PieceCache(_PIECE_CACHE_MAX_BYTES)
+# allow[ASYNC-3/module-global-state:locked-bounded-cache]: every mutation holds the cache lock; bounded by entries
+_RUN_BLOBS = _RunBlobs(_RUN_BLOB_MAX_ENTRIES)
+
+
+def _encode_piece(value: Any, *, depth: int, scrub: bool, references: bool) -> bytes:
+    """Encode ``value`` exactly as it is encoded at ``depth`` inside a whole redacted value.
+
+    ``scrub`` removes provider credentials and ``references`` replaces inline images, each only for the values whose
+    whole-value encoding applied it: messages take references, provider request values take both, and the tool
+    schema takes neither.
+    """
+    if scrub:
+        value = scrubbed_provider_value(value)
+    if references:
+        value = image_parts_as_references(value)
+    redacted = redact_value(
+        value,
+        max_depth=_REDACT_MAX_DEPTH - depth,
+        max_items=_REDACT_MAX_ITEMS,
+        max_string=_REDACT_MAX_STRING,
+    )
+    return canonical_json_bytes(redacted, coerce_unserializable=True)
+
+
+class _PieceEncoder:
+    """Encode pieces for one capture, reusing earlier encodings of equal raw content."""
+
+    def __init__(self) -> None:
+        self._references = image_references_digest()
+
+    def piece(self, value: Any, *, depth: int, scrub: bool, references: bool) -> _Piece:
+        try:
+            raw = json.dumps(value, separators=(",", ":")).encode("utf-8")
+        except (TypeError, ValueError):
+            # Not plain JSON (an SDK object, a cycle, a non-finite float): equal JSON text would not prove equal
+            # encoding, so the piece is encoded without the cache.
+            key = None
+        else:
+            context = b"%d:%d:%d:" % (depth, scrub, references)
+            key = hashlib.sha256(context + self._references + hashlib.sha256(raw).digest()).digest()
+            cached = _PIECES.get(key)
+            if cached is not None:
+                return cached
+        content = _encode_piece(value, depth=depth, scrub=scrub, references=references)
+        piece = _Piece(hash=_sha256(content), content=content)
+        if key is not None:
+            _PIECES.put(key, piece)
+        return piece
+
+    def elements(self, items: Sequence[Any], *, depth: int, scrub: bool, references: bool) -> list[_Piece]:
+        """The pieces of a list at ``depth``: its encoded elements, then the redaction truncation marker if any."""
+        pieces = [
+            self.piece(item, depth=depth + 1, scrub=scrub, references=references) for item in items[:_REDACT_MAX_ITEMS]
+        ]
+        if len(items) > _REDACT_MAX_ITEMS:
+            marker = canonical_json_bytes(f"<truncated {len(items) - _REDACT_MAX_ITEMS} items>")
+            pieces.append(_Piece(hash=_sha256(marker), content=marker))
+        return pieces
+
+
+def _joined(pieces: Sequence[_Piece]) -> bytes:
+    """Canonical bytes of the JSON array whose elements are ``pieces``."""
+    return b"[" + b",".join(piece.content for piece in pieces) + b"]"
+
+
+_PREFIX_ROLES = frozenset({MessageRole.SYSTEM.value, "developer"})
 
 
 def _system_prefix_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    prefix_roles = {MessageRole.SYSTEM.value, "developer"}
     prefix: list[dict[str, Any]] = []
     for message in messages:
         if not isinstance(message, dict):
             continue
         role = normalize_role(message.get("role"))
-        if role in prefix_roles:
+        if role in _PREFIX_ROLES:
             if "content" not in message:
                 raise KeyError("content")
             prefix.append(dict(message))
@@ -135,12 +414,11 @@ def _system_prefix_messages(messages: list[dict[str, Any]]) -> list[dict[str, An
 
 def _has_non_prefix_system_message(messages: list[dict[str, Any]]) -> bool:
     """Return whether a system/developer message appears after conversation content."""
-    prefix_roles = {MessageRole.SYSTEM.value, "developer"}
     saw_conversation_content = False
     for message in messages:
         if not isinstance(message, dict):
             continue
-        if normalize_role(message.get("role")) in prefix_roles:
+        if normalize_role(message.get("role")) in _PREFIX_ROLES:
             if saw_conversation_content:
                 return True
         else:
@@ -183,11 +461,10 @@ def _sends_a_window_no_root_rebuild_reproduces(messages: list[dict[str, Any]], *
     """
     if history_windowed or _has_non_prefix_system_message(messages):
         return True
-    prefix_roles = {MessageRole.SYSTEM.value, "developer"}
     conversation_content = [
         message
         for message in messages
-        if isinstance(message, dict) and normalize_role(message.get("role")) not in prefix_roles
+        if isinstance(message, dict) and normalize_role(message.get("role")) not in _PREFIX_ROLES
     ]
     return bool(conversation_content) and (
         normalize_role(conversation_content[-1].get("role")) != MessageRole.USER.value
@@ -300,42 +577,247 @@ async def _rebuild_capture_reason(
         return "rebuild_error"
 
 
-def _prepare_snapshot_content(
-    messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None, params: dict[str, Any], *, delegated: bool
-) -> tuple[dict[str, Any], list[dict[str, Any]], bytes | None]:
-    """Build the durable payload off the event loop. Only a comparable root call needs a replay hash."""
-    # Records name attachments instead of carrying their pixels; history stores the same references.
-    messages = image_parts_as_references(messages)
-    params = image_parts_as_references(params)
-    system_prefix = _system_prefix_messages(messages)
-    system_bytes = _redacted_canonical_bytes(system_prefix)
-    messages_bytes = _redacted_canonical_bytes(messages)
-    tools_bytes = _redacted_canonical_bytes(tools) if tools else None
-    messages_hash = _sha256(messages_bytes)
+@dataclass(frozen=True)
+class _ReplayCheck:
+    """What a comparable root call compares the capture-time rebuild against."""
 
+    system_prefix: list[dict[str, Any]]
+    replay_hash: bytes
+
+
+@dataclass(frozen=True)
+class _PreparedCapture:
+    """A capture ready to commit: its outbox payload and the blobs this run has not committed yet."""
+
+    payload: dict[str, Any]
+    blobs: list[RequestBlobValues]
+    replay: _ReplayCheck | None
+
+
+def _run_identity(tenant_id: str, lease: Any | None, claim: Any | None) -> str | None:
+    """The run whose committed blobs a capture may trust: the root turn attempt, else the job claim, else none."""
+    if lease is not None:
+        authority = lease.authority
+        return f"{tenant_id}:turn:{authority.owner_id}:{authority.generation}:{authority.attempt_id}"
+    if claim is not None:
+        return f"{tenant_id}:job:{claim.job_id}:{claim.token}:{claim.generation}"
+    return None
+
+
+def _whole_blob_payload(
+    *,
+    message_pieces: Sequence[_Piece],
+    system_content: bytes,
+    tools_piece: _Piece | None,
+    params: dict[str, Any],
+    provider_request: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    """The whole-blob payload: every value as one compressed blob, the provider request inside ``params``.
+
+    Field for field what the previous release enqueues, so its outbox workers apply it.
+    """
+    messages_content = _joined(message_pieces)
     payload: dict[str, Any] = {
-        "system_hash": _sha256(system_bytes).hex(),
-        "messages_hash": messages_hash.hex(),
-        "messages_blob_b64": _compress_b64(messages_bytes),
-        "messages_byte_size": len(messages_bytes),
-        "params": _redact_snapshot_value(params),
-        "system_blob_b64": _compress_b64(system_bytes),
-        "system_byte_size": len(system_bytes),
+        "system_hash": _sha256(system_content).hex(),
+        "messages_hash": _sha256(messages_content).hex(),
+        "messages_blob_b64": _compress_b64(messages_content),
+        "messages_byte_size": len(messages_content),
+        "system_blob_b64": _compress_b64(system_content),
+        "system_byte_size": len(system_content),
     }
-    if tools_bytes is not None:
-        payload["tools_hash"] = _sha256(tools_bytes).hex()
-        payload["tools_blob_b64"] = _compress_b64(tools_bytes)
-        payload["tools_byte_size"] = len(tools_bytes)
+    if tools_piece is not None:
+        payload["tools_hash"] = tools_piece.hash.hex()
+        payload["tools_blob_b64"] = _compress_b64(tools_piece.content)
+        payload["tools_byte_size"] = len(tools_piece.content)
+    if provider_request is not None:
+        params = {**params, "provider_request": provider_request_snapshot(provider_request)}
+    payload["params"] = _redact_snapshot_value(image_parts_as_references(params))
+    return payload
 
+
+def _manifest_payload(
+    *,
+    encoder: _PieceEncoder,
+    message_pieces: Sequence[_Piece],
+    system_content: bytes,
+    tools_piece: _Piece | None,
+    params: dict[str, Any],
+    provider_request: Mapping[str, Any] | None,
+    run: str | None,
+) -> tuple[dict[str, Any], list[RequestBlobValues]]:
+    """The manifest payload and the blobs it references that ``run`` has not committed yet."""
+    contents: dict[bytes, bytes] = {}
+    blob_hashes: list[bytes] = []
+    positions: dict[bytes, int] = {}
+
+    def referenced(piece: _Piece) -> int:
+        if piece.hash not in positions:
+            positions[piece.hash] = len(blob_hashes)
+            blob_hashes.append(piece.hash)
+            contents[piece.hash] = piece.content
+        return positions[piece.hash]
+
+    messages_digest = hashlib.sha256(b"[")
+    for position, piece in enumerate(message_pieces):
+        if position:
+            messages_digest.update(b",")
+        messages_digest.update(piece.content)
+    messages_digest.update(b"]")
+    manifest_messages = [referenced(piece) for piece in message_pieces]
+
+    system_hash = _sha256(system_content)
+    contents[system_hash] = system_content
+    payload: dict[str, Any] = {
+        "snapshot_format": SNAPSHOT_FORMAT_MANIFEST,
+        "system_hash": system_hash.hex(),
+        "messages_hash": messages_digest.hexdigest(),
+    }
+    if tools_piece is not None:
+        contents[tools_piece.hash] = tools_piece.content
+        payload["tools_hash"] = tools_piece.hash.hex()
+
+    manifest_provider: dict[str, Any] | None = None
+    if provider_request is not None:
+        # Copies along the decomposed paths only: the caller dispatches ``provider_request`` after this returns.
+        skeleton = dict(provider_request)
+        base: dict[str, Any] = skeleton
+        base_path: list[str] = []
+        if isinstance(skeleton.get("body"), dict):
+            base = dict(skeleton["body"])
+            skeleton["body"] = base
+            base_path = ["body"]
+        # The request sits at depth 1 of the redacted params a whole-blob payload stores it inside.
+        field_depth = 2 + len(base_path)
+        parts: list[dict[str, Any]] = []
+        for field in PROVIDER_ELEMENT_FIELDS:
+            value = base.get(field)
+            if isinstance(value, list | tuple):
+                pieces = encoder.elements(value, depth=field_depth, scrub=True, references=True)
+                parts.append({"path": [*base_path, field], "elements": [referenced(piece) for piece in pieces]})
+                base[field] = None
+        for field in PROVIDER_WHOLE_FIELDS:
+            value = base.get(field)
+            if value is not None:
+                piece = encoder.piece(value, depth=field_depth, scrub=True, references=True)
+                parts.append({"path": [*base_path, field], "value": referenced(piece)})
+                base[field] = None
+        skeleton_content = _encode_piece(skeleton, depth=1, scrub=True, references=True)
+        skeleton_index = referenced(_Piece(hash=_sha256(skeleton_content), content=skeleton_content))
+        manifest_provider = {"skeleton": skeleton_index, "parts": parts}
+
+    payload["blob_hashes"] = [blob_hash.hex() for blob_hash in blob_hashes]
+    payload["request_manifest"] = {"messages": manifest_messages, "provider_request": manifest_provider}
+    payload["params"] = _redact_snapshot_value(image_parts_as_references(params))
+    blobs: list[RequestBlobValues] = [
+        {"hash": blob_hash, "content": gzip.compress(content, mtime=0), "byte_size": len(content)}
+        for blob_hash, content in contents.items()
+        if run is None or not _RUN_BLOBS.committed(run, blob_hash)
+    ]
+    return payload, blobs
+
+
+def _prepare_capture(
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]] | None,
+    params: dict[str, Any],
+    provider_request: Mapping[str, Any] | None,
+    *,
+    delegated: bool,
+    run: str | None,
+    write_format: int,
+) -> _PreparedCapture:
+    """Encode one capture off the event loop in ``write_format``. Only a comparable root call needs a replay hash."""
+    replay: _ReplayCheck | None = None
+    capture_reason: CaptureReason | None
     if delegated:
-        payload["capture_reason"] = "delegated"
+        capture_reason = "delegated"
     elif params.get("history_windowed") is True:
-        payload["capture_reason"] = "checkpointed"
+        capture_reason = "checkpointed"
     elif _sends_a_window_no_root_rebuild_reproduces(messages, history_windowed=False):
-        payload["capture_reason"] = "mid_turn"
+        capture_reason = "mid_turn"
     else:
-        return payload, system_prefix, _replay_form_hash(messages)
-    return payload, system_prefix, None
+        capture_reason = None
+        # Records name attachments instead of carrying their pixels; history stores the same references.
+        referenced_messages = image_parts_as_references(messages)
+        replay = _ReplayCheck(
+            system_prefix=_system_prefix_messages(referenced_messages),
+            replay_hash=_replay_form_hash(referenced_messages),
+        )
+
+    encoder = _PieceEncoder()
+    message_pieces = encoder.elements(messages, depth=0, scrub=False, references=True)
+    system_content = _joined(encoder.elements(_system_prefix_messages(messages), depth=0, scrub=False, references=True))
+    # The tool schema is recorded as declared: its whole-value encoding never replaced image-shaped values in it.
+    tools_piece = encoder.piece(tools, depth=0, scrub=False, references=False) if tools else None
+    if write_format == SNAPSHOT_FORMAT_WHOLE_BLOBS:
+        # The outbox handler writes this format's blobs with the snapshot row.
+        payload = _whole_blob_payload(
+            message_pieces=message_pieces,
+            system_content=system_content,
+            tools_piece=tools_piece,
+            params=params,
+            provider_request=provider_request,
+        )
+        blobs: list[RequestBlobValues] = []
+    elif write_format == SNAPSHOT_FORMAT_MANIFEST:
+        payload, blobs = _manifest_payload(
+            encoder=encoder,
+            message_pieces=message_pieces,
+            system_content=system_content,
+            tools_piece=tools_piece,
+            params=params,
+            provider_request=provider_request,
+            run=run,
+        )
+    else:
+        raise ValueError(f"Unsupported request snapshot write format {write_format!r}")
+    if capture_reason is not None:
+        payload["capture_reason"] = capture_reason
+    return _PreparedCapture(payload=payload, blobs=blobs, replay=replay)
+
+
+async def _commit_capture(
+    *,
+    tenant_id: str,
+    context: Any | None,
+    usage_event_key: str,
+    params: JsonObject,
+    prepared: _PreparedCapture,
+    run: str | None,
+) -> None:
+    """Commit the outbox row, the parameter receipt and the capture's blobs together, then schedule the row's apply.
+
+    The transaction is bounded by ``TimeoutProfile.REQUEST_CAPTURE``: a wait past it fails the capture, which the
+    caller logs, and never delays the provider call further. The receipt is written under a savepoint, so a receipt
+    that cannot be written is logged and the snapshot still commits; a capture that does not commit leaves the
+    receipt to the caller's fallback. The blobs are written last, so a lock on one is held only until the commit.
+    """
+    started = time.monotonic()
+    async with tenant_context(tenant_id):
+        db = await get_database()
+        async with write_scope(db, None) as session:
+            await apply_profile(session, TimeoutProfile.REQUEST_CAPTURE)
+            outbox_id = await enqueue_outbox(HANDLER_RECORD_LLM_REQUEST_SNAPSHOT, prepared.payload, session=session)
+            try:
+                async with session.begin_nested():
+                    await record_parameters(
+                        tenant_id=tenant_id,
+                        context=context,
+                        usage_event_key=usage_event_key,
+                        params=params,
+                        session=session,
+                    )
+            except Exception as exc:  # noqa: BLE001 - a receipt that cannot be written must not lose the snapshot
+                logger.warning(
+                    "Could not retain LLM parameter provenance",
+                    event="llm_request_snapshot.parameter_receipt_failed",
+                    data={"usage_event_key": usage_event_key, "error_type": type(exc).__name__},
+                    exc_info=True,
+                )
+            await upsert_request_blobs(session, prepared.blobs)
+        if run is not None:
+            _RUN_BLOBS.remember(run, [blob["hash"] for blob in prepared.blobs], started)
+        schedule_outbox_apply(outbox_id, HANDLER_RECORD_LLM_REQUEST_SNAPSHOT, prepared.payload)
 
 
 async def record_llm_request_snapshot(
@@ -346,21 +828,23 @@ async def record_llm_request_snapshot(
     messages: list[JsonObject],
     tools: list[JsonObject] | None,
     params: JsonObject,
+    provider_request: Mapping[str, Any] | None = None,
 ) -> bool:
     """Capture one request-input snapshot for the call identified by ``usage_event_key``.
 
-    Hashes the (redacted) system/developer prefix, tool schema, and full message array;
-    compresses the prefix, message, and tool blobs; and enqueues a single outbox event that
-    upserts the blobs and writes the snapshot row. Shares ``usage_event_key`` /
-    ``call_id`` with the usage event so the two join. Returns ``False`` when
-    capture is disabled or there is no tenant to write under.
+    ``provider_request`` is the request exactly as dispatched; its credentials are removed here before anything is
+    hashed or stored. ``params`` must not carry it. Returns ``False`` when capture is disabled, there is no tenant to
+    write under, or the capture failed.
 
-    The outbox row is committed before this returns, but applying it — the
-    blob upserts plus the snapshot INSERT, half a dozen round trips — is
-    deferred to a fire-and-forget task exactly as the sibling usage event
-    does. Nothing on this request path reads the snapshot row back, so the
-    caller only needs the durability the committed row already provides: a
-    crash between enqueue and apply leaves the row for the outbox worker.
+    The parameter receipt is written in every case that has a tenant: with the capture's transaction when it
+    commits, on its own otherwise. Sampling provenance has conversation retention, independently of diagnostic
+    message snapshots.
+
+    The capture commits, in one transaction, the parameter receipt and an outbox row in ``SNAPSHOT_WRITE_FORMAT``;
+    a manifest capture also commits the blobs this run has not committed yet, so the order in which rows are applied
+    does not matter. Applying the row (the snapshot INSERT) is deferred to a fire-and-forget task exactly as the
+    sibling usage event does: nothing on this request path reads the snapshot row back, and a crash between commit
+    and apply leaves the row for the outbox worker.
 
     Runs the canonical ``HistoryRebuilder`` here — at capture — and stores the
     resulting ``capture_reason`` in the enqueued payload, which is either a
@@ -391,39 +875,59 @@ async def record_llm_request_snapshot(
         return False
     if not usage_event_key:
         raise ValueError("record_llm_request_snapshot requires a non-empty usage_event_key")
-    # Sampling provenance has conversation retention, independently of diagnostic message snapshots.
-    await retain_parameters(tenant_id=tenant_id, context=context, usage_event_key=usage_event_key, params=params)
+    if "provider_request" in params:
+        raise ValueError("record_llm_request_snapshot takes the dispatched request as provider_request, not a param")
     if not LLM_REQUEST_SNAPSHOT_ENABLED:
+        await retain_parameters(tenant_id=tenant_id, context=context, usage_event_key=usage_event_key, params=params)
         return False
     call_id = getattr(context, "call_id", None)
     conversation_id = getattr(context, "conversation_id", None)
     # The writer modules import the LLM service, which imports this module.
     from framework.batch.job_store import current_job_claim  # noqa: PLC0415  # LAYER-1: cycle with batch.job_store
 
-    if conversation_id is not None and current_root_turn() is None and current_job_claim() is None:
+    lease = current_root_turn()
+    claim = current_job_claim()
+    if conversation_id is not None and lease is None and claim is None:
         # A conversation snapshot is written by the turn or claimed job that owns the conversation's
         # writer. Calls made outside any turn (title generation, topic labelling) own no writer and
-        # record their usage event only.
+        # record their parameters only.
+        await retain_parameters(tenant_id=tenant_id, context=context, usage_event_key=usage_event_key, params=params)
         return False
     delegated = getattr(context, "parent_call_id", None) is not None
 
     try:
-        payload, system_prefix, replay_hash = await asyncio.to_thread(
-            _prepare_snapshot_content, messages, tools, params, delegated=delegated
+        run = _run_identity(tenant_id, lease, claim)
+        prepared = await asyncio.to_thread(
+            _prepare_capture,
+            messages,
+            tools,
+            params,
+            provider_request,
+            delegated=delegated,
+            run=run,
+            write_format=SNAPSHOT_WRITE_FORMAT,
         )
-        if replay_hash is not None:
-            payload["capture_reason"] = await _rebuild_capture_reason(
-                conversation_id=conversation_id, system_prefix=system_prefix, replay_hash=replay_hash
+        if prepared.replay is not None:
+            prepared.payload["capture_reason"] = await _rebuild_capture_reason(
+                conversation_id=conversation_id,
+                system_prefix=prepared.replay.system_prefix,
+                replay_hash=prepared.replay.replay_hash,
             )
-        payload.update(
+        prepared.payload.update(
             usage_event_key=usage_event_key,
             conversation_id=conversation_id,
             call_id=call_id,
             created_at=datetime.now(timezone.utc).isoformat(),
             history_scope="delegated" if delegated else "conversation",
         )
-        async with tenant_context(tenant_id):
-            await enqueue_outbox(HANDLER_RECORD_LLM_REQUEST_SNAPSHOT, payload)
+        await _commit_capture(
+            tenant_id=tenant_id,
+            context=context,
+            usage_event_key=usage_event_key,
+            params=params,
+            prepared=prepared,
+            run=run,
+        )
         return True
     except Exception as exc:  # noqa: BLE001 - snapshot telemetry must not break LLM calls
         logger.warning(
@@ -437,6 +941,8 @@ async def record_llm_request_snapshot(
             },
             exc_info=True,
         )
+        # The receipt commits with the capture; a capture that did not commit still retains it.
+        await retain_parameters(tenant_id=tenant_id, context=context, usage_event_key=usage_event_key, params=params)
         return False
 
 
@@ -489,14 +995,152 @@ class RequestSnapshot:
         return self.reconstructed_messages_hash == self.messages_hash
 
 
-async def _load_blobs_by_hashes(session: Any, hashes: set[bytes]) -> dict[bytes, bytes]:
-    """Load and decompress content-addressed blobs for a set of hashes in one query.
+@dataclass(frozen=True)
+class ProviderRequestPart:
+    """One decomposed provider request field: its path and either its element pieces or its whole-value piece."""
 
-    Blobs are content-addressed, so the shared system prefix and tool schema
-    across a conversation's many calls collapse to a handful of distinct hashes;
-    a single ``hash = ANY(...)`` fetch covers them all. A hash absent from the
-    result is simply omitted from the returned map — the caller decides whether
-    a given snapshot is unusable because one of its blobs is gone.
+    path: tuple[str, ...]
+    elements: tuple[int, ...] | None
+    value: int | None
+
+
+@dataclass(frozen=True)
+class RequestManifest:
+    """A manifest snapshot's structure; every integer indexes the row's ``blob_hashes``."""
+
+    messages: tuple[int, ...]
+    provider_skeleton: int | None
+    provider_parts: tuple[ProviderRequestPart, ...]
+
+
+def _manifest_index(value: Any, blob_count: int) -> int:
+    if type(value) is not int or not 0 <= value < blob_count:
+        raise ValueError(f"LLM request manifest index {value!r} is outside its {blob_count} blobs")
+    return value
+
+
+def parse_request_manifest(value: Any, *, blob_count: int) -> RequestManifest:
+    """Validate a stored or enqueued ``request_manifest`` against the number of blobs it indexes."""
+    if not isinstance(value, dict) or set(value) != {"messages", "provider_request"}:
+        raise ValueError("LLM request manifest must hold exactly messages and provider_request")
+    if not isinstance(value["messages"], list):
+        raise ValueError("LLM request manifest messages must be a list")
+    messages = tuple(_manifest_index(index, blob_count) for index in value["messages"])
+    provider = value["provider_request"]
+    if provider is None:
+        return RequestManifest(messages=messages, provider_skeleton=None, provider_parts=())
+    if not isinstance(provider, dict) or set(provider) != {"skeleton", "parts"}:
+        raise ValueError("LLM request manifest provider_request must hold exactly skeleton and parts")
+    if not isinstance(provider["parts"], list):
+        raise ValueError("LLM request manifest provider_request parts must be a list")
+    parts = []
+    for part in provider["parts"]:
+        if not isinstance(part, dict) or set(part) not in ({"path", "elements"}, {"path", "value"}):
+            raise ValueError("LLM request manifest part must hold a path and either elements or value")
+        path = part["path"]
+        if not isinstance(path, list) or not path or not all(isinstance(key, str) and key for key in path):
+            raise ValueError("LLM request manifest part path must be a non-empty list of keys")
+        if "elements" in part:
+            if not isinstance(part["elements"], list):
+                raise ValueError("LLM request manifest part elements must be a list")
+            elements = tuple(_manifest_index(index, blob_count) for index in part["elements"])
+            parts.append(ProviderRequestPart(path=tuple(path), elements=elements, value=None))
+        else:
+            parts.append(
+                ProviderRequestPart(path=tuple(path), elements=None, value=_manifest_index(part["value"], blob_count))
+            )
+    return RequestManifest(
+        messages=messages,
+        provider_skeleton=_manifest_index(provider["skeleton"], blob_count),
+        provider_parts=tuple(parts),
+    )
+
+
+def assemble_provider_request(manifest: RequestManifest, pieces: Sequence[bytes]) -> JsonObject | None:
+    """Rebuild the stored provider request from its skeleton and decomposed fields (``pieces`` by blob index)."""
+    if manifest.provider_skeleton is None:
+        return None
+    request = json.loads(pieces[manifest.provider_skeleton])
+    if not isinstance(request, dict):
+        raise ValueError("LLM request skeleton must be a JSON object")
+    for part in manifest.provider_parts:
+        parent = request
+        for key in part.path[:-1]:
+            parent = parent[key]
+        if not isinstance(parent, dict) or part.path[-1] not in parent or parent[part.path[-1]] is not None:
+            raise ValueError(f"LLM request skeleton has no placeholder at {list(part.path)}")
+        parent[part.path[-1]] = (
+            [json.loads(pieces[index]) for index in part.elements]
+            if part.elements is not None
+            else json.loads(pieces[part.value])  # type: ignore[index]
+        )
+    return request
+
+
+@dataclass(frozen=True)
+class _StoredRequest:
+    """The message array and provider request one snapshot row stores, in either storage format."""
+
+    messages: list[dict[str, Any]] | None
+    provider_request: Any | None
+
+
+def stored_message_hashes(row: Mapping[str, Any]) -> list[bytes]:
+    """The blobs holding a snapshot row's message array: its manifest pieces, or a pre-manifest row's single blob."""
+    if row["request_manifest"] is None:
+        return [bytes(row["messages_hash"])]
+    blob_hashes = [bytes(blob_hash) for blob_hash in row["blob_hashes"]]
+    manifest = parse_request_manifest(row["request_manifest"], blob_count=len(blob_hashes))
+    return [blob_hashes[index] for index in manifest.messages]
+
+
+def stored_messages(row: Mapping[str, Any], blobs: Mapping[bytes, bytes]) -> list[JsonObject] | None:
+    """A snapshot row's message array from decompressed ``blobs``; ``None`` when a blob holding it is gone."""
+    hashes = stored_message_hashes(row)
+    if any(blob_hash not in blobs for blob_hash in hashes):
+        return None
+    if row["request_manifest"] is None:
+        return json.loads(blobs[hashes[0]])
+    return [json.loads(blobs[blob_hash]) for blob_hash in hashes]
+
+
+def _snapshot_blob_hashes(row: Mapping[str, Any]) -> set[bytes]:
+    wanted = {bytes(row["system_hash"])}
+    if row["tools_hash"] is not None:
+        wanted.add(bytes(row["tools_hash"]))
+    if row["request_manifest"] is None:
+        wanted.add(bytes(row["messages_hash"]))
+        if row["provider_request_hash"] is not None:
+            wanted.add(bytes(row["provider_request_hash"]))
+    else:
+        wanted.update(bytes(blob_hash) for blob_hash in row["blob_hashes"])
+    return wanted
+
+
+def _stored_request(row: Mapping[str, Any], blobs: Mapping[bytes, bytes]) -> _StoredRequest | None:
+    """The row's messages and provider request; ``None`` when a manifest row has lost a blob."""
+    if row["request_manifest"] is None:
+        provider_hash = row["provider_request_hash"]
+        # A pre-manifest row without its message blob predates exact message capture, so its messages are None.
+        return _StoredRequest(
+            messages=stored_messages(row, blobs),
+            provider_request=json.loads(blobs[bytes(provider_hash)]) if provider_hash is not None else None,
+        )
+    blob_hashes = [bytes(blob_hash) for blob_hash in row["blob_hashes"]]
+    if any(blob_hash not in blobs for blob_hash in blob_hashes):
+        return None
+    manifest = parse_request_manifest(row["request_manifest"], blob_count=len(blob_hashes))
+    return _StoredRequest(
+        messages=stored_messages(row, blobs),
+        provider_request=assemble_provider_request(manifest, [blobs[blob_hash] for blob_hash in blob_hashes]),
+    )
+
+
+async def load_request_blobs(session: Any, hashes: Collection[bytes]) -> dict[bytes, bytes]:
+    """Load the compressed content of content-addressed blobs in one query.
+
+    A hash absent from the result is simply omitted from the returned map — the caller decides whether a given
+    snapshot is unusable because one of its blobs is gone.
     """
     if not hashes:
         return {}
@@ -504,7 +1148,7 @@ async def _load_blobs_by_hashes(session: Any, hashes: set[bytes]) -> dict[bytes,
         sa.text("SELECT hash, content FROM llm_request_blobs WHERE hash = ANY(:hashes)"),
         {"hashes": [bytes(blob_hash) for blob_hash in hashes]},
     )
-    return {bytes(row["hash"]): gzip.decompress(bytes(row["content"])) for row in result.mappings().all()}
+    return {bytes(row["hash"]): bytes(row["content"]) for row in result.mappings().all()}
 
 
 async def _get_request_snapshots(
@@ -532,15 +1176,16 @@ async def _get_request_snapshots(
 
     db = await get_database()
     async with session_scope(db, session) as read_session:
-        rows = (
-            (
+        rows = [
+            dict(row)
+            for row in (
                 await read_session.execute(
                     sa.text(
                         f"""
                     SELECT {select_modifier}
                            s.usage_event_key, s.call_id, s.system_hash, s.tools_hash,
-                           s.messages_hash, s.provider_request_hash, s.capture_reason,
-                           s.history_scope, s.params, s.created_at, u.conversation_id
+                           s.messages_hash, s.provider_request_hash, s.blob_hashes, s.request_manifest,
+                           s.capture_reason, s.history_scope, s.params, s.created_at, u.conversation_id
                     FROM llm_request_snapshots s
                     LEFT JOIN llm_usage_events u ON u.usage_event_key = s.usage_event_key
                     WHERE {predicate}
@@ -552,19 +1197,14 @@ async def _get_request_snapshots(
             )
             .mappings()
             .all()
-        )
+        ]
         if not rows:
             return {}
-
         wanted_hashes: set[bytes] = set()
         for row in rows:
-            wanted_hashes.add(bytes(row["system_hash"]))
-            wanted_hashes.add(bytes(row["messages_hash"]))
-            if row["provider_request_hash"] is not None:
-                wanted_hashes.add(bytes(row["provider_request_hash"]))
-            if row["tools_hash"] is not None:
-                wanted_hashes.add(bytes(row["tools_hash"]))
-        blobs = await _load_blobs_by_hashes(read_session, wanted_hashes)
+            wanted_hashes |= _snapshot_blob_hashes(row)
+        compressed = await load_request_blobs(read_session, wanted_hashes)
+    blobs = {blob_hash: gzip.decompress(content) for blob_hash, content in compressed.items()}
 
     histories: dict[str, list[dict[str, Any]]] = {}
     snapshots: dict[str, RequestSnapshot] = {}
@@ -573,7 +1213,8 @@ async def _get_request_snapshots(
         tools_hash = bytes(row["tools_hash"]) if row["tools_hash"] is not None else None
         system_blob = blobs.get(system_hash)
         tools_blob = blobs.get(tools_hash) if tools_hash is not None else None
-        if system_blob is None or (tools_hash is not None and tools_blob is None):
+        stored = _stored_request(row, blobs)
+        if system_blob is None or (tools_hash is not None and tools_blob is None) or stored is None:
             logger.warning(
                 f"LLM request snapshot blob missing for call_id={row['call_id']}",
                 event="llm_request_snapshot.blob_missing",
@@ -582,18 +1223,17 @@ async def _get_request_snapshots(
             continue
         system = json.loads(system_blob)
         tools = json.loads(tools_blob) if tools_blob is not None else None
-        stored_messages_hash = bytes(row["messages_hash"])
-        messages_blob = blobs.get(stored_messages_hash)
-        request_messages = json.loads(messages_blob) if messages_blob is not None else None
+        request_messages = stored.messages
 
         params = row["params"]
         if not isinstance(params, dict):
             raise TypeError(f"LLM request snapshot params must be an object, got {type(params).__name__}")
-        if row["provider_request_hash"] is not None:
-            provider_request = json.loads(blobs[bytes(row["provider_request_hash"])])
+        if stored.provider_request is not None:
+            provider_request = stored.provider_request
             # The public debug/replay contract also exposes this field in params.
             params = {**params, "provider_request": provider_request}
         else:
+            # Rows written before provider requests had their own blob carry it inline.
             provider_request = params.get("provider_request")
         history_scope = _history_scope(row["history_scope"], params)
         conversation_id = row["conversation_id"]
@@ -709,9 +1349,20 @@ async def get_request_snapshot(call_id: str) -> RequestSnapshot | None:
 
 
 __all__ = [
+    "BLOB_REAP_SLACK",
+    "SNAPSHOT_FORMAT_MANIFEST",
+    "SNAPSHOT_FORMAT_WHOLE_BLOBS",
+    "SNAPSHOT_WRITE_FORMAT",
+    "RequestManifest",
     "RequestSnapshot",
+    "assemble_provider_request",
     "get_request_snapshot",
     "get_request_snapshots",
     "get_request_snapshots_by_usage_event_keys",
+    "load_request_blobs",
+    "parse_request_manifest",
     "record_llm_request_snapshot",
+    "stored_message_hashes",
+    "stored_messages",
+    "upsert_request_blobs",
 ]

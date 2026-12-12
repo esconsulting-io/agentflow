@@ -49,12 +49,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 import json
 from typing import Any
 
 import sqlalchemy as sa
-from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -67,7 +68,6 @@ from framework.billing.provider_dispatch_attempt import (
 )
 from framework.database._sqlstate import PG_FOREIGN_KEY_VIOLATION, PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.connection import get_current_tenant, get_database
-from framework.database.migration_models import LLMRequestBlob
 from framework.execution.model_policy_snapshot import require_runtime_model_policy_overlay
 from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
 from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
@@ -84,7 +84,13 @@ from framework.services.child_message_wake_jobs import (
 )
 from framework.services.execution_service import ExecutionService
 from framework.services.integration_connected_follow_up import enqueue_integration_connected_follow_up
-from framework.services.llm_request_snapshot_service import RequestBlobValues, provider_request_blob
+from framework.services.llm_request_snapshot_service import (
+    SNAPSHOT_FORMAT_MANIFEST,
+    RequestBlobValues,
+    parse_request_manifest,
+    provider_request_blob,
+    upsert_request_blobs,
+)
 from framework.services.outbox_handler_names import (
     HANDLER_ARTIFACT_ACTION_FOLLOW_UP,
     HANDLER_CLEANUP_DELETED_CONVERSATIONS,
@@ -402,6 +408,27 @@ _LLM_REQUEST_SNAPSHOT_REQUIRED_FIELDS: tuple[str, ...] = (
     "system_blob_b64",
     "system_byte_size",
 )
+_MANIFEST_SNAPSHOT_REQUIRED_FIELDS: tuple[str, ...] = (
+    "usage_event_key",
+    "system_hash",
+    "messages_hash",
+    "blob_hashes",
+    "request_manifest",
+    "params",
+)
+_SNAPSHOT_COLUMNS: tuple[str, ...] = (
+    "usage_event_key",
+    "call_id",
+    "system_hash",
+    "tools_hash",
+    "messages_hash",
+    "provider_request_hash",
+    "blob_hashes",
+    "request_manifest",
+    "capture_reason",
+    "history_scope",
+    "params",
+)
 
 
 def _missing_llm_request_snapshot_fields(payload: dict[str, Any], fields: tuple[str, ...]) -> list[str]:
@@ -414,17 +441,43 @@ def _request_blob_values(*, blob_hash_hex: str, blob_b64: str, byte_size: Any) -
     return {"hash": bytes.fromhex(blob_hash_hex), "content": base64.b64decode(blob_b64), "byte_size": byte_size}
 
 
-async def _record_llm_request_snapshot(payload: dict[str, Any], *, session: Any | None = None) -> None:
-    """Upsert the prompt-prefix + tool blobs and write one ``llm_request_snapshots`` row.
+def _snapshot_hash(value: Any, field_name: str) -> bytes:
+    if not isinstance(value, str) or len(value) != 64:
+        raise ValueError(f"record_llm_request_snapshot {field_name} must be a SHA-256 hex digest")
+    return bytes.fromhex(value)
 
-    The writer (``framework.services.llm_request_snapshot_service``) enqueues one
-    event per LLM call carrying hex hashes, the gzip+base64 prefix/message/tool
-    blobs, and the request ``params``. Required fields raise ``KeyError`` on
-    absence (no silent defaults for data we need); older outbox rows may omit
-    the message blob because the exact-message field was added after the
-    handler shipped. The snapshot row is idempotent via ``ON CONFLICT
-    (usage_event_key) DO NOTHING`` so a handler retry collapses to a no-op.
-    ``tools_hash`` is NULL-able — calls without tools omit it.
+
+def _snapshot_history_scope(payload: dict[str, Any]) -> str | None:
+    history_scope = payload.get("history_scope")
+    if history_scope is not None and history_scope not in {"conversation", "delegated"}:
+        raise ValueError(f"record_llm_request_snapshot history_scope has invalid value {history_scope!r}")
+    return history_scope
+
+
+async def _insert_snapshot_row(session: Any, values: dict[str, Any], created_at: datetime | None) -> None:
+    """Write one ``llm_request_snapshots`` row; a retry of an applied row is a no-op."""
+    columns = list(_SNAPSHOT_COLUMNS)
+    if created_at is not None:
+        values = {**values, "created_at": created_at}
+        columns.append("created_at")
+    casts = {"params": "CAST(:params AS jsonb)", "request_manifest": "CAST(:request_manifest AS jsonb)"}
+    values_sql = ", ".join(casts.get(column, f":{column}") for column in columns)
+    await session.execute(
+        sa.text(
+            f"INSERT INTO llm_request_snapshots ({', '.join(columns)}) VALUES ({values_sql}) "  # noqa: S608  # QRY-5[literal-fragment]: columns is the fixed literal list above; values bound
+            "ON CONFLICT (usage_event_key) DO NOTHING"
+        ).bindparams(sa.bindparam("blob_hashes", type_=postgresql.ARRAY(postgresql.BYTEA))),
+        values,
+    )
+
+
+async def _whole_blob_snapshot_write(payload: dict[str, Any]) -> Callable[[Any], Awaitable[None]]:
+    """Validate a payload carrying whole compressed blobs and return the write that applies it.
+
+    The previous release enqueues these, and rolling deploys leave them queued for this one. Required fields raise
+    ``KeyError`` on absence (no silent defaults for data we need); older payloads may omit the message blob because
+    the exact-message field was added after the handler shipped. ``tools_hash`` is NULL-able — calls without tools
+    omit it.
     """
     missing = _missing_llm_request_snapshot_fields(payload, _LLM_REQUEST_SNAPSHOT_REQUIRED_FIELDS)
     if missing:
@@ -442,9 +495,7 @@ async def _record_llm_request_snapshot(payload: dict[str, Any], *, session: Any 
                 "record_llm_request_snapshot payload missing required message fields: "
                 + str(sorted(missing_message_blob))
             )
-    history_scope = payload.get("history_scope")
-    if history_scope is not None and history_scope not in {"conversation", "delegated"}:
-        raise ValueError(f"record_llm_request_snapshot history_scope has invalid value {history_scope!r}")
+    history_scope = _snapshot_history_scope(payload)
 
     blob_kinds = ["system"]
     if has_message_blob:
@@ -467,61 +518,114 @@ async def _record_llm_request_snapshot(payload: dict[str, Any], *, session: Any 
 
     provider_hash = None
     if params.get("provider_request") is not None:
-        # Keep queued payloads readable by old and new workers during a rolling upgrade.
         params = params.copy()
         provider_blob = await asyncio.to_thread(provider_request_blob, params.pop("provider_request"))
         blobs.append(provider_blob)
         provider_hash = provider_blob["hash"]
 
-    async def _apply(active_session: Any) -> None:
-        await active_session.execute(
-            pg_insert(LLMRequestBlob.__table__).values(blobs).on_conflict_do_nothing(index_elements=["hash"])
-        )
+    values = {
+        "usage_event_key": payload["usage_event_key"],
+        "call_id": payload.get("call_id"),
+        "system_hash": bytes.fromhex(payload["system_hash"]),
+        "tools_hash": bytes.fromhex(tools_hash_hex) if tools_hash_hex is not None else None,
+        "messages_hash": bytes.fromhex(payload["messages_hash"]),
+        "provider_request_hash": provider_hash,
+        "blob_hashes": None,
+        "request_manifest": None,
+        # The capture-time HistoryRebuilder verdict is carried in the payload as an explicit reason. NULL means the
+        # payload predates the column, which reads back as no capture-time proof.
+        "capture_reason": payload.get("capture_reason"),
+        "history_scope": history_scope,
+        "params": json.dumps(params),
+    }
 
-        snapshot_params: dict[str, Any] = {
-            "usage_event_key": payload["usage_event_key"],
-            "call_id": payload.get("call_id"),
-            "system_hash": bytes.fromhex(payload["system_hash"]),
-            "tools_hash": bytes.fromhex(tools_hash_hex) if tools_hash_hex is not None else None,
-            "messages_hash": bytes.fromhex(payload["messages_hash"]),
-            "provider_request_hash": provider_hash,
-            "capture_reason": payload.get("capture_reason"),
-            "history_scope": history_scope,
-            "params": json.dumps(params),
-        }
-        # The capture-time HistoryRebuilder verdict is computed at capture (where
-        # the rebuild and the as-sent history are defined to agree) and carried in
-        # the payload as an explicit reason. NULL means the payload predates the
-        # column, which reads back as no capture-time proof.
-        columns = [
-            "usage_event_key",
-            "call_id",
-            "system_hash",
-            "tools_hash",
-            "messages_hash",
-            "provider_request_hash",
-            "capture_reason",
-            "history_scope",
-            "params",
-        ]
-        if created_at is not None:
-            snapshot_params["created_at"] = created_at
-            columns.append("created_at")
-        values_sql = ", ".join(f"CAST(:{col} AS jsonb)" if col == "params" else f":{col}" for col in columns)
-        await active_session.execute(
-            sa.text(
-                f"INSERT INTO llm_request_snapshots ({', '.join(columns)}) VALUES ({values_sql}) "  # noqa: S608  # QRY-5[literal-fragment]: columns is the fixed literal list above; values bound
-                "ON CONFLICT (usage_event_key) DO NOTHING"
-            ),
-            snapshot_params,
-        )
+    async def write(active_session: Any) -> None:
+        await upsert_request_blobs(active_session, blobs)
+        await _insert_snapshot_row(active_session, values, created_at)
+
+    return write
+
+
+_LOCK_REFERENCED_BLOBS = sa.text(
+    "SELECT hash FROM llm_request_blobs WHERE hash = ANY(:hashes) ORDER BY hash FOR KEY SHARE"
+).bindparams(sa.bindparam("hashes", type_=postgresql.ARRAY(postgresql.BYTEA)))
+
+
+async def _manifest_snapshot_write(payload: dict[str, Any]) -> Callable[[Any], Awaitable[None]]:
+    """Validate a manifest payload and return the write that applies it.
+
+    The capture committed every blob the manifest references in the same transaction as this outbox row, or found
+    it committed earlier and refreshed; a referenced blob that is absent is a broken invariant, not a transient
+    fault, so the row is parked for an operator instead of writing a snapshot that cannot be read.
+    """
+    missing = _missing_llm_request_snapshot_fields(payload, _MANIFEST_SNAPSHOT_REQUIRED_FIELDS)
+    if missing:
+        raise KeyError(f"record_llm_request_snapshot payload missing required fields: {sorted(missing)}")
+    usage_event_key = require_trimmed_str(payload["usage_event_key"], "usage_event_key")
+    params = _outbox_json_object(payload["params"], "params")
+    if "provider_request" in params:
+        raise ValueError("record_llm_request_snapshot manifest params must not carry the provider request")
+    created_at = _outbox_aware_datetime(payload.get("created_at"), "created_at")
+    history_scope = _snapshot_history_scope(payload)
+    system_hash = _snapshot_hash(payload["system_hash"], "system_hash")
+    tools_hash = _snapshot_hash(payload["tools_hash"], "tools_hash") if payload.get("tools_hash") is not None else None
+    messages_hash = _snapshot_hash(payload["messages_hash"], "messages_hash")
+    if not isinstance(payload["blob_hashes"], list):
+        raise ValueError("record_llm_request_snapshot blob_hashes must be a list")
+    blob_hashes = [_snapshot_hash(value, "blob_hashes") for value in payload["blob_hashes"]]
+    if len(set(blob_hashes)) != len(blob_hashes):
+        raise ValueError("record_llm_request_snapshot blob_hashes must be distinct")
+    parse_request_manifest(payload["request_manifest"], blob_count=len(blob_hashes))
+    referenced = {system_hash, *blob_hashes} | ({tools_hash} if tools_hash is not None else set())
+    values = {
+        "usage_event_key": usage_event_key,
+        "call_id": payload.get("call_id"),
+        "system_hash": system_hash,
+        "tools_hash": tools_hash,
+        "messages_hash": messages_hash,
+        "provider_request_hash": None,
+        "blob_hashes": blob_hashes,
+        "request_manifest": json.dumps(payload["request_manifest"]),
+        "capture_reason": payload.get("capture_reason"),
+        "history_scope": history_scope,
+        "params": json.dumps(params),
+    }
+
+    async def write(active_session: Any) -> None:
+        # Key-share locks hold off the orphan sweep from the check until the row that references the blobs commits.
+        present = (await active_session.execute(_LOCK_REFERENCED_BLOBS, {"hashes": sorted(referenced)})).scalars().all()
+        if len(present) != len(referenced):
+            raise TerminalOutboxError(
+                f"Request snapshot {usage_event_key} references {len(referenced) - len(present)} missing blob(s)"
+            )
+        await _insert_snapshot_row(active_session, values, created_at)
+
+    return write
+
+
+async def _record_llm_request_snapshot(payload: dict[str, Any], *, session: Any | None = None) -> None:
+    """Write one ``llm_request_snapshots`` row from a capture's outbox payload.
+
+    Two payload formats are applied. A manifest payload (``snapshot_format`` 2, written by
+    ``framework.services.llm_request_snapshot_service``) references blobs its capture already committed. A payload
+    without ``snapshot_format`` carries whole compressed blobs and is written by the previous release. A worker of
+    the previous release fails a manifest payload on its missing ``system_blob_b64`` and leaves it to retry, so this
+    release's workers apply it. The snapshot row is idempotent via ``ON CONFLICT (usage_event_key) DO NOTHING`` so a
+    handler retry collapses to a no-op.
+    """
+    if "snapshot_format" in payload:
+        if payload["snapshot_format"] != SNAPSHOT_FORMAT_MANIFEST:
+            raise ValueError(f"Unsupported request snapshot format {payload['snapshot_format']!r}")
+        write = await _manifest_snapshot_write(payload)
+    else:
+        write = await _whole_blob_snapshot_write(payload)
 
     if session is not None:
-        await _apply(session)
+        await write(session)
     else:
         db = await get_database()
         async with db.async_session_factory() as own_session:
-            await _apply(own_session)
+            await write(own_session)
             await own_session.commit()
 
 

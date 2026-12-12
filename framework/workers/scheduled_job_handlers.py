@@ -58,6 +58,7 @@ from framework.memory.sleep_time import sleep_time_enabled
 from framework.oauth import flow_states as oauth_flow_states
 from framework.services import goal_continuation_reconciliation
 from framework.services.goal_service import GoalService
+from framework.services.llm_request_snapshot_service import BLOB_REAP_SLACK
 from framework.services.prompt_composition_service import handle_prompt_composition
 from framework.services.runtime_scope_policy_snapshot_service import RuntimeScopePolicySnapshotService
 from framework.workers.funder_recovery_worker import register_funder_handlers
@@ -172,31 +173,44 @@ _EXPIRED_LLM_REQUEST_SNAPSHOTS = skip_locked_claim(
     "ORDER BY created_at, usage_event_key LIMIT :limit FOR UPDATE SKIP LOCKED"
     ") DELETE FROM llm_request_snapshots s USING expired e WHERE s.usage_event_key = e.usage_event_key"
 )
+# A blob is deleted once it has not been referenced for the retention window plus ``BLOB_REAP_SLACK`` and no
+# surviving snapshot references it. The age bound walks ``llm_request_blobs_last_referenced_idx`` oldest first, so a
+# batch reads only blobs old enough to be orphans; each reference column has its own index probe: the system and
+# tool lists and the whole provider request of every row, the whole message array of a row without a manifest, and
+# the manifest pieces through the GIN index on ``blob_hashes``.
 _ORPHAN_LLM_REQUEST_BLOBS = skip_locked_claim(
     "WITH orphan AS ("
     "SELECT b.hash FROM llm_request_blobs b "
-    "WHERE NOT EXISTS (SELECT 1 FROM llm_request_snapshots s WHERE s.system_hash = b.hash) "
-    "AND NOT EXISTS (SELECT 1 FROM llm_request_snapshots s WHERE s.messages_hash = b.hash) "
+    "WHERE b.last_referenced_at < now() - (:days * interval '1 day') - (:slack_seconds * interval '1 second') "
+    "AND NOT EXISTS (SELECT 1 FROM llm_request_snapshots s WHERE s.system_hash = b.hash) "
     "AND NOT EXISTS (SELECT 1 FROM llm_request_snapshots s WHERE s.tools_hash = b.hash) "
     "AND NOT EXISTS (SELECT 1 FROM llm_request_snapshots s WHERE s.provider_request_hash = b.hash) "
-    "LIMIT :limit FOR UPDATE OF b SKIP LOCKED"
-    ") DELETE FROM llm_request_blobs b USING orphan o WHERE b.hash = o.hash",
-    any_order=True,
+    "AND NOT EXISTS (SELECT 1 FROM llm_request_snapshots s "
+    "WHERE s.messages_hash = b.hash AND s.request_manifest IS NULL) "
+    "AND NOT EXISTS (SELECT 1 FROM llm_request_snapshots s WHERE s.blob_hashes @> ARRAY[b.hash]) "
+    "ORDER BY b.last_referenced_at LIMIT :limit FOR UPDATE OF b SKIP LOCKED"
+    ") DELETE FROM llm_request_blobs b USING orphan o WHERE b.hash = o.hash"
 )
 
 
 async def handle_llm_request_snapshot_reaper(tenant_id: str, config: dict[str, Any]) -> dict[str, Any]:
     """Delete request snapshots past the retention window, then sweep orphan blobs.
 
-    Snapshots age out first; a blob is content-addressed and shared across many
-    snapshots, so it is removed only once no surviving snapshot references its
-    hash (as either ``system_hash`` or ``tools_hash``). A blob orphaned by a run that stops early is swept by the next.
+    Snapshots age out first. A blob is content-addressed and shared across many snapshots; it is removed only once
+    it has gone unreferenced past the retention window plus ``BLOB_REAP_SLACK`` and no surviving snapshot references
+    it through any reference column (see ``_ORPHAN_LLM_REQUEST_BLOBS``). The age bound also keeps a blob that a
+    capture is reusing, or that awaits the snapshot row a queued outbox intent will write, out of the sweep. A blob
+    orphaned by a run that stops early is swept by the next.
     """
     retention_days = _positive_int_config(config, "retention_days", LLM_REQUEST_SNAPSHOT_RETENTION_DAYS)
     logger.info(f"Running llm_request_snapshot_reaper for tenant {tenant_id} (retention {retention_days}d)")
 
     snapshots = await _reap(_EXPIRED_LLM_REQUEST_SNAPSHOTS, {"days": retention_days}, config)
-    blobs = await _reap(_ORPHAN_LLM_REQUEST_BLOBS, {}, config)
+    blobs = await _reap(
+        _ORPHAN_LLM_REQUEST_BLOBS,
+        {"days": retention_days, "slack_seconds": BLOB_REAP_SLACK.total_seconds()},
+        config,
+    )
     backlog_may_remain = snapshots.backlog_may_remain or blobs.backlog_may_remain
 
     logger.info(

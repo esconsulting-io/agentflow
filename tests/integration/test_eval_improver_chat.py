@@ -59,7 +59,7 @@ from framework.services import ServiceRegistry, executable_approval
 from framework.services.approval_manager import get_approval_manager
 from framework.services.evaluation_config_integrity import capture_configuration
 from framework.services.evaluation_run_service import EvaluationModelConfig, EvaluationRunService
-from framework.services.llm_request_snapshot_service import _compress_b64, _redacted_canonical_bytes, _sha256
+from framework.services.llm_request_snapshot_service import _redacted_canonical_bytes, _sha256
 from framework.services.outbox_handlers import _record_llm_request_snapshot
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.services.tool_service import ToolService
@@ -67,6 +67,7 @@ from framework.tools.content_trust import UNTRUSTED_WEB
 from framework.tools.execution_safety import record_untrusted_content
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.fixtures.request_snapshot_payloads import compress_b64
 from tests.fixtures.session_database import clone_migrated_tenant
 from tests.fixtures.tenant_model_policy import (
     platform_model_policy,
@@ -399,10 +400,10 @@ async def seed_request_snapshot(principal: AuthenticatedPrincipal, conversation_
                 "usage_event_key": usage_event_key,
                 "call_id": call_id,
                 "system_hash": _sha256(system_bytes).hex(),
-                "system_blob_b64": _compress_b64(system_bytes),
+                "system_blob_b64": compress_b64(system_bytes),
                 "system_byte_size": len(system_bytes),
                 "messages_hash": _sha256(message_bytes).hex(),
-                "messages_blob_b64": _compress_b64(message_bytes),
+                "messages_blob_b64": compress_b64(message_bytes),
                 "messages_byte_size": len(message_bytes),
                 "params": {"model": MODEL},
                 "history_scope": "conversation",

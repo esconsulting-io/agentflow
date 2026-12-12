@@ -9,6 +9,7 @@ import pytest
 
 from framework.billing import dispatch_admission, usage_recording
 from framework.llm.litellm_service import LiteLLMService, reasoning_provenance
+from framework.llm.provider_request import provider_request_snapshot
 from framework.services import tenant_llm_service
 from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS
 from framework.vision.attachment_images import image_parts_as_references
@@ -66,7 +67,9 @@ async def exercise_native_request_provenance(model, monkeypatch, *, persist=None
         ]
 
     async def record(**kwargs):
-        receipts.append((kwargs["usage_event_key"], image_parts_as_references(kwargs["params"])))
+        # The capture removes the dispatched request's credentials; record what it stores.
+        stored = {**kwargs["params"], "provider_request": provider_request_snapshot(kwargs["provider_request"])}
+        receipts.append((kwargs["usage_event_key"], image_parts_as_references(stored)))
         if persist is not None:
             await persist(kwargs)
         if on_snapshot is not None:

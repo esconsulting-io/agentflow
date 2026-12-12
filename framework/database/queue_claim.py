@@ -5,11 +5,11 @@ skip the ones another worker holds, lock the rest. When each site spells that by
 without ``ORDER BY`` starves old rows, one without ``LIMIT`` locks a whole backlog in one transaction, and a claim over
 a join without ``OF`` locks rows in tables it never meant to own. The two builders here check that shape once:
 
-- ``skip_locked_claim(sql)`` for SQL text: every ``FOR UPDATE ... SKIP LOCKED`` in it must close a select that has an
-  ``ORDER BY`` and a ``LIMIT``; a select over a join must name the locked relation with ``OF``. A claim of one row by
-  its key (``WHERE id = :id``) passes ``by_key=True`` instead of ordering and limiting. A retention sweep that takes
-  any expired rows (no index on its clock, so an unordered ``LIMIT`` stops scanning early) passes ``any_order=True``:
-  still bounded and targeted, just not oldest-first.
+- ``skip_locked_claim(sql)`` for SQL text: every ``FOR [NO KEY] UPDATE ... SKIP LOCKED`` in it must close a select
+  that has an ``ORDER BY`` and a ``LIMIT``; a select over a join must name the locked relation with ``OF``. A claim
+  of one row by its key (``WHERE id = :id``) passes ``by_key=True`` instead of ordering and limiting. A retention
+  sweep that takes any expired rows (no index on its clock, so an unordered ``LIMIT`` stops scanning early) passes
+  ``any_order=True``: still bounded and targeted, just not oldest-first.
 - ``skip_locked_select(stmt)`` for a SQLAlchemy ``Select``: the statement must be ordered and limited; it is returned
   with ``with_for_update(skip_locked=True)`` (``of=`` when it joins).
 
@@ -30,7 +30,9 @@ from sqlalchemy.sql.selectable import Join
 
 SelectT = TypeVar("SelectT", bound=Select)
 
-_SKIP_LOCKED = re.compile(r"\bFOR\s+UPDATE(?P<of>\s+OF\s+[\w.]+(?:\s*,\s*[\w.]+)*)?\s+SKIP\s+LOCKED\b", re.IGNORECASE)
+_SKIP_LOCKED = re.compile(
+    r"\bFOR\s+(?:NO\s+KEY\s+)?UPDATE(?P<of>\s+OF\s+[\w.]+(?:\s*,\s*[\w.]+)*)?\s+SKIP\s+LOCKED\b", re.IGNORECASE
+)
 _SELECT = re.compile(r"\bSELECT\b", re.IGNORECASE)
 _ORDER_BY = re.compile(r"\bORDER\s+BY\b", re.IGNORECASE)
 _LIMIT = re.compile(r"\bLIMIT\s+(?::\w+|\d+)", re.IGNORECASE)

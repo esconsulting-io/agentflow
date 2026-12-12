@@ -13,6 +13,7 @@ from framework.database.connection import tenant_session_scope, tenant_write_sco
 from framework.llm.model_registry import get_model_spec
 from framework.llm.usage_helpers import count_local_tokens
 from framework.logging.enhanced_logger import get_logger
+from framework.services.llm_request_snapshot_service import load_request_blobs, stored_message_hashes, stored_messages
 from framework.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
@@ -82,17 +83,38 @@ def estimate_prompt_composition(
     }
 
 
-def _estimate_batch(rows: list[dict]) -> list[dict]:
+def _estimate_batch(rows: list[dict], blobs: dict[bytes, bytes]) -> list[dict]:
+    """Estimate each row from its compressed message and tool blobs (``blobs``, keyed by hash)."""
     updates = []
     for row in rows:
+        if row["message_blob_hashes"] is None:
+            updates.append(
+                {
+                    "key": row["usage_event_key"],
+                    "composition": json.dumps({"version": 1, "status": "unavailable", "reason": "malformed_snapshot"}),
+                }
+            )
+            continue
         try:
-            if row["messages"] is None or not isinstance(row["model"], str) or not row["model"]:
+            decompressed = {
+                blob_hash: gzip.decompress(blobs[blob_hash])
+                for blob_hash in row["message_blob_hashes"]
+                if blob_hash in blobs
+            }
+            messages = stored_messages(row, decompressed)
+            tools_blob = blobs.get(bytes(row["tools_hash"])) if row["tools_hash"] is not None else None
+            if (
+                messages is None
+                or (row["tools_hash"] is not None and tools_blob is None)
+                or not isinstance(row["model"], str)
+                or not row["model"]
+            ):
                 result = {"version": 1, "status": "unavailable", "reason": "incomplete_snapshot"}
             else:
                 result = estimate_prompt_composition(
                     model=row["model"],
-                    messages=json.loads(gzip.decompress(row["messages"])),
-                    tools=json.loads(gzip.decompress(row["tools"])) if row["tools"] is not None else None,
+                    messages=messages,
+                    tools=json.loads(gzip.decompress(tools_blob)) if tools_blob is not None else None,
                 )
         except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
             # A telemetry estimate must not poison the queue or expose prompt text through an exception.
@@ -106,31 +128,45 @@ def _estimate_batch(rows: list[dict]) -> list[dict]:
     return updates
 
 
-async def _pending_composition_rows(*, session: AsyncSession | None = None) -> list[dict[str, Any]]:
-    """Read one indexed batch of snapshots still missing a composition estimate."""
+async def _pending_composition_rows(
+    *, session: AsyncSession | None = None
+) -> tuple[list[dict[str, Any]], dict[bytes, bytes]]:
+    """Read one indexed batch of snapshots still missing a composition estimate, with their compressed blobs."""
     async with tenant_session_scope(session) as read_session:
-        rows = (
-            (
+        rows = [
+            dict(row)
+            for row in (
                 await read_session.execute(
                     sa.text("""
-                WITH pending AS MATERIALIZED (
-                    SELECT usage_event_key, messages_hash, tools_hash, params
-                    FROM llm_request_snapshots WHERE prompt_composition IS NULL
-                    ORDER BY created_at DESC, usage_event_key DESC LIMIT :limit
-                )
-                SELECT s.usage_event_key, s.params->>'model' AS model,
-                       m.content AS messages, t.content AS tools
-                FROM pending s
-                LEFT JOIN llm_request_blobs m ON m.hash = s.messages_hash
-                LEFT JOIN llm_request_blobs t ON t.hash = s.tools_hash
+                SELECT usage_event_key, messages_hash, tools_hash, blob_hashes, request_manifest,
+                       params->>'model' AS model
+                FROM llm_request_snapshots WHERE prompt_composition IS NULL
+                ORDER BY created_at DESC, usage_event_key DESC LIMIT :limit
                 """),
                     {"limit": BATCH_SIZE},
                 )
             )
             .mappings()
             .all()
-        )
-    return [dict(row) for row in rows]
+        ]
+        wanted: set[bytes] = set()
+        for row in rows:
+            try:
+                row["message_blob_hashes"] = stored_message_hashes(row)
+            except (KeyError, TypeError, ValueError) as exc:
+                # One unreadable manifest is estimated as unavailable; it must not stall the batch every tick.
+                logger.warning(
+                    "Request snapshot manifest is malformed",
+                    event="usage.prompt_composition.malformed_snapshot",
+                    data={"usage_event_key": row["usage_event_key"], "error_type": type(exc).__name__},
+                )
+                row["message_blob_hashes"] = None
+                continue
+            wanted.update(row["message_blob_hashes"])
+            if row["tools_hash"] is not None:
+                wanted.add(bytes(row["tools_hash"]))
+        blobs = await load_request_blobs(read_session, wanted)
+    return rows, blobs
 
 
 async def _store_compositions(updates: list[dict], *, session: AsyncSession | None = None) -> None:
@@ -145,8 +181,8 @@ async def _store_compositions(updates: list[dict], *, session: AsyncSession | No
 
 async def handle_prompt_composition(_tenant_id: str, _config: JsonObject) -> dict[str, int]:
     """One indexed bounded batch per tick; no blob reads or tokenization on HTTP paths."""
-    rows = await _pending_composition_rows()
-    updates = await asyncio.to_thread(_estimate_batch, rows)
+    rows, blobs = await _pending_composition_rows()
+    updates = await asyncio.to_thread(_estimate_batch, rows, blobs)
     if updates:
         await _store_compositions(updates)
     return {"processed": len(updates)}

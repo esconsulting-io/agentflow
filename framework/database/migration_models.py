@@ -5004,6 +5004,11 @@ class LLMRequestBlob(Base):
     content: Mapped[bytes] = mapped_column(postgresql.BYTEA, nullable=False)
     byte_size: Mapped[int] = mapped_column(Integer, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    last_referenced_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (Index("llm_request_blobs_last_referenced_idx", "last_referenced_at"),)
 
 
 class PrincipalDisplayProfile(Base):
@@ -5172,8 +5177,26 @@ class LLMRequestSnapshot(Base):
     params: Mapped[Any] = mapped_column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
     prompt_composition: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    # A manifest row references its message and provider request pieces here; NULL on rows that store whole blobs.
+    blob_hashes: Mapped[list[bytes] | None] = mapped_column(postgresql.ARRAY(postgresql.BYTEA), nullable=True)
+    request_manifest: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
 
     __table_args__ = (
+        CheckConstraint(
+            "(blob_hashes IS NULL) = (request_manifest IS NULL)",
+            name="llm_request_snapshots_manifest_check",
+        ),
+        Index(
+            "llm_request_snapshots_blob_hashes_idx",
+            "blob_hashes",
+            postgresql_using="gin",
+            postgresql_where=sa.text("blob_hashes IS NOT NULL"),
+        ),
+        Index(
+            "llm_request_snapshots_whole_messages_hash_idx",
+            "messages_hash",
+            postgresql_where=sa.text("request_manifest IS NULL"),
+        ),
         Index(
             "llm_request_snapshots_composition_pending_idx",
             "created_at",

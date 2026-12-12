@@ -28,7 +28,7 @@ NativeRequestObserver = Callable[[NativeRequestSnapshot], Awaitable[None]]
 _PROVIDER_REQUEST_MAX_STRING = 1 << 22
 
 
-def _scrubbed_provider_request(value: Any) -> Any:
+def scrubbed_provider_value(value: Any) -> Any:
     """Remove credentials from a provider request without bounding the payload.
 
     Deliberately not :func:`redact_value`: that caps string length, item counts
@@ -42,9 +42,9 @@ def _scrubbed_provider_request(value: Any) -> Any:
     :func:`redact_text` rewrites in place.
     """
     if isinstance(value, dict):
-        return {key: _scrubbed_provider_request(item) for key, item in value.items() if not is_sensitive_key(str(key))}
+        return {key: scrubbed_provider_value(item) for key, item in value.items() if not is_sensitive_key(str(key))}
     if isinstance(value, (list, tuple)):
-        return [_scrubbed_provider_request(item) for item in value]
+        return [scrubbed_provider_value(item) for item in value]
     if isinstance(value, str):
         return redact_text(value, max_chars=_PROVIDER_REQUEST_MAX_STRING)
     return value
@@ -52,7 +52,7 @@ def _scrubbed_provider_request(value: Any) -> Any:
 
 def provider_request_snapshot(params: Mapping[str, Any]) -> dict[str, Any]:
     """Return the whole provider request, minus every credential it carried."""
-    sanitized = _scrubbed_provider_request(dict(params))
+    sanitized = scrubbed_provider_value(dict(params))
     return sanitized if isinstance(sanitized, dict) else {}
 
 

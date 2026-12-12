@@ -21,6 +21,7 @@ from tests.integration.test_execution_charge_persistence_postgres import _dispos
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 PREVIOUS = "0505_drop_retired_tables"
+BINDING = "0506_bind_mcp_llm_secrets"
 MARKER = "agentflow.encrypted_mcp_credentials.v1"
 SERVER_PREFIX = "agentflow.encrypted_mcp_server_secret.v1:"
 
@@ -99,7 +100,7 @@ async def test_populated_secret_cutover_is_atomic_and_reversible(secret_binding_
                         sa.text("UPDATE oauth_flow_states SET payload='{}' WHERE state_hash=:key"), {"key": state_key}
                     )
 
-            status, output = await _run_alembic(url, "upgrade", "head")
+            status, output = await _run_alembic(url, "upgrade", BINDING)
             if corrupt:
                 assert status != 0
                 assert "Unexpected encrypted payload in oauth_flow_states" in output
@@ -198,7 +199,7 @@ async def test_populated_secret_cutover_is_atomic_and_reversible(secret_binding_
                     sa.text("SELECT oauth_client_secret_encrypted FROM mcp_servers")
                 )
                 assert encryption.decrypt(rolled_server[len(SERVER_PREFIX) :]) == "synthetic-secret"
-            status, output = await _run_alembic(url, "upgrade", "head")
+            status, output = await _run_alembic(url, "upgrade", BINDING)
             assert status == 0, output
         finally:
             await engine.dispose()
@@ -328,7 +329,7 @@ async def test_pending_oauth_exchange_survives_secret_cutover_without_reviving_s
                 if index:
                     status, output = await _run_alembic(url, "downgrade", PREVIOUS)
                     assert status == 0, output
-                status, output = await _run_alembic(url, "upgrade", "head")
+                status, output = await _run_alembic(url, "upgrade", BINDING)
                 assert status == 0, output
                 async with (
                     tenant_context(tenant),
