@@ -20,7 +20,6 @@ import time
 from types import SimpleNamespace
 from typing import Any, ClassVar, cast
 
-from config.agent_execution import TURN_BUDGET_WARNING_REMAINING_TURNS
 from config.settings import (
     DEFAULT_LLM_TIMEOUT,
     LLM_STREAM_RETRY_MAX_TOTAL,
@@ -38,6 +37,7 @@ from framework.agents._models import (
     _RunState,
 )
 from framework.agents._prompt_mixin import PromptMixin
+from framework.agents._turn_budget_note import append_turn_budget_note, remove_turn_budget_note
 from framework.agents.context_window import fit_attachment_context
 from framework.agents.conversation_memory import (
     ConversationMemoryManager,
@@ -279,11 +279,6 @@ _OPEN_PROVIDER_STREAM_DIAGNOSTIC = "open_provider_stream"
 _STREAM_MODEL_RESPONSE_DIAGNOSTIC = "stream_model_response"
 _EMPTY_RESPONSE_MAX_RETRIES = 1
 _TURN_STREAM_MAX_RETRIES = 2
-_TURN_BUDGET_WARNING_CONTENT = (
-    f"Budget note: at most {TURN_BUDGET_WARNING_REMAINING_TURNS} tool-calling turns remain for this request. "
-    "Prioritize completing the core of the request; batch any remaining independent "
-    "tool calls into this turn, then deliver your reply."
-)
 
 
 def _segment_part_id(context: ExecutionContext, segment: str, seq: int | None) -> str:
@@ -5197,9 +5192,7 @@ class Agent(PromptMixin, Executable):
             # Rejected final candidates must not survive a crash as visible
             # checkpoints. Persist only after response-format and blocking
             # guardrail checks approve the candidate.
-            turn_budget_warning_message = (
-                None if final_turn else self._append_turn_budget_warning_message(context=context, run_state=run_state)
-            )
+            turn_budget_note = append_turn_budget_note(context, run_state, turn_params, self.config.max_turns)
             turn_stream_started_at = ts.turn_stream_started_at
             if turn_stream_started_at is None:
                 turn_stream_started_at = time.perf_counter()
@@ -5235,10 +5228,7 @@ class Agent(PromptMixin, Executable):
                             if result is not None:
                                 turn_result = result
                 finally:
-                    self._remove_turn_budget_warning_message(
-                        context=context,
-                        warning_message=turn_budget_warning_message,
-                    )
+                    remove_turn_budget_note(context=context, note=turn_budget_note)
             except (StreamIdleTimeout, ResponsesPreOutputEOFError, *interactive_retryable_errors()) as exc:
                 async for retry_event in self._retry_pre_output_stream(
                     context=context,
@@ -5514,53 +5504,6 @@ class Agent(PromptMixin, Executable):
             _record_context_error(context, "Agent.supersede retried attempt row", cleanup_exc)
         context.assistant_message_state_part_id = None
         context.assistant_message_state = None
-
-    def _append_turn_budget_warning_message(
-        self,
-        *,
-        context: ExecutionContext,
-        run_state: _RunState,
-    ) -> dict[str, Any] | None:
-        ts = run_state.turn_state
-        if not run_state.turn_budget.enabled or ts.turn_budget_warning_injected:
-            return None
-        # ``_run_turn`` increments ``ts.turn`` before reaching this helper. Use
-        # the pre-increment value so the count includes the current LLM request;
-        # with ``max_turns=3``, this warns on turn 2, the penultimate turn.
-        turns_available_at_start = run_state.turn_budget.remaining_turns(max(ts.turn - 1, 0))
-        if turns_available_at_start > TURN_BUDGET_WARNING_REMAINING_TURNS:
-            return None
-
-        ts.turn_budget_warning_injected = True
-        warning_message = _active_turn_system_message(_TURN_BUDGET_WARNING_CONTENT)
-        context.conversation_history.append(warning_message)
-        return warning_message
-
-    @staticmethod
-    def _remove_turn_budget_warning_message(
-        *,
-        context: ExecutionContext,
-        warning_message: dict[str, Any] | None,
-    ) -> None:
-        if warning_message is None:
-            return
-        history = context.conversation_history
-
-        def _matches_warning_message(message: dict[str, Any]) -> bool:
-            is_system = message.get("role") == MessageRole.SYSTEM
-            return message is warning_message or (
-                is_system and message.get("content") == _TURN_BUDGET_WARNING_CONTENT and SEQ_KEY not in message
-            )
-
-        warning_index = next((i for i, message in enumerate(history) if _matches_warning_message(message)), None)
-        if warning_index is None:
-            logger.warning(
-                "Skipped turn-budget warning cleanup because the temporary message was not found",
-                event="agent.turn_budget.warning_cleanup_skipped",
-                data={"history_length": len(history)},
-            )
-            return
-        history.pop(warning_index)
 
     async def _dispatch_tool_calls(
         self,

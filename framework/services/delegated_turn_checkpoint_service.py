@@ -65,8 +65,9 @@ async def save_delegated_turn_checkpoint(
     agent_id = get_agent_id()
     if not agent_id or claim.job_id != sub_agent_async_job_id(conversation_id, call_id):
         raise PermissionError("Delegated checkpoint lost its exact invocation identity")
-    # Version 5 additionally represents a first-round pre-output refund at turn zero. Native waits keep writing v4.
-    saved = {"version": 1, "executing_agent_id": agent_id, "budget": {**checkpoint, "version": 5}}
+    # Version 5 carries this retired field so workers that read only versions 1-5 can resume it.
+    budget = {**checkpoint, "version": 5, "turn_budget_warning_injected": False}
+    saved = {"version": 1, "executing_agent_id": agent_id, "budget": budget}
     _saved_checkpoint(saved)
     async with tenant_write_scope(session) as write_session:
         row = (

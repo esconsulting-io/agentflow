@@ -51,6 +51,7 @@ async def test_equal_checkpoints_skip_rewrite_but_changed_budget_and_lost_claim_
     checkpoint = {
         "version": 4 if native_wait else 5,
         **({"turn_stream_retries": 0, "total_turn_stream_retries": 0} if native_wait else {}),
+        "turn_budget_warning_injected": False,
         **TurnBudget(base_max_turns=4).to_audit_dict(turn=state.turn),
         **{name: getattr(state, name) for name in _TURN_CHECKPOINT_STATE_FIELDS},
     }

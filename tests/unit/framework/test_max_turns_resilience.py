@@ -16,9 +16,15 @@ from framework.agents._models import (
     ChatTurnResult,
     LLMCallOverrides,
     RuntimeContextInvariants,
+    TurnBudget,
     TurnOutcome,
     TurnState,
     _RunState,
+)
+from framework.agents._turn_budget_note import (
+    append_turn_budget_note,
+    build_turn_budget_note,
+    remove_turn_budget_note,
 )
 from framework.agents.agent import Agent
 from framework.agents.message_seq import SEQ_KEY, message_seq
@@ -32,6 +38,7 @@ from framework.llm.response_formats import strict_json_schema
 from framework.models.enums import USER_TURN_STARTED_AT_KEY, MessageRole
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.models.memory_policy import MemoryPolicy
+from framework.services.llm_request_snapshot_service import _sends_a_window_no_root_rebuild_reproduces
 from tests.fixtures.nonpersistent_agent import no_prompt_block_sources, nonpersistent_agent_admission  # noqa: F401
 from tests.fixtures.turn_steps import ScriptedTurnSteps
 
@@ -561,9 +568,12 @@ def turn_steps() -> ScriptedTurnSteps:
     return ScriptedTurnSteps()
 
 
+_LOOKUP_TOOL = {"type": "function", "function": {"name": "lookup", "parameters": {"type": "object"}}}
+
+
 @pytest.mark.asyncio
-async def test_turn_budget_warning_injected_once_on_penultimate_turn_and_removed(monkeypatch, turn_steps):
-    class _ToolToolFinalLLM:
+async def test_turn_budget_note_rides_only_the_closing_tool_requests_and_is_removed(monkeypatch, turn_steps):
+    class _ToolCallingUntilForcedFinalLLM:
         def __init__(self):
             self.calls: list[dict] = []
 
@@ -572,7 +582,7 @@ async def test_turn_budget_warning_injected_once_on_penultimate_turn_and_removed
             call_number = len(self.calls)
 
             async def _stream():
-                if call_number < 3:
+                if call_number <= 4:
                     yield _stream_chunk(delta_tool_calls=[_tool_call_delta("lookup", call_id=f"c{call_number}")])
                     yield _stream_chunk(finish_reason="tool_calls")
                     return
@@ -581,17 +591,18 @@ async def test_turn_budget_warning_injected_once_on_penultimate_turn_and_removed
 
             return _stream()
 
-    llm = _ToolToolFinalLLM()
+    llm = _ToolCallingUntilForcedFinalLLM()
     agent = Agent(
         name="ResilientAgent",
         llm_service=llm,
-        max_turns=3,
+        max_turns=4,
         llm_config={"model": "openai/gpt-5.4"},
         turn_steps=turn_steps,
     )
     context = _context()
     context.conversation_history.append({"role": MessageRole.USER, "content": "Do several tool-backed checks."})
-    run_state = _run_state(max_turns=3)
+    run_state = _run_state(max_turns=4)
+    run_state.tools = [_LOOKUP_TOOL]
 
     async def _noop_dispatch(request):  # noqa: ANN001, ANN202
         if False:
@@ -605,30 +616,71 @@ async def test_turn_budget_warning_injected_once_on_penultimate_turn_and_removed
         return [
             message["content"]
             for message in history
-            if message.get("role") == MessageRole.SYSTEM and str(message.get("content", "")).startswith("Budget note:")
+            if message.get("role") == MessageRole.SYSTEM and str(message.get("content", "")).startswith("Turn budget:")
         ]
 
+    wrap_up = (
+        "Prioritize completing the core of the request; batch any remaining independent tool calls into this turn, "
+        "then deliver your reply."
+    )
     sent_messages = [call["messages"] for call in llm.calls]
-    assert len(sent_messages) == 3
-    assert _budget_notes(sent_messages[0]) == []
-    assert _budget_notes(sent_messages[1]) == [agent_module._TURN_BUDGET_WARNING_CONTENT]
-    assert _budget_notes(sent_messages[2]) == []
-    assert all(message.get("role") != MessageRole.SYSTEM for message in context.conversation_history)
-    assert turn_steps.final_records == [("final", "Done.")]
+    assert len(sent_messages) == 5
+    first, second, third, fourth, forced_final = (_budget_notes(messages) for messages in sent_messages)
+    assert first == second == forced_final == []
+    assert not _sends_a_window_no_root_rebuild_reproduces(sent_messages[0], history_windowed=False)
+    assert third == [f"Turn budget: 2 of 4 tool-calling turns remain for this request. {wrap_up}"]
+    assert fourth == [f"Turn budget: 1 of 4 tool-calling turns remain for this request. {wrap_up}"]
+    assert sent_messages[2][-1]["content"] == third[0]
+    assert _budget_notes(context.conversation_history) == []
     assert run_state.turn_state.completed is True
-    assert run_state.turn_state.turn == 3
-    assert run_state.turn_state.turn_budget_warning_injected is True
+    assert run_state.turn_state.turn == 4
 
 
-def test_turn_budget_warning_cleanup_removes_copied_transient_message():
+def test_a_run_limit_that_differs_from_the_stated_limit_is_restated_once_and_on_every_closing_note():
+    budget = TurnBudget(base_max_turns=6)
+
+    def note(turn: int, stated: int) -> str | None:
+        built = build_turn_budget_note(budget, turn=turn, tools_offered=True, stated_max_turns=stated)
+        return None if built is None else built["content"]
+
+    assert note(1, 4) is None
+    assert note(2, 4) == (
+        "Turn budget: 5 of 6 tool-calling turns remain for this request. The limit for this request is 6, "
+        "not the 4 stated in the system prompt. It is a ceiling, not a target; use what the task needs."
+    )
+    assert note(3, 4) is None
+    assert note(5, 4).startswith(
+        "Turn budget: 2 of 6 tool-calling turns remain for this request. The limit for this request is 6, "
+        "not the 4 stated in the system prompt. Prioritize"
+    )
+    assert note(2, 0).startswith(
+        "Turn budget: 5 of 6 tool-calling turns remain for this request. The limit for this request is 6. It"
+    )
+    assert note(2, 6) is None
+
+
+def test_turn_budget_note_is_not_sent_on_a_request_that_offers_no_tools():
     context = _context()
-    warning_message = {
-        "role": MessageRole.SYSTEM,
-        "content": agent_module._TURN_BUDGET_WARNING_CONTENT,
-    }
-    context.conversation_history.append(dict(warning_message))
+    run_state = _run_state(max_turns=3)
+    run_state.tools = [_LOOKUP_TOOL]
+    run_state.turn_state.turn = 3
 
-    Agent._remove_turn_budget_warning_message(context=context, warning_message=warning_message)
+    assert append_turn_budget_note(context, run_state, LLMCallOverrides(tool_choice="none"), 3) is None
+    run_state.tools = []
+    assert append_turn_budget_note(context, run_state, LLMCallOverrides(), 3) is None
+    assert context.conversation_history == []
+
+
+def test_turn_budget_note_cleanup_removes_copied_transient_message():
+    context = _context()
+    run_state = _run_state(max_turns=3)
+    run_state.tools = [_LOOKUP_TOOL]
+    run_state.turn_state.turn = 2
+    note = append_turn_budget_note(context, run_state, run_state.params, 3)
+    assert note is not None
+    context.conversation_history[-1] = dict(note)
+
+    remove_turn_budget_note(context=context, note=note)
 
     assert context.conversation_history == []
 

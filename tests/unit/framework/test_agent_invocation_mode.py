@@ -138,6 +138,9 @@ def test_same_agent_renders_mutually_exclusive_invocation_overlays_without_leaka
     delegated = _content(agent, AgentInvocationMode.DELEGATED)
     direct_again = _content(agent, AgentInvocationMode.DIRECT)
 
+    turn_limit = (
+        "This request may use up to 7 tool-calling turns. It is a ceiling, not a target; use what the task needs."
+    )
     delegated_scope_directives = (
         "at the requested granularity",
         "You cannot ask the end user questions",
@@ -149,7 +152,7 @@ def test_same_agent_renders_mutually_exclusive_invocation_overlays_without_leaka
     assert _DIRECT_MARKER in direct_first
     assert _DELEGATED_MARKER not in direct_first
     assert "Treat messages from the parent while you are working as live feedback" not in direct_first
-    assert "You may use at most 7 tool-calling turns." not in direct_first
+    assert turn_limit in direct_first
     for directive in delegated_scope_directives:
         assert directive not in direct_first
     assert direct_again == direct_first
@@ -157,10 +160,22 @@ def test_same_agent_renders_mutually_exclusive_invocation_overlays_without_leaka
     assert _DELEGATED_MARKER in delegated
     assert _DIRECT_MARKER not in delegated
     assert "Treat messages from the parent while you are working as live feedback" in delegated
-    assert "You may use at most 7 tool-calling turns." in delegated
+    assert turn_limit in delegated
     assert "continue unless the parent explicitly changes, supersedes, or cancels the assignment" in delegated
     for directive in delegated_scope_directives:
         assert directive in delegated
+
+
+def test_turn_limit_is_byte_stable_for_one_limit_and_absent_when_unbudgeted() -> None:
+    first_run = _content(SubAgent(name="BudgetedAgent", max_turns=7), AgentInvocationMode.DIRECT)
+    second_run = _content(SubAgent(name="BudgetedAgent", max_turns=7), AgentInvocationMode.DIRECT)
+    other_limit = _content(SubAgent(name="BudgetedAgent", max_turns=9), AgentInvocationMode.DIRECT)
+    unbudgeted = _content(SubAgent(name="BudgetedAgent", max_turns=0), AgentInvocationMode.DIRECT)
+
+    assert second_run == first_run
+    assert "up to 7 tool-calling turns" in first_run
+    assert other_limit == first_run.replace("up to 7 tool-calling turns", "up to 9 tool-calling turns")
+    assert "tool-calling turns" not in unbudgeted
 
 
 def test_direct_user_created_agent_uses_its_target_prompt_composition() -> None:

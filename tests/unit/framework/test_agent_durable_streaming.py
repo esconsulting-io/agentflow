@@ -2402,13 +2402,17 @@ async def test_c4_rescue_generator_exit_propagates_the_close_signal(monkeypatch)
             pass
 
 
-@pytest.mark.parametrize("version", [1, 2, 3, 4])
+@pytest.mark.parametrize("version", [1, 2, 3, 4, 5, 6])
 def test_released_turn_checkpoints_resume_without_retired_fields(version):
     previous = _run_state_for_finish_reason()
     previous.turn_state.turn = 1
     previous.turn_state.generation_repair_attempts = 1
     current = previous.capture_turn_budget_checkpoint()
-    released = {**current, "version": version, "turn_stream_retries": 1, "total_turn_stream_retries": 2}
+    released = {**current, "version": version, "turn_budget_warning_injected": True}
+    if version == 6:
+        del released["turn_budget_warning_injected"]
+    if version < 5:
+        released.update({"turn_stream_retries": 1, "total_turn_stream_retries": 2})
     if version < 4:
         released.update(
             {
@@ -2423,6 +2427,8 @@ def test_released_turn_checkpoints_resume_without_retired_fields(version):
     resumed = _run_state_for_finish_reason()
     resumed.restore_turn_budget_checkpoint(released)
     assert current["version"] == 5
+    assert current["turn_budget_warning_injected"] is False
+    assert not hasattr(resumed.turn_state, "turn_budget_warning_injected")
     assert "generated_artifact_repair_pending" not in current
     assert "effective_reflection" not in current
     assert "turn_stream_retries" not in current
@@ -2438,6 +2444,7 @@ def test_a_released_checkpoint_keeps_the_reflection_turns_it_was_granted():
         "version": 3,
         "turn_stream_retries": 0,
         "total_turn_stream_retries": 0,
+        "turn_budget_warning_injected": False,
         "effective_reflection": True,
         "reflection_attempts": 1,
         "reflection_extensions_granted": 1,

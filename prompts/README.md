@@ -10,13 +10,14 @@ The skill, artifact, and knowledge-base catalog blocks keep their model-facing g
 The live agent and Prompt Builder preview use the same text and XML renderer.
 
 Invocation instructions remain runtime-owned: direct/delegated selection follows the actual invocation position,
-child guidance follows assigned children, and the tool-turn limit follows the admitted run. They are not optional
-Prompt Builder assignments. Making them ordinary selectable blocks could duplicate a mode or give a delegated
-child the direct-user protocol. Edit their packaged Markdown in source and review it with the invocation tests.
-The complete Prompt Builder preview accepts an invocation mode and calls the same system-message renderer,
-so these instructions remain inspectable alongside tenant blocks. Execution provenance records the rendered
-runtime segments. Identity XML is request data, while response shaping is edited through the agent's typed
-voice/style/verbosity settings; neither is an independent editable prompt body.
+child guidance follows assigned children, and both modes state the agent's configured tool-turn limit, which is part
+of the frozen prompt's configuration digest. The closing tool-calling requests of a run add a transient countdown
+note. They are not optional Prompt Builder assignments. Making them ordinary selectable blocks could duplicate a
+mode or give a delegated child the direct-user protocol. Edit their packaged Markdown in source and review it with
+the invocation tests. The complete Prompt Builder preview accepts an invocation mode and calls the same
+system-message renderer, so these instructions remain inspectable alongside tenant blocks. Execution provenance
+records the rendered runtime segments. Identity XML is request data, while response shaping is edited through the
+agent's typed voice/style/verbosity settings; neither is an independent editable prompt body.
 
 ## Quickstart — adding a block in four steps
 

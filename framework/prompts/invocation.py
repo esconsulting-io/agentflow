@@ -9,11 +9,17 @@ _DELEGATED = (_ROOT / "delegated.md").read_text(encoding="utf-8").rstrip("\n")
 _CHILD_DELEGATION = (_ROOT / "child_delegation.md").read_text(encoding="utf-8").rstrip("\n")
 
 
-def invocation_overlay_parts(mode: AgentInvocationMode, *, has_children: bool, max_turns: int | None) -> list[str]:
+def invocation_overlay_parts(mode: AgentInvocationMode, *, has_children: bool, max_turns: int) -> list[str]:
+    """Select the overlays for ``mode``; a positive ``max_turns`` is stated as the run's tool-calling ceiling."""
     parts = [_CHILD_DELEGATION] if has_children else []
+    statement = (
+        f"This request may use up to {max_turns} tool-calling turns. "
+        "It is a ceiling, not a target; use what the task needs."
+        if max_turns > 0
+        else ""
+    )
     if mode is AgentInvocationMode.DIRECT:
-        parts.append(_DIRECT)
+        parts.append(_DIRECT.format(turn_limit=f"\n{statement}\n" if statement else ""))
     else:
-        turn_limit = f"You may use at most {max_turns} tool-calling turns.\n\n" if max_turns else ""
-        parts.append(_DELEGATED.format(turn_limit=turn_limit))
+        parts.append(_DELEGATED.format(turn_limit=f"{statement}\n\n" if statement else ""))
     return parts

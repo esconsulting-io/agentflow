@@ -69,7 +69,9 @@ import pytest
 from app.endpoints.chat_preparation import _build_persisted_turn_input
 from app.endpoints.shared import BaseAgentRequest
 from framework.agents import history_rebuilder as history_rebuilder_module
+from framework.agents._models import TurnBudget
 from framework.agents._prompt_mixin import PromptMixin
+from framework.agents._turn_budget_note import build_turn_budget_note
 from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig, SummaryRequest
 from framework.agents.history_rebuilder import (
     _HistoryRebuilder,
@@ -739,6 +741,45 @@ def test_scenario_2_tool_loop_requests_are_append_only_within_and_across_turns()
     digests = [_digest(messages) for messages in _tool_loop_requests()]
     _assert_append_only("scenario_2_tool_loop", digests)
     _assert_prefix_never_breaks_in_tools_or_system("scenario_2_tool_loop", digests)
+
+
+def test_scenario_2_turn_budget_note_leaves_the_system_prefix_alone_outside_the_closing_requests() -> None:
+    """A per-request note would rewrite the outbound request on every tool-loop iteration and lose its cache reads.
+
+    One user turn runs a long tool loop under a budget whose limit matches the one the system prompt states. Only
+    the closing requests carry the transient note; every other request sends a byte-identical ``system[]`` and
+    extends the previous one, and no request moves the note into ``system[]``.
+    """
+    host = _PromptHost()
+    budget = TurnBudget(base_max_turns=6)
+    live: list[dict[str, Any]] = [_live_user_message("Check six records.", _TURN_ZERO)]
+    bodies: list[dict[str, Any]] = []
+    noted: list[bool] = []
+    for turn in range(1, budget.effective_max_turns + 1):
+        note = build_turn_budget_note(budget, turn=turn, tools_offered=True, stated_max_turns=6)
+        noted.append(note is not None)
+        bodies.append(_wire_body(_assemble(host, [], live=[*live, *([note] if note is not None else [])])))
+        call_id = f"call_budget_{turn}"
+        live.append(
+            _live_assistant_tool_call_message(
+                call_id=call_id, tool_name="lookup_record", text=f"Checking record {turn}.", args={"argument": turn}
+            )
+        )
+        live.append(_live_tool_result_message(call_id=call_id, tool_name="lookup_record", output={"id": turn}))
+
+    assert noted == [False, False, False, False, True, True]
+    unnoted = [body for body, has_note in zip(bodies, noted, strict=True) if not has_note]
+    assert all(body["system"] == unnoted[0]["system"] for body in unnoted)
+    # The closing notes travel at the tail of ``messages[]``; the cached ``system[]`` prefix is untouched.
+    assert all(body["system"] == unnoted[0]["system"] for body in bodies)
+    assert all(
+        ("Turn budget:" in json.dumps(body["messages"])) is has_note
+        for body, has_note in zip(bodies, noted, strict=True)
+    )
+    unnoted_digests = [
+        digest_body({**body, "messages": _normalize_marker_wrapping(body.get("messages") or [])}) for body in unnoted
+    ]
+    _assert_append_only("scenario_2_turn_budget_note", unnoted_digests)
 
 
 # ---------------------------------------------------------------------------

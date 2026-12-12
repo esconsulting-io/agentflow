@@ -61,7 +61,7 @@ class _MixinHost(PromptMixin):
         self.name = "PromptAgent"
         self.role = ExecutionType.AGENT
         self._db_agent_id = "agent-db-id"
-        self.config = SimpleNamespace(id=None, voice=None, style=None, verbosity=None)
+        self.config = SimpleNamespace(id=None, max_turns=0, voice=None, style=None, verbosity=None)
 
     def list_sub_agents(self) -> list[str]:
         return []
@@ -1043,7 +1043,7 @@ async def test_prepare_request_context_applies_sub_agent_static_prompt_overrides
         host.role = ExecutionType.SUB_AGENT
         host.config = SimpleNamespace(
             custom_instructions=None,
-            max_turns=None,
+            max_turns=0,
             model_fields_set=set(),
             style=None,
             system_prompt=None,
@@ -1143,7 +1143,7 @@ async def test_prepare_request_context_applies_disabled_sub_agent_static_prompt_
         host.role = ExecutionType.SUB_AGENT
         host.config = SimpleNamespace(
             custom_instructions=None,
-            max_turns=None,
+            max_turns=0,
             model_fields_set=set(),
             style=None,
             system_prompt=None,

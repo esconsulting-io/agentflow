@@ -197,7 +197,6 @@ class TurnState:
     artifact_contract_repaired: bool = False
     continue_after_parent_message_reply: bool = False
     completed_assistant_turn: ChatTurnResult | None = None
-    turn_budget_warning_injected: bool = False
     forced_final_attempts: int = 0
     forced_final_attempt_limit: int = 0
     forced_final_empty_retries: int = 0
@@ -320,7 +319,6 @@ _TURN_CHECKPOINT_STATE_FIELDS = {
     "empty_response_retries": int,
     "artifact_contract_repaired": bool,
     "continue_after_parent_message_reply": bool,
-    "turn_budget_warning_injected": bool,
     "forced_final_attempts": int,
     "forced_final_attempt_limit": int,
     "forced_final_empty_retries": int,
@@ -386,6 +384,8 @@ class _RunState:
             "version": 5,
             **self.turn_budget.to_audit_dict(turn=self.turn_state.turn),
             **{name: getattr(self.turn_state, name) for name in _TURN_CHECKPOINT_STATE_FIELDS},
+            # Version 5 carries this retired field so workers that read only versions 1-5 can resume it.
+            "turn_budget_warning_injected": False,
         }
 
     @staticmethod
@@ -415,6 +415,9 @@ class _RunState:
         if version == 2:
             # Version 2 checkpoints also stored a private artifact-repair flag.
             legacy_fields["generated_artifact_repair_pending"] = bool
+        if version in (1, 2, 3, 4, 5):
+            # Checkpoints before version 6 also stored a one-shot budget-warning flag, validated and not restored.
+            legacy_fields["turn_budget_warning_injected"] = bool
         if set(checkpoint) != audit_fields | set(state_fields) | set(legacy_fields) | {"version"}:
             raise ValueError("Invalid native turn-budget checkpoint fields")
         for name in audit_fields | {"version"}:
@@ -424,9 +427,8 @@ class _RunState:
             value = checkpoint[name]
             if type(value) is not expected_type or (expected_type is int and value < 0):
                 raise ValueError("Invalid native turn-state counter")
-        # Ordinary delegated checkpoints use v5 to retain a first-round pre-output refund at turn zero.
-        # Native wait writers retain v4 for mixed-worker compatibility; historical formats still require turn >= 1.
-        if version not in (1, 2, 3, 4, 5) or (checkpoint["turn"] == 0 and version != 5):
+        # Versions 5 and 6 represent a first-round pre-output refund at turn zero; earlier formats require turn >= 1.
+        if version not in (1, 2, 3, 4, 5, 6) or (checkpoint["turn"] == 0 and version not in (5, 6)):
             raise ValueError("Invalid native turn-budget checkpoint version or model round")
         reflection_turns = 0
         # A legacy base cap absorbs its granted reflection turns, so the fields derived from the stored base differ.

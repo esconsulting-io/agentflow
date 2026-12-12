@@ -686,6 +686,30 @@ async def test_changed_agent_defaults_reach_the_next_turn_without_replacing_its_
         await AgentConfigurationService.update_agent(conversation.agent_id, {"voice": initial_voice})
 
 
+async def test_a_changed_turn_limit_renders_a_system_prompt_stating_the_new_limit(requires_database, monkeypatch):
+    """Fails when the frozen prompt keeps stating a turn limit the agent no longer runs with."""
+    conversation = _Conversation(monkeypatch)
+    await conversation.start()
+    db = await get_database()
+    source = await db.get_agent(conversation.agent_id)
+    conversation_id = await conversation.send("First turn.")
+    initial = _system(conversation.llm.root_calls[0])
+    assert f"This request may use up to {source.max_turns} tool-calling turns." in initial
+
+    async def deploy_turn_limit(limit: int) -> None:
+        await db.upsert_agent({"name": source.name, "max_turns": limit, "metadata": {}}, preserve_system_overrides=True)
+
+    try:
+        await deploy_turn_limit(source.max_turns + 3)
+        await conversation.send("Continue.", conversation_id)
+        changed = _system(conversation.llm.root_calls[-1])
+        assert changed == initial.replace(f"up to {source.max_turns} ", f"up to {source.max_turns + 3} ")
+        await conversation.send("Again.", conversation_id)
+        assert _system(conversation.llm.root_calls[-1]) == changed
+    finally:
+        await deploy_turn_limit(source.max_turns)
+
+
 async def test_disabling_core_memory_excludes_previously_frozen_facts_on_chat_and_wake(requires_database, monkeypatch):
     conversation = _Conversation(monkeypatch)
     await conversation.start()
@@ -972,7 +996,10 @@ async def test_an_evaluated_candidate_renders_the_system_prompt_its_apply_saves(
             expected_revision=change.after_revision,
             principal=conversation.principal,
         )
-    assert await evaluated_system() == baseline
+    # The rolled-back prompt states the turn limit the deploy changed and nothing else differs.
+    assert await evaluated_system() == baseline.replace(
+        f"up to {source.max_turns} tool-calling turns", f"up to {source.max_turns + 7} tool-calling turns"
+    )
     restored = await db.get_agent(source.id)
     assert (restored.max_turns, restored.llm_config) == (refreshed.max_turns, source.llm_config)
     await require_person_editable_configuration(source.id, conversation.principal.user_id, recorded.definition)

@@ -1524,6 +1524,7 @@ async def test_direct_subagent_binds_catalog_scopes_before_dynamic_blocks(monkey
         _db_agent_id = "sub-agent-db-id"
         config = SimpleNamespace(
             available=True,
+            max_turns=25,
             memory_policy=MemoryPolicy(),
             retrieval_mode="both",
             kb_retrieval_options=KBRetrievalOptions(),

@@ -196,6 +196,8 @@ def prompt_configuration_digest(
     ):
         # Re-attest pre-protocol prefixes once; company edits then retain that frozen prefix.
         definitions.append({"dynamic_context_protocol": COMPANY_CONTEXT_PROTOCOL})
+    # The invocation overlay states the configured turn limit, so a changed limit renders a new frozen prompt.
+    definitions.append({"turn_limit": agent.config.max_turns})
     return hashlib.sha256(json.dumps(definitions, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 

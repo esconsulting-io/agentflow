@@ -520,7 +520,7 @@ class _PromptHost(PromptMixin):
         self.system_prompt = system_prompt
         self.config = SimpleNamespace(
             custom_instructions=None,
-            max_turns=None,
+            max_turns=0,
             model_fields_set=set(),
             style=None,
             verbosity=None,
