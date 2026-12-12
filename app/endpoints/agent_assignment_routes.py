@@ -125,6 +125,26 @@ async def require_assignment_change(write_policy: Any, agent_id: str, principal:
     await load_assignment_agent(agent_id, principal)
 
 
+async def read_assigned(
+    spec: AgentAssignmentSpec[SummaryT, Any],
+    request: Request,
+    agent_id: str,
+    current_user: AuthenticatedPrincipal,
+    *,
+    include_unavailable: bool,
+    session: DbSession | None = None,
+) -> list[SummaryT]:
+    """The resources of ``spec``'s type assigned to the agent and visible to ``current_user``, in listing order.
+
+    Joins ``session`` when given, so a caller reading several types pays one checkout.
+    """
+    await spec.authorize_read(current_user, include_unavailable)
+    async with agent_metadata_read_session(await get_database(), agent_id=agent_id, session=session) as session:
+        agent = await load_assignment_agent(agent_id, current_user, session=session)
+        request_kwargs = {"request": request} if spec.request_scoped else {}
+        return await spec.list_assigned(agent, current_user, include_unavailable, session, **request_kwargs)
+
+
 def agent_assignment_router(spec: AgentAssignmentSpec[Any, Any]) -> APIRouter:
     router = APIRouter()
     collection_path = f"/agents/{{agent_id}}/{spec.segment}"
@@ -152,12 +172,7 @@ def agent_assignment_router(spec: AgentAssignmentSpec[Any, Any]) -> APIRouter:
         include_unavailable: IncludeUnavailable = False,
         limit: AssignmentLimit = ASSIGNMENT_LIST_LIMIT,
     ) -> Any:
-        await spec.authorize_read(current_user, include_unavailable)
-        async with agent_metadata_read_session(await get_database(), agent_id=agent_id) as session:
-            agent = await load_assignment_agent(agent_id, current_user, session=session)
-            assigned = await spec.list_assigned(
-                agent, current_user, include_unavailable, session, **request_kwargs(request)
-            )
+        assigned = await read_assigned(spec, request, agent_id, current_user, include_unavailable=include_unavailable)
         # Each type filters its assignments by the caller's visibility first, so the cap applies to that result.
         return assigned[:limit]
 

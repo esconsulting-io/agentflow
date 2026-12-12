@@ -405,6 +405,11 @@ The counts are exact for a given dataset, but some routes do more work once othe
 routes borrow more connections after chat turns have run. `run_local.sh` always starts from an empty database and
 runs the profiles in the same order, so generate and enforce the budgets through it.
 
+`GET /agents/{agent_id}/context` is allowed 7 and should stay there: one session for the agent's configuration,
+assignments and catalogs, one for integration readiness, and the five reads a chat turn's own preparation makes, which
+the context runs because it renders the prompt and tools exactly as a turn does. The count does not grow with the
+catalog (`tests/integration/test_agent_context.py`).
+
 The chat budget is 56 checkouts per turn, after bounded preparation reads, atomic admission and reuse of the
 receipt transaction. The combined changes passed repeated five-turn local profiles at that limit; hosted load
 qualification must also pass before merging the final budget change. Before these optimizations, the measured

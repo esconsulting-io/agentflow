@@ -11,7 +11,7 @@ from typing import Literal
 
 from agentflow.generated import models
 
-from ..._operations import OPERATION_334, OPERATION_451
+from ..._operations import OPERATION_335, OPERATION_452
 from ..._runtime.client.client import ClientCore
 from ...options import UNSET, RequestOptions
 from ...responses import RawResponse, Response
@@ -54,7 +54,7 @@ class MetaResource:
         Call GET /api/v1/features.
         """
         return self._core.execute(
-            OPERATION_334,
+            OPERATION_335,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -72,7 +72,7 @@ class MetaResource:
         Call GET /api/v1/models.
         """
         return self._core.execute(
-            OPERATION_451,
+            OPERATION_452,
             (scope, limit),
             options=options,
             response_media_type=response_media_type,
@@ -97,7 +97,7 @@ class MetaWithResponse:
         Call GET /api/v1/features.
         """
         return self._core.execute(
-            OPERATION_334,
+            OPERATION_335,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -115,7 +115,7 @@ class MetaWithResponse:
         Call GET /api/v1/models.
         """
         return self._core.execute(
-            OPERATION_451,
+            OPERATION_452,
             (scope, limit),
             options=options,
             response_media_type=response_media_type,
@@ -140,7 +140,7 @@ class MetaWithRawResponse:
         Call GET /api/v1/features.
         """
         return self._core.execute_raw(
-            OPERATION_334,
+            OPERATION_335,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -158,7 +158,7 @@ class MetaWithRawResponse:
         Call GET /api/v1/models.
         """
         return self._core.execute_raw(
-            OPERATION_451,
+            OPERATION_452,
             (scope, limit),
             options=options,
             response_media_type=response_media_type,
@@ -183,7 +183,7 @@ class MetaWithStreamingResponse:
         Call GET /api/v1/features.
         """
         return self._core.stream(
-            OPERATION_334,
+            OPERATION_335,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -201,7 +201,7 @@ class MetaWithStreamingResponse:
         Call GET /api/v1/models.
         """
         return self._core.stream(
-            OPERATION_451,
+            OPERATION_452,
             (scope, limit),
             options=options,
             response_media_type=response_media_type,

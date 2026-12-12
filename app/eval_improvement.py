@@ -5,11 +5,12 @@ user's principal standing in for the bearer token. Route-level validation, autho
 unchanged, and the model never sees a credential.
 """
 
+import asyncio
 from contextvars import ContextVar
 from decimal import Decimal
 import json
 import re
-from typing import NoReturn, cast
+from typing import Any, NoReturn, cast
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
@@ -69,9 +70,9 @@ from framework.services.evaluation_run_service import EvaluationRunReport, Evalu
 from framework.tools.execution_safety import conversation_untrusted_sources
 
 API_PREFIX = "/api/v1"
-# GET routes the improver may read: evaluations, their conversations, agent configuration and the model catalog.
-# Credential-bearing routes (LLM provider config, connections, keys, exports, attachments) and the tool catalog, whose
-# admin view shows workspace-locked argument values, are deliberately absent.
+# GET routes the improver may read: evaluations, their conversations, agent configuration and the catalogs it can add
+# from. Credential-bearing routes (LLM provider config, connections, keys, exports, attachments) are deliberately
+# absent; tool reads reach the improver with locked argument names only (``_LOCKED_VALUE_ROUTE``).
 READ_ROUTES: tuple[str, ...] = (
     "/evals",
     "/evals/environments",
@@ -95,6 +96,7 @@ READ_ROUTES: tuple[str, ...] = (
     "/conversations/{conversation_id}/context-usage/{call_id}",
     "/agents",
     "/agents/{agent_id}",
+    "/agents/{agent_id}/context",
     "/agents/{agent_id}/manifest",
     "/agents/{agent_id}/versions",
     "/agents/{agent_id}/versions/{revision}",
@@ -111,6 +113,8 @@ READ_ROUTES: tuple[str, ...] = (
     "/prompt-blocks/{prompt_block_id}/versions",
     "/prompt-blocks/{prompt_block_id}/versions/{revision}",
     "/prompt-blocks/{prompt_block_id}/versions/{revision}/comparison",
+    "/tools/{tool_id}",
+    "/artifact-types/{artifact_type_id}",
     "/skills",
     "/skills/{skill_id}",
     "/skills/{skill_id}/files/{file_path:path}",
@@ -119,6 +123,8 @@ READ_ROUTES: tuple[str, ...] = (
     "/models",
 )
 _PRINCIPAL_DEPENDENCIES = (get_current_principal, get_current_user)
+# Tool reads whose admin view carries workspace-locked argument values, which no agent or user of its runs sees.
+_LOCKED_VALUE_ROUTE = re.compile(f"{API_PREFIX}/(tools/[^/]+|agents/[^/]+/tools)")
 RUN_REPORT_ROUTE = f"{API_PREFIX}/evals/runs/{{run_id}}/report"
 BASELINE_CANDIDATE_POSITION = 0
 
@@ -196,6 +202,22 @@ def _reads_app(routes: list[APIRoute]) -> FastAPI:
     return reads
 
 
+def _without_locked_values(tool: dict[str, Any]) -> dict[str, Any]:
+    """A tool read with its locked arguments named and no value derived from them."""
+    locked = tool.get("locked_arguments")
+    if not isinstance(locked, dict):
+        return tool
+    lockable = tool["lockable_arguments"]
+    assert isinstance(lockable, list), "A tool read lists its lockable arguments"
+    return {
+        **tool,
+        "locked_arguments": sorted(locked),
+        "lockable_arguments": [
+            argument for argument in lockable if isinstance(argument, dict) and argument["name"] not in locked
+        ],
+    }
+
+
 class ApplicationEvalImprovement:
     """The improver's operations bound to the running application."""
 
@@ -234,13 +256,20 @@ class ApplicationEvalImprovement:
         request = httpx.Request("GET", f"http://agentflow.internal{path}", params=query)
         bound = _caller.set(principal)
         try:
-            response = await self._reads.handle_async_request(request)
+            # The route runs in its own task so the context it binds (agent, tools, resources) stays out of the run.
+            response = await asyncio.create_task(self._reads.handle_async_request(request))
             content = await response.aread()
         finally:
             _caller.reset(bound)
         if response.headers.get("content-type") != "application/json":
             raise ToolError(f"{path} does not return JSON.", error_type="UNSUPPORTED_RESPONSE")
-        body = json.loads(content)
+        body: Any = json.loads(content)
+        if _LOCKED_VALUE_ROUTE.fullmatch(request.url.path):
+            body = (
+                [_without_locked_values(tool) for tool in body]
+                if isinstance(body, list)
+                else _without_locked_values(body)
+            )
         trust = None
         if conversation := re.match(f"{API_PREFIX}/conversations/([^/]+)", request.url.path):
             sources = await conversation_untrusted_sources(conversation[1])

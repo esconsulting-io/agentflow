@@ -291,6 +291,459 @@ export type AgentConnectionAvailability = {
 };
 
 /**
+ * AgentContextApproval
+ */
+export type AgentContextApproval = {
+    /**
+     * Asks When
+     */
+    asks_when: string | null;
+    /**
+     * Mode
+     *
+     * `always` asks before every call, `conditional` asks only when `asks_when` holds, `none` never.
+     */
+    mode: 'none' | 'always' | 'conditional';
+};
+
+/**
+ * AgentContextArtifactType
+ */
+export type AgentContextArtifactType = {
+    /**
+     * Description
+     */
+    description: string;
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * In Run
+     *
+     * Whether a turn may author it.
+     */
+    in_run: boolean;
+    /**
+     * Label
+     */
+    label: string;
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Route
+     */
+    route: string;
+};
+
+/**
+ * AgentContextAvailable
+ *
+ * What could be added, without bodies; open an item with its kind's route before proposing it.
+ */
+export type AgentContextAvailable = {
+    artifact_types: AvailableItems;
+    knowledge_bases: AvailableItems;
+    models: AvailableModels;
+    prompt_blocks: AvailablePromptBlocks;
+    skills: AvailableItems;
+    tools: AvailableItems;
+};
+
+/**
+ * AgentContextKnowledgeBase
+ */
+export type AgentContextKnowledgeBase = {
+    /**
+     * Chunk Count
+     */
+    chunk_count: number;
+    /**
+     * Description
+     */
+    description: string | null;
+    /**
+     * Document Count
+     */
+    document_count: number;
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * In Run
+     *
+     * Whether a turn may read it.
+     */
+    in_run: boolean;
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Route
+     */
+    route: string;
+};
+
+/**
+ * AgentContextModel
+ *
+ * The model and generation settings the agent's turns run with.
+ */
+export type AgentContextModel = {
+    /**
+     * Model, sampling values, output limit and reasoning a turn sends.
+     */
+    llm: ResolvedLlmConfig;
+    /**
+     * Max Turns
+     *
+     * Most tool-calling turns one run may take.
+     */
+    max_turns: number;
+    /**
+     * Retrieval Mode
+     *
+     * How knowledge bases reach the model: searched per turn, tools or both.
+     */
+    retrieval_mode: string;
+    /**
+     * Stored Llm Config
+     *
+     * The agent's stored settings; absent keys resolve.
+     */
+    stored_llm_config: {
+        [key: string]: JsonValue;
+    };
+    /**
+     * Style
+     */
+    style: string;
+    /**
+     * Verbosity
+     */
+    verbosity: string;
+    /**
+     * Voice
+     */
+    voice: string;
+};
+
+/**
+ * AgentContextPrompt
+ *
+ * The prompt of a new conversation's first turn.
+ *
+ * The system message is the ``system`` blocks' texts joined by blank lines. Dynamic blocks render as they do for a
+ * new conversation by the requesting user; a conversation id renders as ``{conversation_id}``.
+ */
+export type AgentContextPrompt = {
+    /**
+     * Blocks
+     */
+    blocks: Array<AgentContextPromptBlock>;
+};
+
+/**
+ * AgentContextPromptBlock
+ *
+ * One named part of the prompt, in the order the model reads it.
+ */
+export type AgentContextPromptBlock = {
+    /**
+     * Description
+     */
+    description: string | null;
+    /**
+     * Kind
+     *
+     * `static` text, `dynamic` text a builder renders per request, or a `runtime` section.
+     */
+    kind: 'static' | 'dynamic' | 'runtime';
+    /**
+     * Name
+     *
+     * The prompt block id, or the runtime section name for a part with no block.
+     */
+    name: string;
+    /**
+     * Origin
+     *
+     * `assigned`: in the agent's saved prompt composition. `default`: a catalog block the agent receives without assigning it. `runtime`: a section the runtime writes (invocation, user profile, response preferences).
+     */
+    origin: 'assigned' | 'default' | 'runtime';
+    /**
+     * Placement
+     *
+     * `system`: the system message. On the user message: `user_prefix` precedes the user's text, `turn_context` and `reminder` follow it inside <turn_context> and <system_reminders>.
+     */
+    placement: 'system' | 'user_prefix' | 'turn_context' | 'reminder';
+    /**
+     * Route
+     *
+     * The route that returns the block in full; null for a runtime section.
+     */
+    route: string | null;
+    /**
+     * Source
+     *
+     * Who authored the text: a workspace or agent-owned block, code (framework, base content, a bundled pack or an extension), or the runtime.
+     */
+    source: 'workspace' | 'agent' | 'framework' | 'base' | 'bundled' | 'extension' | 'runtime';
+    /**
+     * Text
+     *
+     * The exact text the model receives.
+     */
+    text: string;
+    /**
+     * Title
+     *
+     * The block's catalog label; null for a runtime section.
+     */
+    title: string | null;
+    /**
+     * Varies
+     *
+     * `fixed`: the same for every conversation. `workspace`: changes with workspace content, the same for every user. `request`: can differ per user or conversation; shown as rendered for a new conversation by the requesting user.
+     */
+    varies: 'fixed' | 'workspace' | 'request';
+};
+
+/**
+ * AgentContextResponse
+ *
+ * An agent as its model experiences the first turn of a new conversation by the requesting user.
+ */
+export type AgentContextResponse = {
+    /**
+     * Artifact Types
+     */
+    artifact_types: Array<AgentContextArtifactType>;
+    available: AgentContextAvailable;
+    /**
+     * Description
+     */
+    description: string | null;
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Knowledge Bases
+     */
+    knowledge_bases: Array<AgentContextKnowledgeBase>;
+    model: AgentContextModel;
+    /**
+     * Name
+     */
+    name: string;
+    prompt: AgentContextPrompt;
+    revisions: AgentContextRevisions;
+    /**
+     * Role
+     */
+    role: 'agent' | 'sub_agent';
+    /**
+     * Skills
+     */
+    skills: Array<AgentContextSkill>;
+    /**
+     * Sub Agents
+     */
+    sub_agents: Array<AgentContextSubAgent>;
+    /**
+     * Tools
+     */
+    tools: Array<AgentContextTool>;
+};
+
+/**
+ * AgentContextRevisions
+ */
+export type AgentContextRevisions = {
+    /**
+     * Agent
+     *
+     * The agent definition revision.
+     */
+    agent: number;
+    /**
+     * Prompt Catalog
+     *
+     * The prompt block catalog revision the composition was read against.
+     */
+    prompt_catalog: string;
+    /**
+     * Prompt Config
+     *
+     * The prompt composition revision (PUT prompt-blocks expected_revision).
+     */
+    prompt_config: number;
+};
+
+/**
+ * AgentContextSkill
+ */
+export type AgentContextSkill = {
+    /**
+     * Description
+     */
+    description: string;
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * In Run
+     *
+     * Whether a turn includes it; a skill whose requirements are unavailable is not.
+     */
+    in_run: boolean;
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Required Artifacts
+     */
+    required_artifacts: Array<string>;
+    /**
+     * Required Skills
+     */
+    required_skills: Array<string>;
+    /**
+     * Required Tools
+     */
+    required_tools: Array<string>;
+    /**
+     * Route
+     */
+    route: string;
+    /**
+     * Tags
+     */
+    tags: Array<string>;
+};
+
+/**
+ * AgentContextSubAgent
+ */
+export type AgentContextSubAgent = {
+    approval: AgentContextApproval;
+    /**
+     * Description
+     *
+     * The delegation function's description the model reads.
+     */
+    description: string | null;
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Model
+     */
+    model: string | null;
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Reasoning
+     */
+    reasoning: {
+        [key: string]: unknown;
+    } | null;
+    /**
+     * Route
+     *
+     * The sub-agent's own context.
+     */
+    route: string;
+    /**
+     * Tool Count
+     */
+    tool_count: number;
+};
+
+/**
+ * AgentContextTool
+ *
+ * A function the model can call, exactly as sent: ``{"type": "function", "function": {name, description,
+ * parameters: input_schema}}``.
+ */
+export type AgentContextTool = {
+    /**
+     * Null for a function the runtime adds.
+     */
+    approval: AgentContextApproval | null;
+    /**
+     * Null when the tool is not assigned.
+     */
+    assignment: ToolAssignment | null;
+    /**
+     * Bound Arguments
+     *
+     * Arguments the workspace fills from a system value, hidden from the model: argument to value name.
+     */
+    bound_arguments: {
+        [key: string]: string;
+    };
+    /**
+     * Description
+     */
+    description: string;
+    /**
+     * Id
+     *
+     * The tool or sub-agent id; null for a function the runtime adds.
+     */
+    id: string | null;
+    /**
+     * Input Schema
+     */
+    input_schema: {
+        [key: string]: JsonValue;
+    };
+    /**
+     * Kind
+     *
+     * `sub_agent` delegates to the agent in sub_agents.
+     */
+    kind: 'tool' | 'sub_agent';
+    /**
+     * Locked Arguments
+     *
+     * Arguments the workspace fixes to a value, hidden from the model; values are not shown.
+     */
+    locked_arguments: Array<string>;
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Route
+     */
+    route: string | null;
+    /**
+     * Source
+     *
+     * Tool lifecycle owner: system, mcp_server, toolkit or custom.
+     */
+    source: string | null;
+    /**
+     * Workspace Approval Required
+     *
+     * The tool's workspace approval default.
+     */
+    workspace_approval_required: boolean | null;
+};
+
+/**
  * AgentCreateRequest
  *
  * ``POST /agents``.
@@ -4748,6 +5201,144 @@ export type AutocompleteSettingsPatch = {
      * Triggerthreshold
      */
     triggerThreshold?: number;
+};
+
+/**
+ * AvailableItem
+ *
+ * A resource the agent does not have.
+ */
+export type AvailableItem = {
+    /**
+     * Description
+     *
+     * The first sentence of its description, at most 120 characters.
+     */
+    description: string;
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Title
+     */
+    title: string;
+};
+
+/**
+ * AvailableItems
+ */
+export type AvailableItems = {
+    /**
+     * Items
+     */
+    items: Array<AvailableItem>;
+    /**
+     * Route
+     *
+     * The route that returns an item in full, with the item's id in place of {id}.
+     */
+    route: string;
+};
+
+/**
+ * AvailableModel
+ *
+ * A model the agent can be set to, with the reasoning settings it accepts.
+ */
+export type AvailableModel = {
+    /**
+     * Default Reasoning Effort
+     *
+     * The effort it runs at when none is set.
+     */
+    default_reasoning_effort: string | null;
+    /**
+     * Description
+     *
+     * The first sentence of its description, at most 120 characters.
+     */
+    description: string;
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Reasoning Can Be Disabled
+     *
+     * Whether reasoning can be turned off (effort 'none', reasoning mode 'disabled').
+     */
+    reasoning_can_be_disabled: boolean;
+    /**
+     * Reasoning Efforts
+     *
+     * The reasoning efforts it accepts, in order; empty when it has no effort setting. Any other effort is rejected.
+     */
+    reasoning_efforts: Array<string>;
+    /**
+     * Title
+     */
+    title: string;
+};
+
+/**
+ * AvailableModels
+ */
+export type AvailableModels = {
+    /**
+     * Items
+     *
+     * Every model the workspace can run, the current one included.
+     */
+    items: Array<AvailableModel>;
+    /**
+     * Route
+     *
+     * The route that lists the models in full.
+     */
+    route: string;
+};
+
+/**
+ * AvailablePromptBlock
+ */
+export type AvailablePromptBlock = {
+    /**
+     * Description
+     *
+     * The first sentence of its description, at most 120 characters.
+     */
+    description: string;
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Owner Agent Id
+     *
+     * The agent that owns the block; when set, read it with ?owner_agent_id=<this value>.
+     */
+    owner_agent_id: string | null;
+    /**
+     * Title
+     */
+    title: string;
+};
+
+/**
+ * AvailablePromptBlocks
+ */
+export type AvailablePromptBlocks = {
+    /**
+     * Items
+     */
+    items: Array<AvailablePromptBlock>;
+    /**
+     * Route
+     *
+     * The route that returns an item in full, with the item's id in place of {id}.
+     */
+    route: string;
 };
 
 /**
@@ -35897,6 +36488,50 @@ export type ChatWithAgentApiV1AgentsAgentIdChatPostResponses = {
 };
 
 export type ChatWithAgentApiV1AgentsAgentIdChatPostResponse = ChatWithAgentApiV1AgentsAgentIdChatPostResponses[keyof ChatWithAgentApiV1AgentsAgentIdChatPostResponses];
+
+export type GetAgentContextApiV1AgentsAgentIdContextGetData = {
+    body?: never;
+    path: {
+        /**
+         * Agent Id
+         *
+         * The agent id
+         */
+        agent_id: string;
+    };
+    query?: never;
+    url: '/api/v1/agents/{agent_id}/context';
+};
+
+export type GetAgentContextApiV1AgentsAgentIdContextGetErrors = {
+    /**
+     * Forbidden
+     */
+    403: ApiErrorBody;
+    /**
+     * Not Found
+     */
+    404: ApiErrorBody;
+    /**
+     * Conflict
+     */
+    409: ApiErrorBody;
+    /**
+     * Unprocessable Entity
+     */
+    422: ApiErrorBody;
+};
+
+export type GetAgentContextApiV1AgentsAgentIdContextGetError = GetAgentContextApiV1AgentsAgentIdContextGetErrors[keyof GetAgentContextApiV1AgentsAgentIdContextGetErrors];
+
+export type GetAgentContextApiV1AgentsAgentIdContextGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: AgentContextResponse;
+};
+
+export type GetAgentContextApiV1AgentsAgentIdContextGetResponse = GetAgentContextApiV1AgentsAgentIdContextGetResponses[keyof GetAgentContextApiV1AgentsAgentIdContextGetResponses];
 
 export type CompressConversationHistoryApiV1AgentsAgentIdConversationsConversationIdCompressPostData = {
     body?: never;

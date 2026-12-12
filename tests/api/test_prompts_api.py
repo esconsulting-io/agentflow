@@ -22,6 +22,7 @@ from app.asgi import app
 from app.endpoints import chat_preparation as chat_preparation_endpoints, prompts as prompts_endpoints
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.agent_identity import MAIN_AGENT_NAME
+from framework.agents._turn_tools_mixin import TurnTools
 from framework.agents.agent import Agent
 import framework.agents.configuration_service as agent_configuration_service
 from framework.agents.sub_agent import SubAgent
@@ -85,7 +86,7 @@ class FakeAgent:
         self.sub_agents: dict[str, FakeAgent] = {}
         self.system_message_requests: list[RuntimeContext] = []
 
-    async def bind_runtime_artifact_types(self, request_context: RuntimeContext) -> frozenset[str]:  # noqa: ARG002
+    async def bind_runtime_artifact_types(self, request_context: RuntimeContext, **_kwargs) -> frozenset[str]:  # noqa: ARG002
         # The fake agent has no artifact assignments.
         bind_runtime_artifact_types_fixture(frozenset())
         return frozenset()
@@ -93,10 +94,17 @@ class FakeAgent:
     def resolve_selected_tool_names(self, selected_tools: list[str] | None, **_kwargs) -> set[str]:
         return set()
 
+    async def resolve_turn_tools(self, _selected_tools, *, request_context: RuntimeContext, **_kwargs) -> TurnTools:
+        await self.bind_runtime_artifact_types(request_context)
+        return TurnTools(definitions=[], names=set(), artifact_types=frozenset())
+
+    def _build_persisted_runtime_user_context_blocks(self, _request_context: RuntimeContext) -> list:
+        return []
+
     def _resolve_selected_tool_definitions(self, _selected_tools, *, request_context):
         return []
 
-    def _build_system_messages(self, request_context: RuntimeContext) -> list[dict[str, str]]:
+    def _build_system_messages(self, request_context: RuntimeContext, rendered_parts=None) -> list[dict[str, str]]:  # noqa: ARG002
         self.system_message_requests.append(request_context.copy())
         personalization = request_context.personalization or {}
         prompt_config = request_context.prompt_configs.get(self._db_agent_id or "", {})
@@ -1136,9 +1144,9 @@ async def test_saved_full_preview_uses_real_assembler_for_each_invocation_mode(p
     class RecordingAgent(Agent):
         last_preview_context: RuntimeContext | None = None
 
-        def _build_system_messages(self, *, request_context: RuntimeContext | None) -> list[dict[str, Any]]:
+        def _build_system_messages(self, *, request_context: RuntimeContext | None, **kwargs) -> list[dict[str, Any]]:
             self.last_preview_context = request_context.copy() if request_context is not None else None
-            return super()._build_system_messages(request_context=request_context)
+            return super()._build_system_messages(request_context=request_context, **kwargs)
 
     agent = RecordingAgent(
         config=AgentConfig(

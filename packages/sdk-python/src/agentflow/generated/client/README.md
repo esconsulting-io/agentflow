@@ -1844,6 +1844,19 @@ def chat_with_agent_api_v1_agents__agent_id__chat_post(
 
 `resources/agent_execution/_sync.py` also declares overloads of the method, which narrow its body or its result by the media types a call chooses.
 
+### `client.agents.get_agent_context_api_v1_agents__agent_id__context_get`
+
+`GET /api/v1/agents/{agent_id}/context`, operation reference `/paths/~1api~1v1~1agents~1{agent_id}~1context/get`
+
+```python
+def get_agent_context_api_v1_agents__agent_id__context_get(
+    *,
+    agent_id: str,
+    response_media_type: Literal['application/json'] | None = None,
+    options: RequestOptions | None = None,
+) -> GetAgentContextApiV1AgentsAgentIdContextGetResponse: ...
+```
+
 ### `client.agent_execution.compress_conversation_history_api_v1_agents__agent_id__conversations__conversation_id__compress_post`
 
 `POST /api/v1/agents/{agent_id}/conversations/{conversation_id}/compress`, operation reference `/paths/~1api~1v1~1agents~1{agent_id}~1conversations~1{conversation_id}~1compress/post`
@@ -9840,6 +9853,21 @@ credentials fail before sending. `auth_challenge_less_401` is the explicit gener
         "HTTPBearer": [
           "agentflow:agent:chat"
         ]
+      }
+    ],
+    "auth_challenge_less_401": false
+  },
+  {
+    "operation": "agents.get_agent_context_api_v1_agents__agent_id__context_get",
+    "method": "GET",
+    "path": "/api/v1/agents/{agent_id}/context",
+    "retry_safety": "method_default",
+    "idempotency": null,
+    "retry_after_ms_header": null,
+    "should_retry_header": null,
+    "security": [
+      {
+        "HTTPBearer": []
       }
     ],
     "auth_challenge_less_401": false

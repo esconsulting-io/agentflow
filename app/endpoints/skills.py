@@ -1047,18 +1047,15 @@ async def _unassign_skill(agent: AgentRef, skill_id: UUID, current_user: Authent
         await invalidate_agent_resource_runtime_cache(agent.id, tools=False, operation="skill unassignment")
 
 
-router.include_router(
-    agent_assignment_router(
-        AgentAssignmentSpec(
-            segment="skills",
-            id_param="skill_id",
-            id_type=UUID,
-            response_model=SkillSummary,
-            authorize_read=_authorize_assignment_read,
-            write_policy=SKILL_ASSIGNMENT_WRITE_GATE,
-            list_assigned=_list_agent_skills,
-            assign=_assign_skill,
-            unassign=_unassign_skill,
-        )
-    )
+SKILL_ASSIGNMENTS = AgentAssignmentSpec(
+    segment="skills",
+    id_param="skill_id",
+    id_type=UUID,
+    response_model=SkillSummary,
+    authorize_read=_authorize_assignment_read,
+    write_policy=SKILL_ASSIGNMENT_WRITE_GATE,
+    list_assigned=_list_agent_skills,
+    assign=_assign_skill,
+    unassign=_unassign_skill,
 )
+router.include_router(agent_assignment_router(SKILL_ASSIGNMENTS))

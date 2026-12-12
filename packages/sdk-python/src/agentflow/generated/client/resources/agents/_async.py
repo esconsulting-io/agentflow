@@ -18,9 +18,10 @@ from ..._operations import (
     OPERATION_108,
     OPERATION_109,
     OPERATION_110,
-    OPERATION_151,
+    OPERATION_121,
     OPERATION_152,
     OPERATION_153,
+    OPERATION_154,
 )
 from ..._runtime.client.client import AsyncClientCore
 from ...options import UNSET, RequestOptions
@@ -30,6 +31,7 @@ from ...types.agents import (
     CreateAgentApiV1AgentsPostResponse,
     DeleteAgentApiV1AgentsAgentIdDeleteResponse,
     GetAgentApiV1AgentsAgentIdGetResponse,
+    GetAgentContextApiV1AgentsAgentIdContextGetResponse,
     GetNewAgentTemplateApiV1AgentsNewAgentTemplateGetResponse,
     ListAgentsApiV1AgentsGetResponse,
     ListAgentSubAgentsApiV1AgentsAgentIdSubAgentsGetResponse,
@@ -181,6 +183,25 @@ class AsyncAgentsResource:
             )
         ).data
 
+    async def get_agent_context_api_v1_agents__agent_id__context_get(
+        self,
+        *,
+        agent_id: str,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> GetAgentContextApiV1AgentsAgentIdContextGetResponse:
+        """
+        Call GET /api/v1/agents/{agent_id}/context.
+        """
+        return (
+            await self._core.execute(
+                OPERATION_121,
+                (agent_id,),
+                options=options,
+                response_media_type=response_media_type,
+            )
+        ).data
+
     async def list_agent_sub_agents_api_v1_agents__agent_id__sub_agents_get(
         self,
         *,
@@ -195,7 +216,7 @@ class AsyncAgentsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_151,
+                OPERATION_152,
                 (agent_id, include_unavailable, limit),
                 options=options,
                 response_media_type=response_media_type,
@@ -214,7 +235,7 @@ class AsyncAgentsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_152,
+                OPERATION_153,
                 (agent_id, sub_agent_id),
                 options=options,
             )
@@ -233,7 +254,7 @@ class AsyncAgentsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_153,
+                OPERATION_154,
                 (agent_id, sub_agent_id),
                 options=options,
                 response_media_type=response_media_type,
@@ -357,6 +378,23 @@ class AsyncAgentsWithResponse:
             response_media_type=response_media_type,
         )
 
+    async def get_agent_context_api_v1_agents__agent_id__context_get(
+        self,
+        *,
+        agent_id: str,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> Response[GetAgentContextApiV1AgentsAgentIdContextGetResponse]:
+        """
+        Call GET /api/v1/agents/{agent_id}/context.
+        """
+        return await self._core.execute(
+            OPERATION_121,
+            (agent_id,),
+            options=options,
+            response_media_type=response_media_type,
+        )
+
     async def list_agent_sub_agents_api_v1_agents__agent_id__sub_agents_get(
         self,
         *,
@@ -370,7 +408,7 @@ class AsyncAgentsWithResponse:
         Call GET /api/v1/agents/{agent_id}/sub-agents.
         """
         return await self._core.execute(
-            OPERATION_151,
+            OPERATION_152,
             (agent_id, include_unavailable, limit),
             options=options,
             response_media_type=response_media_type,
@@ -389,7 +427,7 @@ class AsyncAgentsWithResponse:
         Call DELETE /api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}.
         """
         return await self._core.execute(
-            OPERATION_152,
+            OPERATION_153,
             (agent_id, sub_agent_id),
             options=options,
         )
@@ -406,7 +444,7 @@ class AsyncAgentsWithResponse:
         Call PUT /api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}.
         """
         return await self._core.execute(
-            OPERATION_153,
+            OPERATION_154,
             (agent_id, sub_agent_id),
             options=options,
             response_media_type=response_media_type,
@@ -529,6 +567,23 @@ class AsyncAgentsWithRawResponse:
             response_media_type=response_media_type,
         )
 
+    async def get_agent_context_api_v1_agents__agent_id__context_get(
+        self,
+        *,
+        agent_id: str,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> AsyncRawResponse:
+        """
+        Call GET /api/v1/agents/{agent_id}/context.
+        """
+        return await self._core.execute_raw(
+            OPERATION_121,
+            (agent_id,),
+            options=options,
+            response_media_type=response_media_type,
+        )
+
     async def list_agent_sub_agents_api_v1_agents__agent_id__sub_agents_get(
         self,
         *,
@@ -542,7 +597,7 @@ class AsyncAgentsWithRawResponse:
         Call GET /api/v1/agents/{agent_id}/sub-agents.
         """
         return await self._core.execute_raw(
-            OPERATION_151,
+            OPERATION_152,
             (agent_id, include_unavailable, limit),
             options=options,
             response_media_type=response_media_type,
@@ -559,7 +614,7 @@ class AsyncAgentsWithRawResponse:
         Call DELETE /api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_152,
+            OPERATION_153,
             (agent_id, sub_agent_id),
             options=options,
         )
@@ -576,7 +631,7 @@ class AsyncAgentsWithRawResponse:
         Call PUT /api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_153,
+            OPERATION_154,
             (agent_id, sub_agent_id),
             options=options,
             response_media_type=response_media_type,
@@ -699,6 +754,23 @@ class AsyncAgentsWithStreamingResponse:
             response_media_type=response_media_type,
         )
 
+    def get_agent_context_api_v1_agents__agent_id__context_get(
+        self,
+        *,
+        agent_id: str,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> AbstractAsyncContextManager[AsyncRawResponse]:
+        """
+        Call GET /api/v1/agents/{agent_id}/context.
+        """
+        return self._core.stream(
+            OPERATION_121,
+            (agent_id,),
+            options=options,
+            response_media_type=response_media_type,
+        )
+
     def list_agent_sub_agents_api_v1_agents__agent_id__sub_agents_get(
         self,
         *,
@@ -712,7 +784,7 @@ class AsyncAgentsWithStreamingResponse:
         Call GET /api/v1/agents/{agent_id}/sub-agents.
         """
         return self._core.stream(
-            OPERATION_151,
+            OPERATION_152,
             (agent_id, include_unavailable, limit),
             options=options,
             response_media_type=response_media_type,
@@ -729,7 +801,7 @@ class AsyncAgentsWithStreamingResponse:
         Call DELETE /api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}.
         """
         return self._core.stream(
-            OPERATION_152,
+            OPERATION_153,
             (agent_id, sub_agent_id),
             options=options,
         )
@@ -746,7 +818,7 @@ class AsyncAgentsWithStreamingResponse:
         Call PUT /api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}.
         """
         return self._core.stream(
-            OPERATION_153,
+            OPERATION_154,
             (agent_id, sub_agent_id),
             options=options,
             response_media_type=response_media_type,

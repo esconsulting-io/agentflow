@@ -487,14 +487,17 @@ def _record_skipped_catalog_row(row: Any, exc: Exception) -> None:
 
 
 async def list_agent_catalog(
-    registry: "DatabaseBackedRegistry", *, detail_agent_id: str | None = None
+    registry: "DatabaseBackedRegistry",
+    *,
+    detail_agent_id: str | None = None,
+    session: AsyncSession | None = None,
 ) -> list[tuple[AgentCatalogEntry, AgentCatalogPayload]]:
-    """Two projected metadata reads on one short lease, then enrich.
+    """Two projected metadata reads on one short lease (or the caller's ``session``), then enrich.
 
     Each payload carries ``parent_ids``: the active parents the agent is assigned to as a sub-agent.
     """
     await registry.ensure_tenant_ready()
-    rows, overrides = await _read_catalog_rows(detail_agent_id)
+    rows, overrides = await _read_catalog_rows(detail_agent_id, session=session)
 
     # Validate the same scalar/config fields as the full row mapper before per-agent
     # enrichment. A corrupt stored configuration must not silently become a default.

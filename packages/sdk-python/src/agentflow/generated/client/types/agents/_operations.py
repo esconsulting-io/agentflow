@@ -29,6 +29,11 @@ GetAgentApiV1AgentsAgentIdGetResponse: TypeAlias = models.AgentDetail
 UpdateAgentApiV1AgentsAgentIdPatchResponse: TypeAlias = models.AgentDetail
 
 
+GetAgentContextApiV1AgentsAgentIdContextGetResponse: TypeAlias = (
+    models.AgentContextResponse
+)
+
+
 ListAgentSubAgentsApiV1AgentsAgentIdSubAgentsGetResponse: TypeAlias = (
     models.ApiV1AgentsAgentIdSubAgentsGetResponse
 )

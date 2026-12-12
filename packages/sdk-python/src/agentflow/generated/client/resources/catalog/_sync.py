@@ -11,7 +11,7 @@ from typing import Literal
 
 from agentflow.generated import models
 
-from ..._operations import OPERATION_229
+from ..._operations import OPERATION_230
 from ..._runtime.client.client import ClientCore
 from ...options import UNSET, RequestOptions
 from ...responses import RawResponse, Response
@@ -56,7 +56,7 @@ class CatalogResource:
         Call GET /api/v1/catalog/{resource_kind}/{resource_id}/origin.
         """
         return self._core.execute(
-            OPERATION_229,
+            OPERATION_230,
             (resource_kind, resource_id, owner_agent_id),
             options=options,
             response_media_type=response_media_type,
@@ -84,7 +84,7 @@ class CatalogWithResponse:
         Call GET /api/v1/catalog/{resource_kind}/{resource_id}/origin.
         """
         return self._core.execute(
-            OPERATION_229,
+            OPERATION_230,
             (resource_kind, resource_id, owner_agent_id),
             options=options,
             response_media_type=response_media_type,
@@ -112,7 +112,7 @@ class CatalogWithRawResponse:
         Call GET /api/v1/catalog/{resource_kind}/{resource_id}/origin.
         """
         return self._core.execute_raw(
-            OPERATION_229,
+            OPERATION_230,
             (resource_kind, resource_id, owner_agent_id),
             options=options,
             response_media_type=response_media_type,
@@ -140,7 +140,7 @@ class CatalogWithStreamingResponse:
         Call GET /api/v1/catalog/{resource_kind}/{resource_id}/origin.
         """
         return self._core.stream(
-            OPERATION_229,
+            OPERATION_230,
             (resource_kind, resource_id, owner_agent_id),
             options=options,
             response_media_type=response_media_type,

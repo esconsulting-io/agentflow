@@ -44,6 +44,7 @@ from framework.prompts.runtime_blocks import (
     add_prompt_block_groups_to_request_context,
     route_registered_prompt_blocks,
 )
+from framework.prompts.system_context import PromptPart
 from tests.fixtures.prompt_blocks import prompt_block_row
 from tests.fixtures.settings import user_settings_fixture
 
@@ -437,7 +438,7 @@ def test_wiki_listing_routes_to_the_user_session_prefix_not_the_trailing_runtime
     # tenant-shared segment would make that segment differ per user and cost
     # every tenant-level cache read.
     assert tenant_static_parts == []
-    assert user_session_parts == [listing]
+    assert [part.text for part in user_session_parts] == [listing]
     assert "available_wiki" not in PERSISTED_RUNTIME_USER_CONTEXT_BLOCK_KEYS
     assert host._build_persisted_runtime_user_context_blocks(request_context) == []
 
@@ -540,7 +541,7 @@ def test_sub_agent_session_context_routes_page_to_current_turn_and_keeps_user_me
 
     assert result is not None
     assert "<user_memory>\n- User prefers concise answers.\n</user_memory>" in result
-    assert host._build_persisted_runtime_user_context_blocks(request_context) == [
+    assert [part.text for part in host._build_persisted_runtime_user_context_blocks(request_context)] == [
         "<page_context>dashboard</page_context>",
     ]
 
@@ -1181,7 +1182,7 @@ def test_runtime_context_includes_page_when_present():
         )
     )
     assert len(context_blocks) == 1
-    assert "<page_context>dash</page_context>" in context_blocks[0]
+    assert "<page_context>dash</page_context>" in context_blocks[0].text
 
 
 def test_runtime_context_skips_page_when_absent():
@@ -1367,7 +1368,7 @@ class _CountingMixinHost(_MixinHost):
 
 class _RuntimeContextSentinelHost(_MixinHost):
     def _build_persisted_runtime_user_context_blocks(self, request_context):
-        return ["<user_context_sentinel>from user helper</user_context_sentinel>"]
+        return [PromptPart("page", "<user_context_sentinel>from user helper</user_context_sentinel>")]
 
 
 def _fresh_resolve(host_cls, messages, request_context):

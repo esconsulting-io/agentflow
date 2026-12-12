@@ -13,10 +13,9 @@ from uuid import UUID
 from agentflow.generated import models
 
 from ..._operations import (
-    OPERATION_128,
     OPERATION_129,
-    OPERATION_139,
-    OPERATION_349,
+    OPERATION_130,
+    OPERATION_140,
     OPERATION_350,
     OPERATION_351,
     OPERATION_352,
@@ -28,6 +27,7 @@ from ..._operations import (
     OPERATION_358,
     OPERATION_359,
     OPERATION_360,
+    OPERATION_361,
 )
 from ..._runtime.client.client import ClientCore
 from ...options import UNSET, RequestOptions
@@ -90,7 +90,7 @@ class IntegrationsResource:
         Call POST /api/v1/agents/{agent_id}/integrations/{entry_id}:add.
         """
         return self._core.execute(
-            OPERATION_128,
+            OPERATION_129,
             (agent_id, entry_id),
             body=body,
             media_type=media_type,
@@ -112,7 +112,7 @@ class IntegrationsResource:
         Call POST /api/v1/agents/{agent_id}/integrations/{entry_id}:retry.
         """
         return self._core.execute(
-            OPERATION_129,
+            OPERATION_130,
             (agent_id, entry_id),
             body=body,
             media_type=media_type,
@@ -134,7 +134,7 @@ class IntegrationsResource:
         Call POST /api/v1/agents/{agent_id}/mcp-servers/{server_id}:add.
         """
         return self._core.execute(
-            OPERATION_139,
+            OPERATION_140,
             (agent_id, server_id),
             options=options,
             response_media_type=response_media_type,
@@ -154,7 +154,7 @@ class IntegrationsResource:
         Call POST /api/v1/integration-actions/{request_id}/entries/{entry_id}/actions/retry.
         """
         return self._core.execute(
-            OPERATION_349,
+            OPERATION_350,
             (request_id, entry_id),
             body=body,
             media_type=media_type,
@@ -178,7 +178,7 @@ class IntegrationsResource:
         Call POST /api/v1/integration-actions/{request_id}/entries/{entry_id}/complete.
         """
         return self._core.execute(
-            OPERATION_350,
+            OPERATION_351,
             (request_id, entry_id),
             body=body,
             media_type=media_type,
@@ -199,7 +199,7 @@ class IntegrationsResource:
         Call POST /api/v1/integration-actions/{request_id}/stop.
         """
         return self._core.execute(
-            OPERATION_351,
+            OPERATION_352,
             (request_id,),
             body=body,
             media_type=media_type,
@@ -217,7 +217,7 @@ class IntegrationsResource:
         Call GET /api/v1/integrations.
         """
         return self._core.execute(
-            OPERATION_352,
+            OPERATION_353,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -235,7 +235,7 @@ class IntegrationsResource:
         Call POST /api/v1/integrations.
         """
         return self._core.execute(
-            OPERATION_353,
+            OPERATION_354,
             (),
             body=body,
             media_type=media_type,
@@ -254,7 +254,7 @@ class IntegrationsResource:
         Call DELETE /api/v1/integrations/{integration_id}.
         """
         return self._core.execute(
-            OPERATION_354,
+            OPERATION_355,
             (integration_id,),
             options=options,
             response_media_type=response_media_type,
@@ -271,7 +271,7 @@ class IntegrationsResource:
         Call GET /api/v1/integrations/{integration_id}.
         """
         return self._core.execute(
-            OPERATION_355,
+            OPERATION_356,
             (integration_id,),
             options=options,
             response_media_type=response_media_type,
@@ -290,7 +290,7 @@ class IntegrationsResource:
         Call PATCH /api/v1/integrations/{integration_id}.
         """
         return self._core.execute(
-            OPERATION_356,
+            OPERATION_357,
             (integration_id,),
             body=body,
             media_type=media_type,
@@ -309,7 +309,7 @@ class IntegrationsResource:
         Call PUT /api/v1/integrations/{integration_id}.
         """
         return self._core.execute(
-            OPERATION_357,
+            OPERATION_358,
             (integration_id,),
             options=options,
             response_media_type=response_media_type,
@@ -326,7 +326,7 @@ class IntegrationsResource:
         Call POST /api/v1/integrations/{integration_id}/install.
         """
         return self._core.execute(
-            OPERATION_358,
+            OPERATION_359,
             (integration_id,),
             options=options,
             response_media_type=response_media_type,
@@ -345,7 +345,7 @@ class IntegrationsResource:
         Call PUT /api/v1/integrations/{integration_id}/operations.
         """
         return self._core.execute(
-            OPERATION_359,
+            OPERATION_360,
             (integration_id,),
             body=body,
             media_type=media_type,
@@ -364,7 +364,7 @@ class IntegrationsResource:
         Call POST /api/v1/integrations/{integration_id}/test.
         """
         return self._core.execute(
-            OPERATION_360,
+            OPERATION_361,
             (integration_id,),
             options=options,
             response_media_type=response_media_type,
@@ -397,7 +397,7 @@ class IntegrationsWithResponse:
         Call POST /api/v1/agents/{agent_id}/integrations/{entry_id}:add.
         """
         return self._core.execute(
-            OPERATION_128,
+            OPERATION_129,
             (agent_id, entry_id),
             body=body,
             media_type=media_type,
@@ -421,7 +421,7 @@ class IntegrationsWithResponse:
         Call POST /api/v1/agents/{agent_id}/integrations/{entry_id}:retry.
         """
         return self._core.execute(
-            OPERATION_129,
+            OPERATION_130,
             (agent_id, entry_id),
             body=body,
             media_type=media_type,
@@ -443,7 +443,7 @@ class IntegrationsWithResponse:
         Call POST /api/v1/agents/{agent_id}/mcp-servers/{server_id}:add.
         """
         return self._core.execute(
-            OPERATION_139,
+            OPERATION_140,
             (agent_id, server_id),
             options=options,
             response_media_type=response_media_type,
@@ -465,7 +465,7 @@ class IntegrationsWithResponse:
         Call POST /api/v1/integration-actions/{request_id}/entries/{entry_id}/actions/retry.
         """
         return self._core.execute(
-            OPERATION_349,
+            OPERATION_350,
             (request_id, entry_id),
             body=body,
             media_type=media_type,
@@ -489,7 +489,7 @@ class IntegrationsWithResponse:
         Call POST /api/v1/integration-actions/{request_id}/entries/{entry_id}/complete.
         """
         return self._core.execute(
-            OPERATION_350,
+            OPERATION_351,
             (request_id, entry_id),
             body=body,
             media_type=media_type,
@@ -510,7 +510,7 @@ class IntegrationsWithResponse:
         Call POST /api/v1/integration-actions/{request_id}/stop.
         """
         return self._core.execute(
-            OPERATION_351,
+            OPERATION_352,
             (request_id,),
             body=body,
             media_type=media_type,
@@ -528,7 +528,7 @@ class IntegrationsWithResponse:
         Call GET /api/v1/integrations.
         """
         return self._core.execute(
-            OPERATION_352,
+            OPERATION_353,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -546,7 +546,7 @@ class IntegrationsWithResponse:
         Call POST /api/v1/integrations.
         """
         return self._core.execute(
-            OPERATION_353,
+            OPERATION_354,
             (),
             body=body,
             media_type=media_type,
@@ -565,7 +565,7 @@ class IntegrationsWithResponse:
         Call DELETE /api/v1/integrations/{integration_id}.
         """
         return self._core.execute(
-            OPERATION_354,
+            OPERATION_355,
             (integration_id,),
             options=options,
             response_media_type=response_media_type,
@@ -582,7 +582,7 @@ class IntegrationsWithResponse:
         Call GET /api/v1/integrations/{integration_id}.
         """
         return self._core.execute(
-            OPERATION_355,
+            OPERATION_356,
             (integration_id,),
             options=options,
             response_media_type=response_media_type,
@@ -603,7 +603,7 @@ class IntegrationsWithResponse:
         Call PATCH /api/v1/integrations/{integration_id}.
         """
         return self._core.execute(
-            OPERATION_356,
+            OPERATION_357,
             (integration_id,),
             body=body,
             media_type=media_type,
@@ -622,7 +622,7 @@ class IntegrationsWithResponse:
         Call PUT /api/v1/integrations/{integration_id}.
         """
         return self._core.execute(
-            OPERATION_357,
+            OPERATION_358,
             (integration_id,),
             options=options,
             response_media_type=response_media_type,
@@ -639,7 +639,7 @@ class IntegrationsWithResponse:
         Call POST /api/v1/integrations/{integration_id}/install.
         """
         return self._core.execute(
-            OPERATION_358,
+            OPERATION_359,
             (integration_id,),
             options=options,
             response_media_type=response_media_type,
@@ -660,7 +660,7 @@ class IntegrationsWithResponse:
         Call PUT /api/v1/integrations/{integration_id}/operations.
         """
         return self._core.execute(
-            OPERATION_359,
+            OPERATION_360,
             (integration_id,),
             body=body,
             media_type=media_type,
@@ -679,7 +679,7 @@ class IntegrationsWithResponse:
         Call POST /api/v1/integrations/{integration_id}/test.
         """
         return self._core.execute(
-            OPERATION_360,
+            OPERATION_361,
             (integration_id,),
             options=options,
             response_media_type=response_media_type,
@@ -710,7 +710,7 @@ class IntegrationsWithRawResponse:
         Call POST /api/v1/agents/{agent_id}/integrations/{entry_id}:add.
         """
         return self._core.execute_raw(
-            OPERATION_128,
+            OPERATION_129,
             (agent_id, entry_id),
             body=body,
             media_type=media_type,
@@ -732,7 +732,7 @@ class IntegrationsWithRawResponse:
         Call POST /api/v1/agents/{agent_id}/integrations/{entry_id}:retry.
         """
         return self._core.execute_raw(
-            OPERATION_129,
+            OPERATION_130,
             (agent_id, entry_id),
             body=body,
             media_type=media_type,
@@ -752,7 +752,7 @@ class IntegrationsWithRawResponse:
         Call POST /api/v1/agents/{agent_id}/mcp-servers/{server_id}:add.
         """
         return self._core.execute_raw(
-            OPERATION_139,
+            OPERATION_140,
             (agent_id, server_id),
             options=options,
             response_media_type=response_media_type,
@@ -772,7 +772,7 @@ class IntegrationsWithRawResponse:
         Call POST /api/v1/integration-actions/{request_id}/entries/{entry_id}/actions/retry.
         """
         return self._core.execute_raw(
-            OPERATION_349,
+            OPERATION_350,
             (request_id, entry_id),
             body=body,
             media_type=media_type,
@@ -794,7 +794,7 @@ class IntegrationsWithRawResponse:
         Call POST /api/v1/integration-actions/{request_id}/entries/{entry_id}/complete.
         """
         return self._core.execute_raw(
-            OPERATION_350,
+            OPERATION_351,
             (request_id, entry_id),
             body=body,
             media_type=media_type,
@@ -815,7 +815,7 @@ class IntegrationsWithRawResponse:
         Call POST /api/v1/integration-actions/{request_id}/stop.
         """
         return self._core.execute_raw(
-            OPERATION_351,
+            OPERATION_352,
             (request_id,),
             body=body,
             media_type=media_type,
@@ -833,7 +833,7 @@ class IntegrationsWithRawResponse:
         Call GET /api/v1/integrations.
         """
         return self._core.execute_raw(
-            OPERATION_352,
+            OPERATION_353,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -851,7 +851,7 @@ class IntegrationsWithRawResponse:
         Call POST /api/v1/integrations.
         """
         return self._core.execute_raw(
-            OPERATION_353,
+            OPERATION_354,
             (),
             body=body,
             media_type=media_type,
@@ -870,7 +870,7 @@ class IntegrationsWithRawResponse:
         Call DELETE /api/v1/integrations/{integration_id}.
         """
         return self._core.execute_raw(
-            OPERATION_354,
+            OPERATION_355,
             (integration_id,),
             options=options,
             response_media_type=response_media_type,
@@ -887,7 +887,7 @@ class IntegrationsWithRawResponse:
         Call GET /api/v1/integrations/{integration_id}.
         """
         return self._core.execute_raw(
-            OPERATION_355,
+            OPERATION_356,
             (integration_id,),
             options=options,
             response_media_type=response_media_type,
@@ -906,7 +906,7 @@ class IntegrationsWithRawResponse:
         Call PATCH /api/v1/integrations/{integration_id}.
         """
         return self._core.execute_raw(
-            OPERATION_356,
+            OPERATION_357,
             (integration_id,),
             body=body,
             media_type=media_type,
@@ -925,7 +925,7 @@ class IntegrationsWithRawResponse:
         Call PUT /api/v1/integrations/{integration_id}.
         """
         return self._core.execute_raw(
-            OPERATION_357,
+            OPERATION_358,
             (integration_id,),
             options=options,
             response_media_type=response_media_type,
@@ -942,7 +942,7 @@ class IntegrationsWithRawResponse:
         Call POST /api/v1/integrations/{integration_id}/install.
         """
         return self._core.execute_raw(
-            OPERATION_358,
+            OPERATION_359,
             (integration_id,),
             options=options,
             response_media_type=response_media_type,
@@ -961,7 +961,7 @@ class IntegrationsWithRawResponse:
         Call PUT /api/v1/integrations/{integration_id}/operations.
         """
         return self._core.execute_raw(
-            OPERATION_359,
+            OPERATION_360,
             (integration_id,),
             body=body,
             media_type=media_type,
@@ -980,7 +980,7 @@ class IntegrationsWithRawResponse:
         Call POST /api/v1/integrations/{integration_id}/test.
         """
         return self._core.execute_raw(
-            OPERATION_360,
+            OPERATION_361,
             (integration_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1011,7 +1011,7 @@ class IntegrationsWithStreamingResponse:
         Call POST /api/v1/agents/{agent_id}/integrations/{entry_id}:add.
         """
         return self._core.stream(
-            OPERATION_128,
+            OPERATION_129,
             (agent_id, entry_id),
             body=body,
             media_type=media_type,
@@ -1033,7 +1033,7 @@ class IntegrationsWithStreamingResponse:
         Call POST /api/v1/agents/{agent_id}/integrations/{entry_id}:retry.
         """
         return self._core.stream(
-            OPERATION_129,
+            OPERATION_130,
             (agent_id, entry_id),
             body=body,
             media_type=media_type,
@@ -1053,7 +1053,7 @@ class IntegrationsWithStreamingResponse:
         Call POST /api/v1/agents/{agent_id}/mcp-servers/{server_id}:add.
         """
         return self._core.stream(
-            OPERATION_139,
+            OPERATION_140,
             (agent_id, server_id),
             options=options,
             response_media_type=response_media_type,
@@ -1073,7 +1073,7 @@ class IntegrationsWithStreamingResponse:
         Call POST /api/v1/integration-actions/{request_id}/entries/{entry_id}/actions/retry.
         """
         return self._core.stream(
-            OPERATION_349,
+            OPERATION_350,
             (request_id, entry_id),
             body=body,
             media_type=media_type,
@@ -1095,7 +1095,7 @@ class IntegrationsWithStreamingResponse:
         Call POST /api/v1/integration-actions/{request_id}/entries/{entry_id}/complete.
         """
         return self._core.stream(
-            OPERATION_350,
+            OPERATION_351,
             (request_id, entry_id),
             body=body,
             media_type=media_type,
@@ -1116,7 +1116,7 @@ class IntegrationsWithStreamingResponse:
         Call POST /api/v1/integration-actions/{request_id}/stop.
         """
         return self._core.stream(
-            OPERATION_351,
+            OPERATION_352,
             (request_id,),
             body=body,
             media_type=media_type,
@@ -1134,7 +1134,7 @@ class IntegrationsWithStreamingResponse:
         Call GET /api/v1/integrations.
         """
         return self._core.stream(
-            OPERATION_352,
+            OPERATION_353,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -1152,7 +1152,7 @@ class IntegrationsWithStreamingResponse:
         Call POST /api/v1/integrations.
         """
         return self._core.stream(
-            OPERATION_353,
+            OPERATION_354,
             (),
             body=body,
             media_type=media_type,
@@ -1171,7 +1171,7 @@ class IntegrationsWithStreamingResponse:
         Call DELETE /api/v1/integrations/{integration_id}.
         """
         return self._core.stream(
-            OPERATION_354,
+            OPERATION_355,
             (integration_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1188,7 +1188,7 @@ class IntegrationsWithStreamingResponse:
         Call GET /api/v1/integrations/{integration_id}.
         """
         return self._core.stream(
-            OPERATION_355,
+            OPERATION_356,
             (integration_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1207,7 +1207,7 @@ class IntegrationsWithStreamingResponse:
         Call PATCH /api/v1/integrations/{integration_id}.
         """
         return self._core.stream(
-            OPERATION_356,
+            OPERATION_357,
             (integration_id,),
             body=body,
             media_type=media_type,
@@ -1226,7 +1226,7 @@ class IntegrationsWithStreamingResponse:
         Call PUT /api/v1/integrations/{integration_id}.
         """
         return self._core.stream(
-            OPERATION_357,
+            OPERATION_358,
             (integration_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1243,7 +1243,7 @@ class IntegrationsWithStreamingResponse:
         Call POST /api/v1/integrations/{integration_id}/install.
         """
         return self._core.stream(
-            OPERATION_358,
+            OPERATION_359,
             (integration_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1262,7 +1262,7 @@ class IntegrationsWithStreamingResponse:
         Call PUT /api/v1/integrations/{integration_id}/operations.
         """
         return self._core.stream(
-            OPERATION_359,
+            OPERATION_360,
             (integration_id,),
             body=body,
             media_type=media_type,
@@ -1281,7 +1281,7 @@ class IntegrationsWithStreamingResponse:
         Call POST /api/v1/integrations/{integration_id}/test.
         """
         return self._core.stream(
-            OPERATION_360,
+            OPERATION_361,
             (integration_id,),
             options=options,
             response_media_type=response_media_type,

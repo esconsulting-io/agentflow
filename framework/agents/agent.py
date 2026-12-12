@@ -38,6 +38,7 @@ from framework.agents._models import (
 )
 from framework.agents._prompt_mixin import PromptMixin
 from framework.agents._turn_budget_note import append_turn_budget_note, remove_turn_budget_note
+from framework.agents._turn_tools_mixin import TurnToolsMixin
 from framework.agents.context_window import fit_attachment_context
 from framework.agents.conversation_memory import (
     ConversationMemoryManager,
@@ -105,7 +106,6 @@ from framework.context.tool_context import (
     set_agent_id,
     set_agent_name,
     set_runtime_resources,
-    set_tools,
 )
 from framework.context_usage import attach_context_usage_snapshot, build_context_usage_snapshot
 from framework.database.base import WORKFLOW_CHAT_ORIGIN_TYPE, ArtifactData, ConversationPartData
@@ -142,11 +142,7 @@ from framework.guardrails.response_remediation import (
 )
 from framework.guardrails.review import guardrail_replacement_metadata
 from framework.knowledge.catalog import KnowledgeBaseCatalogEntry, list_knowledge_bases
-from framework.knowledge.retrieval_mode import (
-    KB_RETRIEVAL_TOOL_NAMES,
-    resolve_retrieval_mode,
-    validate_retrieval_tool_access,
-)
+from framework.knowledge.retrieval_mode import KB_RETRIEVAL_TOOL_NAMES, resolve_retrieval_mode
 from framework.knowledge.scope_policy import runtime_principal_can_read_knowledge_base
 from framework.llm.litellm_service import (
     _TRACE_DIAGNOSTIC_CHANNEL_KEY,
@@ -250,7 +246,7 @@ from framework.services.tenant_llm_service import ResolvedTenantModel, resolve_t
 from framework.skills import Skill
 from framework.skills.runtime import list_runtime_skills
 from framework.streaming.artifact_middleware import ArtifactMiddleware
-from framework.tools.catalog import ARTIFACT_CREATOR_TOOL_NAME, MCP_RESOURCE_TOOL_NAMES
+from framework.tools.catalog import MCP_RESOURCE_TOOL_NAMES
 from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE, ToolProgress, get_live_stream_content_type
 from framework.tools.tool import (
     TOOL_RUNTIME_VISIBILITY_DIRECT_ONLY,
@@ -838,7 +834,7 @@ class AgentDefinition:
     admin_only: bool
 
 
-class Agent(PromptMixin, Executable):
+class Agent(PromptMixin, TurnToolsMixin, Executable):
     """
     Agent with tool management, sub-agent delegation, and LLM conversation.
 
@@ -4177,73 +4173,21 @@ class Agent(PromptMixin, Executable):
             "Prepare request context",
             result=request_context_result,
         ):
-            # A delegated run inherits its parent's bound composition; this run
-            # binds its own once its exact callable catalog is known.
-            set_runtime_resources(None)
             # Resolve the catalog once. ``prepare_request_context`` returns a
             # copy of this runtime context and only rewrites prompt-block state;
             # the two fields the runtime tool filter reads --
             # ``eval_environment`` and ``goal_mode_active`` -- round-trip through
             # ``RuntimeContext.copy()`` unchanged, so re-resolving afterwards
             # reproduced this exact list over the full catalog every turn.
-            cached_tools = self._resolve_selected_tool_definitions(selected_tools, request_context=request_context)
-            validate_retrieval_tool_access(
-                retrieval_mode,
-                request_context.knowledge_bases,
-                self._tool_names_from_definitions(cached_tools),
+            turn_tools = await self.resolve_turn_tools(
+                selected_tools,
+                request_context=request_context,
+                response_format=response_format,
+                retrieval_mode=retrieval_mode,
             )
-            visible_mcp_tool_names = await self._resolve_user_visible_mcp_tool_names(
-                cached_tools,
-                user_id=get_user_id(),
-            )
-            from framework.mcp.runtime_tool import McpTool
-
-            cached_tools = self._filter_mcp_tool_definitions_by_name(
-                cached_tools,
-                visible_mcp_tool_names=visible_mcp_tool_names,
-            )
-            if not any(
-                isinstance(self.tool_manager.get_tool(name), McpTool)
-                for name in self._tool_names_from_definitions(cached_tools)
-            ):
-                cached_tools = [
-                    definition
-                    for definition in cached_tools
-                    if not self._tool_names_from_definitions([definition]).intersection(set(MCP_RESOURCE_TOOL_NAMES))
-                ]
-            allowed_tool_names = self._tool_names_from_definitions(cached_tools)
-            allowed_artifact_types = await self.bind_runtime_artifact_types(
-                request_context,
-                tool_names=frozenset(allowed_tool_names),
-                omit_unavailable_producers=selected_tools is None,
-            )
+            cached_tools, allowed_tool_names = turn_tools.definitions, turn_tools.names
+            allowed_artifact_types = turn_tools.artifact_types
             request_context_result["artifact_type_count"] = len(allowed_artifact_types)
-            # Structured output bypasses inline artifact tags, so a run that may author artifacts and made no
-            # explicit tool selection is offered create_artifact as its only creation path.
-            if (
-                selected_tools is None
-                and allowed_artifact_types
-                and self._structured_output(response_format)
-                and ARTIFACT_CREATOR_TOOL_NAME not in allowed_tool_names
-                and self._run_tool_candidates
-                and ARTIFACT_CREATOR_TOOL_NAME in self._run_tool_candidates
-            ):
-                cached_tools = [
-                    *cached_tools,
-                    *self.tool_manager.get_filtered_tool_definitions(tool_filter=[ARTIFACT_CREATOR_TOOL_NAME]),
-                ]
-                allowed_tool_names = self._tool_names_from_definitions(cached_tools)
-            runtime_resources = get_runtime_resources()
-            if runtime_resources is not None and runtime_resources.unavailable_tool_names:
-                cached_tools = [
-                    definition
-                    for definition in cached_tools
-                    if not self._tool_names_from_definitions([definition]).intersection(
-                        runtime_resources.unavailable_tool_names
-                    )
-                ]
-                allowed_tool_names = self._tool_names_from_definitions(cached_tools)
-            set_tools(allowed_tool_names)
             request_context = await self.prepare_request_context(request_context, context)
             context.budget_context = request_context.budget_context
             request_context_result["context_blocks_injected"] = request_context.context_blocks_injected

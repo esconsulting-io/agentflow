@@ -13,10 +13,9 @@ from uuid import UUID
 from agentflow.generated import models
 
 from ..._operations import (
-    OPERATION_148,
     OPERATION_149,
     OPERATION_150,
-    OPERATION_477,
+    OPERATION_151,
     OPERATION_478,
     OPERATION_479,
     OPERATION_480,
@@ -33,6 +32,7 @@ from ..._operations import (
     OPERATION_491,
     OPERATION_492,
     OPERATION_493,
+    OPERATION_494,
 )
 from ..._runtime.client.client import AsyncClientCore
 from ...options import UNSET, RequestOptions
@@ -98,7 +98,7 @@ class AsyncSkillsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_148,
+                OPERATION_149,
                 (agent_id, include_unavailable, limit),
                 options=options,
                 response_media_type=response_media_type,
@@ -117,7 +117,7 @@ class AsyncSkillsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_149,
+                OPERATION_150,
                 (agent_id, skill_id),
                 options=options,
             )
@@ -136,7 +136,7 @@ class AsyncSkillsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_150,
+                OPERATION_151,
                 (agent_id, skill_id),
                 options=options,
                 response_media_type=response_media_type,
@@ -158,7 +158,7 @@ class AsyncSkillsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_477,
+                OPERATION_478,
                 (include_files, include_unavailable, name, limit),
                 options=options,
                 response_media_type=response_media_type,
@@ -178,7 +178,7 @@ class AsyncSkillsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_478,
+                OPERATION_479,
                 (),
                 body=body,
                 media_type=media_type,
@@ -200,7 +200,7 @@ class AsyncSkillsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_479,
+                OPERATION_480,
                 (draft_id, request_id),
                 options=options,
                 response_media_type=response_media_type,
@@ -221,7 +221,7 @@ class AsyncSkillsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_480,
+                OPERATION_481,
                 (draft_id,),
                 body=body,
                 media_type=media_type,
@@ -243,7 +243,7 @@ class AsyncSkillsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_481,
+                OPERATION_482,
                 (),
                 body=body,
                 media_type=media_type,
@@ -265,7 +265,7 @@ class AsyncSkillsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_482,
+                OPERATION_483,
                 (),
                 body=body,
                 media_type=media_type,
@@ -287,7 +287,7 @@ class AsyncSkillsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_483,
+                OPERATION_484,
                 (),
                 body=body,
                 media_type=media_type,
@@ -307,7 +307,7 @@ class AsyncSkillsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_484,
+                OPERATION_485,
                 (skill_id,),
                 options=options,
             )
@@ -325,7 +325,7 @@ class AsyncSkillsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_485,
+                OPERATION_486,
                 (skill_id,),
                 options=options,
                 response_media_type=response_media_type,
@@ -346,7 +346,7 @@ class AsyncSkillsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_486,
+                OPERATION_487,
                 (skill_id,),
                 body=body,
                 media_type=media_type,
@@ -367,7 +367,7 @@ class AsyncSkillsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_487,
+                OPERATION_488,
                 (skill_id,),
                 options=options,
                 response_media_type=response_media_type,
@@ -387,7 +387,7 @@ class AsyncSkillsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_488,
+                OPERATION_489,
                 (skill_id, file_path),
                 options=options,
                 response_media_type=response_media_type,
@@ -408,7 +408,7 @@ class AsyncSkillsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_489,
+                OPERATION_490,
                 (skill_id,),
                 body=body,
                 media_type=media_type,
@@ -431,7 +431,7 @@ class AsyncSkillsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_490,
+                OPERATION_491,
                 (skill_id, before_revision, limit),
                 options=options,
                 response_media_type=response_media_type,
@@ -451,7 +451,7 @@ class AsyncSkillsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_491,
+                OPERATION_492,
                 (skill_id, revision),
                 options=options,
                 response_media_type=response_media_type,
@@ -471,7 +471,7 @@ class AsyncSkillsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_492,
+                OPERATION_493,
                 (skill_id, revision),
                 options=options,
                 response_media_type=response_media_type,
@@ -493,7 +493,7 @@ class AsyncSkillsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_493,
+                OPERATION_494,
                 (skill_id, revision),
                 body=body,
                 media_type=media_type,
@@ -524,7 +524,7 @@ class AsyncSkillsWithResponse:
         Call GET /api/v1/agents/{agent_id}/skills.
         """
         return await self._core.execute(
-            OPERATION_148,
+            OPERATION_149,
             (agent_id, include_unavailable, limit),
             options=options,
             response_media_type=response_media_type,
@@ -541,7 +541,7 @@ class AsyncSkillsWithResponse:
         Call DELETE /api/v1/agents/{agent_id}/skills/{skill_id}.
         """
         return await self._core.execute(
-            OPERATION_149,
+            OPERATION_150,
             (agent_id, skill_id),
             options=options,
         )
@@ -558,7 +558,7 @@ class AsyncSkillsWithResponse:
         Call PUT /api/v1/agents/{agent_id}/skills/{skill_id}.
         """
         return await self._core.execute(
-            OPERATION_150,
+            OPERATION_151,
             (agent_id, skill_id),
             options=options,
             response_media_type=response_media_type,
@@ -578,7 +578,7 @@ class AsyncSkillsWithResponse:
         Call GET /api/v1/skills.
         """
         return await self._core.execute(
-            OPERATION_477,
+            OPERATION_478,
             (include_files, include_unavailable, name, limit),
             options=options,
             response_media_type=response_media_type,
@@ -596,7 +596,7 @@ class AsyncSkillsWithResponse:
         Call POST /api/v1/skills.
         """
         return await self._core.execute(
-            OPERATION_478,
+            OPERATION_479,
             (),
             body=body,
             media_type=media_type,
@@ -616,7 +616,7 @@ class AsyncSkillsWithResponse:
         Call GET /api/v1/skills/drafts/{draft_id}/preview.
         """
         return await self._core.execute(
-            OPERATION_479,
+            OPERATION_480,
             (draft_id, request_id),
             options=options,
             response_media_type=response_media_type,
@@ -635,7 +635,7 @@ class AsyncSkillsWithResponse:
         Call POST /api/v1/skills/drafts/{draft_id}/preview.
         """
         return await self._core.execute(
-            OPERATION_480,
+            OPERATION_481,
             (draft_id,),
             body=body,
             media_type=media_type,
@@ -655,7 +655,7 @@ class AsyncSkillsWithResponse:
         Call POST /api/v1/skills/from-draft.
         """
         return await self._core.execute(
-            OPERATION_481,
+            OPERATION_482,
             (),
             body=body,
             media_type=media_type,
@@ -675,7 +675,7 @@ class AsyncSkillsWithResponse:
         Call POST /api/v1/skills/preview.
         """
         return await self._core.execute(
-            OPERATION_482,
+            OPERATION_483,
             (),
             body=body,
             media_type=media_type,
@@ -695,7 +695,7 @@ class AsyncSkillsWithResponse:
         Call POST /api/v1/skills/review.
         """
         return await self._core.execute(
-            OPERATION_483,
+            OPERATION_484,
             (),
             body=body,
             media_type=media_type,
@@ -713,7 +713,7 @@ class AsyncSkillsWithResponse:
         Call DELETE /api/v1/skills/{skill_id}.
         """
         return await self._core.execute(
-            OPERATION_484,
+            OPERATION_485,
             (skill_id,),
             options=options,
         )
@@ -729,7 +729,7 @@ class AsyncSkillsWithResponse:
         Call GET /api/v1/skills/{skill_id}.
         """
         return await self._core.execute(
-            OPERATION_485,
+            OPERATION_486,
             (skill_id,),
             options=options,
             response_media_type=response_media_type,
@@ -748,7 +748,7 @@ class AsyncSkillsWithResponse:
         Call PATCH /api/v1/skills/{skill_id}.
         """
         return await self._core.execute(
-            OPERATION_486,
+            OPERATION_487,
             (skill_id,),
             body=body,
             media_type=media_type,
@@ -767,7 +767,7 @@ class AsyncSkillsWithResponse:
         Call GET /api/v1/skills/{skill_id}/export.
         """
         return await self._core.execute(
-            OPERATION_487,
+            OPERATION_488,
             (skill_id,),
             options=options,
             response_media_type=response_media_type,
@@ -785,7 +785,7 @@ class AsyncSkillsWithResponse:
         Call GET /api/v1/skills/{skill_id}/files/{file_path}.
         """
         return await self._core.execute(
-            OPERATION_488,
+            OPERATION_489,
             (skill_id, file_path),
             options=options,
             response_media_type=response_media_type,
@@ -804,7 +804,7 @@ class AsyncSkillsWithResponse:
         Call POST /api/v1/skills/{skill_id}/tool-grants/preview.
         """
         return await self._core.execute(
-            OPERATION_489,
+            OPERATION_490,
             (skill_id,),
             body=body,
             media_type=media_type,
@@ -825,7 +825,7 @@ class AsyncSkillsWithResponse:
         Call GET /api/v1/skills/{skill_id}/versions.
         """
         return await self._core.execute(
-            OPERATION_490,
+            OPERATION_491,
             (skill_id, before_revision, limit),
             options=options,
             response_media_type=response_media_type,
@@ -843,7 +843,7 @@ class AsyncSkillsWithResponse:
         Call GET /api/v1/skills/{skill_id}/versions/{revision}.
         """
         return await self._core.execute(
-            OPERATION_491,
+            OPERATION_492,
             (skill_id, revision),
             options=options,
             response_media_type=response_media_type,
@@ -863,7 +863,7 @@ class AsyncSkillsWithResponse:
         Call GET /api/v1/skills/{skill_id}/versions/{revision}/comparison.
         """
         return await self._core.execute(
-            OPERATION_492,
+            OPERATION_493,
             (skill_id, revision),
             options=options,
             response_media_type=response_media_type,
@@ -885,7 +885,7 @@ class AsyncSkillsWithResponse:
         Call POST /api/v1/skills/{skill_id}/versions/{revision}/restore.
         """
         return await self._core.execute(
-            OPERATION_493,
+            OPERATION_494,
             (skill_id, revision),
             body=body,
             media_type=media_type,
@@ -915,7 +915,7 @@ class AsyncSkillsWithRawResponse:
         Call GET /api/v1/agents/{agent_id}/skills.
         """
         return await self._core.execute_raw(
-            OPERATION_148,
+            OPERATION_149,
             (agent_id, include_unavailable, limit),
             options=options,
             response_media_type=response_media_type,
@@ -932,7 +932,7 @@ class AsyncSkillsWithRawResponse:
         Call DELETE /api/v1/agents/{agent_id}/skills/{skill_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_149,
+            OPERATION_150,
             (agent_id, skill_id),
             options=options,
         )
@@ -949,7 +949,7 @@ class AsyncSkillsWithRawResponse:
         Call PUT /api/v1/agents/{agent_id}/skills/{skill_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_150,
+            OPERATION_151,
             (agent_id, skill_id),
             options=options,
             response_media_type=response_media_type,
@@ -969,7 +969,7 @@ class AsyncSkillsWithRawResponse:
         Call GET /api/v1/skills.
         """
         return await self._core.execute_raw(
-            OPERATION_477,
+            OPERATION_478,
             (include_files, include_unavailable, name, limit),
             options=options,
             response_media_type=response_media_type,
@@ -987,7 +987,7 @@ class AsyncSkillsWithRawResponse:
         Call POST /api/v1/skills.
         """
         return await self._core.execute_raw(
-            OPERATION_478,
+            OPERATION_479,
             (),
             body=body,
             media_type=media_type,
@@ -1007,7 +1007,7 @@ class AsyncSkillsWithRawResponse:
         Call GET /api/v1/skills/drafts/{draft_id}/preview.
         """
         return await self._core.execute_raw(
-            OPERATION_479,
+            OPERATION_480,
             (draft_id, request_id),
             options=options,
             response_media_type=response_media_type,
@@ -1026,7 +1026,7 @@ class AsyncSkillsWithRawResponse:
         Call POST /api/v1/skills/drafts/{draft_id}/preview.
         """
         return await self._core.execute_raw(
-            OPERATION_480,
+            OPERATION_481,
             (draft_id,),
             body=body,
             media_type=media_type,
@@ -1046,7 +1046,7 @@ class AsyncSkillsWithRawResponse:
         Call POST /api/v1/skills/from-draft.
         """
         return await self._core.execute_raw(
-            OPERATION_481,
+            OPERATION_482,
             (),
             body=body,
             media_type=media_type,
@@ -1066,7 +1066,7 @@ class AsyncSkillsWithRawResponse:
         Call POST /api/v1/skills/preview.
         """
         return await self._core.execute_raw(
-            OPERATION_482,
+            OPERATION_483,
             (),
             body=body,
             media_type=media_type,
@@ -1086,7 +1086,7 @@ class AsyncSkillsWithRawResponse:
         Call POST /api/v1/skills/review.
         """
         return await self._core.execute_raw(
-            OPERATION_483,
+            OPERATION_484,
             (),
             body=body,
             media_type=media_type,
@@ -1104,7 +1104,7 @@ class AsyncSkillsWithRawResponse:
         Call DELETE /api/v1/skills/{skill_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_484,
+            OPERATION_485,
             (skill_id,),
             options=options,
         )
@@ -1120,7 +1120,7 @@ class AsyncSkillsWithRawResponse:
         Call GET /api/v1/skills/{skill_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_485,
+            OPERATION_486,
             (skill_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1139,7 +1139,7 @@ class AsyncSkillsWithRawResponse:
         Call PATCH /api/v1/skills/{skill_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_486,
+            OPERATION_487,
             (skill_id,),
             body=body,
             media_type=media_type,
@@ -1158,7 +1158,7 @@ class AsyncSkillsWithRawResponse:
         Call GET /api/v1/skills/{skill_id}/export.
         """
         return await self._core.execute_raw(
-            OPERATION_487,
+            OPERATION_488,
             (skill_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1176,7 +1176,7 @@ class AsyncSkillsWithRawResponse:
         Call GET /api/v1/skills/{skill_id}/files/{file_path}.
         """
         return await self._core.execute_raw(
-            OPERATION_488,
+            OPERATION_489,
             (skill_id, file_path),
             options=options,
             response_media_type=response_media_type,
@@ -1195,7 +1195,7 @@ class AsyncSkillsWithRawResponse:
         Call POST /api/v1/skills/{skill_id}/tool-grants/preview.
         """
         return await self._core.execute_raw(
-            OPERATION_489,
+            OPERATION_490,
             (skill_id,),
             body=body,
             media_type=media_type,
@@ -1216,7 +1216,7 @@ class AsyncSkillsWithRawResponse:
         Call GET /api/v1/skills/{skill_id}/versions.
         """
         return await self._core.execute_raw(
-            OPERATION_490,
+            OPERATION_491,
             (skill_id, before_revision, limit),
             options=options,
             response_media_type=response_media_type,
@@ -1234,7 +1234,7 @@ class AsyncSkillsWithRawResponse:
         Call GET /api/v1/skills/{skill_id}/versions/{revision}.
         """
         return await self._core.execute_raw(
-            OPERATION_491,
+            OPERATION_492,
             (skill_id, revision),
             options=options,
             response_media_type=response_media_type,
@@ -1252,7 +1252,7 @@ class AsyncSkillsWithRawResponse:
         Call GET /api/v1/skills/{skill_id}/versions/{revision}/comparison.
         """
         return await self._core.execute_raw(
-            OPERATION_492,
+            OPERATION_493,
             (skill_id, revision),
             options=options,
             response_media_type=response_media_type,
@@ -1272,7 +1272,7 @@ class AsyncSkillsWithRawResponse:
         Call POST /api/v1/skills/{skill_id}/versions/{revision}/restore.
         """
         return await self._core.execute_raw(
-            OPERATION_493,
+            OPERATION_494,
             (skill_id, revision),
             body=body,
             media_type=media_type,
@@ -1302,7 +1302,7 @@ class AsyncSkillsWithStreamingResponse:
         Call GET /api/v1/agents/{agent_id}/skills.
         """
         return self._core.stream(
-            OPERATION_148,
+            OPERATION_149,
             (agent_id, include_unavailable, limit),
             options=options,
             response_media_type=response_media_type,
@@ -1319,7 +1319,7 @@ class AsyncSkillsWithStreamingResponse:
         Call DELETE /api/v1/agents/{agent_id}/skills/{skill_id}.
         """
         return self._core.stream(
-            OPERATION_149,
+            OPERATION_150,
             (agent_id, skill_id),
             options=options,
         )
@@ -1336,7 +1336,7 @@ class AsyncSkillsWithStreamingResponse:
         Call PUT /api/v1/agents/{agent_id}/skills/{skill_id}.
         """
         return self._core.stream(
-            OPERATION_150,
+            OPERATION_151,
             (agent_id, skill_id),
             options=options,
             response_media_type=response_media_type,
@@ -1356,7 +1356,7 @@ class AsyncSkillsWithStreamingResponse:
         Call GET /api/v1/skills.
         """
         return self._core.stream(
-            OPERATION_477,
+            OPERATION_478,
             (include_files, include_unavailable, name, limit),
             options=options,
             response_media_type=response_media_type,
@@ -1374,7 +1374,7 @@ class AsyncSkillsWithStreamingResponse:
         Call POST /api/v1/skills.
         """
         return self._core.stream(
-            OPERATION_478,
+            OPERATION_479,
             (),
             body=body,
             media_type=media_type,
@@ -1394,7 +1394,7 @@ class AsyncSkillsWithStreamingResponse:
         Call GET /api/v1/skills/drafts/{draft_id}/preview.
         """
         return self._core.stream(
-            OPERATION_479,
+            OPERATION_480,
             (draft_id, request_id),
             options=options,
             response_media_type=response_media_type,
@@ -1413,7 +1413,7 @@ class AsyncSkillsWithStreamingResponse:
         Call POST /api/v1/skills/drafts/{draft_id}/preview.
         """
         return self._core.stream(
-            OPERATION_480,
+            OPERATION_481,
             (draft_id,),
             body=body,
             media_type=media_type,
@@ -1433,7 +1433,7 @@ class AsyncSkillsWithStreamingResponse:
         Call POST /api/v1/skills/from-draft.
         """
         return self._core.stream(
-            OPERATION_481,
+            OPERATION_482,
             (),
             body=body,
             media_type=media_type,
@@ -1453,7 +1453,7 @@ class AsyncSkillsWithStreamingResponse:
         Call POST /api/v1/skills/preview.
         """
         return self._core.stream(
-            OPERATION_482,
+            OPERATION_483,
             (),
             body=body,
             media_type=media_type,
@@ -1473,7 +1473,7 @@ class AsyncSkillsWithStreamingResponse:
         Call POST /api/v1/skills/review.
         """
         return self._core.stream(
-            OPERATION_483,
+            OPERATION_484,
             (),
             body=body,
             media_type=media_type,
@@ -1491,7 +1491,7 @@ class AsyncSkillsWithStreamingResponse:
         Call DELETE /api/v1/skills/{skill_id}.
         """
         return self._core.stream(
-            OPERATION_484,
+            OPERATION_485,
             (skill_id,),
             options=options,
         )
@@ -1507,7 +1507,7 @@ class AsyncSkillsWithStreamingResponse:
         Call GET /api/v1/skills/{skill_id}.
         """
         return self._core.stream(
-            OPERATION_485,
+            OPERATION_486,
             (skill_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1526,7 +1526,7 @@ class AsyncSkillsWithStreamingResponse:
         Call PATCH /api/v1/skills/{skill_id}.
         """
         return self._core.stream(
-            OPERATION_486,
+            OPERATION_487,
             (skill_id,),
             body=body,
             media_type=media_type,
@@ -1545,7 +1545,7 @@ class AsyncSkillsWithStreamingResponse:
         Call GET /api/v1/skills/{skill_id}/export.
         """
         return self._core.stream(
-            OPERATION_487,
+            OPERATION_488,
             (skill_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1563,7 +1563,7 @@ class AsyncSkillsWithStreamingResponse:
         Call GET /api/v1/skills/{skill_id}/files/{file_path}.
         """
         return self._core.stream(
-            OPERATION_488,
+            OPERATION_489,
             (skill_id, file_path),
             options=options,
             response_media_type=response_media_type,
@@ -1582,7 +1582,7 @@ class AsyncSkillsWithStreamingResponse:
         Call POST /api/v1/skills/{skill_id}/tool-grants/preview.
         """
         return self._core.stream(
-            OPERATION_489,
+            OPERATION_490,
             (skill_id,),
             body=body,
             media_type=media_type,
@@ -1603,7 +1603,7 @@ class AsyncSkillsWithStreamingResponse:
         Call GET /api/v1/skills/{skill_id}/versions.
         """
         return self._core.stream(
-            OPERATION_490,
+            OPERATION_491,
             (skill_id, before_revision, limit),
             options=options,
             response_media_type=response_media_type,
@@ -1621,7 +1621,7 @@ class AsyncSkillsWithStreamingResponse:
         Call GET /api/v1/skills/{skill_id}/versions/{revision}.
         """
         return self._core.stream(
-            OPERATION_491,
+            OPERATION_492,
             (skill_id, revision),
             options=options,
             response_media_type=response_media_type,
@@ -1639,7 +1639,7 @@ class AsyncSkillsWithStreamingResponse:
         Call GET /api/v1/skills/{skill_id}/versions/{revision}/comparison.
         """
         return self._core.stream(
-            OPERATION_492,
+            OPERATION_493,
             (skill_id, revision),
             options=options,
             response_media_type=response_media_type,
@@ -1659,7 +1659,7 @@ class AsyncSkillsWithStreamingResponse:
         Call POST /api/v1/skills/{skill_id}/versions/{revision}/restore.
         """
         return self._core.stream(
-            OPERATION_493,
+            OPERATION_494,
             (skill_id, revision),
             body=body,
             media_type=media_type,

@@ -2,6 +2,7 @@
   "default_max_checkouts": 1,
   "allowed": {
     "get_agent_api_v1_agents__agent_id__get": 3.0,
+    "get_agent_context_api_v1_agents__agent_id__context_get": 7.0,
     "get_agent_manifest_api_v1_agents__agent_id__manifest_get": 4.0,
     "get_artifact_type_api_v1_artifact_types__artifact_type_id__get": 2.0,
     "get_budget_api_v1_admin_budget_get": 2.0,

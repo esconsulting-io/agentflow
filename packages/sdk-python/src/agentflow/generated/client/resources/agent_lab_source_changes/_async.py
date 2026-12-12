@@ -11,7 +11,7 @@ from typing import Literal
 
 from agentflow.generated import models
 
-from ..._operations import OPERATION_133, OPERATION_134
+from ..._operations import OPERATION_134, OPERATION_135
 from ..._runtime.client.client import AsyncClientCore
 from ...options import RequestOptions
 from ...responses import AsyncRawResponse, Response
@@ -59,7 +59,7 @@ class AsyncAgentLabSourceChangesResource:
         """
         return (
             await self._core.execute(
-                OPERATION_133,
+                OPERATION_134,
                 (agent_id, change_id),
                 options=options,
                 response_media_type=response_media_type,
@@ -81,7 +81,7 @@ class AsyncAgentLabSourceChangesResource:
         """
         return (
             await self._core.execute(
-                OPERATION_134,
+                OPERATION_135,
                 (agent_id, change_id),
                 body=body,
                 media_type=media_type,
@@ -113,7 +113,7 @@ class AsyncAgentLabSourceChangesWithResponse:
         Call GET /api/v1/agents/{agent_id}/lab-source-changes/{change_id}.
         """
         return await self._core.execute(
-            OPERATION_133,
+            OPERATION_134,
             (agent_id, change_id),
             options=options,
             response_media_type=response_media_type,
@@ -135,7 +135,7 @@ class AsyncAgentLabSourceChangesWithResponse:
         Call POST /api/v1/agents/{agent_id}/lab-source-changes/{change_id}/rollback.
         """
         return await self._core.execute(
-            OPERATION_134,
+            OPERATION_135,
             (agent_id, change_id),
             body=body,
             media_type=media_type,
@@ -164,7 +164,7 @@ class AsyncAgentLabSourceChangesWithRawResponse:
         Call GET /api/v1/agents/{agent_id}/lab-source-changes/{change_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_133,
+            OPERATION_134,
             (agent_id, change_id),
             options=options,
             response_media_type=response_media_type,
@@ -184,7 +184,7 @@ class AsyncAgentLabSourceChangesWithRawResponse:
         Call POST /api/v1/agents/{agent_id}/lab-source-changes/{change_id}/rollback.
         """
         return await self._core.execute_raw(
-            OPERATION_134,
+            OPERATION_135,
             (agent_id, change_id),
             body=body,
             media_type=media_type,
@@ -213,7 +213,7 @@ class AsyncAgentLabSourceChangesWithStreamingResponse:
         Call GET /api/v1/agents/{agent_id}/lab-source-changes/{change_id}.
         """
         return self._core.stream(
-            OPERATION_133,
+            OPERATION_134,
             (agent_id, change_id),
             options=options,
             response_media_type=response_media_type,
@@ -233,7 +233,7 @@ class AsyncAgentLabSourceChangesWithStreamingResponse:
         Call POST /api/v1/agents/{agent_id}/lab-source-changes/{change_id}/rollback.
         """
         return self._core.stream(
-            OPERATION_134,
+            OPERATION_135,
             (agent_id, change_id),
             body=body,
             media_type=media_type,

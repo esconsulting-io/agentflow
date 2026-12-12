@@ -495,7 +495,11 @@ async def _invalidate_runtime_caches(*agent_ids: str) -> None:
 
 
 async def _catalog(
-    current_user: AuthenticatedPrincipal, *, include_unavailable: bool, detail_agent_id: str | None = None
+    current_user: AuthenticatedPrincipal,
+    *,
+    include_unavailable: bool,
+    detail_agent_id: str | None = None,
+    session: DbSession | None = None,
 ) -> tuple[dict[str, tuple[Any, dict[str, Any]]], dict[str, list[str]]]:
     """Every agent the caller may see, by id, plus the active parent ids of each agent.
 
@@ -503,7 +507,7 @@ async def _catalog(
     disables.
     """
     registry = get_agent_registry()
-    entries = await list_agent_catalog(registry, detail_agent_id=detail_agent_id)
+    entries = await list_agent_catalog(registry, detail_agent_id=detail_agent_id, session=session)
     decisions = runtime_resource_decisions(current_user)
     catalog: dict[str, tuple[Any, dict[str, Any]]] = {}
     parents: dict[str, list[str]] = {}
@@ -525,9 +529,11 @@ def _resolved_llm_config(model_policy: TenantModelPolicy, llm_config: dict[str, 
     return resolved_agent_llm_config(model_policy, llm_config)
 
 
-async def tenant_model_policy(current_user: AuthenticatedPrincipal) -> TenantModelPolicy:
+async def tenant_model_policy(
+    current_user: AuthenticatedPrincipal, *, session: DbSession | None = None
+) -> TenantModelPolicy:
     """The caller's effective model policy: the tenant's, narrowed by the caller's runtime scope."""
-    policy = await get_tenant_llm_service().get_model_policy(current_user.tenant_name)
+    policy = await get_tenant_llm_service().get_model_policy(current_user.tenant_name, session=session)
     return merge_runtime_effective_model_policy(policy, current_user)
 
 
@@ -913,15 +919,14 @@ async def delete_agent(agent_id: AgentIdPath, current_user: CurrentUser) -> Resp
 async def _list_sub_agents(
     agent: Any, current_user: AuthenticatedPrincipal, include_unavailable: bool, session: DbSession
 ) -> list[AgentSummary]:
-    del session  # the catalog read owns its lease
-    catalog, parents = await _catalog(current_user, include_unavailable=include_unavailable)
+    catalog, parents = await _catalog(current_user, include_unavailable=include_unavailable, session=session)
     child_ids = sorted(child_id for child_id, parent_ids in parents.items() if agent.id in parent_ids)
     return _summaries(
         catalog,
         parents,
         child_ids,
         is_admin=await _is_admin(current_user),
-        model_policy=await tenant_model_policy(current_user),
+        model_policy=await tenant_model_policy(current_user, session=session),
     )
 
 
@@ -978,18 +983,15 @@ async def _require_assignment_reader(current_user: AuthenticatedPrincipal, inclu
     await _require_reader(current_user, include_unavailable)
 
 
-router.include_router(
-    agent_assignment_router(
-        AgentAssignmentSpec(
-            segment="sub-agents",
-            id_param="sub_agent_id",
-            id_type=AgentId,
-            response_model=AgentSummary,
-            authorize_read=_require_assignment_reader,
-            write_policy=authorize(TENANT_ADMIN, detail=_ADMIN_MESSAGE),
-            list_assigned=_list_sub_agents,
-            assign=_assign_sub_agent,
-            unassign=_unassign_sub_agent,
-        )
-    )
+SUB_AGENT_ASSIGNMENTS = AgentAssignmentSpec(
+    segment="sub-agents",
+    id_param="sub_agent_id",
+    id_type=AgentId,
+    response_model=AgentSummary,
+    authorize_read=_require_assignment_reader,
+    write_policy=authorize(TENANT_ADMIN, detail=_ADMIN_MESSAGE),
+    list_assigned=_list_sub_agents,
+    assign=_assign_sub_agent,
+    unassign=_unassign_sub_agent,
 )
+router.include_router(agent_assignment_router(SUB_AGENT_ASSIGNMENTS))

@@ -9,7 +9,7 @@ from contextlib import AbstractAsyncContextManager
 from functools import cached_property
 from typing import Literal
 
-from ..._operations import OPERATION_135
+from ..._operations import OPERATION_136
 from ..._runtime.client.client import AsyncClientCore
 from ...options import RequestOptions
 from ...responses import AsyncRawResponse, Response
@@ -51,7 +51,7 @@ class AsyncManifestsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_135,
+                OPERATION_136,
                 (agent_id,),
                 options=options,
                 response_media_type=response_media_type,
@@ -78,7 +78,7 @@ class AsyncManifestsWithResponse:
         Call GET /api/v1/agents/{agent_id}/manifest.
         """
         return await self._core.execute(
-            OPERATION_135,
+            OPERATION_136,
             (agent_id,),
             options=options,
             response_media_type=response_media_type,
@@ -104,7 +104,7 @@ class AsyncManifestsWithRawResponse:
         Call GET /api/v1/agents/{agent_id}/manifest.
         """
         return await self._core.execute_raw(
-            OPERATION_135,
+            OPERATION_136,
             (agent_id,),
             options=options,
             response_media_type=response_media_type,
@@ -130,7 +130,7 @@ class AsyncManifestsWithStreamingResponse:
         Call GET /api/v1/agents/{agent_id}/manifest.
         """
         return self._core.stream(
-            OPERATION_135,
+            OPERATION_136,
             (agent_id,),
             options=options,
             response_media_type=response_media_type,

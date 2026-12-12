@@ -21,6 +21,7 @@ from app.api_errors import ApiError, api_error_handler
 from app.asgi import app
 from app.endpoints import (
     agents as agents_endpoint,
+    artifact_types as artifact_types_endpoint,
     artifacts as artifacts_endpoint,
     evals as evals_endpoint,
     prompt_blocks as prompt_blocks_endpoint,
@@ -451,6 +452,8 @@ async def test_reads_every_allowlisted_route_in_process_without_locked_argument_
         "prompt_block_id": block_id,
         "skill_id": skill_id,
         "file_path": "notes.md",
+        "tool_id": (await ToolService.get_tool_by_name("launch_eval_run")).id,
+        "artifact_type_id": (await artifact_types_endpoint.list_artifact_types(improver))[0].id,
     }
     runtime = ApplicationEvalImprovement(app)
 
@@ -492,6 +495,40 @@ async def test_chat_reads_as_the_user_and_refuses_other_routes_and_tenants(impro
     assert "NOT_ALLOWED" in credentials
     assert "not_found" in foreign_read and foreign_run_id in foreign_read
     assert "cr_" in table
+    assert asked == []
+
+
+async def test_chat_reads_the_evaluated_agents_context_and_opens_an_available_item(improver):
+    """Fails if the improver cannot read the evaluated agent's context in chat or open an item it lists as available,
+    or if a locked argument value reaches it through either."""
+    await lock_budget(improver, LOCKED_BUDGET_SENTINEL)
+    agent_id = await evaluated_agent(improver, tools=("launch_eval_run",))
+    artifact_types = (
+        await ApplicationEvalImprovement(app).get(f"{API_PREFIX}/agents/{agent_id}/context", {}, improver)
+    )["available"]["artifact_types"]
+    available = artifact_types["items"][0]
+
+    results, asked = await chat(
+        improver,
+        [
+            (
+                "agentflow_get",
+                {
+                    "path": f"/api/v1/agents/{agent_id}/context",
+                    "fields": ["id", "prompt.blocks[].name", "tools[].name", "tools[].locked_arguments"],
+                },
+            ),
+            ("agentflow_get", {"path": artifact_types["route"].replace("{id}", available["id"])}),
+        ],
+    )
+
+    context, opened = (json.loads(result) for result in results)
+    assert context["id"] == agent_id
+    assert "soul" in [block["name"] for block in context["prompt"]["blocks"]]
+    launch = next(tool for tool in context["tools"] if tool["name"] == "launch_eval_run")
+    assert launch["locked_arguments"] == ["auto_approve_budget_usd"]
+    assert opened["id"] == available["id"] and "body" in opened
+    assert not any(LOCKED_BUDGET_SENTINEL in result for result in results)
     assert asked == []
 
 

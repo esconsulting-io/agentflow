@@ -15,9 +15,9 @@ from agentflow.generated import models
 from ..._operations import (
     OPERATION_99,
     OPERATION_100,
-    OPERATION_136,
     OPERATION_137,
     OPERATION_138,
+    OPERATION_139,
 )
 from ..._runtime.client.client import AsyncClientCore
 from ...options import UNSET, RequestOptions
@@ -103,7 +103,7 @@ class AsyncAgentMcpServerResource:
         """
         return (
             await self._core.execute(
-                OPERATION_136,
+                OPERATION_137,
                 (agent_id,),
                 options=options,
             )
@@ -121,7 +121,7 @@ class AsyncAgentMcpServerResource:
         """
         return (
             await self._core.execute(
-                OPERATION_137,
+                OPERATION_138,
                 (agent_id,),
                 options=options,
                 response_media_type=response_media_type,
@@ -142,7 +142,7 @@ class AsyncAgentMcpServerResource:
         """
         return (
             await self._core.execute(
-                OPERATION_138,
+                OPERATION_139,
                 (agent_id,),
                 body=body,
                 media_type=media_type,
@@ -204,7 +204,7 @@ class AsyncAgentMcpServerWithResponse:
         Call DELETE /api/v1/agents/{agent_id}/mcp-server.
         """
         return await self._core.execute(
-            OPERATION_136,
+            OPERATION_137,
             (agent_id,),
             options=options,
         )
@@ -220,7 +220,7 @@ class AsyncAgentMcpServerWithResponse:
         Call GET /api/v1/agents/{agent_id}/mcp-server.
         """
         return await self._core.execute(
-            OPERATION_137,
+            OPERATION_138,
             (agent_id,),
             options=options,
             response_media_type=response_media_type,
@@ -239,7 +239,7 @@ class AsyncAgentMcpServerWithResponse:
         Call PUT /api/v1/agents/{agent_id}/mcp-server.
         """
         return await self._core.execute(
-            OPERATION_138,
+            OPERATION_139,
             (agent_id,),
             body=body,
             media_type=media_type,
@@ -300,7 +300,7 @@ class AsyncAgentMcpServerWithRawResponse:
         Call DELETE /api/v1/agents/{agent_id}/mcp-server.
         """
         return await self._core.execute_raw(
-            OPERATION_136,
+            OPERATION_137,
             (agent_id,),
             options=options,
         )
@@ -316,7 +316,7 @@ class AsyncAgentMcpServerWithRawResponse:
         Call GET /api/v1/agents/{agent_id}/mcp-server.
         """
         return await self._core.execute_raw(
-            OPERATION_137,
+            OPERATION_138,
             (agent_id,),
             options=options,
             response_media_type=response_media_type,
@@ -335,7 +335,7 @@ class AsyncAgentMcpServerWithRawResponse:
         Call PUT /api/v1/agents/{agent_id}/mcp-server.
         """
         return await self._core.execute_raw(
-            OPERATION_138,
+            OPERATION_139,
             (agent_id,),
             body=body,
             media_type=media_type,
@@ -396,7 +396,7 @@ class AsyncAgentMcpServerWithStreamingResponse:
         Call DELETE /api/v1/agents/{agent_id}/mcp-server.
         """
         return self._core.stream(
-            OPERATION_136,
+            OPERATION_137,
             (agent_id,),
             options=options,
         )
@@ -412,7 +412,7 @@ class AsyncAgentMcpServerWithStreamingResponse:
         Call GET /api/v1/agents/{agent_id}/mcp-server.
         """
         return self._core.stream(
-            OPERATION_137,
+            OPERATION_138,
             (agent_id,),
             options=options,
             response_media_type=response_media_type,
@@ -431,7 +431,7 @@ class AsyncAgentMcpServerWithStreamingResponse:
         Call PUT /api/v1/agents/{agent_id}/mcp-server.
         """
         return self._core.stream(
-            OPERATION_138,
+            OPERATION_139,
             (agent_id,),
             body=body,
             media_type=media_type,

@@ -102,8 +102,8 @@ def _use_tenant_database(monkeypatch: pytest.MonkeyPatch, database: _TenantDatab
     """Serve ``database`` to the endpoint; its agent row is catalogued as ``agent``."""
 
     @asynccontextmanager
-    async def read_session(_db: object, *, agent_id: str) -> AsyncIterator[object]:
-        yield object()
+    async def read_session(_db: object, *, agent_id: str, session: object | None = None) -> AsyncIterator[object]:
+        yield object() if session is None else session
 
     monkeypatch.setattr(prompts_endpoint, "get_database", AsyncMock(return_value=database))
     monkeypatch.setattr(prompts_endpoint, "agent_metadata_read_session", read_session)
@@ -367,13 +367,14 @@ async def test_root_full_preview_wrapper_uses_selected_agent(monkeypatch: pytest
     rendered = ApiError(418, ErrorCode.PROMPT_PREVIEW_FAILED, "Preview reached the selected agent.")
     agent = _agent()
     agent.config.memory_policy = MemoryPolicy()
-    agent.bind_runtime_artifact_types = AsyncMock(side_effect=rendered)
+    agent.resolve_turn_tools = AsyncMock(side_effect=rendered)
     database = _TenantDatabase()
     _use_tenant_database(monkeypatch, database, _agent(name="CatalogAgent"))
     get_agent_by_id = AsyncMock(return_value=agent)
     monkeypatch.setattr(prompts_endpoint, "get_agent_by_id", get_agent_by_id)
     monkeypatch.setattr(prompts_endpoint, "load_user_settings", AsyncMock(return_value=user_settings_fixture()))
     monkeypatch.setattr(prompts_endpoint, "bind_knowledge_base_scope_authority", AsyncMock())
+    monkeypatch.setattr(prompts_endpoint, "resolve_requested_agent_knowledge_base_scope", AsyncMock(return_value=None))
     monkeypatch.setattr(
         prompts_endpoint,
         "get_settings_service",
@@ -393,7 +394,7 @@ async def test_root_full_preview_wrapper_uses_selected_agent(monkeypatch: pytest
     assert exc_info.value is rendered
     database.get_agent.assert_awaited_once_with("route-agent", session=None)
     get_agent_by_id.assert_awaited_once_with("route-agent")
-    agent.bind_runtime_artifact_types.assert_awaited_once()
+    agent.resolve_turn_tools.assert_awaited_once()
 
 
 async def test_prospective_preview_rejects_kb_outside_signed_scope_before_render_or_search(

@@ -12,7 +12,6 @@ from typing import Literal, overload
 from agentflow.generated import models
 
 from ..._operations import (
-    OPERATION_207,
     OPERATION_208,
     OPERATION_209,
     OPERATION_210,
@@ -22,6 +21,7 @@ from ..._operations import (
     OPERATION_214,
     OPERATION_215,
     OPERATION_216,
+    OPERATION_217,
 )
 from ..._runtime.client.client import AsyncClientCore
 from ...bodies import AsyncMultipartBody
@@ -81,7 +81,7 @@ class AsyncBatchesResource:
         """
         return (
             await self._core.execute(
-                OPERATION_207,
+                OPERATION_208,
                 (status, operation, offset, cursor, limit),
                 options=options,
                 response_media_type=response_media_type,
@@ -102,7 +102,7 @@ class AsyncBatchesResource:
         """
         return (
             await self._core.execute(
-                OPERATION_208,
+                OPERATION_209,
                 (Idempotency_Key,),
                 body=body,
                 media_type=media_type,
@@ -126,7 +126,7 @@ class AsyncBatchesResource:
         """
         return (
             await self._core.execute(
-                OPERATION_209,
+                OPERATION_210,
                 (conversation_id, offset, cursor, limit),
                 options=options,
                 response_media_type=response_media_type,
@@ -146,7 +146,7 @@ class AsyncBatchesResource:
         """
         return (
             await self._core.execute(
-                OPERATION_210,
+                OPERATION_211,
                 (),
                 body=body,
                 media_type=media_type,
@@ -166,7 +166,7 @@ class AsyncBatchesResource:
         """
         return (
             await self._core.execute(
-                OPERATION_211,
+                OPERATION_212,
                 (batch_id,),
                 options=options,
             )
@@ -184,7 +184,7 @@ class AsyncBatchesResource:
         """
         return (
             await self._core.execute(
-                OPERATION_212,
+                OPERATION_213,
                 (batch_id,),
                 options=options,
                 response_media_type=response_media_type,
@@ -203,7 +203,7 @@ class AsyncBatchesResource:
         """
         return (
             await self._core.execute(
-                OPERATION_213,
+                OPERATION_214,
                 (batch_id,),
                 options=options,
                 response_media_type=response_media_type,
@@ -276,7 +276,7 @@ class AsyncBatchesResource:
         """
         return (
             await self._core.execute(
-                OPERATION_214,
+                OPERATION_215,
                 (batch_id, format, offset, cursor, limit),
                 options=options,
                 response_media_type=response_media_type,
@@ -295,7 +295,7 @@ class AsyncBatchesResource:
         """
         return (
             await self._core.execute(
-                OPERATION_215,
+                OPERATION_216,
                 (batch_id,),
                 options=options,
                 response_media_type=response_media_type,
@@ -315,7 +315,7 @@ class AsyncBatchesResource:
         """
         return (
             await self._core.execute(
-                OPERATION_216,
+                OPERATION_217,
                 (batch_id, poll_interval),
                 options=options,
                 response_media_type=response_media_type,
@@ -346,7 +346,7 @@ class AsyncBatchesWithResponse:
         Call GET /api/v1/batches.
         """
         return await self._core.execute(
-            OPERATION_207,
+            OPERATION_208,
             (status, operation, offset, cursor, limit),
             options=options,
             response_media_type=response_media_type,
@@ -365,7 +365,7 @@ class AsyncBatchesWithResponse:
         Call POST /api/v1/batches.
         """
         return await self._core.execute(
-            OPERATION_208,
+            OPERATION_209,
             (Idempotency_Key,),
             body=body,
             media_type=media_type,
@@ -387,7 +387,7 @@ class AsyncBatchesWithResponse:
         Call GET /api/v1/batches/sub-agent-tasks.
         """
         return await self._core.execute(
-            OPERATION_209,
+            OPERATION_210,
             (conversation_id, offset, cursor, limit),
             options=options,
             response_media_type=response_media_type,
@@ -405,7 +405,7 @@ class AsyncBatchesWithResponse:
         Call POST /api/v1/batches/upload.
         """
         return await self._core.execute(
-            OPERATION_210,
+            OPERATION_211,
             (),
             body=body,
             media_type=media_type,
@@ -423,7 +423,7 @@ class AsyncBatchesWithResponse:
         Call DELETE /api/v1/batches/{batch_id}.
         """
         return await self._core.execute(
-            OPERATION_211,
+            OPERATION_212,
             (batch_id,),
             options=options,
         )
@@ -439,7 +439,7 @@ class AsyncBatchesWithResponse:
         Call GET /api/v1/batches/{batch_id}.
         """
         return await self._core.execute(
-            OPERATION_212,
+            OPERATION_213,
             (batch_id,),
             options=options,
             response_media_type=response_media_type,
@@ -456,7 +456,7 @@ class AsyncBatchesWithResponse:
         Call POST /api/v1/batches/{batch_id}/cancel.
         """
         return await self._core.execute(
-            OPERATION_213,
+            OPERATION_214,
             (batch_id,),
             options=options,
             response_media_type=response_media_type,
@@ -527,7 +527,7 @@ class AsyncBatchesWithResponse:
         Call GET /api/v1/batches/{batch_id}/output.
         """
         return await self._core.execute(
-            OPERATION_214,
+            OPERATION_215,
             (batch_id, format, offset, cursor, limit),
             options=options,
             response_media_type=response_media_type,
@@ -544,7 +544,7 @@ class AsyncBatchesWithResponse:
         Call POST /api/v1/batches/{batch_id}/retry-failed.
         """
         return await self._core.execute(
-            OPERATION_215,
+            OPERATION_216,
             (batch_id,),
             options=options,
             response_media_type=response_media_type,
@@ -562,7 +562,7 @@ class AsyncBatchesWithResponse:
         Call GET /api/v1/batches/{batch_id}/stream.
         """
         return await self._core.execute(
-            OPERATION_216,
+            OPERATION_217,
             (batch_id, poll_interval),
             options=options,
             response_media_type=response_media_type,
@@ -592,7 +592,7 @@ class AsyncBatchesWithRawResponse:
         Call GET /api/v1/batches.
         """
         return await self._core.execute_raw(
-            OPERATION_207,
+            OPERATION_208,
             (status, operation, offset, cursor, limit),
             options=options,
             response_media_type=response_media_type,
@@ -611,7 +611,7 @@ class AsyncBatchesWithRawResponse:
         Call POST /api/v1/batches.
         """
         return await self._core.execute_raw(
-            OPERATION_208,
+            OPERATION_209,
             (Idempotency_Key,),
             body=body,
             media_type=media_type,
@@ -633,7 +633,7 @@ class AsyncBatchesWithRawResponse:
         Call GET /api/v1/batches/sub-agent-tasks.
         """
         return await self._core.execute_raw(
-            OPERATION_209,
+            OPERATION_210,
             (conversation_id, offset, cursor, limit),
             options=options,
             response_media_type=response_media_type,
@@ -651,7 +651,7 @@ class AsyncBatchesWithRawResponse:
         Call POST /api/v1/batches/upload.
         """
         return await self._core.execute_raw(
-            OPERATION_210,
+            OPERATION_211,
             (),
             body=body,
             media_type=media_type,
@@ -669,7 +669,7 @@ class AsyncBatchesWithRawResponse:
         Call DELETE /api/v1/batches/{batch_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_211,
+            OPERATION_212,
             (batch_id,),
             options=options,
         )
@@ -685,7 +685,7 @@ class AsyncBatchesWithRawResponse:
         Call GET /api/v1/batches/{batch_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_212,
+            OPERATION_213,
             (batch_id,),
             options=options,
             response_media_type=response_media_type,
@@ -702,7 +702,7 @@ class AsyncBatchesWithRawResponse:
         Call POST /api/v1/batches/{batch_id}/cancel.
         """
         return await self._core.execute_raw(
-            OPERATION_213,
+            OPERATION_214,
             (batch_id,),
             options=options,
             response_media_type=response_media_type,
@@ -725,7 +725,7 @@ class AsyncBatchesWithRawResponse:
         Call GET /api/v1/batches/{batch_id}/output.
         """
         return await self._core.execute_raw(
-            OPERATION_214,
+            OPERATION_215,
             (batch_id, format, offset, cursor, limit),
             options=options,
             response_media_type=response_media_type,
@@ -742,7 +742,7 @@ class AsyncBatchesWithRawResponse:
         Call POST /api/v1/batches/{batch_id}/retry-failed.
         """
         return await self._core.execute_raw(
-            OPERATION_215,
+            OPERATION_216,
             (batch_id,),
             options=options,
             response_media_type=response_media_type,
@@ -760,7 +760,7 @@ class AsyncBatchesWithRawResponse:
         Call GET /api/v1/batches/{batch_id}/stream.
         """
         return await self._core.execute_raw(
-            OPERATION_216,
+            OPERATION_217,
             (batch_id, poll_interval),
             options=options,
             response_media_type=response_media_type,
@@ -790,7 +790,7 @@ class AsyncBatchesWithStreamingResponse:
         Call GET /api/v1/batches.
         """
         return self._core.stream(
-            OPERATION_207,
+            OPERATION_208,
             (status, operation, offset, cursor, limit),
             options=options,
             response_media_type=response_media_type,
@@ -809,7 +809,7 @@ class AsyncBatchesWithStreamingResponse:
         Call POST /api/v1/batches.
         """
         return self._core.stream(
-            OPERATION_208,
+            OPERATION_209,
             (Idempotency_Key,),
             body=body,
             media_type=media_type,
@@ -831,7 +831,7 @@ class AsyncBatchesWithStreamingResponse:
         Call GET /api/v1/batches/sub-agent-tasks.
         """
         return self._core.stream(
-            OPERATION_209,
+            OPERATION_210,
             (conversation_id, offset, cursor, limit),
             options=options,
             response_media_type=response_media_type,
@@ -849,7 +849,7 @@ class AsyncBatchesWithStreamingResponse:
         Call POST /api/v1/batches/upload.
         """
         return self._core.stream(
-            OPERATION_210,
+            OPERATION_211,
             (),
             body=body,
             media_type=media_type,
@@ -867,7 +867,7 @@ class AsyncBatchesWithStreamingResponse:
         Call DELETE /api/v1/batches/{batch_id}.
         """
         return self._core.stream(
-            OPERATION_211,
+            OPERATION_212,
             (batch_id,),
             options=options,
         )
@@ -883,7 +883,7 @@ class AsyncBatchesWithStreamingResponse:
         Call GET /api/v1/batches/{batch_id}.
         """
         return self._core.stream(
-            OPERATION_212,
+            OPERATION_213,
             (batch_id,),
             options=options,
             response_media_type=response_media_type,
@@ -900,7 +900,7 @@ class AsyncBatchesWithStreamingResponse:
         Call POST /api/v1/batches/{batch_id}/cancel.
         """
         return self._core.stream(
-            OPERATION_213,
+            OPERATION_214,
             (batch_id,),
             options=options,
             response_media_type=response_media_type,
@@ -923,7 +923,7 @@ class AsyncBatchesWithStreamingResponse:
         Call GET /api/v1/batches/{batch_id}/output.
         """
         return self._core.stream(
-            OPERATION_214,
+            OPERATION_215,
             (batch_id, format, offset, cursor, limit),
             options=options,
             response_media_type=response_media_type,
@@ -940,7 +940,7 @@ class AsyncBatchesWithStreamingResponse:
         Call POST /api/v1/batches/{batch_id}/retry-failed.
         """
         return self._core.stream(
-            OPERATION_215,
+            OPERATION_216,
             (batch_id,),
             options=options,
             response_media_type=response_media_type,
@@ -958,7 +958,7 @@ class AsyncBatchesWithStreamingResponse:
         Call GET /api/v1/batches/{batch_id}/stream.
         """
         return self._core.stream(
-            OPERATION_216,
+            OPERATION_217,
             (batch_id, poll_interval),
             options=options,
             response_media_type=response_media_type,

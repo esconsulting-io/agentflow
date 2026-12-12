@@ -458,6 +458,735 @@
         "title": "AgentConnectionAvailability",
         "type": "object"
       },
+      "AgentContextApproval": {
+        "properties": {
+          "asks_when": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asks When"
+          },
+          "mode": {
+            "description": "`always` asks before every call, `conditional` asks only when `asks_when` holds, `none` never.",
+            "enum": [
+              "none",
+              "always",
+              "conditional"
+            ],
+            "title": "Mode",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode",
+          "asks_when"
+        ],
+        "title": "AgentContextApproval",
+        "type": "object"
+      },
+      "AgentContextArtifactType": {
+        "properties": {
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "in_run": {
+            "description": "Whether a turn may author it.",
+            "title": "In Run",
+            "type": "boolean"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "route": {
+            "title": "Route",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "label",
+          "description",
+          "in_run",
+          "route"
+        ],
+        "title": "AgentContextArtifactType",
+        "type": "object"
+      },
+      "AgentContextAvailable": {
+        "description": "What could be added, without bodies; open an item with its kind's route before proposing it.",
+        "properties": {
+          "artifact_types": {
+            "$ref": "#/components/schemas/AvailableItems"
+          },
+          "knowledge_bases": {
+            "$ref": "#/components/schemas/AvailableItems"
+          },
+          "models": {
+            "$ref": "#/components/schemas/AvailableModels"
+          },
+          "prompt_blocks": {
+            "$ref": "#/components/schemas/AvailablePromptBlocks"
+          },
+          "skills": {
+            "$ref": "#/components/schemas/AvailableItems"
+          },
+          "tools": {
+            "$ref": "#/components/schemas/AvailableItems"
+          }
+        },
+        "required": [
+          "prompt_blocks",
+          "tools",
+          "skills",
+          "knowledge_bases",
+          "artifact_types",
+          "models"
+        ],
+        "title": "AgentContextAvailable",
+        "type": "object"
+      },
+      "AgentContextKnowledgeBase": {
+        "properties": {
+          "chunk_count": {
+            "title": "Chunk Count",
+            "type": "integer"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "document_count": {
+            "title": "Document Count",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "in_run": {
+            "description": "Whether a turn may read it.",
+            "title": "In Run",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "route": {
+            "title": "Route",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "description",
+          "document_count",
+          "chunk_count",
+          "in_run",
+          "route"
+        ],
+        "title": "AgentContextKnowledgeBase",
+        "type": "object"
+      },
+      "AgentContextModel": {
+        "description": "The model and generation settings the agent's turns run with.",
+        "properties": {
+          "llm": {
+            "$ref": "#/components/schemas/ResolvedLLMConfig",
+            "description": "Model, sampling values, output limit and reasoning a turn sends."
+          },
+          "max_turns": {
+            "description": "Most tool-calling turns one run may take.",
+            "title": "Max Turns",
+            "type": "integer"
+          },
+          "retrieval_mode": {
+            "description": "How knowledge bases reach the model: searched per turn, tools or both.",
+            "title": "Retrieval Mode",
+            "type": "string"
+          },
+          "stored_llm_config": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "description": "The agent's stored settings; absent keys resolve.",
+            "title": "Stored Llm Config",
+            "type": "object"
+          },
+          "style": {
+            "title": "Style",
+            "type": "string"
+          },
+          "verbosity": {
+            "title": "Verbosity",
+            "type": "string"
+          },
+          "voice": {
+            "title": "Voice",
+            "type": "string"
+          }
+        },
+        "required": [
+          "llm",
+          "stored_llm_config",
+          "voice",
+          "style",
+          "verbosity",
+          "max_turns",
+          "retrieval_mode"
+        ],
+        "title": "AgentContextModel",
+        "type": "object"
+      },
+      "AgentContextPrompt": {
+        "description": "The prompt of a new conversation's first turn.\n\nThe system message is the ``system`` blocks' texts joined by blank lines. Dynamic blocks render as they do for a\nnew conversation by the requesting user; a conversation id renders as ``{conversation_id}``.",
+        "properties": {
+          "blocks": {
+            "items": {
+              "$ref": "#/components/schemas/AgentContextPromptBlock"
+            },
+            "title": "Blocks",
+            "type": "array"
+          }
+        },
+        "required": [
+          "blocks"
+        ],
+        "title": "AgentContextPrompt",
+        "type": "object"
+      },
+      "AgentContextPromptBlock": {
+        "description": "One named part of the prompt, in the order the model reads it.",
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "kind": {
+            "description": "`static` text, `dynamic` text a builder renders per request, or a `runtime` section.",
+            "enum": [
+              "static",
+              "dynamic",
+              "runtime"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "description": "The prompt block id, or the runtime section name for a part with no block.",
+            "title": "Name",
+            "type": "string"
+          },
+          "origin": {
+            "description": "`assigned`: in the agent's saved prompt composition. `default`: a catalog block the agent receives without assigning it. `runtime`: a section the runtime writes (invocation, user profile, response preferences).",
+            "enum": [
+              "assigned",
+              "default",
+              "runtime"
+            ],
+            "title": "Origin",
+            "type": "string"
+          },
+          "placement": {
+            "description": "`system`: the system message. On the user message: `user_prefix` precedes the user's text, `turn_context` and `reminder` follow it inside <turn_context> and <system_reminders>.",
+            "enum": [
+              "system",
+              "user_prefix",
+              "turn_context",
+              "reminder"
+            ],
+            "title": "Placement",
+            "type": "string"
+          },
+          "route": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The route that returns the block in full; null for a runtime section.",
+            "title": "Route"
+          },
+          "source": {
+            "description": "Who authored the text: a workspace or agent-owned block, code (framework, base content, a bundled pack or an extension), or the runtime.",
+            "enum": [
+              "workspace",
+              "agent",
+              "framework",
+              "base",
+              "bundled",
+              "extension",
+              "runtime"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "text": {
+            "description": "The exact text the model receives.",
+            "title": "Text",
+            "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The block's catalog label; null for a runtime section.",
+            "title": "Title"
+          },
+          "varies": {
+            "description": "`fixed`: the same for every conversation. `workspace`: changes with workspace content, the same for every user. `request`: can differ per user or conversation; shown as rendered for a new conversation by the requesting user.",
+            "enum": [
+              "fixed",
+              "workspace",
+              "request"
+            ],
+            "title": "Varies",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "title",
+          "description",
+          "origin",
+          "source",
+          "kind",
+          "placement",
+          "varies",
+          "text",
+          "route"
+        ],
+        "title": "AgentContextPromptBlock",
+        "type": "object"
+      },
+      "AgentContextResponse": {
+        "description": "An agent as its model experiences the first turn of a new conversation by the requesting user.",
+        "properties": {
+          "artifact_types": {
+            "items": {
+              "$ref": "#/components/schemas/AgentContextArtifactType"
+            },
+            "title": "Artifact Types",
+            "type": "array"
+          },
+          "available": {
+            "$ref": "#/components/schemas/AgentContextAvailable"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "knowledge_bases": {
+            "items": {
+              "$ref": "#/components/schemas/AgentContextKnowledgeBase"
+            },
+            "title": "Knowledge Bases",
+            "type": "array"
+          },
+          "model": {
+            "$ref": "#/components/schemas/AgentContextModel"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "prompt": {
+            "$ref": "#/components/schemas/AgentContextPrompt"
+          },
+          "revisions": {
+            "$ref": "#/components/schemas/AgentContextRevisions"
+          },
+          "role": {
+            "enum": [
+              "agent",
+              "sub_agent"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "skills": {
+            "items": {
+              "$ref": "#/components/schemas/AgentContextSkill"
+            },
+            "title": "Skills",
+            "type": "array"
+          },
+          "sub_agents": {
+            "items": {
+              "$ref": "#/components/schemas/AgentContextSubAgent"
+            },
+            "title": "Sub Agents",
+            "type": "array"
+          },
+          "tools": {
+            "items": {
+              "$ref": "#/components/schemas/AgentContextTool"
+            },
+            "title": "Tools",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "description",
+          "role",
+          "revisions",
+          "model",
+          "prompt",
+          "tools",
+          "skills",
+          "knowledge_bases",
+          "artifact_types",
+          "sub_agents",
+          "available"
+        ],
+        "title": "AgentContextResponse",
+        "type": "object"
+      },
+      "AgentContextRevisions": {
+        "properties": {
+          "agent": {
+            "description": "The agent definition revision.",
+            "title": "Agent",
+            "type": "integer"
+          },
+          "prompt_catalog": {
+            "description": "The prompt block catalog revision the composition was read against.",
+            "title": "Prompt Catalog",
+            "type": "string"
+          },
+          "prompt_config": {
+            "description": "The prompt composition revision (PUT prompt-blocks expected_revision).",
+            "title": "Prompt Config",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "agent",
+          "prompt_config",
+          "prompt_catalog"
+        ],
+        "title": "AgentContextRevisions",
+        "type": "object"
+      },
+      "AgentContextSkill": {
+        "properties": {
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "in_run": {
+            "description": "Whether a turn includes it; a skill whose requirements are unavailable is not.",
+            "title": "In Run",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "required_artifacts": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Required Artifacts",
+            "type": "array"
+          },
+          "required_skills": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Required Skills",
+            "type": "array"
+          },
+          "required_tools": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Required Tools",
+            "type": "array"
+          },
+          "route": {
+            "title": "Route",
+            "type": "string"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Tags",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "description",
+          "tags",
+          "required_tools",
+          "required_skills",
+          "required_artifacts",
+          "in_run",
+          "route"
+        ],
+        "title": "AgentContextSkill",
+        "type": "object"
+      },
+      "AgentContextSubAgent": {
+        "properties": {
+          "approval": {
+            "$ref": "#/components/schemas/AgentContextApproval"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The delegation function's description the model reads.",
+            "title": "Description"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "reasoning": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reasoning"
+          },
+          "route": {
+            "description": "The sub-agent's own context.",
+            "title": "Route",
+            "type": "string"
+          },
+          "tool_count": {
+            "title": "Tool Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "description",
+          "approval",
+          "model",
+          "reasoning",
+          "tool_count",
+          "route"
+        ],
+        "title": "AgentContextSubAgent",
+        "type": "object"
+      },
+      "AgentContextTool": {
+        "description": "A function the model can call, exactly as sent: ``{\"type\": \"function\", \"function\": {name, description,\nparameters: input_schema}}``.",
+        "properties": {
+          "approval": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentContextApproval"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null for a function the runtime adds."
+          },
+          "assignment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ToolAssignment"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null when the tool is not assigned."
+          },
+          "bound_arguments": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Arguments the workspace fills from a system value, hidden from the model: argument to value name.",
+            "title": "Bound Arguments",
+            "type": "object"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tool or sub-agent id; null for a function the runtime adds.",
+            "title": "Id"
+          },
+          "input_schema": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "title": "Input Schema",
+            "type": "object"
+          },
+          "kind": {
+            "description": "`sub_agent` delegates to the agent in sub_agents.",
+            "enum": [
+              "tool",
+              "sub_agent"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "locked_arguments": {
+            "description": "Arguments the workspace fixes to a value, hidden from the model; values are not shown.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Locked Arguments",
+            "type": "array"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "route": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Route"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Tool lifecycle owner: system, mcp_server, toolkit or custom.",
+            "title": "Source"
+          },
+          "workspace_approval_required": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tool's workspace approval default.",
+            "title": "Workspace Approval Required"
+          }
+        },
+        "required": [
+          "name",
+          "description",
+          "input_schema",
+          "kind",
+          "id",
+          "source",
+          "approval",
+          "workspace_approval_required",
+          "assignment",
+          "locked_arguments",
+          "bound_arguments",
+          "route"
+        ],
+        "title": "AgentContextTool",
+        "type": "object"
+      },
       "AgentCreateRequest": {
         "additionalProperties": false,
         "description": "``POST /agents``.\n\nAn omitted per-type id list gets the new-agent template; an explicit list, ``[]`` too, is used exactly.",
@@ -8814,6 +9543,188 @@
           }
         },
         "title": "AutocompleteSettingsPatch",
+        "type": "object"
+      },
+      "AvailableItem": {
+        "description": "A resource the agent does not have.",
+        "properties": {
+          "description": {
+            "description": "The first sentence of its description, at most 120 characters.",
+            "title": "Description",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "description"
+        ],
+        "title": "AvailableItem",
+        "type": "object"
+      },
+      "AvailableItems": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AvailableItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "route": {
+            "description": "The route that returns an item in full, with the item's id in place of {id}.",
+            "title": "Route",
+            "type": "string"
+          }
+        },
+        "required": [
+          "route",
+          "items"
+        ],
+        "title": "AvailableItems",
+        "type": "object"
+      },
+      "AvailableModel": {
+        "description": "A model the agent can be set to, with the reasoning settings it accepts.",
+        "properties": {
+          "default_reasoning_effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The effort it runs at when none is set.",
+            "title": "Default Reasoning Effort"
+          },
+          "description": {
+            "description": "The first sentence of its description, at most 120 characters.",
+            "title": "Description",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "reasoning_can_be_disabled": {
+            "description": "Whether reasoning can be turned off (effort 'none', reasoning mode 'disabled').",
+            "title": "Reasoning Can Be Disabled",
+            "type": "boolean"
+          },
+          "reasoning_efforts": {
+            "description": "The reasoning efforts it accepts, in order; empty when it has no effort setting. Any other effort is rejected.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Reasoning Efforts",
+            "type": "array"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "description",
+          "reasoning_efforts",
+          "default_reasoning_effort",
+          "reasoning_can_be_disabled"
+        ],
+        "title": "AvailableModel",
+        "type": "object"
+      },
+      "AvailableModels": {
+        "properties": {
+          "items": {
+            "description": "Every model the workspace can run, the current one included.",
+            "items": {
+              "$ref": "#/components/schemas/AvailableModel"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "route": {
+            "description": "The route that lists the models in full.",
+            "title": "Route",
+            "type": "string"
+          }
+        },
+        "required": [
+          "route",
+          "items"
+        ],
+        "title": "AvailableModels",
+        "type": "object"
+      },
+      "AvailablePromptBlock": {
+        "properties": {
+          "description": {
+            "description": "The first sentence of its description, at most 120 characters.",
+            "title": "Description",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "owner_agent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The agent that owns the block; when set, read it with ?owner_agent_id=<this value>.",
+            "title": "Owner Agent Id"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "description",
+          "owner_agent_id"
+        ],
+        "title": "AvailablePromptBlock",
+        "type": "object"
+      },
+      "AvailablePromptBlocks": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AvailablePromptBlock"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "route": {
+            "description": "The route that returns an item in full, with the item's id in place of {id}.",
+            "title": "Route",
+            "type": "string"
+          }
+        },
+        "required": [
+          "route",
+          "items"
+        ],
+        "title": "AvailablePromptBlocks",
         "type": "object"
       },
       "BackgroundSubAgentTaskBlocker": {
@@ -66932,6 +67843,86 @@
         "summary": "Chat With Agent",
         "tags": [
           "agent-execution"
+        ]
+      }
+    },
+    "/api/v1/agents/{agent_id}/context": {
+      "get": {
+        "description": "The agent's model settings, its prompt block by block, its tools as sent, its resources, and a table of\ncontents of the prompt blocks, tools, skills, knowledge bases, artifact types and models it does not have.",
+        "operationId": "get_agent_context_api_v1_agents__agent_id__context_get",
+        "parameters": [
+          {
+            "description": "The agent id",
+            "in": "path",
+            "name": "agent_id",
+            "required": true,
+            "schema": {
+              "description": "The agent id",
+              "title": "Agent Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentContextResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get everything an agent's model receives, and what could be added",
+        "tags": [
+          "agents"
         ]
       }
     },

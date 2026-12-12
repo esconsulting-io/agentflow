@@ -2,6 +2,7 @@
 
 from framework.content_paths import builtin_prompt_root
 from framework.execution.runtime_context import AgentInvocationMode
+from framework.prompts.system_context import PromptPart
 
 _ROOT = builtin_prompt_root() / "invocation"
 _DIRECT = (_ROOT / "direct.md").read_text(encoding="utf-8").rstrip("\n")
@@ -9,9 +10,9 @@ _DELEGATED = (_ROOT / "delegated.md").read_text(encoding="utf-8").rstrip("\n")
 _CHILD_DELEGATION = (_ROOT / "child_delegation.md").read_text(encoding="utf-8").rstrip("\n")
 
 
-def invocation_overlay_parts(mode: AgentInvocationMode, *, has_children: bool, max_turns: int) -> list[str]:
+def invocation_overlay_parts(mode: AgentInvocationMode, *, has_children: bool, max_turns: int) -> list[PromptPart]:
     """Select the overlays for ``mode``; a positive ``max_turns`` is stated as the run's tool-calling ceiling."""
-    parts = [_CHILD_DELEGATION] if has_children else []
+    parts = [PromptPart("child_delegation", _CHILD_DELEGATION)] if has_children else []
     statement = (
         f"This request may use up to {max_turns} tool-calling turns. "
         "It is a ceiling, not a target; use what the task needs."
@@ -19,7 +20,9 @@ def invocation_overlay_parts(mode: AgentInvocationMode, *, has_children: bool, m
         else ""
     )
     if mode is AgentInvocationMode.DIRECT:
-        parts.append(_DIRECT.format(turn_limit=f"\n{statement}\n" if statement else ""))
+        text = _DIRECT.format(turn_limit=f"\n{statement}\n" if statement else "")
+        parts.append(PromptPart("direct_invocation", text))
     else:
-        parts.append(_DELEGATED.format(turn_limit=f"{statement}\n\n" if statement else ""))
+        text = _DELEGATED.format(turn_limit=f"{statement}\n\n" if statement else "")
+        parts.append(PromptPart("delegated_invocation", text))
     return parts

@@ -1834,19 +1834,16 @@ async def _unassign_tool(agent: AgentRef, tool_id: UUID, current_user: Authentic
     await invalidate_agent_resource_runtime_cache(agent.id, tools=True, operation="tool unassignment")
 
 
-router.include_router(
-    agent_assignment_router(
-        AgentAssignmentSpec(
-            segment="tools",
-            id_param="tool_id",
-            id_type=UUID,
-            response_model=AgentToolSummary,
-            authorize_read=_authorize_assignment_read,
-            write_policy=TOOL_WRITE_GATE,
-            list_assigned=_list_agent_tools,
-            assign=_assign_tool,
-            unassign=_unassign_tool,
-            assign_body=ToolAssignmentConfig,
-        )
-    )
+TOOL_ASSIGNMENTS = AgentAssignmentSpec(
+    segment="tools",
+    id_param="tool_id",
+    id_type=UUID,
+    response_model=AgentToolSummary,
+    authorize_read=_authorize_assignment_read,
+    write_policy=TOOL_WRITE_GATE,
+    list_assigned=_list_agent_tools,
+    assign=_assign_tool,
+    unassign=_unassign_tool,
+    assign_body=ToolAssignmentConfig,
 )
+router.include_router(agent_assignment_router(TOOL_ASSIGNMENTS))

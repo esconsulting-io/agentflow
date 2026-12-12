@@ -10,6 +10,7 @@ from app.endpoints import (  # noqa: F401
 )
 from app.endpoints.admin import router as admin_router
 from app.endpoints.admin_scopes import router as admin_scopes_router, runtime_router as scopes_runtime_router
+from app.endpoints.agent_context import router as agent_context_router
 from app.endpoints.agent_lab import router as agent_lab_router
 from app.endpoints.agent_lab_comparisons import router as agent_lab_comparisons_router
 from app.endpoints.agent_lab_datasets import (
@@ -137,6 +138,7 @@ V1_ROUTERS = (
     llm_router,
     decisions_router,
     manifests_router,
+    agent_context_router,
     connections_oauth_callback_router,
     connections_router,
     mcp_oauth_callback_router,

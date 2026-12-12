@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any
@@ -15,7 +16,11 @@ from app.endpoints.knowledge_bases.authorization import (
     get_authorized_kb_from_database,
     knowledge_base_owner_scope_path,
 )
-from app.endpoints.knowledge_bases.catalog_access import denied_managed_file_identifiers, knowledge_base_catalog_access
+from app.endpoints.knowledge_bases.catalog_access import (
+    KnowledgeBaseCatalogAccess,
+    denied_managed_file_identifiers,
+    knowledge_base_catalog_access,
+)
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDetail, KnowledgeBaseSummary
 from app.endpoints.principal_guards import is_tenant_admin_user_principal
 from app.endpoints.resource_models import ResourceAgentRef
@@ -75,6 +80,48 @@ async def list_knowledge_bases(
     ] = None,
 ) -> list[KnowledgeBaseSummary]:
     """Newest first; when more rows follow, the ``X-Next-Cursor`` response header holds the next page's cursor."""
+    page = await read_knowledge_base_page(
+        request,
+        current_user,
+        include_unavailable=include_unavailable,
+        management_view=management_view,
+        name=name,
+        search=search,
+        limit=limit,
+        cursor=cursor,
+    )
+    if page.next_cursor is not None:
+        response.headers["X-Next-Cursor"] = page.next_cursor
+    summaries = await knowledge_base_summaries(
+        page.rows,
+        owner_scope_path=page.access.owner_scope_path,
+        current_user=current_user,
+        is_tenant_admin=page.access.is_tenant_admin,
+    )
+    logger.info(f"Returning {len(summaries)} knowledge bases")
+    return summaries
+
+
+@dataclass(frozen=True, slots=True)
+class KnowledgeBasePage:
+    rows: list[DbRow]
+    next_cursor: str | None
+    access: KnowledgeBaseCatalogAccess
+
+
+async def read_knowledge_base_page(
+    request: Request,
+    current_user: AuthenticatedPrincipal,
+    *,
+    include_unavailable: bool = False,
+    management_view: bool = False,
+    name: str | None = None,
+    search: str | None = None,
+    limit: int,
+    cursor: str | None = None,
+    session: DbSession | None = None,
+) -> KnowledgeBasePage:
+    """One page of the knowledge bases ``GET /knowledge-bases`` shows the caller, joining ``session`` when given."""
     access = await knowledge_base_catalog_access(request, current_user, include_unavailable=include_unavailable)
     context = listing_context(
         listing="knowledge_bases",
@@ -88,7 +135,7 @@ async def list_knowledge_bases(
         search=search,
     )
     db = await get_database()
-    async with session_scope(db, None) as session:
+    async with session_scope(db, session) as session:
         where_clause = (
             "WHERE (k.published_at IS NOT NULL OR k.source_index_empty) AND k.archived_at IS NULL"
             if management_view
@@ -123,21 +170,11 @@ async def list_knowledge_bases(
             params["after_created_at"] = after_created_at.replace(tzinfo=timezone.utc)
             params["after_id"] = after_id
         rows = await read_catalog_rows(session, where_clause=where_clause, params=params)
-    if len(rows) > limit:
-        rows = rows[:limit]
-        last = rows[-1]
-        response.headers["X-Next-Cursor"] = encode_timestamp_cursor(
-            last["created_at"], last["id"], context=context, field="created_at"
-        )
-
-    summaries = await knowledge_base_summaries(
-        rows,
-        owner_scope_path=access.owner_scope_path,
-        current_user=current_user,
-        is_tenant_admin=access.is_tenant_admin,
-    )
-    logger.info(f"Returning {len(summaries)} knowledge bases")
-    return summaries
+    if len(rows) <= limit:
+        return KnowledgeBasePage(rows=list(rows), next_cursor=None, access=access)
+    last = rows[limit - 1]
+    next_cursor = encode_timestamp_cursor(last["created_at"], last["id"], context=context, field="created_at")
+    return KnowledgeBasePage(rows=list(rows[:limit]), next_cursor=next_cursor, access=access)
 
 
 async def knowledge_base_summaries(

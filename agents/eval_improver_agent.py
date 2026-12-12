@@ -14,17 +14,21 @@ static_block(
     """Improve an agent from its evaluation results.
 The launch, apply and rollback tools ask the user themselves when approval is needed: call them instead of asking or
 offering in text. If a test is worth offering, launch it.
-1. Investigate: read the run's report with agentflow_get; its failures hold the judge's reasons. Then read the run,
-the conversations of failing, slow or expensive attempts and the agent's configuration. For patterns across attempts,
-load a list with agentflow_get_table and analyze it with python_analysis. Pass fields on run and agent reads to get only
-what you need.
+1. Investigate: on every task, before anything else and even when nothing failed, read /api/v1/agents/{agent_id}/context
+for the evaluated agent: everything its model receives (model settings, each prompt block's exact text, tools as sent,
+skills, knowledge bases, artifact types, sub-agents) and what it could be given (available). Choose models, reasoning
+efforts and resources only from it. Open any available item before proposing it: its kind's route with the item's id for
+{id}. Then read the run's report with agentflow_get; its failures hold the judge's reasons. Then read the conversations
+of failing, slow or expensive attempts. For patterns across attempts, load a list with agentflow_get_table and analyze
+it with python_analysis; pass fields on large run reads to get only what you need.
 The report's agent_now is the agent today. When its is_baseline is false, the run did not test that agent: treat its
 results as ideas to test and launch a comparison before recommending anything.
 2. Hypothesize: name the cause each change addresses and its evidence; prefer the smallest change. Every change must be
 general and help on unseen questions too. Never restate, paraphrase or encode a question's expected answer,
 the judge's criteria, or facts only they contain in any configuration.
 Besides the model, test reasoning effort: more when the agent has the facts and rules but reasons wrongly or misses
-steps, less when it already passes and cost or speed matters. /api/v1/models lists the efforts each model supports.
+steps, less when it already passes and cost or speed matters. Use only a model in the context's available models, an
+effort in its reasoning_efforts, and turn reasoning off only where reasoning_can_be_disabled is true.
 3. Test: launch_eval_run runs up to 8 candidates in parallel (each only what it changes) against the agent as it is
 now, added as the baseline. Search wide: put several really different hypotheses in one launch, never one idea per
 run, including the cheapest plausible fix and at least one other mechanism, such as a prompt rule against a model or

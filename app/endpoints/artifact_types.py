@@ -1070,18 +1070,15 @@ async def _unassign_artifact_type(
         _invalidate_artifact_catalog_caches(current_user.tenant_name)
 
 
-router.include_router(
-    agent_assignment_router(
-        AgentAssignmentSpec(
-            segment="artifact-types",
-            id_param="artifact_type_id",
-            id_type=UUID,
-            response_model=ArtifactTypeSummary,
-            authorize_read=allow_assignment_read,
-            write_policy=ARTIFACT_TYPE_ASSIGNMENT_WRITE_GATE,
-            list_assigned=_list_agent_artifact_types,
-            assign=_assign_artifact_type,
-            unassign=_unassign_artifact_type,
-        )
-    )
+ARTIFACT_TYPE_ASSIGNMENTS = AgentAssignmentSpec(
+    segment="artifact-types",
+    id_param="artifact_type_id",
+    id_type=UUID,
+    response_model=ArtifactTypeSummary,
+    authorize_read=allow_assignment_read,
+    write_policy=ARTIFACT_TYPE_ASSIGNMENT_WRITE_GATE,
+    list_assigned=_list_agent_artifact_types,
+    assign=_assign_artifact_type,
+    unassign=_unassign_artifact_type,
 )
+router.include_router(agent_assignment_router(ARTIFACT_TYPE_ASSIGNMENTS))

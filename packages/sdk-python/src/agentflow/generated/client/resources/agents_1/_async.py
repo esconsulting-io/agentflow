@@ -13,11 +13,11 @@ from agentflow.generated import models
 
 from ..._operations import (
     OPERATION_104,
-    OPERATION_122,
-    OPERATION_159,
+    OPERATION_123,
     OPERATION_160,
     OPERATION_161,
     OPERATION_162,
+    OPERATION_163,
 )
 from ..._runtime.client.client import AsyncClientCore
 from ...options import UNSET, RequestOptions
@@ -89,7 +89,7 @@ class AsyncAgents1Resource:
         """
         return (
             await self._core.execute(
-                OPERATION_122,
+                OPERATION_123,
                 (agent_id,),
                 options=options,
                 response_media_type=response_media_type,
@@ -110,7 +110,7 @@ class AsyncAgents1Resource:
         """
         return (
             await self._core.execute(
-                OPERATION_159,
+                OPERATION_160,
                 (agent_id, before_revision, limit),
                 options=options,
                 response_media_type=response_media_type,
@@ -130,7 +130,7 @@ class AsyncAgents1Resource:
         """
         return (
             await self._core.execute(
-                OPERATION_160,
+                OPERATION_161,
                 (agent_id, revision),
                 options=options,
                 response_media_type=response_media_type,
@@ -150,7 +150,7 @@ class AsyncAgents1Resource:
         """
         return (
             await self._core.execute(
-                OPERATION_161,
+                OPERATION_162,
                 (agent_id, revision),
                 options=options,
                 response_media_type=response_media_type,
@@ -172,7 +172,7 @@ class AsyncAgents1Resource:
         """
         return (
             await self._core.execute(
-                OPERATION_162,
+                OPERATION_163,
                 (agent_id, revision),
                 body=body,
                 media_type=media_type,
@@ -221,7 +221,7 @@ class AsyncAgents1WithResponse:
         Call GET /api/v1/agents/{agent_id}/export.
         """
         return await self._core.execute(
-            OPERATION_122,
+            OPERATION_123,
             (agent_id,),
             options=options,
             response_media_type=response_media_type,
@@ -240,7 +240,7 @@ class AsyncAgents1WithResponse:
         Call GET /api/v1/agents/{agent_id}/versions.
         """
         return await self._core.execute(
-            OPERATION_159,
+            OPERATION_160,
             (agent_id, before_revision, limit),
             options=options,
             response_media_type=response_media_type,
@@ -258,7 +258,7 @@ class AsyncAgents1WithResponse:
         Call GET /api/v1/agents/{agent_id}/versions/{revision}.
         """
         return await self._core.execute(
-            OPERATION_160,
+            OPERATION_161,
             (agent_id, revision),
             options=options,
             response_media_type=response_media_type,
@@ -278,7 +278,7 @@ class AsyncAgents1WithResponse:
         Call GET /api/v1/agents/{agent_id}/versions/{revision}/comparison.
         """
         return await self._core.execute(
-            OPERATION_161,
+            OPERATION_162,
             (agent_id, revision),
             options=options,
             response_media_type=response_media_type,
@@ -300,7 +300,7 @@ class AsyncAgents1WithResponse:
         Call POST /api/v1/agents/{agent_id}/versions/{revision}/restore.
         """
         return await self._core.execute(
-            OPERATION_162,
+            OPERATION_163,
             (agent_id, revision),
             body=body,
             media_type=media_type,
@@ -348,7 +348,7 @@ class AsyncAgents1WithRawResponse:
         Call GET /api/v1/agents/{agent_id}/export.
         """
         return await self._core.execute_raw(
-            OPERATION_122,
+            OPERATION_123,
             (agent_id,),
             options=options,
             response_media_type=response_media_type,
@@ -367,7 +367,7 @@ class AsyncAgents1WithRawResponse:
         Call GET /api/v1/agents/{agent_id}/versions.
         """
         return await self._core.execute_raw(
-            OPERATION_159,
+            OPERATION_160,
             (agent_id, before_revision, limit),
             options=options,
             response_media_type=response_media_type,
@@ -385,7 +385,7 @@ class AsyncAgents1WithRawResponse:
         Call GET /api/v1/agents/{agent_id}/versions/{revision}.
         """
         return await self._core.execute_raw(
-            OPERATION_160,
+            OPERATION_161,
             (agent_id, revision),
             options=options,
             response_media_type=response_media_type,
@@ -403,7 +403,7 @@ class AsyncAgents1WithRawResponse:
         Call GET /api/v1/agents/{agent_id}/versions/{revision}/comparison.
         """
         return await self._core.execute_raw(
-            OPERATION_161,
+            OPERATION_162,
             (agent_id, revision),
             options=options,
             response_media_type=response_media_type,
@@ -423,7 +423,7 @@ class AsyncAgents1WithRawResponse:
         Call POST /api/v1/agents/{agent_id}/versions/{revision}/restore.
         """
         return await self._core.execute_raw(
-            OPERATION_162,
+            OPERATION_163,
             (agent_id, revision),
             body=body,
             media_type=media_type,
@@ -471,7 +471,7 @@ class AsyncAgents1WithStreamingResponse:
         Call GET /api/v1/agents/{agent_id}/export.
         """
         return self._core.stream(
-            OPERATION_122,
+            OPERATION_123,
             (agent_id,),
             options=options,
             response_media_type=response_media_type,
@@ -490,7 +490,7 @@ class AsyncAgents1WithStreamingResponse:
         Call GET /api/v1/agents/{agent_id}/versions.
         """
         return self._core.stream(
-            OPERATION_159,
+            OPERATION_160,
             (agent_id, before_revision, limit),
             options=options,
             response_media_type=response_media_type,
@@ -508,7 +508,7 @@ class AsyncAgents1WithStreamingResponse:
         Call GET /api/v1/agents/{agent_id}/versions/{revision}.
         """
         return self._core.stream(
-            OPERATION_160,
+            OPERATION_161,
             (agent_id, revision),
             options=options,
             response_media_type=response_media_type,
@@ -526,7 +526,7 @@ class AsyncAgents1WithStreamingResponse:
         Call GET /api/v1/agents/{agent_id}/versions/{revision}/comparison.
         """
         return self._core.stream(
-            OPERATION_161,
+            OPERATION_162,
             (agent_id, revision),
             options=options,
             response_media_type=response_media_type,
@@ -546,7 +546,7 @@ class AsyncAgents1WithStreamingResponse:
         Call POST /api/v1/agents/{agent_id}/versions/{revision}/restore.
         """
         return self._core.stream(
-            OPERATION_162,
+            OPERATION_163,
             (agent_id, revision),
             body=body,
             media_type=media_type,

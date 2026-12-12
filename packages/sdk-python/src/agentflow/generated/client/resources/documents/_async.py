@@ -13,11 +13,11 @@ from uuid import UUID
 from agentflow.generated import models
 
 from ..._operations import (
-    OPERATION_296,
     OPERATION_297,
     OPERATION_298,
     OPERATION_299,
     OPERATION_300,
+    OPERATION_301,
 )
 from ..._runtime.client.client import AsyncClientCore
 from ...options import UNSET, RequestOptions
@@ -69,7 +69,7 @@ class AsyncDocumentsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_296,
+                OPERATION_297,
                 (file_id, text_sha256, start_line, end_line),
                 options=options,
                 response_media_type=response_media_type,
@@ -92,7 +92,7 @@ class AsyncDocumentsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_297,
+                OPERATION_298,
                 (kb_id, document_id, text_sha256, start_line, end_line),
                 options=options,
                 response_media_type=response_media_type,
@@ -112,7 +112,7 @@ class AsyncDocumentsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_298,
+                OPERATION_299,
                 (source, kb_id, document_id),
                 options=options,
             )
@@ -132,7 +132,7 @@ class AsyncDocumentsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_299,
+                OPERATION_300,
                 (source, file_id, kb_id, document_id),
                 options=options,
             )
@@ -155,7 +155,7 @@ class AsyncDocumentsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_300,
+                OPERATION_301,
                 (source, kb_id, document_id, file_id, agent_id, artifact_id),
                 options=options,
                 response_media_type=response_media_type,
@@ -187,7 +187,7 @@ class AsyncDocumentsWithResponse:
         Call GET /api/v1/documents/attachment-citation-text.
         """
         return await self._core.execute(
-            OPERATION_296,
+            OPERATION_297,
             (file_id, text_sha256, start_line, end_line),
             options=options,
             response_media_type=response_media_type,
@@ -208,7 +208,7 @@ class AsyncDocumentsWithResponse:
         Call GET /api/v1/documents/citation-text.
         """
         return await self._core.execute(
-            OPERATION_297,
+            OPERATION_298,
             (kb_id, document_id, text_sha256, start_line, end_line),
             options=options,
             response_media_type=response_media_type,
@@ -226,7 +226,7 @@ class AsyncDocumentsWithResponse:
         Call GET /api/v1/documents/download.
         """
         return await self._core.execute(
-            OPERATION_298,
+            OPERATION_299,
             (source, kb_id, document_id),
             options=options,
         )
@@ -244,7 +244,7 @@ class AsyncDocumentsWithResponse:
         Call GET /api/v1/documents/slide-preview.
         """
         return await self._core.execute(
-            OPERATION_299,
+            OPERATION_300,
             (source, file_id, kb_id, document_id),
             options=options,
         )
@@ -265,7 +265,7 @@ class AsyncDocumentsWithResponse:
         Call GET /api/v1/documents/viewer.
         """
         return await self._core.execute(
-            OPERATION_300,
+            OPERATION_301,
             (source, kb_id, document_id, file_id, agent_id, artifact_id),
             options=options,
             response_media_type=response_media_type,
@@ -294,7 +294,7 @@ class AsyncDocumentsWithRawResponse:
         Call GET /api/v1/documents/attachment-citation-text.
         """
         return await self._core.execute_raw(
-            OPERATION_296,
+            OPERATION_297,
             (file_id, text_sha256, start_line, end_line),
             options=options,
             response_media_type=response_media_type,
@@ -315,7 +315,7 @@ class AsyncDocumentsWithRawResponse:
         Call GET /api/v1/documents/citation-text.
         """
         return await self._core.execute_raw(
-            OPERATION_297,
+            OPERATION_298,
             (kb_id, document_id, text_sha256, start_line, end_line),
             options=options,
             response_media_type=response_media_type,
@@ -333,7 +333,7 @@ class AsyncDocumentsWithRawResponse:
         Call GET /api/v1/documents/download.
         """
         return await self._core.execute_raw(
-            OPERATION_298,
+            OPERATION_299,
             (source, kb_id, document_id),
             options=options,
         )
@@ -351,7 +351,7 @@ class AsyncDocumentsWithRawResponse:
         Call GET /api/v1/documents/slide-preview.
         """
         return await self._core.execute_raw(
-            OPERATION_299,
+            OPERATION_300,
             (source, file_id, kb_id, document_id),
             options=options,
         )
@@ -372,7 +372,7 @@ class AsyncDocumentsWithRawResponse:
         Call GET /api/v1/documents/viewer.
         """
         return await self._core.execute_raw(
-            OPERATION_300,
+            OPERATION_301,
             (source, kb_id, document_id, file_id, agent_id, artifact_id),
             options=options,
             response_media_type=response_media_type,
@@ -401,7 +401,7 @@ class AsyncDocumentsWithStreamingResponse:
         Call GET /api/v1/documents/attachment-citation-text.
         """
         return self._core.stream(
-            OPERATION_296,
+            OPERATION_297,
             (file_id, text_sha256, start_line, end_line),
             options=options,
             response_media_type=response_media_type,
@@ -422,7 +422,7 @@ class AsyncDocumentsWithStreamingResponse:
         Call GET /api/v1/documents/citation-text.
         """
         return self._core.stream(
-            OPERATION_297,
+            OPERATION_298,
             (kb_id, document_id, text_sha256, start_line, end_line),
             options=options,
             response_media_type=response_media_type,
@@ -440,7 +440,7 @@ class AsyncDocumentsWithStreamingResponse:
         Call GET /api/v1/documents/download.
         """
         return self._core.stream(
-            OPERATION_298,
+            OPERATION_299,
             (source, kb_id, document_id),
             options=options,
         )
@@ -458,7 +458,7 @@ class AsyncDocumentsWithStreamingResponse:
         Call GET /api/v1/documents/slide-preview.
         """
         return self._core.stream(
-            OPERATION_299,
+            OPERATION_300,
             (source, file_id, kb_id, document_id),
             options=options,
         )
@@ -479,7 +479,7 @@ class AsyncDocumentsWithStreamingResponse:
         Call GET /api/v1/documents/viewer.
         """
         return self._core.stream(
-            OPERATION_300,
+            OPERATION_301,
             (source, kb_id, document_id, file_id, agent_id, artifact_id),
             options=options,
             response_media_type=response_media_type,

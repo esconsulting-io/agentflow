@@ -9,8 +9,16 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from html import escape
+from typing import NamedTuple
 
 from framework.prompts.utils import xml_attr
+
+
+class PromptPart(NamedTuple):
+    """One named piece of model-visible prompt text: a prompt block or a runtime section."""
+
+    name: str
+    text: str
 
 
 def _attrs(attrs: Mapping[str, object | None] | None) -> str:
@@ -61,6 +69,7 @@ def conversation_summary_event(summary_text: str) -> str:
 
 
 __all__ = [
+    "PromptPart",
     "conversation_summary_event",
     "data_provenance_disclosure",
     "escape_context_body",

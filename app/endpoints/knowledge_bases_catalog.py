@@ -153,19 +153,16 @@ async def _unassign_knowledge_base(
 
 
 router = APIRouter(tags=["knowledge-bases"])
-router.include_router(
-    agent_assignment_router(
-        AgentAssignmentSpec(
-            segment="knowledge-bases",
-            id_param="knowledge_base_id",
-            id_type=UUID,
-            response_model=KnowledgeBaseSummary,
-            authorize_read=_authorize_assignment_read,
-            write_policy=KNOWLEDGE_BASE_ASSIGNMENT_WRITE_GATE,
-            list_assigned=_list_agent_knowledge_bases,
-            assign=_assign_knowledge_base,
-            unassign=_unassign_knowledge_base,
-            request_scoped=True,
-        )
-    )
+KNOWLEDGE_BASE_ASSIGNMENTS = AgentAssignmentSpec(
+    segment="knowledge-bases",
+    id_param="knowledge_base_id",
+    id_type=UUID,
+    response_model=KnowledgeBaseSummary,
+    authorize_read=_authorize_assignment_read,
+    write_policy=KNOWLEDGE_BASE_ASSIGNMENT_WRITE_GATE,
+    list_assigned=_list_agent_knowledge_bases,
+    assign=_assign_knowledge_base,
+    unassign=_unassign_knowledge_base,
+    request_scoped=True,
 )
+router.include_router(agent_assignment_router(KNOWLEDGE_BASE_ASSIGNMENTS))

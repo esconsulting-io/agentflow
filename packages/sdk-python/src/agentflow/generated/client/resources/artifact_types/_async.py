@@ -16,13 +16,13 @@ from ..._operations import (
     OPERATION_111,
     OPERATION_112,
     OPERATION_113,
-    OPERATION_171,
     OPERATION_172,
     OPERATION_173,
     OPERATION_174,
     OPERATION_175,
     OPERATION_176,
     OPERATION_177,
+    OPERATION_178,
 )
 from ..._runtime.client.client import AsyncClientCore
 from ...options import UNSET, RequestOptions
@@ -140,7 +140,7 @@ class AsyncArtifactTypesResource:
         """
         return (
             await self._core.execute(
-                OPERATION_171,
+                OPERATION_172,
                 (include_unavailable, include_archived, name, limit),
                 options=options,
                 response_media_type=response_media_type,
@@ -160,7 +160,7 @@ class AsyncArtifactTypesResource:
         """
         return (
             await self._core.execute(
-                OPERATION_172,
+                OPERATION_173,
                 (),
                 body=body,
                 media_type=media_type,
@@ -182,7 +182,7 @@ class AsyncArtifactTypesResource:
         """
         return (
             await self._core.execute(
-                OPERATION_173,
+                OPERATION_174,
                 (),
                 body=body,
                 media_type=media_type,
@@ -202,7 +202,7 @@ class AsyncArtifactTypesResource:
         """
         return (
             await self._core.execute(
-                OPERATION_174,
+                OPERATION_175,
                 (artifact_type_id,),
                 options=options,
             )
@@ -220,7 +220,7 @@ class AsyncArtifactTypesResource:
         """
         return (
             await self._core.execute(
-                OPERATION_175,
+                OPERATION_176,
                 (artifact_type_id,),
                 options=options,
                 response_media_type=response_media_type,
@@ -241,7 +241,7 @@ class AsyncArtifactTypesResource:
         """
         return (
             await self._core.execute(
-                OPERATION_176,
+                OPERATION_177,
                 (artifact_type_id,),
                 body=body,
                 media_type=media_type,
@@ -262,7 +262,7 @@ class AsyncArtifactTypesResource:
         """
         return (
             await self._core.execute(
-                OPERATION_177,
+                OPERATION_178,
                 (artifact_type_id,),
                 options=options,
                 response_media_type=response_media_type,
@@ -349,7 +349,7 @@ class AsyncArtifactTypesWithResponse:
         Call GET /api/v1/artifact-types.
         """
         return await self._core.execute(
-            OPERATION_171,
+            OPERATION_172,
             (include_unavailable, include_archived, name, limit),
             options=options,
             response_media_type=response_media_type,
@@ -367,7 +367,7 @@ class AsyncArtifactTypesWithResponse:
         Call POST /api/v1/artifact-types.
         """
         return await self._core.execute(
-            OPERATION_172,
+            OPERATION_173,
             (),
             body=body,
             media_type=media_type,
@@ -387,7 +387,7 @@ class AsyncArtifactTypesWithResponse:
         Call POST /api/v1/artifact-types/from-draft.
         """
         return await self._core.execute(
-            OPERATION_173,
+            OPERATION_174,
             (),
             body=body,
             media_type=media_type,
@@ -405,7 +405,7 @@ class AsyncArtifactTypesWithResponse:
         Call DELETE /api/v1/artifact-types/{artifact_type_id}.
         """
         return await self._core.execute(
-            OPERATION_174,
+            OPERATION_175,
             (artifact_type_id,),
             options=options,
         )
@@ -421,7 +421,7 @@ class AsyncArtifactTypesWithResponse:
         Call GET /api/v1/artifact-types/{artifact_type_id}.
         """
         return await self._core.execute(
-            OPERATION_175,
+            OPERATION_176,
             (artifact_type_id,),
             options=options,
             response_media_type=response_media_type,
@@ -440,7 +440,7 @@ class AsyncArtifactTypesWithResponse:
         Call PATCH /api/v1/artifact-types/{artifact_type_id}.
         """
         return await self._core.execute(
-            OPERATION_176,
+            OPERATION_177,
             (artifact_type_id,),
             body=body,
             media_type=media_type,
@@ -459,7 +459,7 @@ class AsyncArtifactTypesWithResponse:
         Call GET /api/v1/artifact-types/{artifact_type_id}/export.
         """
         return await self._core.execute(
-            OPERATION_177,
+            OPERATION_178,
             (artifact_type_id,),
             options=options,
             response_media_type=response_media_type,
@@ -541,7 +541,7 @@ class AsyncArtifactTypesWithRawResponse:
         Call GET /api/v1/artifact-types.
         """
         return await self._core.execute_raw(
-            OPERATION_171,
+            OPERATION_172,
             (include_unavailable, include_archived, name, limit),
             options=options,
             response_media_type=response_media_type,
@@ -559,7 +559,7 @@ class AsyncArtifactTypesWithRawResponse:
         Call POST /api/v1/artifact-types.
         """
         return await self._core.execute_raw(
-            OPERATION_172,
+            OPERATION_173,
             (),
             body=body,
             media_type=media_type,
@@ -579,7 +579,7 @@ class AsyncArtifactTypesWithRawResponse:
         Call POST /api/v1/artifact-types/from-draft.
         """
         return await self._core.execute_raw(
-            OPERATION_173,
+            OPERATION_174,
             (),
             body=body,
             media_type=media_type,
@@ -597,7 +597,7 @@ class AsyncArtifactTypesWithRawResponse:
         Call DELETE /api/v1/artifact-types/{artifact_type_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_174,
+            OPERATION_175,
             (artifact_type_id,),
             options=options,
         )
@@ -613,7 +613,7 @@ class AsyncArtifactTypesWithRawResponse:
         Call GET /api/v1/artifact-types/{artifact_type_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_175,
+            OPERATION_176,
             (artifact_type_id,),
             options=options,
             response_media_type=response_media_type,
@@ -632,7 +632,7 @@ class AsyncArtifactTypesWithRawResponse:
         Call PATCH /api/v1/artifact-types/{artifact_type_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_176,
+            OPERATION_177,
             (artifact_type_id,),
             body=body,
             media_type=media_type,
@@ -651,7 +651,7 @@ class AsyncArtifactTypesWithRawResponse:
         Call GET /api/v1/artifact-types/{artifact_type_id}/export.
         """
         return await self._core.execute_raw(
-            OPERATION_177,
+            OPERATION_178,
             (artifact_type_id,),
             options=options,
             response_media_type=response_media_type,
@@ -733,7 +733,7 @@ class AsyncArtifactTypesWithStreamingResponse:
         Call GET /api/v1/artifact-types.
         """
         return self._core.stream(
-            OPERATION_171,
+            OPERATION_172,
             (include_unavailable, include_archived, name, limit),
             options=options,
             response_media_type=response_media_type,
@@ -751,7 +751,7 @@ class AsyncArtifactTypesWithStreamingResponse:
         Call POST /api/v1/artifact-types.
         """
         return self._core.stream(
-            OPERATION_172,
+            OPERATION_173,
             (),
             body=body,
             media_type=media_type,
@@ -771,7 +771,7 @@ class AsyncArtifactTypesWithStreamingResponse:
         Call POST /api/v1/artifact-types/from-draft.
         """
         return self._core.stream(
-            OPERATION_173,
+            OPERATION_174,
             (),
             body=body,
             media_type=media_type,
@@ -789,7 +789,7 @@ class AsyncArtifactTypesWithStreamingResponse:
         Call DELETE /api/v1/artifact-types/{artifact_type_id}.
         """
         return self._core.stream(
-            OPERATION_174,
+            OPERATION_175,
             (artifact_type_id,),
             options=options,
         )
@@ -805,7 +805,7 @@ class AsyncArtifactTypesWithStreamingResponse:
         Call GET /api/v1/artifact-types/{artifact_type_id}.
         """
         return self._core.stream(
-            OPERATION_175,
+            OPERATION_176,
             (artifact_type_id,),
             options=options,
             response_media_type=response_media_type,
@@ -824,7 +824,7 @@ class AsyncArtifactTypesWithStreamingResponse:
         Call PATCH /api/v1/artifact-types/{artifact_type_id}.
         """
         return self._core.stream(
-            OPERATION_176,
+            OPERATION_177,
             (artifact_type_id,),
             body=body,
             media_type=media_type,
@@ -843,7 +843,7 @@ class AsyncArtifactTypesWithStreamingResponse:
         Call GET /api/v1/artifact-types/{artifact_type_id}/export.
         """
         return self._core.stream(
-            OPERATION_177,
+            OPERATION_178,
             (artifact_type_id,),
             options=options,
             response_media_type=response_media_type,

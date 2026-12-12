@@ -86,6 +86,179 @@ class AdminAuditEventResponse(BaseModel):
     tenant_name: str = Field(..., title='Tenant Name')
 
 
+class Mode(StrEnum):
+    none = 'none'
+    always = 'always'
+    conditional = 'conditional'
+
+
+class AgentContextApproval(BaseModel):
+    asks_when: str | None = Field(..., title='Asks When')
+    mode: Mode = Field(
+        ...,
+        description='`always` asks before every call, `conditional` asks only when `asks_when` holds, `none` never.',
+        title='Mode',
+    )
+
+
+class AgentContextArtifactType(BaseModel):
+    description: str = Field(..., title='Description')
+    id: str = Field(..., title='Id')
+    in_run: bool = Field(
+        ..., description='Whether a turn may author it.', title='In Run'
+    )
+    label: str = Field(..., title='Label')
+    name: str = Field(..., title='Name')
+    route: str = Field(..., title='Route')
+
+
+class AgentContextKnowledgeBase(BaseModel):
+    chunk_count: int = Field(..., title='Chunk Count')
+    description: str | None = Field(..., title='Description')
+    document_count: int = Field(..., title='Document Count')
+    id: str = Field(..., title='Id')
+    in_run: bool = Field(..., description='Whether a turn may read it.', title='In Run')
+    name: str = Field(..., title='Name')
+    route: str = Field(..., title='Route')
+
+
+class Kind(StrEnum):
+    static = 'static'
+    dynamic = 'dynamic'
+    runtime = 'runtime'
+
+
+class Origin(StrEnum):
+    assigned = 'assigned'
+    default = 'default'
+    runtime = 'runtime'
+
+
+class Placement(StrEnum):
+    system = 'system'
+    user_prefix = 'user_prefix'
+    turn_context = 'turn_context'
+    reminder = 'reminder'
+
+
+class Source(StrEnum):
+    workspace = 'workspace'
+    agent = 'agent'
+    framework = 'framework'
+    base = 'base'
+    bundled = 'bundled'
+    extension = 'extension'
+    runtime = 'runtime'
+
+
+class Varies(StrEnum):
+    fixed = 'fixed'
+    workspace = 'workspace'
+    request = 'request'
+
+
+class AgentContextPromptBlock(BaseModel):
+    description: str | None = Field(..., title='Description')
+    kind: Kind = Field(
+        ...,
+        description='`static` text, `dynamic` text a builder renders per request, or a `runtime` section.',
+        title='Kind',
+    )
+    name: str = Field(
+        ...,
+        description='The prompt block id, or the runtime section name for a part with no block.',
+        title='Name',
+    )
+    origin: Origin = Field(
+        ...,
+        description="`assigned`: in the agent's saved prompt composition. `default`: a catalog block the agent receives without assigning it. `runtime`: a section the runtime writes (invocation, user profile, response preferences).",
+        title='Origin',
+    )
+    placement: Placement = Field(
+        ...,
+        description="`system`: the system message. On the user message: `user_prefix` precedes the user's text, `turn_context` and `reminder` follow it inside <turn_context> and <system_reminders>.",
+        title='Placement',
+    )
+    route: str | None = Field(
+        ...,
+        description='The route that returns the block in full; null for a runtime section.',
+        title='Route',
+    )
+    source: Source = Field(
+        ...,
+        description='Who authored the text: a workspace or agent-owned block, code (framework, base content, a bundled pack or an extension), or the runtime.',
+        title='Source',
+    )
+    text: str = Field(
+        ..., description='The exact text the model receives.', title='Text'
+    )
+    title: str | None = Field(
+        ...,
+        description="The block's catalog label; null for a runtime section.",
+        title='Title',
+    )
+    varies: Varies = Field(
+        ...,
+        description='`fixed`: the same for every conversation. `workspace`: changes with workspace content, the same for every user. `request`: can differ per user or conversation; shown as rendered for a new conversation by the requesting user.',
+        title='Varies',
+    )
+
+
+class Role(StrEnum):
+    agent = 'agent'
+    sub_agent = 'sub_agent'
+
+
+class AgentContextRevisions(BaseModel):
+    agent: int = Field(..., description='The agent definition revision.', title='Agent')
+    prompt_catalog: str = Field(
+        ...,
+        description='The prompt block catalog revision the composition was read against.',
+        title='Prompt Catalog',
+    )
+    prompt_config: int = Field(
+        ...,
+        description='The prompt composition revision (PUT prompt-blocks expected_revision).',
+        title='Prompt Config',
+    )
+
+
+class AgentContextSkill(BaseModel):
+    description: str = Field(..., title='Description')
+    id: str = Field(..., title='Id')
+    in_run: bool = Field(
+        ...,
+        description='Whether a turn includes it; a skill whose requirements are unavailable is not.',
+        title='In Run',
+    )
+    name: str = Field(..., title='Name')
+    required_artifacts: list[str] = Field(..., title='Required Artifacts')
+    required_skills: list[str] = Field(..., title='Required Skills')
+    required_tools: list[str] = Field(..., title='Required Tools')
+    route: str = Field(..., title='Route')
+    tags: list[str] = Field(..., title='Tags')
+
+
+class AgentContextSubAgent(BaseModel):
+    approval: AgentContextApproval
+    description: str | None = Field(
+        ...,
+        description="The delegation function's description the model reads.",
+        title='Description',
+    )
+    id: str = Field(..., title='Id')
+    model: str | None = Field(..., title='Model')
+    name: str = Field(..., title='Name')
+    reasoning: dict[str, Any] | None = Field(..., title='Reasoning')
+    route: str = Field(..., description="The sub-agent's own context.", title='Route')
+    tool_count: int = Field(..., title='Tool Count')
+
+
+class Kind1(StrEnum):
+    tool = 'tool'
+    sub_agent = 'sub_agent'
+
+
 class RetrievalMode(StrEnum):
     automatic = 'automatic'
     tool_calls = 'tool_calls'
@@ -122,12 +295,7 @@ class PromptChipsSource(StrEnum):
     agent_override = 'agent_override'
 
 
-class Role(StrEnum):
-    agent = 'agent'
-    sub_agent = 'sub_agent'
-
-
-class Source(StrEnum):
+class Source1(StrEnum):
     system = 'system'
     custom = 'custom'
 
@@ -162,12 +330,12 @@ class AgentInvocationMode(StrEnum):
     delegated = 'delegated'
 
 
-class Mode(StrEnum):
+class Mode1(StrEnum):
     manual = 'manual'
     auto = 'auto'
 
 
-class Kind(StrEnum):
+class Kind2(StrEnum):
     agent = 'agent'
     sub_agent = 'sub_agent'
 
@@ -480,7 +648,7 @@ class AgentLabSeedRequest(BaseModel):
     source_user_part_id: str = Field(..., title='Source User Part Id')
 
 
-class Origin(StrEnum):
+class Origin1(StrEnum):
     agent_lab = 'agent_lab'
     evaluation_run = 'evaluation_run'
 
@@ -498,7 +666,7 @@ class AgentLabSourceChangeReceipt(BaseModel):
     created_at: AwareDatetime = Field(..., title='Created At')
     id: str = Field(..., title='Id')
     message_id: str = Field(..., title='Message Id')
-    origin: Origin = Field(
+    origin: Origin1 = Field(
         ...,
         description="What selected the change. For evaluation_run, session_id is the run ID, candidate_id is 'position:<applied candidate position>' and message_id is 'evaluation_run'.",
         title='Origin',
@@ -625,7 +793,7 @@ class AgentResourceBindings(BaseModel):
     tool_ids: dict[str, str] = Field(..., title='Tool Ids')
 
 
-class Kind2(StrEnum):
+class Kind4(StrEnum):
     tool_ids = 'tool_ids'
     required_tool_ids = 'required_tool_ids'
     skill_ids = 'skill_ids'
@@ -643,7 +811,7 @@ class AgentResourceReference(BaseModel):
         extra='forbid',
     )
     id: constr(min_length=1) = Field(..., title='Id')
-    kind: Kind2 = Field(..., title='Kind')
+    kind: Kind4 = Field(..., title='Kind')
     name: constr(min_length=1) = Field(..., title='Name')
 
 
@@ -752,7 +920,7 @@ class BoundArguments(StrEnum):
     conversation_id = 'conversation_id'
 
 
-class Kind3(StrEnum):
+class Kind5(StrEnum):
     system = 'system'
     mcp_server = 'mcp_server'
     toolkit = 'toolkit'
@@ -1096,7 +1264,86 @@ class AutocompleteSettingsPatch(BaseModel):
     triggerThreshold: conint(ge=1) | None = Field(30, title='Triggerthreshold')
 
 
-class Kind4(StrEnum):
+class AvailableItem(BaseModel):
+    description: str = Field(
+        ...,
+        description='The first sentence of its description, at most 120 characters.',
+        title='Description',
+    )
+    id: str = Field(..., title='Id')
+    title: str = Field(..., title='Title')
+
+
+class AvailableItems(BaseModel):
+    items: list[AvailableItem] = Field(..., title='Items')
+    route: str = Field(
+        ...,
+        description="The route that returns an item in full, with the item's id in place of {id}.",
+        title='Route',
+    )
+
+
+class AvailableModel(BaseModel):
+    default_reasoning_effort: str | None = Field(
+        ...,
+        description='The effort it runs at when none is set.',
+        title='Default Reasoning Effort',
+    )
+    description: str = Field(
+        ...,
+        description='The first sentence of its description, at most 120 characters.',
+        title='Description',
+    )
+    id: str = Field(..., title='Id')
+    reasoning_can_be_disabled: bool = Field(
+        ...,
+        description="Whether reasoning can be turned off (effort 'none', reasoning mode 'disabled').",
+        title='Reasoning Can Be Disabled',
+    )
+    reasoning_efforts: list[str] = Field(
+        ...,
+        description='The reasoning efforts it accepts, in order; empty when it has no effort setting. Any other effort is rejected.',
+        title='Reasoning Efforts',
+    )
+    title: str = Field(..., title='Title')
+
+
+class AvailableModels(BaseModel):
+    items: list[AvailableModel] = Field(
+        ...,
+        description='Every model the workspace can run, the current one included.',
+        title='Items',
+    )
+    route: str = Field(
+        ..., description='The route that lists the models in full.', title='Route'
+    )
+
+
+class AvailablePromptBlock(BaseModel):
+    description: str = Field(
+        ...,
+        description='The first sentence of its description, at most 120 characters.',
+        title='Description',
+    )
+    id: str = Field(..., title='Id')
+    owner_agent_id: str | None = Field(
+        ...,
+        description='The agent that owns the block; when set, read it with ?owner_agent_id=<this value>.',
+        title='Owner Agent Id',
+    )
+    title: str = Field(..., title='Title')
+
+
+class AvailablePromptBlocks(BaseModel):
+    items: list[AvailablePromptBlock] = Field(..., title='Items')
+    route: str = Field(
+        ...,
+        description="The route that returns an item in full, with the item's id in place of {id}.",
+        title='Route',
+    )
+
+
+class Kind6(StrEnum):
     approval = 'approval'
     parent_reply = 'parent_reply'
 
@@ -1104,7 +1351,7 @@ class Kind4(StrEnum):
 class BackgroundSubAgentTaskBlocker(BaseModel):
     call_id: str | None = Field(None, title='Call Id')
     created_at: str | None = Field(None, title='Created At')
-    kind: Kind4 = Field(..., title='Kind')
+    kind: Kind6 = Field(..., title='Kind')
     marker_id: str = Field(..., title='Marker Id')
     parent_call_id: str | None = Field(None, title='Parent Call Id')
     root_call_id: str | None = Field(None, title='Root Call Id')
@@ -1677,7 +1924,7 @@ class CatalogApproval(BaseModel):
     )
 
 
-class Kind5(StrEnum):
+class Kind7(StrEnum):
     agent_lab = 'agent_lab'
     evaluation = 'evaluation'
 
@@ -1688,7 +1935,7 @@ class CatalogAuthoringReference(BaseModel):
     )
     candidate_position: conint(ge=0) | None = Field(None, title='Candidate Position')
     id: str = Field(..., title='Id')
-    kind: Kind5 = Field(..., title='Kind')
+    kind: Kind7 = Field(..., title='Kind')
 
 
 class ModelEvidence(StrEnum):
@@ -1728,7 +1975,7 @@ class ChatContentPart(BaseModel):
     type: str = Field(..., title='Type')
 
 
-class Role2(StrEnum):
+class Role3(StrEnum):
     system = 'system'
     user = 'user'
     assistant = 'assistant'
@@ -1787,7 +2034,7 @@ class ColorBlendStop(BaseModel):
     name: constr(min_length=1, max_length=60) = Field(..., title='Name')
 
 
-class Role3(StrEnum):
+class Role4(StrEnum):
     key = 'key'
     base = 'base'
     accent = 'accent'
@@ -1800,7 +2047,7 @@ class ColorRole(BaseModel):
     description: constr(max_length=500) | None = Field(None, title='Description')
     hex: constr(pattern=r'^#[0-9A-Fa-f]{6}$') = Field(..., title='Hex')
     name: constr(min_length=1, max_length=60) = Field(..., title='Name')
-    role: Role3 = Field(..., title='Role')
+    role: Role4 = Field(..., title='Role')
 
 
 class CompareVariantSelectRequest(BaseModel):
@@ -2242,7 +2489,7 @@ class ConversationMarkReadResponse(BaseModel):
     last_read_at: str = Field(..., title='Last Read At')
 
 
-class Kind6(StrEnum):
+class Kind8(StrEnum):
     needs_approval = 'needs_approval'
     needs_reply = 'needs_reply'
     needs_review = 'needs_review'
@@ -2264,7 +2511,7 @@ class ConversationMarkerResponse(BaseModel):
     conversation_id: str = Field(..., title='Conversation Id')
     created_at: str = Field(..., title='Created At')
     id: str = Field(..., title='Id')
-    kind: Kind6 = Field(..., title='Kind')
+    kind: Kind8 = Field(..., title='Kind')
     resolved_at: str | None = Field(None, title='Resolved At')
     source_id: str | None = Field(None, title='Source Id')
     source_type: SourceType | None = Field(None, title='Source Type')
@@ -2281,7 +2528,7 @@ class ConversationMessageCreateRequest(BaseModel):
     role: Literal['user'] = Field(..., title='Role')
 
 
-class Role4(StrEnum):
+class Role5(StrEnum):
     user = 'user'
     assistant = 'assistant'
 
@@ -2291,7 +2538,7 @@ class ConversationMessageResponse(BaseModel):
     conversation_id: str = Field(..., title='Conversation Id')
     guardrails: dict[str, Any] | None = Field(None, title='Guardrails')
     id: str = Field(..., title='Id')
-    role: Role4 = Field(..., title='Role')
+    role: Role5 = Field(..., title='Role')
     timestamp: str | None = Field(None, title='Timestamp')
 
 
@@ -2400,12 +2647,12 @@ class ConversationStreamPartDelta(BaseModel):
     status: str | None = Field(..., title='Status')
 
 
-class Mode1Enum(StrEnum):
+class Mode2Enum(StrEnum):
     snapshot = 'snapshot'
 
 
-class Mode1(RootModel[Mode1Enum | None]):
-    root: Mode1Enum | None = Field(None, title='Mode')
+class Mode2(RootModel[Mode2Enum | None]):
+    root: Mode2Enum | None = Field(None, title='Mode')
 
 
 class ConversationStreamWatchdog(BaseModel):
@@ -2572,7 +2819,7 @@ class DatasetColumn(BaseModel):
     )
 
 
-class Kind7(StrEnum):
+class Kind9(StrEnum):
     lab = 'lab'
     conversation = 'conversation'
 
@@ -2584,7 +2831,7 @@ class DatasetQuestionSource(BaseModel):
     conversation_id: constr(min_length=1, max_length=255) = Field(
         ..., title='Conversation Id'
     )
-    kind: Kind7 = Field(..., title='Kind')
+    kind: Kind9 = Field(..., title='Kind')
     part_id: constr(min_length=1, max_length=255) = Field(..., title='Part Id')
     sha256: constr(pattern=r'^[0-9a-f]{64}$') = Field(..., title='Sha256')
 
@@ -2920,7 +3167,7 @@ class BudgetStatus(StrEnum):
     unavailable = 'unavailable'
 
 
-class Kind8(StrEnum):
+class Kind10(StrEnum):
     rerun_failed = 'rerun_failed'
     rejudge = 'rejudge'
 
@@ -2935,7 +3182,7 @@ class EvaluationBulkActionResponse(BaseModel):
         title='Attempt Ids',
     )
     count: int = Field(..., title='Count')
-    kind: Kind8 = Field(..., title='Kind')
+    kind: Kind10 = Field(..., title='Kind')
     run_id: str = Field(..., title='Run Id')
 
 
@@ -2945,7 +3192,7 @@ class EvaluationBulkActivityResponse(BaseModel):
     )
     done: int = Field(..., title='Done')
     enqueued: int = Field(..., title='Enqueued')
-    kind: Kind8 = Field(..., title='Kind')
+    kind: Kind10 = Field(..., title='Kind')
 
 
 class Status21(StrEnum):
@@ -3202,7 +3449,7 @@ class ToolEffectsMode(StrEnum):
     isolated = 'isolated'
 
 
-class Source6(StrEnum):
+class Source7(StrEnum):
     packaged = 'packaged'
     user = 'user'
 
@@ -3474,7 +3721,7 @@ class FollowUpMessage(BaseModel):
         extra='forbid',
     )
     content: str = Field(..., title='Content')
-    role: Role4 = Field(..., title='Role')
+    role: Role5 = Field(..., title='Role')
 
 
 class FollowUpSuggestion(BaseModel):
@@ -3533,7 +3780,7 @@ class GoalFeatures(BaseModel):
     enabled: bool = Field(..., title='Enabled')
 
 
-class Kind11(StrEnum):
+class Kind13(StrEnum):
     needs_approval = 'needs_approval'
     needs_reply = 'needs_reply'
     needs_review = 'needs_review'
@@ -3542,7 +3789,7 @@ class Kind11(StrEnum):
 class GoalOverviewAttentionResponse(BaseModel):
     created_at: str = Field(..., title='Created At')
     id: str = Field(..., title='Id')
-    kind: Kind11 = Field(..., title='Kind')
+    kind: Kind13 = Field(..., title='Kind')
     updated_at: str = Field(..., title='Updated At')
 
 
@@ -3767,7 +4014,7 @@ class DefaultOnViolation(StrEnum):
     replace = 'replace'
 
 
-class Source7(StrEnum):
+class Source8(StrEnum):
     system = 'system'
     custom = 'custom'
 
@@ -3848,7 +4095,7 @@ class Message(StrEnum):
     user = 'user'
 
 
-class Mode2(StrEnum):
+class Mode3(StrEnum):
     cached = 'cached'
     real_time = 'real_time'
 
@@ -3870,7 +4117,7 @@ class InlinePromptBlock(BaseModel):
         description="Where the block is placed: 'system' adds it to the system prompt for the whole conversation; 'user' adds it to a user message. Omitted: follows scope ('conversation' -> system, 'turn' -> user).",
         title='Message',
     )
-    mode: Mode2 | None = Field(None, title='Mode')
+    mode: Mode3 | None = Field(None, title='Mode')
     name: constr(max_length=128) = Field(..., title='Name')
     order: int | None = Field(None, title='Order')
     scope: Scope2 | None = Field(
@@ -3887,7 +4134,7 @@ class IntegrationActionDismissed(BaseModel):
     dismissed: Literal[True] = Field(True, title='Dismissed')
 
 
-class Kind12(StrEnum):
+class Kind14(StrEnum):
     connect = 'connect'
     reconnect = 'reconnect'
     grant_access = 'grant_access'
@@ -3902,7 +4149,7 @@ class IntegrationActionResponse(BaseModel):
         extra='forbid',
     )
     href: str | None = Field(None, title='Href')
-    kind: Kind12 = Field(..., title='Kind')
+    kind: Kind14 = Field(..., title='Kind')
     label: str = Field(..., title='Label')
 
 
@@ -3959,7 +4206,7 @@ class IntegrationAgentBindingResponse(BaseModel):
     parent_agent_name: str | None = Field(None, title='Parent Agent Name')
 
 
-class Source9(StrEnum):
+class Source10(StrEnum):
     tenant = 'tenant'
     platform = 'platform'
     default = 'default'
@@ -3977,11 +4224,11 @@ class State2(StrEnum):
 class IntegrationAvailabilityResponse(BaseModel):
     configured: bool = Field(..., title='Configured')
     message: str | None = Field(None, title='Message')
-    source: Source9 = Field(..., title='Source')
+    source: Source10 = Field(..., title='Source')
     state: State2 = Field(..., title='State')
 
 
-class Mode3(StrEnum):
+class Mode4(StrEnum):
     required = 'required'
     optional = 'optional'
     runtime_only = 'runtime_only'
@@ -3994,7 +4241,7 @@ class IntegrationDependencyRequest(BaseModel):
     integration_id: constr(min_length=1, max_length=128) = Field(
         ..., title='Integration Id'
     )
-    mode: Mode3 = Field(..., title='Mode')
+    mode: Mode4 = Field(..., title='Mode')
 
 
 class IntegrationFieldSpecResponse(BaseModel):
@@ -4048,7 +4295,7 @@ class IntegrationRequestStatusResponse(BaseModel):
     status: Status33 = Field(..., title='Status')
 
 
-class Kind13(StrEnum):
+class Kind15(StrEnum):
     first_party = 'first_party'
     custom_api = 'custom_api'
 
@@ -4383,7 +4630,7 @@ class ScopeRelation(StrEnum):
     out_of_scope = 'out_of_scope'
 
 
-class Source10(StrEnum):
+class Source11(StrEnum):
     system = 'system'
     custom = 'custom'
 
@@ -4684,13 +4931,13 @@ class LLMImageGenerationDefaultRequest(BaseModel):
     )
 
 
-class Mode4(StrEnum):
+class Mode5(StrEnum):
     platform = 'platform'
     byo = 'byo'
 
 
 class LLMKeyModeRequest(BaseModel):
-    mode: Mode4 = Field(
+    mode: Mode5 = Field(
         ..., description='Tenant LLM key mode: platform or byo', title='Mode'
     )
 
@@ -4706,7 +4953,7 @@ class LLMModelAccessSettingsResponse(BaseModel):
     disabled_providers: list[str] = Field(..., title='Disabled Providers')
     enabled_embedding_models: list[str] = Field(..., title='Enabled Embedding Models')
     enabled_models: list[str] = Field(..., title='Enabled Models')
-    mode: Mode4 = Field(..., title='Mode')
+    mode: Mode5 = Field(..., title='Mode')
 
 
 class LLMModelAvailabilityRequest(BaseModel):
@@ -4874,20 +5121,20 @@ class ListedToolkitToolResponse(BaseModel):
     revision: int | None = Field(None, title='Revision')
 
 
-class Kind14(StrEnum):
+class Kind16(StrEnum):
     chat_model = 'chat_model'
     enum = 'enum'
 
 
 class LockableArgument(BaseModel):
-    kind: Kind14 = Field(..., title='Kind')
+    kind: Kind16 = Field(..., title='Kind')
     name: str = Field(..., title='Name')
     nullable: bool = Field(..., title='Nullable')
     options: list[str] | None = Field(..., title='Options')
     resolved_default: str | None = Field(..., title='Resolved Default')
 
 
-class Mode6(StrEnum):
+class Mode7(StrEnum):
     none = 'none'
     always = 'always'
     conditional = 'conditional'
@@ -4900,7 +5147,7 @@ class ManifestApproval(BaseModel):
         description='The approval-contract fingerprint a pre-authorization grant records.',
         title='Fingerprint',
     )
-    mode: Mode6 = Field(
+    mode: Mode7 = Field(
         ...,
         description='`always` asks before every call, `conditional` asks only when `asks_when` holds, `none` never.',
         title='Mode',
@@ -5354,7 +5601,7 @@ class McpToolImportRequest(BaseModel):
     remote_tool_name: str = Field(..., title='Remote Tool Name')
 
 
-class Kind15(StrEnum):
+class Kind17(StrEnum):
     core = 'core'
     archival = 'archival'
 
@@ -5364,7 +5611,7 @@ class MemoryCreateRequest(BaseModel):
         extra='forbid',
     )
     content: constr(min_length=1, max_length=4000) = Field(..., title='Content')
-    kind: Kind15 | None = Field('core', title='Kind')
+    kind: Kind17 | None = Field('core', title='Kind')
     scope: Literal['user'] = Field('user', title='Scope')
     valid_until: AwareDatetime | None = Field(None, title='Valid Until')
 
@@ -5407,7 +5654,7 @@ class MemoryResponse(BaseModel):
         ..., description='ISO 8601 UTC ending in Z.', title='Created At'
     )
     id: str = Field(..., title='Id')
-    kind: Kind15 = Field(..., title='Kind')
+    kind: Kind17 = Field(..., title='Kind')
     scope: Scope4 = Field(..., title='Scope')
     source_conversation_id: str | None = Field(None, title='Source Conversation Id')
     updated_at: str = Field(
@@ -5432,7 +5679,7 @@ class MemoryUpdateRequest(BaseModel):
         description="The memory's updated_at exactly as read (ISO 8601 UTC ending in Z).",
         title='Expected Updated At',
     )
-    kind: Kind15 | None = Field(None, title='Kind')
+    kind: Kind17 | None = Field(None, title='Kind')
     valid_until: AwareDatetime | None = Field(None, title='Valid Until')
 
 
@@ -5487,7 +5734,7 @@ class MentionDataObjectWarning(BaseModel):
     message: constr(min_length=1, max_length=512) = Field(..., title='Message')
 
 
-class Kind18(StrEnum):
+class Kind20(StrEnum):
     record = 'record'
     url_template = 'url_template'
     metadata_panel = 'metadata_panel'
@@ -5500,7 +5747,7 @@ class MentionDrawerConfig(BaseModel):
     )
     auto_preview: bool | None = Field(None, title='Auto Preview')
     history_limit: conint(ge=1, le=100) | None = Field(None, title='History Limit')
-    kind: Kind18 | None = Field('none', title='Kind')
+    kind: Kind20 | None = Field('none', title='Kind')
     panel: constr(min_length=1, max_length=64) | None = Field(None, title='Panel')
     record_type: constr(min_length=1, max_length=64) | None = Field(
         None, title='Record Type'
@@ -6210,7 +6457,7 @@ class PrimaryBudgetResponse(BaseModel):
     unsettled_reserved_usd_exact: str = Field(..., title='Unsettled Reserved Usd Exact')
 
 
-class Kind19(StrEnum):
+class Kind21(StrEnum):
     human = 'human'
     service = 'service'
     system = 'system'
@@ -6223,7 +6470,7 @@ class ProfileStatus(StrEnum):
     deleted = 'deleted'
 
 
-class Source14(StrEnum):
+class Source15(StrEnum):
     verified_auth = 'verified_auth'
     historical_snapshot = 'historical_snapshot'
 
@@ -6233,14 +6480,14 @@ class PrincipalDisplay(BaseModel):
         extra='forbid',
     )
     display_name: str | None = Field(None, title='Display Name')
-    kind: Kind19 = Field(..., title='Kind')
+    kind: Kind21 = Field(..., title='Kind')
     observed_at: AwareDatetime | None = Field(None, title='Observed At')
     principal_id: str = Field(..., title='Principal Id')
     profile_status: ProfileStatus | None = Field('unknown', title='Profile Status')
-    source: Source14 | None = Field(None, title='Source')
+    source: Source15 | None = Field(None, title='Source')
 
 
-class Kind20(StrEnum):
+class Kind22(StrEnum):
     human = 'human'
     service = 'service'
     system = 'system'
@@ -6251,7 +6498,7 @@ class PrincipalRef(BaseModel):
         extra='forbid',
     )
     issuer: str = Field(..., title='Issuer')
-    kind: Kind20 = Field(..., title='Kind')
+    kind: Kind22 = Field(..., title='Kind')
     provider: str = Field(..., title='Provider')
     subject: str = Field(..., title='Subject')
     user_id: str = Field(..., title='User Id')
@@ -6290,7 +6537,7 @@ class Lane(StrEnum):
     reminders = 'reminders'
 
 
-class Mode7(StrEnum):
+class Mode8(StrEnum):
     cached = 'cached'
     real_time = 'real_time'
 
@@ -6328,7 +6575,7 @@ class PromptBlockCatalogItem(BaseModel):
     label: str = Field(..., title='Label')
     lane: Lane = Field(..., title='Lane')
     message: Message = Field(..., title='Message')
-    mode: Mode7 = Field(..., title='Mode')
+    mode: Mode8 = Field(..., title='Mode')
     order: int | None = Field(..., title='Order')
     owner_agent_id: str | None = Field(..., title='Owner Agent Id')
     owner_scope: dict[str, str] | None = Field(..., title='Owner Scope')
@@ -6375,7 +6622,7 @@ class PromptBlockCreateMutation(BaseModel):
     body: constr(max_length=64000) = Field(..., title='Body')
     description: constr(max_length=1024) = Field(..., title='Description')
     message: Message = Field(..., title='Message')
-    mode: Mode7 = Field(..., title='Mode')
+    mode: Mode8 = Field(..., title='Mode')
     order: int | None = Field(None, title='Order')
     scope: Scope5 = Field(..., title='Scope')
     tags: list[str] = Field(..., title='Tags')
@@ -6399,7 +6646,7 @@ class PromptBlockCreateRequest(BaseModel):
     body: str = Field(..., title='Body')
     description: str | None = Field('', title='Description')
     message: Message | None = Field(None, title='Message')
-    mode: Mode7 | None = Field(None, title='Mode')
+    mode: Mode8 | None = Field(None, title='Mode')
     name: str = Field(
         ...,
         description='Lowercase letters, digits and underscores; must not start with a digit.',
@@ -6412,7 +6659,7 @@ class PromptBlockCreateRequest(BaseModel):
     type: Type2 | None = Field('static', title='Type')
 
 
-class Source15(StrEnum):
+class Source16(StrEnum):
     system = 'system'
     custom = 'custom'
 
@@ -6445,7 +6692,7 @@ class PromptBlockDetail(BaseModel):
         ..., description='The stable slug agents list in prompt_block_ids.', title='Id'
     )
     message: Message = Field(..., title='Message')
-    mode: Mode7 = Field(..., title='Mode')
+    mode: Mode8 = Field(..., title='Mode')
     name: str = Field(..., title='Name')
     order: int | None = Field(..., title='Order')
     owner_agent_id: str | None = Field(
@@ -6460,7 +6707,7 @@ class PromptBlockDetail(BaseModel):
         title='Revision',
     )
     scope: Scope5 = Field(..., title='Scope')
-    source: Source15 = Field(
+    source: Source16 = Field(
         ..., description='Registered in code, or created by the tenant.', title='Source'
     )
     tags: list[str] = Field(..., title='Tags')
@@ -6551,7 +6798,7 @@ class PromptBlockSummary(BaseModel):
         ..., description='The stable slug agents list in prompt_block_ids.', title='Id'
     )
     message: Message = Field(..., title='Message')
-    mode: Mode7 = Field(..., title='Mode')
+    mode: Mode8 = Field(..., title='Mode')
     name: str = Field(..., title='Name')
     order: int | None = Field(..., title='Order')
     owner_agent_id: str | None = Field(
@@ -6566,7 +6813,7 @@ class PromptBlockSummary(BaseModel):
         title='Revision',
     )
     scope: Scope5 = Field(..., title='Scope')
-    source: Source15 = Field(
+    source: Source16 = Field(
         ..., description='Registered in code, or created by the tenant.', title='Source'
     )
     tags: list[str] = Field(..., title='Tags')
@@ -6590,7 +6837,7 @@ class PromptBlockUpdateMutation(BaseModel):
     description: constr(max_length=1024) | None = Field(None, title='Description')
     expected_revision: conint(ge=1) | None = Field(None, title='Expected Revision')
     message: Message | None = Field(None, title='Message')
-    mode: Mode7 | None = Field(None, title='Mode')
+    mode: Mode8 | None = Field(None, title='Mode')
     order: int | None = Field(None, title='Order')
     scope: Scope5 | None = Field(None, title='Scope')
     tags: list[str] | None = Field(None, title='Tags')
@@ -6606,7 +6853,7 @@ class PromptBlockUpdateRequest(BaseModel):
     description: str | None = Field(None, title='Description')
     expected_revision: conint(ge=1) | None = Field(None, title='Expected Revision')
     message: Message | None = Field(None, title='Message')
-    mode: Mode7 | None = Field(None, title='Mode')
+    mode: Mode8 | None = Field(None, title='Mode')
     order: int | None = Field(None, title='Order')
     scope: Scope5 | None = Field(None, title='Scope')
     tags: list[str] | None = Field(None, title='Tags')
@@ -6715,7 +6962,7 @@ class PromptHistoricalDefinition(BaseModel):
     body: str | None = Field(..., title='Body')
     description: str = Field(..., title='Description')
     message: Message = Field(..., title='Message')
-    mode: Mode7 = Field(..., title='Mode')
+    mode: Mode8 = Field(..., title='Mode')
     name: str = Field(..., title='Name')
     order: int | None = Field(..., title='Order')
     scope: Scope5 = Field(..., title='Scope')
@@ -6907,7 +7154,7 @@ class Effort(StrEnum):
     max = 'max'
 
 
-class Mode15(StrEnum):
+class Mode16(StrEnum):
     omitted = 'omitted'
     enabled = 'enabled'
     disabled = 'disabled'
@@ -6920,7 +7167,7 @@ class ReasoningConfig(BaseModel):
         extra='forbid',
     )
     effort: Effort | None = Field(None, title='Effort')
-    mode: Mode15 | None = Field('omitted', title='Mode')
+    mode: Mode16 | None = Field('omitted', title='Mode')
     reasoning_budget_tokens: conint(ge=1) | None = Field(
         None, title='Reasoning Budget Tokens'
     )
@@ -7188,7 +7435,7 @@ class RetainedRunCancellationReceipt(BaseModel):
     tenant_id: str = Field(..., title='Tenant Id')
 
 
-class Mode16(StrEnum):
+class Mode17(StrEnum):
     cached = 'cached'
     real_time = 'real_time'
 
@@ -7202,7 +7449,7 @@ class RetainedSourcePromptBlock(BaseModel):
     body: str | None = Field(..., title='Body')
     description: str = Field(..., title='Description')
     message: Message = Field(..., title='Message')
-    mode: Mode16 = Field(..., title='Mode')
+    mode: Mode17 = Field(..., title='Mode')
     order: int | None = Field(..., title='Order')
     owner_scope: dict[str, str] | None = Field(None, title='Owner Scope')
     scope: Scope5 = Field(..., title='Scope')
@@ -7951,7 +8198,7 @@ class SkillSummary(BaseModel):
     required_skills: list[str] = Field(..., title='Required Skills')
     required_tools: list[str] = Field(..., title='Required Tools')
     revision: int = Field(..., title='Revision')
-    source: Source15 = Field(
+    source: Source16 = Field(
         ...,
         description='Shipped with the platform, or created by the tenant.',
         title='Source',
@@ -8726,7 +8973,7 @@ class ToolAssignmentOverrides(BaseModel):
     require_approval: bool | None = Field(None, title='Require Approval')
 
 
-class Mode17(StrEnum):
+class Mode18(StrEnum):
     live = 'live'
     isolated = 'isolated'
 
@@ -8804,7 +9051,7 @@ class ToolDefinitionProvenance(BaseModel):
     )
 
 
-class Kind21(StrEnum):
+class Kind23(StrEnum):
     system = 'system'
     mcp_server = 'mcp_server'
     toolkit = 'toolkit'
@@ -8927,7 +9174,7 @@ class ToolFromDraftRequest(BaseModel):
     )
 
 
-class Source20(StrEnum):
+class Source21(StrEnum):
     tenant = 'tenant'
     platform = 'platform'
     default = 'default'
@@ -8941,7 +9188,7 @@ class Visibility1(StrEnum):
     runtime = 'runtime'
 
 
-class Source21(StrEnum):
+class Source22(StrEnum):
     tenant = 'tenant'
     platform = 'platform'
     default = 'default'
@@ -8953,7 +9200,7 @@ class ToolIntegrationDependencyFieldAvailabilityInfo(BaseModel):
     configured: bool = Field(..., title='Configured')
     field_id: str = Field(..., title='Field Id')
     required: bool = Field(..., title='Required')
-    source: Source21 = Field(..., title='Source')
+    source: Source22 = Field(..., title='Source')
 
 
 class ToolPermissionReview(BaseModel):
@@ -8986,7 +9233,7 @@ class RuntimeIssue2(RootModel[RuntimeIssue2Enum | None]):
     root: RuntimeIssue2Enum | None = Field(None, title='Runtime Issue')
 
 
-class Source22(StrEnum):
+class Source23(StrEnum):
     system = 'system'
     custom = 'custom'
 
@@ -9142,7 +9389,7 @@ class ToolkitValidateResponse(BaseModel):
     valid: Literal[True] = Field(..., title='Valid')
 
 
-class Source23(StrEnum):
+class Source24(StrEnum):
     system = 'system'
     admin = 'admin'
     model = 'model'
@@ -9161,7 +9408,7 @@ class Topic(BaseModel):
     name: constr(pattern=r'^\S(?:[\s\S]*\S)?$', min_length=1, max_length=80) = Field(
         ..., title='Name'
     )
-    source: Source23 = Field(..., title='Source')
+    source: Source24 = Field(..., title='Source')
 
 
 class Status52(StrEnum):
@@ -9261,7 +9508,7 @@ class Casing1(StrEnum):
     title = 'title'
 
 
-class Role6(StrEnum):
+class Role7(StrEnum):
     primary = 'primary'
     label = 'label'
 
@@ -9276,7 +9523,7 @@ class TypographyStyle(BaseModel):
     )
     casing: Casing1 | None = Field(None, title='Casing')
     family: constr(min_length=1, max_length=120) = Field(..., title='Family')
-    role: Role6 = Field(..., title='Role')
+    role: Role7 = Field(..., title='Role')
     weights: list[Weight] = Field(..., max_length=12, min_length=1, title='Weights')
 
 
@@ -11963,6 +12210,12 @@ ApiV1AgentsAgentIdChatPostPathAgentIdParameter = TypeAliasType(
 
 class ApiV1AgentsAgentIdChatPostResponse(RootModel[str]):
     root: str
+
+
+ApiV1AgentsAgentIdContextGetPathAgentIdParameter = TypeAliasType(
+    "ApiV1AgentsAgentIdContextGetPathAgentIdParameter",
+    Annotated[str, Field(..., description='The agent id', title='Agent Id')],
+)
 
 
 ApiV1AgentsAgentIdConversationsConversationIdCompressPostPathAgentIdParameter = (
@@ -17630,6 +17883,85 @@ class AgentConnectionAvailability(BaseModel):
     )
 
 
+class AgentContextAvailable(BaseModel):
+    artifact_types: AvailableItems
+    knowledge_bases: AvailableItems
+    models: AvailableModels
+    prompt_blocks: AvailablePromptBlocks
+    skills: AvailableItems
+    tools: AvailableItems
+
+
+class AgentContextModel(BaseModel):
+    llm: ResolvedLLMConfig = Field(
+        ...,
+        description='Model, sampling values, output limit and reasoning a turn sends.',
+    )
+    max_turns: int = Field(
+        ..., description='Most tool-calling turns one run may take.', title='Max Turns'
+    )
+    retrieval_mode: str = Field(
+        ...,
+        description='How knowledge bases reach the model: searched per turn, tools or both.',
+        title='Retrieval Mode',
+    )
+    stored_llm_config: dict[str, JsonValue | None] = Field(
+        ...,
+        description="The agent's stored settings; absent keys resolve.",
+        title='Stored Llm Config',
+    )
+    style: str = Field(..., title='Style')
+    verbosity: str = Field(..., title='Verbosity')
+    voice: str = Field(..., title='Voice')
+
+
+class AgentContextPrompt(BaseModel):
+    blocks: list[AgentContextPromptBlock] = Field(..., title='Blocks')
+
+
+class AgentContextTool(BaseModel):
+    approval: AgentContextApproval | None = Field(
+        ..., description='Null for a function the runtime adds.'
+    )
+    assignment: ToolAssignment | None = Field(
+        ..., description='Null when the tool is not assigned.'
+    )
+    bound_arguments: dict[str, str] = Field(
+        ...,
+        description='Arguments the workspace fills from a system value, hidden from the model: argument to value name.',
+        title='Bound Arguments',
+    )
+    description: str = Field(..., title='Description')
+    id: str | None = Field(
+        ...,
+        description='The tool or sub-agent id; null for a function the runtime adds.',
+        title='Id',
+    )
+    input_schema: dict[str, JsonValue | None] = Field(..., title='Input Schema')
+    kind: Kind1 = Field(
+        ...,
+        description='`sub_agent` delegates to the agent in sub_agents.',
+        title='Kind',
+    )
+    locked_arguments: list[str] = Field(
+        ...,
+        description='Arguments the workspace fixes to a value, hidden from the model; values are not shown.',
+        title='Locked Arguments',
+    )
+    name: str = Field(..., title='Name')
+    route: str | None = Field(..., title='Route')
+    source: str | None = Field(
+        ...,
+        description='Tool lifecycle owner: system, mcp_server, toolkit or custom.',
+        title='Source',
+    )
+    workspace_approval_required: bool | None = Field(
+        ...,
+        description="The tool's workspace approval default.",
+        title='Workspace Approval Required',
+    )
+
+
 PromptChips = TypeAliasType(
     "PromptChips",
     Annotated[list[PromptChip], Field(max_length=8, title='Prompt Chips')],
@@ -17796,7 +18128,7 @@ class AgentDetail(BaseModel):
     revision: int = Field(..., title='Revision')
     role: Role = Field(..., title='Role')
     skill_count: int = Field(..., title='Skill Count')
-    source: Source = Field(
+    source: Source1 = Field(
         ...,
         description='Shipped with the platform, or created by the tenant.',
         title='Source',
@@ -18083,7 +18415,7 @@ class AgentSummary(BaseModel):
     retrieval_mode: RetrievalMode = Field(..., title='Retrieval Mode')
     role: Role = Field(..., title='Role')
     skill_count: int = Field(..., title='Skill Count')
-    source: Source = Field(
+    source: Source1 = Field(
         ...,
         description='Shipped with the platform, or created by the tenant.',
         title='Source',
@@ -18388,7 +18720,7 @@ class ArtifactTypeDetail(BaseModel):
     requires_review: bool = Field(..., title='Requires Review')
     review_resolves_on: list[str] = Field(..., title='Review Resolves On')
     revision: int = Field(..., title='Revision')
-    source: Source = Field(
+    source: Source1 = Field(
         ...,
         description='Shipped with the platform, or created by the tenant.',
         title='Source',
@@ -18519,7 +18851,7 @@ class ArtifactTypeSummary(BaseModel):
     requires_review: bool = Field(..., title='Requires Review')
     review_resolves_on: list[str] = Field(..., title='Review Resolves On')
     revision: int = Field(..., title='Revision')
-    source: Source = Field(
+    source: Source1 = Field(
         ...,
         description='Shipped with the platform, or created by the tenant.',
         title='Source',
@@ -19108,7 +19440,7 @@ class ConversationStreamRecovery(BaseModel):
     )
     detached_run_watchdog: ConversationStreamWatchdog | None = None
     last_seen_seq: int | None = Field(None, title='Last Seen Seq')
-    mode: Mode1 | None = Field(None, title='Mode')
+    mode: Mode2 | None = Field(None, title='Mode')
     requested_cursor: str | None = Field(None, title='Requested Cursor')
 
 
@@ -19926,7 +20258,7 @@ class GuardrailDetail(BaseModel):
     on_violation: OnViolation = Field(..., title='On Violation')
     policy: str | None = Field(..., title='Policy')
     replacement_message: str = Field(..., title='Replacement Message')
-    source: Source7 = Field(
+    source: Source8 = Field(
         ...,
         description='Shipped with the platform, or created by the tenant.',
         title='Source',
@@ -19995,7 +20327,7 @@ class GuardrailSummary(BaseModel):
     )
     name: str = Field(..., title='Name')
     on_violation: OnViolation = Field(..., title='On Violation')
-    source: Source7 = Field(
+    source: Source8 = Field(
         ...,
         description='Shipped with the platform, or created by the tenant.',
         title='Source',
@@ -20055,7 +20387,7 @@ class IntegrationResponse(BaseModel):
     )
     fields: list[IntegrationFieldSpecResponse] = Field(..., title='Fields')
     id: str = Field(..., title='Id')
-    kind: Kind13 | None = Field('first_party', title='Kind')
+    kind: Kind15 | None = Field('first_party', title='Kind')
     last_test_error: str | None = Field(None, title='Last Test Error')
     last_tested_at: AwareDatetime | None = Field(None, title='Last Tested At')
     operation_count: int | None = Field(0, title='Operation Count')
@@ -20240,7 +20572,7 @@ class KnowledgeBaseDetail(BaseModel):
         ..., title='Searchable Index Fingerprint'
     )
     searchable_index_version: JsonValue | None
-    source: Source10 = Field(
+    source: Source11 = Field(
         ...,
         description='Shipped with the platform, or created by the tenant.',
         title='Source',
@@ -20447,7 +20779,7 @@ class KnowledgeBaseSummary(BaseModel):
         ..., title='Searchable Index Fingerprint'
     )
     searchable_index_version: JsonValue | None
-    source: Source10 = Field(
+    source: Source11 = Field(
         ...,
         description='Shipped with the platform, or created by the tenant.',
         title='Source',
@@ -20674,7 +21006,7 @@ class MentionTypeDetail(BaseModel):
         description="Whether the type's provider offers option search.",
         title='Searchable',
     )
-    source: Source10 = Field(
+    source: Source11 = Field(
         ...,
         description='Shipped with the platform, or created by the tenant.',
         title='Source',
@@ -20750,7 +21082,7 @@ class MentionTypeSummary(BaseModel):
         description="Whether the type's provider offers option search.",
         title='Searchable',
     )
-    source: Source10 = Field(
+    source: Source11 = Field(
         ...,
         description='Shipped with the platform, or created by the tenant.',
         title='Source',
@@ -21251,7 +21583,7 @@ class SkillDetail(BaseModel):
     required_skills: list[str] = Field(..., title='Required Skills')
     required_tools: list[str] = Field(..., title='Required Tools')
     revision: int = Field(..., title='Revision')
-    source: Source15 = Field(
+    source: Source16 = Field(
         ...,
         description='Shipped with the platform, or created by the tenant.',
         title='Source',
@@ -21428,7 +21760,7 @@ class ToolBehavior(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
     )
-    mode: Mode17 = Field(..., title='Mode')
+    mode: Mode18 = Field(..., title='Mode')
     tool_mocks: list[EvaluationToolMock] | None = Field(
         None, max_length=100, title='Tool Mocks'
     )
@@ -21483,7 +21815,7 @@ class ToolIntegrationDependencyAvailabilityInfo(BaseModel):
     reason: str | None = Field(None, title='Reason')
     reason_code: str | None = Field(None, title='Reason Code')
     required: bool = Field(..., title='Required')
-    source: Source20 = Field(..., title='Source')
+    source: Source21 = Field(..., title='Source')
     visibility: Visibility1 = Field(..., title='Visibility')
 
 
@@ -21739,6 +22071,24 @@ class ApiV1ToolkitsGetResponse(RootModel[list[ListedToolkitResponse]]):
     )
 
 
+class AgentContextResponse(BaseModel):
+    artifact_types: list[AgentContextArtifactType] = Field(..., title='Artifact Types')
+    available: AgentContextAvailable
+    description: str | None = Field(..., title='Description')
+    id: str = Field(..., title='Id')
+    knowledge_bases: list[AgentContextKnowledgeBase] = Field(
+        ..., title='Knowledge Bases'
+    )
+    model: AgentContextModel
+    name: str = Field(..., title='Name')
+    prompt: AgentContextPrompt
+    revisions: AgentContextRevisions
+    role: Role = Field(..., title='Role')
+    skills: list[AgentContextSkill] = Field(..., title='Skills')
+    sub_agents: list[AgentContextSubAgent] = Field(..., title='Sub Agents')
+    tools: list[AgentContextTool] = Field(..., title='Tools')
+
+
 class AgentGuardrail(BaseModel):
     agents: list[ResourceAgentRef] = Field(
         ...,
@@ -21796,7 +22146,7 @@ class AgentGuardrail(BaseModel):
     )
     name: str = Field(..., title='Name')
     on_violation: OnViolation = Field(..., title='On Violation')
-    source: Source = Field(
+    source: Source1 = Field(
         ...,
         description='Shipped with the platform, or created by the tenant.',
         title='Source',
@@ -22131,7 +22481,7 @@ class ChatMessage(BaseModel):
     )
     content: str | list[ChatContentPart] | None = Field(None, title='Content')
     name: str | None = Field(None, title='Name')
-    role: Role2 = Field(..., title='Role')
+    role: Role3 = Field(..., title='Role')
     tool_call_id: str | None = Field(None, title='Tool Call Id')
     tool_calls: list[ChatToolCall] | None = Field(None, title='Tool Calls')
 
@@ -22271,7 +22621,7 @@ class EvaluationBulkActionPreflightResponse(BaseModel):
     )
     count: int = Field(..., title='Count')
     judge: EvaluationJudgeResponse
-    kind: Kind8 = Field(..., title='Kind')
+    kind: Kind10 = Field(..., title='Kind')
     max_cost_usd: constr(pattern=r'^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$') | None = Field(
         ..., title='Max Cost Usd'
     )
@@ -22377,7 +22727,7 @@ class EvaluationQuestionSetResponse(BaseModel):
     questions: list[EvaluationQuestionSetQuestionResponse] = Field(
         ..., title='Questions'
     )
-    source: Source6 = Field(..., title='Source')
+    source: Source7 = Field(..., title='Source')
     updated_at: AwareDatetime | None = Field(..., title='Updated At')
 
 
@@ -22699,7 +23049,7 @@ class ToolSummary(BaseModel):
     integration_dependencies: list[dict[str, JsonValue | None]] = Field(
         ..., title='Integration Dependencies'
     )
-    kind: Kind21 = Field(
+    kind: Kind23 = Field(
         ...,
         description='Lifecycle owner: bundled code, an MCP server, a toolkit, or a custom tool.',
         title='Kind',
@@ -22731,7 +23081,7 @@ class ToolSummary(BaseModel):
     required_tools: list[str] = Field(..., title='Required Tools')
     revision: int = Field(..., title='Revision')
     runtime_issue: RuntimeIssue2 | None = Field(None, title='Runtime Issue')
-    source: Source22 = Field(
+    source: Source23 = Field(
         ...,
         description='Shipped with the platform, or created by the tenant.',
         title='Source',
@@ -22800,7 +23150,7 @@ class AgentLabCandidate(BaseModel):
     icon_display: str | None = Field(None, title='Icon Display')
     id: str = Field(..., title='Id')
     is_available: bool | None = Field(True, title='Is Available')
-    kind: Kind = Field(..., title='Kind')
+    kind: Kind2 = Field(..., title='Kind')
     name: str = Field(..., title='Name')
     parent_agent_id: str | None = Field(None, title='Parent Agent Id')
     runtime_defaults: AgentRuntimeOverrides | None = None
@@ -22874,7 +23224,7 @@ class AgentLabSessionCandidate(BaseModel):
     icon_display: str | None = Field(None, title='Icon Display')
     id: str = Field(..., title='Id')
     is_available: bool | None = Field(True, title='Is Available')
-    kind: Kind = Field(..., title='Kind')
+    kind: Kind2 = Field(..., title='Kind')
     name: str = Field(..., title='Name')
     parent_agent_id: str | None = Field(None, title='Parent Agent Id')
     runtime_defaults: AgentRuntimeOverrides | None = None
@@ -22958,7 +23308,7 @@ class AgentToolSummary(BaseModel):
     integration_dependencies: list[dict[str, JsonValue | None]] = Field(
         ..., title='Integration Dependencies'
     )
-    kind: Kind3 = Field(
+    kind: Kind5 = Field(
         ...,
         description='Lifecycle owner: bundled code, an MCP server, a toolkit, or a custom tool.',
         title='Kind',
@@ -22990,7 +23340,7 @@ class AgentToolSummary(BaseModel):
     required_tools: list[str] = Field(..., title='Required Tools')
     revision: int = Field(..., title='Revision')
     runtime_issue: RuntimeIssue | None = Field(None, title='Runtime Issue')
-    source: Source = Field(
+    source: Source1 = Field(
         ...,
         description='Shipped with the platform, or created by the tenant.',
         title='Source',
@@ -23159,7 +23509,7 @@ class ToolDetail(BaseModel):
     integration_dependencies: list[dict[str, JsonValue | None]] = Field(
         ..., title='Integration Dependencies'
     )
-    kind: Kind21 = Field(
+    kind: Kind23 = Field(
         ...,
         description='Lifecycle owner: bundled code, an MCP server, a toolkit, or a custom tool.',
         title='Kind',
@@ -23196,7 +23546,7 @@ class ToolDetail(BaseModel):
     runtime_visibility: RuntimeVisibility = Field(..., title='Runtime Visibility')
     show_in_panel: bool = Field(..., title='Show In Panel')
     show_in_timeline: bool = Field(..., title='Show In Timeline')
-    source: Source15 = Field(
+    source: Source16 = Field(
         ...,
         description='Shipped with the platform, or created by the tenant.',
         title='Source',
@@ -23498,7 +23848,7 @@ class AgentLabAutoState(BaseModel):
     )
     attempt: AgentLabRecommendationAttempt | None = None
     feedback: AgentLabFeedback | None = None
-    mode: Mode | None = Field('manual', title='Mode')
+    mode: Mode1 | None = Field('manual', title='Mode')
     proposals: list[AgentLabStoredProposal] | None = Field(
         None, max_length=2, title='Proposals'
     )

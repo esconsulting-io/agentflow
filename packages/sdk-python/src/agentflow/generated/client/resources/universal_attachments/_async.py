@@ -10,7 +10,6 @@ from functools import cached_property
 from typing import Literal
 
 from ..._operations import (
-    OPERATION_196,
     OPERATION_197,
     OPERATION_198,
     OPERATION_199,
@@ -19,6 +18,7 @@ from ..._operations import (
     OPERATION_202,
     OPERATION_203,
     OPERATION_204,
+    OPERATION_205,
 )
 from ..._runtime.client.client import AsyncClientCore
 from ...bodies import AsyncMultipartBody
@@ -80,7 +80,7 @@ class AsyncUniversalAttachmentsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_196,
+                OPERATION_197,
                 (
                     conversation_id,
                     file_type,
@@ -109,7 +109,7 @@ class AsyncUniversalAttachmentsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_197,
+                OPERATION_198,
                 (),
                 body=body,
                 media_type=media_type,
@@ -129,7 +129,7 @@ class AsyncUniversalAttachmentsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_198,
+                OPERATION_199,
                 (),
                 options=options,
                 response_media_type=response_media_type,
@@ -148,7 +148,7 @@ class AsyncUniversalAttachmentsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_199,
+                OPERATION_200,
                 (file_id,),
                 options=options,
                 response_media_type=response_media_type,
@@ -167,7 +167,7 @@ class AsyncUniversalAttachmentsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_200,
+                OPERATION_201,
                 (file_id,),
                 options=options,
                 response_media_type=response_media_type,
@@ -188,7 +188,7 @@ class AsyncUniversalAttachmentsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_201,
+                OPERATION_202,
                 (file_id, artifact_id, message_id),
                 options=options,
                 response_media_type=response_media_type,
@@ -209,7 +209,7 @@ class AsyncUniversalAttachmentsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_202,
+                OPERATION_203,
                 (file_id, artifact_id, message_id),
                 options=options,
                 response_media_type=response_media_type,
@@ -228,7 +228,7 @@ class AsyncUniversalAttachmentsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_203,
+                OPERATION_204,
                 (file_id,),
                 options=options,
                 response_media_type=response_media_type,
@@ -248,7 +248,7 @@ class AsyncUniversalAttachmentsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_204,
+                OPERATION_205,
                 (file_id, artifact_id),
                 options=options,
                 response_media_type=response_media_type,
@@ -282,7 +282,7 @@ class AsyncUniversalAttachmentsWithResponse:
         Call GET /api/v1/attachments.
         """
         return await self._core.execute(
-            OPERATION_196,
+            OPERATION_197,
             (
                 conversation_id,
                 file_type,
@@ -309,7 +309,7 @@ class AsyncUniversalAttachmentsWithResponse:
         Call POST /api/v1/attachments.
         """
         return await self._core.execute(
-            OPERATION_197,
+            OPERATION_198,
             (),
             body=body,
             media_type=media_type,
@@ -327,7 +327,7 @@ class AsyncUniversalAttachmentsWithResponse:
         Call GET /api/v1/attachments/policy.
         """
         return await self._core.execute(
-            OPERATION_198,
+            OPERATION_199,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -344,7 +344,7 @@ class AsyncUniversalAttachmentsWithResponse:
         Call DELETE /api/v1/attachments/{file_id}.
         """
         return await self._core.execute(
-            OPERATION_199,
+            OPERATION_200,
             (file_id,),
             options=options,
             response_media_type=response_media_type,
@@ -361,7 +361,7 @@ class AsyncUniversalAttachmentsWithResponse:
         Call GET /api/v1/attachments/{file_id}.
         """
         return await self._core.execute(
-            OPERATION_200,
+            OPERATION_201,
             (file_id,),
             options=options,
             response_media_type=response_media_type,
@@ -382,7 +382,7 @@ class AsyncUniversalAttachmentsWithResponse:
         Call GET /api/v1/attachments/{file_id}/content.
         """
         return await self._core.execute(
-            OPERATION_201,
+            OPERATION_202,
             (file_id, artifact_id, message_id),
             options=options,
             response_media_type=response_media_type,
@@ -401,7 +401,7 @@ class AsyncUniversalAttachmentsWithResponse:
         Call GET /api/v1/attachments/{file_id}/download.
         """
         return await self._core.execute(
-            OPERATION_202,
+            OPERATION_203,
             (file_id, artifact_id, message_id),
             options=options,
             response_media_type=response_media_type,
@@ -420,7 +420,7 @@ class AsyncUniversalAttachmentsWithResponse:
         Call GET /api/v1/attachments/{file_id}/excerpt.
         """
         return await self._core.execute(
-            OPERATION_203,
+            OPERATION_204,
             (file_id,),
             options=options,
             response_media_type=response_media_type,
@@ -440,7 +440,7 @@ class AsyncUniversalAttachmentsWithResponse:
         Call GET /api/v1/attachments/{file_id}/metadata.
         """
         return await self._core.execute(
-            OPERATION_204,
+            OPERATION_205,
             (file_id, artifact_id),
             options=options,
             response_media_type=response_media_type,
@@ -473,7 +473,7 @@ class AsyncUniversalAttachmentsWithRawResponse:
         Call GET /api/v1/attachments.
         """
         return await self._core.execute_raw(
-            OPERATION_196,
+            OPERATION_197,
             (
                 conversation_id,
                 file_type,
@@ -500,7 +500,7 @@ class AsyncUniversalAttachmentsWithRawResponse:
         Call POST /api/v1/attachments.
         """
         return await self._core.execute_raw(
-            OPERATION_197,
+            OPERATION_198,
             (),
             body=body,
             media_type=media_type,
@@ -518,7 +518,7 @@ class AsyncUniversalAttachmentsWithRawResponse:
         Call GET /api/v1/attachments/policy.
         """
         return await self._core.execute_raw(
-            OPERATION_198,
+            OPERATION_199,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -535,7 +535,7 @@ class AsyncUniversalAttachmentsWithRawResponse:
         Call DELETE /api/v1/attachments/{file_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_199,
+            OPERATION_200,
             (file_id,),
             options=options,
             response_media_type=response_media_type,
@@ -552,7 +552,7 @@ class AsyncUniversalAttachmentsWithRawResponse:
         Call GET /api/v1/attachments/{file_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_200,
+            OPERATION_201,
             (file_id,),
             options=options,
             response_media_type=response_media_type,
@@ -571,7 +571,7 @@ class AsyncUniversalAttachmentsWithRawResponse:
         Call GET /api/v1/attachments/{file_id}/content.
         """
         return await self._core.execute_raw(
-            OPERATION_201,
+            OPERATION_202,
             (file_id, artifact_id, message_id),
             options=options,
             response_media_type=response_media_type,
@@ -590,7 +590,7 @@ class AsyncUniversalAttachmentsWithRawResponse:
         Call GET /api/v1/attachments/{file_id}/download.
         """
         return await self._core.execute_raw(
-            OPERATION_202,
+            OPERATION_203,
             (file_id, artifact_id, message_id),
             options=options,
             response_media_type=response_media_type,
@@ -607,7 +607,7 @@ class AsyncUniversalAttachmentsWithRawResponse:
         Call GET /api/v1/attachments/{file_id}/excerpt.
         """
         return await self._core.execute_raw(
-            OPERATION_203,
+            OPERATION_204,
             (file_id,),
             options=options,
             response_media_type=response_media_type,
@@ -625,7 +625,7 @@ class AsyncUniversalAttachmentsWithRawResponse:
         Call GET /api/v1/attachments/{file_id}/metadata.
         """
         return await self._core.execute_raw(
-            OPERATION_204,
+            OPERATION_205,
             (file_id, artifact_id),
             options=options,
             response_media_type=response_media_type,
@@ -658,7 +658,7 @@ class AsyncUniversalAttachmentsWithStreamingResponse:
         Call GET /api/v1/attachments.
         """
         return self._core.stream(
-            OPERATION_196,
+            OPERATION_197,
             (
                 conversation_id,
                 file_type,
@@ -685,7 +685,7 @@ class AsyncUniversalAttachmentsWithStreamingResponse:
         Call POST /api/v1/attachments.
         """
         return self._core.stream(
-            OPERATION_197,
+            OPERATION_198,
             (),
             body=body,
             media_type=media_type,
@@ -703,7 +703,7 @@ class AsyncUniversalAttachmentsWithStreamingResponse:
         Call GET /api/v1/attachments/policy.
         """
         return self._core.stream(
-            OPERATION_198,
+            OPERATION_199,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -720,7 +720,7 @@ class AsyncUniversalAttachmentsWithStreamingResponse:
         Call DELETE /api/v1/attachments/{file_id}.
         """
         return self._core.stream(
-            OPERATION_199,
+            OPERATION_200,
             (file_id,),
             options=options,
             response_media_type=response_media_type,
@@ -737,7 +737,7 @@ class AsyncUniversalAttachmentsWithStreamingResponse:
         Call GET /api/v1/attachments/{file_id}.
         """
         return self._core.stream(
-            OPERATION_200,
+            OPERATION_201,
             (file_id,),
             options=options,
             response_media_type=response_media_type,
@@ -756,7 +756,7 @@ class AsyncUniversalAttachmentsWithStreamingResponse:
         Call GET /api/v1/attachments/{file_id}/content.
         """
         return self._core.stream(
-            OPERATION_201,
+            OPERATION_202,
             (file_id, artifact_id, message_id),
             options=options,
             response_media_type=response_media_type,
@@ -775,7 +775,7 @@ class AsyncUniversalAttachmentsWithStreamingResponse:
         Call GET /api/v1/attachments/{file_id}/download.
         """
         return self._core.stream(
-            OPERATION_202,
+            OPERATION_203,
             (file_id, artifact_id, message_id),
             options=options,
             response_media_type=response_media_type,
@@ -792,7 +792,7 @@ class AsyncUniversalAttachmentsWithStreamingResponse:
         Call GET /api/v1/attachments/{file_id}/excerpt.
         """
         return self._core.stream(
-            OPERATION_203,
+            OPERATION_204,
             (file_id,),
             options=options,
             response_media_type=response_media_type,
@@ -810,7 +810,7 @@ class AsyncUniversalAttachmentsWithStreamingResponse:
         Call GET /api/v1/attachments/{file_id}/metadata.
         """
         return self._core.stream(
-            OPERATION_204,
+            OPERATION_205,
             (file_id, artifact_id),
             options=options,
             response_media_type=response_media_type,

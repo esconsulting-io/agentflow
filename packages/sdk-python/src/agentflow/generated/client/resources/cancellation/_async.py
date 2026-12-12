@@ -12,7 +12,6 @@ from typing import Literal
 from agentflow.generated import models
 
 from ..._operations import (
-    OPERATION_221,
     OPERATION_222,
     OPERATION_223,
     OPERATION_224,
@@ -20,6 +19,7 @@ from ..._operations import (
     OPERATION_226,
     OPERATION_227,
     OPERATION_228,
+    OPERATION_229,
 )
 from ..._runtime.client.client import AsyncClientCore
 from ...options import RequestOptions
@@ -70,7 +70,7 @@ class AsyncCancellationResource:
         """
         return (
             await self._core.execute(
-                OPERATION_221,
+                OPERATION_222,
                 (),
                 options=options,
                 response_media_type=response_media_type,
@@ -88,7 +88,7 @@ class AsyncCancellationResource:
         """
         return (
             await self._core.execute(
-                OPERATION_222,
+                OPERATION_223,
                 (),
                 options=options,
                 response_media_type=response_media_type,
@@ -107,7 +107,7 @@ class AsyncCancellationResource:
         """
         return (
             await self._core.execute(
-                OPERATION_223,
+                OPERATION_224,
                 (task_id,),
                 options=options,
                 response_media_type=response_media_type,
@@ -127,7 +127,7 @@ class AsyncCancellationResource:
         """
         return (
             await self._core.execute(
-                OPERATION_224,
+                OPERATION_225,
                 (),
                 body=body,
                 media_type=media_type,
@@ -149,7 +149,7 @@ class AsyncCancellationResource:
         """
         return (
             await self._core.execute(
-                OPERATION_225,
+                OPERATION_226,
                 (),
                 body=body,
                 media_type=media_type,
@@ -171,7 +171,7 @@ class AsyncCancellationResource:
         """
         return (
             await self._core.execute(
-                OPERATION_226,
+                OPERATION_227,
                 (),
                 body=body,
                 media_type=media_type,
@@ -192,7 +192,7 @@ class AsyncCancellationResource:
         """
         return (
             await self._core.execute(
-                OPERATION_227,
+                OPERATION_228,
                 (run_id,),
                 options=options,
                 response_media_type=response_media_type,
@@ -211,7 +211,7 @@ class AsyncCancellationResource:
         """
         return (
             await self._core.execute(
-                OPERATION_228,
+                OPERATION_229,
                 (call_id,),
                 options=options,
                 response_media_type=response_media_type,
@@ -237,7 +237,7 @@ class AsyncCancellationWithResponse:
         Call GET /api/v1/cancel/active-calls.
         """
         return await self._core.execute(
-            OPERATION_221,
+            OPERATION_222,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -253,7 +253,7 @@ class AsyncCancellationWithResponse:
         Call POST /api/v1/cancel/all.
         """
         return await self._core.execute(
-            OPERATION_222,
+            OPERATION_223,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -270,7 +270,7 @@ class AsyncCancellationWithResponse:
         Call POST /api/v1/cancel/background-task/{task_id}.
         """
         return await self._core.execute(
-            OPERATION_223,
+            OPERATION_224,
             (task_id,),
             options=options,
             response_media_type=response_media_type,
@@ -288,7 +288,7 @@ class AsyncCancellationWithResponse:
         Call POST /api/v1/cancel/client-request.
         """
         return await self._core.execute(
-            OPERATION_224,
+            OPERATION_225,
             (),
             body=body,
             media_type=media_type,
@@ -310,7 +310,7 @@ class AsyncCancellationWithResponse:
         Call POST /api/v1/cancel/client-request/prepare.
         """
         return await self._core.execute(
-            OPERATION_225,
+            OPERATION_226,
             (),
             body=body,
             media_type=media_type,
@@ -330,7 +330,7 @@ class AsyncCancellationWithResponse:
         Call POST /api/v1/cancel/conversation-message.
         """
         return await self._core.execute(
-            OPERATION_226,
+            OPERATION_227,
             (),
             body=body,
             media_type=media_type,
@@ -349,7 +349,7 @@ class AsyncCancellationWithResponse:
         Call POST /api/v1/cancel/run/{run_id}.
         """
         return await self._core.execute(
-            OPERATION_227,
+            OPERATION_228,
             (run_id,),
             options=options,
             response_media_type=response_media_type,
@@ -366,7 +366,7 @@ class AsyncCancellationWithResponse:
         Call POST /api/v1/cancel/{call_id}.
         """
         return await self._core.execute(
-            OPERATION_228,
+            OPERATION_229,
             (call_id,),
             options=options,
             response_media_type=response_media_type,
@@ -391,7 +391,7 @@ class AsyncCancellationWithRawResponse:
         Call GET /api/v1/cancel/active-calls.
         """
         return await self._core.execute_raw(
-            OPERATION_221,
+            OPERATION_222,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -407,7 +407,7 @@ class AsyncCancellationWithRawResponse:
         Call POST /api/v1/cancel/all.
         """
         return await self._core.execute_raw(
-            OPERATION_222,
+            OPERATION_223,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -424,7 +424,7 @@ class AsyncCancellationWithRawResponse:
         Call POST /api/v1/cancel/background-task/{task_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_223,
+            OPERATION_224,
             (task_id,),
             options=options,
             response_media_type=response_media_type,
@@ -442,7 +442,7 @@ class AsyncCancellationWithRawResponse:
         Call POST /api/v1/cancel/client-request.
         """
         return await self._core.execute_raw(
-            OPERATION_224,
+            OPERATION_225,
             (),
             body=body,
             media_type=media_type,
@@ -462,7 +462,7 @@ class AsyncCancellationWithRawResponse:
         Call POST /api/v1/cancel/client-request/prepare.
         """
         return await self._core.execute_raw(
-            OPERATION_225,
+            OPERATION_226,
             (),
             body=body,
             media_type=media_type,
@@ -482,7 +482,7 @@ class AsyncCancellationWithRawResponse:
         Call POST /api/v1/cancel/conversation-message.
         """
         return await self._core.execute_raw(
-            OPERATION_226,
+            OPERATION_227,
             (),
             body=body,
             media_type=media_type,
@@ -501,7 +501,7 @@ class AsyncCancellationWithRawResponse:
         Call POST /api/v1/cancel/run/{run_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_227,
+            OPERATION_228,
             (run_id,),
             options=options,
             response_media_type=response_media_type,
@@ -518,7 +518,7 @@ class AsyncCancellationWithRawResponse:
         Call POST /api/v1/cancel/{call_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_228,
+            OPERATION_229,
             (call_id,),
             options=options,
             response_media_type=response_media_type,
@@ -543,7 +543,7 @@ class AsyncCancellationWithStreamingResponse:
         Call GET /api/v1/cancel/active-calls.
         """
         return self._core.stream(
-            OPERATION_221,
+            OPERATION_222,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -559,7 +559,7 @@ class AsyncCancellationWithStreamingResponse:
         Call POST /api/v1/cancel/all.
         """
         return self._core.stream(
-            OPERATION_222,
+            OPERATION_223,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -576,7 +576,7 @@ class AsyncCancellationWithStreamingResponse:
         Call POST /api/v1/cancel/background-task/{task_id}.
         """
         return self._core.stream(
-            OPERATION_223,
+            OPERATION_224,
             (task_id,),
             options=options,
             response_media_type=response_media_type,
@@ -594,7 +594,7 @@ class AsyncCancellationWithStreamingResponse:
         Call POST /api/v1/cancel/client-request.
         """
         return self._core.stream(
-            OPERATION_224,
+            OPERATION_225,
             (),
             body=body,
             media_type=media_type,
@@ -614,7 +614,7 @@ class AsyncCancellationWithStreamingResponse:
         Call POST /api/v1/cancel/client-request/prepare.
         """
         return self._core.stream(
-            OPERATION_225,
+            OPERATION_226,
             (),
             body=body,
             media_type=media_type,
@@ -634,7 +634,7 @@ class AsyncCancellationWithStreamingResponse:
         Call POST /api/v1/cancel/conversation-message.
         """
         return self._core.stream(
-            OPERATION_226,
+            OPERATION_227,
             (),
             body=body,
             media_type=media_type,
@@ -653,7 +653,7 @@ class AsyncCancellationWithStreamingResponse:
         Call POST /api/v1/cancel/run/{run_id}.
         """
         return self._core.stream(
-            OPERATION_227,
+            OPERATION_228,
             (run_id,),
             options=options,
             response_media_type=response_media_type,
@@ -670,7 +670,7 @@ class AsyncCancellationWithStreamingResponse:
         Call POST /api/v1/cancel/{call_id}.
         """
         return self._core.stream(
-            OPERATION_228,
+            OPERATION_229,
             (call_id,),
             options=options,
             response_media_type=response_media_type,

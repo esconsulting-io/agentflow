@@ -824,9 +824,9 @@ def test_goal_mode_guidance_rides_the_persisted_user_turn_and_follows_autonomy()
         _goal_mode_request_context(_goal_snapshot(autonomy="autonomous"))
     )
 
-    assert supervised == [build_goal_mode_prompt("supervised")]
-    assert autonomous == [build_goal_mode_prompt("autonomous")]
-    assert "The user pre-approved direct outbound actions" in autonomous[0]
+    assert [part.text for part in supervised] == [build_goal_mode_prompt("supervised")]
+    assert [part.text for part in autonomous] == [build_goal_mode_prompt("autonomous")]
+    assert "The user pre-approved direct outbound actions" in autonomous[0].text
     assert host._build_persisted_runtime_user_context_blocks(_goal_mode_request_context(None)) == []
 
 
@@ -851,7 +851,9 @@ def test_delegated_sub_agent_gets_the_goal_mode_guidance_on_its_brief():
     # The parent-owned block is stripped; the goal contract is not.
     assert list(child.runtime_prompt_blocks) == [GOAL_MODE_PROMPT_BLOCK_NAME]
     host = _PromptHost()
-    assert host._build_persisted_runtime_user_context_blocks(child) == [build_goal_mode_prompt("supervised")]
+    assert [part.text for part in host._build_persisted_runtime_user_context_blocks(child)] == [
+        build_goal_mode_prompt("supervised")
+    ]
     msg = host._build_system_messages(request_context=child)[0]
     assert f"<{GOAL_MODE_PROMPT_BLOCK_NAME}>" not in msg["content"]
     assert "<current_user>" not in msg["content"]

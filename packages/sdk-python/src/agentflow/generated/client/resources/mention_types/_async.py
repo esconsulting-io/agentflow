@@ -12,11 +12,10 @@ from typing import Literal
 from agentflow.generated import models
 
 from ..._operations import (
-    OPERATION_140,
     OPERATION_141,
     OPERATION_142,
     OPERATION_143,
-    OPERATION_439,
+    OPERATION_144,
     OPERATION_440,
     OPERATION_441,
     OPERATION_442,
@@ -28,6 +27,7 @@ from ..._operations import (
     OPERATION_448,
     OPERATION_449,
     OPERATION_450,
+    OPERATION_451,
 )
 from ..._runtime.client.client import AsyncClientCore
 from ...options import UNSET, RequestOptions
@@ -89,7 +89,7 @@ class AsyncMentionTypesResource:
         """
         return (
             await self._core.execute(
-                OPERATION_140,
+                OPERATION_141,
                 (agent_id, include_unavailable, limit),
                 options=options,
                 response_media_type=response_media_type,
@@ -108,7 +108,7 @@ class AsyncMentionTypesResource:
         """
         return (
             await self._core.execute(
-                OPERATION_141,
+                OPERATION_142,
                 (agent_id, mention_type_id),
                 options=options,
             )
@@ -127,7 +127,7 @@ class AsyncMentionTypesResource:
         """
         return (
             await self._core.execute(
-                OPERATION_142,
+                OPERATION_143,
                 (agent_id, mention_type_id),
                 options=options,
                 response_media_type=response_media_type,
@@ -149,7 +149,7 @@ class AsyncMentionTypesResource:
         """
         return (
             await self._core.execute(
-                OPERATION_143,
+                OPERATION_144,
                 (agent_id, mention_type_id, q, limit),
                 options=options,
                 response_media_type=response_media_type,
@@ -170,7 +170,7 @@ class AsyncMentionTypesResource:
         """
         return (
             await self._core.execute(
-                OPERATION_439,
+                OPERATION_440,
                 (include_unavailable, name, limit),
                 options=options,
                 response_media_type=response_media_type,
@@ -190,7 +190,7 @@ class AsyncMentionTypesResource:
         """
         return (
             await self._core.execute(
-                OPERATION_440,
+                OPERATION_441,
                 (),
                 body=body,
                 media_type=media_type,
@@ -211,7 +211,7 @@ class AsyncMentionTypesResource:
         """
         return (
             await self._core.execute(
-                OPERATION_441,
+                OPERATION_442,
                 (limit,),
                 options=options,
                 response_media_type=response_media_type,
@@ -231,7 +231,7 @@ class AsyncMentionTypesResource:
         """
         return (
             await self._core.execute(
-                OPERATION_442,
+                OPERATION_443,
                 (),
                 body=body,
                 media_type=media_type,
@@ -251,7 +251,7 @@ class AsyncMentionTypesResource:
         """
         return (
             await self._core.execute(
-                OPERATION_443,
+                OPERATION_444,
                 (),
                 options=options,
                 response_media_type=response_media_type,
@@ -270,7 +270,7 @@ class AsyncMentionTypesResource:
         """
         return (
             await self._core.execute(
-                OPERATION_444,
+                OPERATION_445,
                 (limit,),
                 options=options,
                 response_media_type=response_media_type,
@@ -288,7 +288,7 @@ class AsyncMentionTypesResource:
         """
         return (
             await self._core.execute(
-                OPERATION_445,
+                OPERATION_446,
                 (mention_type_id,),
                 options=options,
             )
@@ -306,7 +306,7 @@ class AsyncMentionTypesResource:
         """
         return (
             await self._core.execute(
-                OPERATION_446,
+                OPERATION_447,
                 (mention_type_id,),
                 options=options,
                 response_media_type=response_media_type,
@@ -327,7 +327,7 @@ class AsyncMentionTypesResource:
         """
         return (
             await self._core.execute(
-                OPERATION_447,
+                OPERATION_448,
                 (mention_type_id,),
                 body=body,
                 media_type=media_type,
@@ -350,7 +350,7 @@ class AsyncMentionTypesResource:
         """
         return (
             await self._core.execute(
-                OPERATION_448,
+                OPERATION_449,
                 (mention_type_id, q, limit),
                 options=options,
                 response_media_type=response_media_type,
@@ -370,7 +370,7 @@ class AsyncMentionTypesResource:
         """
         return (
             await self._core.execute(
-                OPERATION_449,
+                OPERATION_450,
                 (),
                 body=body,
                 media_type=media_type,
@@ -392,7 +392,7 @@ class AsyncMentionTypesResource:
         """
         return (
             await self._core.execute(
-                OPERATION_450,
+                OPERATION_451,
                 (),
                 body=body,
                 media_type=media_type,
@@ -423,7 +423,7 @@ class AsyncMentionTypesWithResponse:
         Call GET /api/v1/agents/{agent_id}/mention-types.
         """
         return await self._core.execute(
-            OPERATION_140,
+            OPERATION_141,
             (agent_id, include_unavailable, limit),
             options=options,
             response_media_type=response_media_type,
@@ -442,7 +442,7 @@ class AsyncMentionTypesWithResponse:
         Call DELETE /api/v1/agents/{agent_id}/mention-types/{mention_type_id}.
         """
         return await self._core.execute(
-            OPERATION_141,
+            OPERATION_142,
             (agent_id, mention_type_id),
             options=options,
         )
@@ -461,7 +461,7 @@ class AsyncMentionTypesWithResponse:
         Call PUT /api/v1/agents/{agent_id}/mention-types/{mention_type_id}.
         """
         return await self._core.execute(
-            OPERATION_142,
+            OPERATION_143,
             (agent_id, mention_type_id),
             options=options,
             response_media_type=response_media_type,
@@ -483,7 +483,7 @@ class AsyncMentionTypesWithResponse:
         Call GET /api/v1/agents/{agent_id}/mention-types/{mention_type_id}/search.
         """
         return await self._core.execute(
-            OPERATION_143,
+            OPERATION_144,
             (agent_id, mention_type_id, q, limit),
             options=options,
             response_media_type=response_media_type,
@@ -502,7 +502,7 @@ class AsyncMentionTypesWithResponse:
         Call GET /api/v1/mention-types.
         """
         return await self._core.execute(
-            OPERATION_439,
+            OPERATION_440,
             (include_unavailable, name, limit),
             options=options,
             response_media_type=response_media_type,
@@ -520,7 +520,7 @@ class AsyncMentionTypesWithResponse:
         Call POST /api/v1/mention-types.
         """
         return await self._core.execute(
-            OPERATION_440,
+            OPERATION_441,
             (),
             body=body,
             media_type=media_type,
@@ -539,7 +539,7 @@ class AsyncMentionTypesWithResponse:
         Call GET /api/v1/mention-types/data-objects.
         """
         return await self._core.execute(
-            OPERATION_441,
+            OPERATION_442,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -559,7 +559,7 @@ class AsyncMentionTypesWithResponse:
         Call POST /api/v1/mention-types/data-objects/preview.
         """
         return await self._core.execute(
-            OPERATION_442,
+            OPERATION_443,
             (),
             body=body,
             media_type=media_type,
@@ -577,7 +577,7 @@ class AsyncMentionTypesWithResponse:
         Call GET /api/v1/mention-types/editor-options.
         """
         return await self._core.execute(
-            OPERATION_443,
+            OPERATION_444,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -594,7 +594,7 @@ class AsyncMentionTypesWithResponse:
         Call GET /api/v1/mention-types/providers.
         """
         return await self._core.execute(
-            OPERATION_444,
+            OPERATION_445,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -610,7 +610,7 @@ class AsyncMentionTypesWithResponse:
         Call DELETE /api/v1/mention-types/{mention_type_id}.
         """
         return await self._core.execute(
-            OPERATION_445,
+            OPERATION_446,
             (mention_type_id,),
             options=options,
         )
@@ -626,7 +626,7 @@ class AsyncMentionTypesWithResponse:
         Call GET /api/v1/mention-types/{mention_type_id}.
         """
         return await self._core.execute(
-            OPERATION_446,
+            OPERATION_447,
             (mention_type_id,),
             options=options,
             response_media_type=response_media_type,
@@ -645,7 +645,7 @@ class AsyncMentionTypesWithResponse:
         Call PATCH /api/v1/mention-types/{mention_type_id}.
         """
         return await self._core.execute(
-            OPERATION_447,
+            OPERATION_448,
             (mention_type_id,),
             body=body,
             media_type=media_type,
@@ -668,7 +668,7 @@ class AsyncMentionTypesWithResponse:
         Call GET /api/v1/mention-types/{mention_type_id}/search.
         """
         return await self._core.execute(
-            OPERATION_448,
+            OPERATION_449,
             (mention_type_id, q, limit),
             options=options,
             response_media_type=response_media_type,
@@ -686,7 +686,7 @@ class AsyncMentionTypesWithResponse:
         Call POST /api/v1/mentions/hover.
         """
         return await self._core.execute(
-            OPERATION_449,
+            OPERATION_450,
             (),
             body=body,
             media_type=media_type,
@@ -706,7 +706,7 @@ class AsyncMentionTypesWithResponse:
         Call POST /api/v1/mentions/resolve.
         """
         return await self._core.execute(
-            OPERATION_450,
+            OPERATION_451,
             (),
             body=body,
             media_type=media_type,
@@ -736,7 +736,7 @@ class AsyncMentionTypesWithRawResponse:
         Call GET /api/v1/agents/{agent_id}/mention-types.
         """
         return await self._core.execute_raw(
-            OPERATION_140,
+            OPERATION_141,
             (agent_id, include_unavailable, limit),
             options=options,
             response_media_type=response_media_type,
@@ -753,7 +753,7 @@ class AsyncMentionTypesWithRawResponse:
         Call DELETE /api/v1/agents/{agent_id}/mention-types/{mention_type_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_141,
+            OPERATION_142,
             (agent_id, mention_type_id),
             options=options,
         )
@@ -770,7 +770,7 @@ class AsyncMentionTypesWithRawResponse:
         Call PUT /api/v1/agents/{agent_id}/mention-types/{mention_type_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_142,
+            OPERATION_143,
             (agent_id, mention_type_id),
             options=options,
             response_media_type=response_media_type,
@@ -790,7 +790,7 @@ class AsyncMentionTypesWithRawResponse:
         Call GET /api/v1/agents/{agent_id}/mention-types/{mention_type_id}/search.
         """
         return await self._core.execute_raw(
-            OPERATION_143,
+            OPERATION_144,
             (agent_id, mention_type_id, q, limit),
             options=options,
             response_media_type=response_media_type,
@@ -809,7 +809,7 @@ class AsyncMentionTypesWithRawResponse:
         Call GET /api/v1/mention-types.
         """
         return await self._core.execute_raw(
-            OPERATION_439,
+            OPERATION_440,
             (include_unavailable, name, limit),
             options=options,
             response_media_type=response_media_type,
@@ -827,7 +827,7 @@ class AsyncMentionTypesWithRawResponse:
         Call POST /api/v1/mention-types.
         """
         return await self._core.execute_raw(
-            OPERATION_440,
+            OPERATION_441,
             (),
             body=body,
             media_type=media_type,
@@ -846,7 +846,7 @@ class AsyncMentionTypesWithRawResponse:
         Call GET /api/v1/mention-types/data-objects.
         """
         return await self._core.execute_raw(
-            OPERATION_441,
+            OPERATION_442,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -864,7 +864,7 @@ class AsyncMentionTypesWithRawResponse:
         Call POST /api/v1/mention-types/data-objects/preview.
         """
         return await self._core.execute_raw(
-            OPERATION_442,
+            OPERATION_443,
             (),
             body=body,
             media_type=media_type,
@@ -882,7 +882,7 @@ class AsyncMentionTypesWithRawResponse:
         Call GET /api/v1/mention-types/editor-options.
         """
         return await self._core.execute_raw(
-            OPERATION_443,
+            OPERATION_444,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -899,7 +899,7 @@ class AsyncMentionTypesWithRawResponse:
         Call GET /api/v1/mention-types/providers.
         """
         return await self._core.execute_raw(
-            OPERATION_444,
+            OPERATION_445,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -915,7 +915,7 @@ class AsyncMentionTypesWithRawResponse:
         Call DELETE /api/v1/mention-types/{mention_type_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_445,
+            OPERATION_446,
             (mention_type_id,),
             options=options,
         )
@@ -931,7 +931,7 @@ class AsyncMentionTypesWithRawResponse:
         Call GET /api/v1/mention-types/{mention_type_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_446,
+            OPERATION_447,
             (mention_type_id,),
             options=options,
             response_media_type=response_media_type,
@@ -950,7 +950,7 @@ class AsyncMentionTypesWithRawResponse:
         Call PATCH /api/v1/mention-types/{mention_type_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_447,
+            OPERATION_448,
             (mention_type_id,),
             body=body,
             media_type=media_type,
@@ -971,7 +971,7 @@ class AsyncMentionTypesWithRawResponse:
         Call GET /api/v1/mention-types/{mention_type_id}/search.
         """
         return await self._core.execute_raw(
-            OPERATION_448,
+            OPERATION_449,
             (mention_type_id, q, limit),
             options=options,
             response_media_type=response_media_type,
@@ -989,7 +989,7 @@ class AsyncMentionTypesWithRawResponse:
         Call POST /api/v1/mentions/hover.
         """
         return await self._core.execute_raw(
-            OPERATION_449,
+            OPERATION_450,
             (),
             body=body,
             media_type=media_type,
@@ -1009,7 +1009,7 @@ class AsyncMentionTypesWithRawResponse:
         Call POST /api/v1/mentions/resolve.
         """
         return await self._core.execute_raw(
-            OPERATION_450,
+            OPERATION_451,
             (),
             body=body,
             media_type=media_type,
@@ -1039,7 +1039,7 @@ class AsyncMentionTypesWithStreamingResponse:
         Call GET /api/v1/agents/{agent_id}/mention-types.
         """
         return self._core.stream(
-            OPERATION_140,
+            OPERATION_141,
             (agent_id, include_unavailable, limit),
             options=options,
             response_media_type=response_media_type,
@@ -1056,7 +1056,7 @@ class AsyncMentionTypesWithStreamingResponse:
         Call DELETE /api/v1/agents/{agent_id}/mention-types/{mention_type_id}.
         """
         return self._core.stream(
-            OPERATION_141,
+            OPERATION_142,
             (agent_id, mention_type_id),
             options=options,
         )
@@ -1073,7 +1073,7 @@ class AsyncMentionTypesWithStreamingResponse:
         Call PUT /api/v1/agents/{agent_id}/mention-types/{mention_type_id}.
         """
         return self._core.stream(
-            OPERATION_142,
+            OPERATION_143,
             (agent_id, mention_type_id),
             options=options,
             response_media_type=response_media_type,
@@ -1093,7 +1093,7 @@ class AsyncMentionTypesWithStreamingResponse:
         Call GET /api/v1/agents/{agent_id}/mention-types/{mention_type_id}/search.
         """
         return self._core.stream(
-            OPERATION_143,
+            OPERATION_144,
             (agent_id, mention_type_id, q, limit),
             options=options,
             response_media_type=response_media_type,
@@ -1112,7 +1112,7 @@ class AsyncMentionTypesWithStreamingResponse:
         Call GET /api/v1/mention-types.
         """
         return self._core.stream(
-            OPERATION_439,
+            OPERATION_440,
             (include_unavailable, name, limit),
             options=options,
             response_media_type=response_media_type,
@@ -1130,7 +1130,7 @@ class AsyncMentionTypesWithStreamingResponse:
         Call POST /api/v1/mention-types.
         """
         return self._core.stream(
-            OPERATION_440,
+            OPERATION_441,
             (),
             body=body,
             media_type=media_type,
@@ -1149,7 +1149,7 @@ class AsyncMentionTypesWithStreamingResponse:
         Call GET /api/v1/mention-types/data-objects.
         """
         return self._core.stream(
-            OPERATION_441,
+            OPERATION_442,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -1167,7 +1167,7 @@ class AsyncMentionTypesWithStreamingResponse:
         Call POST /api/v1/mention-types/data-objects/preview.
         """
         return self._core.stream(
-            OPERATION_442,
+            OPERATION_443,
             (),
             body=body,
             media_type=media_type,
@@ -1185,7 +1185,7 @@ class AsyncMentionTypesWithStreamingResponse:
         Call GET /api/v1/mention-types/editor-options.
         """
         return self._core.stream(
-            OPERATION_443,
+            OPERATION_444,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -1202,7 +1202,7 @@ class AsyncMentionTypesWithStreamingResponse:
         Call GET /api/v1/mention-types/providers.
         """
         return self._core.stream(
-            OPERATION_444,
+            OPERATION_445,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -1218,7 +1218,7 @@ class AsyncMentionTypesWithStreamingResponse:
         Call DELETE /api/v1/mention-types/{mention_type_id}.
         """
         return self._core.stream(
-            OPERATION_445,
+            OPERATION_446,
             (mention_type_id,),
             options=options,
         )
@@ -1234,7 +1234,7 @@ class AsyncMentionTypesWithStreamingResponse:
         Call GET /api/v1/mention-types/{mention_type_id}.
         """
         return self._core.stream(
-            OPERATION_446,
+            OPERATION_447,
             (mention_type_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1253,7 +1253,7 @@ class AsyncMentionTypesWithStreamingResponse:
         Call PATCH /api/v1/mention-types/{mention_type_id}.
         """
         return self._core.stream(
-            OPERATION_447,
+            OPERATION_448,
             (mention_type_id,),
             body=body,
             media_type=media_type,
@@ -1274,7 +1274,7 @@ class AsyncMentionTypesWithStreamingResponse:
         Call GET /api/v1/mention-types/{mention_type_id}/search.
         """
         return self._core.stream(
-            OPERATION_448,
+            OPERATION_449,
             (mention_type_id, q, limit),
             options=options,
             response_media_type=response_media_type,
@@ -1292,7 +1292,7 @@ class AsyncMentionTypesWithStreamingResponse:
         Call POST /api/v1/mentions/hover.
         """
         return self._core.stream(
-            OPERATION_449,
+            OPERATION_450,
             (),
             body=body,
             media_type=media_type,
@@ -1312,7 +1312,7 @@ class AsyncMentionTypesWithStreamingResponse:
         Call POST /api/v1/mentions/resolve.
         """
         return self._core.stream(
-            OPERATION_450,
+            OPERATION_451,
             (),
             body=body,
             media_type=media_type,
