@@ -26,6 +26,7 @@ from app.api_errors import ApiError, api_error_handler
 from app.candidate_setup import resolve_candidate_setup
 from app.endpoints import (
     agent_lab_evaluations,
+    agent_lab_source_changes,
     evals as evals_endpoint,
     evaluation_configurations,
     knowledge_bases_catalog,
@@ -50,6 +51,7 @@ from framework.knowledge.source_files import SourceFileInput, begin_source_proce
 from framework.llm.providers import litellm_transport
 from framework.models.candidate_config_overrides import ResourceChange, ResourceChanges
 from framework.models.enums import ExecutionType
+from framework.prompts.catalog import append_prompt_block_ids
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
 from framework.services.evaluation_run_service import EvaluationQuestionInput, EvaluationRunService
 from framework.services.prompt_config_service import get_prompt_config_service
@@ -207,7 +209,12 @@ async def lab(funded_agent_runtime, monkeypatch):
     )
     app = FastAPI()
     app.add_exception_handler(ApiError, api_error_handler)
-    for router in (evals_endpoint.router, evaluation_configurations.router, agent_lab_evaluations.router):
+    for router in (
+        evals_endpoint.router,
+        evaluation_configurations.router,
+        agent_lab_evaluations.router,
+        agent_lab_source_changes.router,
+    ):
         app.include_router(router, prefix="/api/v1")
     app.dependency_overrides[evals_endpoint.get_current_principal] = lambda: user
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -763,3 +770,150 @@ async def test_a_background_sub_agent_job_carries_the_setup(lab, monkeypatch) ->
         call for call in lab.calls if "Background check" in _prompt(call) and "DefaultSubAgent" not in _tool_names(call)
     ]
     assert "calculator" in _tool_names(background)
+
+
+async def _prompt_state(agent_id: str, user_id: str) -> tuple[list[str], dict[tuple[str, str | None], tuple[str, int]]]:
+    """The agent's composed block ids, and the body and revision of each live block row it owns or shares."""
+    config = await (await get_prompt_config_service()).get_effective_prompt_config(agent_id=agent_id, user_id=user_id)
+    rows = await _rows(
+        "SELECT name, owner_agent_id, body, revision FROM prompt_blocks "
+        "WHERE archived_at IS NULL AND (owner_agent_id = :agent OR owner_agent_id IS NULL)",
+        agent=agent_id,
+    )
+    return list(config["block_ids"]), {(name, owner): (body, revision) for name, owner, body, revision in rows}
+
+
+async def _compose(agent_id: str, role: ExecutionType, name: str, user: Any) -> None:
+    """Add the block ``name`` to the agent's saved composition, after the blocks of its slot."""
+    service = await get_prompt_config_service()
+    agent = await (await get_database()).get_agent(agent_id)
+    config = await service.get_tenant_prompt_config(agent_id=agent_id)
+    assert agent is not None and config is not None
+    await service.publish_tenant_prompt_config(
+        agent_id=agent_id,
+        agent_name=agent.name,
+        role=role,
+        block_ids=append_prompt_block_ids(
+            await load_agent_prompt_block_catalog(agent.name, owner_agent_id=agent_id, role=role),
+            list(config.block_ids),
+            {name},
+        ),
+        actor_user_id=user.user_id,
+        expected_revision=config.revision,
+        block_mutations=[],
+    )
+
+
+async def _apply_replacing(lab: _Lab, name: str, body: str) -> dict[str, Any]:
+    """Run a candidate whose unsaved block replaces ``name`` with ``body`` and apply it in place."""
+    lab.calls.clear()
+    created = await lab.create(
+        await lab.body({"prompt_blocks": {"unsaved": [{"name": name, "body": body, "message": "system"}]}})
+    )
+    _, changed = await lab.execute(created["id"])
+    assert changed["status"] == "completed", changed["error"]
+    assert any(body in _prompt(call) for call in lab.calls)
+    revision = (await (await get_database()).get_agent(lab.agent_id)).revision
+    applied = await lab.client.post(
+        f"/api/v1/evals/runs/{created['id']}/configurations/1/apply",
+        json={"request_id": str(uuid4()), "expected_revision": revision},
+    )
+    assert applied.status_code == 200, applied.text
+    return applied.json()["source_change"]
+
+
+async def _roll_back(lab: _Lab, receipt: dict[str, Any]) -> None:
+    rolled = await lab.client.post(
+        f"/api/v1/agents/{lab.agent_id}/lab-source-changes/{receipt['id']}/rollback",
+        json={"request_id": str(uuid4()), "expected_revision": receipt["after_revision"]},
+    )
+    assert rolled.status_code == 200, rolled.text
+
+
+async def _turn_prompt(lab: _Lab) -> str:
+    lab.calls.clear()
+    await lab.chat()
+    return _prompt(lab.calls[-1])
+
+
+async def test_applying_a_block_only_this_agent_has_updates_it_and_rolls_back_exactly(lab) -> None:
+    """Fails if applying a candidate whose unsaved block replaces one of the agent's own blocks is refused, saves
+    anything but the tested text, or if rolling it back does not restore the block and composition exactly."""
+    composed, catalog = await _prompt_blocks(lab)
+    owned = next(
+        b for b in catalog if b.id in composed and b.source_kind == "literal" and b.owner_agent_id == lab.agent_id
+    )
+    before = await _prompt_state(lab.agent_id, lab.user.user_id)
+
+    receipt = await _apply_replacing(lab, owned.id, "Tested replacement of the agent's own block.")
+    block_ids, blocks = await _prompt_state(lab.agent_id, lab.user.user_id)
+    # The run rendered the replacement after the agent's configured blocks of its slot; the saved order keeps that.
+    assert sorted(block_ids) == sorted(before[0])
+    assert blocks == {
+        **before[1],
+        (owned.id, lab.agent_id): (
+            "Tested replacement of the agent's own block.",
+            before[1][(owned.id, lab.agent_id)][1] + 1,
+        ),
+    }
+    prompt = await _turn_prompt(lab)
+    assert "Tested replacement of the agent's own block." in prompt
+    assert json.dumps(owned.body.strip().splitlines()[0])[1:-1] not in prompt
+
+    await _roll_back(lab, receipt)
+    block_ids, blocks = await _prompt_state(lab.agent_id, lab.user.user_id)
+    assert block_ids == before[0]
+    assert {key: body for key, (body, _) in blocks.items()} == {key: body for key, (body, _) in before[1].items()}
+
+
+async def test_applying_a_block_other_agents_use_changes_it_for_this_agent_only_and_rolls_back_exactly(lab) -> None:
+    """Fails if applying a candidate whose unsaved block replaces a block other agents also use is refused, changes
+    that block for another agent or in the shared catalog, or if rolling it back does not restore this agent's text."""
+    ((other,),) = await _rows("SELECT id FROM agents WHERE name = :name", name=lab.child_name)
+    name = "house_rule_" + uuid4().hex[:8]
+    await (await get_database()).create_prompt_block(
+        name=name,
+        description="A rule several agents use",
+        message="system",
+        block_type="static",
+        mode="cached",
+        scope="conversation",
+        tags=[],
+        order=None,
+        ttl=None,
+        agents=[],
+        body="Shared house rule.",
+        available=True,
+        created_by_user_id=lab.user.user_id,
+    )
+    for agent_id, role in ((lab.agent_id, ExecutionType.AGENT), (other, ExecutionType.SUB_AGENT)):
+        await _compose(agent_id, role, name, lab.user)
+    before = await _prompt_state(lab.agent_id, lab.user.user_id)
+    other_blocks = (await _prompt_state(other, lab.user.user_id))[0]
+    assert "Shared house rule." in await _turn_prompt(lab)
+
+    def texts(state: tuple[list[str], dict[tuple[str, str | None], tuple[str, int]]], owner: str) -> set[str]:
+        """The live texts of ``name`` the agent ``owner`` could render: its own and the shared one."""
+        return {body for (block, block_owner), (body, _) in state[1].items() if block == name and block_owner == owner}
+
+    receipt = await _apply_replacing(lab, name, "Tested replacement of the shared rule.")
+    applied = await _prompt_state(lab.agent_id, lab.user.user_id)
+    assert sorted(applied[0]) == sorted(before[0])
+    assert texts(applied, lab.agent_id) == {"Tested replacement of the shared rule."}
+    assert applied[1][(name, None)] == before[1][(name, None)]
+    other_state = await _prompt_state(other, lab.user.user_id)
+    assert other_state[0] == other_blocks
+    assert (
+        texts(other_state, other) <= {"Shared house rule."} and other_state[1][(name, None)] == before[1][(name, None)]
+    )
+    prompt = await _turn_prompt(lab)
+    assert "Tested replacement of the shared rule." in prompt and "Shared house rule." not in prompt
+
+    await _roll_back(lab, receipt)
+    restored = await _prompt_state(lab.agent_id, lab.user.user_id)
+    assert restored[0] == before[0]
+    assert (
+        texts(restored, lab.agent_id) <= {"Shared house rule."} and restored[1][(name, None)] == before[1][(name, None)]
+    )
+    assert (await _prompt_state(other, lab.user.user_id))[0] == other_blocks
+    assert "Shared house rule." in await _turn_prompt(lab)

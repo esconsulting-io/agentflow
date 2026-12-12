@@ -2370,10 +2370,10 @@ async def create_improved_agent(
     _require_persistable_agent_overrides(effective_runtime)
     prompt_config_service = await get_prompt_config_service()
     source_prompt_config = await prompt_config_service.get_effective_prompt_config(
-        agent_id=source_agent_id,
-        user_id=current_user.user_id,
+        agent_id=source_agent_id, user_id=current_user.user_id
     )
     block_ids = source_prompt_config.get("block_ids") if isinstance(source_prompt_config, dict) else None
+    replaced_ids = set(block_ids or []) if source_apply is not None else set()
     block_mutations: list[dict[str, Any]] = []
     if effective_config is not None and effective_config.prompt_block_removals:
         if not isinstance(block_ids, list):
@@ -2403,11 +2403,11 @@ async def create_improved_agent(
                 )
             block_mutations.append(
                 {
-                    "action": "create",
+                    "action": "update" if inline_block.name in replaced_ids else "create",
                     "block_id": inline_block.name,
                     "block_type": "static",
                     "body": inline_block.body,
-                    "description": inline_block.description or "",
+                    "description": inline_block.description or (None if inline_block.name in replaced_ids else ""),
                     "message": inline_block.message,
                     "mode": inline_block.mode,
                     "scope": inline_block.scope,
