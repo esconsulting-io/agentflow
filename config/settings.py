@@ -421,6 +421,15 @@ LLM_REQUEST_SNAPSHOT_ENABLED = _env_bool("LLM_REQUEST_SNAPSHOT_ENABLED", default
 # this, then sweeps any blob no longer referenced by a surviving snapshot.
 LLM_REQUEST_SNAPSHOT_RETENTION_DAYS = _positive_int_env("LLM_REQUEST_SNAPSHOT_RETENTION_DAYS", "30")
 
+# ============ LLM REQUEST SNAPSHOT MANIFEST WRITES ============
+# Captures write per-piece manifests (each message stored once per tenant)
+# instead of whole-request blobs. Enable in an environment only once every pod
+# there runs a release that reads, applies, composes and reaps manifests. Once
+# manifests exist, never deploy a release below that one; turn this off instead,
+# which returns new captures to whole-request blobs while every pod keeps
+# reading and reaping the manifest rows already written.
+LLM_REQUEST_SNAPSHOT_MANIFEST_WRITES_ENABLED = _env_bool("LLM_REQUEST_SNAPSHOT_MANIFEST_WRITES_ENABLED", default=False)
+
 # Cap each scheduled runtime-policy cleanup transaction so retention cannot
 # produce an unbounded delete or long-running lock footprint.
 RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_BATCH_SIZE = _bounded_positive_int_env(
@@ -837,6 +846,10 @@ class Settings(BaseSettings):
     AGENTFLOW_DURABLE_BACKGROUND_APPROVALS_ENABLED: StrictEnvBool = Field(
         default=AGENTFLOW_DURABLE_BACKGROUND_APPROVALS_ENABLED,
         description="Use durable approval waits for background runs.",
+    )
+    LLM_REQUEST_SNAPSHOT_MANIFEST_WRITES_ENABLED: StrictEnvBool = Field(
+        default=LLM_REQUEST_SNAPSHOT_MANIFEST_WRITES_ENABLED,
+        description="Write LLM request snapshots as per-piece manifests instead of whole-request blobs.",
     )
     AGENTFLOW_DURABLE_FOREGROUND_APPROVALS_ENABLED: StrictEnvBool = Field(
         default=AGENTFLOW_DURABLE_FOREGROUND_APPROVALS_ENABLED,

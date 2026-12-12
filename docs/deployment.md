@@ -1452,6 +1452,24 @@ turning the setting off. Use explicit `false` to disable a default-enabled
 setting. Changing the user-budget default does not rewrite existing persisted
 budget policies; it applies when resolving the default template.
 
+### Request snapshot manifest writes
+
+`LLM_REQUEST_SNAPSHOT_MANIFEST_WRITES_ENABLED` (default `false`) makes captures
+write per-piece manifests, storing each message once per tenant, instead of
+whole-request blobs. Every release from the one that adds the manifest columns
+reads, applies, composes and reaps both formats.
+
+- Enable it in an environment only after every pod there, including outbox and
+  scheduled-job workers, runs that release or a later one. An older pod cannot
+  apply a manifest outbox row or read a manifest snapshot.
+- Once manifest rows exist, never deploy a release older than that one. To back
+  out, set the flag to `false`: new captures return to whole-request blobs and
+  every pod keeps reading and reaping the manifest rows already written.
+- The reaper treats both formats alike: it deletes snapshot rows by age and then
+  blobs whose `last_referenced_at` is older than retention plus the two-day slack
+  and that no surviving snapshot references, so turning the flag off or on never
+  frees a blob a stored snapshot still needs.
+
 `GOAL_BACKGROUND_JOB_MAX_ATTEMPTS` is a positive integer (default `3`). Zero is
 not a disable switch: a failed goal wake must be able to settle through the
 existing durable retry/terminal-failure path. Invalid values now refuse startup

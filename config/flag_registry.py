@@ -55,6 +55,11 @@ FLAGS: dict[str, Flag] = {
     "AGENTFLOW_FOREGROUND_APPROVAL_SUCCESSORS_ENABLED": Flag(
         "rollout", "linked successor checkpoints; older reconcilers must be gone first", _INITIAL_ROLLOUT_DEADLINE
     ),
+    "LLM_REQUEST_SNAPSHOT_MANIFEST_WRITES_ENABLED": Flag(
+        "rollout",
+        "per-piece request snapshot manifests; on once every pod in the environment reads manifests",
+        _INITIAL_ROLLOUT_DEADLINE,
+    ),
     "AGENTFLOW_LEGACY_M2M_AUTH_ENABLED": Flag(
         "rollout", "legacy direct machine-to-machine authentication path", _INITIAL_ROLLOUT_DEADLINE
     ),

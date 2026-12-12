@@ -4,7 +4,9 @@ Each test names the production failure it detects:
 
 - a snapshot, in either write format, reads back different system/tools/messages/provider request/params than the
   whole-value encoding the previous release stored for the same request (every adapter's request shape);
-- the release's default writer enqueues anything other than the payload the previous release's workers apply;
+- the default writer enqueues anything other than the payload the previous release's workers apply, or the enabled
+  manifest writer enqueues anything other than a manifest whose pieces commit with it;
+- turning manifest writes off again leaves manifest rows unreadable or unreapable;
 - a resent message is stored again, or a run resends pieces it already committed;
 - the capture commits more than once before dispatch, or applies the snapshot row before returning;
 - a disabled capture, or a failed one, loses the parameter receipt or leaves partial rows;
@@ -25,6 +27,7 @@ from types import SimpleNamespace
 import pytest
 import sqlalchemy as sa
 
+from config.settings import settings
 from framework.database.connection import get_current_tenant, get_database
 from framework.llm.provider_request import provider_request_snapshot
 from framework.services import llm_request_snapshot_service as snapshot_service
@@ -81,14 +84,16 @@ async def _clean_tables(processing_tenant):
 
 @pytest.fixture
 def manifest_writes(monkeypatch):
-    """Captures write manifest payloads, the format the release after every pod reads them selects."""
-    monkeypatch.setattr(snapshot_service, "SNAPSHOT_WRITE_FORMAT", SNAPSHOT_FORMAT_MANIFEST)
+    """Captures write manifest payloads, as an environment with manifest writes enabled does."""
+    monkeypatch.setattr(settings, "LLM_REQUEST_SNAPSHOT_MANIFEST_WRITES_ENABLED", True)
 
 
 @pytest.fixture(params=[SNAPSHOT_FORMAT_WHOLE_BLOBS, SNAPSHOT_FORMAT_MANIFEST], ids=["whole_blobs", "manifest"])
 def write_format(request, monkeypatch):
     """Run the test once per write format."""
-    monkeypatch.setattr(snapshot_service, "SNAPSHOT_WRITE_FORMAT", request.param)
+    monkeypatch.setattr(
+        settings, "LLM_REQUEST_SNAPSHOT_MANIFEST_WRITES_ENABLED", request.param == SNAPSHOT_FORMAT_MANIFEST
+    )
     return request.param
 
 
@@ -388,7 +393,7 @@ async def test_snapshot_reads_back_exactly_what_the_previous_release_stored(shap
 
 @pytest.mark.asyncio
 async def test_default_writer_enqueues_the_payload_the_previous_release_applies(monkeypatch):
-    """Until every pod reads manifests, a capture enqueues exactly the previous release's whole-blob payload."""
+    """With manifest writes off, a capture enqueues exactly the whole-blob payload the previous release enqueued."""
     monkeypatch.setattr(snapshot_service, "schedule_outbox_apply", lambda *_args: None)
     params = {"model": "openai/gpt-5.4", "temperature": 0.7}
     provider_request = _PROVIDER_REQUESTS["litellm_chat"]
@@ -416,6 +421,80 @@ async def test_default_writer_enqueues_the_payload_the_previous_release_applies(
         "FROM llm_request_snapshots WHERE usage_event_key = 'default'"
     )
     assert row is True
+
+
+@pytest.mark.asyncio
+async def test_enabled_writer_commits_a_manifest_and_its_pieces_before_dispatch(manifest_writes, monkeypatch):
+    """A capture commits the pieces with a small manifest payload; the outbox row carries no blob content."""
+    monkeypatch.setattr(snapshot_service, "schedule_outbox_apply", lambda *_args: None)
+    assert await record_llm_request_snapshot(
+        tenant_id=get_current_tenant(),
+        context=SimpleNamespace(call_id="enabled"),
+        usage_event_key="enabled",
+        messages=_MESSAGES,
+        tools=_TOOLS,
+        params={"model": "openai/gpt-5.4", "temperature": 0.7},
+        provider_request=_PROVIDER_REQUESTS["litellm_chat"],
+    )
+    enqueued = await _scalar("SELECT payload FROM persistence_outbox")
+    assert enqueued["snapshot_format"] == SNAPSHOT_FORMAT_MANIFEST
+    assert not any(key.endswith("_blob_b64") for key in enqueued)
+    assert "provider_request" not in enqueued["params"]
+    stored = await _blobs()
+    assert {bytes.fromhex(blob_hash) for blob_hash in enqueued["blob_hashes"]} <= set(stored)
+    assert await drain_outbox() == 1
+    row = await _scalar(
+        "SELECT request_manifest IS NOT NULL AND blob_hashes IS NOT NULL AND provider_request_hash IS NULL "
+        "FROM llm_request_snapshots WHERE usage_event_key = 'enabled'"
+    )
+    assert row is True
+
+
+@pytest.mark.asyncio
+async def test_manifest_rows_stay_readable_and_reapable_after_manifest_writes_are_turned_off(monkeypatch):
+    """Backing out by disabling the setting: new captures are whole-blob, earlier manifests read and reap as before."""
+    retention = 30
+    captured = {}
+    for key, enabled in (("manifest", True), ("whole", False)):
+        monkeypatch.setattr(settings, "LLM_REQUEST_SNAPSHOT_MANIFEST_WRITES_ENABLED", enabled)
+        captured[key] = [{"role": "system", "content": "Shared."}, {"role": "user", "content": f"only in {key}"}]
+        assert await record_llm_request_snapshot(
+            tenant_id=get_current_tenant(),
+            context=SimpleNamespace(call_id=key),
+            usage_event_key=key,
+            messages=captured[key],
+            tools=_TOOLS,
+            params={"model": "openai/gpt-5.4"},
+            provider_request=_PROVIDER_REQUESTS["litellm_chat"],
+        )
+        await _drain()
+    assert await _scalar(
+        "SELECT array_agg(usage_event_key ORDER BY usage_event_key) FROM llm_request_snapshots "
+        "WHERE request_manifest IS NOT NULL"
+    ) == ["manifest"]
+    loaded = await get_request_snapshots_by_usage_event_keys(["manifest", "whole"])
+    assert {key: snapshot.request_messages for key, snapshot in loaded.items()} == captured
+    assert loaded["manifest"].tools == loaded["whole"].tools
+    assert loaded["manifest"].provider_request == loaded["whole"].provider_request
+
+    # The manifest row expires; the reaper deletes it and every blob only it referenced, and nothing the live
+    # whole-blob row still needs.
+    db = await get_database()
+    async with db.async_session_factory() as session, session.begin():
+        await session.execute(
+            sa.text(
+                "UPDATE llm_request_snapshots SET created_at = now() - make_interval(days => :days) "
+                "WHERE usage_event_key = 'manifest'"
+            ),
+            {"days": retention + 1},
+        )
+    await _age_blobs(retention + BLOB_REAP_SLACK.days + 1)
+    result = await handle_llm_request_snapshot_reaper(os.environ["TENANT"], {"retention_days": retention})
+    assert result["deleted_snapshots"] == 1 and result["deleted_blobs"] >= 1
+    remaining = await get_request_snapshots_by_usage_event_keys(["manifest", "whole"])
+    assert set(remaining) == {"whole"}
+    assert remaining["whole"].request_messages == captured["whole"]
+    assert not any(b"only in manifest" in content for content in (await _blobs()).values())
 
 
 def test_decomposed_provider_fields_are_not_credential_keys():

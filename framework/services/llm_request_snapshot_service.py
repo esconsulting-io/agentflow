@@ -32,7 +32,9 @@ its position in the whole value would have been encoded (the same redaction
 bounds at the same depth), so reassembling a manifest returns the same values a
 single whole-value blob would have.
 
-``SNAPSHOT_WRITE_FORMAT`` selects the format captures write. Capture runs before
+``LLM_REQUEST_SNAPSHOT_MANIFEST_WRITES_ENABLED`` selects the format captures
+write; readers, the outbox handler, prompt composition and the orphan sweep
+handle both. Capture runs before
 the provider dispatch, in one transaction: the parameter receipt and the outbox
 row, plus, for a manifest, the pieces this run has not already committed. The
 outbox handler then writes the snapshot row (and a whole-blob payload's blobs).
@@ -49,8 +51,8 @@ past the diagnostics defaults so real prompt content is hashed/stored in full
 rather than truncated. Provider requests are first scrubbed of credentials
 (``framework.llm.provider_request.scrubbed_provider_value``).
 
-Rows written before manifests existed (``request_manifest IS NULL``) store the
-message array and the provider request as single blobs and stay readable.
+Whole-blob rows (``request_manifest IS NULL``) store the message array and the
+provider request as single blobs; readers reassemble both row kinds to the same values.
 """
 
 from __future__ import annotations
@@ -71,13 +73,12 @@ from typing import TYPE_CHECKING, Any, Literal, TypedDict, get_args
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import ARRAY, BYTEA, insert as pg_insert
 
-from config.settings import LLM_REQUEST_SNAPSHOT_ENABLED
+from config.settings import LLM_REQUEST_SNAPSHOT_ENABLED, settings
 from framework.agents.message_seq import strip_seq_keys
 from framework.artifacts.json_contract import canonical_json_bytes
 from framework.database.bounded_transaction import TimeoutProfile, apply_profile
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import LLMRequestBlob
-from framework.database.queue_claim import skip_locked_claim
 from framework.execution.root_turn_authority import current_root_turn
 from framework.llm.provider_request import provider_request_snapshot, scrubbed_provider_value
 from framework.logging.enhanced_logger import get_logger
@@ -113,9 +114,6 @@ CAPTURE_REBUILD_TIMEOUT_S = 5.0
 # ``snapshot_format`` key; a manifest payload references per-piece blobs its capture committed.
 SNAPSHOT_FORMAT_WHOLE_BLOBS = 1
 SNAPSHOT_FORMAT_MANIFEST = 2
-# The format captures write. Readers, the outbox handler, prompt composition and the orphan sweep handle both, and a
-# release only writes manifests once every running pod handles them.
-SNAPSHOT_WRITE_FORMAT = SNAPSHOT_FORMAT_WHOLE_BLOBS
 
 # Provider request fields, relative to the request or its native ``body``, stored one piece per element and one
 # piece per whole value respectively.
@@ -201,12 +199,12 @@ _LOCK_STORED_BLOBS = sa.text(
     "SELECT hash, last_referenced_at < now() - CAST(:touch_interval AS interval) AS stale FROM llm_request_blobs "
     "WHERE hash = ANY(:hashes) ORDER BY hash FOR KEY SHARE"
 ).bindparams(_HASHES)
-# A no-key update, which a key-share lock does not block. A blob another transaction is refreshing right now is
-# skipped rather than waited for: that transaction refreshes it, and this one's key-share lock keeps it until commit.
-_TOUCH_STALE_BLOBS = skip_locked_claim(
+# A no-key update, which a key-share lock does not block. A blob another transaction is refreshing right now is waited
+# for: that transaction may still roll back, and only this one's own refresh is known to commit with its reference.
+# Rows are locked in hash order, so concurrent refreshes of the same blobs cannot deadlock.
+_TOUCH_STALE_BLOBS = sa.text(
     "UPDATE llm_request_blobs b SET last_referenced_at = now() FROM ("
-    "SELECT hash FROM llm_request_blobs WHERE hash = ANY(:hashes) ORDER BY hash LIMIT :limit "
-    "FOR NO KEY UPDATE SKIP LOCKED"
+    "SELECT hash FROM llm_request_blobs WHERE hash = ANY(:hashes) ORDER BY hash FOR NO KEY UPDATE"
     ") stale WHERE b.hash = stale.hash"
 ).bindparams(_HASHES)
 
@@ -215,10 +213,10 @@ async def upsert_request_blobs(session: AsyncSession, blobs: Collection[RequestB
     """Store blobs for a reference this transaction is about to commit, without waiting on rows other writers share.
 
     Blobs already stored are share-locked on their key until this transaction ends, so the orphan sweep cannot
-    delete them before the reference lands, and refreshed once older than ``BLOB_TOUCH_INTERVAL`` unless another
-    transaction is refreshing them. The rest are inserted. Concurrent captures referencing the same stored blobs
-    never wait on each other; a capture waits only on a sweep batch that claimed one of its blobs, or for the
-    outcome of a concurrent first insert of the same content.
+    delete them before the reference lands, and refreshed once older than ``BLOB_TOUCH_INTERVAL``. The rest are
+    inserted. Concurrent captures referencing the same stored blobs never wait on each other, except while two of
+    them refresh the same blob (at most once per blob per ``BLOB_TOUCH_INTERVAL``). A capture also waits on a sweep
+    batch that claimed one of its blobs, or for the outcome of a concurrent first insert of the same content.
     """
     if not blobs:
         return
@@ -240,7 +238,7 @@ async def upsert_request_blobs(session: AsyncSession, blobs: Collection[RequestB
         )
     stale = [blob_hash for blob_hash, is_stale in stored.items() if is_stale]
     if stale:
-        await session.execute(_TOUCH_STALE_BLOBS, {"hashes": stale, "limit": len(stale)})
+        await session.execute(_TOUCH_STALE_BLOBS, {"hashes": stale})
 
 
 @dataclass(frozen=True)
@@ -614,7 +612,7 @@ def _whole_blob_payload(
 ) -> dict[str, Any]:
     """The whole-blob payload: every value as one compressed blob, the provider request inside ``params``.
 
-    Field for field what the previous release enqueues, so its outbox workers apply it.
+    Its blobs ride the payload and the outbox handler stores them with the row, so the capture writes no blob itself.
     """
     messages_content = _joined(message_pieces)
     payload: dict[str, Any] = {
@@ -840,7 +838,7 @@ async def record_llm_request_snapshot(
     commits, on its own otherwise. Sampling provenance has conversation retention, independently of diagnostic
     message snapshots.
 
-    The capture commits, in one transaction, the parameter receipt and an outbox row in ``SNAPSHOT_WRITE_FORMAT``;
+    The capture commits, in one transaction, the parameter receipt and an outbox row in the configured write format;
     a manifest capture also commits the blobs this run has not committed yet, so the order in which rows are applied
     does not matter. Applying the row (the snapshot INSERT) is deferred to a fire-and-forget task exactly as the
     sibling usage event does: nothing on this request path reads the snapshot row back, and a crash between commit
@@ -905,7 +903,11 @@ async def record_llm_request_snapshot(
             provider_request,
             delegated=delegated,
             run=run,
-            write_format=SNAPSHOT_WRITE_FORMAT,
+            write_format=(
+                SNAPSHOT_FORMAT_MANIFEST
+                if settings.LLM_REQUEST_SNAPSHOT_MANIFEST_WRITES_ENABLED
+                else SNAPSHOT_FORMAT_WHOLE_BLOBS
+            ),
         )
         if prepared.replay is not None:
             prepared.payload["capture_reason"] = await _rebuild_capture_reason(
@@ -1352,7 +1354,6 @@ __all__ = [
     "BLOB_REAP_SLACK",
     "SNAPSHOT_FORMAT_MANIFEST",
     "SNAPSHOT_FORMAT_WHOLE_BLOBS",
-    "SNAPSHOT_WRITE_FORMAT",
     "RequestManifest",
     "RequestSnapshot",
     "assemble_provider_request",

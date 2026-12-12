@@ -109,6 +109,7 @@ Typed `Settings` fields, read once at startup through `config.settings.settings`
 | `GUNICORN_WORKERS` | int \| None | `None` |  | HTTP worker count hint used when UVICORN_WORKERS and WEB_CONCURRENCY are unset; with none set the count is 1. |
 | `HTML_CANVAS_IMAGE_HOSTS` | tuple[str, ...] | `()` |  | Lowercase hostnames HTML canvases may load https images from (comma-separated); never list hosts serving user-controlled content. |
 | `INTERIM_WAKE_CONCURRENCY` | int | `8` |  | Per-process limit on concurrently executing agent-message wakes, taken after the durable wake is admitted. |
+| `LLM_REQUEST_SNAPSHOT_MANIFEST_WRITES_ENABLED` | bool | `False` | rollout, remove by 0.30.0 | Write LLM request snapshots as per-piece manifests instead of whole-request blobs. |
 | `LOCAL_DEVELOPMENT` | bool | `False` | development | Enable local-only conveniences such as the default localhost CORS regex and local runtime session key; refused in production-like environments. |
 | `LOG_LEVEL` | Literal['CRITICAL', 'FATAL', 'ERROR', 'WARN', 'WARNING', 'INFO', 'DEBUG', 'NOTSET'] | `'INFO'` |  | Application log verbosity (level name, case-insensitive), applied at API startup. |
 | `MAX_SSE_CONNECTIONS_FLEET` | int | `200` |  | Maximum concurrent SSE connections across replicas; zero refuses all streams. |

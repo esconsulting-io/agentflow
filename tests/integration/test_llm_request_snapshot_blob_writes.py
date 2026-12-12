@@ -3,7 +3,9 @@
 Each test names the production failure it detects:
 
 - concurrent captures that share committed blobs (system prefix, tool schema) queue on each other's row locks
-  before their provider calls;
+  before their provider calls, or fail while refreshing the same stale blobs;
+- a capture's blobs stay stale because a concurrent refresh it relied on rolled back, so the sweep deletes them
+  before the snapshot row is applied;
 - a capture concurrent with an orphan-sweep batch waits past its bounded timeout, or blocks the call;
 - a blob a sweep deletes just before the capture locks it is lost;
 - the outbox apply checks a manifest's blobs and a sweep deletes one before the snapshot row commits;
@@ -38,7 +40,7 @@ from framework.services.llm_request_snapshot_service import (
 )
 from framework.services.outbox_handler_names import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
 from framework.services.outbox_handlers import _record_llm_request_snapshot
-from framework.services.outbox_service import enqueue_outbox
+from framework.services.outbox_service import drain_outbox, enqueue_outbox
 from framework.workers.scheduled_job_handlers import _ORPHAN_LLM_REQUEST_BLOBS
 from tests.integration import test_llm_request_snapshot_storage as storage
 
@@ -94,14 +96,8 @@ def _prepared(content: str):
     )
 
 
-@pytest.mark.asyncio
-async def test_concurrent_captures_sharing_committed_blobs_do_not_wait_on_each_other(write_format):
-    # Calls outside a turn have no run, so every capture writes all of its blobs rather than trusting a run's record.
-    assert await _capture("first", None, "first")
-    await _drain()
-    # The shared blobs are due a refresh, so the open writer below also holds no-key update locks on them.
-    await _age_all_blobs(2)
-    prepared = snapshot_service._prepare_capture(
+def _shared_capture_blobs():
+    return snapshot_service._prepare_capture(
         [_SHARED_SYSTEM, {"role": "user", "content": "first"}],
         _SHARED_TOOLS,
         {"model": "openai/gpt-5.4"},
@@ -109,11 +105,19 @@ async def test_concurrent_captures_sharing_committed_blobs_do_not_wait_on_each_o
         delegated=False,
         run=None,
         write_format=SNAPSHOT_FORMAT_MANIFEST,
-    )
+    ).blobs
+
+
+@pytest.mark.asyncio
+async def test_concurrent_captures_sharing_committed_blobs_do_not_wait_on_each_other(write_format):
+    # Calls outside a turn have no run, so every capture writes all of its blobs rather than trusting a run's record.
+    assert await _capture("first", None, "first")
+    await _drain()
     db = await get_database()
     async with db.async_session_factory() as holder:
         await holder.begin()
-        await upsert_request_blobs(holder, prepared.blobs)
+        # An open writer referencing the same stored blobs, as a capture between its blob writes and its commit.
+        await upsert_request_blobs(holder, _shared_capture_blobs())
         started = time.monotonic()
         captured = await asyncio.gather(*(_capture(f"concurrent_{index}", None, "first") for index in range(4)))
         elapsed = time.monotonic() - started
@@ -123,9 +127,63 @@ async def test_concurrent_captures_sharing_committed_blobs_do_not_wait_on_each_o
     assert elapsed < _LOCK_BOUND_S
     loaded = await get_request_snapshots_by_usage_event_keys([f"concurrent_{index}" for index in range(4)])
     assert all(snapshot.request_messages[1]["content"] == "first" for snapshot in loaded.values())
+
+
+@pytest.mark.asyncio
+async def test_concurrent_captures_refreshing_the_same_stale_blobs_all_commit_and_refresh_them(write_format):
+    assert await _capture("first", None, "first")
+    await _drain()
+    await _age_all_blobs(2)
+    captured = await asyncio.gather(*(_capture(f"refresh_{index}", None, "first") for index in range(4)))
+    await _drain()
+    assert captured == [True] * 4
     assert (
         await _scalar("SELECT count(*) FROM llm_request_blobs WHERE last_referenced_at < now() - interval '1 day'") == 0
     )
+
+
+@pytest.mark.asyncio
+async def test_a_concurrent_refresh_that_rolls_back_does_not_leave_the_capture_s_blobs_to_the_sweep(
+    manifest_writes, monkeypatch
+):
+    """The capture's own refresh must commit with its reference: another transaction's refresh may roll back."""
+    monkeypatch.setattr(snapshot_service, "schedule_outbox_apply", lambda *_args: None)
+    stale = _prepared("refreshed by a transaction that rolls back")
+    db = await get_database()
+    async with db.async_session_factory() as session, session.begin():
+        await upsert_request_blobs(session, stale.blobs)
+    await _age_all_blobs(400)
+    async with db.async_session_factory() as refresher:
+        await refresher.begin()
+        # Transaction A refreshes the stale blobs and holds their no-key update locks, as a capture about to hit its
+        # lock bound or an outbox apply about to fail does.
+        await upsert_request_blobs(refresher, stale.blobs)
+        capture = asyncio.create_task(
+            record_llm_request_snapshot(
+                tenant_id=get_current_tenant(),
+                context=SimpleNamespace(call_id="after_rollback"),
+                usage_event_key="after_rollback",
+                messages=[{"role": "user", "content": "refreshed by a transaction that rolls back"}],
+                tools=None,
+                params={"model": "m"},
+            )
+        )
+        await asyncio.wait({capture}, timeout=_LOCK_BOUND_S / 3)
+        await refresher.rollback()
+    assert await capture
+    # Every blob in this tenant is the capture's.
+    assert (
+        await _scalar("SELECT count(*) FROM llm_request_blobs WHERE last_referenced_at < now() - interval '1 hour'")
+        == 0
+    )
+    async with db.async_session_factory() as sweep, sweep.begin():
+        assert (await sweep.execute(_ORPHAN_LLM_REQUEST_BLOBS, _SWEEP)).rowcount == 0
+    assert await drain_outbox() == 1
+    assert await _scalar("SELECT count(*) FROM persistence_outbox") == 0
+    loaded = await get_request_snapshots_by_usage_event_keys(["after_rollback"])
+    assert loaded["after_rollback"].request_messages == [
+        {"role": "user", "content": "refreshed by a transaction that rolls back"}
+    ]
 
 
 @pytest.mark.asyncio
@@ -344,8 +402,6 @@ async def test_whole_blob_payload_with_nul_is_applied_through_the_outbox():
 
 
 async def _drain_outbox_now() -> None:
-    from framework.services.outbox_service import drain_outbox
-
     assert await drain_outbox() == 1
 
 

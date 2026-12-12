@@ -474,7 +474,7 @@ async def _insert_snapshot_row(session: Any, values: dict[str, Any], created_at:
 async def _whole_blob_snapshot_write(payload: dict[str, Any]) -> Callable[[Any], Awaitable[None]]:
     """Validate a payload carrying whole compressed blobs and return the write that applies it.
 
-    The previous release enqueues these, and rolling deploys leave them queued for this one. Required fields raise
+    Captures enqueue these while ``LLM_REQUEST_SNAPSHOT_MANIFEST_WRITES_ENABLED`` is off. Required fields raise
     ``KeyError`` on absence (no silent defaults for data we need); older payloads may omit the message blob because
     the exact-message field was added after the handler shipped. ``tools_hash`` is NULL-able — calls without tools
     omit it.
@@ -606,12 +606,12 @@ async def _manifest_snapshot_write(payload: dict[str, Any]) -> Callable[[Any], A
 async def _record_llm_request_snapshot(payload: dict[str, Any], *, session: Any | None = None) -> None:
     """Write one ``llm_request_snapshots`` row from a capture's outbox payload.
 
-    Two payload formats are applied. A manifest payload (``snapshot_format`` 2, written by
-    ``framework.services.llm_request_snapshot_service``) references blobs its capture already committed. A payload
-    without ``snapshot_format`` carries whole compressed blobs and is written by the previous release. A worker of
-    the previous release fails a manifest payload on its missing ``system_blob_b64`` and leaves it to retry, so this
-    release's workers apply it. The snapshot row is idempotent via ``ON CONFLICT (usage_event_key) DO NOTHING`` so a
-    handler retry collapses to a no-op.
+    Two payload formats are applied, both enqueued by ``framework.services.llm_request_snapshot_service``, which
+    selects one per capture by ``LLM_REQUEST_SNAPSHOT_MANIFEST_WRITES_ENABLED``. A manifest payload
+    (``snapshot_format`` 2) references blobs its capture already committed; this handler share-locks them, checks
+    they are all stored and inserts the row. A payload without ``snapshot_format`` carries whole compressed blobs,
+    which this handler stores with the row. The snapshot row is idempotent via
+    ``ON CONFLICT (usage_event_key) DO NOTHING`` so a handler retry collapses to a no-op.
     """
     if "snapshot_format" in payload:
         if payload["snapshot_format"] != SNAPSHOT_FORMAT_MANIFEST:
