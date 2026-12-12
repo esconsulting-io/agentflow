@@ -227,23 +227,23 @@ async def _assert_diagnostic_visibility(
     app.dependency_overrides[conversation_endpoints.get_current_principal] = lambda: principal
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
         prefix = f"/api/v1/conversations/{calls.conversation_id}"
-        response = await client.get(f"{prefix}/calls/{call_id}/request-snapshot")
-        if withheld:
-            assert response.status_code == 403
-            assert response.json()["detail"]["code"] == "artifact_private_snapshot_withheld"
-        else:
-            assert response.status_code == 200, response.text
-            assert response.json()["snapshot"]["request_messages"] == messages
+        for query in ({}, {"usage_event_key": usage_event_key}):
+            response = await client.get(f"{prefix}/calls/{call_id}/request-snapshot", params=query)
+            if withheld:
+                assert response.status_code == 403
+                assert response.json()["detail"]["code"] == "artifact_private_snapshot_withheld"
+            else:
+                assert response.status_code == 200, response.text
+                assert response.json()["snapshot"]["request_messages"] == messages
         for suffix in ("trace", "llm-format", "timeline"):
             response = await client.get(f"{prefix}/{suffix}")
             assert response.status_code == 200, response.text
             assert _SECRET not in response.text
             if suffix == "trace":
                 call = next(call for call in response.json()["calls"] if call["usage_event_key"] == usage_event_key)
-                if withheld:
-                    assert call["request_snapshot"] is None
-                else:
-                    assert call["request_snapshot"]["request_messages"] == messages
+                # The trace describes the request without its content, so a private payload is never in it.
+                assert call["request_snapshot_metadata"]["messages_hash"] == stored.messages_hash
+                assert call["request_snapshot_metadata"]["has_request_messages"] is True
     retained = await get_request_snapshot(call_id)
     assert retained.request_messages == messages
     assert retained.messages_hash == original_hash

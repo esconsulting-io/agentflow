@@ -1,7 +1,6 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 import json
-from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
@@ -9,9 +8,45 @@ import pytest
 from framework.database.base import ConversationPartData
 from framework.services import conversation_trace_service
 from framework.services.artifact_draft_projection import ArtifactPrivacyContext
-from framework.services.llm_request_snapshot_service import RequestSnapshot
+from framework.services.llm_request_snapshot_service import RequestSnapshotMetadata
 
 pytestmark = pytest.mark.asyncio
+
+_CREATED_AT = datetime(2026, 7, 6, 12, 0, tzinfo=timezone.utc)
+
+
+def _metadata(usage_event_key: str, *, call_id: str = "call_1", conversation_id: str = "conv_1", **values):
+    return RequestSnapshotMetadata(
+        **{
+            "usage_event_key": usage_event_key,
+            "call_id": call_id,
+            "conversation_id": conversation_id,
+            "created_at": _CREATED_AT,
+            "capture_reason": None,
+            "history_scope": "conversation",
+            "params": {},
+            "system_hash": "ab" * 32,
+            "tools_hash": None,
+            "messages_hash": "cd" * 32,
+            "provider_request_hash": None,
+            "system_bytes": 2,
+            "tools_bytes": None,
+            "messages_bytes": 2,
+            "provider_request_bytes": None,
+            "has_request_messages": True,
+            **values,
+        }
+    )
+
+
+def _metadata_reader(monkeypatch, *, by_key=None, by_call_id=None, expected_keys=None, expected_call_ids=frozenset()):
+    async def read(*, usage_event_keys, call_ids):
+        if expected_keys is not None:
+            assert set(usage_event_keys) == set(expected_keys)
+        assert set(call_ids) == set(expected_call_ids)
+        return dict(by_key or {}), dict(by_call_id or {})
+
+    monkeypatch.setattr(conversation_trace_service, "get_request_snapshot_metadata", read)
 
 
 @pytest.fixture(autouse=True)
@@ -76,30 +111,23 @@ async def test_conversation_trace_joins_usage_snapshot_phases_and_child_parts(mo
             ),
         ]
 
-    async def _snapshots(usage_event_keys):
-        assert set(usage_event_keys) == {"usage_1"}
-        return {
-            "usage_1": RequestSnapshot(
-                usage_event_key="usage_1",
-                call_id="call_1",
-                conversation_id="conv_1",
-                created_at=created_at,
-                params={"temperature": 0},
-                system_hash="abc",
-                tools_hash="def",
-                system=[{"role": "system", "content": "Be useful"}],
-                tools=[{"type": "function", "function": {"name": "search"}}],
-                messages_hash="123",
-                reconstructed_messages=[{"role": "system", "content": "Be useful"}],
-                reconstructed_messages_hash="123",
-                capture_reason="verified",
-                fidelity="verified_at_capture",
-            )
-        }
-
     monkeypatch.setattr(conversation_trace_service, "load_usage_events", _usage_events)
     monkeypatch.setattr(conversation_trace_service.ConversationService, "get_conversation_parts", _parts)
-    monkeypatch.setattr(conversation_trace_service, "get_request_snapshots_by_usage_event_keys", _snapshots)
+    _metadata_reader(
+        monkeypatch,
+        by_key={
+            "usage_1": _metadata(
+                "usage_1",
+                params={"temperature": 0},
+                capture_reason="verified",
+                tools_hash="ef" * 32,
+                tools_bytes=40,
+                system_bytes=45,
+                messages_bytes=45,
+            )
+        },
+        expected_keys={"usage_1"},
+    )
 
     trace = await conversation_trace_service.get_conversation_trace("conv_1")
 
@@ -107,8 +135,23 @@ async def test_conversation_trace_joins_usage_snapshot_phases_and_child_parts(mo
     assert trace["source"] == "llm_usage_events+llm_request_snapshots+conversation_parts"
     assert trace["call_count"] == 1
     call = trace["calls"][0]
-    assert call["request_snapshot"]["system"] == [{"role": "system", "content": "Be useful"}]
-    assert call["request_snapshot"]["tools"][0]["function"]["name"] == "search"
+    assert call["request_snapshot_metadata"] == {
+        "usage_event_key": "usage_1",
+        "call_id": "call_1",
+        "created_at": created_at.isoformat(),
+        "capture_reason": "verified",
+        "history_scope": "conversation",
+        "params": {"temperature": 0},
+        "system_hash": "ab" * 32,
+        "tools_hash": "ef" * 32,
+        "messages_hash": "cd" * 32,
+        "provider_request_hash": None,
+        "system_bytes": 45,
+        "tools_bytes": 40,
+        "messages_bytes": 45,
+        "provider_request_bytes": None,
+        "has_request_messages": True,
+    }
     assert call["usage"]["id"] == "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
     assert call["usage"]["usage_event_key"] == "usage_1"
     assert call["usage"]["user_id"] == "32be4142-f8e0-46c9-8e03-a1326a73d7f7"
@@ -167,13 +210,9 @@ async def test_conversation_trace_emits_turn_parts_once_for_multiple_usage_event
             ),
         ]
 
-    async def _snapshots(usage_event_keys):
-        assert set(usage_event_keys) == {"usage_1", "usage_2"}
-        return {}
-
     monkeypatch.setattr(conversation_trace_service, "load_usage_events", _usage_events)
     monkeypatch.setattr(conversation_trace_service.ConversationService, "get_conversation_parts", _parts)
-    monkeypatch.setattr(conversation_trace_service, "get_request_snapshots_by_usage_event_keys", _snapshots)
+    _metadata_reader(monkeypatch, expected_keys={"usage_1", "usage_2"})
 
     trace = await conversation_trace_service.get_conversation_trace("conv_1")
 
@@ -193,16 +232,13 @@ async def test_conversation_trace_omits_snapshot_from_other_conversation(monkeyp
     async def _parts(_conversation_id, part_types=None, omit_summarized_tool_output=False, **_kwargs):  # noqa: ARG001
         return []
 
-    async def _snapshots(_usage_event_keys):
-        return {"usage_1": SimpleNamespace(conversation_id="conv_2")}
-
     monkeypatch.setattr(conversation_trace_service, "load_usage_events", _usage_events)
     monkeypatch.setattr(conversation_trace_service.ConversationService, "get_conversation_parts", _parts)
-    monkeypatch.setattr(conversation_trace_service, "get_request_snapshots_by_usage_event_keys", _snapshots)
+    _metadata_reader(monkeypatch, by_key={"usage_1": _metadata("usage_1", conversation_id="conv_2")})
 
     trace = await conversation_trace_service.get_conversation_trace("conv_1")
 
-    assert trace["calls"][0]["request_snapshot"] is None
+    assert trace["calls"][0]["request_snapshot_metadata"] is None
 
 
 async def test_conversation_trace_masks_legacy_money_and_preserves_exact_decimal_charges(monkeypatch):
@@ -244,13 +280,9 @@ async def test_conversation_trace_masks_legacy_money_and_preserves_exact_decimal
     async def _parts(_conversation_id, part_types=None, omit_summarized_tool_output=False, **_kwargs):  # noqa: ARG001
         return []
 
-    async def _snapshots(_usage_event_keys):
-        return {}
-
     monkeypatch.setattr(conversation_trace_service, "load_usage_events", _usage_events)
     monkeypatch.setattr(conversation_trace_service.ConversationService, "get_conversation_parts", _parts)
-    monkeypatch.setattr(conversation_trace_service, "get_request_snapshots_by_usage_event_keys", _snapshots)
-    monkeypatch.setattr(conversation_trace_service, "get_request_snapshots", _snapshots)
+    _metadata_reader(monkeypatch)
 
     trace = await conversation_trace_service.get_conversation_trace("conv_1")
 
@@ -297,44 +329,22 @@ async def test_conversation_trace_joins_each_snapshot_by_usage_event_key(monkeyp
     async def _parts(_conversation_id, part_types=None, omit_summarized_tool_output=False, **_kwargs):  # noqa: ARG001
         return []
 
-    def _snapshot(usage_event_key: str, provider_input: str) -> RequestSnapshot:
-        return RequestSnapshot(
-            usage_event_key=usage_event_key,
-            call_id="call_1",
-            conversation_id="conv_1",
-            created_at=created_at,
-            params={"provider_request": {"input": provider_input}},
-            system_hash="abc",
-            tools_hash=None,
-            system=[],
-            tools=None,
-            messages_hash="123",
-            reconstructed_messages=[],
-            reconstructed_messages_hash="123",
-            capture_reason=None,
-            fidelity="unknown",
-            provider_request={"input": provider_input},
-        )
-
-    async def _snapshots(usage_event_keys):
-        assert set(usage_event_keys) == {"usage_1", "usage_2"}
-        return {
-            "usage_1": _snapshot("usage_1", "first delta"),
-            "usage_2": _snapshot("usage_2", "second delta"),
-        }
-
     monkeypatch.setattr(conversation_trace_service, "load_usage_events", _usage_events)
     monkeypatch.setattr(conversation_trace_service.ConversationService, "get_conversation_parts", _parts)
-    monkeypatch.setattr(conversation_trace_service, "get_request_snapshots_by_usage_event_keys", _snapshots)
+    _metadata_reader(
+        monkeypatch,
+        by_key={
+            "usage_1": _metadata("usage_1", messages_bytes=120),
+            "usage_2": _metadata("usage_2", messages_bytes=480),
+        },
+        expected_keys={"usage_1", "usage_2"},
+    )
 
     trace = await conversation_trace_service.get_conversation_trace("conv_1")
 
     assert [call["usage_event_key"] for call in trace["calls"]] == ["usage_1", "usage_2"]
-    assert [call["request_snapshot"]["usage_event_key"] for call in trace["calls"]] == ["usage_1", "usage_2"]
-    assert [call["request_snapshot"]["provider_request"]["input"] for call in trace["calls"]] == [
-        "first delta",
-        "second delta",
-    ]
+    assert [call["request_snapshot_metadata"]["usage_event_key"] for call in trace["calls"]] == ["usage_1", "usage_2"]
+    assert [call["request_snapshot_metadata"]["messages_bytes"] for call in trace["calls"]] == [120, 480]
 
 
 async def test_conversation_trace_emits_execution_parts_once_per_call(monkeypatch):
@@ -357,12 +367,9 @@ async def test_conversation_trace_emits_execution_parts_once_per_call(monkeypatc
             )
         ]
 
-    async def _snapshots(_usage_event_keys):
-        return {}
-
     monkeypatch.setattr(conversation_trace_service, "load_usage_events", _usage_events)
     monkeypatch.setattr(conversation_trace_service.ConversationService, "get_conversation_parts", _parts)
-    monkeypatch.setattr(conversation_trace_service, "get_request_snapshots_by_usage_event_keys", _snapshots)
+    _metadata_reader(monkeypatch)
 
     trace = await conversation_trace_service.get_conversation_trace("conv_1")
 
@@ -372,47 +379,24 @@ async def test_conversation_trace_emits_execution_parts_once_per_call(monkeypatc
 
 
 async def test_conversation_trace_uses_call_id_for_legacy_usage_event(monkeypatch):
-    created_at = datetime(2026, 7, 6, 12, 0, tzinfo=timezone.utc)
-
     async def _usage_events(_conversation_id, **_kwargs):
         return [{"id": 1, "usage_event_key": None, "conversation_id": "conv_1", "call_id": "call_legacy"}]
 
     async def _parts(_conversation_id, part_types=None, omit_summarized_tool_output=False, **_kwargs):  # noqa: ARG001
         return []
 
-    async def _snapshots(_usage_event_keys):
-        assert set(_usage_event_keys) == set()
-        return {}
-
-    async def _legacy_snapshots(call_ids):
-        assert set(call_ids) == {"call_legacy"}
-        return {
-            "call_legacy": RequestSnapshot(
-                usage_event_key="snapshot_legacy",
-                call_id="call_legacy",
-                conversation_id="conv_1",
-                created_at=created_at,
-                params={},
-                system_hash="abc",
-                tools_hash=None,
-                system=[],
-                tools=None,
-                messages_hash="123",
-                reconstructed_messages=[],
-                reconstructed_messages_hash="123",
-                capture_reason=None,
-                fidelity="unknown",
-            )
-        }
-
     monkeypatch.setattr(conversation_trace_service, "load_usage_events", _usage_events)
     monkeypatch.setattr(conversation_trace_service.ConversationService, "get_conversation_parts", _parts)
-    monkeypatch.setattr(conversation_trace_service, "get_request_snapshots_by_usage_event_keys", _snapshots)
-    monkeypatch.setattr(conversation_trace_service, "get_request_snapshots", _legacy_snapshots)
+    _metadata_reader(
+        monkeypatch,
+        by_call_id={"call_legacy": _metadata("snapshot_legacy", call_id="call_legacy")},
+        expected_keys=set(),
+        expected_call_ids={"call_legacy"},
+    )
 
     trace = await conversation_trace_service.get_conversation_trace("conv_1")
 
-    assert trace["calls"][0]["request_snapshot"]["usage_event_key"] == "snapshot_legacy"
+    assert trace["calls"][0]["request_snapshot_metadata"]["usage_event_key"] == "snapshot_legacy"
 
 
 async def test_conversation_trace_keeps_nested_phases_attached_to_their_call(monkeypatch):
@@ -458,12 +442,9 @@ async def test_conversation_trace_keeps_nested_phases_attached_to_their_call(mon
             _phase_part("p3", "call_1:phase:3", "call_1:phase:2", "resolve_allowed_artifact_types"),
         ]
 
-    async def _snapshots(_usage_event_keys):
-        return {}
-
     monkeypatch.setattr(conversation_trace_service, "load_usage_events", _usage_events)
     monkeypatch.setattr(conversation_trace_service.ConversationService, "get_conversation_parts", _parts)
-    monkeypatch.setattr(conversation_trace_service, "get_request_snapshots_by_usage_event_keys", _snapshots)
+    _metadata_reader(monkeypatch)
 
     trace = await conversation_trace_service.get_conversation_trace("conv_1")
 
@@ -492,12 +473,9 @@ async def test_conversation_trace_drops_phases_from_an_unrelated_call(monkeypatc
             )
         ]
 
-    async def _snapshots(_usage_event_keys):
-        return {}
-
     monkeypatch.setattr(conversation_trace_service, "load_usage_events", _usage_events)
     monkeypatch.setattr(conversation_trace_service.ConversationService, "get_conversation_parts", _parts)
-    monkeypatch.setattr(conversation_trace_service, "get_request_snapshots_by_usage_event_keys", _snapshots)
+    _metadata_reader(monkeypatch)
 
     trace = await conversation_trace_service.get_conversation_trace("conv_1")
 

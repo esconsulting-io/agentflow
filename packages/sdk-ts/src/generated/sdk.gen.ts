@@ -3132,7 +3132,7 @@ export const getCachedResultItemsApiV1ConversationsConversationIdCachedResultsCa
 /**
  * Get Conversation Call Request Snapshot
  *
- * Return the stored provider request snapshot for one call.
+ * Return the stored provider request snapshot for one call, or for one of its usage events.
  */
 export const getConversationCallRequestSnapshotApiV1ConversationsConversationIdCallsCallIdRequestSnapshotGet = <ThrowOnError extends boolean = false>(options: Options<GetConversationCallRequestSnapshotApiV1ConversationsConversationIdCallsCallIdRequestSnapshotGetData, ThrowOnError>): RequestResult<GetConversationCallRequestSnapshotApiV1ConversationsConversationIdCallsCallIdRequestSnapshotGetResponses, GetConversationCallRequestSnapshotApiV1ConversationsConversationIdCallsCallIdRequestSnapshotGetErrors, ThrowOnError> => (options.client ?? client).get<GetConversationCallRequestSnapshotApiV1ConversationsConversationIdCallsCallIdRequestSnapshotGetResponses, GetConversationCallRequestSnapshotApiV1ConversationsConversationIdCallsCallIdRequestSnapshotGetErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
@@ -3595,7 +3595,7 @@ export const getConversationTimelineApiV1ConversationsConversationIdTimelineGet 
 /**
  * Get Conversation Trace View
  *
- * Return joined request snapshots, usage, phase timings, and parts.
+ * Return joined request snapshot metadata, usage, phase timings, and parts.
  */
 export const getConversationTraceViewApiV1ConversationsConversationIdTraceGet = <ThrowOnError extends boolean = false>(options: Options<GetConversationTraceViewApiV1ConversationsConversationIdTraceGetData, ThrowOnError>): RequestResult<GetConversationTraceViewApiV1ConversationsConversationIdTraceGetResponses, GetConversationTraceViewApiV1ConversationsConversationIdTraceGetErrors, ThrowOnError> => (options.client ?? client).get<GetConversationTraceViewApiV1ConversationsConversationIdTraceGetResponses, GetConversationTraceViewApiV1ConversationsConversationIdTraceGetErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],

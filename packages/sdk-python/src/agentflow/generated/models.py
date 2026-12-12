@@ -2551,6 +2551,83 @@ class ConversationPartFeedbackRequest(BaseModel):
     feedback: Feedback | None = Field(..., title='Feedback')
 
 
+class CaptureReason(StrEnum):
+    verified = 'verified'
+    mismatch = 'mismatch'
+    delegated = 'delegated'
+    continuation = 'continuation'
+    checkpointed = 'checkpointed'
+    mid_turn = 'mid_turn'
+    rebuild_error = 'rebuild_error'
+
+
+class HistoryScope(StrEnum):
+    conversation = 'conversation'
+    delegated = 'delegated'
+
+
+class ConversationRequestSnapshotMetadataResponse(BaseModel):
+    call_id: str | None = Field(..., title='Call Id')
+    capture_reason: CaptureReason | None = Field(
+        ...,
+        description='Null for rows written before the reason was recorded.',
+        title='Capture Reason',
+    )
+    created_at: AwareDatetime = Field(..., title='Created At')
+    has_request_messages: bool = Field(
+        ...,
+        description='Whether the exact request messages are retained.',
+        title='Has Request Messages',
+    )
+    history_scope: HistoryScope = Field(..., title='History Scope')
+    messages_bytes: int | None = Field(
+        ...,
+        description='Uncompressed canonical JSON byte length of the message array (summed from its pieces when stored per message); null when the messages were not retained.',
+        title='Messages Bytes',
+    )
+    messages_hash: str = Field(
+        ...,
+        description="SHA-256 (hex) of the request's message array.",
+        title='Messages Hash',
+    )
+    params: dict[str, Any] = Field(
+        ...,
+        description="The request's sampling settings, without the provider request.",
+        title='Params',
+    )
+    provider_request_bytes: int | None = Field(
+        ...,
+        description='Uncompressed canonical JSON byte length of the provider request (summed from its pieces when stored per piece); null when it was not captured, is stored inline in params, or a piece is gone.',
+        title='Provider Request Bytes',
+    )
+    provider_request_hash: str | None = Field(
+        ...,
+        description='SHA-256 (hex) of the provider request when it is stored as one blob; null when it is stored as per-message pieces, inline in params by an older release, or was not captured.',
+        title='Provider Request Hash',
+    )
+    system_bytes: int | None = Field(
+        ...,
+        description='Uncompressed canonical JSON byte length of the system prefix; null when its blob is gone.',
+        title='System Bytes',
+    )
+    system_hash: str = Field(
+        ...,
+        description='SHA-256 (hex) of the stored system/developer prefix.',
+        title='System Hash',
+    )
+    tools_bytes: int | None = Field(
+        ...,
+        description='Uncompressed canonical JSON byte length of the tool schema; null without tools or blob.',
+        title='Tools Bytes',
+    )
+    tools_hash: str | None = Field(
+        ...,
+        description='SHA-256 (hex) of the stored tool schema; null for calls without tools.',
+        title='Tools Hash',
+    )
+    usage_event_key: str = Field(..., title='Usage Event Key')
+
+
 class ConversationRequestSnapshotResponse(BaseModel):
     call_id: str = Field(..., title='Call Id')
     conversation_id: str = Field(..., title='Conversation Id')
@@ -2672,7 +2749,7 @@ class ConversationTraceCallResponse(BaseModel):
     call_id: str | None = Field(None, title='Call Id')
     child_parts: list[dict[str, Any]] | None = Field(None, title='Child Parts')
     phase_timings: list[dict[str, Any]] | None = Field(None, title='Phase Timings')
-    request_snapshot: dict[str, Any] | None = Field(None, title='Request Snapshot')
+    request_snapshot_metadata: ConversationRequestSnapshotMetadataResponse | None = None
     usage: dict[str, Any] | None = Field(None, title='Usage')
     usage_event_key: str | None = Field(None, title='Usage Event Key')
 
@@ -14339,6 +14416,19 @@ ApiV1ConversationsConversationIdCallsCallIdRequestSnapshotGetPathConversationIdP
 ApiV1ConversationsConversationIdCallsCallIdRequestSnapshotGetPathCallIdParameter = TypeAliasType(
     "ApiV1ConversationsConversationIdCallsCallIdRequestSnapshotGetPathCallIdParameter",
     Annotated[str, Field(..., description='The provider call ID', title='Call Id')],
+)
+
+
+ApiV1ConversationsConversationIdCallsCallIdRequestSnapshotGetQueryUsageEventKeyParameter = TypeAliasType(
+    "ApiV1ConversationsConversationIdCallsCallIdRequestSnapshotGetQueryUsageEventKeyParameter",
+    Annotated[
+        Annotated[str, Field(min_length=1)] | None,
+        Field(
+            ...,
+            description='One usage event of this call; reads that request, not the latest.',
+            title='Usage Event Key',
+        ),
+    ],
 )
 
 

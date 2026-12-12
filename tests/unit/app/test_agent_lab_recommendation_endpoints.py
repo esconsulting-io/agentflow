@@ -1,7 +1,8 @@
 """High-signal tests for the Agent Lab recommendation lifecycle seams."""
 
 import copy
-from datetime import datetime
+from dataclasses import asdict
+from datetime import datetime, timezone
 import json
 import re
 from types import SimpleNamespace
@@ -16,8 +17,11 @@ from framework.database.base import ConversationData, ConversationPartData
 from framework.llm.model_registry import get_code_model_spec
 from framework.models.agent_lab_recommendations import AgentLabFeedback
 from framework.models.candidate_config_overrides import CandidateConfigOverrides
+from framework.services import conversation_trace_service
 from framework.services.agent_lab_recommendations import MAX_RECOMMENDATION_EVIDENCE_CHARS
 from framework.services.agent_lab_resource_reads import AgentLabResourceCatalog
+from framework.services.artifact_draft_projection import ArtifactPrivacyContext
+from framework.services.llm_request_snapshot_service import RequestSnapshot
 from framework.services.tool_service import ToolData
 from tests.fixtures.agent_lab_session_store import serve_agent_lab_sessions
 from tests.fixtures.principals import authenticated_principal_fixture
@@ -109,6 +113,34 @@ def _source_assistant(*, seq: int) -> ConversationPartData:
     )
 
 
+def _stored_request(usage_event_key: str, *, call_id: str = "call-source", **fields) -> RequestSnapshot:
+    """A stored request of the source conversation, as the snapshot reader returns it."""
+    return RequestSnapshot(
+        **{
+            "usage_event_key": usage_event_key,
+            "call_id": call_id,
+            "conversation_id": "source-conversation",
+            "created_at": datetime(2026, 10, 12, 12, 0, 3, tzinfo=timezone.utc),
+            "params": {"model": "openai/gpt-5.4"},
+            "system_hash": "ab" * 32,
+            "tools_hash": None,
+            "system": [],
+            "tools": None,
+            "messages_hash": "cd" * 32,
+            "reconstructed_messages": [],
+            "reconstructed_messages_hash": "cd" * 32,
+            "capture_reason": None,
+            "fidelity": "unknown",
+            **fields,
+        }
+    )
+
+
+def _observed(stored: RequestSnapshot) -> dict:
+    """The evidence form of a stored request: every field, with its timestamp as ISO text."""
+    return {**asdict(stored), "created_at": stored.created_at.isoformat()}
+
+
 def _install_evidence_sources(
     monkeypatch,
     *,
@@ -117,7 +149,9 @@ def _install_evidence_sources(
     transcript,
     trace,
     assigned_tool_definitions=None,
-) -> None:
+    stored_requests=(),
+) -> list[str]:
+    """Serve the evidence reads; returns the usage event keys whose stored requests were read in full."""
     source_conversation = _session_with_seed().model_copy(update={"id": "source-conversation", "agent_id": "agent-1"})
     if assigned_tool_definitions is None:
         definitions = {"search": _TOOL_DEFINITION}
@@ -232,6 +266,19 @@ def _install_evidence_sources(
     monkeypatch.setattr(agent_lab, "get_active_agent_tool_assignments", get_assignments)
     monkeypatch.setattr("app.candidate_config.get_active_agent_tool_assignments", get_assignments)
     monkeypatch.setattr(agent_lab, "get_conversation_trace", get_trace)
+    read_keys: list[str] = []
+
+    async def read_stored_requests(usage_event_keys):
+        read_keys.extend(usage_event_keys)
+        return {
+            stored.usage_event_key: stored for stored in stored_requests if stored.usage_event_key in usage_event_keys
+        }
+
+    async def no_private_artifacts(_conversation_id):
+        return ArtifactPrivacyContext(frozenset(), frozenset(), {}, frozenset())
+
+    monkeypatch.setattr(conversation_trace_service, "get_request_snapshots_by_usage_event_keys", read_stored_requests)
+    monkeypatch.setattr(conversation_trace_service, "load_artifact_privacy_context", no_private_artifacts)
     monkeypatch.setattr(agent_lab.ExecutionService, "get_conversation_metrics", get_execution_metrics)
     monkeypatch.setattr(agent_lab, "get_prompt_config_service", AsyncMock(return_value=FakePromptConfigService()))
     monkeypatch.setattr(agent_lab, "load_agent_prompt_block_catalog", AsyncMock(return_value=[]))
@@ -252,6 +299,7 @@ def _install_evidence_sources(
         "tool_runtime_from_data",
         lambda tool: SimpleNamespace(get_tool_definition=lambda: definitions[tool.name]),
     )
+    return read_keys
 
 
 async def _build_evidence():
@@ -283,47 +331,49 @@ async def test_recommendation_evidence_keeps_exact_source_parts_beyond_transcrip
         "calls": [
             {
                 "call_id": "call-source",
+                "usage_event_key": "usage-before-tool",
                 "usage": {"success": True, "created_at": "2026-10-12T12:00:00+00:00"},
-                "request_snapshot": {
-                    "messages": [{"role": "user", "content": "Before the tool"}],
-                    "params": {"model": "openai/gpt-5.4"},
-                },
+                "request_snapshot_metadata": {"usage_event_key": "usage-before-tool"},
             },
             {
                 "call_id": "call-other",
+                "usage_event_key": "usage-other",
                 "usage": {"success": False},
-                "request_snapshot": {
-                    "messages": [{"role": "user", "content": "A different call"}],
-                    "params": {"model": "openai/gpt-5.4", "temperature": 0.9},
-                },
+                "request_snapshot_metadata": {"usage_event_key": "usage-other"},
             },
             {
                 "call_id": "call-source",
+                "usage_event_key": "usage-failed",
                 "usage": {"success": False},
-                "request_snapshot": {
-                    "messages": [{"role": "user", "content": "The failed source attempt"}],
-                    "params": {"model": "openai/gpt-5.4", "temperature": 0.8},
-                },
+                "request_snapshot_metadata": {"usage_event_key": "usage-failed"},
             },
             {
                 "call_id": "call-source",
+                "usage_event_key": "usage-source",
                 "usage": {"success": True, "created_at": "2026-10-12T12:00:03+00:00"},
-                "request_snapshot": {
-                    "messages": [{"role": "user", "content": "The source call"}],
-                    # Large enough to be referenced if repeats were collapsed in evidence that fits.
-                    "system": [{"role": "system", "content": "Follow the operator policy. " * 25}],
-                    "tools": [_TOOL_DEFINITION],
-                    "params": {"model": "openai/gpt-5.4", "temperature": 0.2},
-                },
+                "request_snapshot_metadata": {"usage_event_key": "usage-source"},
             },
         ],
     }
-    _install_evidence_sources(
+    source_request = _stored_request(
+        "usage-source",
+        request_messages=[{"role": "user", "content": "The source call"}],
+        # Large enough to be referenced if repeats were collapsed in evidence that fits.
+        system=[{"role": "system", "content": "Follow the operator policy. " * 25}],
+        tools=[_TOOL_DEFINITION],
+        params={"model": "openai/gpt-5.4", "temperature": 0.2},
+    )
+    read_keys = _install_evidence_sources(
         monkeypatch,
         source_user=source_user,
         source_assistant=source_assistant,
         transcript=transcript,
         trace=trace,
+        stored_requests=[
+            _stored_request("usage-before-tool", request_messages=[{"role": "user", "content": "Before the tool"}]),
+            _stored_request("usage-failed", request_messages=[{"role": "user", "content": "The failed attempt"}]),
+            source_request,
+        ],
     )
 
     snapshot = await _build_evidence()
@@ -340,7 +390,9 @@ async def test_recommendation_evidence_keeps_exact_source_parts_beyond_transcrip
     assert snapshot.source_trace["conversation_id"] == "source-conversation"
     assert snapshot.source_trace["execution_metrics"][0]["total_cost"] == 0.02
     assert snapshot.source_trace["execution_metrics"][0]["custom_metrics"]["primary_context_usage_percentage"] == 42.0
-    assert snapshot.observed_request_snapshot == snapshot.source_trace["calls"][3]["request_snapshot"]
+    assert read_keys == ["usage-source"]
+    assert snapshot.observed_request_snapshot == _observed(source_request)
+    assert snapshot.observed_request_snapshot_status == "available"
     assert snapshot.available_options["tools"][0]["definition"] == _TOOL_DEFINITION
     assert [tool["id"] for tool in snapshot.available_options["tools"]] == ["tool-1"]
     assert snapshot.available_options["models"] == ["openai/gpt-5.4"]
@@ -470,8 +522,7 @@ async def test_recommendation_evidence_fits_the_budget_when_a_large_tool_result_
     monkeypatch,
 ):
     # A ~140K get_url_context result is repeated in the transcript, the trace's tool part,
-    # every later request snapshot (a follow-up call, then a failed and a successful source
-    # attempt), and the observed request. At a 100K per-string cap that is ~600K of evidence.
+    # and the observed request. At a 100K per-string cap that is ~300K of evidence.
     page = "".join(f'Section {index}: "Revenue" rose {index % 7}% year over year.\n' for index in range(2_800))
     tool_output = {"url": "https://example.com/annual-report", "content": page}
     tool_text = json.dumps(tool_output, ensure_ascii=False)
@@ -501,10 +552,11 @@ async def test_recommendation_evidence_fits_the_budget_when_a_large_tool_result_
     tool_message = {"role": "tool", "tool_call_id": "tool-call-1", "content": tool_text}
     follow_up = {"role": "assistant", "content": "Checking the revenue figures."}
 
-    def request_snapshot(messages):
-        return {"messages": messages, "params": {"model": "openai/gpt-5.4", "temperature": 0.2}}
-
-    source_request = request_snapshot([user_message, tool_call, tool_message, follow_up])
+    source_request = _stored_request(
+        "usage-source",
+        request_messages=[user_message, tool_call, tool_message, follow_up],
+        params={"model": "openai/gpt-5.4", "temperature": 0.2},
+    )
     trace = {
         "conversation_id": "source-conversation",
         "call_count": 4,
@@ -512,16 +564,24 @@ async def test_recommendation_evidence_fits_the_budget_when_a_large_tool_result_
             {
                 "call_id": "call-tool",
                 "usage": {"success": True},
-                "request_snapshot": request_snapshot([user_message]),
+                "request_snapshot_metadata": {"usage_event_key": "usage-tool"},
                 "child_parts": [{"id": tool_response.id, "part_type": "tool_response", "output_data": tool_output}],
             },
             {
                 "call_id": "call-follow-up",
                 "usage": {"success": True},
-                "request_snapshot": request_snapshot([user_message, tool_call, tool_message]),
+                "request_snapshot_metadata": {"usage_event_key": "usage-follow-up"},
             },
-            {"call_id": "call-source", "usage": {"success": False}, "request_snapshot": source_request},
-            {"call_id": "call-source", "usage": {"success": True}, "request_snapshot": source_request},
+            {
+                "call_id": "call-source",
+                "usage": {"success": False},
+                "request_snapshot_metadata": {"usage_event_key": "usage-failed"},
+            },
+            {
+                "call_id": "call-source",
+                "usage": {"success": True},
+                "request_snapshot_metadata": {"usage_event_key": "usage-source"},
+            },
         ],
     }
     _install_evidence_sources(
@@ -530,6 +590,7 @@ async def test_recommendation_evidence_fits_the_budget_when_a_large_tool_result_
         source_assistant=source_assistant,
         transcript=[source_user, tool_response, source_assistant],
         trace=trace,
+        stored_requests=[source_request],
     )
 
     snapshot = await _build_evidence()
@@ -543,16 +604,16 @@ async def test_recommendation_evidence_fits_the_budget_when_a_large_tool_result_
     assert snapshot.messages[0].content == source_user.content
     assert snapshot.messages[2].content == source_assistant.content
     _assert_truncated_prefix_of(tool_text, snapshot.messages[1].content)
-    _assert_truncated_prefix_of(tool_text, snapshot.observed_request_snapshot["messages"][2]["content"])
+    _assert_truncated_prefix_of(tool_text, snapshot.observed_request_snapshot["request_messages"][2]["content"])
     _assert_truncated_prefix_of(page, snapshot.source_trace["calls"][0]["child_parts"][0]["output_data"]["content"])
 
 
 async def test_recommendation_evidence_references_repeated_request_snapshot_values_to_fit_the_budget(monkeypatch):
-    # Shaped like a real MainAgent trace: every request snapshot carries the agent's 52 tool
+    # Shaped like a real MainAgent request: the observed request carries the agent's 52 tool
     # definitions (in tools, provider_request, and params.provider_request), its system prompt,
-    # and the prior messages; a tool call is logged as two usage events that share child parts;
-    # the observed request is the last snapshot. Even at the smallest string cap the repeated
-    # definitions overflow the budget, while each value is only ever needed once.
+    # and the prior messages, and the same definitions are the assigned tool options; a tool call
+    # is logged as two usage events that share child parts. Even at the smallest string cap the
+    # repeated values overflow the budget, while each is only ever needed once.
     tool_definitions = [
         {
             "type": "function",
@@ -605,14 +666,15 @@ async def test_recommendation_evidence_references_repeated_request_snapshot_valu
     def request_snapshot(messages):
         system = [{"role": "system", "content": system_prompt}]
         provider_request = {"model": "openai/gpt-5.4", "input": messages, "tools": provider_tools}
-        return {
-            "params": {"model": "openai/gpt-5.4", "temperature": 0.2, "provider_request": provider_request},
-            "system": system,
-            "tools": tool_definitions,
-            "request_messages": [*system, *messages],
-            "reconstructed_messages": [*system, *messages],
-            "provider_request": provider_request,
-        }
+        return _stored_request(
+            "usage-source",
+            params={"model": "openai/gpt-5.4", "temperature": 0.2, "provider_request": provider_request},
+            system=system,
+            tools=tool_definitions,
+            request_messages=[*system, *messages],
+            reconstructed_messages=[*system, *messages],
+            provider_request=provider_request,
+        )
 
     history = [
         {"role": "user", "content": first_user.content},
@@ -634,16 +696,20 @@ async def test_recommendation_evidence_references_repeated_request_snapshot_valu
             {
                 "call_id": "call-tool",
                 "usage": {"success": True},
-                "request_snapshot": request_snapshot(history[:1]),
+                "request_snapshot_metadata": {"usage_event_key": "usage-tool-1"},
                 "child_parts": tool_parts,
             },
             {
                 "call_id": "call-tool",
                 "usage": {"success": True},
-                "request_snapshot": request_snapshot(history),
+                "request_snapshot_metadata": {"usage_event_key": "usage-tool-2"},
                 "child_parts": tool_parts,
             },
-            {"call_id": "call-source", "usage": {"success": True}, "request_snapshot": source_request},
+            {
+                "call_id": "call-source",
+                "usage": {"success": True},
+                "request_snapshot_metadata": {"usage_event_key": "usage-source"},
+            },
         ],
     }
     _install_evidence_sources(
@@ -653,6 +719,7 @@ async def test_recommendation_evidence_references_repeated_request_snapshot_valu
         transcript=[first_user, tool_response, first_answer, source_user, source_assistant],
         trace=trace,
         assigned_tool_definitions=tool_definitions,
+        stored_requests=[source_request],
     )
 
     snapshot = await _build_evidence()
@@ -661,10 +728,8 @@ async def test_recommendation_evidence_references_repeated_request_snapshot_valu
     observed = snapshot.observed_request_snapshot
     assert observed["tools"] == tool_definitions
     assert observed["params"]["provider_request"] == "<same as observed_request_snapshot.provider_request>"
+    assert observed["request_messages"] == "<same as observed_request_snapshot.reconstructed_messages>"
     calls = snapshot.source_trace["calls"]
-    assert calls[2]["request_snapshot"] == "<same as observed_request_snapshot>"
-    assert calls[0]["request_snapshot"]["tools"] == "<same as observed_request_snapshot.tools>"
-    assert calls[1]["request_snapshot"]["system"] == "<same as observed_request_snapshot.system>"
     assert calls[1]["child_parts"] == "<same as source_trace.calls[0].child_parts>"
     assert [tool["definition"] for tool in snapshot.available_options["tools"]] == [
         f"<same as observed_request_snapshot.tools[{index}]>" for index in range(52)
@@ -696,7 +761,7 @@ async def test_recommendation_evidence_too_large_at_every_cap_is_unprocessable(m
             {
                 "call_id": "call-source",
                 "usage": {"success": True},
-                "request_snapshot": {"messages": [], "params": {"model": "openai/gpt-5.4"}},
+                "request_snapshot_metadata": {"usage_event_key": "usage-source"},
             }
         ],
     }
@@ -706,6 +771,7 @@ async def test_recommendation_evidence_too_large_at_every_cap_is_unprocessable(m
         source_assistant=_source_assistant(seq=301),
         transcript=transcript,
         trace=trace,
+        stored_requests=[_stored_request("usage-source", request_messages=[])],
     )
 
     with pytest.raises(HTTPException) as exc_info:
@@ -944,24 +1010,35 @@ async def test_prompt_block_resolution_preserves_optional_fields_for_change_cont
 
 
 @pytest.mark.parametrize("missing_final_snapshot,tied", [(False, False), (True, False), (False, True)])
-def test_response_snapshot_uses_final_root_provider_request_and_refuses_missing_or_tied_evidence(
-    missing_final_snapshot, tied
+async def test_response_snapshot_reads_final_root_provider_request_and_omits_missing_or_tied_evidence(
+    monkeypatch, missing_final_snapshot, tied
 ):
     earlier = {
         "call_id": "root",
         "usage": {"success": True, "created_at": "2026-10-12T12:00:00+00:00"},
-        "request_snapshot": {"messages": ["before tool"]},
+        "request_snapshot_metadata": {"usage_event_key": "usage-before-tool"},
     }
     final = {
         "call_id": "root",
         "usage": {"success": True, "created_at": "2026-10-12T12:00:00+00:00" if tied else "2026-10-12T12:00:03+00:00"},
-        "request_snapshot": None if missing_final_snapshot else {"messages": ["tool result included"]},
+        "request_snapshot_metadata": None if missing_final_snapshot else {"usage_event_key": "usage-final"},
     }
-    from app.endpoints.agent_lab import _source_response_request_snapshot
+    stored = _stored_request("usage-final", call_id="root")
+    read = AsyncMock(return_value={"usage-final": stored})
+    monkeypatch.setattr(conversation_trace_service, "get_request_snapshots_by_usage_event_keys", read)
+    monkeypatch.setattr(
+        conversation_trace_service,
+        "load_artifact_privacy_context",
+        AsyncMock(return_value=ArtifactPrivacyContext(frozenset(), frozenset(), {}, frozenset())),
+    )
+
+    observed = await agent_lab._source_response_request_snapshot(
+        {"calls": [final, earlier]}, "source-conversation", "root"
+    )
 
     if missing_final_snapshot or tied:
-        with pytest.raises(HTTPException) as failure:
-            _source_response_request_snapshot({"calls": [final, earlier]}, "root")
-        assert failure.value.status_code == 409
+        assert observed is None
+        read.assert_not_awaited()
     else:
-        assert _source_response_request_snapshot({"calls": [final, earlier]}, "root") == final["request_snapshot"]
+        assert observed == _observed(stored)
+        read.assert_awaited_once_with(("usage-final",))

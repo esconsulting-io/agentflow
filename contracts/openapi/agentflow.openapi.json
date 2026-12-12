@@ -17813,6 +17813,172 @@
         "title": "ConversationPartFeedbackResponse",
         "type": "object"
       },
+      "ConversationRequestSnapshotMetadataResponse": {
+        "description": "What was stored for one provider request, without its content.\n\nThe content (system prefix, messages, tools, provider request) and its fidelity check are served by\n``GET /conversations/{conversation_id}/calls/{call_id}/request-snapshot?usage_event_key=...``.",
+        "properties": {
+          "call_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Call Id"
+          },
+          "capture_reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "verified",
+                  "mismatch",
+                  "delegated",
+                  "continuation",
+                  "checkpointed",
+                  "mid_turn",
+                  "rebuild_error"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null for rows written before the reason was recorded.",
+            "title": "Capture Reason"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "has_request_messages": {
+            "description": "Whether the exact request messages are retained.",
+            "title": "Has Request Messages",
+            "type": "boolean"
+          },
+          "history_scope": {
+            "enum": [
+              "conversation",
+              "delegated"
+            ],
+            "title": "History Scope",
+            "type": "string"
+          },
+          "messages_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Uncompressed canonical JSON byte length of the message array (summed from its pieces when stored per message); null when the messages were not retained.",
+            "title": "Messages Bytes"
+          },
+          "messages_hash": {
+            "description": "SHA-256 (hex) of the request's message array.",
+            "title": "Messages Hash",
+            "type": "string"
+          },
+          "params": {
+            "additionalProperties": true,
+            "description": "The request's sampling settings, without the provider request.",
+            "title": "Params",
+            "type": "object"
+          },
+          "provider_request_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Uncompressed canonical JSON byte length of the provider request (summed from its pieces when stored per piece); null when it was not captured, is stored inline in params, or a piece is gone.",
+            "title": "Provider Request Bytes"
+          },
+          "provider_request_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "SHA-256 (hex) of the provider request when it is stored as one blob; null when it is stored as per-message pieces, inline in params by an older release, or was not captured.",
+            "title": "Provider Request Hash"
+          },
+          "system_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Uncompressed canonical JSON byte length of the system prefix; null when its blob is gone.",
+            "title": "System Bytes"
+          },
+          "system_hash": {
+            "description": "SHA-256 (hex) of the stored system/developer prefix.",
+            "title": "System Hash",
+            "type": "string"
+          },
+          "tools_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Uncompressed canonical JSON byte length of the tool schema; null without tools or blob.",
+            "title": "Tools Bytes"
+          },
+          "tools_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "SHA-256 (hex) of the stored tool schema; null for calls without tools.",
+            "title": "Tools Hash"
+          },
+          "usage_event_key": {
+            "title": "Usage Event Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "usage_event_key",
+          "call_id",
+          "created_at",
+          "capture_reason",
+          "history_scope",
+          "params",
+          "system_hash",
+          "tools_hash",
+          "messages_hash",
+          "provider_request_hash",
+          "system_bytes",
+          "tools_bytes",
+          "messages_bytes",
+          "provider_request_bytes",
+          "has_request_messages"
+        ],
+        "title": "ConversationRequestSnapshotMetadataResponse",
+        "type": "object"
+      },
       "ConversationRequestSnapshotResponse": {
         "description": "Debug response for the stored provider request input for one LLM call.",
         "properties": {
@@ -18958,17 +19124,15 @@
             "title": "Phase Timings",
             "type": "array"
           },
-          "request_snapshot": {
+          "request_snapshot_metadata": {
             "anyOf": [
               {
-                "additionalProperties": true,
-                "type": "object"
+                "$ref": "#/components/schemas/ConversationRequestSnapshotMetadataResponse"
               },
               {
                 "type": "null"
               }
-            ],
-            "title": "Request Snapshot"
+            ]
           },
           "usage": {
             "anyOf": [
@@ -77870,7 +78034,7 @@
     },
     "/api/v1/conversations/{conversation_id}/calls/{call_id}/request-snapshot": {
       "get": {
-        "description": "Return the stored provider request snapshot for one call.",
+        "description": "Return the stored provider request snapshot for one call, or for one of its usage events.",
         "operationId": "get_conversation_call_request_snapshot_api_v1_conversations__conversation_id__calls__call_id__request_snapshot_get",
         "parameters": [
           {
@@ -77893,6 +78057,25 @@
               "description": "The provider call ID",
               "title": "Call Id",
               "type": "string"
+            }
+          },
+          {
+            "description": "One usage event of this call; reads that request, not the latest.",
+            "in": "query",
+            "name": "usage_event_key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "One usage event of this call; reads that request, not the latest.",
+              "title": "Usage Event Key"
             }
           }
         ],
@@ -80222,7 +80405,7 @@
     },
     "/api/v1/conversations/{conversation_id}/trace": {
       "get": {
-        "description": "Return joined request snapshots, usage, phase timings, and parts.",
+        "description": "Return joined request snapshot metadata, usage, phase timings, and parts.",
         "operationId": "get_conversation_trace_view_api_v1_conversations__conversation_id__trace_get",
         "parameters": [
           {
@@ -99012,12 +99195,6 @@
     {
       "code": "agent_lab_source_response_unavailable",
       "description": "The retained source response is unavailable or invalid.",
-      "owner": "agent_lab",
-      "transitional": false
-    },
-    {
-      "code": "agent_lab_source_snapshot_unavailable",
-      "description": "The source request snapshot is missing or ambiguous.",
       "owner": "agent_lab",
       "transitional": false
     },

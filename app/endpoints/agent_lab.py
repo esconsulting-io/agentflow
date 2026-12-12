@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Sequence
+import contextlib
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -189,7 +190,11 @@ from framework.services.conversation_title_generation import (
     generate_title_background,
     log_title_generation_error,
 )
-from framework.services.conversation_trace_service import get_conversation_trace
+from framework.services.conversation_trace_service import (
+    RequestSnapshotWithheld,
+    get_conversation_trace,
+    get_public_request_snapshot,
+)
 from framework.services.evaluation_config_integrity import EvaluationConfigurationConflict, configuration_fingerprint
 from framework.services.evaluation_run_service import EvaluationRunService
 from framework.services.evaluation_tool_behavior_service import available_mock_tool_page, validate_saved_tool_mocks
@@ -1327,12 +1332,13 @@ async def _persist_current_agent_lab_message(
     return message
 
 
-def _source_response_request_snapshot(trace: dict[str, Any], call_id: str | None) -> dict[str, Any]:
+async def _source_response_request_snapshot(
+    trace: dict[str, Any], conversation_id: str, call_id: str | None
+) -> dict[str, Any] | None:
     successful = [
         call
         for call in trace.get("calls", [])
         if isinstance(call, dict)
-        and call_id is not None
         and call.get("call_id") == call_id
         and isinstance(call.get("usage"), dict)
         and call["usage"].get("success") is True
@@ -1347,13 +1353,11 @@ def _source_response_request_snapshot(trace: dict[str, Any], call_id: str | None
                 selected = successful[dates.index(max(dates))]
         except (KeyError, TypeError, ValueError):
             pass
-    if selected is None or not isinstance(selected.get("request_snapshot"), dict):
-        raise ApiError(
-            409,
-            ErrorCode.AGENT_LAB_SOURCE_SNAPSHOT_UNAVAILABLE,
-            "The source response request snapshot is unavailable or ambiguous",
-        )
-    return selected["request_snapshot"]
+    metadata = selected.get("request_snapshot_metadata") if selected is not None else None
+    if call_id is None or not isinstance(metadata, dict):
+        return None
+    with contextlib.suppress(RequestSnapshotWithheld):
+        return await get_public_request_snapshot(conversation_id, call_id, usage_event_key=metadata["usage_event_key"])
 
 
 async def _build_agent_lab_recommendation_evidence(
@@ -1425,13 +1429,9 @@ async def _build_agent_lab_recommendation_evidence(
         min_seq=source_user_part.seq - 1,
         max_seq=source_assistant_part.seq,
     )
-    source_call_id = getattr(source_assistant_part, "call_id", None)
-    try:
-        observed_request_snapshot = _source_response_request_snapshot(source_trace, source_call_id)
-    except HTTPException as exc:
-        if exc.status_code != 409:
-            raise
-        observed_request_snapshot = None
+    observed_request_snapshot = await _source_response_request_snapshot(
+        source_trace, source_conversation.id, source_assistant_part.call_id
+    )
     source_trace["execution_metrics"] = [
         metric.model_dump(mode="json")
         for metric in await ExecutionService.get_conversation_metrics(source_conversation.id, call_ids=focused_calls)

@@ -115,7 +115,7 @@ async def _snapshot_parameters(
             values.append(value)
     else:
         # A historical snapshot is real evidence while retained. Missing receipts never imply current defaults.
-        trace = await get_conversation_trace(conversation_id)
+        trace = await get_conversation_trace(conversation_id, call_ids=[call_id] if call_id is not None else None)
         calls = [
             call
             for call in trace["calls"]
@@ -123,17 +123,13 @@ async def _snapshot_parameters(
             and isinstance(call.get("usage"), dict)
             and call["usage"].get("success") is True
         ]
-        if not calls or any(
-            not isinstance(call.get("request_snapshot"), dict)
-            or not isinstance(call["request_snapshot"].get("params"), dict)
-            for call in calls
-        ):
+        if not calls or any(not isinstance(call.get("request_snapshot_metadata"), dict) for call in calls):
             raise ApiError(
                 409,
                 ErrorCode.AGENT_LAB_BASELINE_SNAPSHOT_INCOMPLETE,
                 "The original request parameters were not retained; run a new baseline",
             )
-        snapshots = [call["request_snapshot"]["params"] for call in calls]
+        snapshots = [call["request_snapshot_metadata"]["params"] for call in calls]
         if expected_model is not None and any(item.get("model") != expected_model for item in snapshots):
             raise ApiError(
                 409,

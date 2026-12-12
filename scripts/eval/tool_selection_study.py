@@ -238,19 +238,50 @@ def native_tool_contract(frame: Any, protocol: str) -> tuple[dict, dict]:
     }, metadata
 
 
-def verify_definitions(trace: dict, catalog: dict, names: set[str]) -> list[dict]:
+def generation_calls(trace: dict) -> list[dict]:
+    """The trace's provider generation calls: every call except embeddings, which send no tool definitions."""
+    return [
+        call
+        for call in trace["calls"]
+        if not (
+            isinstance(call.get("usage"), dict)
+            and isinstance(call["usage"].get("metadata"), dict)
+            and call["usage"]["metadata"].get("operation") == "embedding"
+        )
+    ]
+
+
+def load_request_snapshots(client: ProductEvalClient, conversation: str, trace: dict) -> dict[str, dict]:
+    """Read each generation call's stored request by its usage event; a withheld or expired request is left out."""
+    snapshots = {}
+    for call in generation_calls(trace):
+        metadata = call.get("request_snapshot_metadata")
+        if not isinstance(metadata, dict) or not isinstance(call.get("call_id"), str):
+            continue
+        key = metadata["usage_event_key"]
+        path = (
+            f"../conversations/{quote(conversation, safe='')}/calls/{quote(call['call_id'], safe='')}"
+            f"/request-snapshot?usage_event_key={quote(key, safe='')}"
+        )
+        try:
+            response = client.request("GET", path)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code in {403, 404}:
+                continue
+            raise
+        if response.get("conversation_id") != conversation or response.get("call_id") != call["call_id"]:
+            raise IncomparableRuns("The product API returned another call's request snapshot")
+        snapshots[key] = response["snapshot"]
+    return snapshots
+
+
+def verify_definitions(trace: dict, request_snapshots: dict[str, dict], catalog: dict, names: set[str]) -> list[dict]:
     from framework.llm.providers.responses import tools_to_responses_format
 
     observations, receipts = [], []
-    for call in trace["calls"]:
-        usage = call.get("usage")
-        if (
-            isinstance(usage, dict)
-            and isinstance(usage.get("metadata"), dict)
-            and usage["metadata"].get("operation") == "embedding"
-        ):
-            continue
-        snapshot = call.get("request_snapshot")
+    for call in generation_calls(trace):
+        metadata = call.get("request_snapshot_metadata")
+        snapshot = request_snapshots.get(metadata["usage_event_key"]) if isinstance(metadata, dict) else None
         if not isinstance(snapshot, dict):
             raise IncomparableRuns("Actual native provider-request tool definitions are missing or withheld")
         params, request = snapshot.get("params"), snapshot.get("provider_request")
@@ -360,12 +391,13 @@ def observe(raw: dict, catalog: dict, study: dict, load_trace: Callable[[str], d
         conversation = attempt.get("conversation_id")
         if not isinstance(conversation, str) or not conversation:
             raise IncomparableRuns("Selected product attempt has no owned conversation trace")
-        trace = load_trace(conversation)
+        evidence = load_trace(conversation)
+        trace = evidence["trace"]
         if trace.get("conversation_id") != conversation:
             raise IncomparableRuns("The product API returned another conversation trace")
         names = set(study["changed_tools"]) & set().union(*(watched(turn) for turn in case.turns))
-        native_metadata[case.id] = verify_definitions(trace, catalog, names)
-        trace_hashes[case.id] = digest(trace)
+        native_metadata[case.id] = verify_definitions(trace, evidence["request_snapshots"], catalog, names)
+        trace_hashes[case.id] = digest(evidence)
         curated = curated_judge_trace(trace, [], [turn.user_message for turn in case.turns])
         turns = defaultdict(list)
         current = None
@@ -449,10 +481,22 @@ def observe_retained(
         if conversation not in traces:
             if retained or client is None:
                 raise IncomparableRuns("Retained trace evidence is incomplete")
-            traces[conversation] = client.request("GET", "../conversations/" + quote(conversation, safe="") + "/trace")
-        if not isinstance(traces[conversation], dict):
-            raise IncomparableRuns("Retained trace evidence must contain exact product trace objects")
-        return traces[conversation]
+            trace = client.request("GET", "../conversations/" + quote(conversation, safe="") + "/trace")
+            traces[conversation] = {
+                "trace": trace,
+                "request_snapshots": load_request_snapshots(client, conversation, trace),
+            }
+        evidence = traces[conversation]
+        if (
+            not isinstance(evidence, dict)
+            or set(evidence) != {"trace", "request_snapshots"}
+            or not isinstance(evidence["trace"], dict)
+            or not isinstance(evidence["request_snapshots"], dict)
+        ):
+            raise IncomparableRuns(
+                "Retained trace evidence must contain exact product trace objects and their request snapshots"
+            )
+        return evidence
 
     result = observe(raw, catalog, study, load_trace, position)
     if not retained:

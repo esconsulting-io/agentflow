@@ -9404,6 +9404,101 @@ export type ConversationPartFeedbackResponse = {
 };
 
 /**
+ * ConversationRequestSnapshotMetadataResponse
+ *
+ * What was stored for one provider request, without its content.
+ *
+ * The content (system prefix, messages, tools, provider request) and its fidelity check are served by
+ * ``GET /conversations/{conversation_id}/calls/{call_id}/request-snapshot?usage_event_key=...``.
+ */
+export type ConversationRequestSnapshotMetadataResponse = {
+    /**
+     * Call Id
+     */
+    call_id: string | null;
+    /**
+     * Capture Reason
+     *
+     * Null for rows written before the reason was recorded.
+     */
+    capture_reason: 'verified' | 'mismatch' | 'delegated' | 'continuation' | 'checkpointed' | 'mid_turn' | 'rebuild_error' | null;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Has Request Messages
+     *
+     * Whether the exact request messages are retained.
+     */
+    has_request_messages: boolean;
+    /**
+     * History Scope
+     */
+    history_scope: 'conversation' | 'delegated';
+    /**
+     * Messages Bytes
+     *
+     * Uncompressed canonical JSON byte length of the message array (summed from its pieces when stored per message); null when the messages were not retained.
+     */
+    messages_bytes: number | null;
+    /**
+     * Messages Hash
+     *
+     * SHA-256 (hex) of the request's message array.
+     */
+    messages_hash: string;
+    /**
+     * Params
+     *
+     * The request's sampling settings, without the provider request.
+     */
+    params: {
+        [key: string]: unknown;
+    };
+    /**
+     * Provider Request Bytes
+     *
+     * Uncompressed canonical JSON byte length of the provider request (summed from its pieces when stored per piece); null when it was not captured, is stored inline in params, or a piece is gone.
+     */
+    provider_request_bytes: number | null;
+    /**
+     * Provider Request Hash
+     *
+     * SHA-256 (hex) of the provider request when it is stored as one blob; null when it is stored as per-message pieces, inline in params by an older release, or was not captured.
+     */
+    provider_request_hash: string | null;
+    /**
+     * System Bytes
+     *
+     * Uncompressed canonical JSON byte length of the system prefix; null when its blob is gone.
+     */
+    system_bytes: number | null;
+    /**
+     * System Hash
+     *
+     * SHA-256 (hex) of the stored system/developer prefix.
+     */
+    system_hash: string;
+    /**
+     * Tools Bytes
+     *
+     * Uncompressed canonical JSON byte length of the tool schema; null without tools or blob.
+     */
+    tools_bytes: number | null;
+    /**
+     * Tools Hash
+     *
+     * SHA-256 (hex) of the stored tool schema; null for calls without tools.
+     */
+    tools_hash: string | null;
+    /**
+     * Usage Event Key
+     */
+    usage_event_key: string;
+};
+
+/**
  * ConversationRequestSnapshotResponse
  *
  * Debug response for the stored provider request input for one LLM call.
@@ -10025,12 +10120,7 @@ export type ConversationTraceCallResponse = {
     phase_timings?: Array<{
         [key: string]: unknown;
     }>;
-    /**
-     * Request Snapshot
-     */
-    request_snapshot?: {
-        [key: string]: unknown;
-    } | null;
+    request_snapshot_metadata?: ConversationRequestSnapshotMetadataResponse | null;
     /**
      * Usage
      */
@@ -41838,7 +41928,14 @@ export type GetConversationCallRequestSnapshotApiV1ConversationsConversationIdCa
          */
         call_id: string;
     };
-    query?: never;
+    query?: {
+        /**
+         * Usage Event Key
+         *
+         * One usage event of this call; reads that request, not the latest.
+         */
+        usage_event_key?: string | null;
+    };
     url: '/api/v1/conversations/{conversation_id}/calls/{call_id}/request-snapshot';
 };
 

@@ -1518,10 +1518,7 @@ async def test_judge_receives_complete_blinded_evidence_or_refuses_scoring(monke
             ),
         ),
     )
-    monkeypatch.setattr(
-        conversation_trace_service, "get_request_snapshots_by_usage_event_keys", AsyncMock(return_value={})
-    )
-    monkeypatch.setattr(conversation_trace_service, "get_request_snapshots", AsyncMock(return_value={}))
+    monkeypatch.setattr(conversation_trace_service, "get_request_snapshot_metadata", AsyncMock(return_value=({}, {})))
     monkeypatch.setattr(evals.ArtifactService, "get_artifacts_by_conversation", AsyncMock(return_value=[]))
     chat_mock = AsyncMock(
         return_value={

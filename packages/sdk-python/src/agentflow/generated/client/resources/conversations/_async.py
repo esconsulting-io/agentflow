@@ -453,6 +453,7 @@ class AsyncConversationsResource:
         *,
         conversation_id: str,
         call_id: str,
+        usage_event_key: str | None | UNSET = UNSET,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> GetConversationCallRequestSnapshotApiV1ConversationsConversationIdCallsCallIdRequestSnapshotGetResponse:
@@ -462,7 +463,7 @@ class AsyncConversationsResource:
         return (
             await self._core.execute(
                 OPERATION_257,
-                (conversation_id, call_id),
+                (conversation_id, call_id, usage_event_key),
                 options=options,
                 response_media_type=response_media_type,
             )
@@ -1494,6 +1495,7 @@ class AsyncConversationsWithResponse:
         *,
         conversation_id: str,
         call_id: str,
+        usage_event_key: str | None | UNSET = UNSET,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> Response[
@@ -1504,7 +1506,7 @@ class AsyncConversationsWithResponse:
         """
         return await self._core.execute(
             OPERATION_257,
-            (conversation_id, call_id),
+            (conversation_id, call_id, usage_event_key),
             options=options,
             response_media_type=response_media_type,
         )
@@ -2521,6 +2523,7 @@ class AsyncConversationsWithRawResponse:
         *,
         conversation_id: str,
         call_id: str,
+        usage_event_key: str | None | UNSET = UNSET,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> AsyncRawResponse:
@@ -2529,7 +2532,7 @@ class AsyncConversationsWithRawResponse:
         """
         return await self._core.execute_raw(
             OPERATION_257,
-            (conversation_id, call_id),
+            (conversation_id, call_id, usage_event_key),
             options=options,
             response_media_type=response_media_type,
         )
@@ -3484,6 +3487,7 @@ class AsyncConversationsWithStreamingResponse:
         *,
         conversation_id: str,
         call_id: str,
+        usage_event_key: str | None | UNSET = UNSET,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> AbstractAsyncContextManager[AsyncRawResponse]:
@@ -3492,7 +3496,7 @@ class AsyncConversationsWithStreamingResponse:
         """
         return self._core.stream(
             OPERATION_257,
-            (conversation_id, call_id),
+            (conversation_id, call_id, usage_event_key),
             options=options,
             response_media_type=response_media_type,
         )

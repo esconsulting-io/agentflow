@@ -1852,11 +1852,6 @@ class ErrorCode(StrEnum):
         "agent_lab",
         "The retained source response is unavailable or invalid.",
     )
-    AGENT_LAB_SOURCE_SNAPSHOT_UNAVAILABLE = (
-        auto(),
-        "agent_lab",
-        "The source request snapshot is missing or ambiguous.",
-    )
     AGENT_LAB_TENANT_REQUIRED = (auto(), "agent_lab", "Generating Lab recommendations requires tenant context.")
     AGENT_LAB_VALIDATION_CANDIDATE_MISMATCH = (
         auto(),

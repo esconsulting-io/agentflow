@@ -1291,6 +1291,170 @@ async def get_request_snapshots_by_usage_event_keys(
     return await _get_request_snapshots(usage_event_keys, lookup_column="usage_event_key")
 
 
+@dataclass(frozen=True, slots=True)
+class RequestSnapshotMetadata:
+    """What one stored request snapshot is, read without its content or a history rebuild.
+
+    Hashes are the SHA-256 of a value's canonical stored encoding (the same values the full snapshot reports).
+    Each ``*_bytes`` field is the byte length of that encoding before compression; for a manifest row it is summed
+    from the sizes of the pieces the manifest references, which equals the size of the reassembled value. A size is
+    ``None`` when the value is absent or a blob it needs is no longer stored. ``provider_request_hash`` is set only
+    when the row stores its provider request as one blob: a manifest row stores it as pieces, and a row older than
+    provider-request blobs keeps it inline in its params (and reports neither its hash nor its size).
+    """
+
+    usage_event_key: str
+    call_id: str | None
+    conversation_id: str | None
+    created_at: datetime
+    capture_reason: CaptureReason | None
+    history_scope: HistoryScope
+    params: dict[str, Any]
+    system_hash: str
+    tools_hash: str | None
+    messages_hash: str
+    provider_request_hash: str | None
+    system_bytes: int | None
+    tools_bytes: int | None
+    messages_bytes: int | None
+    provider_request_bytes: int | None
+    has_request_messages: bool
+
+
+# Params entries that are request content or storage bookkeeping rather than sampling settings: a row older than
+# provider-request blobs keeps the whole request inline, and older delegated rows record their history scope here.
+_METADATA_EXCLUDED_PARAMS = frozenset({"provider_request", "history_reconstruction"})
+
+
+def _array_bytes(element_sizes: Sequence[int | None]) -> int | None:
+    """The canonical byte length of a JSON array whose elements encode to ``element_sizes`` bytes."""
+    sizes = [size for size in element_sizes if size is not None]
+    if len(sizes) != len(element_sizes):
+        return None
+    return 2 + sum(sizes) + max(len(sizes) - 1, 0)
+
+
+def _manifest_provider_request_bytes(manifest: RequestManifest, piece_sizes: Sequence[int | None]) -> int | None:
+    """The reassembled provider request's size: its skeleton with each ``null`` placeholder replaced by its value."""
+    if manifest.provider_skeleton is None:
+        return None
+    total = piece_sizes[manifest.provider_skeleton]
+    if total is None:
+        return None
+    for part in manifest.provider_parts:
+        if part.elements is not None:
+            size = _array_bytes([piece_sizes[index] for index in part.elements])
+        elif part.value is not None:
+            size = piece_sizes[part.value]
+        else:
+            raise ValueError(f"LLM request manifest part {list(part.path)} has neither elements nor a value")
+        if size is None:
+            return None
+        total += size - len(b"null")
+    return total
+
+
+async def get_request_snapshot_metadata(
+    *,
+    usage_event_keys: Collection[str] = (),
+    call_ids: Collection[str] = (),
+    session: AsyncSession | None = None,
+) -> tuple[dict[str, RequestSnapshotMetadata], dict[str, RequestSnapshotMetadata]]:
+    """Describe stored snapshots in one query, reading blob sizes but never blob content or conversation history.
+
+    Returns the snapshot of each usage event key, and the most recent snapshot of each call ID (for usage events
+    recorded without a key). An identifier without a stored snapshot is absent from its map. Callers that need the
+    content of a snapshot read it with ``get_request_snapshots_by_usage_event_keys``.
+    """
+    keys = sorted({key for key in usage_event_keys if key})
+    calls = sorted({call_id for call_id in call_ids if call_id})
+    if not keys and not calls:
+        return {}, {}
+    db = await get_database()
+    async with session_scope(db, session) as read_session:
+        rows = (
+            (
+                await read_session.execute(
+                    sa.text(
+                        """
+                        WITH selected AS (
+                            SELECT 'usage_event_key' AS lookup, s.usage_event_key AS identifier, s.*
+                            FROM llm_request_snapshots s
+                            WHERE s.usage_event_key = ANY(CAST(:keys AS text[]))
+                            UNION ALL
+                            SELECT * FROM (
+                                SELECT DISTINCT ON (s.call_id) 'call_id' AS lookup, s.call_id AS identifier, s.*
+                                FROM llm_request_snapshots s
+                                WHERE s.call_id = ANY(CAST(:calls AS text[]))
+                                ORDER BY s.call_id, s.created_at DESC
+                            ) latest
+                        )
+                        SELECT s.lookup, s.identifier, s.usage_event_key, s.call_id, s.created_at, s.capture_reason,
+                               s.history_scope, s.params, s.system_hash, s.tools_hash, s.messages_hash,
+                               s.provider_request_hash, s.request_manifest, u.conversation_id,
+                               (SELECT b.byte_size FROM llm_request_blobs b WHERE b.hash = s.system_hash)
+                                   AS system_bytes,
+                               (SELECT b.byte_size FROM llm_request_blobs b WHERE b.hash = s.tools_hash)
+                                   AS tools_bytes,
+                               (SELECT b.byte_size FROM llm_request_blobs b
+                                WHERE s.request_manifest IS NULL AND b.hash = s.messages_hash) AS whole_messages_bytes,
+                               (SELECT b.byte_size FROM llm_request_blobs b WHERE b.hash = s.provider_request_hash)
+                                   AS whole_provider_request_bytes,
+                               CASE WHEN s.blob_hashes IS NOT NULL THEN ARRAY(
+                                   SELECT b.byte_size
+                                   FROM unnest(s.blob_hashes) WITH ORDINALITY AS piece(hash, position)
+                                   LEFT JOIN llm_request_blobs b ON b.hash = piece.hash
+                                   ORDER BY piece.position
+                               ) END AS piece_bytes
+                        FROM selected s
+                        LEFT JOIN llm_usage_events u ON u.usage_event_key = s.usage_event_key
+                        """
+                    ),
+                    {"keys": keys, "calls": calls},
+                )
+            )
+            .mappings()
+            .all()
+        )
+
+    by_usage_event_key: dict[str, RequestSnapshotMetadata] = {}
+    by_call_id: dict[str, RequestSnapshotMetadata] = {}
+    for row in rows:
+        params = row["params"]
+        if not isinstance(params, dict):
+            raise TypeError(f"LLM request snapshot params must be an object, got {type(params).__name__}")
+        if row["request_manifest"] is None:
+            messages_bytes = row["whole_messages_bytes"]
+            provider_request_bytes = row["whole_provider_request_bytes"]
+        else:
+            piece_sizes = row["piece_bytes"]
+            manifest = parse_request_manifest(row["request_manifest"], blob_count=len(piece_sizes))
+            messages_bytes = _array_bytes([piece_sizes[index] for index in manifest.messages])
+            provider_request_bytes = _manifest_provider_request_bytes(manifest, piece_sizes)
+        metadata = RequestSnapshotMetadata(
+            usage_event_key=row["usage_event_key"],
+            call_id=row["call_id"],
+            conversation_id=row["conversation_id"],
+            created_at=row["created_at"],
+            capture_reason=_capture_reason(row["capture_reason"]),
+            history_scope=_history_scope(row["history_scope"], params),
+            params={key: value for key, value in params.items() if key not in _METADATA_EXCLUDED_PARAMS},
+            system_hash=bytes(row["system_hash"]).hex(),
+            tools_hash=bytes(row["tools_hash"]).hex() if row["tools_hash"] is not None else None,
+            messages_hash=bytes(row["messages_hash"]).hex(),
+            provider_request_hash=(
+                bytes(row["provider_request_hash"]).hex() if row["provider_request_hash"] is not None else None
+            ),
+            system_bytes=row["system_bytes"],
+            tools_bytes=row["tools_bytes"],
+            messages_bytes=messages_bytes,
+            provider_request_bytes=provider_request_bytes,
+            has_request_messages=messages_bytes is not None,
+        )
+        (by_usage_event_key if row["lookup"] == "usage_event_key" else by_call_id)[row["identifier"]] = metadata
+    return by_usage_event_key, by_call_id
+
+
 def _capture_reason(value: Any) -> CaptureReason | None:
     """Validate the stored reason; ``NULL`` is a row written before it existed."""
     if value is None:
@@ -1356,8 +1520,10 @@ __all__ = [
     "SNAPSHOT_FORMAT_WHOLE_BLOBS",
     "RequestManifest",
     "RequestSnapshot",
+    "RequestSnapshotMetadata",
     "assemble_provider_request",
     "get_request_snapshot",
+    "get_request_snapshot_metadata",
     "get_request_snapshots",
     "get_request_snapshots_by_usage_event_keys",
     "load_request_blobs",

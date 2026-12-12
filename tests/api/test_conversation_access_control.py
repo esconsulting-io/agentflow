@@ -66,7 +66,7 @@ def _assert_conversation_not_found(response_json: dict):
             None,
             lambda monkeypatch: monkeypatch.setattr(
                 conversations_endpoints,
-                "get_request_snapshot",
+                "get_public_request_snapshot",
                 _unexpected_async_call,
             ),
         ),

@@ -49,13 +49,23 @@ def root_snapshot(api: httpx.Client, conversation_id: str, call_id: str) -> dict
     def fetch() -> list[dict]:
         response = api.get(f"/conversations/{conversation_id}/trace")
         assert response.status_code == 200, response.text
-        return [call for call in response.json()["calls"] if call["call_id"] == call_id and call["request_snapshot"]]
+        return [
+            call
+            for call in response.json()["calls"]
+            if call["call_id"] == call_id and call["request_snapshot_metadata"]
+        ]
 
     calls = poll(fetch, bool, what=f"request snapshot of {call_id}")
-    response = api.get(f"/conversations/{conversation_id}/calls/{call_id}/request-snapshot")
+    usage_event_key = calls[0]["request_snapshot_metadata"]["usage_event_key"]
+    response = api.get(
+        f"/conversations/{conversation_id}/calls/{call_id}/request-snapshot",
+        params={"usage_event_key": usage_event_key},
+    )
     assert response.status_code == 200, response.text
-    assert response.json()["snapshot"]["call_id"] == call_id
-    return calls[0]["request_snapshot"]
+    snapshot = response.json()["snapshot"]
+    assert (snapshot["call_id"], snapshot["usage_event_key"]) == (call_id, usage_event_key)
+    assert snapshot["params"]["model"] == calls[0]["request_snapshot_metadata"]["params"]["model"]
+    return snapshot
 
 
 # --------------------------------------------------------------------------- WF:agent-config/list-agents

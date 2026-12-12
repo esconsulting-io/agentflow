@@ -3795,6 +3795,7 @@ def get_conversation_call_request_snapshot_api_v1_conversations__conversation_id
     *,
     conversation_id: str,
     call_id: str,
+    usage_event_key: str | None | UNSET = UNSET,
     response_media_type: Literal['application/json'] | None = None,
     options: RequestOptions | None = None,
 ) -> GetConversationCallRequestSnapshotApiV1ConversationsConversationIdCallsCallIdRequestSnapshotGetResponse: ...

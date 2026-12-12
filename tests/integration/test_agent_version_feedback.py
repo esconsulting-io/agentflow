@@ -86,7 +86,7 @@ async def test_feedback_uses_exact_root_version_without_current_or_later_call_fa
         assert trace.status_code == 200, trace.text
         actual = {call["call_id"]: call["usage"]["saved_agent_definition"] for call in trace.json()["calls"]}
         assert [actual[answer.call_id]["revision"] for answer in answers] == [before.revision, before.revision + 1]
-        assert all(call["request_snapshot"] is None for call in trace.json()["calls"])
+        assert all(call["request_snapshot_metadata"] is None for call in trace.json()["calls"])
 
         actor[0] = authenticated_principal_fixture(
             user_id="version-feedback-stranger", tenant_name=get_current_tenant()

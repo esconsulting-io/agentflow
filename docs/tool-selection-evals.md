@@ -90,8 +90,11 @@ digests remain separately visible.
 
 Each actual selected candidate conversation must retain complete final responses
 and provider-request tool definitions. Missing, withheld or mismatched definitions
-are incomparable. Logical `request_snapshot.tools` is insufficient: every generation
-call needs a retained `native_http_json_request` POST body. The explicit decoders
+are incomparable. The study reads each generation call's stored request through
+`/conversations/{id}/calls/{call_id}/request-snapshot?usage_event_key=...` (the
+trace carries only `request_snapshot_metadata`) and retains it with the trace as
+evidence. Logical `snapshot.tools` is insufficient: every generation call needs a
+retained `native_http_json_request` POST body. The explicit decoders
 support OpenAI-compatible/OpenRouter function frames, Responses function frames,
 Anthropic `input_schema`, and Bedrock Converse `toolSpec.inputSchema.json`.
 Known embedding charges are auxiliary. Other wire protocols, server tools,

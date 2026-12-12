@@ -19,14 +19,15 @@ The comparison copies the source run's frozen turns, expected answers, required
 and forbidden tool constraints, scenario identifiers, environment identifiers, and
 saved tool responses.
 It preserves the original judge model, reasoning and captured output limit.
-Candidate provider settings come from the original request snapshot, with reviewed
-proposal overrides applied. Each new run has its own explicit USD cap and keeps
-normal tenant budget, model availability, resource eligibility and approval checks.
+Candidate provider settings come from the original call's retained parameter
+receipts, or, for calls recorded before receipts existed, from the settings of its
+still-retained request snapshot, with reviewed proposal overrides applied. Each new
+run has its own explicit USD cap and keeps normal tenant budget, model availability, resource eligibility and approval checks.
 
 This is a configuration comparison against the current runtime and assigned
 resource catalog. It does not replay historical code, historical prompt contents,
 or a historical version of the environment's fixture implementation. Missing or
-ambiguous original request snapshots are refused rather than guessed.
+ambiguous original request settings are refused rather than guessed.
 
 The original is never dispatched or overwritten. Comparisons and validations are
 ordinary durable evaluation runs, linked to their Lab session and selected proposal

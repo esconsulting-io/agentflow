@@ -32,7 +32,8 @@ from framework.services.artifact_draft_projection import (
 )
 from framework.services.conversation_service import ConversationService
 from framework.services.llm_request_snapshot_service import (
-    get_request_snapshots,
+    get_request_snapshot,
+    get_request_snapshot_metadata,
     get_request_snapshots_by_usage_event_keys,
 )
 from framework.utils.db_session import session_scope
@@ -285,10 +286,12 @@ async def load_usage_events(
 async def get_conversation_trace(
     conversation_id: str, *, call_ids: list[str] | None = None, min_seq: int | None = None, max_seq: int | None = None
 ) -> JsonObject:
-    """Return usage calls joined to request snapshots, phases, and parts.
+    """Return usage calls joined to request snapshot metadata, phases, and parts.
 
-    The trace is a JSON document (``ConversationTraceResponse`` is its wire contract); Agent Lab and eval judging
-    read it loosely and extend it with their own keys.
+    Each call carries what its request snapshot stored (hashes, sizes, settings), never the stored content: that is
+    read per usage event with ``get_request_snapshots_by_usage_event_keys``. The trace is a JSON document
+    (``ConversationTraceResponse`` is its wire contract); Agent Lab and eval judging read it loosely and extend it
+    with their own keys.
     """
     usage_events = await load_usage_events(conversation_id, call_ids=call_ids)
     # Summarized tool outputs (up to every row of a dataset) stay out of the trace; their cached summary
@@ -326,7 +329,6 @@ async def get_conversation_trace(
         for event in usage_events
         if isinstance(event.get("usage_event_key"), str) and event["usage_event_key"]
     }
-    snapshots_by_usage_event_key = await get_request_snapshots_by_usage_event_keys(usage_event_keys)
     legacy_call_ids = {
         event["call_id"]
         for event in usage_events
@@ -334,7 +336,9 @@ async def get_conversation_trace(
         and isinstance(event.get("call_id"), str)
         and event["call_id"]
     }
-    snapshots_by_legacy_call_id = await get_request_snapshots(legacy_call_ids)
+    metadata_by_usage_event_key, metadata_by_legacy_call_id = await get_request_snapshot_metadata(
+        usage_event_keys=usage_event_keys, call_ids=legacy_call_ids
+    )
 
     calls: list[dict[str, Any]] = []
     seen_call_ids: set[str] = set()
@@ -342,12 +346,14 @@ async def get_conversation_trace(
         call_id = usage_event.get("call_id")
         usage_event_key = usage_event.get("usage_event_key")
         if isinstance(usage_event_key, str) and usage_event_key:
-            snapshot = snapshots_by_usage_event_key.get(usage_event_key)
+            metadata = metadata_by_usage_event_key.get(usage_event_key)
         else:
-            snapshot = snapshots_by_legacy_call_id.get(call_id) if isinstance(call_id, str) else None
-        snapshot_payload = None
-        if snapshot is not None and snapshot.conversation_id == conversation_id:
-            snapshot_payload = public_request_snapshot_payload(_json_value(asdict(snapshot)), artifact_privacy)
+            metadata = metadata_by_legacy_call_id.get(call_id) if isinstance(call_id, str) else None
+        metadata_payload = None
+        if metadata is not None and metadata.conversation_id == conversation_id:
+            metadata_payload = _json_value(
+                {key: value for key, value in asdict(metadata).items() if key != "conversation_id"}
+            )
         include_execution_parts = not isinstance(call_id, str) or call_id not in seen_call_ids
         if isinstance(call_id, str):
             seen_call_ids.add(call_id)
@@ -355,7 +361,7 @@ async def get_conversation_trace(
             {
                 "call_id": call_id,
                 "usage_event_key": usage_event["usage_event_key"],
-                "request_snapshot": snapshot_payload,
+                "request_snapshot_metadata": metadata_payload,
                 "usage": _public_usage_event(usage_event),
                 "phase_timings": (
                     phases_by_call_id.get(call_id, []) if include_execution_parts and isinstance(call_id, str) else []
@@ -374,3 +380,28 @@ async def get_conversation_trace(
         "call_count": len(calls),
         "calls": calls,
     }
+
+
+class RequestSnapshotWithheld(Exception):
+    """The stored request carries private artifact authoring payloads, so its content is not served."""
+
+
+async def get_public_request_snapshot(
+    conversation_id: str, call_id: str, *, usage_event_key: str | None = None
+) -> JsonObject | None:
+    """One stored request of ``call_id`` in this conversation, with its content, as JSON.
+
+    ``usage_event_key`` selects one usage event's request; without it the call's most recent request is read.
+    Returns ``None`` when the conversation stores no such request, and raises ``RequestSnapshotWithheld`` when the
+    request carries private artifact authoring payloads (never rewriting what was actually sent).
+    """
+    if usage_event_key is None:
+        snapshot = await get_request_snapshot(call_id)
+    else:
+        snapshot = (await get_request_snapshots_by_usage_event_keys((usage_event_key,))).get(usage_event_key)
+    if snapshot is None or snapshot.conversation_id != conversation_id or snapshot.call_id != call_id:
+        return None
+    payload = {**asdict(snapshot), "created_at": snapshot.created_at.isoformat()}
+    if public_request_snapshot_payload(payload, await load_artifact_privacy_context(conversation_id)) is None:
+        raise RequestSnapshotWithheld(f"The request snapshot of call {call_id} contains private artifact payloads")
+    return payload

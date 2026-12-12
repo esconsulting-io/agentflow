@@ -92,7 +92,7 @@ def contract(tmp_path):
     questions = planned["question_set_request"]["questions"]
     baseline = receipt("baseline", tuple("pass" for _ in questions))
     candidate = receipt("candidate", tuple("pass" for _ in questions))
-    traces = {}
+    traces, snapshots = {}, {}
     choices = {
         "calculator_power": ("calculator", {"number1": 7, "number2": 3, "operator": "^"}),
         "stats_columns": (
@@ -138,13 +138,16 @@ def contract(tmp_path):
                         "input_data": copy.deepcopy(arguments),
                     },
                 )
+            snapshots[conversation + "-usage"] = native_snapshot(
+                [catalog["tools"]["calculator"]], revised=run["id"] == "candidate"
+            )
             traces[conversation] = {
                 "conversation_id": conversation,
                 "calls": [
                     {
-                        "request_snapshot": native_snapshot(
-                            [catalog["tools"]["calculator"]], revised=run["id"] == "candidate"
-                        ),
+                        "call_id": root,
+                        "usage_event_key": conversation + "-usage",
+                        "request_snapshot_metadata": {"usage_event_key": conversation + "-usage"},
                         "usage": {
                             "call_id": root,
                             "agent_name": "MainAgent",
@@ -197,7 +200,7 @@ def contract(tmp_path):
         ]
     )
     requests, accepted = [], {}
-    state = {"lose_acceptance": False}
+    state = {"lose_acceptance": False, "snapshots": snapshots, "withheld": set()}
 
     def server(request):
         requests.append((request.method, request.url.host, request.url.path, request.headers.get("Idempotency-Key")))
@@ -206,6 +209,22 @@ def contract(tmp_path):
         )
         if request.url.path.endswith("/trace"):
             return httpx.Response(200, json=traces[request.url.path.split("/")[-2]])
+        if request.url.path.endswith("/request-snapshot"):
+            conversation, call_id = request.url.path.split("/")[-4], request.url.path.split("/")[-2]
+            key = request.url.params["usage_event_key"]
+            if key in state["withheld"]:
+                return httpx.Response(403, json={"detail": {"code": "artifact_private_snapshot_withheld"}})
+            if key not in snapshots:
+                return httpx.Response(404, json={"detail": "Request snapshot not found"})
+            return httpx.Response(
+                200,
+                json={
+                    "conversation_id": conversation,
+                    "call_id": call_id,
+                    "source": "llm_request_snapshots",
+                    "snapshot": snapshots[key],
+                },
+            )
         if state.get("refuse_saved_reads") and (
             request.url.path.endswith("/environments") or "/question-sets/" in request.url.path
         ):
@@ -268,9 +287,9 @@ def test_changed_tool_study_recovers_product_acceptance_and_reports_actual_argum
             question["candidate_attempts"][0]["model_id"] = MODELS[wire]
     args.baseline.write_text(json.dumps(baseline))
     for conversation, trace in traces.items():
-        snapshot = trace["calls"][0]["request_snapshot"]
-        trace["calls"][0]["request_snapshot"] = native_snapshot(
-            snapshot["tools"], wire, revised=conversation.startswith("candidate")
+        key = conversation + "-usage"
+        state["snapshots"][key] = native_snapshot(
+            state["snapshots"][key]["tools"], wire, revised=conversation.startswith("candidate")
         )
         trace["calls"][0]["usage"]["model_name"] = MODELS[wire]
     if wire == "chat":
@@ -281,7 +300,7 @@ def test_changed_tool_study_recovers_product_acceptance_and_reports_actual_argum
                 model_name="openai/text-embedding-3-large",
                 metadata={"operation": "embedding"},
             )
-            auxiliary.update(request_snapshot=None, child_parts=[])
+            auxiliary.update(request_snapshot_metadata=None, child_parts=[])
             trace["calls"].append(auxiliary)
     traces["candidate-calculator_power"]["calls"][0]["child_parts"][0]["input_data"]["number1"] = 3
     state["lose_acceptance"] = True
@@ -378,6 +397,7 @@ def test_changed_tool_study_recovers_product_acceptance_and_reports_actual_argum
         "missing_before",
         "wrong_before",
         "missing_after",
+        "withheld_before",
         "wrong_after",
         "sidecar",
         "saved_questions",
@@ -396,31 +416,32 @@ def test_study_refuses_missing_source_or_predicate_evidence_instead_of_reporting
     args, before, after, planned, traces, candidate, clients, requests, accepted, state = contract
     expected = "provider"
     queued = invalid.endswith("after")
+    snapshots = state["snapshots"]
     if invalid.startswith("missing"):
         side = "baseline" if invalid.endswith("before") else "candidate"
-        traces[f"{side}-calculator_power"]["calls"][0]["request_snapshot"] = None
+        del snapshots[f"{side}-calculator_power-usage"]
+    elif invalid == "withheld_before":
+        state["withheld"].add("baseline-calculator_power-usage")
     elif invalid.startswith("wrong"):
         side = "baseline" if invalid.endswith("before") else "candidate"
-        traces[f"{side}-calculator_power"]["calls"][0]["request_snapshot"]["provider_request"]["body"]["tools"][0][
-            "function"
-        ]["description"] = "Unbound source"
+        snapshots[f"{side}-calculator_power-usage"]["provider_request"]["body"]["tools"][0]["function"][
+            "description"
+        ] = "Unbound source"
     elif invalid in {"request_changed", "baseline_changed"}:
         state["change_request" if invalid == "request_changed" else "change_baseline"] = True
         expected = "changed before product admission"
     elif invalid == "logical_only":
-        traces["baseline-calculator_power"]["calls"][0]["request_snapshot"]["provider_request"] = None
+        snapshots["baseline-calculator_power-usage"]["provider_request"] = None
     elif invalid == "partial_native":
         auxiliary = copy.deepcopy(traces["baseline-calculator_power"]["calls"][0])
-        auxiliary.update(request_snapshot=None, child_parts=[])
+        auxiliary.update(request_snapshot_metadata=None, child_parts=[])
         traces["baseline-calculator_power"]["calls"].append(auxiliary)
     elif invalid == "server_tool":
-        traces["baseline-calculator_power"]["calls"][0]["request_snapshot"]["provider_request"]["body"]["tools"].append(
-            {"type": "web_search"}
-        )
+        snapshots["baseline-calculator_power-usage"]["provider_request"]["body"]["tools"].append({"type": "web_search"})
     elif invalid == "ambiguous_frame":
-        traces["baseline-calculator_power"]["calls"][0]["request_snapshot"]["provider_request"]["body"]["tools"][0][
-            "name"
-        ] = "ambiguous-flat-name"
+        snapshots["baseline-calculator_power-usage"]["provider_request"]["body"]["tools"][0]["name"] = (
+            "ambiguous-flat-name"
+        )
     elif invalid == "sidecar":
         args.output.with_suffix(".study.json").write_text(json.dumps({**planned, "dataset_sha256": "0" * 64}))
         expected = "sidecar"

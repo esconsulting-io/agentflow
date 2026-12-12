@@ -139,9 +139,9 @@ async def test_improve_in_lab_preserves_the_visible_prompt_and_answer(monkeypatc
             return []
         return [LLMRequestParameters(model_id=recorded_models[conversation_id], max_tokens=snapshot_tokens)]
 
-    async def get_conversation_trace(conversation_id):
+    async def get_conversation_trace(conversation_id, call_ids=None):
         params = {"model": recorded_models[conversation_id], "max_tokens": snapshot_tokens}
-        return {"calls": [{"usage": {"success": True}, "request_snapshot": {"params": params}}]}
+        return {"calls": [{"usage": {"success": True}, "request_snapshot_metadata": {"params": params}}]}
 
     monkeypatch.setattr(improvements, "get_parameters", get_parameters)
     monkeypatch.setattr(improvements, "get_conversation_trace", get_conversation_trace)
@@ -474,23 +474,26 @@ async def test_legacy_snapshot_is_exact_and_missing_or_ambiguous_successful_call
         {
             "call_id": "root-call",
             "usage": {"success": True},
-            "request_snapshot": {"params": {"max_tokens": 4096, "temperature": 0.0}},
+            "request_snapshot_metadata": {"params": {"max_tokens": 4096, "temperature": 0.0}},
         },
         {
             "call_id": "child-call",
             "usage": {"success": True},
-            "request_snapshot": {"params": {"max_tokens": 16384, "temperature": 0.2}},
+            "request_snapshot_metadata": {"params": {"max_tokens": 16384, "temperature": 0.2}},
         },
     ]
-    monkeypatch.setattr(improvements, "get_conversation_trace", AsyncMock(return_value={"calls": calls}))
+    trace = AsyncMock(return_value={"calls": calls})
+    monkeypatch.setattr(improvements, "get_conversation_trace", trace)
     assert await improvements._snapshot_parameters("conversation", "root-call") == {
         "max_tokens": 4096,
         "temperature": 0.0,
     }
+    trace.assert_awaited_with("conversation", call_ids=["root-call"])
     with pytest.raises(HTTPException) as failure:
         await improvements._snapshot_parameters("conversation")
     assert failure.value.status_code == 409
-    calls.append({"call_id": "root-call", "usage": {"success": True}, "request_snapshot": None})
+    trace.assert_awaited_with("conversation", call_ids=None)
+    calls.append({"call_id": "root-call", "usage": {"success": True}, "request_snapshot_metadata": None})
     with pytest.raises(HTTPException) as incomplete:
         await improvements._snapshot_parameters("conversation", "root-call")
     assert incomplete.value.status_code == 409

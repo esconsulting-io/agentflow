@@ -11,7 +11,6 @@ import asyncio
 from bisect import bisect_left
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from contextlib import aclosing
-from dataclasses import asdict
 from datetime import date
 import re
 import time
@@ -212,7 +211,6 @@ from framework.services.artifact_draft_projection import (
     artifact_control_parts_changed,
     load_artifact_privacy_context,
     public_model_messages,
-    public_request_snapshot_payload,
     withhold_drafts_from_parts,
 )
 from framework.services.artifact_service import ArtifactService
@@ -230,7 +228,11 @@ from framework.services.conversation_title_generation import (
     log_title_generation_error,
 )
 from framework.services.conversation_title_store import validate_title_metadata
-from framework.services.conversation_trace_service import get_conversation_trace
+from framework.services.conversation_trace_service import (
+    RequestSnapshotWithheld,
+    get_conversation_trace,
+    get_public_request_snapshot,
+)
 from framework.services.dataset_service import DatasetUnavailableError, resolve_dataset
 from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
 from framework.services.goal_check_now_jobs import GoalCheckNowAlreadyQueuedError, enqueue_goal_check_now
@@ -249,7 +251,6 @@ from framework.services.goal_start_follow_up import (
     run_goal_start_follow_up,
 )
 from framework.services.llm_parameter_receipts import get_final_saved_agent_definition
-from framework.services.llm_request_snapshot_service import get_request_snapshot
 from framework.services.response_write_fences import public_writer_metadata
 from framework.services.timeline_service import TimelineBuilder
 from framework.streaming.conversation_stream_notifications import (
@@ -3758,27 +3759,24 @@ async def get_conversation_llm_format(
 async def get_conversation_call_request_snapshot(
     conversation_id: str = Path(..., description="The conversation ID"),
     call_id: str = Path(..., description="The provider call ID"),
+    usage_event_key: Annotated[
+        str | None, Query(min_length=1, description="One usage event of this call; reads that request, not the latest.")
+    ] = None,
     current_user: AuthenticatedPrincipal = Depends(get_conversation_debug_principal),
 ) -> ConversationRequestSnapshotResponse:
-    """Return the stored provider request snapshot for one call."""
-    await require_conversation_access(
-        conversation_id,
-        current_user.user_id,
-    )
-
-    snapshot = await get_request_snapshot(call_id)
-    if snapshot is None or snapshot.conversation_id != conversation_id:
-        raise ApiError(
-            404, ErrorCode.CONVERSATION_REQUEST_SNAPSHOT_NOT_FOUND, f"Request snapshot for call {call_id} not found"
-        )
-    payload = asdict(snapshot)
-    payload["created_at"] = _to_iso(payload["created_at"])
-    artifact_privacy = await load_artifact_privacy_context(conversation_id)
-    if public_request_snapshot_payload(payload, artifact_privacy) is None:
+    """Return the stored provider request snapshot for one call, or for one of its usage events."""
+    await require_conversation_access(conversation_id, current_user.user_id)
+    try:
+        payload = await get_public_request_snapshot(conversation_id, call_id, usage_event_key=usage_event_key)
+    except RequestSnapshotWithheld as exc:
         message = "The exact request snapshot contains private artifact authoring payloads."
         error_detail = {"code": "artifact_private_snapshot_withheld", "message": message}
         raise ApiError(
             403, ErrorCode.ARTIFACT_PRIVATE_SNAPSHOT_WITHHELD, message, error_detail, legacy_detail=error_detail
+        ) from exc
+    if payload is None:
+        raise ApiError(
+            404, ErrorCode.CONVERSATION_REQUEST_SNAPSHOT_NOT_FOUND, f"Request snapshot for call {call_id} not found"
         )
     return ConversationRequestSnapshotResponse(
         conversation_id=conversation_id,
@@ -3793,7 +3791,7 @@ async def get_conversation_trace_view(
     conversation_id: str = Path(..., description="The conversation ID"),
     current_user: AuthenticatedPrincipal = Depends(get_conversation_debug_principal),
 ) -> ConversationTraceResponse:
-    """Return joined request snapshots, usage, phase timings, and parts."""
+    """Return joined request snapshot metadata, usage, phase timings, and parts."""
     await require_conversation_access(
         conversation_id,
         current_user.user_id,
