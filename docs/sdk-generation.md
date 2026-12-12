@@ -28,7 +28,13 @@ A CLI change can ship independently of Core or Python. Use `npm exec changeset` 
 
 **Client packages** runs on relevant pull requests and main changes. It builds and exercises the generated SDKs, packs the standalone CLI with the local SDK, and installs and tests the npm archives and Python wheel. Builds include a wheel, sdist, two npm archives, and `release.json` with the Core commit and OpenAPI SHA-256. Package revisions use the first-parent history for the relevant source files. Install npm packages built from Core using the `core` tag. During migration, npm versions end in `-rc.N` and Python versions in `rcN`. The repository keeps its base versions; release stamping happens in a disposable CI checkout.
 
-Pull requests produce downloadable artifacts. On main, publishing is opt-in through the repository variable `CLIENT_PACKAGES_PUBLISH=true` and the `client-packages` GitHub environment. Once enabled, eligible pushes can publish automatically. A maintainer can also dispatch **Client packages** on main with **publish** selected.
+To release the TypeScript SDK and CLI from main, run:
+
+```sh
+gh workflow run client-packages.yml --repo esconsulting-io/agentflow --ref main -f publish_npm=true
+```
+
+Set the repository variable `NPM_PACKAGES_PUBLISH=true` to enable this manual release. The workflow builds and tests the packages, then publishes missing versions to public npm under the `core` tag. Pull requests and pushes build artifacts. Add `-f compatibility=true` to include the deployed CLI checks.
 
 ### Set up public npm
 
@@ -38,7 +44,7 @@ Pull requests produce downloadable artifacts. On main, publishing is opt-in thro
 
 The hosted runner uses GitHub's short-lived OIDC credentials. Users can install either public package anonymously with the `core` tag. Existing consumers with a GitHub Packages scope override should follow the migration note in the SDK or CLI README.
 
-The same publishing switch also covers eligible Python releases. Before enabling it, configure `PYTHON_PACKAGE_UPLOAD_URL` and `PYTHON_PACKAGE_SIMPLE_URL` for the intended Python registry and configure its trusted publisher or supply `PYTHON_PACKAGE_TOKEN`.
+Python publishing uses its existing repository variable `CLIENT_PACKAGES_PUBLISH` and the `publish` dispatch input or an eligible push to main. Before enabling Python publishing, configure `PYTHON_PACKAGE_UPLOAD_URL` and `PYTHON_PACKAGE_SIMPLE_URL` for the intended Python registry and configure its trusted publisher or supply `PYTHON_PACKAGE_TOKEN`.
 
 For stable cutover, first qualify an agreed minimum Core version and the current candidate with the pilot applications, including real sign-in, token refresh, chat streaming, and cancellation. Transfer stable registry ownership for one package at a time. During migration, the workflow publishes release candidates.
 

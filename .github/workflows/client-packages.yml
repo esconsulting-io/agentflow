@@ -13,7 +13,12 @@ on:
         type: boolean
         default: false
       publish:
-        description: Publish missing client packages from main
+        description: Publish the Python release candidate from main
+        type: boolean
+        default: false
+
+      publish_npm:
+        description: Publish the TypeScript SDK and CLI from main under the core tag
         type: boolean
         default: false
 
@@ -126,12 +131,13 @@ jobs:
           npm install --ignore-scripts --no-fund --no-audit "$GITHUB_WORKSPACE"/archives/*.tgz
           node "$GITHUB_WORKSPACE/scripts/sdk/test-deployed-cli.mjs"
 
-  publish:
+  publish-npm:
     needs: [build, installed-cli, deployed-cli]
     if: >-
       ${{ !cancelled() && needs.build.result == 'success' && needs.installed-cli.result == 'success' &&
       (needs.deployed-cli.result == 'success' || needs.deployed-cli.result == 'skipped') &&
-      github.ref == 'refs/heads/main' && vars.CLIENT_PACKAGES_PUBLISH == 'true' && (github.event_name == 'push' || inputs.publish) && (needs.build.outputs.npm == 'true' || needs.build.outputs.python == 'true') }}
+      github.ref == 'refs/heads/main' && vars.NPM_PACKAGES_PUBLISH == 'true' &&
+      github.event_name == 'workflow_dispatch' && inputs.publish_npm && needs.build.outputs.npm == 'true' }}
     runs-on: ubuntu-latest
     environment: client-packages
     concurrency: { group: client-package-publish, cancel-in-progress: false }
@@ -143,13 +149,24 @@ jobs:
         with: { name: agentflow-client-packages, path: archives }
       - uses: actions/setup-node@v6
         with: { node-version: '24.22.3' }
-      - if: needs.build.outputs.npm == 'true'
-        run: bash scripts/sdk/publish-npm-release.sh archives
-      - if: needs.build.outputs.python == 'true'
-        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b
+      - run: bash scripts/sdk/publish-npm-release.sh archives
+
+  publish-python:
+    needs: [build, installed-cli, deployed-cli]
+    if: >-
+      ${{ !cancelled() && needs.build.result == 'success' && needs.installed-cli.result == 'success' &&
+      (needs.deployed-cli.result == 'success' || needs.deployed-cli.result == 'skipped') &&
+      github.ref == 'refs/heads/main' && vars.CLIENT_PACKAGES_PUBLISH == 'true' && (github.event_name == 'push' || inputs.publish) && needs.build.outputs.python == 'true' }}
+    runs-on: ubuntu-latest
+    environment: client-packages
+    concurrency: { group: python-package-publish, cancel-in-progress: false }
+    permissions: { contents: read, id-token: write }
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { name: agentflow-client-packages, path: archives }
+      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b
         with: { version: '0.13.4' }
       - name: Publish Python release candidate
-        if: needs.build.outputs.python == 'true'
         env:
           UV_PUBLISH_URL: ${{ vars.PYTHON_PACKAGE_UPLOAD_URL }}
           UV_PUBLISH_CHECK_URL: ${{ vars.PYTHON_PACKAGE_SIMPLE_URL }}
