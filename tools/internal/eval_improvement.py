@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictStr, Validat
 
 from framework import ToolRuntimeContext, tool
 from framework.evals.improvement import (
+    LAUNCH_TOOL_NAME,
     TERMINAL_RUN_STATUSES,
     ApplyMode,
     QueryValue,
@@ -46,7 +47,6 @@ Fields = Annotated[list[RowsPath], Field(min_length=1, max_length=50)]
 UsdAmount = Annotated[str, Field(pattern=r"^(0|[1-9][0-9]{0,6})(\.[0-9]{1,8})?$")]
 ApprovalReason = Annotated[StrictStr, Field(min_length=1, max_length=800, pattern=r"\S")]
 RunId = Annotated[str, Field(min_length=1, max_length=255, pattern=r"^\S+$")]
-LAUNCH_TOOL_NAME = "launch_eval_run"
 APPLY_TOOL_NAME = "apply_configuration"
 ROLLBACK_TOOL_NAME = "rollback_configuration"
 AUTO_APPROVE_ARGUMENT = "auto_approve_budget_usd"
@@ -257,7 +257,7 @@ def _call_key(runtime: ToolRuntimeContext) -> str:
 def _conversation_id(runtime: ToolRuntimeContext) -> str:
     conversation_id = runtime.conversation.conversation_id
     if conversation_id is None:
-        raise ToolError(f"{LAUNCH_TOOL_NAME} runs only in a conversation.", error_type="UNAVAILABLE")
+        raise ToolError("Eval improvement runs only in a conversation.", error_type="UNAVAILABLE")
     return conversation_id
 
 
@@ -505,7 +505,7 @@ async def wait_for_eval_run(
         return {"finished": False, **progress}
 
 
-async def _apply_approval(arguments: dict[str, Any], runtime: ToolRuntimeContext) -> RequiredApproval:  # noqa: ARG001
+async def _apply_approval(arguments: dict[str, Any], runtime: ToolRuntimeContext) -> RequiredApproval:
     """Always ask, once the candidate can be applied in this mode."""
     service, principal = eval_improvement_context()
     return await service.apply_approval(
@@ -514,6 +514,7 @@ async def _apply_approval(arguments: dict[str, Any], runtime: ToolRuntimeContext
         mode=arguments["mode"],
         name=arguments.get("name"),
         reason=arguments["reason"],
+        conversation_id=_conversation_id(runtime),
         principal=principal,
     )
 
@@ -556,7 +557,8 @@ async def apply_configuration(
         mode: in_place changes the evaluated agent, undone by rollback_configuration; new_agent creates a separate
             agent and is used only when the user asked for one.
         reason: One to three plain sentences for the user, who reads them first on the approval: why this is the best
-            candidate and what to weigh against it, such as rules it removes or questions that still fail.
+            candidate, its cost and time per answer as multiples of the baseline's (such as "1.6x cost, 0.8x time"),
+            and what to weigh against it, such as rules it removes or questions that still fail.
         name: The new agent's name; required for new_agent.
     """
     service, principal = eval_improvement_context()

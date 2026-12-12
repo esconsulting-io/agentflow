@@ -53,6 +53,7 @@ from framework.database.migration_models import (
     EvaluationRequestReceipt,
     EvaluationRun,
 )
+from framework.evals.candidate_verdicts import latest_slot_attempts, scoring_verdict
 from framework.evals.datasets import EvaluationQuestionInput
 from framework.evals.execution_metrics import execution_metrics_select
 from framework.evals.judge_contract import JUDGE_SERIALIZATION_VERSION, EvaluationJudgeContract
@@ -638,7 +639,7 @@ def rejudge_candidate_attempts(
 
 def _candidate_report(
     candidate_position: int,
-    slots: list[tuple[EvaluationQuestion, Any]],
+    slots: list[tuple[EvaluationQuestion, EvaluationCandidateAttempt]],
     position_attempts: list[EvaluationCandidateAttempt],
     candidate_measures: list[_AttemptMeasures],
     scoring_judges: list[EvaluationModelConfig],
@@ -647,15 +648,10 @@ def _candidate_report(
     planned_count = len(slots)
     scored: list[tuple[EvaluationCandidateAttempt, str]] = []
     for _question, attempt in slots:
-        judge = max(attempt.judge_attempts, key=lambda item: item.attempt_number, default=None)
-        if (
-            attempt.status == "completed"
-            and judge is not None
-            and judge.status == "completed"
-            and judge.verdict
-            and judge.verdict.get("verdict") in {"pass", "fail"}
-        ):
-            scored.append((attempt, judge.verdict["verdict"]))
+        scoring = scoring_verdict(attempt)
+        if scoring is not None:
+            judge, verdict = scoring
+            scored.append((attempt, verdict))
             config = EvaluationModelConfig(
                 model_id=judge.model_id, reasoning=ReasoningConfig.model_validate(judge.reasoning)
             )
@@ -754,7 +750,6 @@ def _candidate_report(
 
 def build_evaluation_run_report(run: EvaluationRun, measures: Mapping[str, _AttemptMeasures]) -> EvaluationRunReport:
     """Report quality per original question/candidate slot, and ledger spend and execution time per attempt."""
-    attempts_by_slot: dict[tuple[int, str], list[EvaluationCandidateAttempt]] = {}
     attempts_by_position: dict[int, list[EvaluationCandidateAttempt]] = {}
     question_reports: list[EvaluationQuestionReport] = []
     run_measures: list[_AttemptMeasures] = []
@@ -763,7 +758,6 @@ def build_evaluation_run_report(run: EvaluationRun, measures: Mapping[str, _Atte
         for attempt in question.candidate_attempts:
             question_measures.append(measures[attempt.id])
             question_measures.extend(measures[judge.id] for judge in attempt.judge_attempts)
-            attempts_by_slot.setdefault((attempt.candidate_position, question.id), []).append(attempt)
             attempts_by_position.setdefault(attempt.candidate_position, []).append(attempt)
         run_measures.extend(question_measures)
         question_reports.append(
@@ -783,14 +777,8 @@ def build_evaluation_run_report(run: EvaluationRun, measures: Mapping[str, _Atte
     eligible_attempts = 0
     scoring_judges: list[EvaluationModelConfig] = []
     candidates: list[EvaluationCandidateReport] = []
-    for candidate_position in sorted({position for position, _ in attempts_by_slot}):
-        slots = []
-        for question in run.questions:
-            question_attempts = attempts_by_slot.get((candidate_position, question.id))
-            if question_attempts:
-                slots.append((question, max(question_attempts, key=lambda item: item.attempt_number)))
-        if not slots:
-            continue
+    for candidate_position in sorted(attempts_by_position):
+        slots = latest_slot_attempts(run.questions, candidate_position)
         candidate_measures = [measures[attempt.id] for attempt in attempts_by_position[candidate_position]]
         report = _candidate_report(
             candidate_position, slots, attempts_by_position[candidate_position], candidate_measures, scoring_judges

@@ -41,7 +41,10 @@ some questions but breaks others you cannot fix; say which.
 they mean and which experiment you recommend, and if the table marks another row Suggested, name yours and why in one
 sentence. Give the run ids, why each of the failures its report lists failed, and any rule or behaviour the change takes
 from the agent. No change is a valid outcome.
-6. apply_configuration: use in_place, which changes the evaluated agent and rollback_configuration undoes, unless the
+6. Recommend and apply the cheapest, fastest candidate whose pass rate is within noise of the best (about one
+question, or overlapping results), unless the user asked for maximum accuracy. Name its cost and time multiples of the
+baseline in the apply reason, e.g. "1.6x cost, 0.8x time".
+apply_configuration: use in_place, which changes the evaluated agent and rollback_configuration undoes, unless the
 user asked for a separate agent; then use new_agent, which creates one. Your proposal says which mode you will use.
 Never call a configuration applied until the result says so.
 Keep progress notes brief and factual: what you did and found, never deliberation or numbers you have not read.

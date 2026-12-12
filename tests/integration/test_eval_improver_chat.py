@@ -13,7 +13,7 @@ from fastapi import Depends, FastAPI
 from httpx import ASGITransport, AsyncClient
 import pytest
 import pytest_asyncio
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 
 from agents.eval_improver_agent import EVAL_IMPROVER_AGENT_ID, EVAL_IMPROVER_AGENT_NAME
 from app import agent_start_service
@@ -43,6 +43,7 @@ from framework.database.migration_models import (
     AgentTools,
     ArtifactInstance,
     ConversationRun,
+    EvaluationRequestReceipt,
     ExecutionMetric,
     ToolModel,
 )
@@ -244,14 +245,19 @@ async def question_set(principal: AuthenticatedPrincipal, count: int = 2) -> str
 
 
 async def seed_run(
-    principal: AuthenticatedPrincipal, *, agent_id: str, judge_agent_id: str | None = None, trials: int = 1
+    principal: AuthenticatedPrincipal,
+    *,
+    agent_id: str,
+    judge_agent_id: str | None = None,
+    trials: int = 1,
+    questions: int = 2,
 ) -> str:
     if judge_agent_id is None:
         judge = await (await get_database()).get_agent_by_name("EvaluationJudgeAgent")
         assert judge is not None
         judge_agent_id = judge.id
     return await EvaluationRunService.create_run(
-        question_set_ids=[await question_set(principal)],
+        question_set_ids=[await question_set(principal, count=questions)],
         agent_id=agent_id,
         candidates=[CONFIG],
         judge_agent_id=judge_agent_id,
@@ -278,9 +284,18 @@ async def execute(run_id: str, principal: AuthenticatedPrincipal) -> None:
     assert await mark_completed(ownership)
 
 
-async def chat(principal, steps, *, approve=True, agent_id=EVAL_IMPROVER_AGENT_ID, answer="Done.", while_waiting=None):
-    """One user turn with the improver, or with an agent that delegates to it; returns the improver's tool results and
-    the approvals it asked for with previews."""
+async def chat(
+    principal,
+    steps,
+    *,
+    approve=True,
+    agent_id=EVAL_IMPROVER_AGENT_ID,
+    answer="Done.",
+    while_waiting=None,
+    conversation_id=None,
+):
+    """One user turn with the improver, or with an agent that delegates to it, in a new conversation or the given
+    one; returns the improver's tool results and the approvals it asked for with previews."""
     llm = ScriptedLLM(steps, answer=answer)
     ServiceRegistry.register("llm_service", llm)
     manager = get_approval_manager()
@@ -313,6 +328,7 @@ async def chat(principal, steps, *, approve=True, agent_id=EVAL_IMPROVER_AGENT_I
                 message_id=f"message_{uuid4().hex}",
                 stream=False,
                 origin_type="user_chat",
+                conversation_id=conversation_id,
             ),
             id=agent_id,
             current_user=principal,
@@ -772,10 +788,11 @@ async def test_launches_labeled_candidate_overrides_and_applies_the_winner_in_pl
     [(tool, arguments, preview)] = asked
     assert (tool, arguments) == ("apply_configuration", apply)
     candidate_setup = {"model_id": MODEL, "reasoning": LOW}
-    results = {"passed_attempts": 1, "scored_attempts": 1, "planned_attempts": 1, "cost_usd": None}
+    results = {"passed_attempts": 1, "scored_attempts": 1, "planned_attempts": 1, "pass_rate": 1.0, "cost_usd": None}
     assert {
         **preview,
         "results": {side: {**result, "latency_seconds": None} for side, result in preview["results"].items()},
+        "comparison": {**preview["comparison"], "latency_multiple": None},
     } == {
         "kind": "evaluation_apply",
         "reason": REASON,
@@ -786,6 +803,14 @@ async def test_launches_labeled_candidate_overrides_and_applies_the_winner_in_pl
         "candidate": {"label": "Number only", **candidate_setup},
         "changes": changes,
         "results": dict.fromkeys(("baseline", "candidate"), {**results, "latency_seconds": None}),
+        "comparison": {
+            "question_count": 1,
+            "trials_per_question": 1,
+            "cost_multiple": None,
+            "latency_multiple": None,
+            "tuned_on_runs": [],
+            "unseen": {"status": "no_source_run"},
+        },
     }
     receipt = json.loads(applied[0])["agent"]["source_change"]
     assert (receipt["origin"], receipt["session_id"], receipt["after_revision"]) == (
@@ -837,6 +862,86 @@ async def test_launches_labeled_candidate_overrides_and_applies_the_winner_in_pl
         assert deployed_tool in {str(tool_id) for tool_id in assigned}
     (refused,), asked = await chat(improver, [("rollback_configuration", rollback)])
     assert asked == [] and "already rolled back" in refused
+
+
+async def set_answer_seconds(run_id: str, seconds: dict[int, float]) -> None:
+    """Give every candidate execution of the run the duration ``seconds`` names for its position."""
+    run = await EvaluationRunService.get_run(run_id=run_id)
+    assert run is not None
+    async with get_async_session() as session:
+        for question in run.questions:
+            for attempt in question.candidate_attempts:
+                await session.execute(
+                    update(ExecutionMetric)
+                    .where(ExecutionMetric.conversation_id == attempt.conversation_id)
+                    .values(duration_ms=int(seconds[attempt.candidate_position] * 1000))
+                )
+        await session.commit()
+
+
+async def launch_conversation(run_id: str) -> str:
+    """The conversation whose improver launched ``run_id``, from its evaluation request key."""
+    async with get_async_session() as session:
+        key = await session.scalar(
+            select(EvaluationRequestReceipt.idempotency_key).where(EvaluationRequestReceipt.run_id == run_id)
+        )
+    assert key is not None and key.startswith("eval-improver:")
+    return key.split(":")[1]
+
+
+async def test_apply_preview_weighs_cost_and_time_against_the_baseline_and_scores_unseen_questions(improver):
+    """Fails if the apply approval does not carry, from the run's own results, each side's pass rate, the questions
+    and trials behind them, the candidate's time multiple of the baseline's, an unmeasured cost multiple as unknown,
+    the runs the improvement could have tuned on (the source run its launches named and the runs it launched before)
+    and the candidate's verdicts on only the questions none of them asked, or if a conversation whose launches named
+    no source run does not say so."""
+    agent_id = await evaluated_agent(improver)
+    source_run = await seed_run(improver, agent_id=agent_id, questions=1)
+    await execute(source_run, improver)
+    thorough = {"model_id": MODEL, "reasoning": HIGH, "label": "Thorough"}
+    from_source = {
+        "agent_id": agent_id,
+        "candidates": [thorough],
+        "max_cost_usd": "1",
+        "reason": REASON,
+        "source_run_id": source_run,
+    }
+    results, _ = await chat(improver, [("launch_eval_run", from_source)])
+    tuned = json.loads(results[-1])["run_id"]
+    await execute(tuned, improver)
+    conversation_id = await launch_conversation(tuned)
+    on_set = {**from_source, "source_run_id": None, "question_set_ids": [await question_set(improver, count=2)]}
+    results, _ = await chat(improver, [("launch_eval_run", on_set)], conversation_id=conversation_id)
+    confirming = json.loads(results[-1])["run_id"]
+    ServiceRegistry.register("llm_service", ScriptedLLM([], failing="1 + 3?"))
+    await execute(confirming, improver)
+    await set_answer_seconds(confirming, {0: 2.0, 1: 1.6})
+    apply = {"run_id": confirming, "candidate_position": 1, "mode": "in_place", "reason": REASON}
+
+    _, asked = await chat(improver, [("apply_configuration", apply)], approve=False, conversation_id=conversation_id)
+    _, asked_elsewhere = await chat(improver, [("apply_configuration", apply)], approve=False)
+
+    [(_, _, preview)] = asked
+    assert [preview["results"][side]["pass_rate"] for side in ("baseline", "candidate")] == [0.5, 0.5]
+    assert preview["comparison"] == {
+        "question_count": 2,
+        "trials_per_question": 1,
+        "cost_multiple": None,
+        "latency_multiple": 0.8,
+        "tuned_on_runs": [{"run_id": source_run, "name": None}, {"run_id": tuned, "name": None}],
+        "unseen": {
+            "status": "measured",
+            "question_count": 1,
+            "passed_attempts": 0,
+            "scored_attempts": 1,
+            "planned_attempts": 1,
+        },
+    }
+    [(_, _, elsewhere)] = asked_elsewhere
+    assert (elsewhere["comparison"]["tuned_on_runs"], elsewhere["comparison"]["unseen"]) == (
+        [],
+        {"status": "no_source_run"},
+    )
 
 
 async def test_in_place_apply_is_refused_without_asking_when_the_agent_changed_after_the_run(improver):
@@ -1017,7 +1122,13 @@ async def test_in_place_apply_requires_a_run_that_compared_with_the_agent_as_it_
     await refused_in_place(foreign["run_id"], other, default)
     for run_id, mode in ((foreign["run_id"], "new_agent"), (launched["run_id"], "in_place")):
         approval = await runtime.apply_approval(
-            str(run_id), 1, mode=mode, name=f"Copy {uuid4().hex[:8]}", reason=REASON, principal=improver
+            str(run_id),
+            1,
+            mode=mode,
+            name=f"Copy {uuid4().hex[:8]}",
+            reason=REASON,
+            conversation_id=f"conv_{uuid4().hex}",
+            principal=improver,
         )
         assert approval.preview["changes"] == [{"setting": "model", "from": default, "to": MODEL}]
 

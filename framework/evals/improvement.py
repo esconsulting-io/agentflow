@@ -37,6 +37,7 @@ QueryValue = str | int | bool | list[str]
 LaunchAdmission = Literal["auto", "asked"]
 ApplyMode = Literal["new_agent", "in_place"]
 TERMINAL_RUN_STATUSES = frozenset({"completed", "failed", "cancelled"})
+LAUNCH_TOOL_NAME = "launch_eval_run"
 
 
 def setup_in_use(model_id: str, reasoning: ReasoningConfig) -> dict[str, JsonValue]:
@@ -89,12 +90,15 @@ class EvalImprovementRuntime(Protocol):
         mode: ApplyMode,
         name: str | None,
         reason: str,
+        conversation_id: str,
         principal: AuthenticatedPrincipal,
     ) -> RequiredApproval:
         """Make the checks applying a run candidate would make, without changing anything; raise ToolError on failure.
 
-        The card shows the candidate, its changes from the live agent and its results beside the baseline's; the
-        evidence fixes the agent revision the user approves replacing."""
+        The card shows the candidate, its changes from the live agent, its results beside the baseline's and their
+        comparison from the run's report: cost and time multiples, questions and trials, and its results on the
+        questions the improver in ``conversation_id`` could not have tuned it on. The evidence fixes the agent
+        revision the user approves replacing."""
         ...
 
     async def adopt_as_new_agent(
@@ -166,9 +170,14 @@ def eval_improvement_context() -> tuple[EvalImprovementRuntime, AuthenticatedPri
     return runtime, principal
 
 
+def launch_key_prefix(conversation_id: str) -> str:
+    """The prefix of the evaluation request key of every launch from one conversation."""
+    return f"eval-improver:{conversation_id}:"
+
+
 def launch_idempotency_key(conversation_id: str, admission: LaunchAdmission, call_key: str) -> str:
     """The evaluation request key of one launch call; its prefix ties a launch to its conversation and admission."""
-    return f"eval-improver:{conversation_id}:{admission}:{call_key}"
+    return f"{launch_key_prefix(conversation_id)}{admission}:{call_key}"
 
 
 def _run_conversations(run_ids: Select[tuple[str]]) -> CTE:

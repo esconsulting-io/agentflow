@@ -36,7 +36,7 @@ from app.endpoints.evaluation_configurations import (
     check_run_candidate_adoption,
     check_run_candidate_apply,
 )
-from app.eval_approval_cards import candidate_changes, candidate_results, rollback_changes
+from app.eval_approval_cards import candidate_changes, candidate_comparison, candidate_results, rollback_changes
 from app.middleware.auth0_middleware import get_current_principal, get_current_user
 from framework.agents.configuration_errors import AgentConfigurationConflict
 from framework.context.tool_context import EVALUATION_SERVICE_IDENTITY
@@ -394,6 +394,7 @@ class ApplicationEvalImprovement:
         mode: ApplyMode,
         name: str | None,
         reason: str,
+        conversation_id: str,
         principal: AuthenticatedPrincipal,
     ) -> RequiredApproval:
         try:
@@ -418,10 +419,14 @@ class ApplicationEvalImprovement:
                     run_id, candidate_position, expected_revision=current.revision, principal=principal
                 )
             report = await evals.get_evaluation_run_report(run_id, principal)
+            record = await evals.require_tenant_evaluation_run(run_id, principal)
         except HTTPException as exc:
             raise _tool_error(exc) from exc
         assert candidate.model_id is not None, "An evaluation candidate records its model"
         results = {scored.candidate_position: candidate_results(scored) for scored in report.candidates}
+        comparison = await candidate_comparison(
+            record, report, candidate_position, BASELINE_CANDIDATE_POSITION, conversation_id
+        )
         (changes,) = await candidate_changes(candidate.agent_id, [candidate], await tenant_model_policy(principal))
         return RequiredApproval(
             preview={
@@ -437,6 +442,7 @@ class ApplicationEvalImprovement:
                     "baseline": results[BASELINE_CANDIDATE_POSITION],
                     "candidate": results[candidate_position],
                 },
+                "comparison": comparison,
             },
             server_evidence={"expected_revision": current.revision},
         )

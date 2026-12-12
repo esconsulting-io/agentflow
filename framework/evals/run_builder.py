@@ -226,6 +226,11 @@ def build_question_rows(
     return question_rows
 
 
+def question_texts(turns: list[dict[str, Any]]) -> tuple[str, ...]:
+    """A question's identity across runs: its turns' questions, whitespace collapsed and case folded."""
+    return tuple(" ".join(turn["question"].split()).casefold() for turn in turns)
+
+
 async def reject_reused_validation_questions(
     session: AsyncSession,
     question_rows: Sequence[EvaluationQuestion],
@@ -249,10 +254,6 @@ async def reject_reused_validation_questions(
                 select(EvaluationQuestion.turns).where(EvaluationQuestion.run_id.in_(validation_sources))
             )
         ).all()
-
-        def question_texts(turns: list[dict[str, Any]]) -> tuple[str, ...]:
-            return tuple(" ".join(turn["question"].split()).casefold() for turn in turns)
-
         prior_questions = {question_texts(turns) for turns in previous_turns}
         if any(question_texts(cast(Any, question.turns)) in prior_questions for question in question_rows):
             raise ValueError(

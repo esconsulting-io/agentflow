@@ -12,10 +12,26 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.candidate_config import load_candidate_resolution_context
-from app.endpoints.eval_report_responses import EvaluationCandidateReportResponse
+from app.endpoints.eval_report_responses import (
+    EvaluationCandidateReportResponse,
+    EvaluationReportMetricResponse,
+    EvaluationRunReportResponse,
+)
 from app.endpoints.evals import EvaluationRunCandidateResponse
 from framework.database.connection import get_database, tenant_session_scope
-from framework.database.migration_models import ArtifactModel, KnowledgeBaseModel, SkillModel, ToolModel
+from framework.database.migration_models import (
+    ArtifactModel,
+    ConversationPart,
+    EvaluationQuestion,
+    EvaluationRequestReceipt,
+    EvaluationRun,
+    KnowledgeBaseModel,
+    SkillModel,
+    ToolModel,
+)
+from framework.evals.candidate_verdicts import candidate_slot_verdicts
+from framework.evals.improvement import LAUNCH_TOOL_NAME, launch_key_prefix
+from framework.evals.run_builder import question_texts
 from framework.evals.run_requests import EvaluationCandidateCreateRequest
 from framework.llm.llm_config import merge_inherited_llm_config
 from framework.llm.reasoning import ReasoningConfig, reasoning_in_use
@@ -187,11 +203,112 @@ async def rollback_changes(
 
 
 def candidate_results(report: EvaluationCandidateReportResponse) -> dict[str, JsonValue]:
-    """A candidate's results as an approver compares them; cost and latency are means per execution."""
+    """A candidate's results as an approver compares them: ``pass_rate`` is passed over scored attempts, None when
+    none is scored; cost and latency are means per execution."""
     return {
         "passed_attempts": report.passed_attempts,
         "scored_attempts": report.scored_attempts,
         "planned_attempts": report.planned_attempts,
+        "pass_rate": report.conditional_accuracy.value,
         "cost_usd": report.cost.value,
         "latency_seconds": report.latency.value,
+    }
+
+
+def _multiple(candidate: EvaluationReportMetricResponse, baseline: EvaluationReportMetricResponse) -> float | None:
+    """The candidate's mean over the baseline's, to two decimals; None unless both are measured on every attempt and
+    the baseline's is positive."""
+    if (
+        candidate.status != "available"
+        or baseline.status != "available"
+        or candidate.value is None
+        or baseline.value is None
+        or baseline.value <= 0
+    ):
+        return None
+    return round(candidate.value / baseline.value, 2)
+
+
+async def _tuning_runs(
+    run: EvaluationRun, conversation_id: str, session: AsyncSession | None = None
+) -> tuple[list[str], list[dict[str, str | None]], set[tuple[str, ...]]]:
+    """What the improver in ``conversation_id`` could have tuned a candidate of ``run`` on: the source runs its
+    launches named, the runs it launched before ``run``, and the questions those runs asked.
+
+    Returns the named source run ids, the tuning runs that still exist (oldest first) and their questions."""
+    async with tenant_session_scope(session) as scoped:
+        source_ids = list(
+            await scoped.scalars(
+                select(ConversationPart.input_data["source_run_id"].astext)
+                .where(
+                    ConversationPart.conversation_id == conversation_id,
+                    ConversationPart.part_type == "tool_request",
+                    ConversationPart.tool_name == LAUNCH_TOOL_NAME,
+                    ConversationPart.input_data["source_run_id"].astext.is_not(None),
+                )
+                .distinct()
+            )
+        )
+        launched = select(EvaluationRequestReceipt.run_id).where(
+            EvaluationRequestReceipt.idempotency_key.startswith(launch_key_prefix(conversation_id), autoescape=True)
+        )
+        rows = (
+            await scoped.execute(
+                select(EvaluationRun.id, EvaluationRun.name, EvaluationRun.created_at, EvaluationQuestion.turns)
+                .join(EvaluationQuestion, EvaluationQuestion.run_id == EvaluationRun.id)
+                .where(
+                    EvaluationRun.id.in_(source_ids)
+                    | (EvaluationRun.id.in_(launched) & (EvaluationRun.created_at < run.created_at)),
+                )
+                .order_by(EvaluationRun.created_at, EvaluationRun.id)
+            )
+        ).all()
+    runs: dict[str, dict[str, str | None]] = {row.id: {"run_id": row.id, "name": row.name} for row in rows}
+    return source_ids, list(runs.values()), {question_texts(row.turns) for row in rows}
+
+
+async def candidate_comparison(
+    run: EvaluationRun,
+    report: EvaluationRunReportResponse,
+    candidate_position: int,
+    baseline_position: int,
+    conversation_id: str,
+) -> dict[str, JsonValue]:
+    """What a candidate costs against what it gains over the run's baseline, from the run's report.
+
+    ``cost_multiple`` and ``latency_multiple`` are the candidate's means per execution over the baseline's, None
+    when either side is not measured on every attempt. ``tuned_on_runs`` are the runs the improver in
+    ``conversation_id`` could have designed the candidate from: the source runs its launches named and the runs it
+    launched before this one. ``unseen`` scores this run's questions none of them asked, by the report's verdict
+    rule; its status is ``no_source_run`` when no launch named a source run and ``source_run_missing`` when a named
+    source run no longer exists, since then which questions the improver analysed is not known."""
+    candidates = {scored.candidate_position: scored for scored in report.candidates}
+    candidate, baseline = candidates[candidate_position], candidates[baseline_position]
+    source_ids, tuned_on_runs, seen = await _tuning_runs(run, conversation_id)
+    found = {tuned["run_id"] for tuned in tuned_on_runs}
+    unseen: dict[str, JsonValue]
+    if not source_ids:
+        unseen = {"status": "no_source_run"}
+    elif not found.issuperset(source_ids):
+        unseen = {"status": "source_run_missing"}
+    else:
+        slots = [
+            (question_texts(question.turns), verdict)
+            for question, verdict in candidate_slot_verdicts(run, candidate_position)
+        ]
+        verdicts = [verdict for key, verdict in slots if key not in seen]
+        unseen = {
+            "status": "measured",
+            "question_count": len({key for key, _ in slots if key not in seen}),
+            "passed_attempts": sum(verdict == "pass" for verdict in verdicts),
+            "scored_attempts": sum(verdict is not None for verdict in verdicts),
+            "planned_attempts": len(verdicts),
+        }
+    return {
+        "question_count": report.question_count,
+        "trials_per_question": report.trials_per_question,
+        "cost_multiple": _multiple(candidate.cost, baseline.cost),
+        "latency_multiple": _multiple(candidate.latency, baseline.latency),
+        "tuned_on_runs": cast(JsonValue, tuned_on_runs),
+        "unseen": unseen,
     }
