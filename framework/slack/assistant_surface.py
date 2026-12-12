@@ -25,6 +25,7 @@ SLACK_ASSISTANT_PROMPT_ROUTES = frozenset(
         "assistant_thread_context_changed",
     }
 )
+SLACK_ASSISTANT_WORKING_STATUS = "is working on your request..."
 SLACK_ASSISTANT_LOADING_MESSAGES: tuple[str, ...] = (
     "Reading the Slack thread...",
     "Checking AgentFlow context...",

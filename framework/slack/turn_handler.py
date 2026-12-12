@@ -36,6 +36,7 @@ from framework.slack.agent_bridge import (
 from framework.slack.assistant_surface import (
     SLACK_ASSISTANT_LOADING_MESSAGES,
     SLACK_ASSISTANT_PROMPT_ROUTES,
+    SLACK_ASSISTANT_WORKING_STATUS,
     seed_assistant_thread,
     set_assistant_follow_up_prompts,
     set_assistant_thread_status,
@@ -435,7 +436,7 @@ class SlackAgentTurnHandler:
         await set_assistant_thread_status(
             context.slack_client,
             turn,
-            "is working on your request...",
+            SLACK_ASSISTANT_WORKING_STATUS,
             loading_messages=SLACK_ASSISTANT_LOADING_MESSAGES,
         )
         assistant_text: str | None = None
@@ -710,7 +711,7 @@ class SlackAgentTurnHandler:
         await set_assistant_thread_status(
             context.slack_client,
             turn,
-            "is working on your request...",
+            SLACK_ASSISTANT_WORKING_STATUS,
             loading_messages=SLACK_ASSISTANT_LOADING_MESSAGES,
         )
         try:

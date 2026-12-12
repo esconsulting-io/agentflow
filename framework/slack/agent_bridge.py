@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from collections.abc import AsyncIterable, Awaitable, Callable
+import asyncio
+from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Mapping
+import contextlib
 from dataclasses import dataclass, field
 from html import escape
 import inspect
@@ -10,11 +12,14 @@ from config.agent_identity import MAIN_AGENT_NAME
 from framework.artifacts.markers import iter_artifact_markers, split_artifact_markers
 from framework.artifacts.progress import ARTIFACT_PROGRESS_CONTENT_TYPE
 from framework.channels.runtime import ChannelRuntimeRequest, ChannelRuntimeService
-from framework.database.base import SLACK_THREAD_ORIGIN_TYPE
+from framework.database.base import CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES, SLACK_THREAD_ORIGIN_TYPE
+from framework.error_codes import ErrorCode
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import Event, EventType, is_reasoning_content_type
 from framework.models.inline_prompt_block import InlinePromptBlock
+from framework.services.conversation_service import STALE_CONVERSATION_RUN_AFTER, ConversationService
 from framework.services.conversation_title_service import ConversationTitleService
+from framework.slack.assistant_surface import SLACK_ASSISTANT_WORKING_STATUS
 from framework.slack.block_kit import render_slack_response, should_buffer_slack_block_kit_payload_prefix
 from framework.slack.events import SlackTurn
 from framework.slack.interactive import (
@@ -30,6 +35,10 @@ from framework.slack.stream_sink import (
     post_slack_blocks_message,
     post_slack_message,
 )
+from framework.streaming.conversation_stream_notifications import (
+    capture_conversation_stream_wake_cursor,
+    wait_for_conversation_stream_change,
+)
 from framework.streaming.event_collection import visible_text_delta
 from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE
 
@@ -40,9 +49,29 @@ SLACK_CONVERSATION_ORIGIN_TYPE = SLACK_THREAD_ORIGIN_TYPE
 _SLACK_STATUS_CONTENT_TYPES = frozenset({TOOL_PROGRESS_CONTENT_TYPE, ARTIFACT_PROGRESS_CONTENT_TYPE})
 _SLACK_STATUS_MAX_CHARS = 140
 
+# Admission conflicts that end when the conversation's current turn is accepted or finishes.
+_CONVERSATION_BUSY_ERROR_CODES = frozenset({ErrorCode.TURN_IN_FLIGHT.value, ErrorCode.DUPLICATE_IN_FLIGHT.value})
+# The durable run row is rechecked on every conversation wake; this interval covers a wake lost between processes
+# and lets the wait reap a run whose owner died.
+_BUSY_CONVERSATION_RECHECK_SECONDS = 30.0
+# A competing turn that holds admission creates its run, and so wakes the conversation, within this window.
+_BUSY_CONVERSATION_ADMISSION_SETTLE_SECONDS = 1.0
+# A run whose owner died becomes reapable once it misses heartbeats for STALE_CONVERSATION_RUN_AFTER, so a queued
+# reply always outlasts an orphaned run; a live turn still running after this long keeps the reply from starting.
+SLACK_QUEUED_TURN_MAX_WAIT_SECONDS = STALE_CONVERSATION_RUN_AFTER.total_seconds() + _BUSY_CONVERSATION_RECHECK_SECONDS
+SLACK_QUEUED_TURN_STATUS = "is waiting for the previous request in this thread to finish..."
+SLACK_QUEUED_TURN_EXPIRED_TEXT = (
+    "I'm still working on an earlier request in this conversation, so I didn't start this one. "
+    "Send it again once that response arrives."
+)
+
 
 class SlackOutputDeliveryError(RuntimeError):
     """The agent finished, but its saved files could not be queued for delivery."""
+
+
+class SlackQueuedTurnExpiredError(RuntimeError):
+    """The conversation's in-flight turn outlasted the wait of a reply queued behind it."""
 
 
 @dataclass
@@ -122,7 +151,7 @@ class SlackAgentBridge:
 
         stream = None
         try:
-            stream = aiter(await _resolve_stream(self._runtime_service.stream_turn(request)))
+            stream = self._admitted_events(request, turn, message_id=effective_message_id)
             async for event in stream:
                 if _starts_image_generation(event) and state.image_message_ts is None:
                     state.image_message_ts = await self._post_image_placeholder(turn)
@@ -157,6 +186,19 @@ class SlackAgentBridge:
                 "Open the conversation in AgentFlow to retrieve them.",
             )
             raise
+        except SlackQueuedTurnExpiredError:
+            logger.warning(
+                "Slack reply waited out its bound behind an in-flight turn",
+                event="slack_turn_queue_wait_expired",
+                data={"channel_id": turn.channel_id, "thread_ts": turn.thread_ts, "message_id": effective_message_id},
+            )
+            await post_slack_message(
+                self._slack_client,
+                channel_id=turn.channel_id,
+                thread_ts=turn.thread_ts,
+                text=SLACK_QUEUED_TURN_EXPIRED_TEXT,
+            )
+            return None
         except Exception as exc:
             logger.exception(
                 "Slack AgentFlow turn failed",
@@ -186,6 +228,59 @@ class SlackAgentBridge:
                 and state.image_message_ts != self._progress_message_ts
             ):
                 await delete_slack_message(self._slack_client, channel_id=turn.channel_id, ts=state.image_message_ts)
+
+    async def _admitted_events(
+        self, request: ChannelRuntimeRequest, turn: SlackTurn, *, message_id: str
+    ) -> AsyncIterator[Any]:
+        """Yield the turn's events, resubmitting it after the conversation's in-flight turn ends.
+
+        Admission rejects a turn while another one is being admitted or running on the conversation; both
+        conflicts precede the turn's first event. Regenerate supersedes in-flight runs and is never queued.
+        """
+        deadline: float | None = None
+        while True:
+            stream = aiter(await _resolve_stream(self._runtime_service.stream_turn(request)))
+            try:
+                try:
+                    first_event = await anext(stream)
+                except StopAsyncIteration:
+                    return
+                except Exception as exc:
+                    busy_conversation_id = (
+                        _busy_conversation_id(exc) if request.regenerate_after_user_part_id is None else None
+                    )
+                    if busy_conversation_id is None:
+                        raise
+                    loop = asyncio.get_running_loop()
+                    if deadline is None:
+                        deadline = loop.time() + SLACK_QUEUED_TURN_MAX_WAIT_SECONDS
+                        logger.info(
+                            "Slack reply queued behind the conversation's in-flight turn",
+                            event="slack_turn_queued_behind_in_flight_turn",
+                            data={
+                                "conversation_id": busy_conversation_id,
+                                "message_id": message_id,
+                                "error_code": getattr(exc, "code", None),
+                            },
+                        )
+                        await self._emit_status_best_effort(SLACK_QUEUED_TURN_STATUS, turn, message_id=message_id)
+                    elif loop.time() >= deadline:
+                        raise SlackQueuedTurnExpiredError(
+                            f"Conversation {busy_conversation_id} still had a turn in flight after "
+                            f"{SLACK_QUEUED_TURN_MAX_WAIT_SECONDS:.0f}s."
+                        ) from exc
+                    await _wait_for_conversation_turn_to_end(busy_conversation_id, deadline=deadline)
+                    continue
+                if deadline is not None:
+                    await self._emit_status_best_effort(SLACK_ASSISTANT_WORKING_STATUS, turn, message_id=message_id)
+                yield first_event
+                async for event in stream:
+                    yield event
+                return
+            finally:
+                close_stream = getattr(stream, "aclose", None)
+                if close_stream is not None:
+                    await close_stream()
 
     async def _post_image_placeholder(self, turn: SlackTurn) -> str:
         payload = {
@@ -404,6 +499,50 @@ def _is_regenerate_conflict(exc: BaseException) -> bool:
     revisit this mapping, or it will be silently masked as "already updated".
     """
     return getattr(exc, "status_code", None) == 409
+
+
+def _busy_conversation_id(exc: BaseException) -> str | None:
+    """Return the conversation an admission conflict names as busy, or ``None`` for any other failure.
+
+    ``framework`` cannot import the app's ``ApiError``, so the conflict is read from its exposed ``code`` and
+    ``details``. Both conversation-level conflicts name the busy conversation; a duplicate of this same message
+    names none, because waiting would replay a response that is already being delivered.
+    """
+    if getattr(exc, "code", None) not in _CONVERSATION_BUSY_ERROR_CODES:
+        return None
+    details = getattr(exc, "details", None)
+    if not isinstance(details, Mapping):
+        return None
+    conversation_id = details.get("conversation_id")
+    return conversation_id if isinstance(conversation_id, str) and conversation_id else None
+
+
+async def _wait_for_conversation_turn_to_end(conversation_id: str, *, deadline: float) -> None:
+    """Return once the conversation has no in-flight run, or at ``deadline``.
+
+    Run admission, heartbeats, finalization and orphan reaping all wake the conversation after their commits, so
+    the durable run row is rechecked on each wake. A competing turn still being admitted has no run yet; the wait
+    then gives it a moment to create one before the caller resubmits.
+    """
+    loop = asyncio.get_running_loop()
+    saw_active_run = False
+    while True:
+        cursor = await capture_conversation_stream_wake_cursor(conversation_id)
+        runs = await ConversationService.list_runs(
+            conversation_id, statuses=tuple(CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES), limit=1
+        )
+        run_active = bool(runs) and await ConversationService.reap_orphaned_run(runs[0]) is None
+        if not run_active and saw_active_run:
+            return
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            return
+        timeout = _BUSY_CONVERSATION_RECHECK_SECONDS if run_active else _BUSY_CONVERSATION_ADMISSION_SETTLE_SECONDS
+        with contextlib.suppress(asyncio.TimeoutError):
+            await wait_for_conversation_stream_change(cursor, timeout_seconds=min(timeout, remaining))
+        if not run_active:
+            return
+        saw_active_run = True
 
 
 async def _finalize_stream_best_effort(sink: SlackStreamSink, turn: SlackTurn, *, message_id: str) -> None:
