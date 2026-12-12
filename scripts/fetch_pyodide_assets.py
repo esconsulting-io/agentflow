@@ -1,10 +1,12 @@
-"""Download the pinned Pyodide runtime and wheels listed in ``sandbox/pyodide/assets.json`` into a directory.
+"""Assemble the pinned Pyodide assets listed in ``sandbox/pyodide/assets.json`` into a directory.
 
 Usage: ``python -I scripts/fetch_pyodide_assets.py <destination>``
 
-Every downloaded byte is checked against the manifest's sha256 before it is written. An existing destination that
-already holds exactly the manifest's files with matching digests is left untouched; any other existing destination
-is an error. The script uses only the standard library so it runs in a bare Docker build stage.
+Runtime files are extracted from the Pyodide npm archive, which is downloaded. Package wheels are copied from
+``sandbox/pyodide/packages/``, which ships in the source tree and the Core wheel. Every byte is checked against the
+manifest's sha256 before it is written. An existing destination that already holds exactly the manifest's files with
+matching digests is left untouched; any other existing destination is an error. The script uses only the standard
+library so it runs in a bare Docker build stage.
 """
 
 from __future__ import annotations
@@ -19,7 +21,8 @@ import tarfile
 import tempfile
 import urllib.request
 
-MANIFEST_PATH = Path(__file__).resolve().parent.parent / "sandbox" / "pyodide" / "assets.json"
+PYODIDE_SOURCE_DIR = Path(__file__).resolve().parent.parent / "sandbox" / "pyodide"
+MANIFEST_PATH = PYODIDE_SOURCE_DIR / "assets.json"
 DOWNLOAD_TIMEOUT_SECONDS = 120
 
 
@@ -35,6 +38,15 @@ def _download(url: str, expected_sha256: str) -> bytes:
     actual = _sha256(data)
     if actual != expected_sha256:
         raise SystemExit(f"Checksum mismatch for {url}: expected {expected_sha256}, got {actual}")
+    return data
+
+
+def _read_vendored(relative_path: str, expected_sha256: str) -> bytes:
+    path = PYODIDE_SOURCE_DIR / relative_path
+    data = path.read_bytes()
+    actual = _sha256(data)
+    if actual != expected_sha256:
+        raise SystemExit(f"Checksum mismatch for {path}: expected {expected_sha256}, got {actual}")
     return data
 
 
@@ -70,7 +82,7 @@ def fetch(destination: Path) -> None:
                     if actual != spec["sha256"]:
                         raise SystemExit(f"Checksum mismatch for {name}: expected {spec['sha256']}, got {actual}")
                 else:
-                    data = _download(spec["url"], spec["sha256"])
+                    data = _read_vendored(spec["vendored_path"], spec["sha256"])
                 (staging / name).write_bytes(data)
         staging.chmod(0o755)
         staging.rename(destination)
