@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 import pytest
 
+from agents.eval_improver_agent import EVAL_IMPROVER_AGENT_ID
 from app import agent_start_service
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import agent_context, agents as agents_endpoint, skills as skills_endpoint
@@ -90,6 +91,52 @@ async def test_context_is_the_system_prompt_and_tools_a_turn_sends(improver):  #
     assert conversation_blocks and all(block["varies"] == "request" for block in conversation_blocks)
     assert context["model"]["llm"]["model"] == "openai/gpt-5.4-mini"
     assert context["revisions"]["agent"] >= 1 and context["revisions"]["prompt_config"] >= 1
+
+
+async def test_the_improver_receives_exactly_its_tools_and_prompt_blocks(improver):  # noqa: F811
+    """Fails if a tool or prompt block reaches the eval improver's turn, or leaves it, without changing this list."""
+    async with api(improver) as client:
+        response = await client.get(f"{API_PREFIX}/agents/{EVAL_IMPROVER_AGENT_ID}/context")
+    assert response.status_code == 200, response.text
+    context = response.json()
+
+    assert sorted(tool["name"] for tool in context["tools"]) == [
+        "agentflow_get",
+        "agentflow_get_table",
+        "apply_configuration",
+        "get_cached_result",
+        "get_current_time",
+        "get_mention_context",
+        "launch_eval_run",
+        "load_artifact_spec",
+        "message_agent",
+        "python_analysis",
+        "read_artifact",
+        "read_conversation",
+        "rollback_configuration",
+        "search_current_conversation",
+        "update_artifact",
+        "wait_for_eval_run",
+    ]
+    assert [block["name"] for block in context["prompt"]["blocks"]] == [
+        "soul",
+        "eval_improver_role",
+        "role",
+        "constitution",
+        "execution_protocol",
+        "communication",
+        "answer_format",
+        "data_provenance",
+        "tool_guidance",
+        "cached_results",
+        "mentions",
+        "ui_core",
+        "direct_invocation",
+        "available_artifacts",
+        "current_user",
+        "eval_improver_routes",
+        "response_preferences",
+    ]
 
 
 async def test_available_lists_what_the_agent_lacks_and_the_caller_can_use(improver):  # noqa: F811

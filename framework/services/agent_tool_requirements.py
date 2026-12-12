@@ -35,6 +35,7 @@ from framework.tools.catalog import (
     BASELINE_TOOL_LABELS,
     MCP_RESOURCE_TOOL_NAMES,
     SKILL_LOADER_TOOL_NAME,
+    baseline_tool_exclusions_view,
 )
 from framework.utils.db_session import session_scope
 
@@ -191,7 +192,7 @@ async def get_agent_tool_requirements(
     rows = await session.execute(
         text("""
             WITH RECURSIVE targets AS (
-                SELECT id FROM agents
+                SELECT id, name AS agent_name FROM agents
                 WHERE (CAST(:agent_ids AS text[]) IS NULL AND archived_at IS NULL)
                    OR id = ANY(CAST(:agent_ids AS text[]))
             ), dependencies AS (
@@ -228,6 +229,11 @@ async def get_agent_tool_requirements(
             ), agent_requirements AS (
                 SELECT a.id AS agent_id, baseline.name, baseline.reason
                 FROM targets a CROSS JOIN jsonb_to_recordset(CAST(:baseline AS jsonb)) baseline(name text, reason text)
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM jsonb_to_recordset(CAST(:baseline_exclusions AS jsonb))
+                        AS excluded(agent_name text, tool text)
+                    WHERE excluded.agent_name = a.agent_name AND excluded.tool = baseline.name
+                )
                 UNION ALL
                 SELECT a.id, name, 'Knowledge bases'
                 FROM targets a CROSS JOIN unnest(CAST(:kb_tools AS text[])) required(name)
@@ -288,6 +294,13 @@ async def get_agent_tool_requirements(
                     {"name": name, "reason": reason}
                     for name, reasons in BASELINE_TOOL_LABELS.items()
                     for reason in reasons
+                ]
+            ),
+            "baseline_exclusions": json.dumps(
+                [
+                    {"agent_name": agent_name, "tool": tool_name}
+                    for agent_name, excluded in baseline_tool_exclusions_view.get().items()
+                    for tool_name in sorted(excluded)
                 ]
             ),
             "edited_skill": proposed_skill_tools[0] if proposed_skill_tools is not None else None,

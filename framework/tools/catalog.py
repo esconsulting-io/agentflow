@@ -1,9 +1,11 @@
 """Canonical tool catalog classification and new-agent defaults."""
 
+from collections.abc import Mapping
 from typing import Literal, cast
 
 from framework.goals import GOAL_STATE_TOOL_NAMES
 from framework.knowledge.kb_capabilities import KB_CAPABILITY_TOOL_NAMES
+from framework.utils.startup_slot import StartupSlot
 
 ToolSource = Literal["system", "mcp_server", "toolkit", "custom"]
 
@@ -71,6 +73,13 @@ BASELINE_TOOL_LABELS: dict[str, tuple[str, ...]] = {
     "read_attachment": ("Attachments",),
     "get_mention_context": ("Mentions",),
 }
+# Baseline tools an agent's tool defaults may withhold through ``excluded_baseline_tool_names``.
+# Every agent keeps ``get_cached_result``: a tool result trimmed to the context budget is paged back through it.
+EXCLUDABLE_BASELINE_TOOL_NAMES = frozenset(BASELINE_TOOL_LABELS) - {"get_cached_result"}
+# Withheld baseline tools by agent name: the contribution registry's read view, refreshed on every change to it.
+baseline_tool_exclusions_view: StartupSlot[Mapping[str, frozenset[str]]] = StartupSlot(
+    missing="Baseline tool exclusions are read before the extension contribution registry is created"
+)
 
 # Tools another tool cannot work without. ``resource_dependencies.tool_companions``
 # adds ``load_skill`` for every tool that declares ``@tool(required_skills=...)``.

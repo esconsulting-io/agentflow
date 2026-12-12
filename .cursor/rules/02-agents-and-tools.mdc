@@ -461,7 +461,8 @@ includes its output, and selecting an output supplies its tools.
 
 The same graph drives:
 - **Convergence** — `framework/services/agent_tool_requirements.py::sync_agent_tool_requirements` grants every
-  capability-required tool (baseline conversation/attachment/mention tools, sub-agent controls for parents,
+  capability-required tool (baseline conversation/attachment/mention tools, less any an agent's tool defaults
+  withhold through `excluded_baseline_tool_names`; sub-agent controls for parents,
   `message_agent` for collaboration, KB tools for assigned available KBs, loaders, MCP resource readers, graph closures)
   as `system_default` rows marked `_managed_by_tool_requirement` with `_required_by` reasons, restoring an earlier
   user opt-out once the last requirement goes. Derived skills and artifacts are never persisted; only independent

@@ -10,7 +10,8 @@ Internal execution agents with narrower contracts declare their exact tools inst
 
 Capability-required tools are not listed here: the resource dependency graph
 (``framework/services/agent_tool_requirements.py``) grants baseline conversation,
-attachment and mention tools to every agent, sub-agent controls to parents,
+attachment and mention tools to every agent except those
+``SYSTEM_AGENT_BASELINE_TOOL_EXCLUSIONS`` withholds, sub-agent controls to parents,
 ``message_agent`` to collaborating agents, KB/skill/artifact loaders to their consumers,
 ``create_artifact`` to holders of a capability that needs an artifact id mid-turn,
 and goal runtime tools to active goal runs.
@@ -112,10 +113,28 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
 }
 
 
+# Baseline tools a bundled agent never uses, withheld so their schemas do not ride along on every turn.
+# The eval improver reads evaluation data through the API and takes no file uploads or past-chat recall.
+SYSTEM_AGENT_BASELINE_TOOL_EXCLUSIONS: dict[str, frozenset[str]] = {
+    "EvalImproverAgent": frozenset(
+        {
+            "read_attachment",
+            "search_attachment_text",
+            "search_attachments",
+            "search_past_conversations",
+        }
+    ),
+}
+
+
 def register_system_agent_tool_defaults() -> None:
     """Contribute this package's assignments through the shared composition registry."""
     for agent_name, tool_names in SYSTEM_AGENT_TOOL_DEFAULTS.items():
-        extension_contribution_registry.register_agent_tool_defaults(agent_name, tool_names)
+        extension_contribution_registry.register_agent_tool_defaults(
+            agent_name,
+            tool_names,
+            excluded_baseline_tool_names=SYSTEM_AGENT_BASELINE_TOOL_EXCLUSIONS.get(agent_name, frozenset()),
+        )
 
 
 def get_system_agent_tool_defaults() -> dict[str, frozenset[str]]:

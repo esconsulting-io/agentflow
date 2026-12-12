@@ -36,6 +36,7 @@ from framework.llm.model_registry import (
     validate_model_specs,
 )
 from framework.security.redaction import redact_text
+from framework.tools.catalog import EXCLUDABLE_BASELINE_TOOL_NAMES, baseline_tool_exclusions_view
 from framework.utils.validation import is_exact_str
 
 ExtensionReadinessCheck = Callable[[], None]
@@ -187,6 +188,7 @@ class ExtensionContributionState:
 
     resource_policies: dict[tuple[str, str], ResourcePolicyContribution] = field(default_factory=dict)
     agent_tool_defaults: dict[str, frozenset[str]] = field(default_factory=dict)
+    agent_baseline_tool_exclusions: dict[str, frozenset[str]] = field(default_factory=dict)
     agent_artifact_defaults: dict[str, frozenset[str]] = field(default_factory=dict)
     agent_relationship_defaults: dict[str, frozenset[str]] = field(default_factory=dict)
     agent_relationship_exclusions: dict[str, frozenset[str]] = field(default_factory=dict)
@@ -262,6 +264,7 @@ class ExtensionContributionRegistry:
         self._disabled_runtime_tools = frozenset(
             name for policy in self._state.tool_runtime_policies.values() for name in policy.disabled_tools
         )
+        baseline_tool_exclusions_view.set(MappingProxyType(dict(self._state.agent_baseline_tool_exclusions)))
 
     def register_resource_policy(
         self,
@@ -538,16 +541,41 @@ class ExtensionContributionRegistry:
                     f"platform model replacement targets must be tool-capable chat models: {invalid_targets}"
                 )
 
-    def register_agent_tool_defaults(self, agent_name: str, tool_names: Iterable[str]) -> None:
+    def register_agent_tool_defaults(
+        self,
+        agent_name: str,
+        tool_names: Iterable[str],
+        *,
+        excluded_baseline_tool_names: Iterable[str] = (),
+    ) -> None:
+        """Add default tools for ``agent_name`` and withhold baseline tools it is not granted.
+
+        ``excluded_baseline_tool_names`` names ``EXCLUDABLE_BASELINE_TOOL_NAMES`` that capability convergence does
+        not grant this agent; a tenant can still assign one explicitly.
+        """
         if not is_exact_str(agent_name):
             raise ExtensionContributionError("agent_name must be a non-empty exact AgentFlow agent name")
         additions = frozenset(_exact_names("tool_names", tool_names, _SNAKE_NAME_RE.fullmatch, _TOOL_NAMES))
-        if not additions:
-            raise ExtensionContributionError("tool_names must not be empty")
-        with self._lock:
-            self._state.agent_tool_defaults[agent_name] = (
-                self._state.agent_tool_defaults.get(agent_name, frozenset()) | additions
+        exclusions = frozenset(
+            _exact_names(
+                "excluded_baseline_tool_names",
+                excluded_baseline_tool_names,
+                EXCLUDABLE_BASELINE_TOOL_NAMES.__contains__,
+                "excludable baseline tool names",
             )
+        )
+        if not additions and not exclusions:
+            raise ExtensionContributionError("tool_names and excluded_baseline_tool_names must not both be empty")
+        with self._lock:
+            if additions:
+                self._state.agent_tool_defaults[agent_name] = (
+                    self._state.agent_tool_defaults.get(agent_name, frozenset()) | additions
+                )
+            if exclusions:
+                self._state.agent_baseline_tool_exclusions[agent_name] = (
+                    self._state.agent_baseline_tool_exclusions.get(agent_name, frozenset()) | exclusions
+                )
+                self._refresh_read_views()
 
     def register_agent_relationship_defaults(
         self,
