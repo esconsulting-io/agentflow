@@ -202,7 +202,6 @@ from framework.logging import runtime_events
 from framework.memory.sleep_time import schedule_memory_creation
 from framework.models.approval_models import ApprovalConfig
 from framework.models.memory_policy import effective_memory_policy
-from framework.observability.request_debug import request_debug_capture
 from framework.observability.tracing import tag_span
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.db_blocks import (
@@ -2971,13 +2970,8 @@ async def execute_agent_chat(
         root_agent_switch_requested = (
             not is_new_conversation and allow_root_agent_switch and previous_agent_id != agent_db_id
         )
-        # Detailed debug capture (phase-trace rows + durable LLM request
-        # snapshots) is opt-in: only when the request explicitly asks for it.
-        # The same effective flag propagates to
-        # the snapshot recorder at the LLM choke point via the request-scoped
-        # contextvar, which the detached run + sub-agent tasks inherit.
+        # Phase-trace rows are opt-in: only when the request explicitly asks for them.
         persist_trace_phases = request.debug
-        request_debug_capture.set(persist_trace_phases)
         tag_span("conversation_id", conversation_id)
         if request.retry_failed_turn:
             # Retry compares the explicit input and principal, and carries the original receipt forward.

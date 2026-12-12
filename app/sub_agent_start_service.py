@@ -88,7 +88,6 @@ from framework.execution.scoped_runtime import (
     runtime_resource_decisions,
 )
 from framework.guardrails.prompt_block import prepare_prompt_guardrails
-from framework.observability.request_debug import request_debug_capture
 from framework.observability.tracing import tag_span
 from framework.services import agent_chat_runtime
 from framework.services.agent_relationship_authority_service import (
@@ -273,10 +272,8 @@ async def start_sub_agent(
             parent_agent_id=parent_agent_db_id,
         )
         conversation_id = conversation.id
-        # The explicit debug flag gates phase rows and LLM request snapshots via
-        # the inherited request-scoped contextvar.
+        # Phase-trace rows are opt-in: only when the request explicitly asks for them.
         persist_trace_phases = request.debug
-        request_debug_capture.set(persist_trace_phases)
         tag_span("conversation_id", conversation_id)
 
         if not is_new_conversation and not request.regenerate_after_user_part_id:

@@ -29,6 +29,7 @@ from framework.budget import tenant_budget_context
 from framework.context_usage import (
     CONTEXT_USAGE_DETAIL_METRIC_KEY,
     CONTEXT_USAGE_SUMMARY_METRIC_KEY,
+    DEBUG_CAPTURE_METRIC_KEY,
     build_context_usage_snapshot,
 )
 from framework.conversation_visibility import ConversationReadVisibility
@@ -64,7 +65,6 @@ from framework.goals.models import (
     GoalRunStatus,
     GoalSnapshot,
 )
-from framework.observability.request_debug import DEBUG_CAPTURE_METRIC_KEY
 from framework.services import conversation_service
 from framework.services.agent_lab_conversations import (
     AGENT_LAB_CANDIDATE_ID_KEY,

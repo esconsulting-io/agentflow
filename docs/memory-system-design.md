@@ -75,9 +75,12 @@ The runtime rule should therefore be:
 This gives the desired split: old calls remain traceable, while future calls do
 not inherit a stale conversation-pinned memory block.
 
-`framework/services/llm_request_snapshot_service.py` now captures every enabled
-model call, including delegated calls. It stores the exact redacted provider
-request in a content-addressed blob alongside the system/developer and tool blobs.
+`framework/services/llm_request_snapshot_service.py` captures every tenant-scoped
+chat-completion and Responses API dispatch made inside a root turn or claimed job
+(or with no conversation), including delegated calls; conversation-bound calls made
+outside any turn (title generation, topic labelling) record only their usage event.
+It stores the exact redacted provider request in a content-addressed blob alongside
+the system/developer and tool blobs.
 The debug read path also supports older rows containing inline requests. Migration 0386 adds the
 nullable provider-blob reference and builds its retention index concurrently. Deploy the schema before
 upgrading workers. During a mixed-version rollout, older debug readers can omit the new blob from

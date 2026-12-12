@@ -69,7 +69,6 @@ from framework.execution.scoped_runtime import (
 from framework.extensions.tool_runtime_policy import require_tool_runtime_enabled
 from framework.models.executable import Event, EventType
 from framework.models.memory_policy import MEMORY_TOOL_NAMES, MemoryPolicy, effective_memory_policy
-from framework.observability.request_debug import request_debug_capture
 from framework.security.redaction import exception_log_data
 from framework.services import agent_chat_runtime
 from framework.services.agent_tool_assignment_service import (
@@ -560,10 +559,8 @@ async def run_tool_directly(
             ).conversation
             await require_agent_lab_dispatch(conversation, None, agent_id=agent_scope_id, kind="tool")
             conversation_id = conversation.id
-            # The same explicit debug flag gates phase rows and LLM request
-            # snapshots via the request-scoped contextvar the run task inherits.
+            # Phase-trace rows are opt-in: only when the request explicitly asks for them.
             persist_trace_phases = request.debug
-            request_debug_capture.set(persist_trace_phases)
             lifecycle.runtime_call_id = build_call_id("tool")
             await ensure_runtime_call_id_available(lifecycle.runtime_call_id)
 

@@ -124,6 +124,7 @@ from framework.citations.egress import expand_visible_citation_parts
 from framework.context.tool_context import get_knowledge_base_scope
 from framework.context_usage import (
     CONTEXT_USAGE_PRIVACY_SCAN_VERSION,
+    DEBUG_CAPTURE_METRIC_KEY,
     context_usage_detail_from_metrics,
     context_usage_value_contains_sensitive_data,
     public_context_usage_from_metrics,
@@ -202,7 +203,6 @@ from framework.models.approval_models import ApprovalTimelineState
 from framework.models.child_notice import CHILD_NOTICE_RESULT_KEY
 from framework.models.legacy_paging import DeprecatedOffset
 from framework.models.saved_agent_definition import SavedAgentDefinition
-from framework.observability.request_debug import DEBUG_CAPTURE_METRIC_KEY
 from framework.observability.tracing import tag_span
 from framework.security.redaction import redact_text, redact_value
 from framework.services.access_control_service import verify_conversation_access

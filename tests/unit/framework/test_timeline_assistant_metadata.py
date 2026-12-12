@@ -4,7 +4,7 @@ import pytest
 
 from framework.billing import assistant_metadata
 from framework.billing.assistant_metadata import build_assistant_metadata
-from framework.observability.request_debug import DEBUG_CAPTURE_METRIC_KEY
+from framework.context_usage import DEBUG_CAPTURE_METRIC_KEY
 from framework.services import timeline_service
 from framework.services.timeline_service import _terminal_outcome_metadata
 

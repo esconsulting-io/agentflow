@@ -22,7 +22,7 @@ from framework.billing.execution_charges import canonical_decimal
 from framework.budget.context import BudgetContext
 from framework.cancellation import OperationCancelled, deregister_call, register_call
 from framework.context.tool_context import get_tenant_id, get_user_id
-from framework.context_usage import PRIVATE_CONTEXT_USAGE_METRIC_KEYS
+from framework.context_usage import DEBUG_CAPTURE_METRIC_KEY, PRIVATE_CONTEXT_USAGE_METRIC_KEYS
 from framework.exceptions import FrameworkError
 from framework.execution.approval_dispatch import ApprovalDispatchParked
 from framework.execution.background_turn_priority import BackgroundTurnDeferred
@@ -49,7 +49,6 @@ from framework.models.executable_run_steps import (
     record_execution_metrics,
 )
 from framework.models.saved_agent_definition import SavedAgentDefinition
-from framework.observability.request_debug import DEBUG_CAPTURE_METRIC_KEY
 from framework.security.redaction import redact_text, redact_value
 from framework.services import execution_service, outbox_service
 from framework.services.agent_chat_error_classifier import (

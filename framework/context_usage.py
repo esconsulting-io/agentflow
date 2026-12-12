@@ -19,6 +19,9 @@ from framework.security.redaction import exception_log_data, is_sensitive_key, r
 
 logger = get_logger()
 
+# Marks a call whose turn opted into debug capture (``debug=true`` -> ``persist_trace_phases``). It gates the private
+# context-usage detail read for non-Agent-Lab conversations and is surfaced as assistant metadata.
+DEBUG_CAPTURE_METRIC_KEY = "debug_capture"
 CONTEXT_USAGE_SUMMARY_METRIC_KEY = "primary_context_usage_summary"
 CONTEXT_USAGE_DETAIL_METRIC_KEY = "primary_context_usage_detail"
 CONTEXT_USAGE_PRIVACY_SCAN_VERSION = 1

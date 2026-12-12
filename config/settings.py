@@ -408,10 +408,13 @@ MCP_TOOL_PROJECTION_REFRESH_BATCH_SIZE = _positive_int_env("MCP_TOOL_PROJECTION_
 MCP_TOOL_PROJECTION_REFRESH_CONCURRENCY = _positive_int_env("MCP_TOOL_PROJECTION_REFRESH_CONCURRENCY", "8")
 
 # ============ LLM REQUEST SNAPSHOTS ============
-# Durable capture of the assembled request input (system/developer prefix,
-# serialized tool schema, and the provider request) for every LLM call, enqueued
-# via the same outbox path as the usage event. Default ON; set to false to disable
-# capture entirely.
+# Durable capture of the assembled request input (system/developer prefix, serialized
+# tool schema, message array, and the provider request) for each chat-completion and
+# Responses API dispatch, enqueued via the same outbox path as the usage event.
+# Capture is independent of a request's ``debug`` flag and covers root and delegated
+# calls. Not captured: calls with no tenant, and conversation-bound calls made
+# outside a root turn or claimed job (title generation, topic labelling), which
+# record only their usage event. Default ON; set to false to disable capture entirely.
 LLM_REQUEST_SNAPSHOT_ENABLED = _env_bool("LLM_REQUEST_SNAPSHOT_ENABLED", default=True)
 
 # The llm_request_snapshot_reaper scheduled job deletes snapshot rows older than

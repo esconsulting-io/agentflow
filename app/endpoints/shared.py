@@ -981,10 +981,9 @@ class BaseAgentRequest(AgentRuntimeOverrides):
     # Execution control
     stream: bool = True
     verbose: bool = False
-    # Opt into detailed debug capture for this turn: phase-trace rows and durable
-    # LLM request snapshots (as-sent system prompt + tool schema + params). Off by
-    # default so normal traffic persists no debug telemetry; the trace-view
-    # endpoints only have data for debug turns.
+    # Opt into detailed debug capture for this turn: phase-trace rows and the
+    # ``debug_capture`` marker that exposes context-usage detail. Off by default.
+    # LLM request snapshots are independent of this flag (``LLM_REQUEST_SNAPSHOT_ENABLED``).
     debug: StrictBool = False
 
     # Selector changes applied by this turn. These are persisted as durable,
@@ -1283,9 +1282,9 @@ class ToolCallRequest(BaseModel):
     automated: bool | None = None
     tool_approval_policies: ToolApprovalPoliciesRequest | None = None
     stream: bool = True
-    # Opt into detailed debug capture for this turn: phase-trace rows and durable
-    # LLM request snapshots. Off by default so normal direct-tool traffic
-    # persists no debug telemetry.
+    # Opt into detailed debug capture for this turn: phase-trace rows and the
+    # ``debug_capture`` marker. Off by default. LLM request snapshots are
+    # independent of this flag (``LLM_REQUEST_SNAPSHOT_ENABLED``).
     debug: StrictBool = False
 
     @field_validator("conversation_id", "message_id", "idempotency_key")
