@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import * as sdk from "@useagentflow/sdk";
+import * as sdk from "@es-agentflow/sdk";
 
 const fixture = JSON.parse(
   readFileSync(new URL("./wire.json", import.meta.url))

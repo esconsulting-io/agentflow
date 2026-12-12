@@ -26,7 +26,7 @@ py_version=$("$core_python" -c 'import tomllib; print(tomllib.load(open("package
 cp "$repo"/scripts/sdk/tests/{wire.mjs,wire.py,wire.json,run-events.mts} "$stage/"
 cd "$stage"
 echo '{"private":true}' > package.json
-npm install --ignore-scripts --no-audit --no-fund "$artifacts/useagentflow-sdk-$sdk_version.tgz"
+npm install --ignore-scripts --no-audit --no-fund "$artifacts/es-agentflow-sdk-$sdk_version.tgz"
 uv venv --python 3.11 .venv
 uv pip install --python .venv/bin/python "$artifacts/agentflow-$py_version-py3-none-any.whl"
 "$repo/node_modules/.bin/tsc" --ignoreConfig --noEmit --strict --skipLibCheck --target es2022 --module nodenext run-events.mts
@@ -34,7 +34,7 @@ node wire.mjs
 .venv/bin/python wire.py
 node --input-type=module >"$stage/typescript-result" <<'JS'
 import assert from "node:assert/strict";
-import {createClient, listAvailableModelsApiV1ModelsGet} from "@useagentflow/sdk";
+import {createClient, listAvailableModelsApiV1ModelsGet} from "@es-agentflow/sdk";
 const client = createClient({baseUrl: process.env.SDK_TEST_ENDPOINT});
 const {data} = await listAvailableModelsApiV1ModelsGet({client, query: {scope: "catalog", limit: 1}, throwOnError: true});
 assert.equal(data.length, 1);

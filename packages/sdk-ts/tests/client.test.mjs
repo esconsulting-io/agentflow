@@ -8,7 +8,7 @@ import {
   createClient,
   streamChatWithAgentApiV1AgentsAgentIdChatPost,
   UserBearer,
-} from "@useagentflow/sdk";
+} from "@es-agentflow/sdk";
 
 test(
   "refreshes before the first chat event, aborts the stream, and cancels the run",

@@ -35,7 +35,7 @@ function prepareNpm(dir, files, deps = {}) {
   return { version: manifest.version, changed, inputs };
 }
 const sdk = prepareNpm("packages/sdk-ts", ["packages/sdk-ts", ...npmInputs]);
-const cli = prepareNpm("cli", ["cli", ...sdk.inputs], { "@useagentflow/sdk": sdk.version });
+const cli = prepareNpm("cli", ["cli", ...sdk.inputs], { "@es-agentflow/sdk": sdk.version });
 
 const pyFile = "packages/sdk-python/pyproject.toml";
 const pyProject = readFileSync(pyFile, "utf8");

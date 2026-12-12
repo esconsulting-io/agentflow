@@ -1,8 +1,8 @@
 # AgentFlow CLI
 
-Install the CLI built from Core with `npm install --global @useagentflow/cli@core` from public npm after the first release. Run `agentflow --version` to see the installed CLI version. Earlier releases of the npm and Python SDKs also install an executable named `agentflow`. To use the standalone CLI alongside them, install it in an empty project and run `npm exec -- agentflow --version` there.
+Install the CLI built from Core with `npm install --global @es-agentflow/cli@core` from public npm after the first release. Run `agentflow --version` to see the installed CLI version. Earlier releases of the npm and Python SDKs also install an executable named `agentflow`. To use the standalone CLI alongside them, install it in an empty project and run `npm exec -- agentflow --version` there.
 
-If you previously installed from GitHub Packages, check your project and user `.npmrc` for an `@useagentflow:registry` override. Once all scoped dependencies in that project are available on npm, remove the override, reinstall the packages, and commit the updated lockfile.
+Existing projects can keep their `@useagentflow:registry` mapping for legacy GitHub Packages while installing `@es-agentflow/cli` from public npm.
 
 ## Change and try a command
 

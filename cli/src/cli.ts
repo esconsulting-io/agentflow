@@ -33,7 +33,7 @@ import {
   M2MClientCredentials,
   UserBearer,
   loadProfile,
-} from "@useagentflow/sdk";
+} from "@es-agentflow/sdk";
 
 function asRecord(value: unknown, label: string): Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {

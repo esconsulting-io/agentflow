@@ -13,7 +13,7 @@ for (const [name, value] of Object.entries({ SDK_TEST_ENDPOINT, SDK_TEST_TOKEN, 
 const url = new URL(SDK_TEST_ENDPOINT);
 assert.equal(url.protocol, "https:", "The deployment must use HTTPS");
 const home = await mkdtemp(path.join(tmpdir(), "agentflow-deployment-"));
-const binary = path.resolve("node_modules/@useagentflow/cli/dist/cli.js");
+const binary = path.resolve("node_modules/@es-agentflow/cli/dist/cli.js");
 const exec = promisify(execFile);
 const run = (...args) => exec(process.execPath, [binary, ...args], {
   env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home, NO_COLOR: "1" },

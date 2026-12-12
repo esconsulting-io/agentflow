@@ -435,7 +435,7 @@ Pause or resume the daily rc with the repository variable `DAILY_RC_ENABLED`, an
 | D1 | How `alpha/shared` becomes `main` | **Agreed 2026-11-30 (Tobi, Alec):** swap now (stage 0): archive tag on old `main`, rename both branches; e2e tests are built on the new `main` | Reversible, keeps history, GitHub retargets PRs | Admin + heads-up to PR authors; Justin approved breaking changes to `main` for Xplor |
 | D2 | First non-alpha version | `0.3.0` via `0.3.0rcN` | Continues today's numbers; `0.x` because the extension surface is not yet a contract | Release owner sign-off |
 | D3 | Squash the migration baseline | No, not before 1.0 | Every consumer upgrades along the chain | Confirm |
-| D4 | PyPI / npm names and scopes | Keep `agentflow-backend` (free on PyPI; `agentflow` is taken). npm `@useagentflow` exists on npmjs; ownership unknown | No consumer churn | Who owns `@useagentflow` on npmjs; whether to rename before 1.0 |
+| D4 | PyPI / npm names and scopes | Keep `agentflow-backend` (free on PyPI; `agentflow` is taken). public npm clients use `@es-agentflow` | No consumer churn | Legacy GitHub Packages use `@useagentflow` |
 | D5 | Cadence and release owner | **Decided 2026-12-02:** owner Tobi (Ghvstcode), backup Alec; cadence per section 4 | Matches consumer adoption speed | — |
 | D6 | ES dev auto-deploy from `main` | **Decided 2026-12-02:** remove the dispatch; Honeycomb does not need it | It cannot succeed under agentflow-infra's composition rule | — |
 | D7 | Private pre-releases | Private GitHub Releases on the same line | One line, no second branch | Confirm |

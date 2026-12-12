@@ -95,7 +95,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm exec --offline -- agentflow --version
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $env:AGENTFLOW_TEST_CLI = (Resolve-Path node_modules/@useagentflow/cli/dist/cli.js).Path
+          $env:AGENTFLOW_TEST_CLI = (Resolve-Path node_modules/@es-agentflow/cli/dist/cli.js).Path
           node --test $tests
 
   deployed-cli:

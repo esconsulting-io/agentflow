@@ -18,7 +18,7 @@ Run `make sdk-gen`. Core's exporter loads the bare application, selects public v
 
 ## Migrating consumers
 
-The opt-in Core SDKs expose generated operations directly. TypeScript imports operations from `@useagentflow/sdk`. Python imports `Client` or `AsyncClient` from `agentflow`. For the command-line executable install `@useagentflow/cli`. The previous packages remain available during migration. Applications moving to Core must update their imports and method calls. See each SDK README for streaming and credential examples.
+The opt-in Core SDKs expose generated operations directly. TypeScript imports operations from `@es-agentflow/sdk`. Python imports `Client` or `AsyncClient` from `agentflow`. For the command-line executable install `@es-agentflow/cli`. The previous packages remain available during migration. Applications moving to Core must update their imports and method calls. See each SDK README for streaming and credential examples.
 
 Run `make sdk-core-test` after `make sync cli-setup` to build and install the npm tarball and Python wheel in a clean directory. Both SDKs call the same loopback Core model catalog and submit a shared multipart file preview with JSON, streaming, and validation-error cases. This uses Core’s development identity and requires no model provider or database. The CLI fixture suite also exercises a streamed turn, interrupt, existing bearer profile, and logout.
 
@@ -32,7 +32,7 @@ Pull requests produce downloadable artifacts. On main, publishing is opt-in thro
 
 ### Set up public npm
 
-1. Verify that a maintainer with two-factor authentication can publish under the **useagentflow** organization on npmjs.com. The GitHub organization and npm scope are managed independently.
+1. Verify that a maintainer with two-factor authentication can publish under the **es-agentflow** organization on npmjs.com. The GitHub organization and npm scope are managed independently.
 2. When ready for the first public release, check each package in the npm organization. For a new package, an authorized maintainer can publish its tested tarball from the main workflow artifact using `npm publish ./<archive>.tgz --registry=https://registry.npmjs.org --access public --tag core`. Publish the SDK first, then the CLI from the same artifact. If the package already exists, use its settings to configure the publisher directly.
 3. In each package's **Settings → Trusted publishing**, choose **GitHub Actions**. Enter owner `esconsulting-io`, repository `agentflow`, workflow filename `client-packages.yml`, and environment `client-packages`. Allow direct `npm publish`. Create the trust configuration close to the following CI release. npm requires its first successful trusted publish within two days. [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/)
 

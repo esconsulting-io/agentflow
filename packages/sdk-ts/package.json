@@ -1,5 +1,5 @@
 {
-  "name": "@useagentflow/sdk",
+  "name": "@es-agentflow/sdk",
   "version": "2.2.40",
   "description": "TypeScript client for the AgentFlow tenant API.",
   "license": "LicenseRef-Proprietary",

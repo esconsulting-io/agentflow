@@ -9,11 +9,11 @@ for component in sdk cli; do
   changed=$(node -p "require('./release.json').packages.$component.changed")
   [[ "$changed" = true ]] || continue
   [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]] || exit 2
-  pkg="@useagentflow/$component"
-  archive="useagentflow-$component-$version.tgz"
+  pkg="@es-agentflow/$component"
+  archive="es-agentflow-$component-$version.tgz"
   if [[ "$component" = cli ]]; then
     sdk_version=$(node -p "require('./release.json').packages.sdk.version")
-    npm view "@useagentflow/sdk@$sdk_version" dist.integrity --registry=https://registry.npmjs.org | grep -q '^sha'
+    npm view "@es-agentflow/sdk@$sdk_version" dist.integrity --registry=https://registry.npmjs.org | grep -q '^sha'
   fi
   # An existing version is a successful retry only when its content is identical.
   if integrity=$(npm view "$pkg@$version" dist.integrity --registry=https://registry.npmjs.org 2>"$lookup") && [[ -n "$integrity" ]]; then

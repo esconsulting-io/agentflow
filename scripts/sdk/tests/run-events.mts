@@ -2,7 +2,7 @@
 import {
   getRunEventsApiV1RunsRunIdEventsGet,
   type RunStreamEvent,
-} from "@useagentflow/sdk";
+} from "@es-agentflow/sdk";
 
 type Stream = Awaited<
   ReturnType<typeof getRunEventsApiV1RunsRunIdEventsGet>

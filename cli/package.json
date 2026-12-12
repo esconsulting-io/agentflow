@@ -1,5 +1,5 @@
 {
-  "name": "@useagentflow/cli",
+  "name": "@es-agentflow/cli",
   "version": "0.0.0",
   "repository": {
     "type": "git",
@@ -21,7 +21,7 @@
     "build": "tsc"
   },
   "dependencies": {
-    "@useagentflow/sdk": "2.2.40",
+    "@es-agentflow/sdk": "2.2.40",
     "commander": "14.0.3",
     "smol-toml": "1.6.1"
   },
