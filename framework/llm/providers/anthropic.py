@@ -344,6 +344,9 @@ class _AnthropicStream:
                 elif delta["type"] == "signature_delta":
                     message.thinking_blocks = [{"type": "thinking", "thinking": "", "signature": delta["signature"]}]
                 elif delta["type"] == "input_json_delta":
+                    if not delta["partial_json"]:
+                        # An argument-less call streams one empty fragment; its start block's input is the arguments.
+                        continue
                     argument_indices.add(event["index"])
                     message.tool_calls = [
                         ToolCall(index=event["index"], function=FunctionCall(arguments=delta["partial_json"]))
