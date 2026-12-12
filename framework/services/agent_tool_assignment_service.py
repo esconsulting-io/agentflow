@@ -13,6 +13,7 @@ if TYPE_CHECKING:
 
 from sqlalchemy import text
 
+from framework.database.proposed_assignments import assignment_text
 from framework.extensions.contributions import extension_contribution_registry
 from framework.services.tool_service import ToolData, ToolService
 from framework.tools.catalog import MCP_SERVER_TOOL_SOURCE, RUN_RESOURCE_TOOL_LABELS
@@ -184,7 +185,7 @@ async def _load_active_agent_tool_rows(
     )
     async with session_scope(db, session) as scoped_session:
         result = await scoped_session.execute(
-            text(f"""
+            assignment_text(f"""
                 SELECT
                     a.id AS agent_id,
                     a.name AS agent_name,

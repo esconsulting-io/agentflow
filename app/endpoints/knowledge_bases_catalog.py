@@ -40,6 +40,7 @@ from framework.services.catalog_agent_associations import AgentRef
 from framework.services.knowledge_base_scope_service import knowledge_base_scope_allows
 
 _AGENT_KB_ADMIN_DETAIL = "Tenant admin permission required to manage agent knowledge base assignments."
+KNOWLEDGE_BASE_ASSIGNMENT_WRITE_GATE = authorize(TENANT_ADMIN, detail=_AGENT_KB_ADMIN_DETAIL)
 
 
 async def _authorize_assignment_read(current_user: AuthenticatedPrincipal, include_unavailable: bool) -> None:
@@ -160,7 +161,7 @@ router.include_router(
             id_type=UUID,
             response_model=KnowledgeBaseSummary,
             authorize_read=_authorize_assignment_read,
-            write_policy=authorize(TENANT_ADMIN, detail=_AGENT_KB_ADMIN_DETAIL),
+            write_policy=KNOWLEDGE_BASE_ASSIGNMENT_WRITE_GATE,
             list_assigned=_list_agent_knowledge_bases,
             assign=_assign_knowledge_base,
             unassign=_unassign_knowledge_base,

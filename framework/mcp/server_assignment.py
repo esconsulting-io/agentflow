@@ -8,6 +8,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.connection import get_database
+from framework.database.proposed_assignments import assignment_text
 from framework.mcp.models import McpServerRecord
 from framework.mcp.service import McpService, McpServiceError, _row_to_server
 from framework.services.agent_tool_requirements import sync_agent_tool_requirements
@@ -40,7 +41,7 @@ async def load_assigned_mcp_server(
     async with session_scope(await get_database(), session) as scoped:
         row = (
             await scoped.execute(
-                text(
+                assignment_text(
                     f"SELECT s.* FROM mcp_servers s JOIN agents a ON a.id = :agent_id "  # noqa: S608  # QRY-5[literal-fragment]: `predicate` is an id-or-name literal (value binds as :server); `_EFFECTIVE_SERVER_ASSIGNMENT` is a module CTE
                     f"WHERE a.archived_at IS NULL AND a.available AND s.available AND {predicate} "
                     f"AND ({_EFFECTIVE_SERVER_ASSIGNMENT})"
@@ -62,7 +63,7 @@ async def list_assigned_mcp_server_ids(
     async with session_scope(await get_database(), session) as scoped:
         rows = (
             await scoped.execute(
-                text(
+                assignment_text(
                     f"SELECT a.id AS agent_id, s.id::text AS server_id FROM agents a CROSS JOIN mcp_servers s "  # noqa: S608  # QRY-5[module-constant]: `_EFFECTIVE_SERVER_ASSIGNMENT` is a module-level CTE
                     f"WHERE a.id = ANY(CAST(:agent_ids AS text[])) AND a.archived_at IS NULL "
                     f"AND a.available AND s.available "

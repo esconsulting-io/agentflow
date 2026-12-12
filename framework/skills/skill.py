@@ -23,6 +23,7 @@ from pydantic import JsonValue
 from sqlalchemy import RowMapping, text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.database.proposed_assignments import assignment_text
 from framework.plugins.contracts import ScopeRef
 from framework.services.catalog_ownership import catalog_owners
 from framework.services.catalog_scope_policy import can_read_catalog_owner
@@ -268,7 +269,7 @@ async def list_skills(
             f"{availability_filter} {name_filter} ORDER BY s.name"
         )
     async with session_scope(db, session) as scoped_session:
-        result = await scoped_session.execute(sa_text(sql), params)
+        result = await scoped_session.execute(assignment_text(sql), params)
         mappings = [row._mapping for row in result.all()]
         owners = await catalog_owners(scoped_session, "skill", [str(mapping["id"]) for mapping in mappings])
 

@@ -319,6 +319,7 @@ class ApplicationEvalImprovement:
             "trials_per_question": request.trials_per_question,
             "source": None if source is None else {"run_id": source.id, "name": source.name},
             "question_set_names": await question_set_names(question_set_ids),
+            "tools_with_effects": cast(JsonValue, preflight.tool_effects_to_acknowledge),
             "baseline": setup_in_use(baseline.model_id, baseline.reasoning),
             "candidates": [
                 {

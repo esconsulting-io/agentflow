@@ -140,7 +140,9 @@ async def test_descendant_resource_edits_stop_continuation_without_operational_c
             original = captured.fingerprint
             assert count == 1
             legacy_definition = (
-                await session.execute(integrity._CONFIGURATION_QUERY, {"agent_id": root_id, "user_id": "test-user"})
+                await session.execute(
+                    text(integrity._CONFIGURATION_QUERY), {"agent_id": root_id, "user_id": "test-user"}
+                )
             ).scalar_one()
             legacy_definition["registered_prompts"] = []
             legacy_hash = hashlib.sha256(

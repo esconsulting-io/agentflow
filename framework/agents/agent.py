@@ -1330,12 +1330,6 @@ class Agent(PromptMixin, Executable):
                 tool_names=tool_names,
                 goal_mode_active=request_context.goal_mode_active,
                 omit_unavailable_producers=omit_unavailable_producers,
-                skill_preview=(
-                    request_context.skill_preview
-                    if request_context.skill_preview is not None
-                    and request_context.skill_preview.agent_id == self._db_agent_id
-                    else None
-                ),
             )
         set_runtime_resources(resources)
         return frozenset(

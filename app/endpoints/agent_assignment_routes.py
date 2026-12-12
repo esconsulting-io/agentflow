@@ -119,6 +119,12 @@ async def load_assignment_agent(
     return AgentRef(id=agent_id, name=config.name)
 
 
+async def require_assignment_change(write_policy: Any, agent_id: str, principal: AuthenticatedPrincipal) -> None:
+    """The checks a PUT or DELETE route gated by ``write_policy`` makes before changing ``agent_id``'s assignments."""
+    await write_policy.dependency(principal)
+    await load_assignment_agent(agent_id, principal)
+
+
 def agent_assignment_router(spec: AgentAssignmentSpec[Any, Any]) -> APIRouter:
     router = APIRouter()
     collection_path = f"/agents/{{agent_id}}/{spec.segment}"

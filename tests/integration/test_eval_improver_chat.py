@@ -276,7 +276,7 @@ async def execute(run_id: str, principal: AuthenticatedPrincipal) -> None:
     assert await mark_completed(ownership)
 
 
-async def chat(principal, steps, *, approve=True, agent_id=EVAL_IMPROVER_AGENT_ID, answer="Done."):
+async def chat(principal, steps, *, approve=True, agent_id=EVAL_IMPROVER_AGENT_ID, answer="Done.", while_waiting=None):
     """One user turn with the improver, or with an agent that delegates to it; returns the improver's tool results and
     the approvals it asked for with previews."""
     llm = ScriptedLLM(steps, answer=answer)
@@ -295,6 +295,8 @@ async def chat(principal, steps, *, approve=True, agent_id=EVAL_IMPROVER_AGENT_I
     async def user_response(pending, *, escalate_on_timeout=False):
         future = await register(pending, escalate_on_timeout=escalate_on_timeout)
         asked.append((pending.tool_name, pending.arguments))
+        if while_waiting is not None:
+            await while_waiting()
         await manager.respond_to_approval(
             pending.id, ApprovalStatus.APPROVED if approve else ApprovalStatus.DENIED, principal.user_id
         )
@@ -672,15 +674,21 @@ async def test_launches_labeled_candidate_overrides_and_applies_the_winner_in_pl
     since the apply, or runs twice."""
     db = await get_database()
     agent_id = await evaluated_agent(improver, tools=("generate_image",))
-    kept = [await ToolService.get_tool_by_name(name) for name in await db.get_agent_tool_configs(agent_id)]
+    assigned = [await ToolService.get_tool_by_name(name) for name in await db.get_agent_tool_configs(agent_id)]
     block = "number_only_" + uuid4().hex[:8]
-    unnamed = {"model_id": MODEL, "reasoning": LOW, "overrides": {"prompt_blocks": [{"body": "Answer briefly."}]}}
+    unnamed = {
+        "model_id": MODEL,
+        "reasoning": LOW,
+        "overrides": {"prompt_blocks": {"unsaved": [{"body": "Answer briefly."}]}},
+    }
     (rejected,), _ = await chat(
         improver,
         [("launch_eval_run", {"agent_id": agent_id, "candidates": [unnamed], "max_cost_usd": "1", "reason": REASON})],
     )
-    assert "candidates.0.overrides.prompt_blocks.0.name" in rejected
-    in_user_turn = {"overrides": {"prompt_blocks": [{"name": block, "body": "Answer briefly.", "message": "user"}]}}
+    assert "candidates.0.overrides.prompt_blocks.unsaved.0.name" in rejected
+    in_user_turn = {
+        "overrides": {"prompt_blocks": {"unsaved": [{"name": block, "body": "Answer briefly.", "message": "user"}]}}
+    }
     (rejected,), asked = await chat(
         improver,
         [
@@ -690,13 +698,15 @@ async def test_launches_labeled_candidate_overrides_and_applies_the_winner_in_pl
             )
         ],
     )
-    assert asked == [] and "candidates.0.overrides.prompt_blocks.0.message" in rejected
+    assert asked == [] and "candidates.0.overrides.prompt_blocks.unsaved.0.message" in rejected
     overrides = {
         "runtime_overrides": {"temperature": 1.0, "frequency_penalty": 0.5},
-        "selected_tools": [tool.id for tool in kept if tool is not None and tool.name != "generate_image"],
-        "prompt_blocks": [
-            {"name": block, "body": "Answer with the number only.", "message": "system", "scope": "conversation"}
-        ],
+        "tools": {"remove": [tool.id for tool in assigned if tool is not None and tool.name == "generate_image"]},
+        "prompt_blocks": {
+            "unsaved": [
+                {"name": block, "body": "Answer with the number only.", "message": "system", "scope": "conversation"}
+            ]
+        },
     }
     queued = await launch_and_execute(
         improver, agent_id, {"model_id": MODEL, "reasoning": LOW, "label": "Number only", "overrides": overrides}, 1
@@ -705,7 +715,7 @@ async def test_launches_labeled_candidate_overrides_and_applies_the_winner_in_pl
     assert (candidates[0]["label"], candidates[0]["overrides"]) == ("Baseline", None)
     assert candidates[1]["label"] == "Number only"
     assert candidates[1]["overrides"]["runtime_overrides"] == {"temperature": 1.0, "frequency_penalty": 0.5}
-    assert [added["name"] for added in candidates[1]["overrides"]["prompt_blocks"]] == [block]
+    assert [added["name"] for added in candidates[1]["overrides"]["prompt_blocks"]["unsaved"]] == [block]
     evaluated = await db.get_agent(agent_id)
     agent_name, revision = evaluated.name, evaluated.revision
     changes = [
@@ -838,7 +848,7 @@ async def test_an_agent_on_inherited_settings_is_compared_applied_and_rolled_bac
     launch = {
         "agent_id": agent_id,
         "candidates": [
-            {"label": "Briefer", "overrides": {"prompt_blocks": [block]}},
+            {"label": "Briefer", "overrides": {"prompt_blocks": {"unsaved": [block]}}},
             {"label": "Harder", "reasoning": {"mode": "effort", "effort": "high"}},
         ],
         "max_cost_usd": "1",
@@ -1185,6 +1195,7 @@ async def test_the_main_agent_delegates_an_improvement_to_the_improver(improver)
         "question_set_names": [asked_set.name],
         "auto_approved_usd": "0",
         "auto_approve_budget_usd": None,
+        "tools_with_effects": [],
         "baseline": {"model_id": MODEL, "reasoning": LOW},
         "candidates": [
             {
@@ -1242,3 +1253,53 @@ async def test_the_improver_shows_a_finished_run_as_an_evaluation_results_artifa
         ("Baseline", reasoning(LOW), reasoning(LOW)),
         ("Thinks", reasoning(effort), ReasoningConfig.from_effort(spec.reasoning.default_effort)),
     ]
+
+
+@pytest.mark.parametrize("effects_change_while_waiting", [False, True])
+async def test_an_approved_launch_acknowledges_exactly_the_tool_effects_its_card_showed(
+    improver, effects_change_while_waiting
+):
+    """Fails if a launch adding a tool with effects to a live run starts without asking, if the approved launch does
+    not acknowledge the tools its card showed, or if it starts after those tools changed while the user decided."""
+    agent_id = await evaluated_agent(improver)
+    created = await question_set(improver, count=1)
+    tool = await ToolService.get_tool_by_name("create_artifact")
+    assert tool is not None
+    candidate = {"model_id": MODEL, "reasoning": LOW, "overrides": {"tools": {"add": [str(tool.id)]}}}
+
+    async def isolate_the_questions():
+        async with get_async_session() as session:
+            await session.execute(
+                text(
+                    "UPDATE evaluation_question_set_items SET tool_effects_mode = 'isolated' "
+                    "WHERE question_set_id = :id"
+                ),
+                {"id": created},
+            )
+            await session.commit()
+
+    await lock_budget(improver, "100")
+    launch = {
+        "agent_id": agent_id,
+        "candidates": [candidate],
+        "max_cost_usd": "1",
+        "reason": REASON,
+        "question_set_ids": [created],
+    }
+    (result,), asked = await chat(
+        improver,
+        [("launch_eval_run", launch)],
+        while_waiting=isolate_the_questions if effects_change_while_waiting else None,
+    )
+    [(_, _, card)] = asked
+    assert "create_artifact" in card["tools_with_effects"]
+    if effects_change_while_waiting:
+        assert "acknowledged_tool_effects" in result and "now []" in result, result
+    else:
+        run = await EvaluationRunService.get_run(run_id=json.loads(result)["run_id"])
+        assert run is not None
+    async with get_async_session() as session:
+        attempts = await session.scalar(
+            text("SELECT count(*) FROM evaluation_candidate_attempts WHERE agent_id = :id"), {"id": agent_id}
+        )
+    assert attempts == (0 if effects_change_while_waiting else 2)

@@ -12,12 +12,16 @@ class EvaluationRunSetup:
     judge_request_overrides: dict[str, Any] | None
     lab_dispatch: dict[str, Any] | None
     saved_configuration: dict[str, Any] | None
+    # Whose prompt settings the run's configuration and candidate setups were fingerprinted with.
+    owner_user_id: str
 
 
 async def load_evaluation_run_setup(run_id: str) -> EvaluationRunSetup:
     judge_overrides = await EvaluationRunService.get_judge_request_overrides(run_id=run_id)
-    lab_dispatch, saved_configuration = await EvaluationRunService.get_dispatch_configuration(run_id=run_id)
-    return EvaluationRunSetup(judge_overrides, lab_dispatch, saved_configuration)
+    lab_dispatch, saved_configuration, owner_user_id = await EvaluationRunService.get_dispatch_configuration(
+        run_id=run_id
+    )
+    return EvaluationRunSetup(judge_overrides, lab_dispatch, saved_configuration, owner_user_id)
 
 
 EvaluationWorkContexts = tuple[dict[str, tuple[Any, Any, list[Any]]], dict[str, tuple[Any, Any, Any]]]

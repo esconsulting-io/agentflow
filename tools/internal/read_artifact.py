@@ -21,6 +21,7 @@ ArtifactId = Annotated[str, Field(min_length=5, max_length=132, pattern=ARTIFACT
 
 @tool(
     label="Read Artifact",
+    side_effects="none",
     description=(
         "Read the saved content of an artifact in the current conversation, with its whole-content content_hash. "
         "Pass that content_hash to update_artifact as expected_content_hash; never invent a hash. "

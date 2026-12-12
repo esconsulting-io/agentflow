@@ -168,7 +168,9 @@ def _candidate_attempt(
 def _unstarted_attempt_metrics(monkeypatch) -> None:
     monkeypatch.setattr(evals, "get_system_prompt_uses", AsyncMock(return_value={}))
     monkeypatch.setattr(evals.EvaluationRunService, "get_judge_request_overrides", AsyncMock(return_value=None))
-    monkeypatch.setattr(evals.EvaluationRunService, "get_dispatch_configuration", AsyncMock(return_value=(None, None)))
+    monkeypatch.setattr(
+        evals.EvaluationRunService, "get_dispatch_configuration", AsyncMock(return_value=(None, None, "owner"))
+    )
     """Run responses read attempt metrics and bulk activity from Postgres; these tests stub runs, so every attempt is
     unstarted and no run is processing a bulk job."""
     unfinished = EvaluationReportMetric(
@@ -1657,9 +1659,9 @@ async def test_configuration_drift_stops_dispatch_and_resume_before_paid_calls(m
         evals.EvaluationRunService,
         "get_dispatch_configuration",
         AsyncMock(
-            return_value=(None, {"fingerprint": "a" * 64})
+            return_value=(None, {"fingerprint": "a" * 64}, "owner")
             if saved_baseline
-            else ({"source_config_fingerprint": "a" * 64}, None)
+            else ({"source_config_fingerprint": "a" * 64}, None, "owner")
         ),
     )
     monkeypatch.setattr(
@@ -2073,6 +2075,7 @@ async def test_saved_agent_check_refuses_changed_judge_contract_before_any_provi
                     "promotion_receipt_id": "retained-promotion",
                     "promotion_judge_contract_sha256": "a" * 64,
                 },
+                "owner",
             )
         ),
     )

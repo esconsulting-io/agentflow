@@ -12,6 +12,7 @@ from starlette.requests import Request
 
 from app.api_errors import ApiError, legacy_detail_message
 from app.authorization import HUMAN_USER, TENANT_ADMIN, authorize
+from app.candidate_setup import require_saveable_candidate
 from app.endpoints import agent_lab as lab, evals
 from app.endpoints.execution_principal import get_execution_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
@@ -22,7 +23,7 @@ from framework.evals.run_requests import EvaluationRunCreateRequest, exact_quest
 from framework.extensions.eval_environments import EvalEnvironmentError
 from framework.llm.reasoning import ReasoningConfig
 from framework.models.agent_lab_source_change import AgentLabSourceApplyIntent
-from framework.models.candidate_config_overrides import candidate_resource_overrides
+from framework.models.candidate_config_overrides import candidate_resource_overrides, request_settings
 from framework.models.evaluation_lab import EvaluationRunApplyEvidence, EvaluationRunCandidateScore
 from framework.services.agent_lab_source_changes import SourceChangeConflict, source_change_replay
 from framework.services.evaluation_config_integrity import (
@@ -168,6 +169,7 @@ async def check_run_candidate_adoption(
     nothing a person can edit on the agent may have changed since the run captured it.
     """
     _, attempt, configuration = await _selected_configuration(run_id, candidate_position, principal)
+    require_saveable_candidate(attempt.request_overrides)
     try:
         await require_person_editable_configuration(attempt.agent_id, principal.user_id, configuration["definition"])
     except EvaluationConfigurationConflict as exc:
@@ -186,7 +188,7 @@ async def adopt_run_candidate(
 ) -> lab.AgentLabPromotedAgent:
     """Create a new agent from a completed run candidate, carrying its model, runtime and resource overrides."""
     attempt, configuration = await check_run_candidate_adoption(run_id, candidate_position, principal=principal)
-    overrides = attempt.request_overrides if attempt.request_overrides is not None else {}
+    overrides = request_settings(attempt.request_overrides)
     runtime = lab._evaluated_agent_runtime(
         attempt.model_id, ReasoningConfig.model_validate(attempt.reasoning), overrides
     )
@@ -215,6 +217,7 @@ async def check_run_candidate_apply(
     ``expected_revision``. Scores are not checked: the human who approves the apply decides from them.
     """
     _, attempts, configuration = await _run_candidate(run_id, candidate_position, principal)
+    require_saveable_candidate(attempts[0].request_overrides)
     await _require_unchanged_agent(attempts[0].agent_id, configuration, expected_revision, principal)
 
 
@@ -354,7 +357,7 @@ async def _apply_run_candidate(
         trials_per_question=run.trials_per_question,
         scores=await _run_scores(run),
     )
-    overrides = attempt.request_overrides if attempt.request_overrides is not None else {}
+    overrides = request_settings(attempt.request_overrides)
     evals.require_recorded_model_in_catalog(attempt.model_id)
     runtime = lab._evaluated_agent_runtime(
         attempt.model_id, ReasoningConfig.model_validate(attempt.reasoning), overrides

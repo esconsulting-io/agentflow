@@ -176,14 +176,10 @@ async def test_candidate_overrides_dispatch_then_adopt_and_apply_with_assignment
     added_block = "concise_answers_" + uuid4().hex[:8]
     candidate_overrides = {
         "runtime_overrides": {"temperature": 1.0},
-        "selected_tools": [kept.id],
-        "prompt_blocks": [
-            {
-                "name": added_block,
-                "body": "Answer with the number only.",
-                "message": "system",
-            }
-        ],
+        "tools": {"remove": [narrowed_away.id, custom_tool_id]},
+        "prompt_blocks": {
+            "unsaved": [{"name": added_block, "body": "Answer with the number only.", "message": "system"}]
+        },
     }
     body = {
         "question_set_ids": [question_set_id],
@@ -208,29 +204,25 @@ async def test_candidate_overrides_dispatch_then_adopt_and_apply_with_assignment
                 body["candidates"][0],
                 {
                     **body["candidates"][1],
-                    "overrides": {**candidate_overrides, "selected_tools": [kept.id, unassigned.id]},
+                    "overrides": {**candidate_overrides, "tools": {"remove": [unassigned.id]}},
                 },
             ],
         }
         refused = await client.post("/api/v1/evals/runs", json=invalid, headers={"Idempotency-Key": uuid4().hex})
         assert refused.status_code == 422, refused.text
-        assert "Configuration references unknown tools" in refused.text
+        assert "Cannot remove tools the agent does not have" in refused.text
+        nameless = {"prompt_blocks": {"unsaved": [{"content": "Answer briefly."}]}}
         malformed = await client.post(
             "/api/v1/evals/runs",
-            json={
-                **body,
-                "candidates": [
-                    body["candidates"][0],
-                    {**body["candidates"][1], "overrides": {"prompt_blocks": [{"content": "Answer briefly."}]}},
-                ],
-            },
+            json={**body, "candidates": [body["candidates"][0], {**body["candidates"][1], "overrides": nameless}]},
             headers={"Idempotency-Key": uuid4().hex},
         )
         assert malformed.status_code == 422, malformed.text
+        block = ["body", "candidates", 1, "overrides", "prompt_blocks", "unsaved", 0]
         assert [(error["loc"], error["msg"]) for error in malformed.json()["details"]["errors"]] == [
-            (["body", "candidates", 1, "overrides", "prompt_blocks", 0, "name"], "Field required"),
-            (["body", "candidates", 1, "overrides", "prompt_blocks", 0, "body"], "Field required"),
-            (["body", "candidates", 1, "overrides", "prompt_blocks", 0, "content"], "Extra inputs are not permitted"),
+            ([*block, "name"], "Field required"),
+            ([*block, "body"], "Field required"),
+            ([*block, "content"], "Extra inputs are not permitted"),
         ]
         refused_preflight = await client.post("/api/v1/evals/runs/preflight", json=invalid)
         assert refused_preflight.status_code == 422, refused_preflight.text
@@ -240,14 +232,14 @@ async def test_candidate_overrides_dispatch_then_adopt_and_apply_with_assignment
                 **body,
                 "candidates": [
                     body["candidates"][0],
-                    {**body["candidates"][1], "overrides": {"prompt_blocks": [user_turn_block]}},
+                    {**body["candidates"][1], "overrides": {"prompt_blocks": {"unsaved": [user_turn_block]}}},
                 ],
             }
             for path in ("/api/v1/evals/runs", "/api/v1/evals/runs/preflight"):
                 unsaveable = await client.post(path, json=user_turn, headers={"Idempotency-Key": uuid4().hex})
                 assert unsaveable.status_code == 422, unsaveable.text
                 assert unsaveable.json()["code"] == "prompt_composition_invalid"
-                assert "candidates.1.overrides.prompt_blocks.0.message" in unsaveable.json()["message"]
+                assert added_block in unsaveable.json()["message"]
         assert await run_count() == 0
 
         created = await client.post("/api/v1/evals/runs", json=body, headers={"Idempotency-Key": uuid4().hex})
@@ -257,12 +249,10 @@ async def test_candidate_overrides_dispatch_then_adopt_and_apply_with_assignment
         assert [(c["candidate_position"], c["label"]) for c in candidates] == [(0, "Baseline"), (1, "Narrowed")]
         assert candidates[0]["overrides"] is None
         persisted = candidates[1]["overrides"]
-        assert persisted["selected_tools"] == [kept.id]
         assert persisted["runtime_overrides"] == {"temperature": 1.0}
         # A block that states only message "system" runs for the whole conversation in the system prompt.
-        assert [(block["name"], block["message"], block["scope"]) for block in persisted["prompt_blocks"]] == [
-            (added_block, "system", "conversation")
-        ]
+        (ran,) = persisted["prompt_blocks"]["unsaved"]
+        assert (ran["name"], ran["message"], ran["scope"]) == (added_block, "system", "conversation")
 
         run = await EvaluationRunService.get_run(run_id=run_id)
         assert run is not None and run.active_job_id
@@ -275,14 +265,17 @@ async def test_candidate_overrides_dispatch_then_adopt_and_apply_with_assignment
             ownership=ownership,
         )
         assert await mark_completed(ownership)
-        assert sorted(dispatched, key=lambda item: item["selected_tools"] is not None) == [
-            {"selected_tools": None, "prompt_blocks": [], "temperature": None},
-            {"selected_tools": [kept.id], "prompt_blocks": [added_block], "temperature": 1.0},
-        ]
+        baseline, narrowed = sorted(dispatched, key=lambda item: item["selected_tools"] is not None)
+        assert baseline == {"selected_tools": None, "prompt_blocks": [], "temperature": None}
+        assert (narrowed["prompt_blocks"], narrowed["temperature"]) == ([added_block], 1.0)
+        assert kept.id in narrowed["selected_tools"] and narrowed_away.id not in narrowed["selected_tools"]
         read = (await client.get(f"/api/v1/evals/runs/{run_id}")).json()
         assert read["status"] == "completed", read
         attempt = next(a for a in read["questions"][0]["candidate_attempts"] if a["candidate_position"] == 1)
-        assert attempt["label"] == "Narrowed" and attempt["overrides"] == persisted
+        assert attempt["label"] == "Narrowed" and attempt["overrides"]["tools"]["remove"] == [
+            narrowed_away.id,
+            custom_tool_id,
+        ]
 
         adopt_path = f"/api/v1/evals/runs/{run_id}/configurations/1/adopt"
         adopted = await client.post(adopt_path, json={"name": "Adopted" + uuid4().hex})
@@ -487,7 +480,9 @@ async def test_candidate_overrides_dispatch_then_adopt_and_apply_with_assignment
         assert inherited_config.get("model") is None
         default_model = (await resolve_tenant_model(user.tenant_name, None, task="the test", principal=user)).model
         prompt_only = {
-            "prompt_blocks": [{"name": "inherit_" + uuid4().hex[:8], "body": "Answer briefly.", "message": "system"}]
+            "prompt_blocks": {
+                "unsaved": [{"name": "inherit_" + uuid4().hex[:8], "body": "Answer briefly.", "message": "system"}]
+            }
         }
         inheriting_run = await client.post(
             "/api/v1/evals/runs",

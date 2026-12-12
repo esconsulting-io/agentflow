@@ -2118,6 +2118,92 @@
         "title": "AgentLabCreatedAgent",
         "type": "object"
       },
+      "AgentLabEvaluatedOverrides": {
+        "additionalProperties": false,
+        "description": "What an Agent Lab draft's evaluation attempt ran with; the attempt's own fields name the model.",
+        "properties": {
+          "artifacts": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 100,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Artifacts"
+          },
+          "prompt_block_removals": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 100,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prompt Block Removals"
+          },
+          "prompt_blocks": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/InlinePromptBlock"
+                },
+                "maxItems": 50,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prompt Blocks"
+          },
+          "runtime_overrides": {
+            "$ref": "#/components/schemas/EvaluationRuntimeOverrides"
+          },
+          "selected_tools": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 100,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selected Tools"
+          },
+          "skills": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 100,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Skills"
+          }
+        },
+        "title": "AgentLabEvaluatedOverrides",
+        "type": "object"
+      },
       "AgentLabFeedback": {
         "additionalProperties": false,
         "properties": {
@@ -20966,10 +21052,14 @@
                 "$ref": "#/components/schemas/EvaluationCandidateOverrides"
               },
               {
+                "$ref": "#/components/schemas/AgentLabEvaluatedOverrides"
+              },
+              {
                 "type": "null"
               }
             ],
-            "description": "The per-call settings and resource/prompt selections this attempt ran with."
+            "description": "The per-call settings and resource/prompt selections this attempt ran with.",
+            "title": "Overrides"
           },
           "question_id": {
             "title": "Question Id",
@@ -21144,7 +21234,7 @@
                 "type": "null"
               }
             ],
-            "description": "Configuration this candidate tests on top of the agent: runtime settings other than model and reasoning, a tool/skill/artifact selection from what the agent already has, added inline prompt blocks, and removals of composed prompt block IDs. Omit to run the agent as configured."
+            "description": "What this candidate changes about the agent: what it adds and removes of the agent's tools, skills, artifact types, knowledge bases and prompt blocks, unsaved skills and prompt blocks, and runtime settings other than model and reasoning. Nothing is saved to the agent. Omit to run the agent as configured."
           },
           "reasoning": {
             "$ref": "#/components/schemas/ReasoningConfig"
@@ -21171,85 +21261,25 @@
       },
       "EvaluationCandidateOverrides": {
         "additionalProperties": false,
-        "description": "An evaluation candidate's configuration; the candidate's ``model_id`` and ``reasoning`` choose the model.",
+        "description": "What an evaluation candidate changes about the agent; ``model_id`` and ``reasoning`` choose the model.",
         "properties": {
-          "artifacts": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "maxItems": 100,
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Artifacts"
+          "artifact_types": {
+            "$ref": "#/components/schemas/ResourceChange"
           },
-          "prompt_block_removals": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "maxItems": 100,
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Prompt Block Removals"
+          "knowledge_bases": {
+            "$ref": "#/components/schemas/ResourceChange"
           },
           "prompt_blocks": {
-            "anyOf": [
-              {
-                "items": {
-                  "$ref": "#/components/schemas/InlinePromptBlock"
-                },
-                "maxItems": 50,
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Prompt Blocks"
+            "$ref": "#/components/schemas/PromptBlockChange"
           },
           "runtime_overrides": {
             "$ref": "#/components/schemas/EvaluationRuntimeOverrides"
           },
-          "selected_tools": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "maxItems": 100,
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Selected Tools"
-          },
           "skills": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "maxItems": 100,
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Skills"
+            "$ref": "#/components/schemas/SkillChange"
+          },
+          "tools": {
+            "$ref": "#/components/schemas/ResourceChange"
           }
         },
         "title": "EvaluationCandidateOverrides",
@@ -23211,6 +23241,15 @@
       "EvaluationRerunFailedRequest": {
         "additionalProperties": false,
         "properties": {
+          "acknowledged_tool_effects": {
+            "description": "Exactly the tools with effects the rerun candidates' setups add, when a rerun question runs tools live; a refused rerun names them. Otherwise none.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 200,
+            "title": "Acknowledged Tool Effects",
+            "type": "array"
+          },
           "include_unknown": {
             "default": true,
             "description": "Also rerun slots whose latest attempt is unknown: it may have reached its provider and spent.",
@@ -23219,6 +23258,22 @@
           }
         },
         "title": "EvaluationRerunFailedRequest",
+        "type": "object"
+      },
+      "EvaluationRerunRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "acknowledged_tool_effects": {
+            "description": "Exactly the tools with effects the rerun candidates' setups add, when a rerun question runs tools live; a refused rerun names them. Otherwise none.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 200,
+            "title": "Acknowledged Tool Effects",
+            "type": "array"
+          }
+        },
+        "title": "EvaluationRerunRequest",
         "type": "object"
       },
       "EvaluationRunBudgetResponse": {
@@ -23303,10 +23358,14 @@
                 "$ref": "#/components/schemas/EvaluationCandidateOverrides"
               },
               {
+                "$ref": "#/components/schemas/AgentLabEvaluatedOverrides"
+              },
+              {
                 "type": "null"
               }
             ],
-            "description": "The per-call settings and resource/prompt selections the candidate ran with; null for none."
+            "description": "The per-call settings and resource/prompt selections the candidate ran with; null for none.",
+            "title": "Overrides"
           },
           "reasoning": {
             "$ref": "#/components/schemas/ReasoningConfig"
@@ -23327,6 +23386,15 @@
         "additionalProperties": false,
         "description": "One agent/model matrix evaluated against one or more saved question sets.",
         "properties": {
+          "acknowledged_tool_effects": {
+            "description": "Exactly the tool names preflight lists in tool_effects_to_acknowledge: the added tools with effects when any question runs tools live. The run is refused otherwise.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 200,
+            "title": "Acknowledged Tool Effects",
+            "type": "array"
+          },
           "agent_id": {
             "title": "Agent Id",
             "type": "string"
@@ -23674,6 +23742,22 @@
         "additionalProperties": false,
         "description": "What a run would dispatch and the enforced limits each provider call is admitted against.\n\nSlots are agent turns; each can make several provider calls. Without\n``max_cost_usd`` the run draws on these monthly limits until they deny;\nwith it, the run also makes no new candidate calls once its spend reaches it.",
         "properties": {
+          "added_tools_with_effects": {
+            "description": "Tools a candidate adds, required ones included, that declare effects. A live question runs them; an isolated question only answers them from its saved tool responses.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Added Tools With Effects",
+            "type": "array"
+          },
+          "added_tools_with_undeclared_effects": {
+            "description": "Tools a candidate adds whose effects nobody declared. They run, and are isolated, like tools with effects.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Added Tools With Undeclared Effects",
+            "type": "array"
+          },
           "budget_status": {
             "enum": [
               "available",
@@ -23726,6 +23810,14 @@
               }
             ]
           },
+          "tool_effects_to_acknowledge": {
+            "description": "The tools a launch's acknowledged_tool_effects must name: both lists above when any question runs tools live, else none.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Tool Effects To Acknowledge",
+            "type": "array"
+          },
           "user_budget": {
             "anyOf": [
               {
@@ -23745,7 +23837,8 @@
           "budget_status",
           "budget_unavailable_reason",
           "shared_budget",
-          "user_budget"
+          "user_budget",
+          "tool_effects_to_acknowledge"
         ],
         "title": "EvaluationRunPreflightResponse",
         "type": "object"
@@ -39743,6 +39836,40 @@
         "title": "PromptBlockCatalogItem",
         "type": "object"
       },
+      "PromptBlockChange": {
+        "additionalProperties": false,
+        "properties": {
+          "add": {
+            "description": "IDs of saved items the agent does not have.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Add",
+            "type": "array"
+          },
+          "remove": {
+            "description": "IDs of items the agent has.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Remove",
+            "type": "array"
+          },
+          "unsaved": {
+            "description": "Prompt blocks that exist only in this run. One with the name of a block the agent composes replaces it.",
+            "items": {
+              "$ref": "#/components/schemas/InlinePromptBlock"
+            },
+            "maxItems": 50,
+            "title": "Unsaved",
+            "type": "array"
+          }
+        },
+        "title": "PromptBlockChange",
+        "type": "object"
+      },
       "PromptBlockCreateMutation": {
         "additionalProperties": false,
         "properties": {
@@ -42708,6 +42835,32 @@
           "name"
         ],
         "title": "ResourceAgentRef",
+        "type": "object"
+      },
+      "ResourceChange": {
+        "additionalProperties": false,
+        "description": "What a candidate adds to and removes from what its agent has; an empty change keeps the agent's own.",
+        "properties": {
+          "add": {
+            "description": "IDs of saved items the agent does not have.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Add",
+            "type": "array"
+          },
+          "remove": {
+            "description": "IDs of items the agent has.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Remove",
+            "type": "array"
+          }
+        },
+        "title": "ResourceChange",
         "type": "object"
       },
       "ResourceDraftReceipt": {
@@ -45710,6 +45863,40 @@
           "added_tools"
         ],
         "title": "SkillAgentToolGrant",
+        "type": "object"
+      },
+      "SkillChange": {
+        "additionalProperties": false,
+        "properties": {
+          "add": {
+            "description": "IDs of saved items the agent does not have.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Add",
+            "type": "array"
+          },
+          "remove": {
+            "description": "IDs of items the agent has.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Remove",
+            "type": "array"
+          },
+          "unsaved": {
+            "description": "Complete skills, files included, that exist only in this run. One with the name of a skill the agent has replaces it.",
+            "items": {
+              "$ref": "#/components/schemas/SkillDraftContent"
+            },
+            "maxItems": 20,
+            "title": "Unsaved",
+            "type": "array"
+          }
+        },
+        "title": "SkillChange",
         "type": "object"
       },
       "SkillCreateRequest": {
@@ -81325,6 +81512,7 @@
     },
     "/api/v1/evals/runs/{run_id}/candidate-attempts/{attempt_id}/rerun": {
       "post": {
+        "description": "Queue a new attempt and judge of one candidate attempt, refused like rerun-failed.",
         "operationId": "rerun_evaluation_candidate_attempt_api_v1_evals_runs__run_id__candidate_attempts__attempt_id__rerun_post",
         "parameters": [
           {
@@ -81359,6 +81547,15 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EvaluationRerunRequest"
+              }
+            }
+          }
+        },
         "responses": {
           "202": {
             "content": {
@@ -81839,6 +82036,7 @@
     },
     "/api/v1/evals/runs/{run_id}/questions/{question_id}/rerun": {
       "post": {
+        "description": "Queue a new attempt and judge for each candidate of one question, refused like rerun-failed.",
         "operationId": "rerun_evaluation_question_api_v1_evals_runs__run_id__questions__question_id__rerun_post",
         "parameters": [
           {
@@ -81873,6 +82071,15 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EvaluationRerunRequest"
+              }
+            }
+          }
+        },
         "responses": {
           "202": {
             "content": {
@@ -98504,6 +98711,12 @@
     {
       "code": "eval_candidate_settings_invalid",
       "description": "The run candidate's settings cannot run together.",
+      "owner": "evals",
+      "transitional": false
+    },
+    {
+      "code": "eval_candidate_setup_not_saveable",
+      "description": "A candidate that adds resources cannot be saved yet.",
       "owner": "evals",
       "transitional": false
     },

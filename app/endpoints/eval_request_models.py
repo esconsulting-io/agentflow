@@ -5,7 +5,7 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 
 from framework.evals.run_requests import EvaluationJudgeCreateRequest
 from framework.llm.reasoning import ReasoningConfig
@@ -66,11 +66,34 @@ class EvaluationRunPreflightResponse(BaseModel):
     budget_unavailable_reason: str | None
     shared_budget: EvaluationBudgetLimitResponse | None
     user_budget: EvaluationBudgetLimitResponse | None
+    added_tools_with_effects: list[str] = Field(
+        default_factory=list,
+        description="Tools a candidate adds, required ones included, that declare effects. A live question runs them; "
+        "an isolated question only answers them from its saved tool responses.",
+    )
+    added_tools_with_undeclared_effects: list[str] = Field(
+        default_factory=list,
+        description="Tools a candidate adds whose effects nobody declared. They run, and are isolated, like tools "
+        "with effects.",
+    )
+    tool_effects_to_acknowledge: list[str] = Field(
+        description="The tools a launch's acknowledged_tool_effects must name: both lists above when any question "
+        "runs tools live, else none.",
+    )
 
 
-class EvaluationRerunFailedRequest(BaseModel):
+class EvaluationRerunRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    acknowledged_tool_effects: list[StrictStr] = Field(
+        default_factory=list,
+        max_length=200,
+        description="Exactly the tools with effects the rerun candidates' setups add, when a rerun question runs "
+        "tools live; a refused rerun names them. Otherwise none.",
+    )
+
+
+class EvaluationRerunFailedRequest(EvaluationRerunRequest):
     include_unknown: StrictBool = Field(
         default=True,
         description="Also rerun slots whose latest attempt is unknown: it may have reached its provider and spent.",

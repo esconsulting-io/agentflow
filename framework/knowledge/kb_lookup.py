@@ -20,7 +20,8 @@ import sqlalchemy as sa
 
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.database.connection import get_database
-from framework.database.migration_models import AgentKnowledgeBases, KnowledgeBaseModel
+from framework.database.migration_models import KnowledgeBaseModel
+from framework.database.proposed_assignments import assignment_text
 from framework.knowledge import kb_registry
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.logging.enhanced_logger import get_logger
@@ -215,14 +216,15 @@ async def list_agent_knowledge_base_records(
         KnowledgeBaseModel.available.is_(True),
     )
     if agent_id is not None:
-        query = query.join(
-            AgentKnowledgeBases,
-            sa.and_(
-                AgentKnowledgeBases.knowledge_base_id == KnowledgeBaseModel.id,
-                AgentKnowledgeBases.agent_id == agent_id,
-                AgentKnowledgeBases.live(),
-            ),
+        assigned = (
+            assignment_text(
+                "SELECT knowledge_base_id FROM agent_knowledge_bases WHERE agent_id = :agent_id AND archived_at IS NULL"
+            )
+            .bindparams(agent_id=agent_id)
+            .columns(knowledge_base_id=sa.Uuid)
+            .subquery()
         )
+        query = query.where(KnowledgeBaseModel.id.in_(sa.select(assigned.c.knowledge_base_id)))
     if kb_ids is not None:
         query = query.where(KnowledgeBaseModel.id.in_([uuid.UUID(kb_id) for kb_id in kb_ids]))
     db = await get_database()

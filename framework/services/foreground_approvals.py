@@ -211,7 +211,6 @@ def foreground_approval_context_is_eligible(request_context: RuntimeContext) -> 
     return (
         settings.AGENTFLOW_DURABLE_FOREGROUND_APPROVALS_ENABLED
         and (claim is None or continuation)
-        and request_context.skill_preview is None
         and request_context.eval_environment is None
         and not request_context.automated
         and request_context.tool_effects_mode == "live"

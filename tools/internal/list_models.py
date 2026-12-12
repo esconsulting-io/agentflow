@@ -64,6 +64,7 @@ def _entries(models: tuple[str, ...] | list[str], default: str | None) -> list[d
 @tool(
     name="list_models",
     label="List Models",
+    side_effects="none",
     group="Agent Capabilities",
     icon="cpu_chip",
     auth="service",

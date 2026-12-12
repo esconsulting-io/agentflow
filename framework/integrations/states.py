@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from framework.agents.access import agent_is_accessible
 from framework.connections.availability import unmet_reason
 from framework.connections.store import ConnectionRecord, default_user_connections
+from framework.database.proposed_assignments import assignment_text
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.identity.authorization import principal_is_tenant_admin
 from framework.identity.principal import AuthenticatedPrincipal
@@ -129,7 +130,7 @@ async def _agent_tool_requirements(session: AsyncSession, agent_id: str) -> tupl
     tools = (
         (
             await session.execute(
-                sa.text("""
+                assignment_text("""
         SELECT tool.name, tool.source, tool.configuration
         FROM agent_tools AS assignment JOIN tools AS tool ON tool.id = assignment.tool_id
         WHERE assignment.agent_id = :agent_id AND assignment.archived_at IS NULL

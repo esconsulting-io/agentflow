@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.context.tool_context import get_auth_principal
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE, PromptBlockDefinition
+from framework.database.proposed_assignments import active_proposed_setup
 from framework.domain_errors import DomainOperationError
 from framework.evals.context import active_eval_environment
 from framework.evals.reference import eval_environment_now
@@ -321,9 +322,11 @@ async def compose_candidate_blocks(
     rows_task: Awaitable[list[PromptBlockDefinition]],
     added: list[InlinePromptBlock],
 ) -> tuple[dict[str, Any], list[PromptBlockDefinition]]:
-    """Place a candidate's added blocks in the root agent's composition as saving the candidate stores them."""
+    """Place a candidate's added blocks, inline and saved, in the root agent's composition as a save would."""
     prompt_configs, rows = await asyncio.gather(prompt_configs_task, rows_task)
-    if not added:
+    setup = active_proposed_setup(agent._db_agent_id)
+    added_ids = set() if setup is None else set(setup.prompt_block_ids)
+    if not added and not added_ids:
         return prompt_configs, rows
     config = _prompt_config_for_agent(prompt_configs, agent)
     if config is None:
@@ -348,5 +351,5 @@ async def compose_candidate_blocks(
     catalog = build_agent_prompt_block_catalog(
         agent_name=agent.name, owner_agent_id=agent_id, role=agent.role, db_prompt_blocks=composed_rows
     )
-    block_ids = append_prompt_block_ids(catalog, config["block_ids"], names)
+    block_ids = append_prompt_block_ids(catalog, config["block_ids"], names | added_ids)
     return {**prompt_configs, agent_id: {**config, "block_ids": block_ids}}, composed_rows

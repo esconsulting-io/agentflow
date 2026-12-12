@@ -1149,6 +1149,35 @@ export type AgentLabCreatedAgent = {
 };
 
 /**
+ * AgentLabEvaluatedOverrides
+ *
+ * What an Agent Lab draft's evaluation attempt ran with; the attempt's own fields name the model.
+ */
+export type AgentLabEvaluatedOverrides = {
+    /**
+     * Artifacts
+     */
+    artifacts?: Array<string> | null;
+    /**
+     * Prompt Block Removals
+     */
+    prompt_block_removals?: Array<string> | null;
+    /**
+     * Prompt Blocks
+     */
+    prompt_blocks?: Array<InlinePromptBlock> | null;
+    runtime_overrides?: EvaluationRuntimeOverrides;
+    /**
+     * Selected Tools
+     */
+    selected_tools?: Array<string> | null;
+    /**
+     * Skills
+     */
+    skills?: Array<string> | null;
+};
+
+/**
  * AgentLabFeedback
  */
 export type AgentLabFeedback = {
@@ -10995,9 +11024,11 @@ export type EvaluationCandidateAttemptResponse = {
      */
     model_id: string | null;
     /**
+     * Overrides
+     *
      * The per-call settings and resource/prompt selections this attempt ran with.
      */
-    overrides?: EvaluationCandidateOverrides | null;
+    overrides?: EvaluationCandidateOverrides | AgentLabEvaluatedOverrides | null;
     /**
      * Question Id
      */
@@ -11036,7 +11067,7 @@ export type EvaluationCandidateCreateRequest = {
      */
     model_id: 'anthropic/claude-fable-5' | 'anthropic/claude-fable-5-1' | 'anthropic/claude-fable-5-2' | 'anthropic/claude-haiku-4-5-20251001' | 'anthropic/claude-haiku-5-5' | 'anthropic/claude-mythos-5' | 'anthropic/claude-opus-4-5-20251101' | 'anthropic/claude-opus-4-6' | 'anthropic/claude-opus-4-7' | 'anthropic/claude-opus-4-8' | 'anthropic/claude-opus-5' | 'anthropic/claude-opus-5-5' | 'anthropic/claude-sonnet-4-5-20250929' | 'anthropic/claude-sonnet-4-6' | 'anthropic/claude-sonnet-5' | 'anthropic/claude-sonnet-5-5' | 'bedrock/anthropic.claude-sonnet-5-5' | 'gemini/gemini-2.5-flash-lite' | 'gemini/gemini-3-flash-preview' | 'gemini/gemini-3.1-flash-lite' | 'gemini/gemini-3.1-pro-preview' | 'gemini/gemini-3.5-flash' | 'gemini/gemini-3.5-flash-lite' | 'gemini/gemini-3.8-flash' | 'openai/gpt-5.4' | 'openai/gpt-5.4-mini' | 'openai/gpt-5.4-nano' | 'openai/gpt-5.5' | 'openai/gpt-5.5-pro' | 'openai/gpt-5.6-luna' | 'openai/gpt-5.6-sol' | 'openai/gpt-5.6-terra' | 'openai/gpt-6-astra' | 'openai/gpt-6-luna' | 'openai/gpt-6.1-sol' | 'openai/gpt-6.1-terra' | 'openai/gpt-6.2-astra' | 'openai/gpt-6.2-sol' | 'openrouter/anthropic/claude-haiku-4.5' | 'openrouter/anthropic/claude-opus-4.8' | 'openrouter/anthropic/claude-sonnet-4.6' | 'openrouter/cohere/north-mini-code:free' | 'openrouter/deepseek/deepseek-v4-flash' | 'openrouter/deepseek/deepseek-v4-pro' | 'openrouter/google/gemini-3.1-pro-preview' | 'openrouter/google/gemini-3.5-flash' | 'openrouter/google/gemma-3-27b-it' | 'openrouter/meta-llama/llama-3.3-70b-instruct' | 'openrouter/meta/muse-spark-1.1' | 'openrouter/minimax/minimax-m3' | 'openrouter/mistralai/codestral-2508' | 'openrouter/mistralai/mistral-large-2512' | 'openrouter/moonshotai/kimi-k3' | 'openrouter/nvidia/nemotron-3.5-lightning' | 'openrouter/openai/gpt-5.4' | 'openrouter/openai/gpt-5.4-mini' | 'openrouter/openai/gpt-5.4-nano' | 'openrouter/openai/gpt-oss-safeguard-20b' | 'openrouter/poolside/laguna-s-2.1' | 'openrouter/qwen/qwen3-235b-a22b-thinking-2507' | 'openrouter/qwen/qwen3.5-122b-a10b' | 'openrouter/qwen/qwen3.5-397b-a17b' | 'openrouter/qwen/qwen3.7-max' | 'openrouter/thinkingmachines/inkling' | 'openrouter/x-ai/grok-4.3' | 'openrouter/z-ai/glm-5.2' | 'xai/grok-3' | 'xai/grok-3-mini' | 'xai/grok-4' | 'xai/grok-4-1-fast-non-reasoning' | 'xai/grok-4-1-fast-reasoning' | 'xai/grok-4.20' | 'xai/grok-4.20-0309-non-reasoning' | 'xai/grok-4.20-0309-reasoning' | 'xai/grok-4.20-multi-agent' | 'xai/grok-4.20-multi-agent-0309' | 'xai/grok-4.20-non-reasoning' | 'xai/grok-4.3' | 'xai/grok-4.7';
     /**
-     * Configuration this candidate tests on top of the agent: runtime settings other than model and reasoning, a tool/skill/artifact selection from what the agent already has, added inline prompt blocks, and removals of composed prompt block IDs. Omit to run the agent as configured.
+     * What this candidate changes about the agent: what it adds and removes of the agent's tools, skills, artifact types, knowledge bases and prompt blocks, unsaved skills and prompt blocks, and runtime settings other than model and reasoning. Nothing is saved to the agent. Omit to run the agent as configured.
      */
     overrides?: EvaluationCandidateOverrides | null;
     reasoning: ReasoningConfig;
@@ -11049,30 +11080,15 @@ export type EvaluationCandidateCreateRequest = {
 /**
  * EvaluationCandidateOverrides
  *
- * An evaluation candidate's configuration; the candidate's ``model_id`` and ``reasoning`` choose the model.
+ * What an evaluation candidate changes about the agent; ``model_id`` and ``reasoning`` choose the model.
  */
 export type EvaluationCandidateOverrides = {
-    /**
-     * Artifacts
-     */
-    artifacts?: Array<string> | null;
-    /**
-     * Prompt Block Removals
-     */
-    prompt_block_removals?: Array<string> | null;
-    /**
-     * Prompt Blocks
-     */
-    prompt_blocks?: Array<InlinePromptBlock> | null;
+    artifact_types?: ResourceChange;
+    knowledge_bases?: ResourceChange;
+    prompt_blocks?: PromptBlockChange;
     runtime_overrides?: EvaluationRuntimeOverrides;
-    /**
-     * Selected Tools
-     */
-    selected_tools?: Array<string> | null;
-    /**
-     * Skills
-     */
-    skills?: Array<string> | null;
+    skills?: SkillChange;
+    tools?: ResourceChange;
 };
 
 /**
@@ -12097,11 +12113,29 @@ export type EvaluationRequestLookup = {
  */
 export type EvaluationRerunFailedRequest = {
     /**
+     * Acknowledged Tool Effects
+     *
+     * Exactly the tools with effects the rerun candidates' setups add, when a rerun question runs tools live; a refused rerun names them. Otherwise none.
+     */
+    acknowledged_tool_effects?: Array<string>;
+    /**
      * Include Unknown
      *
      * Also rerun slots whose latest attempt is unknown: it may have reached its provider and spent.
      */
     include_unknown?: boolean;
+};
+
+/**
+ * EvaluationRerunRequest
+ */
+export type EvaluationRerunRequest = {
+    /**
+     * Acknowledged Tool Effects
+     *
+     * Exactly the tools with effects the rerun candidates' setups add, when a rerun question runs tools live; a refused rerun names them. Otherwise none.
+     */
+    acknowledged_tool_effects?: Array<string>;
 };
 
 /**
@@ -12144,9 +12178,11 @@ export type EvaluationRunCandidateResponse = {
      */
     model_id: string | null;
     /**
+     * Overrides
+     *
      * The per-call settings and resource/prompt selections the candidate ran with; null for none.
      */
-    overrides: EvaluationCandidateOverrides | null;
+    overrides: EvaluationCandidateOverrides | AgentLabEvaluatedOverrides | null;
     reasoning: ReasoningConfig;
 };
 
@@ -12156,6 +12192,12 @@ export type EvaluationRunCandidateResponse = {
  * One agent/model matrix evaluated against one or more saved question sets.
  */
 export type EvaluationRunCreateRequest = {
+    /**
+     * Acknowledged Tool Effects
+     *
+     * Exactly the tool names preflight lists in tool_effects_to_acknowledge: the added tools with effects when any question runs tools live. The run is refused otherwise.
+     */
+    acknowledged_tool_effects?: Array<string>;
     /**
      * Agent Id
      */
@@ -12339,6 +12381,18 @@ export type EvaluationRunPageResponse = {
  */
 export type EvaluationRunPreflightResponse = {
     /**
+     * Added Tools With Effects
+     *
+     * Tools a candidate adds, required ones included, that declare effects. A live question runs them; an isolated question only answers them from its saved tool responses.
+     */
+    added_tools_with_effects?: Array<string>;
+    /**
+     * Added Tools With Undeclared Effects
+     *
+     * Tools a candidate adds whose effects nobody declared. They run, and are isolated, like tools with effects.
+     */
+    added_tools_with_undeclared_effects?: Array<string>;
+    /**
      * Budget Status
      */
     budget_status: 'available' | 'unavailable';
@@ -12360,6 +12414,12 @@ export type EvaluationRunPreflightResponse = {
      */
     max_cost_usd: string | null;
     shared_budget: EvaluationBudgetLimitResponse | null;
+    /**
+     * Tool Effects To Acknowledge
+     *
+     * The tools a launch's acknowledged_tool_effects must name: both lists above when any question runs tools live, else none.
+     */
+    tool_effects_to_acknowledge: Array<string>;
     user_budget: EvaluationBudgetLimitResponse | null;
 };
 
@@ -20809,6 +20869,30 @@ export type PromptBlockCatalogItem = {
 };
 
 /**
+ * PromptBlockChange
+ */
+export type PromptBlockChange = {
+    /**
+     * Add
+     *
+     * IDs of saved items the agent does not have.
+     */
+    add?: Array<string>;
+    /**
+     * Remove
+     *
+     * IDs of items the agent has.
+     */
+    remove?: Array<string>;
+    /**
+     * Unsaved
+     *
+     * Prompt blocks that exist only in this run. One with the name of a block the agent composes replaces it.
+     */
+    unsaved?: Array<InlinePromptBlock>;
+};
+
+/**
  * PromptBlockCreateMutation
  */
 export type PromptBlockCreateMutation = {
@@ -22332,6 +22416,26 @@ export type ResourceAgentRef = {
      * Name
      */
     name: string;
+};
+
+/**
+ * ResourceChange
+ *
+ * What a candidate adds to and removes from what its agent has; an empty change keeps the agent's own.
+ */
+export type ResourceChange = {
+    /**
+     * Add
+     *
+     * IDs of saved items the agent does not have.
+     */
+    add?: Array<string>;
+    /**
+     * Remove
+     *
+     * IDs of items the agent has.
+     */
+    remove?: Array<string>;
 };
 
 /**
@@ -23921,6 +24025,30 @@ export type SkillAgentToolGrant = {
      * Agent Name
      */
     agent_name: string;
+};
+
+/**
+ * SkillChange
+ */
+export type SkillChange = {
+    /**
+     * Add
+     *
+     * IDs of saved items the agent does not have.
+     */
+    add?: Array<string>;
+    /**
+     * Remove
+     *
+     * IDs of items the agent has.
+     */
+    remove?: Array<string>;
+    /**
+     * Unsaved
+     *
+     * Complete skills, files included, that exist only in this run. One with the name of a skill the agent has replaces it.
+     */
+    unsaved?: Array<SkillDraftContent>;
 };
 
 /**
@@ -30974,9 +31102,11 @@ export type EvaluationCandidateAttemptResponseWritable = {
      */
     model_id: string | null;
     /**
+     * Overrides
+     *
      * The per-call settings and resource/prompt selections this attempt ran with.
      */
-    overrides?: EvaluationCandidateOverrides | null;
+    overrides?: EvaluationCandidateOverrides | AgentLabEvaluatedOverrides | null;
     /**
      * Question Id
      */
@@ -43488,7 +43618,7 @@ export type CancelEvaluationRunApiV1EvalsRunsRunIdCancelPostResponses = {
 export type CancelEvaluationRunApiV1EvalsRunsRunIdCancelPostResponse = CancelEvaluationRunApiV1EvalsRunsRunIdCancelPostResponses[keyof CancelEvaluationRunApiV1EvalsRunsRunIdCancelPostResponses];
 
 export type RerunEvaluationCandidateAttemptApiV1EvalsRunsRunIdCandidateAttemptsAttemptIdRerunPostData = {
-    body?: never;
+    body?: EvaluationRerunRequest;
     headers: {
         /**
          * Idempotency-Key
@@ -43770,7 +43900,7 @@ export type ListJudgeReviewsApiV1EvalsRunsRunIdJudgeReviewsGetResponses = {
 export type ListJudgeReviewsApiV1EvalsRunsRunIdJudgeReviewsGetResponse = ListJudgeReviewsApiV1EvalsRunsRunIdJudgeReviewsGetResponses[keyof ListJudgeReviewsApiV1EvalsRunsRunIdJudgeReviewsGetResponses];
 
 export type RerunEvaluationQuestionApiV1EvalsRunsRunIdQuestionsQuestionIdRerunPostData = {
-    body?: never;
+    body?: EvaluationRerunRequest;
     headers: {
         /**
          * Idempotency-Key

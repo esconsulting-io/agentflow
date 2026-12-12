@@ -59,6 +59,7 @@ from framework.context.tool_context import (
     set_tools,
 )
 from framework.database.connection import get_database
+from framework.database.proposed_assignments import proposed_setup_payload
 from framework.evals.dispatcher import require_eval_environment_tool_available
 from framework.evals.reference import eval_environment_now
 from framework.evals.tool_behavior import EvaluationToolMock
@@ -2334,9 +2335,9 @@ class ToolExecutor:
         """Shared non-blocking dispatch for tools and sub-agents."""
         context = batch.context
         job_id = _background_job_id(context, job_id_prefix, tool_call_id)
-        background_auth_mode = _require_background_internal_auth(operation=operation, tool_name=tool_name)
         target = AsyncJobTarget(agent_id=self.agent_id, conversation_id=context.conversation_id)
         config_payload = {
+            "background_auth_mode": _require_background_internal_auth(operation=operation, tool_name=tool_name),
             "operation": operation,
             "mode": "non_blocking",
             "agent_id": self.sub_agent_parent_id if operation == "sub_agent_async" else target.agent_id,
@@ -2347,6 +2348,7 @@ class ToolExecutor:
             "parent_call_id": context.call_id,
             "root_call_id": context.root_call_id,
             "raw_args": raw_args,
+            "proposed_setup": proposed_setup_payload(self._tool_assignment_owner(tool_name)[0]),
             "persist_trace_phases": context.persist_trace_phases,
         }
         if operation == "sub_agent_async":
@@ -2365,13 +2367,11 @@ class ToolExecutor:
             )
         else:
             config_payload["executing_agent_id"] = self.sub_agent_parent_id
-            config_payload["tool_runtime"] = ToolRuntimeSnapshot.from_request_context(
-                batch.request_context
-            ).to_payload()
+            runtime_snapshot = ToolRuntimeSnapshot.from_request_context(batch.request_context)
+            config_payload["tool_runtime"] = runtime_snapshot.to_payload()
         if extra_config:
             config_payload.update(extra_config)
         config_payload.update(_background_display_config(display_metadata))
-        config_payload["background_auth_mode"] = background_auth_mode
         from framework.execution.runtime_budget_snapshot import capture_current_runtime_budget_context_payload
         from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
         from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay

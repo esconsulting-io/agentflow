@@ -2572,18 +2572,13 @@ class EvaluationRunService:
     @staticmethod
     async def get_dispatch_configuration(
         *, run_id: str, session: AsyncSession | None = None
-    ) -> tuple[JsonObject | None, JsonObject | None]:
-        """Read both execution guards in one round trip, without loading the attempt matrix."""
+    ) -> tuple[JsonObject | None, JsonObject | None, str]:
+        """Read both execution guards and the owner whose prompt settings they were captured with, in one round trip
+        and without loading the attempt matrix."""
         async with session_scope(await get_database(), session) as read_session:
-            row = (
-                await read_session.execute(
-                    select(
-                        EvaluationRun.source_evaluation,
-                        EvaluationRun.agent_configuration,
-                    ).where(EvaluationRun.id == run_id)
-                )
-            ).one()
-            return row.source_evaluation, row.agent_configuration
+            columns = (EvaluationRun.source_evaluation, EvaluationRun.agent_configuration, EvaluationRun.owner_user_id)
+            row = (await read_session.execute(select(*columns).where(EvaluationRun.id == run_id))).one()
+            return row.source_evaluation, row.agent_configuration, row.owner_user_id
 
     @staticmethod
     async def get_judge_request_overrides(*, run_id: str, session: AsyncSession | None = None) -> JsonObject | None:

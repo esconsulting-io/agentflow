@@ -445,3 +445,86 @@ async def test_resource_approval_names_scope_changes_and_refuses_stale_replaceme
     else:
         _result(events)
         assert actual == set(requested)
+
+
+async def test_an_edit_under_an_evaluated_setup_saves_only_the_edit(edit_settings_tenant: Tenant) -> None:
+    """An agent running with a proposed setup edits its saved assignments, not the proposed ones."""
+    from app.candidate_setup import resolve_candidate_setup
+    from framework.database.migration_models import SkillModel
+    from framework.database.proposed_assignments import proposed_setup_scope
+    from framework.models.candidate_config_overrides import ResourceChange, ResourceChanges, SkillChange
+    from framework.services.tool_service import ToolService
+
+    saved_skill, proposed_skill, edited_skill = [str(uuid.uuid4()) for _ in range(3)]
+    tenant = edit_settings_tenant
+    async with tenant_context(tenant.name):
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            session.add_all(
+                [
+                    SkillModel(id=uuid.UUID(ident), name=name, description="Setup fixture", body="Use evidence.")
+                    for ident, name in [
+                        (saved_skill, "saved-procedure"),
+                        (proposed_skill, "proposed-procedure"),
+                        (edited_skill, "edited-procedure"),
+                    ]
+                ]
+            )
+            await session.commit()
+        await db.assign_skill(tenant.main_agent_id, saved_skill)
+        skills, tools = await db.get_skills(tenant.main_agent_id), await _saved_tool_rows(tenant.main_agent_id)
+        (calculator,) = [str(tool.id) for tool in await ToolService.list_tools_by_names(["calculator"])]
+        assert calculator not in str(tools)
+        admin = authenticated_principal_fixture(
+            user_id=tenant.user_id, tenant_name=tenant.name, token_scopes=("agentflow:admin",)
+        )
+        setup = await resolve_candidate_setup(
+            ResourceChanges(tools=ResourceChange(add=[calculator]), skills=SkillChange(add=[proposed_skill])),
+            [],
+            [],
+            db=db,
+            agent_id=tenant.main_agent_id,
+            principal=admin,
+            location="candidates.1.overrides",
+        )
+        assert setup is not None and setup.proposed is not None
+        with proposed_setup_scope(setup.proposed):
+            assert {proposed_skill, saved_skill} <= set(await db.get_skills(tenant.main_agent_id))
+
+    conversation_id = await tenant.create_conversation()
+    requested = [*skills, edited_skill]
+    with proposed_setup_scope(setup.proposed):
+        events = await tenant.run(
+            {"scope": "agent", "changes": [{"path": "resources.skillIds", "value": requested}]},
+            tenant.runtime(conversation_id),
+            is_tenant_admin=True,
+            approval=ApprovalStatus.APPROVED,
+        )
+    _result(events)
+    required = next(event for event in events if event.type == EventType.APPROVAL_REQUIRED)
+    assert required.content["approval_preview"]["changes"] == [
+        {
+            "path": "resources.skillIds",
+            "added": [{"id": edited_skill, "name": "edited-procedure"}],
+            "removed": [],
+            "before_count": len(skills),
+            "after_count": len(requested),
+        }
+    ]
+    async with tenant_context(tenant.name):
+        db = await get_database()
+        assert set(await db.get_skills(tenant.main_agent_id)) == set(requested)
+        assert await _saved_tool_rows(tenant.main_agent_id) == tools
+
+
+async def _saved_tool_rows(agent_id: str) -> list[str]:
+    import sqlalchemy as sa
+
+    async with (await get_database()).async_session_factory() as session:
+        rows = await session.execute(
+            sa.text(
+                "SELECT (to_jsonb(a) - 'updated_at')::text FROM agent_tools a WHERE agent_id = :agent ORDER BY tool_id"
+            ),
+            {"agent": agent_id},
+        )
+        return list(rows.scalars())

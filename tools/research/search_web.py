@@ -76,6 +76,7 @@ SearchWebRecency = Annotated[
 
 @tool(
     label="Search Web",
+    side_effects="none",
     description=SEARCH_WEB_DESCRIPTION,
     icon="web-crawl",
     tags=["web", "search", "internet"],

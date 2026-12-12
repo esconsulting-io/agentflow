@@ -17,6 +17,7 @@ import sqlalchemy as sa
 
 from framework.database.base import PromptBlockDefinition
 from framework.database.connection import tenant_session_scope, tenant_write_scope
+from framework.database.proposed_assignments import proposed_setup_sha256
 from framework.execution.runtime_context import StoredSystemPrompt
 from framework.execution.runtime_partition import PersonalScopePartitionRequired, current_personal_scope_partition
 from framework.models.memory_policy import MemoryPolicy
@@ -60,7 +61,6 @@ def request_scope_digest(
     retrieval_mode: str | None,
     goal_mode_active: bool,
     system_prompt_blocks: list[JsonObject],
-    skill_preview_sha256: str | None = None,
 ) -> str:
     """Fingerprint of everything a request selects that its system prompt renders.
 
@@ -80,8 +80,8 @@ def request_scope_digest(
         "goal_mode_active": goal_mode_active,
         "system_prompt_blocks": system_prompt_blocks,
     }
-    if skill_preview_sha256 is not None:
-        payload["skill_preview_sha256"] = skill_preview_sha256
+    if (setup_sha256 := proposed_setup_sha256()) is not None:
+        payload["proposed_setup_sha256"] = setup_sha256
     return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 

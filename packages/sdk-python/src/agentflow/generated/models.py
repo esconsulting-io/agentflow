@@ -249,6 +249,27 @@ class AgentLabConfigChange(BaseModel):
     value: Any = Field(..., title='Value')
 
 
+Artifacts = TypeAliasType(
+    "Artifacts", Annotated[list[str], Field(max_length=100, title='Artifacts')]
+)
+
+
+PromptBlockRemovals = TypeAliasType(
+    "PromptBlockRemovals",
+    Annotated[list[str], Field(max_length=100, title='Prompt Block Removals')],
+)
+
+
+SelectedTools = TypeAliasType(
+    "SelectedTools", Annotated[list[str], Field(max_length=100, title='Selected Tools')]
+)
+
+
+Skills = TypeAliasType(
+    "Skills", Annotated[list[str], Field(max_length=100, title='Skills')]
+)
+
+
 class AgentLabFeedback(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -1627,27 +1648,6 @@ class CancelledFrame(BaseModel):
     )
     timestamp: str | None = Field(None, title='Timestamp')
     type: Literal['run_cancelled'] = Field(..., title='Type')
-
-
-Artifacts = TypeAliasType(
-    "Artifacts", Annotated[list[str], Field(max_length=100, title='Artifacts')]
-)
-
-
-PromptBlockRemovals = TypeAliasType(
-    "PromptBlockRemovals",
-    Annotated[list[str], Field(max_length=100, title='Prompt Block Removals')],
-)
-
-
-SelectedTools = TypeAliasType(
-    "SelectedTools", Annotated[list[str], Field(max_length=100, title='Selected Tools')]
-)
-
-
-Skills = TypeAliasType(
-    "Skills", Annotated[list[str], Field(max_length=100, title='Skills')]
-)
 
 
 class CapabilitiesSettings(BaseModel):
@@ -3283,10 +3283,28 @@ class EvaluationRerunFailedRequest(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
     )
+    acknowledged_tool_effects: list[str] | None = Field(
+        None,
+        description="Exactly the tools with effects the rerun candidates' setups add, when a rerun question runs tools live; a refused rerun names them. Otherwise none.",
+        max_length=200,
+        title='Acknowledged Tool Effects',
+    )
     include_unknown: bool | None = Field(
         True,
         description='Also rerun slots whose latest attempt is unknown: it may have reached its provider and spent.',
         title='Include Unknown',
+    )
+
+
+class EvaluationRerunRequest(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    acknowledged_tool_effects: list[str] | None = Field(
+        None,
+        description="Exactly the tools with effects the rerun candidates' setups add, when a rerun question runs tools live; a refused rerun names them. Otherwise none.",
+        max_length=200,
+        title='Acknowledged Tool Effects',
     )
 
 
@@ -6325,6 +6343,27 @@ class PromptBlockCatalogItem(BaseModel):
     used_inputs: list[str] = Field(..., title='Used Inputs')
 
 
+class PromptBlockChange(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    add: list[str] | None = Field(
+        None,
+        description='IDs of saved items the agent does not have.',
+        max_length=100,
+        title='Add',
+    )
+    remove: list[str] | None = Field(
+        None, description='IDs of items the agent has.', max_length=100, title='Remove'
+    )
+    unsaved: list[InlinePromptBlock] | None = Field(
+        None,
+        description='Prompt blocks that exist only in this run. One with the name of a block the agent composes replaces it.',
+        max_length=50,
+        title='Unsaved',
+    )
+
+
 class PromptBlockCreateMutation(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -7028,6 +7067,21 @@ class ResolvedLLMConfig(BaseModel):
 class ResourceAgentRef(BaseModel):
     id: str = Field(..., title='Id')
     name: str = Field(..., title='Name')
+
+
+class ResourceChange(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    add: list[str] | None = Field(
+        None,
+        description='IDs of saved items the agent does not have.',
+        max_length=100,
+        title='Add',
+    )
+    remove: list[str] | None = Field(
+        None, description='IDs of items the agent has.', max_length=100, title='Remove'
+    )
 
 
 class ResourceType(StrEnum):
@@ -17816,6 +17870,12 @@ class AgentLabCreatedAgent(BaseModel):
     )
 
 
+PromptBlocks = TypeAliasType(
+    "PromptBlocks",
+    Annotated[list[InlinePromptBlock], Field(max_length=50, title='Prompt Blocks')],
+)
+
+
 class AgentLabPromotedAgent(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -18631,12 +18691,6 @@ class BulkApprovalReceipt(BaseModel):
     results: list[BulkApprovalResult] = Field(..., title='Results')
     successful: int = Field(..., title='Successful')
     total_processed: int = Field(..., title='Total Processed')
-
-
-PromptBlocks = TypeAliasType(
-    "PromptBlocks",
-    Annotated[list[InlinePromptBlock], Field(max_length=50, title='Prompt Blocks')],
-)
 
 
 class CandidateRepetitionSummary(BaseModel):
@@ -19644,6 +19698,16 @@ class EvaluationRunPreflightResponse(BaseModel):
         extra='forbid',
         regex_engine="python-re",
     )
+    added_tools_with_effects: list[str] | None = Field(
+        None,
+        description='Tools a candidate adds, required ones included, that declare effects. A live question runs them; an isolated question only answers them from its saved tool responses.',
+        title='Added Tools With Effects',
+    )
+    added_tools_with_undeclared_effects: list[str] | None = Field(
+        None,
+        description='Tools a candidate adds whose effects nobody declared. They run, and are isolated, like tools with effects.',
+        title='Added Tools With Undeclared Effects',
+    )
     budget_status: BudgetStatus = Field(..., title='Budget Status')
     budget_unavailable_reason: str | None = Field(
         ..., title='Budget Unavailable Reason'
@@ -19655,6 +19719,11 @@ class EvaluationRunPreflightResponse(BaseModel):
         ..., title='Max Cost Usd'
     )
     shared_budget: EvaluationBudgetLimitResponse | None
+    tool_effects_to_acknowledge: list[str] = Field(
+        ...,
+        description="The tools a launch's acknowledged_tool_effects must name: both lists above when any question runs tools live, else none.",
+        title='Tool Effects To Acknowledge',
+    )
     user_budget: EvaluationBudgetLimitResponse | None
 
 
@@ -21113,6 +21182,27 @@ class ScopedResourceBindingListResponse(BaseModel):
     )
     bindings: list[ScopedResourceBindingResponse] = Field(..., title='Bindings')
     items: list[ScopedResourceBindingResponse] = Field(..., title='Items')
+
+
+class SkillChange(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    add: list[str] | None = Field(
+        None,
+        description='IDs of saved items the agent does not have.',
+        max_length=100,
+        title='Add',
+    )
+    remove: list[str] | None = Field(
+        None, description='IDs of items the agent has.', max_length=100, title='Remove'
+    )
+    unsaved: list[SkillDraftContent] | None = Field(
+        None,
+        description='Complete skills, files included, that exist only in this run. One with the name of a skill the agent has replaces it.',
+        max_length=20,
+        title='Unsaved',
+    )
 
 
 class SkillDetail(BaseModel):
@@ -22730,6 +22820,20 @@ class AgentLabCandidateListResponse(BaseModel):
     candidates: list[AgentLabCandidate] = Field(..., title='Candidates')
 
 
+class AgentLabEvaluatedOverrides(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    artifacts: Artifacts | None = Field(None, title='Artifacts')
+    prompt_block_removals: PromptBlockRemovals | None = Field(
+        None, title='Prompt Block Removals'
+    )
+    prompt_blocks: PromptBlocks | None = Field(None, title='Prompt Blocks')
+    runtime_overrides: EvaluationRuntimeOverrides | None = None
+    selected_tools: SelectedTools | None = Field(None, title='Selected Tools')
+    skills: Skills | None = Field(None, title='Skills')
+
+
 class AgentLabSeed(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -22917,14 +23021,12 @@ class EvaluationCandidateOverrides(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
     )
-    artifacts: Artifacts | None = Field(None, title='Artifacts')
-    prompt_block_removals: PromptBlockRemovals | None = Field(
-        None, title='Prompt Block Removals'
-    )
-    prompt_blocks: PromptBlocks | None = Field(None, title='Prompt Blocks')
+    artifact_types: ResourceChange | None = None
+    knowledge_bases: ResourceChange | None = None
+    prompt_blocks: PromptBlockChange | None = None
     runtime_overrides: EvaluationRuntimeOverrides | None = None
-    selected_tools: SelectedTools | None = Field(None, title='Selected Tools')
-    skills: Skills | None = Field(None, title='Skills')
+    skills: SkillChange | None = None
+    tools: ResourceChange | None = None
 
 
 class EvaluationQuestionSetItemRequest(BaseModel):
@@ -22973,9 +23075,10 @@ class EvaluationRunCandidateResponse(BaseModel):
     candidate_position: int = Field(..., title='Candidate Position')
     label: str | None = Field(..., title='Label')
     model_id: str | None = Field(..., title='Model Id')
-    overrides: EvaluationCandidateOverrides | None = Field(
+    overrides: EvaluationCandidateOverrides | AgentLabEvaluatedOverrides | None = Field(
         ...,
         description='The per-call settings and resource/prompt selections the candidate ran with; null for none.',
+        title='Overrides',
     )
     reasoning: ReasoningConfig
 
@@ -23227,9 +23330,10 @@ class EvaluationCandidateAttemptResponse(BaseModel):
     label: str | None = Field(None, title='Label')
     metrics: EvaluationAttemptMetricsResponse
     model_id: str | None = Field(..., title='Model Id')
-    overrides: EvaluationCandidateOverrides | None = Field(
+    overrides: EvaluationCandidateOverrides | AgentLabEvaluatedOverrides | None = Field(
         None,
         description='The per-call settings and resource/prompt selections this attempt ran with.',
+        title='Overrides',
     )
     question_id: str = Field(..., title='Question Id')
     reasoning: ReasoningConfig
@@ -23256,7 +23360,7 @@ class EvaluationCandidateCreateRequest(BaseModel):
     model_id: ModelId = Field(..., title='Model Id')
     overrides: EvaluationCandidateOverrides | None = Field(
         None,
-        description='Configuration this candidate tests on top of the agent: runtime settings other than model and reasoning, a tool/skill/artifact selection from what the agent already has, added inline prompt blocks, and removals of composed prompt block IDs. Omit to run the agent as configured.',
+        description="What this candidate changes about the agent: what it adds and removes of the agent's tools, skills, artifact types, knowledge bases and prompt blocks, unsaved skills and prompt blocks, and runtime settings other than model and reasoning. Nothing is saved to the agent. Omit to run the agent as configured.",
     )
     reasoning: ReasoningConfig
     source_candidate_position: conint(ge=0) | None = Field(
@@ -23298,6 +23402,12 @@ class EvaluationQuestionResponse(BaseModel):
 class EvaluationRunCreateRequest(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
+    )
+    acknowledged_tool_effects: list[str] | None = Field(
+        None,
+        description='Exactly the tool names preflight lists in tool_effects_to_acknowledge: the added tools with effects when any question runs tools live. The run is refused otherwise.',
+        max_length=200,
+        title='Acknowledged Tool Effects',
     )
     agent_id: str = Field(..., title='Agent Id')
     candidates: list[EvaluationCandidateCreateRequest] = Field(

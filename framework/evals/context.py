@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Iterator, Literal
 
+from framework.database.proposed_assignments import proposed_setup_scope
 from framework.evals import dispatcher
 from framework.exceptions import ToolError
 from framework.extensions.eval_environments import (
     EvalEnvironmentAttemptRequest,
     EvalEnvironmentAttemptResources,
 )
-from framework.models.skill_preview import SkillPreviewDefinition
+from framework.models.proposed_setup import ProposedSetup
+from framework.utils.json_types import JsonObject
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -25,7 +27,7 @@ class EvalChatContext:
     tool_mocks: list[dict[str, Any]] | None = None
     tool_effects_mode: Literal["live", "isolated"] | None = None
     guardrails_enabled: bool | None = None
-    skill_preview: SkillPreviewDefinition | None = None
+    proposed_setup: ProposedSetup | None = None
     private_draft_id: str | None = None
     private_draft_conversation_id: str | None = None
 
@@ -38,23 +40,21 @@ class EvalChatContext:
             or self.private_draft_id != self.private_draft_id.strip()
         ):
             raise ValueError("Private draft evaluations require an exact draft and evaluation run")
-        if self.skill_preview is not None:
-            if not isinstance(self.skill_preview, SkillPreviewDefinition) or not self.experiment_id:
-                raise ValueError("Skill previews require a typed source and an evaluation run")
-            if self.private_draft_id is not None and self.private_draft_id != self.skill_preview.draft_id:
-                raise ValueError("The private evaluation belongs to a different draft")
-        if self.skill_preview_draft_id is not None and not self.private_draft_conversation_id:
+        if self.proposed_setup is not None and not self.experiment_id:
+            raise ValueError("A proposed setup requires an evaluation run")
+        if self.private_draft_id is not None and not self.private_draft_conversation_id:
             raise ValueError("Private draft evaluations require their source conversation")
-
-    @property
-    def skill_preview_draft_id(self) -> str | None:
-        return self.skill_preview.draft_id if self.skill_preview is not None else self.private_draft_id
 
     @property
     def effective_guardrails(self) -> bool | None:
         if self.guardrails_enabled is None and self.environment is not None:
             return False
         return self.guardrails_enabled
+
+
+def job_setup_scope(payload: JsonObject | None) -> AbstractContextManager[None]:
+    """Run a queued tool job under the setup its run was dispatched with; every other job sees saved agents."""
+    return proposed_setup_scope(None if payload is None else ProposedSetup.model_validate(payload))
 
 
 @dataclass(frozen=True, slots=True)

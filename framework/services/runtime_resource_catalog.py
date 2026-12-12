@@ -5,16 +5,15 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Any
 
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.artifacts.catalog import Artifact, list_artifacts
 from framework.artifacts.defaults import is_llm_authored_artifact_type
 from framework.context.tool_context import get_auth_principal
+from framework.database.proposed_assignments import UnsavedSkill, active_proposed_setup, assignment_text
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.goals import GOAL_SKILL_NAME
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.models.skill_preview import SkillPreviewDefinition
 from framework.services.resource_dependencies import (
     ResourceGraph,
     ResourceRef,
@@ -36,12 +35,11 @@ class RuntimeResourceCatalog:
     artifacts: list[Artifact]
     tool_names: frozenset[str] = frozenset()
     unavailable_tool_names: frozenset[str] = frozenset()
-    skill_preview: SkillPreviewDefinition | None = None
 
 
 async def _independent_tools(session: AsyncSession, agent_id: str, names: Collection[str]) -> set[str]:
     rows = await session.execute(
-        text(
+        assignment_text(
             "SELECT t.name FROM agent_tools a JOIN tools t ON t.id = a.tool_id "
             "WHERE a.agent_id = :agent_id AND a.archived_at IS NULL AND (t.available = true AND t.archived_at IS NULL) "
             "AND t.name = ANY(CAST(:names AS text[])) AND (a.assignment_source <> 'system_default' "
@@ -64,6 +62,27 @@ def _resource_enabled(principal: AuthenticatedPrincipal | None, ref: ResourceRef
 _Enabled = Callable[[ResourceRef, Any], bool]
 
 
+def _unsaved_skill(skill_id: str, definition: UnsavedSkill) -> Skill:
+    return Skill(
+        id=skill_id,
+        name=definition.name,
+        description=definition.description,
+        body=definition.body,
+        tags=tuple(definition.tags),
+        required_tools=frozenset(definition.required_tools),
+        required_artifacts=frozenset(definition.required_artifacts),
+        required_skills=frozenset(definition.required_skills),
+        available=True,
+        created_by_user_id=None,
+        is_system_skill=False,
+        created_at=None,
+        updated_at=None,
+        revision=1,
+        frontmatter=definition.frontmatter,
+        owner_scope=None,
+    )
+
+
 async def _assigned_skills(
     session: AsyncSession,
     *,
@@ -72,10 +91,9 @@ async def _assigned_skills(
     skill_scope: list[str] | None,
     selected: RuntimeResourceCatalog | None,
     goal_mode_active: bool,
-    skill_preview: SkillPreviewDefinition | None,
     enabled: _Enabled,
 ) -> list[Skill]:
-    """The agent's independently selected skills, with a draft preview replacing its namesake."""
+    """The agent's independently selected skills, with its setup's unsaved skills replacing namesakes."""
     assigned_skills = [
         s
         for s in (
@@ -85,18 +103,15 @@ async def _assigned_skills(
         )
         if (goal_mode_active or s.name != GOAL_SKILL_NAME) and enabled(("skill", s.name), s)
     ]
-    if skill_preview is None:
+    setup = active_proposed_setup(agent_id)
+    if setup is None:
         return assigned_skills
-    if skill_preview.agent_id != agent_id:
-        raise ResourceCompositionError("Skill preview belongs to a different agent")
-    draft_skill = skill_preview.as_skill()
-    if any(skill.name == draft_skill.name and skill.is_system_skill for skill in assigned_skills):
-        raise ResourceCompositionError("A draft preview cannot replace a code-managed skill")
-    if not enabled(("skill", draft_skill.name), draft_skill):
-        raise ResourceCompositionError("The draft skill is unavailable under the current runtime policy")
-    assigned_skills = [skill for skill in assigned_skills if skill.name != draft_skill.name]
-    assigned_skills.append(draft_skill)
-    return assigned_skills
+    unsaved = {skill.name: _unsaved_skill(skill_id, skill) for skill_id, skill in setup.skills.items()}
+    if code_managed := sorted(s.name for s in assigned_skills if s.name in unsaved and s.is_system_skill):
+        raise ResourceCompositionError(f"An unsaved skill cannot replace a code-managed skill: {code_managed}")
+    if disabled := sorted(name for name, skill in unsaved.items() if not enabled(("skill", name), skill)):
+        raise ResourceCompositionError(f"Unsaved skills are unavailable under the current runtime policy: {disabled}")
+    return [*(skill for skill in assigned_skills if skill.name not in unsaved), *unsaved.values()]
 
 
 async def _assigned_artifacts(
@@ -315,7 +330,6 @@ async def runtime_resource_catalog(
     include_body: bool = False,
     selected: RuntimeResourceCatalog | None = None,
     omit_unavailable_producers: bool = False,
-    skill_preview: SkillPreviewDefinition | None = None,
 ) -> RuntimeResourceCatalog:
     """Read roots and dependency metadata in one tenant session; never write grants.
 
@@ -338,7 +352,6 @@ async def runtime_resource_catalog(
             skill_scope=skill_scope,
             selected=selected,
             goal_mode_active=goal_mode_active,
-            skill_preview=skill_preview,
             enabled=enabled,
         )
         assigned_artifacts = await _assigned_artifacts(
@@ -401,12 +414,12 @@ async def runtime_resource_catalog(
             independent_tool_names=independent_tool_names,
         )
     resolved_skills = [skills[name] for kind, name in sorted(required) if kind == "skill"]
-    if skill_preview is not None and all(skill.id != skill_preview.skill_id for skill in resolved_skills):
-        raise ResourceCompositionError("The selected agent lacks resources required by the draft skill")
+    setup = active_proposed_setup(agent_id)
+    if setup is not None and not setup.skills.keys() <= {skill.id for skill in resolved_skills}:
+        raise ResourceCompositionError("The selected agent lacks resources required by the unsaved skill")
     return RuntimeResourceCatalog(
         skills=resolved_skills,
         artifacts=[artifacts[name] for kind, name in sorted(required) if kind == "artifact"],
         tool_names=required_tools,
         unavailable_tool_names=frozenset(unavailable_tools),
-        skill_preview=skill_preview,
     )

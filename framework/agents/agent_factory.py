@@ -10,13 +10,12 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import text
-
 from config.settings import AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.context.tool_context import ensure_request_cache
 from framework.database.connection import get_current_tenant, get_database
+from framework.database.proposed_assignments import assignment_text
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig
 from framework.models.enums import ExecutionType
@@ -364,7 +363,7 @@ class AgentFactory:
         try:
             async with session_scope(db, session) as scoped:
                 result = await scoped.execute(
-                    text("""
+                    assignment_text("""
                         SELECT t.name, t.configuration
                         FROM tools t
                         JOIN agent_tools at ON at.tool_id = t.id

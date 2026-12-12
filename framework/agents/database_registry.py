@@ -27,6 +27,7 @@ from framework.agents.registry_errors import (
 from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred, TenantBootstrapError
 from framework.context.tool_context import ensure_request_cache
 from framework.database.connection import get_database, require_resolved_tenant_name
+from framework.database.proposed_assignments import active_proposed_setup
 from framework.extensions.catalog_exposure import exposed_tool_name_count
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
@@ -548,6 +549,8 @@ class DatabaseBackedRegistry:
         if not is_exact_str(agent_id):
             logger.debug("Rejecting malformed agent id lookup")
             return None
+        # An agent built from a proposed setup belongs to its run alone: never served from or stored in the cache.
+        use_cache = use_cache and active_proposed_setup(agent_id) is None
 
         tenant_key = self._tenant_key()
         tenant_cache = self._cache.setdefault(tenant_key, OrderedDict())

@@ -42,37 +42,68 @@ uses the validated runtime settings rather than the source agent's current defau
 
 `POST /api/v1/evals/runs` candidates may test configuration changes directly, without a Lab session. Besides
 `model_id` and `reasoning`, a candidate takes an optional display `label` (unique within the run) and optional
-`overrides` (`EvaluationCandidateOverrides`):
+`overrides`, which state what the candidate adds to and removes from the agent:
 
 ```json
 {
   "model_id": "openai/gpt-5.4-mini",
   "reasoning": {"mode": "effort", "effort": "low"},
-  "label": "Narrow tools",
+  "label": "Supplier skill",
   "overrides": {
     "runtime_overrides": {"temperature": 0.2},
-    "selected_tools": ["<assigned tool id>"],
-    "skills": null,
-    "artifacts": null,
-    "prompt_blocks": [{"name": "concise_answers", "body": "Answer briefly.", "message": "system"}],
-    "prompt_block_removals": ["<composed block id>"]
+    "tools": {"add": ["<tool id>"], "remove": ["<assigned tool id>"]},
+    "skills": {
+      "add": ["<skill id>"],
+      "remove": ["<assigned skill id>"],
+      "unsaved": [
+        {"name": "supplier-checks", "description": "...", "body": "...", "files": {"references/steps.md": "..."}}
+      ]
+    },
+    "artifact_types": {"add": ["<artifact type id>"], "remove": []},
+    "knowledge_bases": {"add": ["<knowledge base id>"], "remove": []},
+    "prompt_blocks": {
+      "add": ["<saved block id>"],
+      "remove": ["<composed block id>"],
+      "unsaved": [{"name": "concise_answers", "body": "Answer briefly.", "message": "system"}]
+    }
   }
 }
 ```
 
-`runtime_overrides` holds per-call settings other than the model and reasoning. Tool, skill and artifact selections
-replace the agent's and may only name resources the agent already has; added prompt blocks need new names;
-removals must name blocks the agent composes. Create and preflight resolve overrides with the same validation Lab
-uses and reject anything else with 422. A candidate with `source_candidate_position` reuses that configuration
-and cannot also state overrides. Run reads list every position's `label` and `overrides` in `candidates`, and on
-each candidate attempt.
+Every field is optional, and an omitted one keeps what the agent has. An unsaved skill or prompt block exists only in
+the run and replaces one of the same name. `runtime_overrides` holds per-call settings other than the model and
+reasoning. A candidate with `source_candidate_position` reuses that configuration and cannot also state overrides. Run
+reads list every position's `label` and `overrides` in `candidates`, and on each candidate attempt; attempts of Agent
+Lab drafts read back with the selections Lab stores.
+
+Changing tools, skills, artifact types or knowledge bases takes the permission saving that change on the agent takes,
+and the same 403 refuses it. Create and preflight save the change with the assignment services inside a transaction
+they always roll back, so the candidate is refused with 422 where saving it would be, and runs with the tools its
+resources require. Nothing is saved to the agent. The setup applies only in that candidate's own chats, where the agent and any sub-agent that inherits its tools
+see it as they would after a save; other candidates, live chats and settings edits see the saved agent. A candidate
+fails, and the others continue, when anything it runs with changes after the run is created. A run started from a
+source run resolves the source candidate's changes again for its launcher and the agent as it is then. Rerunning an
+attempt, a question or the failed slots of a run resolves them again the same way for whoever reruns, and is refused
+with 409 when they no longer resolve to what the run recorded. Saved prompt blocks take the prompt block composition's
+permission, and each added or removed knowledge base the write access the knowledge base routes require.
+
+Preflight lists the tools candidates add, required ones included, in `added_tools_with_effects` (declared
+`side_effects` of `once` or `idempotent`) and `added_tools_with_undeclared_effects`. A live question runs them; an
+isolated question answers them only from its `tool_mocks`. When any question runs live, preflight repeats both lists in
+`tool_effects_to_acknowledge`, and create refuses the run unless `acknowledged_tool_effects` names exactly those
+tools. A rerun body's `acknowledged_tool_effects` names the tools with effects its candidates add when a rerun
+question runs live, and a refused rerun lists them. The improver's approval card shows them, and an approved launch acknowledges what the card showed; a launch
+whose tools changed while the user decided is refused, and the improver asks again. Evaluation chats are unattended: a tool that needs approval asks in the
+launcher's inbox, and the attempt usually times out first.
 
 An added block must set `message: "system"`. It renders in the run where saving the candidate places it: after the
 agent's selected blocks of its slot, ahead of the dynamic context. Saved literal blocks render only in the system
 prompt, so a block with `message: "user"`, or with neither `message` nor `scope` (which means `user`), is rejected
 with 422.
 
-A candidate can then be adopted or applied unless the agent was edited since the run. An edit is a change to anything a
+A candidate that adds tools, changes skills, artifact types or knowledge bases, or adds a saved prompt block, can be
+compared but not yet adopted, applied or improved in Lab (409 `eval_candidate_setup_not_saveable`). Any other
+candidate, including one that only removes tools, can be adopted or applied unless the agent was edited since the run. An edit is a change to anything a
 person can edit on the agent or a sub-agent a person created: settings, assignments a person decided and their
 configuration, guardrails, prompt composition, and tenant-owned tools, skills, prompt blocks, artifacts and knowledge
 bases. Built-in sub-agents, revision counters, assignments with source `system_default`, and content a deploy owns

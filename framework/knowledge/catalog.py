@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.agent_request_options import validate_exact_non_empty_string
 from framework.context.tool_context import get_is_tenant_admin, get_user_id
+from framework.database.proposed_assignments import assignment_text
 from framework.knowledge.access_policy import read_policy_sql_predicate
 from framework.knowledge.scope_policy import owner_scope_from_columns
 from framework.plugins.contracts import ScopeRef
@@ -76,7 +77,7 @@ async def list_knowledge_bases(
             assignment_clause = " AND ak.agent_id = :agent_id AND ak.archived_at IS NULL"
             params["agent_id"] = agent_id
         result = await scoped_session.execute(
-            sa_text(
+            assignment_text(
                 "SELECT kb.id::text, kb.name, kb.description, kb.available, "  # noqa: S608  # QRY-5[sql-builder]: literal join/filter clauses chosen here; values are bind params
                 "kb.owner_provider, kb.owner_scope_type, kb.owner_scope_id "
                 f"FROM knowledge_bases kb{assignment_join} WHERE kb.published_at IS NOT NULL AND kb.archived_at IS NULL"

@@ -427,6 +427,8 @@ class EvaluationsResource:
         run_id: str,
         attempt_id: str,
         Idempotency_Key: str,
+        body: models.EvaluationRerunRequest | UNSET = UNSET,
+        media_type: Literal['application/json'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> RerunEvaluationCandidateAttemptApiV1EvalsRunsRunIdCandidateAttemptsAttemptIdRerunPostResponse:
@@ -436,6 +438,8 @@ class EvaluationsResource:
         return self._core.execute(
             OPERATION_319,
             (run_id, attempt_id, Idempotency_Key),
+            body=body,
+            media_type=media_type,
             options=options,
             response_media_type=response_media_type,
         ).data
@@ -588,6 +592,8 @@ class EvaluationsResource:
         run_id: str,
         question_id: str,
         Idempotency_Key: str,
+        body: models.EvaluationRerunRequest | UNSET = UNSET,
+        media_type: Literal['application/json'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> RerunEvaluationQuestionApiV1EvalsRunsRunIdQuestionsQuestionIdRerunPostResponse:
@@ -597,6 +603,8 @@ class EvaluationsResource:
         return self._core.execute(
             OPERATION_327,
             (run_id, question_id, Idempotency_Key),
+            body=body,
+            media_type=media_type,
             options=options,
             response_media_type=response_media_type,
         ).data
@@ -1064,6 +1072,8 @@ class EvaluationsWithResponse:
         run_id: str,
         attempt_id: str,
         Idempotency_Key: str,
+        body: models.EvaluationRerunRequest | UNSET = UNSET,
+        media_type: Literal['application/json'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> Response[
@@ -1075,6 +1085,8 @@ class EvaluationsWithResponse:
         return self._core.execute(
             OPERATION_319,
             (run_id, attempt_id, Idempotency_Key),
+            body=body,
+            media_type=media_type,
             options=options,
             response_media_type=response_media_type,
         )
@@ -1237,6 +1249,8 @@ class EvaluationsWithResponse:
         run_id: str,
         question_id: str,
         Idempotency_Key: str,
+        body: models.EvaluationRerunRequest | UNSET = UNSET,
+        media_type: Literal['application/json'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> Response[
@@ -1248,6 +1262,8 @@ class EvaluationsWithResponse:
         return self._core.execute(
             OPERATION_327,
             (run_id, question_id, Idempotency_Key),
+            body=body,
+            media_type=media_type,
             options=options,
             response_media_type=response_media_type,
         )
@@ -1711,6 +1727,8 @@ class EvaluationsWithRawResponse:
         run_id: str,
         attempt_id: str,
         Idempotency_Key: str,
+        body: models.EvaluationRerunRequest | UNSET = UNSET,
+        media_type: Literal['application/json'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> RawResponse:
@@ -1720,6 +1738,8 @@ class EvaluationsWithRawResponse:
         return self._core.execute_raw(
             OPERATION_319,
             (run_id, attempt_id, Idempotency_Key),
+            body=body,
+            media_type=media_type,
             options=options,
             response_media_type=response_media_type,
         )
@@ -1872,6 +1892,8 @@ class EvaluationsWithRawResponse:
         run_id: str,
         question_id: str,
         Idempotency_Key: str,
+        body: models.EvaluationRerunRequest | UNSET = UNSET,
+        media_type: Literal['application/json'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> RawResponse:
@@ -1881,6 +1903,8 @@ class EvaluationsWithRawResponse:
         return self._core.execute_raw(
             OPERATION_327,
             (run_id, question_id, Idempotency_Key),
+            body=body,
+            media_type=media_type,
             options=options,
             response_media_type=response_media_type,
         )
@@ -2338,6 +2362,8 @@ class EvaluationsWithStreamingResponse:
         run_id: str,
         attempt_id: str,
         Idempotency_Key: str,
+        body: models.EvaluationRerunRequest | UNSET = UNSET,
+        media_type: Literal['application/json'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> AbstractContextManager[RawResponse]:
@@ -2347,6 +2373,8 @@ class EvaluationsWithStreamingResponse:
         return self._core.stream(
             OPERATION_319,
             (run_id, attempt_id, Idempotency_Key),
+            body=body,
+            media_type=media_type,
             options=options,
             response_media_type=response_media_type,
         )
@@ -2499,6 +2527,8 @@ class EvaluationsWithStreamingResponse:
         run_id: str,
         question_id: str,
         Idempotency_Key: str,
+        body: models.EvaluationRerunRequest | UNSET = UNSET,
+        media_type: Literal['application/json'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> AbstractContextManager[RawResponse]:
@@ -2508,6 +2538,8 @@ class EvaluationsWithStreamingResponse:
         return self._core.stream(
             OPERATION_327,
             (run_id, question_id, Idempotency_Key),
+            body=body,
+            media_type=media_type,
             options=options,
             response_media_type=response_media_type,
         )

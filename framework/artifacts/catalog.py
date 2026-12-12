@@ -14,6 +14,7 @@ from typing import Any
 from sqlalchemy import text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.database.proposed_assignments import assignment_text
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import ScopeRef
 from framework.services.catalog_ownership import catalog_owners
@@ -179,7 +180,7 @@ async def list_artifacts(
                 f"{availability_filter} {name_filter} "
                 "ORDER BY a.name"
             )
-            result = await scoped_session.execute(sa_text(sql), {**params, "agent_id": agent_id})
+            result = await scoped_session.execute(assignment_text(sql), {**params, "agent_id": agent_id})
         else:
             availability_filter = "" if include_unavailable else "AND available = true"
             active_filter = "true" if include_archived else "archived_at IS NULL"

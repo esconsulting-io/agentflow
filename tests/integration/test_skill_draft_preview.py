@@ -1,5 +1,6 @@
 """Draft skill activation uses production catalogs and loading without granting or saving it."""
 
+from contextlib import ExitStack
 import json
 from types import SimpleNamespace
 from uuid import uuid4
@@ -16,11 +17,13 @@ from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.context.tool_context import clear_context, set_agent_id, set_runtime_resources, set_tools
 from framework.database.connection import get_current_tenant, get_database, set_current_tenant
 from framework.database.migration_models import Agent, AgentSkills, AgentTools, ConversationGrant, SkillModel, ToolModel
+from framework.database.proposed_assignments import proposed_setup_scope
 from framework.evals.context import EvalChatContext
 from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
 from framework.llm.providers import litellm_transport
 from framework.models.executable import EventType
+from framework.models.proposed_setup import unsaved_skill_id
 from framework.models.skill_preview import SkillPreviewDefinition, skill_definition_sha256
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.builtins.dynamic.available_skills import PROMPT  # noqa: F401 - production registration
@@ -73,8 +76,9 @@ async def test_ephemeral_skill_uses_bound_loader_without_granting_or_persisting_
             definition=definition,
         )
 
-    accepted = preview(source)
+    accepted, unsaved_id = preview(source), unsaved_skill_id(agent_id, source)
     tools = frozenset({"load_skill"})
+    bound = ExitStack()
     clear_context()
     try:
         set_full_context_fixture(
@@ -93,11 +97,9 @@ async def test_ephemeral_skill_uses_bound_loader_without_granting_or_persisting_
             "PreviewAgent" + suffix, names=["available_skills"], raise_on_error=True
         )
         assert "Original descriptor" in original["available_skills"]
-        draft = await runtime_resource_catalog(db=db, agent_id=agent_id, tool_names=tools, skill_preview=accepted)
-        set_runtime_resources(draft)
-        isolated = RuntimeContext(
-            memory_enabled=False, skill_preview=accepted, automated=True, tool_effects_mode="isolated"
-        )
+        bound.enter_context(proposed_setup_scope(accepted.proposed_setup()))
+        set_runtime_resources(await runtime_resource_catalog(db=db, agent_id=agent_id, tool_names=tools))
+        isolated = RuntimeContext(memory_enabled=False, automated=True, tool_effects_mode="isolated")
         runtime = build_tool_runtime_context(
             call_id="skill_preview_" + suffix,
             agent_id=agent_id,
@@ -124,12 +126,11 @@ async def test_ephemeral_skill_uses_bound_loader_without_granting_or_persisting_
             and "Original descriptor" not in alpha["available_skills"]
         )
         beta = preview(source.model_copy(update={"description": "Draft beta descriptor"}))
-        set_runtime_resources(
-            await runtime_resource_catalog(db=db, agent_id=agent_id, tool_names=tools, skill_preview=beta)
-        )
-        changed = await prompt_block_registry.build_blocks(
-            "PreviewAgent" + suffix, names=["available_skills"], raise_on_error=True
-        )
+        with proposed_setup_scope(beta.proposed_setup()):
+            set_runtime_resources(await runtime_resource_catalog(db=db, agent_id=agent_id, tool_names=tools))
+            changed = await prompt_block_registry.build_blocks(
+                "PreviewAgent" + suffix, names=["available_skills"], raise_on_error=True
+            )
         assert (
             "Draft beta descriptor" in changed["available_skills"]
             and "Draft alpha descriptor" not in changed["available_skills"]
@@ -142,17 +143,10 @@ async def test_ephemeral_skill_uses_bound_loader_without_granting_or_persisting_
         for kwargs in (
             {"tool_names": frozenset()},
             {"tool_names": tools, "skill_scope": []},
-            {"tool_names": tools, "agent_id": "another-agent"},
         ):
             with pytest.raises(ResourceCompositionError):
-                await runtime_resource_catalog(db=db, **{"agent_id": agent_id, **kwargs}, skill_preview=accepted)
-        context = RuntimeContext(
-            memory_enabled=False, skill_preview=accepted, automated=True, tool_effects_mode="isolated"
-        )
-        payload = context.to_payload()
-        assert "skill_preview" not in payload
-        with pytest.raises(ValueError, match="skill_preview"):
-            RuntimeContext.from_payload({**payload, "skill_preview": accepted.model_dump(mode="json")})
+                await runtime_resource_catalog(db=db, agent_id=agent_id, **kwargs)
+        bound.close()
         set_runtime_resources(baseline)
         assert await load_skill(skill_name=name) == "Original instructions."
         async with db.async_session_factory() as session:
@@ -160,7 +154,7 @@ async def test_ephemeral_skill_uses_bound_loader_without_granting_or_persisting_
                 await session.scalar(select(SkillModel.body).where(SkillModel.id == skill_id))
                 == "Original instructions."
             )
-            assert await session.scalar(select(SkillModel.id).where(SkillModel.id == accepted.skill_id)) is None
+            assert await session.scalar(select(SkillModel.id).where(SkillModel.id == unsaved_id)) is None
             assert (
                 await session.scalars(select(AgentSkills.skill_id).where(AgentSkills.agent_id == agent_id))
             ).all() == [skill_id]
@@ -168,6 +162,7 @@ async def test_ephemeral_skill_uses_bound_loader_without_granting_or_persisting_
                 loader_id
             ]
     finally:
+        bound.close()
         clear_context()
 
 
@@ -246,7 +241,7 @@ async def test_trusted_preview_chat_loads_changed_draft_in_private_isolated_conv
             definition=definition,
         )
         with pytest.raises(ValueError, match="evaluation run"):
-            EvalChatContext(skill_preview=preview)
+            EvalChatContext(proposed_setup=preview.proposed_setup())
         response = await agent_start_service.execute_agent_chat(
             request=BaseAgentRequest(
                 message="Use the available preview skill.",
@@ -258,7 +253,10 @@ async def test_trusted_preview_chat_loads_changed_draft_in_private_isolated_conv
             current_user=principal,
             credentials=None,
             evaluation=EvalChatContext(
-                experiment_id=experiment_id, skill_preview=preview, private_draft_conversation_id=authoring.id
+                experiment_id=experiment_id,
+                proposed_setup=preview.proposed_setup(),
+                private_draft_id=preview.draft_id,
+                private_draft_conversation_id=authoring.id,
             ),
         )
         conversation_id = response["conversation_id"]
@@ -289,7 +287,8 @@ async def test_trusted_preview_chat_loads_changed_draft_in_private_isolated_conv
             credentials=None,
             evaluation=EvalChatContext(
                 experiment_id=experiment_id,
-                skill_preview=preview.model_copy(update={"draft_id": "another-draft"}),
+                proposed_setup=preview.proposed_setup(),
+                private_draft_id="another-draft",
                 private_draft_conversation_id=authoring.id,
             ),
         )

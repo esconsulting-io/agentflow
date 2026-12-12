@@ -34,7 +34,7 @@ STREAM_0: Final[EventPlan[models.RunStreamEvent]] = EventPlan(
     operation=OperationRef(pointer='/paths/~1api~1v1~1agents~1{agent_id}~1chat/post'),
     call=OPERATION_120,
     media='text/event-stream',
-    event=model_bindings.codec_2650,
+    event=model_bindings.codec_2652,
 )
 
 
@@ -45,7 +45,7 @@ STREAM_1: Final[EventPlan[models.RunStreamEvent]] = EventPlan(
     ),
     call=OPERATION_154,
     media='text/event-stream',
-    event=model_bindings.codec_2651,
+    event=model_bindings.codec_2653,
 )
 
 
@@ -56,7 +56,7 @@ STREAM_2: Final[EventPlan[models.RunStreamEvent]] = EventPlan(
     ),
     call=OPERATION_158,
     media='text/event-stream',
-    event=model_bindings.codec_2652,
+    event=model_bindings.codec_2654,
 )
 
 
@@ -67,7 +67,7 @@ STREAM_3: Final[EventPlan[models.RunStreamEvent]] = EventPlan(
     ),
     call=OPERATION_286,
     media='text/event-stream',
-    event=model_bindings.codec_2653,
+    event=model_bindings.codec_2655,
 )
 
 
@@ -78,7 +78,7 @@ STREAM_4: Final[EventPlan[models.ConversationStreamEvent]] = EventPlan(
     ),
     call=OPERATION_287,
     media='text/event-stream',
-    event=model_bindings.codec_2654,
+    event=model_bindings.codec_2656,
 )
 
 
@@ -89,7 +89,7 @@ STREAM_5: Final[EventPlan[models.RunStreamEvent]] = EventPlan(
     ),
     call=OPERATION_290,
     media='text/event-stream',
-    event=model_bindings.codec_2655,
+    event=model_bindings.codec_2657,
 )
 
 
@@ -100,7 +100,7 @@ STREAM_6: Final[EventPlan[models.RunStreamEvent]] = EventPlan(
     ),
     call=OPERATION_291,
     media='text/event-stream',
-    event=model_bindings.codec_2656,
+    event=model_bindings.codec_2658,
 )
 
 
@@ -111,7 +111,7 @@ STREAM_7: Final[EventPlan[models.RunStreamEvent]] = EventPlan(
     ),
     call=OPERATION_292,
     media='text/event-stream',
-    event=model_bindings.codec_2657,
+    event=model_bindings.codec_2659,
 )
 
 
@@ -120,7 +120,7 @@ STREAM_8: Final[EventPlan[models.KnowledgeBasePreviewEvent]] = EventPlan(
     operation=OperationRef(pointer='/paths/~1api~1v1~1knowledge-bases~1preview/post'),
     call=OPERATION_367,
     media='text/event-stream',
-    event=model_bindings.codec_2658,
+    event=model_bindings.codec_2660,
 )
 
 
@@ -129,7 +129,7 @@ STREAM_9: Final[EventPlan[models.RunStreamEvent]] = EventPlan(
     operation=OperationRef(pointer='/paths/~1api~1v1~1llm~1chat/post'),
     call=OPERATION_387,
     media='text/event-stream',
-    event=model_bindings.codec_2659,
+    event=model_bindings.codec_2661,
 )
 
 
@@ -138,7 +138,7 @@ STREAM_10: Final[EventPlan[models.RunStreamEvent]] = EventPlan(
     operation=OperationRef(pointer='/paths/~1api~1v1~1runs~1{run_id}~1events/get'),
     call=OPERATION_471,
     media='text/event-stream',
-    event=model_bindings.codec_2660,
+    event=model_bindings.codec_2662,
 )
 
 

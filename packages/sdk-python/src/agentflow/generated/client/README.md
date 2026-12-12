@@ -4697,7 +4697,7 @@ def cancel_evaluation_run_api_v1_evals_runs__run_id__cancel_post(
 
 ### `client.evaluations.rerun_evaluation_candidate_attempt_api_v1_evals_runs__run_id__candidate_attempts__attempt_id__rerun_post`
 
-`POST /api/v1/evals/runs/{run_id}/candidate-attempts/{attempt_id}/rerun`, operation reference `/paths/~1api~1v1~1evals~1runs~1{run_id}~1candidate-attempts~1{attempt_id}~1rerun/post`
+`POST /api/v1/evals/runs/{run_id}/candidate-attempts/{attempt_id}/rerun`, operation reference `/paths/~1api~1v1~1evals~1runs~1{run_id}~1candidate-attempts~1{attempt_id}~1rerun/post`, request body as `body=` only (`application/json`)
 
 ```python
 def rerun_evaluation_candidate_attempt_api_v1_evals_runs__run_id__candidate_attempts__attempt_id__rerun_post(
@@ -4705,6 +4705,8 @@ def rerun_evaluation_candidate_attempt_api_v1_evals_runs__run_id__candidate_atte
     run_id: str,
     attempt_id: str,
     Idempotency_Key: str,
+    body: models.EvaluationRerunRequest | UNSET = UNSET,
+    media_type: Literal['application/json'] | None = None,
     response_media_type: Literal['application/json'] | None = None,
     options: RequestOptions | None = None,
 ) -> RerunEvaluationCandidateAttemptApiV1EvalsRunsRunIdCandidateAttemptsAttemptIdRerunPostResponse: ...
@@ -4818,7 +4820,7 @@ def list_judge_reviews_api_v1_evals_runs__run_id__judge_reviews_get(
 
 ### `client.evaluations.rerun_evaluation_question_api_v1_evals_runs__run_id__questions__question_id__rerun_post`
 
-`POST /api/v1/evals/runs/{run_id}/questions/{question_id}/rerun`, operation reference `/paths/~1api~1v1~1evals~1runs~1{run_id}~1questions~1{question_id}~1rerun/post`
+`POST /api/v1/evals/runs/{run_id}/questions/{question_id}/rerun`, operation reference `/paths/~1api~1v1~1evals~1runs~1{run_id}~1questions~1{question_id}~1rerun/post`, request body as `body=` only (`application/json`)
 
 ```python
 def rerun_evaluation_question_api_v1_evals_runs__run_id__questions__question_id__rerun_post(
@@ -4826,6 +4828,8 @@ def rerun_evaluation_question_api_v1_evals_runs__run_id__questions__question_id_
     run_id: str,
     question_id: str,
     Idempotency_Key: str,
+    body: models.EvaluationRerunRequest | UNSET = UNSET,
+    media_type: Literal['application/json'] | None = None,
     response_media_type: Literal['application/json'] | None = None,
     options: RequestOptions | None = None,
 ) -> RerunEvaluationQuestionApiV1EvalsRunsRunIdQuestionsQuestionIdRerunPostResponse: ...

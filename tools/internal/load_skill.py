@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
 from functools import partial
 from typing import TYPE_CHECKING, Annotated, Literal, NoReturn
@@ -15,12 +15,12 @@ from framework.artifacts.runtime import list_runtime_artifacts
 from framework.context.tool_context import (
     get_agent_id,
     get_artifacts,
-    get_runtime_resources,
     get_skills,
     get_tools,
     is_goal_mode_active,
 )
 from framework.database.connection import get_database
+from framework.database.proposed_assignments import active_proposed_setup
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_value
@@ -108,7 +108,7 @@ class _SkillFiles:
     read_all: Callable[[], Awaitable[list[tuple[str, str]]]]
 
 
-def _rendered_skill_files(files: dict[str, str]) -> _SkillFiles:
+def _rendered_skill_files(files: Mapping[str, str]) -> _SkillFiles:
     async def paths() -> list[str]:
         return sorted(files)
 
@@ -216,13 +216,14 @@ async def load_skill(
     if skill is None:
         _raise_loader_error("SKILL_NOT_FOUND", _skill_not_found_message(skill_name, available_skills), inputs)
 
-    bound_catalog = get_runtime_resources()
-    preview = bound_catalog.skill_preview if bound_catalog is not None else None
-    ephemeral = preview is not None and skill.id == preview.skill_id and preview.agent_id == agent_id
-    brand_template = None if ephemeral else scoped_brand_template(skill.name, is_system_skill=skill.is_system_skill)
+    setup = active_proposed_setup(agent_id)
+    unsaved = setup.skills.get(skill.id) if setup is not None else None
+    brand_template = (
+        None if unsaved is not None else scoped_brand_template(skill.name, is_system_skill=skill.is_system_skill)
+    )
     stored = (
         skill
-        if ephemeral
+        if unsaved is not None
         else await get_skill_by_id(
             db,
             uuid.UUID(skill.id),
@@ -254,8 +255,8 @@ async def load_skill(
                 inputs,
             )
 
-    if ephemeral and preview is not None:
-        files = _rendered_skill_files(preview.definition.files)
+    if unsaved is not None:
+        files = _rendered_skill_files(unsaved.files)
     elif brand_template is not None:
         brand_body, brand_files = await render_runtime_brand_skill(brand_template)
         stored = replace(stored, body=brand_body)

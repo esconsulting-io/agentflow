@@ -15,19 +15,24 @@ from app.candidate_config import load_candidate_resolution_context
 from app.endpoints.eval_report_responses import EvaluationCandidateReportResponse
 from app.endpoints.evals import EvaluationRunCandidateResponse
 from framework.database.connection import get_database, tenant_session_scope
-from framework.database.migration_models import ArtifactModel, SkillModel, ToolModel
+from framework.database.migration_models import ArtifactModel, KnowledgeBaseModel, SkillModel, ToolModel
 from framework.evals.run_requests import EvaluationCandidateCreateRequest
 from framework.llm.llm_config import merge_inherited_llm_config
 from framework.llm.reasoning import ReasoningConfig, reasoning_in_use
 from framework.models.agent_lab_source_change import RetainedSourceConfiguration, RetainedSourceSettings
-from framework.models.candidate_config_overrides import EvaluationCandidateOverrides
+from framework.models.candidate_config_overrides import AgentLabEvaluatedOverrides, EvaluationCandidateOverrides
 from framework.services.agent_lab_source_changes import current_source_settings, restored_settings
 from framework.services.tenant_llm_service import TenantModelPolicy, resolved_agent_llm_config
 from framework.tools.registry import tool_registry
 from framework.utils.display_name import resolve_tool_display_name
 
 Change = dict[str, JsonValue]
-_RESOURCE_MODELS: dict[str, Any] = {"tools": ToolModel, "skills": SkillModel, "artifacts": ArtifactModel}
+_RESOURCE_MODELS: dict[str, Any] = {
+    "tools": ToolModel,
+    "skills": SkillModel,
+    "artifacts": ArtifactModel,
+    "knowledge_bases": KnowledgeBaseModel,
+}
 
 
 def _settings_in_use(settings: RetainedSourceSettings, policy: TenantModelPolicy) -> dict[str, JsonValue]:
@@ -121,18 +126,36 @@ async def candidate_changes(
     changes = []
     for candidate in candidates:
         overrides = EvaluationCandidateOverrides() if candidate.overrides is None else candidate.overrides
-        resources: dict[str, tuple[list[Change], list[Change]]] = {
-            kind: ([], await _named(kind, set() if selected is None else current - set(selected)))
-            for kind, current, selected in (
-                ("tools", available.tool_ids, overrides.selected_tools),
-                ("skills", available.skill_ids, overrides.skills),
-                ("artifacts", available.artifact_ids, overrides.artifacts),
-            )
-        }
-        resources["prompt_blocks"] = (
-            [{"name": block.name, "body": block.body} for block in overrides.prompt_blocks or []],
-            [{"name": name} for name in overrides.prompt_block_removals or []],
-        )
+        if isinstance(overrides, AgentLabEvaluatedOverrides):
+            resources: dict[str, tuple[list[Change], list[Change]]] = {
+                kind: ([], await _named(kind, set() if selected is None else current - set(selected)))
+                for kind, current, selected in (
+                    ("tools", available.tool_ids, overrides.selected_tools),
+                    ("skills", available.skill_ids, overrides.skills),
+                    ("artifacts", available.artifact_ids, overrides.artifacts),
+                )
+            }
+            added_blocks: list[Change] = [
+                {"name": block.name, "body": block.body} for block in overrides.prompt_blocks or []
+            ]
+            removed_blocks: list[Change] = [{"name": name} for name in overrides.prompt_block_removals or []]
+        else:
+            resources = {
+                kind: (await _named(kind, set(change.add)), await _named(kind, set(change.remove)))
+                for kind, change in (
+                    ("tools", overrides.tools),
+                    ("skills", overrides.skills),
+                    ("artifacts", overrides.artifact_types),
+                    ("knowledge_bases", overrides.knowledge_bases),
+                )
+            }
+            resources["skills"][0].extend({"name": skill.name} for skill in overrides.skills.unsaved)
+            added_blocks = [
+                *({"name": block.name, "body": block.body} for block in overrides.prompt_blocks.unsaved),
+                *({"name": block_id} for block_id in overrides.prompt_blocks.add),
+            ]
+            removed_blocks = [{"name": block_id} for block_id in overrides.prompt_blocks.remove]
+        resources["prompt_blocks"] = (added_blocks, removed_blocks)
         changes.append(_changes(now, _candidate_settings(now, candidate), policy, resources))
     return changes
 

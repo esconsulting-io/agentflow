@@ -12,6 +12,7 @@ from app import agent_lab_sessions
 from app.api_errors import ApiError
 from app.authorization import TENANT_ADMIN, authorize
 from app.candidate_config import candidate_execution, load_candidate_resolution_context, resolve_candidate_overrides
+from app.candidate_setup import require_saveable_candidate
 from app.endpoints import agent_lab as lab, evals
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.shared import AgentRuntimeOverrides
@@ -26,7 +27,7 @@ from framework.llm.llm_config import merge_inherited_llm_config
 from framework.llm.reasoning import (
     ReasoningConfig,
 )
-from framework.models.candidate_config_overrides import CandidateConfigOverrides
+from framework.models.candidate_config_overrides import CandidateConfigOverrides, request_settings
 from framework.models.evaluation_configuration import EvaluationAgentConfiguration
 from framework.models.evaluation_lab import EvaluationLabRunLink, EvaluationLabSource
 from framework.services.conversation_service import ConversationService
@@ -195,6 +196,7 @@ async def improve_evaluation_in_lab(
         raise ApiError(
             409, ErrorCode.AGENT_LAB_RESPONSE_NOT_COMPLETED, "Improve in Lab requires a completed candidate response"
         )
+    require_saveable_candidate(attempt.request_overrides)
     try:
         EvaluationQuestionInput(
             turns=question.turns,
@@ -306,7 +308,7 @@ async def improve_evaluation_in_lab(
         judge_max_tokens=judge_parameters["max_tokens"],
         judge_contract=judge.judge_contract,
         runtime_overrides=runtime_payload,
-        request_overrides=attempt.request_overrides or {},
+        request_overrides=request_settings(attempt.request_overrides),
         verdict=judge.verdict,
         source_config_fingerprint=fingerprint,
         baseline_configuration_verified=saved_configuration is not None,

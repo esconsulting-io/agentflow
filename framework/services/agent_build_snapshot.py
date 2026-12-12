@@ -11,6 +11,7 @@ from sqlalchemy.orm import aliased
 
 from framework.database.connection import get_current_tenant
 from framework.database.migration_models import Agent as AgentRow, AgentSubagents
+from framework.database.proposed_assignments import proposed_setup_sha256
 from framework.models.agent_models import AgentConfig
 from framework.services.agent_relationship_authority_service import (
     ActiveSubAgentRelationship,
@@ -79,8 +80,8 @@ class AgentBuildSnapshot:
     errors: dict[str, str] = field(default_factory=dict)
 
 
-# Per loop: the shared read each (database, tenant, root) currently has in flight.
-_inflight: LoopLocal[dict[tuple[int, str | None, str], SharedRead[AgentBuildSnapshot]]] = LoopLocal(dict)
+# Per loop: the shared read each (database, tenant, root, proposed setup) currently has in flight.
+_inflight: LoopLocal[dict[tuple[int, str | None, str, str | None], SharedRead[AgentBuildSnapshot]]] = LoopLocal(dict)
 
 
 async def load_agent_build_snapshot(db: Any, root_id: str) -> AgentBuildSnapshot:
@@ -91,7 +92,7 @@ async def load_agent_build_snapshot(db: Any, root_id: str) -> AgentBuildSnapshot
     cancelling the final waiter cancels and drains its DB task.
     """
     inflight = _inflight.get()
-    key = (id(db), get_current_tenant(), root_id)
+    key = (id(db), get_current_tenant(), root_id, proposed_setup_sha256())
     pending = inflight.get(key)
     if pending is None or pending.closing or pending.task.done():
         pending = SharedRead(asyncio.create_task(_read_agent_build_snapshot(db, root_id)))

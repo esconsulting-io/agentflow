@@ -5,12 +5,12 @@ from decimal import Decimal
 from hashlib import sha256
 import json
 from typing import Literal
-from uuid import NAMESPACE_URL, UUID, uuid5
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, model_validator
 
+from framework.models.proposed_setup import ProposedSetup
 from framework.skills.draft import SkillDraftContent
-from framework.skills.skill import Skill
 
 
 def skill_definition_sha256(definition: SkillDraftContent) -> str:
@@ -35,32 +35,8 @@ class SkillPreviewDefinition(BaseModel):
             raise ValueError("Skill preview definition differs from its accepted source")
         return self
 
-    @property
-    def skill_id(self) -> str:
-        return str(
-            uuid5(NAMESPACE_URL, f"agentflow:skill-preview:{self.agent_id}:{self.draft_id}:{self.content_sha256}")
-        )
-
-    def as_skill(self) -> Skill:
-        source = self.definition
-        return Skill(
-            id=self.skill_id,
-            name=source.name,
-            description=source.description,
-            body=source.body,
-            tags=tuple(source.tags),
-            required_tools=frozenset(source.required_tools),
-            required_artifacts=frozenset(source.required_artifacts),
-            required_skills=frozenset(source.required_skills),
-            available=True,
-            created_by_user_id=None,
-            is_system_skill=False,
-            created_at=None,
-            updated_at=None,
-            revision=1,
-            frontmatter=source.frontmatter,
-            owner_scope=None,
-        )
+    def proposed_setup(self) -> ProposedSetup:
+        return ProposedSetup(agent_id=self.agent_id, unsaved_skills=[self.definition])
 
 
 class SkillPreviewCase(BaseModel):

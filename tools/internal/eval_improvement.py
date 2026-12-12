@@ -27,7 +27,7 @@ from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.model_registry import SupportedModelId
 from framework.llm.reasoning import ReasoningConfig, agent_turn_reasoning
 from framework.models.approval_models import RequiredApproval
-from framework.models.candidate_config_overrides import EvaluationCandidateOverrides
+from framework.models.candidate_config_overrides import EvaluationCandidateOverrides, PromptBlockChange
 from framework.models.inline_prompt_block import InlinePromptBlock
 from framework.security.redaction import redact_text
 from framework.services.evaluation_config_integrity import agent_in_use
@@ -63,8 +63,12 @@ class LaunchPromptBlock(InlinePromptBlock):
     scope: Literal["conversation"] = "conversation"
 
 
+class LaunchPromptBlockChange(PromptBlockChange):
+    unsaved: list[LaunchPromptBlock] = Field(default_factory=list, max_length=50)
+
+
 class LaunchOverrides(EvaluationCandidateOverrides):
-    prompt_blocks: list[LaunchPromptBlock] | None = Field(default=None, max_length=50)
+    prompt_blocks: LaunchPromptBlockChange = Field(default_factory=LaunchPromptBlockChange)
 
 
 class LaunchCandidate(BaseModel):
@@ -285,9 +289,13 @@ async def _launch_approval(
         "auto_approve_budget_usd": None if budget is None else str(budget),
         **preview,
     }
-    if budget is not None and spent + Decimal(arguments["max_cost_usd"]) <= budget:
+    if (
+        not preview["tools_with_effects"]
+        and budget is not None
+        and spent + Decimal(arguments["max_cost_usd"]) <= budget
+    ):
         return card
-    return RequiredApproval(preview=card)
+    return RequiredApproval(preview=card, server_evidence={"tools_with_effects": preview["tools_with_effects"]})
 
 
 async def _launch_request(arguments: dict[str, Any], principal: AuthenticatedPrincipal) -> EvaluationRunCreateRequest:
@@ -408,7 +416,13 @@ async def launch_eval_run(
         principal,
     )
     if runtime.execution.user_approved:
-        return await service.launch_run(request, launch_idempotency_key(conversation_id, "asked", call_key), principal)
+        # The launch acknowledges the tools the approved card showed; queueing refuses it if they changed since.
+        # Only a RequiredApproval card carries evidence. A card _launch_approval returned unasked shows no tools with
+        # effects, and is approved only when the workspace's approval or a safety confirmation asks anyway.
+        evidence = runtime.execution.approved_evidence
+        shown = [] if evidence is None else evidence.value["tools_with_effects"]
+        approved = request.model_copy(update={"acknowledged_tool_effects": shown})
+        return await service.launch_run(approved, launch_idempotency_key(conversation_id, "asked", call_key), principal)
     try:
         lease = await try_acquire_request_lock(
             tenant_id=principal.tenant_name,

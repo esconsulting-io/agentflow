@@ -8,6 +8,7 @@ from framework import tool
 
 @tool(
     label="Get Current Time",
+    side_effects="none",
     group="Agent Capabilities",
     icon="clock",
     auth="service",

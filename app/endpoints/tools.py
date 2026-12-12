@@ -143,7 +143,7 @@ router = APIRouter(tags=["tools"])
 
 _TOOL_ADMIN_MESSAGE = "Tenant admin permission required to access tool configuration."
 # Route gate for tool definition writes: an agent-resource admin; a machine token also needs tools:write.
-_TOOL_WRITE_GATE = authorize(resource_writer("tools:write", "tools:admin", "tools:*"), detail=_TOOL_ADMIN_MESSAGE)
+TOOL_WRITE_GATE = authorize(resource_writer("tools:write", "tools:admin", "tools:*"), detail=_TOOL_ADMIN_MESSAGE)
 _CUSTOM_API_CREATED_VIA = "custom_api_integration"
 _IGNORED_ICON_TYPE_DESCRIPTION = "Accepted and ignored; it has no effect."
 
@@ -1162,7 +1162,7 @@ async def list_catalog_tools(
     summary="Check a custom tool draft without saving it",
     response_model=ToolValidation,
     responses=api_error_responses(403),
-    dependencies=[_TOOL_WRITE_GATE],
+    dependencies=[TOOL_WRITE_GATE],
 )
 async def validate_tool_draft(draft: dict[str, JsonValue], current_user: CurrentUser) -> ToolValidation:
     """Validate a ``POST /tools`` body and its code's export and schema; invalid drafts return ``valid=false``."""
@@ -1295,7 +1295,7 @@ async def export_tool(tool_id: ToolIdPath, current_user: CurrentUser) -> ToolDoc
     status_code=status.HTTP_201_CREATED,
     response_model=ToolDetail,
     responses=api_error_responses(403, 404, 409, 422, 503),
-    dependencies=[_TOOL_WRITE_GATE],
+    dependencies=[TOOL_WRITE_GATE],
 )
 async def create_tool(request: ToolCreateRequest, current_user: CurrentUser) -> ToolDetail:
     return await _create_tool(request, current_user)
@@ -1313,7 +1313,7 @@ class ToolFromDraftRequest(BaseModel):
     response_model=ToolDetail,
     status_code=201,
     responses=api_error_responses(403, 404, 409, 422, 503),
-    dependencies=[_TOOL_WRITE_GATE],
+    dependencies=[TOOL_WRITE_GATE],
 )
 async def create_tool_from_draft(request: ToolFromDraftRequest, current_user: CurrentUser) -> ToolDetail:
     try:
@@ -1638,7 +1638,7 @@ def _revision_conflict(current_revision: int) -> ApiError:
     status_code=status.HTTP_204_NO_CONTENT,
     response_class=Response,
     responses=api_error_responses(403, 404, 409),
-    dependencies=[_TOOL_WRITE_GATE],
+    dependencies=[TOOL_WRITE_GATE],
 )
 async def delete_tool(tool_id: ToolIdPath, current_user: CurrentUser) -> Response:
     """Tenant admins can delete unassigned custom tools."""
@@ -1842,7 +1842,7 @@ router.include_router(
             id_type=UUID,
             response_model=AgentToolSummary,
             authorize_read=_authorize_assignment_read,
-            write_policy=_TOOL_WRITE_GATE,
+            write_policy=TOOL_WRITE_GATE,
             list_assigned=_list_agent_tools,
             assign=_assign_tool,
             unassign=_unassign_tool,

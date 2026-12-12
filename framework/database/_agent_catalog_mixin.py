@@ -21,6 +21,7 @@ from framework.database.agent_definition_history import (
     retain_agent_definition_change,
 )
 from framework.database.migration_models import Agent
+from framework.database.proposed_assignments import assignment_text
 from framework.knowledge.retrieval_mode import DEFAULT_RETRIEVAL_MODE
 from framework.llm.llm_config import (
     TENANT_OWNED_SYSTEM_AGENT_LLM_CONFIG_KEYS,
@@ -992,7 +993,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
         try:
             async with session_scope(self, session) as scoped:
                 result = await scoped.execute(
-                    text(
+                    assignment_text(
                         "SELECT tools.name, agent_tools.config FROM agent_tools "
                         "JOIN tools ON tools.id = agent_tools.tool_id "
                         "WHERE agent_tools.agent_id = :agent_id AND agent_tools.archived_at IS NULL"
@@ -1017,8 +1018,12 @@ class _AgentCatalogMixin(AgentCatalogHost):
             "agent_knowledge_bases", "knowledge_base_id", [agent_id], knowledge_base_id, session=session
         )
 
-    async def unassign_knowledge_base(self, agent_id: str, knowledge_base_id: str) -> bool:
-        return await self._unassign_resource("agent_knowledge_bases", "knowledge_base_id", agent_id, knowledge_base_id)
+    async def unassign_knowledge_base(
+        self, agent_id: str, knowledge_base_id: str, *, session: AsyncSession | None = None
+    ) -> bool:
+        return await self._unassign_resource(
+            "agent_knowledge_bases", "knowledge_base_id", agent_id, knowledge_base_id, session=session
+        )
 
     async def get_knowledge_bases(self, agent_id: str) -> list[str]:
         return await self._get_resource_ids("agent_knowledge_bases", "knowledge_base_id", agent_id)
@@ -1569,7 +1574,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
         try:
             async with session_scope(self, session) as scoped:
                 result = await scoped.execute(
-                    text(
+                    assignment_text(
                         f"SELECT {resource_col}::text FROM {table} "  # noqa: S608  # QRY-5[fixed-identifier]: table/column checked by _assignment_identifiers; lifecycle fragments are literals
                         f"WHERE agent_id = :agent_id AND {_link_lifecycle(table).live()} ORDER BY {resource_col}"
                     ),
@@ -1596,7 +1601,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
         try:
             async with session_scope(self, session) as scoped_session:
                 result = await scoped_session.execute(
-                    text(
+                    assignment_text(
                         f"SELECT agent_id, {resource_col}::text FROM {table} "  # noqa: S608  # QRY-5[fixed-identifier]: table/column checked by _assignment_identifiers; lifecycle fragments are literals
                         f"WHERE agent_id = ANY(CAST(:agent_ids AS text[])) AND {_link_lifecycle(table).live()} "
                         f"ORDER BY agent_id, {resource_col}"

@@ -5,7 +5,7 @@ import asyncio
 from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from datetime import datetime
 import time
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 from fastapi import HTTPException
 
@@ -148,9 +148,6 @@ from framework.vision.attachment_images import count_attachment_images
 from framework.vision.content_parts import extract_text_from_content
 from framework.vision.message_formatter import is_ready_vision_file
 from framework.vision.slide_selection import build_automatic_slide_context
-
-if TYPE_CHECKING:
-    from framework.models.skill_preview import SkillPreviewDefinition
 
 # Per-task timeouts for the parallel pre-LLM gather. Critical tasks
 # (conversation history, attachments) have no timeout; enrichment tasks
@@ -1421,7 +1418,6 @@ async def prepare_agent_chat_run(
     eval_environment: str | None = None,
     eval_tool_mocks: list[JsonObject] | None = None,
     eval_tool_effects_mode: Literal["live", "isolated"] | None = None,
-    skill_preview: "SkillPreviewDefinition | None" = None,
     isolated_evaluation: bool = False,
     admitted_input: AdmittedChatInput | None = None,
 ) -> ChatRunPreparation:
@@ -1452,8 +1448,6 @@ async def prepare_agent_chat_run(
     preparation_start = time.perf_counter()
     preparation_timings_ms: dict[str, float] = {}
     is_evaluation = eval_environment is not None or origin_type == EXPERIMENT_ORIGIN_TYPE
-    if skill_preview is not None and (not is_evaluation or skill_preview.agent_id != agent_db_id):
-        raise ValueError("Skill preview source requires its accepted evaluation agent")
     # An evaluated candidate's system blocks render as the saved agent would; other blocks stay request additions.
     evaluated_blocks = await prompt_block_payloads_for_principal(
         request.prompt_blocks if is_evaluation else None, current_principal=current_user
@@ -1813,7 +1807,6 @@ async def prepare_agent_chat_run(
             retrieval_mode=request.retrieval_mode,
             goal_mode_active=goal_mode_active,
             system_prompt_blocks=[block.model_dump(mode="json") for block in system_blocks],
-            skill_preview_sha256=skill_preview.content_sha256 if skill_preview is not None else None,
         )
         withdrawal_revision = await core_memory_withdrawal_revision(
             user_id=current_user.user_id, agent_id=agent._db_agent_id, policy=memory_policy
@@ -1857,8 +1850,7 @@ async def prepare_agent_chat_run(
         )
 
         apply_lab_tool_behavior(catalog_context)
-        if skill_preview is not None:
-            catalog_context.skill_preview = skill_preview
+        if isolated_evaluation:
             catalog_context.tool_effects_mode = "isolated"
         await agent.bind_runtime_artifact_types(catalog_context)
         # Default-tool turns skip explicit-selection preflight. Bind their callable set
@@ -2039,9 +2031,7 @@ async def prepare_agent_chat_run(
         request_context.tool_effects_mode = eval_tool_effects_mode
 
     apply_lab_tool_behavior(request_context)
-    if skill_preview is not None:
-        request_context.skill_preview = skill_preview
-    if skill_preview is not None or isolated_evaluation:
+    if isolated_evaluation:
         request_context.tool_effects_mode = "isolated"
         request_context.automated = True
         request_context.interactive_client = False

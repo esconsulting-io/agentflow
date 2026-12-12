@@ -111,7 +111,7 @@ class RuntimeContext:
     knowledge_bases: list[str] | None = None
     knowledge_base_scope: KnowledgeBaseScopeProjection | None = None
     skills: list[str] | None = None
-    # Trusted preview dispatch only; generic durable snapshots must not revive draft authority.
+    # Extension API v1 name. A preview runs through its evaluation's proposed setup, so a value here is refused.
     skill_preview: SkillPreviewDefinition | None = None
     artifacts: list[str] | None = None
     tool_approval_policies: str | dict[str, list[str]] | None = None
@@ -192,8 +192,8 @@ class RuntimeContext:
         self.knowledge_bases = _optional_exact_string_list(self.knowledge_bases, "knowledge_bases")
         self.knowledge_base_scope = _optional_knowledge_base_scope(self.knowledge_base_scope)
         self.skills = _optional_exact_string_list(self.skills, "skills")
-        if self.skill_preview is not None and not isinstance(self.skill_preview, SkillPreviewDefinition):
-            raise ValueError("Skill preview requires a trusted accepted definition")
+        if self.skill_preview is not None:
+            raise ValueError("A skill preview runs through its evaluation's proposed setup")
         self.artifacts = _optional_exact_string_list(self.artifacts, "artifacts")
         self.tool_approval_policies = _tool_approval_policies(self.tool_approval_policies)
         self.owner_pre_authorized_tools = _optional_exact_string_list(

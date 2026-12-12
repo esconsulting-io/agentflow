@@ -125,6 +125,7 @@ ArtifactAutoOpen = Literal["never", "on_start", "on_progress", "on_output", "on_
 
 CurrentUser = Annotated[AuthenticatedPrincipal, Depends(get_current_user)]
 _ARTIFACT_TYPE_WRITER = resource_writer("artifacts:write", "artifacts:admin", "artifacts:*")
+ARTIFACT_TYPE_ASSIGNMENT_WRITE_GATE = authorize(_ARTIFACT_TYPE_WRITER, detail=_ARTIFACT_TYPE_ADMIN_MESSAGE)
 ArtifactTypeIdPath = Annotated[UUID, Path(description="The artifact type id")]
 
 
@@ -1077,10 +1078,7 @@ router.include_router(
             id_type=UUID,
             response_model=ArtifactTypeSummary,
             authorize_read=allow_assignment_read,
-            write_policy=authorize(
-                resource_writer("artifacts:write", "artifacts:admin", "artifacts:*"),
-                detail=_ARTIFACT_TYPE_ADMIN_MESSAGE,
-            ),
+            write_policy=ARTIFACT_TYPE_ASSIGNMENT_WRITE_GATE,
             list_assigned=_list_agent_artifact_types,
             assign=_assign_artifact_type,
             unassign=_unassign_artifact_type,

@@ -3939,11 +3939,17 @@ export const cancelEvaluationRunApiV1EvalsRunsRunIdCancelPost = <ThrowOnError ex
 
 /**
  * Rerun Evaluation Candidate Attempt
+ *
+ * Queue a new attempt and judge of one candidate attempt, refused like rerun-failed.
  */
 export const rerunEvaluationCandidateAttemptApiV1EvalsRunsRunIdCandidateAttemptsAttemptIdRerunPost = <ThrowOnError extends boolean = false>(options: Options<RerunEvaluationCandidateAttemptApiV1EvalsRunsRunIdCandidateAttemptsAttemptIdRerunPostData, ThrowOnError>): RequestResult<RerunEvaluationCandidateAttemptApiV1EvalsRunsRunIdCandidateAttemptsAttemptIdRerunPostResponses, RerunEvaluationCandidateAttemptApiV1EvalsRunsRunIdCandidateAttemptsAttemptIdRerunPostErrors, ThrowOnError> => (options.client ?? client).post<RerunEvaluationCandidateAttemptApiV1EvalsRunsRunIdCandidateAttemptsAttemptIdRerunPostResponses, RerunEvaluationCandidateAttemptApiV1EvalsRunsRunIdCandidateAttemptsAttemptIdRerunPostErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/api/v1/evals/runs/{run_id}/candidate-attempts/{attempt_id}/rerun',
-    ...options
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
 });
 
 /**
@@ -4029,11 +4035,17 @@ export const listJudgeReviewsApiV1EvalsRunsRunIdJudgeReviewsGet = <ThrowOnError 
 
 /**
  * Rerun Evaluation Question
+ *
+ * Queue a new attempt and judge for each candidate of one question, refused like rerun-failed.
  */
 export const rerunEvaluationQuestionApiV1EvalsRunsRunIdQuestionsQuestionIdRerunPost = <ThrowOnError extends boolean = false>(options: Options<RerunEvaluationQuestionApiV1EvalsRunsRunIdQuestionsQuestionIdRerunPostData, ThrowOnError>): RequestResult<RerunEvaluationQuestionApiV1EvalsRunsRunIdQuestionsQuestionIdRerunPostResponses, RerunEvaluationQuestionApiV1EvalsRunsRunIdQuestionsQuestionIdRerunPostErrors, ThrowOnError> => (options.client ?? client).post<RerunEvaluationQuestionApiV1EvalsRunsRunIdQuestionsQuestionIdRerunPostResponses, RerunEvaluationQuestionApiV1EvalsRunsRunIdQuestionsQuestionIdRerunPostErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/api/v1/evals/runs/{run_id}/questions/{question_id}/rerun',
-    ...options
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
 });
 
 /**

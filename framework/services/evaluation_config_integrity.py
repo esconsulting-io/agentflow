@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.base import PromptBlockDefinition
 from framework.database.connection import get_async_session
+from framework.database.proposed_assignments import assignment_text
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.llm_config import TENANT_OWNED_SYSTEM_AGENT_LLM_CONFIG_KEYS
 from framework.llm.reasoning import (
@@ -108,7 +109,7 @@ _PROJECTIONS = {
     "agent_knowledge_bases": "SELECT jsonb_build_array(a.agent_id,a.knowledge_base_id) AS value "
     "FROM agent_knowledge_bases a JOIN reachable r ON r.id=a.agent_id WHERE a.archived_at IS NULL",
 }
-_CONFIGURATION_QUERY = text(
+_CONFIGURATION_QUERY = (
     "WITH RECURSIVE reachable(id) AS (SELECT id FROM agents WHERE id=:agent_id UNION "  # noqa: S608  # QRY-5[module-constant]: joins only the literal _PROJECTIONS entries above
     "SELECT s.child_id FROM agent_subagents s JOIN reachable r ON r.id=s.parent_id "
     "JOIN agents a ON a.id=s.child_id AND a.archived_at IS NULL WHERE s.archived_at IS NULL) SELECT jsonb_build_object("
@@ -180,7 +181,7 @@ async def _capture_configuration(
 
 async def _read_configuration(agent_id: str, user_id: str, session: AsyncSession) -> dict[str, Any]:
     configuration = (
-        await session.execute(_CONFIGURATION_QUERY, {"agent_id": agent_id, "user_id": user_id})
+        await session.execute(assignment_text(_CONFIGURATION_QUERY), {"agent_id": agent_id, "user_id": user_id})
     ).scalar_one()
     if not configuration["agents"]:
         raise EvaluationConfigurationConflict("The source agent no longer exists; start a new comparison")

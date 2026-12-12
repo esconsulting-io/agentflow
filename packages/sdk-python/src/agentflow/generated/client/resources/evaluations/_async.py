@@ -461,6 +461,8 @@ class AsyncEvaluationsResource:
         run_id: str,
         attempt_id: str,
         Idempotency_Key: str,
+        body: models.EvaluationRerunRequest | UNSET = UNSET,
+        media_type: Literal['application/json'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> RerunEvaluationCandidateAttemptApiV1EvalsRunsRunIdCandidateAttemptsAttemptIdRerunPostResponse:
@@ -471,6 +473,8 @@ class AsyncEvaluationsResource:
             await self._core.execute(
                 OPERATION_319,
                 (run_id, attempt_id, Idempotency_Key),
+                body=body,
+                media_type=media_type,
                 options=options,
                 response_media_type=response_media_type,
             )
@@ -638,6 +642,8 @@ class AsyncEvaluationsResource:
         run_id: str,
         question_id: str,
         Idempotency_Key: str,
+        body: models.EvaluationRerunRequest | UNSET = UNSET,
+        media_type: Literal['application/json'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> RerunEvaluationQuestionApiV1EvalsRunsRunIdQuestionsQuestionIdRerunPostResponse:
@@ -648,6 +654,8 @@ class AsyncEvaluationsResource:
             await self._core.execute(
                 OPERATION_327,
                 (run_id, question_id, Idempotency_Key),
+                body=body,
+                media_type=media_type,
                 options=options,
                 response_media_type=response_media_type,
             )
@@ -1128,6 +1136,8 @@ class AsyncEvaluationsWithResponse:
         run_id: str,
         attempt_id: str,
         Idempotency_Key: str,
+        body: models.EvaluationRerunRequest | UNSET = UNSET,
+        media_type: Literal['application/json'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> Response[
@@ -1139,6 +1149,8 @@ class AsyncEvaluationsWithResponse:
         return await self._core.execute(
             OPERATION_319,
             (run_id, attempt_id, Idempotency_Key),
+            body=body,
+            media_type=media_type,
             options=options,
             response_media_type=response_media_type,
         )
@@ -1301,6 +1313,8 @@ class AsyncEvaluationsWithResponse:
         run_id: str,
         question_id: str,
         Idempotency_Key: str,
+        body: models.EvaluationRerunRequest | UNSET = UNSET,
+        media_type: Literal['application/json'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> Response[
@@ -1312,6 +1326,8 @@ class AsyncEvaluationsWithResponse:
         return await self._core.execute(
             OPERATION_327,
             (run_id, question_id, Idempotency_Key),
+            body=body,
+            media_type=media_type,
             options=options,
             response_media_type=response_media_type,
         )
@@ -1775,6 +1791,8 @@ class AsyncEvaluationsWithRawResponse:
         run_id: str,
         attempt_id: str,
         Idempotency_Key: str,
+        body: models.EvaluationRerunRequest | UNSET = UNSET,
+        media_type: Literal['application/json'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> AsyncRawResponse:
@@ -1784,6 +1802,8 @@ class AsyncEvaluationsWithRawResponse:
         return await self._core.execute_raw(
             OPERATION_319,
             (run_id, attempt_id, Idempotency_Key),
+            body=body,
+            media_type=media_type,
             options=options,
             response_media_type=response_media_type,
         )
@@ -1936,6 +1956,8 @@ class AsyncEvaluationsWithRawResponse:
         run_id: str,
         question_id: str,
         Idempotency_Key: str,
+        body: models.EvaluationRerunRequest | UNSET = UNSET,
+        media_type: Literal['application/json'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> AsyncRawResponse:
@@ -1945,6 +1967,8 @@ class AsyncEvaluationsWithRawResponse:
         return await self._core.execute_raw(
             OPERATION_327,
             (run_id, question_id, Idempotency_Key),
+            body=body,
+            media_type=media_type,
             options=options,
             response_media_type=response_media_type,
         )
@@ -2402,6 +2426,8 @@ class AsyncEvaluationsWithStreamingResponse:
         run_id: str,
         attempt_id: str,
         Idempotency_Key: str,
+        body: models.EvaluationRerunRequest | UNSET = UNSET,
+        media_type: Literal['application/json'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> AbstractAsyncContextManager[AsyncRawResponse]:
@@ -2411,6 +2437,8 @@ class AsyncEvaluationsWithStreamingResponse:
         return self._core.stream(
             OPERATION_319,
             (run_id, attempt_id, Idempotency_Key),
+            body=body,
+            media_type=media_type,
             options=options,
             response_media_type=response_media_type,
         )
@@ -2563,6 +2591,8 @@ class AsyncEvaluationsWithStreamingResponse:
         run_id: str,
         question_id: str,
         Idempotency_Key: str,
+        body: models.EvaluationRerunRequest | UNSET = UNSET,
+        media_type: Literal['application/json'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> AbstractAsyncContextManager[AsyncRawResponse]:
@@ -2572,6 +2602,8 @@ class AsyncEvaluationsWithStreamingResponse:
         return self._core.stream(
             OPERATION_327,
             (run_id, question_id, Idempotency_Key),
+            body=body,
+            media_type=media_type,
             options=options,
             response_media_type=response_media_type,
         )

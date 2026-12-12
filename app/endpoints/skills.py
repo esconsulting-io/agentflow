@@ -111,6 +111,9 @@ router = APIRouter(
 )
 
 _SKILL_ADMIN_MESSAGE = "Tenant admin permission required for skill changes."
+SKILL_ASSIGNMENT_WRITE_GATE = authorize(
+    resource_writer("skills:write", "skills:admin", "skills:*"), detail=_SKILL_ADMIN_MESSAGE
+)
 
 CurrentUser = Annotated[AuthenticatedPrincipal, Depends(get_current_user)]
 # Skill definition writes: an agent-resource admin; a machine token also needs skills:write or a skills admin scope.
@@ -1052,9 +1055,7 @@ router.include_router(
             id_type=UUID,
             response_model=SkillSummary,
             authorize_read=_authorize_assignment_read,
-            write_policy=authorize(
-                resource_writer("skills:write", "skills:admin", "skills:*"), detail=_SKILL_ADMIN_MESSAGE
-            ),
+            write_policy=SKILL_ASSIGNMENT_WRITE_GATE,
             list_assigned=_list_agent_skills,
             assign=_assign_skill,
             unassign=_unassign_skill,

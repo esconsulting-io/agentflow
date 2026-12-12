@@ -25,6 +25,7 @@ from framework.agents.runtime_cache_invalidation import invalidate_runtime_cache
 from framework.context.tool_context import get_auth_principal, get_is_tenant_admin
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, ArtifactModel, KnowledgeBaseModel, SkillModel, ToolModel
+from framework.database.proposed_assignments import proposed_setup_scope
 from framework.exceptions import ToolError
 from framework.extensions.registry import extension_registry
 from framework.llm.llm_config import (
@@ -627,59 +628,62 @@ async def _check_edit(
 
 
 async def _check_before_approval(arguments: dict[str, Any], runtime: ToolRuntimeContext) -> RequiredApproval | None:
-    edit = await _check_edit(**arguments, runtime=runtime)
-    if edit is None:
-        return None
-    paths = {change.path for change in arguments["changes"]} & set(_RESOURCE_FIELD_BY_PATH)
-    if not paths:
-        return None
-    agent_id = edit.agent.id
-    if agent_id is None:
-        raise _error("Agent not found or unavailable.", "AGENT_NOT_FOUND")
-    db = await get_database()
-    models = {
-        "resources.toolIds": ToolModel,
-        "resources.knowledgeBaseIds": KnowledgeBaseModel,
-        "resources.skillIds": SkillModel,
-        "resources.artifactIds": ArtifactModel,
-    }
-    changes = []
-    async with session_scope(db, None) as session:
-        before = await _load_agent_resource_values(db, agent_id, paths, session=session)
-        for path in sorted(paths):
-            current = set(before[path])
-            proposed = set(edit.resources[_RESOURCE_FIELD_BY_PATH[path]])
-            model = models[path]
-            names = {
-                str(identifier): name
-                for identifier, name in (
-                    await session.execute(select(model.id, model.name).where(model.id.in_(current | proposed)))
-                ).all()
-            }
-            if set(names) != current | proposed:
-                raise _error("An assigned resource is unavailable; refresh the agent settings.", "RESOURCE_NOT_FOUND")
-            changes.append(
-                {
-                    "path": path,
-                    "added": [{"id": value, "name": names[value]} for value in sorted(proposed - current)],
-                    "removed": [{"id": value, "name": names[value]} for value in sorted(current - proposed)],
-                    "before_count": len(current),
-                    "after_count": len(proposed),
+    with proposed_setup_scope(None):
+        edit = await _check_edit(**arguments, runtime=runtime)
+        if edit is None:
+            return None
+        paths = {change.path for change in arguments["changes"]} & set(_RESOURCE_FIELD_BY_PATH)
+        if not paths:
+            return None
+        agent_id = edit.agent.id
+        if agent_id is None:
+            raise _error("Agent not found or unavailable.", "AGENT_NOT_FOUND")
+        db = await get_database()
+        models = {
+            "resources.toolIds": ToolModel,
+            "resources.knowledgeBaseIds": KnowledgeBaseModel,
+            "resources.skillIds": SkillModel,
+            "resources.artifactIds": ArtifactModel,
+        }
+        changes = []
+        async with session_scope(db, None) as session:
+            before = await _load_agent_resource_values(db, agent_id, paths, session=session)
+            for path in sorted(paths):
+                current = set(before[path])
+                proposed = set(edit.resources[_RESOURCE_FIELD_BY_PATH[path]])
+                model = models[path]
+                names = {
+                    str(identifier): name
+                    for identifier, name in (
+                        await session.execute(select(model.id, model.name).where(model.id.in_(current | proposed)))
+                    ).all()
                 }
-            )
-    return RequiredApproval(
-        preview={
-            "kind": "agent_settings_update",
-            "agent_id": agent_id,
-            "agent_name": edit.agent.name,
-            "changes": changes,
-        },
-        server_evidence={
-            "kind": "agent_settings_update",
-            "agent_id": agent_id,
-            "resources": {path: sorted(before[path]) for path in sorted(paths)},
-        },
-    )
+                if set(names) != current | proposed:
+                    raise _error(
+                        "An assigned resource is unavailable; refresh the agent settings.", "RESOURCE_NOT_FOUND"
+                    )
+                changes.append(
+                    {
+                        "path": path,
+                        "added": [{"id": value, "name": names[value]} for value in sorted(proposed - current)],
+                        "removed": [{"id": value, "name": names[value]} for value in sorted(current - proposed)],
+                        "before_count": len(current),
+                        "after_count": len(proposed),
+                    }
+                )
+        return RequiredApproval(
+            preview={
+                "kind": "agent_settings_update",
+                "agent_id": agent_id,
+                "agent_name": edit.agent.name,
+                "changes": changes,
+            },
+            server_evidence={
+                "kind": "agent_settings_update",
+                "agent_id": agent_id,
+                "resources": {path: sorted(before[path]) for path in sorted(paths)},
+            },
+        )
 
 
 async def _update_prompt_composition(
@@ -887,13 +891,14 @@ async def edit_settings(
         agent_id: Exact active-agent ID. Agent scope defaults to the executing agent ID.
         expected_revision: Required only for prompts.blockIds optimistic concurrency control.
     """
-    edit = await _check_edit(scope, changes, agent_id, expected_revision, runtime=runtime)
-    if edit is None:
-        assert runtime.identity.user_id is not None
-        return await _update_settings(runtime.identity.user_id, changes)
-    return await _update_agent_settings(
-        runtime=runtime,
-        edit=edit,
-        changes=changes,
-        expected_revision=expected_revision,
-    )
+    with proposed_setup_scope(None):
+        edit = await _check_edit(scope, changes, agent_id, expected_revision, runtime=runtime)
+        if edit is None:
+            assert runtime.identity.user_id is not None
+            return await _update_settings(runtime.identity.user_id, changes)
+        return await _update_agent_settings(
+            runtime=runtime,
+            edit=edit,
+            changes=changes,
+            expected_revision=expected_revision,
+        )

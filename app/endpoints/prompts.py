@@ -169,9 +169,12 @@ _PREVIEW_FORMAT_CONVERSATION_RECALL_TIMEOUT = 5.0
 _ADMIN_MESSAGE = "Tenant admin permission required."
 
 
+PROMPT_BLOCKS_WRITE_GATE = authorize(TENANT_ADMIN, detail=_ADMIN_MESSAGE)
+
+
 async def _require_scoped_prompt_admin(
     request: Request,
-    current_user: Annotated[AuthenticatedPrincipal, authorize(TENANT_ADMIN, detail=_ADMIN_MESSAGE)],
+    current_user: Annotated[AuthenticatedPrincipal, PROMPT_BLOCKS_WRITE_GATE],
 ) -> AuthenticatedPrincipal:
     return await bind_prompt_block_scope(request, current_user)
 

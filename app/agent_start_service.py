@@ -150,6 +150,7 @@ from framework.database.base import (
     conversation_access_satisfies,
 )
 from framework.database.connection import tenant_write_scope
+from framework.database.proposed_assignments import runs_evaluated_setup
 from framework.domain_errors import DomainOperationError
 from framework.error_codes import ErrorCode
 from framework.evals.context import EvalChatContext, eval_environment_scope, eval_environment_tool_catalog_scope
@@ -2737,6 +2738,7 @@ async def _replay_or_serialize_chat_turn(
     return None
 
 
+@runs_evaluated_setup
 async def execute_agent_chat(
     *,
     request: BaseAgentRequest,
@@ -2899,7 +2901,7 @@ async def execute_agent_chat(
             request,
             current_user=current_user,
             experiment_id=evaluation.experiment_id,
-            private_evaluation=evaluation.skill_preview_draft_id is not None,
+            private_evaluation=evaluation.private_draft_id is not None,
         )
         (
             conv_metadata,
@@ -2915,7 +2917,7 @@ async def execute_agent_chat(
             origin_override=_chat_experiment_origin_override(
                 evaluation.experiment_id,
                 evaluation.environment,
-                skill_preview_draft_id=evaluation.skill_preview_draft_id,
+                skill_preview_draft_id=evaluation.private_draft_id,
                 skill_preview_draft_conversation_id=evaluation.private_draft_conversation_id,
             ),
         )
@@ -2961,7 +2963,7 @@ async def execute_agent_chat(
         _require_experiment_conversation_origin(
             conversation,
             experiment_id=evaluation.experiment_id,
-            skill_preview_draft_id=evaluation.skill_preview_draft_id,
+            skill_preview_draft_id=evaluation.private_draft_id,
         )
         await require_agent_lab_dispatch(conversation, submitted_request, agent_id=agent_db_id, kind="agent")
         conversation_id = conversation.id
@@ -3122,8 +3124,7 @@ async def execute_agent_chat(
                         eval_environment=evaluation.environment,
                         eval_tool_mocks=evaluation.tool_mocks,
                         eval_tool_effects_mode=evaluation.tool_effects_mode,
-                        skill_preview=evaluation.skill_preview,
-                        isolated_evaluation=evaluation.skill_preview_draft_id is not None,
+                        isolated_evaluation=evaluation.private_draft_id is not None,
                         admitted_input=admitted_input,
                     )
 
@@ -3363,8 +3364,7 @@ async def execute_agent_chat(
                 eval_environment=evaluation.environment,
                 eval_tool_mocks=evaluation.tool_mocks,
                 eval_tool_effects_mode=evaluation.tool_effects_mode,
-                skill_preview=evaluation.skill_preview,
-                isolated_evaluation=evaluation.skill_preview_draft_id is not None,
+                isolated_evaluation=evaluation.private_draft_id is not None,
                 admitted_input=admitted_input,
             )
 

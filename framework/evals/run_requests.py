@@ -51,9 +51,9 @@ class EvaluationCandidateCreateRequest(_EvaluationModelRequest):
     overrides: EvaluationCandidateOverrides | None = Field(
         default=None,
         description=(
-            "Configuration this candidate tests on top of the agent: runtime settings other than model and "
-            "reasoning, a tool/skill/artifact selection from what the agent already has, added inline prompt "
-            "blocks, and removals of composed prompt block IDs. Omit to run the agent as configured."
+            "What this candidate changes about the agent: what it adds and removes of the agent's tools, skills, "
+            "artifact types, knowledge bases and prompt blocks, unsaved skills and prompt blocks, and runtime settings "
+            "other than model and reasoning. Nothing is saved to the agent. Omit to run the agent as configured."
         ),
     )
 
@@ -109,6 +109,14 @@ class EvaluationRunCreateRequest(BaseModel):
     )
     agent_id: StrictStr
     candidates: list[EvaluationCandidateCreateRequest] = Field(..., min_length=1)
+    acknowledged_tool_effects: list[StrictStr] = Field(
+        default_factory=list,
+        max_length=200,
+        description=(
+            "Exactly the tool names preflight lists in tool_effects_to_acknowledge: the added tools with effects "
+            "when any question runs tools live. The run is refused otherwise."
+        ),
+    )
     judge: EvaluationJudgeCreateRequest | None = Field(
         default=None,
         description=(

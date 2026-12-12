@@ -11,7 +11,7 @@ import json
 from typing import Annotated, Any, Literal, cast
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, Header, Path, Query, Response
+from fastapi import APIRouter, Body, Depends, Header, Path, Query, Response
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import (
     BaseModel,
@@ -21,10 +21,11 @@ from pydantic import (
 )
 from starlette.requests import Request as StarletteRequest
 
+from app import candidate_config
 from app.agent_start_service import execute_agent_chat
 from app.api_errors import ApiError, api_error_responses, legacy_detail_message
 from app.authorization import HUMAN_USER, authorize
-from app.candidate_config import resolve_run_candidates
+from app.candidate_setup import attempt_setup, require_unchanged_setup
 from app.endpoints.cancellation import cancel_active_runs_for_conversation
 from app.endpoints.detached_stream import agent_turn_http_response
 from app.endpoints.eval_bulk_headroom import require_bulk_action_headroom
@@ -58,6 +59,7 @@ from app.endpoints.eval_request_models import (
     EvaluationJudgeResponse,
     EvaluationRejudgeRequest,
     EvaluationRerunFailedRequest,
+    EvaluationRerunRequest,
     EvaluationRunBudgetResponse,
     EvaluationRunPreflightResponse,
 )
@@ -188,7 +190,7 @@ from framework.llm.reasoning import (
     reasoning_config_label,
 )
 from framework.logging.enhanced_logger import get_logger
-from framework.models.candidate_config_overrides import EvaluationCandidateOverrides, candidate_overrides_from_request
+from framework.models.candidate_config_overrides import RunOverrides, candidate_overrides_from_request, request_settings
 from framework.models.evaluation_configuration import EvaluationAgentConfiguration, EvaluationConfigurationSummary
 from framework.models.evaluation_lab import EvaluationLabRunLink
 from framework.models.system_prompt_provenance import SystemPromptUse
@@ -225,6 +227,7 @@ from framework.services.tenant_llm_service import (
 )
 from framework.utils.async_tasks import bounded_gather, queue_items
 from framework.utils.loop_local import LoopKeyed
+from framework.utils.validation import is_unpadded_str
 
 router = APIRouter(prefix="/evals", tags=["Evaluations"])
 # User-only route gates (rulebook SEC-2), each keeping the message the route refused machines with.
@@ -359,7 +362,7 @@ class EvaluationJudgeAttemptResponse(BaseModel):
 class EvaluationCandidateAttemptResponse(BaseModel):
     system_prompt_provenance: list[SystemPromptUse] = Field(default_factory=list)
     label: str | None = None
-    overrides: EvaluationCandidateOverrides | None = Field(
+    overrides: RunOverrides | None = Field(
         default=None, description="The per-call settings and resource/prompt selections this attempt ran with."
     )
     request_overrides_sha256: str | None = Field(
@@ -405,7 +408,7 @@ class EvaluationRunCandidateResponse(BaseModel):
     agent_id: str
     model_id: str | None
     reasoning: ReasoningConfig
-    overrides: EvaluationCandidateOverrides | None = Field(
+    overrides: RunOverrides | None = Field(
         description="The per-call settings and resource/prompt selections the candidate ran with; null for none."
     )
 
@@ -1018,12 +1021,20 @@ def _rejudge_config(run: Any, request: EvaluationRejudgeRequest) -> EvaluationMo
     return EvaluationModelConfig(model_id=request.judge.model_id, reasoning=request.judge.reasoning)
 
 
+def _require_unpadded_key(idempotency_key: str) -> None:
+    if not is_unpadded_str(idempotency_key):
+        raise ApiError(
+            400, ErrorCode.EVALUATION_REQUEST_KEY_INVALID, "Idempotency-Key must not include surrounding whitespace"
+        )
+
+
 async def _require_runnable_candidate_reruns(
-    tenant_id: str, run: Any, sources: list[Any], *, principal: AuthenticatedPrincipal
+    run: Any, sources: list[Any], principal: AuthenticatedPrincipal, request: EvaluationRerunRequest
 ) -> None:
-    """Check the models a rerun uses: each source candidate's and the run's judge."""
+    """Check what a rerun runs: each source candidate's setup and model, and the run's judge."""
+    await candidate_config.require_rerunnable_setups(sources, run.questions, principal, request)
     await require_runnable_evaluation_models(
-        tenant_id,
+        principal.tenant_name,
         principal=principal,
         # Legacy agent-based attempts carry no model override to check.
         candidate_model_ids=[source.model_id for source in sources if source.model_id is not None],
@@ -1459,18 +1470,19 @@ async def execute_evaluation_run(
                         for turn, question_turn in enumerate(question.turns, start=1):
                             if skill_preview is not None:
                                 await require_private_preview_access(run_id, current_user.user_id)
-                            if saved_configuration is not None or lab_dispatch is not None:
-                                try:
+                            try:
+                                if saved_configuration is not None or lab_dispatch is not None:
                                     await require_configuration_fingerprint(
                                         attempt.agent_id,
-                                        current_user.user_id,
+                                        setup.owner_user_id,
                                         saved_configuration["fingerprint"]
                                         if saved_configuration is not None
                                         else cast(dict, lab_dispatch).get("source_config_fingerprint"),
                                         snapshot=saved_configuration is not None,
                                     )
-                                except ValueError as exc:
-                                    raise _EvaluationChatFailure(str(exc), "validation_error") from exc
+                                await require_unchanged_setup(attempt.request_overrides, setup.owner_user_id)
+                            except ValueError as exc:
+                                raise _EvaluationChatFailure(str(exc), "validation_error") from exc
                             if turn > 1:
                                 await verify_eval_attempt(EvalEnvironmentAttemptPhase.RESUME)
                             if turn > 1 and await EvaluationRunService.run_cancelled(run_id=run_id):
@@ -1481,7 +1493,7 @@ async def execute_evaluation_run(
                             async with deadline:
                                 # Every turn resolves the same conversation by its experiment origin.
                                 candidate_request = BaseAgentRequest(
-                                    **(attempt.request_overrides if attempt.request_overrides is not None else {}),
+                                    **request_settings(attempt.request_overrides),
                                     message=question_turn["question"],
                                     message_id=_turn_message_id(attempt.id, turn),
                                     stream=False,
@@ -1509,11 +1521,7 @@ async def execute_evaluation_run(
                                                 experiment_id=attempt.id,
                                                 tool_mocks=question.tool_mocks,
                                                 tool_effects_mode=question.tool_effects_mode,
-                                                skill_preview=(
-                                                    skill_preview.source
-                                                    if skill_preview is not None and attempt.candidate_position == 1
-                                                    else None
-                                                ),
+                                                proposed_setup=attempt_setup(attempt, skill_preview),
                                                 private_draft_id=(
                                                     skill_preview.source.draft_id if skill_preview is not None else None
                                                 ),
@@ -2037,7 +2045,9 @@ async def queue_evaluation_run(
         candidate_model_ids=[candidate.model_id for candidate in request.candidates],
         judge_model_ids=[judge.model_id],
     )
-    configurations = await resolve_run_candidates(request, configurations, principal)
+    configurations = await candidate_config.resolve_launched_candidates(
+        request, configurations, principal, (question_set_ids, snapshot_questions)
+    )
     try:
         run_id = await EvaluationRunService.create_run(
             name=request.name,
@@ -2083,10 +2093,7 @@ async def create_evaluation_run(
     current_user: AuthenticatedPrincipal = _RUN_USER,
 ) -> EvaluationRunResponse:
     """Queue every question against the selected agent with each candidate's model and overrides."""
-    if idempotency_key != idempotency_key.strip():
-        raise ApiError(
-            400, ErrorCode.EVALUATION_REQUEST_KEY_INVALID, "Idempotency-Key must not include surrounding whitespace"
-        )
+    _require_unpadded_key(idempotency_key)
     run_id = await queue_evaluation_run(
         request,
         principal=await get_execution_principal(http_request, current_user),
@@ -2123,7 +2130,7 @@ async def evaluation_run_preflight(
     )
     try:
         configurations, _, lineage, saved_configuration = await run_again_configurations(request)
-        await resolve_run_candidates(request, configurations, current_user)
+        configurations = await candidate_config.resolve_run_candidates(request, configurations, current_user)
         expected = (
             saved_configuration["fingerprint"]
             if saved_configuration is not None
@@ -2160,6 +2167,9 @@ async def evaluation_run_preflight(
         judge=evaluation_judge_response(judge),
         max_cost_usd=Decimal(request.max_cost_usd) if request.max_cost_usd is not None else None,
         **await _monthly_budget_fields(current_user),
+        **await candidate_config.preflight_tool_effects(
+            request.agent_id, configurations, (question_set_ids, snapshot_questions)
+        ),
     )
 
 
@@ -2288,14 +2298,11 @@ async def rerun_failed_evaluation_attempts(
     single) or once it is cancelled, and with 422 when a budget the attempts are admitted against has nothing left.
     """
     run = await require_tenant_evaluation_run(run_id, current_user, allow_skill_preview=False)
-    if idempotency_key != idempotency_key.strip():
-        raise ApiError(
-            400, ErrorCode.EVALUATION_REQUEST_KEY_INVALID, "Idempotency-Key must not include surrounding whitespace"
-        )
+    _require_unpadded_key(idempotency_key)
     current_user = await get_execution_principal(http_request, current_user)
 
     async def admit(sources: list[Any]) -> None:
-        await _require_runnable_candidate_reruns(current_user.tenant_name, run, sources, principal=current_user)
+        await _require_runnable_candidate_reruns(run, sources, current_user, request)
         require_bulk_action_headroom(
             await _bulk_action_preflight(
                 run, current_user, kind="rerun_failed", count=len(sources), judge=run_judge(run)
@@ -2346,10 +2353,7 @@ async def rejudge_evaluation_attempts(
     The caller funds them. Refused like rerun-failed.
     """
     run = await require_tenant_evaluation_run(run_id, current_user, allow_skill_preview=False)
-    if idempotency_key != idempotency_key.strip():
-        raise ApiError(
-            400, ErrorCode.EVALUATION_REQUEST_KEY_INVALID, "Idempotency-Key must not include surrounding whitespace"
-        )
+    _require_unpadded_key(idempotency_key)
     current_user = await get_execution_principal(http_request, current_user)
     judge = _rejudge_config(run, request)
 
@@ -2384,17 +2388,16 @@ async def rejudge_evaluation_attempts(
     "/runs/{run_id}/candidate-attempts/{attempt_id}/rerun", response_model=EvaluationRunResponse, status_code=202
 )
 async def rerun_evaluation_candidate_attempt(
+    request: EvaluationRerunRequest = Body(default_factory=EvaluationRerunRequest),
     http_request: StarletteRequest = None,  # type: ignore[assignment]
     idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=1, max_length=128),
     run_id: str = Path(..., min_length=1),
     attempt_id: str = Path(..., min_length=1),
     current_user: AuthenticatedPrincipal = _RUN_USER,
 ) -> EvaluationRunResponse:
+    """Queue a new attempt and judge of one candidate attempt, refused like rerun-failed."""
     run = await require_tenant_evaluation_run(run_id, current_user, allow_skill_preview=False)
-    if idempotency_key != idempotency_key.strip():
-        raise ApiError(
-            400, ErrorCode.EVALUATION_REQUEST_KEY_INVALID, "Idempotency-Key must not include surrounding whitespace"
-        )
+    _require_unpadded_key(idempotency_key)
     current_user = await get_execution_principal(http_request, current_user)
     source = next(
         (attempt for question in run.questions for attempt in question.candidate_attempts if attempt.id == attempt_id),
@@ -2404,7 +2407,7 @@ async def rerun_evaluation_candidate_attempt(
         raise ApiError(
             404, ErrorCode.EVALUATION_ATTEMPT_NOT_FOUND, f"Evaluation candidate attempt '{attempt_id}' was not found"
         )
-    await _require_runnable_candidate_reruns(current_user.tenant_name, run, [source], principal=current_user)
+    await _require_runnable_candidate_reruns(run, [source], current_user, request)
     try:
         await EvaluationRunService.rerun_candidate_attempt(
             run_id=run_id,
@@ -2419,17 +2422,16 @@ async def rerun_evaluation_candidate_attempt(
 
 @router.post("/runs/{run_id}/questions/{question_id}/rerun", response_model=EvaluationRunResponse, status_code=202)
 async def rerun_evaluation_question(
+    request: EvaluationRerunRequest = Body(default_factory=EvaluationRerunRequest),
     http_request: StarletteRequest = None,  # type: ignore[assignment]
     idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=1, max_length=128),
     run_id: str = Path(..., min_length=1),
     question_id: str = Path(..., min_length=1),
     current_user: AuthenticatedPrincipal = _RUN_USER,
 ) -> EvaluationRunResponse:
+    """Queue a new attempt and judge for each candidate of one question, refused like rerun-failed."""
     run = await require_tenant_evaluation_run(run_id, current_user, allow_skill_preview=False)
-    if idempotency_key != idempotency_key.strip():
-        raise ApiError(
-            400, ErrorCode.EVALUATION_REQUEST_KEY_INVALID, "Idempotency-Key must not include surrounding whitespace"
-        )
+    _require_unpadded_key(idempotency_key)
     current_user = await get_execution_principal(http_request, current_user)
     question = next((item for item in run.questions if item.id == question_id), None)
     if question is None:
@@ -2437,10 +2439,7 @@ async def rerun_evaluation_question(
             404, ErrorCode.EVALUATION_QUESTION_NOT_FOUND, f"Evaluation question '{question_id}' was not found"
         )
     await _require_runnable_candidate_reruns(
-        current_user.tenant_name,
-        run,
-        [attempt for attempt in question.candidate_attempts if attempt.attempt_number == 1],
-        principal=current_user,
+        run, [attempt for attempt in question.candidate_attempts if attempt.attempt_number == 1], current_user, request
     )
     try:
         await EvaluationRunService.rerun_question(
@@ -2465,10 +2464,7 @@ async def rerun_evaluation_judge_attempt(
     current_user: AuthenticatedPrincipal = _RUN_USER,
 ) -> EvaluationRunResponse:
     run = await require_tenant_evaluation_run(run_id, current_user, allow_skill_preview=False)
-    if idempotency_key != idempotency_key.strip():
-        raise ApiError(
-            400, ErrorCode.EVALUATION_REQUEST_KEY_INVALID, "Idempotency-Key must not include surrounding whitespace"
-        )
+    _require_unpadded_key(idempotency_key)
     current_user = await get_execution_principal(http_request, current_user)
     judge = next(
         (

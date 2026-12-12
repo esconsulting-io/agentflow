@@ -79,7 +79,6 @@ def foreground_join_is_eligible(context: ExecutionContext, request: RuntimeConte
         and not request.automated
         and request.tool_effects_mode == "live"
         and request.eval_environment is None
-        and request.skill_preview is None
     )
 
 

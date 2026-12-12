@@ -501,7 +501,10 @@ async def test_slow_judge_does_not_hold_candidate_capacity_and_setup_reads_stay_
     def count_setup(_conn, _cursor, statement, _parameters, _context, _executemany):
         if statement.startswith("SELECT evaluation_runs.judge_request_overrides "):
             counts["judge_settings"] += 1
-        if statement.startswith("SELECT evaluation_runs.source_evaluation, evaluation_runs.agent_configuration "):
+        if statement.startswith(
+            "SELECT evaluation_runs.source_evaluation, evaluation_runs.agent_configuration, "
+            "evaluation_runs.owner_user_id "
+        ):
             counts["dispatch_settings"] += 1
 
     created = await bulk.run([f"Q{i % 4 + 1}: six times seven?" for i in range(question_count)])

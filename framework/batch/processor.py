@@ -156,7 +156,7 @@ from framework.database.connection import (
     validate_tenant_name,
 )
 from framework.database.migration_models import BatchJob
-from framework.evals.context import optional_eval_environment_scope
+from framework.evals.context import job_setup_scope, optional_eval_environment_scope
 from framework.exceptions import ToolExecutionError
 from framework.execution.approval_dispatch import ApprovalDispatchParked
 from framework.execution.background_turn_priority import BackgroundTurnDeferred
@@ -1961,13 +1961,12 @@ async def process_async_job(
             user_id=resolved_user_id,
         ):
             return
+        partition_binding.enter_context(job_setup_scope(request_payload.get("proposed_setup")))
         parent_agent = await _load_async_job_parent_agent(resolved_agent_id)
         set_agent_name(parent_agent.name)
-        tool_assignment_agent_id = getattr(parent_agent, "_tool_assignment_agent_id", None) or getattr(
-            parent_agent, "_db_agent_id", None
-        )
         expected_tool_fingerprints = getattr(parent_agent, "_active_tool_policy_fingerprints", None)
         parent_agent_id = getattr(parent_agent, "_db_agent_id", None)
+        tool_assignment_agent_id = getattr(parent_agent, "_tool_assignment_agent_id", None) or parent_agent_id
         expected_relationship_fingerprints = getattr(parent_agent, "_active_sub_agent_fingerprints", None)
         tool_call_id = require_trimmed_str(request_payload.get("tool_call_id"), "tool_call_id")
         tool_name = require_trimmed_str(request_payload.get("tool_name"), "tool_name")

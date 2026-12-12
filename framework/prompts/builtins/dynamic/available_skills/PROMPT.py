@@ -33,8 +33,7 @@ def _bound_skill_names() -> str:
     resources = get_runtime_resources()
     if resources is None:
         return "unbound"
-    names = ",".join(sorted(skill.name for skill in resources.skills))
-    return names if resources.skill_preview is None else f"{names}|preview={resources.skill_preview.content_sha256}"
+    return ",".join(sorted(skill.name for skill in resources.skills))
 
 
 def _skills_scope_key() -> str:

@@ -6,17 +6,28 @@ is validated, evaluated, adopted and applied with the same meaning.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+import dataclasses
 from dataclasses import dataclass
 from typing import Any
 
 from pydantic import ValidationError
+import sqlalchemy as sa
 
 from app.api_errors import ApiError
+from app.candidate_setup import AddedToolEffects, added_tool_effects, resolve_candidate_setup
+from app.endpoints.eval_request_models import EvaluationRerunRequest
 from app.endpoints.shared import AgentRuntimeOverrides, BaseAgentRequest
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.database.connection import get_database
+from framework.database.migration_models import (
+    EvaluationCandidateAttempt,
+    EvaluationQuestion,
+    EvaluationQuestionSetItem,
+)
+from framework.database.proposed_assignments import proposed_setup_scope
 from framework.error_codes import ErrorCode
+from framework.evals.question_sets import find_packaged_question_set
 from framework.evals.run_requests import EvaluationCandidateCreateRequest, EvaluationRunCreateRequest
 from framework.llm.llm_config import (
     LLM_CONFIG_KEYS,
@@ -28,17 +39,24 @@ from framework.llm.reasoning import ReasoningConfig, ReasoningNotSupportedError,
 from framework.models.agent_models import AgentConfig
 from framework.models.candidate_config_overrides import (
     CANDIDATE_PROMPT_LIST_FIELDS,
-    CANDIDATE_RESOURCE_FIELDS,
+    SETUP_KEY,
     CandidateConfigOverrides,
     CandidateRuntimeOverrides,
+    PromptBlockChange,
+    RecordedSetup,
+    ResourceChanges,
+    candidate_resource_overrides,
+    recorded_setup,
 )
+from framework.models.inline_prompt_block import InlinePromptBlock
 from framework.services.agent_lab_resource_reads import get_agent_lab_available_resource_ids
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
-from framework.services.evaluation_run_service import EvaluationModelConfig
+from framework.services.evaluation_run_service import EvaluationModelConfig, EvaluationQuestionInput
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.services.runtime_resource_catalog import runtime_resource_catalog
 from framework.services.tenant_llm_service import TenantModelPolicyError, resolve_tenant_model
 from framework.services.tool_service import ToolService
+from framework.utils.db_session import session_scope
 from framework.utils.validation import validation_error_summary
 
 
@@ -69,14 +87,14 @@ async def load_candidate_resolution_context(db: Any, agent_id: str) -> Candidate
     )
 
 
-def _require_saveable_prompt_blocks(config: CandidateConfigOverrides, location: tuple[int | str, ...]) -> None:
-    """Reject added blocks placed in the user turn.
+def _require_saveable_prompt_blocks(blocks: list[InlinePromptBlock], location: tuple[int | str, ...]) -> None:
+    """Reject added blocks placed in the user turn; ``location`` is the blocks' path in the request.
 
     Saving a candidate stores its added blocks as literal text, which an agent renders only in its system prompt.
     """
-    for index, block in enumerate(config.prompt_blocks or []):
+    for index, block in enumerate(blocks):
         if block.message != "system":
-            path = ".".join(str(part) for part in (*location, "prompt_blocks", index, "message"))
+            path = ".".join(str(part) for part in (*location, index, "message"))
             raise ApiError(
                 422,
                 ErrorCode.PROMPT_COMPOSITION_INVALID,
@@ -102,7 +120,8 @@ async def resolve_candidate_overrides(
     ``location`` is the configuration's path in the caller's request; settings errors name fields under it.
     """
     runtime_overrides = config.runtime_overrides
-    _require_saveable_prompt_blocks(config, location)
+    if config.prompt_blocks is not None:
+        _require_saveable_prompt_blocks(config.prompt_blocks, (*location, "prompt_blocks"))
     if context is None:
         context = await load_candidate_resolution_context(db, agent_id)
 
@@ -310,46 +329,52 @@ async def resolve_run_candidates(
     """Replace each overriding candidate's configuration with its resolved, exact dispatch settings.
 
     ``configurations`` are the request's candidates in order as run-again inheritance built them; a candidate
-    without overrides keeps its configuration and runs its agent as configured.
+    without overrides keeps its configuration, with an inherited setup resolved again for this launcher and the agent
+    as it is now.
     """
-    if all(candidate.overrides is None for candidate in request.candidates):
-        return configurations
-    db = await get_database()
-    context = await load_candidate_resolution_context(db, request.agent_id)
-    prompt_config = (
-        await (await get_prompt_config_service()).get_effective_prompt_config(
-            agent_id=request.agent_id, user_id=principal.user_id
-        )
-        if any(
-            candidate.overrides is not None
-            and (candidate.overrides.prompt_blocks or candidate.overrides.prompt_block_removals)
-            for candidate in request.candidates
-        )
-        else None
-    )
     resolved_configurations = []
     for index, (candidate, configuration) in enumerate(zip(request.candidates, configurations, strict=True)):
-        if candidate.overrides is None:
-            resolved_configurations.append(configuration)
-            continue
         candidate_path = ("candidates", index, "overrides")
-        resolved = await resolve_candidate_overrides(
-            CandidateConfigOverrides(
-                **{field: getattr(candidate.overrides, field) for field in CANDIDATE_RESOURCE_FIELDS},
-                runtime_overrides=CandidateRuntimeOverrides(
-                    **candidate.overrides.runtime_overrides.model_dump(exclude_unset=True),
-                    model=candidate.model_id,
-                    reasoning=candidate.reasoning,
-                ),
-            ),
-            db=db,
-            agent_id=request.agent_id,
-            tenant_id=principal.tenant_name,
-            principal=principal,
-            context=context,
-            location=candidate_path,
+        if candidate.overrides is None:
+            resolved_configurations.append(
+                await _with_current_setup(
+                    configuration, request.agent_id, principal, ".".join(map(str, candidate_path))
+                )
+            )
+            continue
+        db = await get_database()
+        _require_saveable_prompt_blocks(
+            candidate.overrides.prompt_blocks.unsaved, (*candidate_path, "prompt_blocks", "unsaved")
         )
-        require_prompt_composition(resolved, prompt_config)
+        blocks = await _resolve_prompt_block_change(request.agent_id, principal, candidate.overrides.prompt_blocks)
+        setup, selected_tools = await _resolve_setup(
+            db,
+            request.agent_id,
+            principal,
+            ".".join(map(str, candidate_path)),
+            candidate.overrides.resource_changes(),
+            candidate.overrides.prompt_blocks.add,
+            [block.name for block in candidate.overrides.prompt_blocks.unsaved],
+        )
+        with proposed_setup_scope(setup.proposed if setup is not None else None):
+            context = await load_candidate_resolution_context(db, request.agent_id)
+            resolved = await resolve_candidate_overrides(
+                CandidateConfigOverrides(
+                    **blocks,
+                    selected_tools=selected_tools,
+                    runtime_overrides=CandidateRuntimeOverrides(
+                        **candidate.overrides.runtime_overrides.model_dump(exclude_unset=True),
+                        model=candidate.model_id,
+                        reasoning=candidate.reasoning,
+                    ),
+                ),
+                db=db,
+                agent_id=request.agent_id,
+                tenant_id=principal.tenant_name,
+                principal=principal,
+                location=candidate_path,
+                context=context,
+            )
         try:
             model, reasoning, request_overrides = candidate_execution(
                 AgentRuntimeOverrides.model_validate(resolved.runtime_values()),
@@ -362,9 +387,214 @@ async def resolve_run_candidates(
                 ErrorCode.EVAL_CANDIDATE_SETTINGS_INVALID,
                 f"The candidate settings cannot run: {validation_error_summary(exc, prefix=candidate_path)}",
             ) from exc
+        if setup is not None:
+            request_overrides[SETUP_KEY] = setup.model_dump(mode="json")
         resolved_configurations.append(
             EvaluationModelConfig(
                 model_id=model, reasoning=reasoning, request_overrides=request_overrides, label=candidate.label
             )
         )
     return resolved_configurations
+
+
+async def resolve_launched_candidates(
+    request: EvaluationRunCreateRequest,
+    configurations: list[EvaluationModelConfig],
+    principal: AuthenticatedPrincipal,
+    questions: tuple[Sequence[str], Sequence[EvaluationQuestionInput] | None],
+) -> list[EvaluationModelConfig]:
+    """``resolve_run_candidates`` for a launch of ``questions``, which must acknowledge exactly
+    ``tool_effects_to_acknowledge``."""
+    resolved = await resolve_run_candidates(request, configurations, principal)
+    expected = (await preflight_tool_effects(request.agent_id, resolved, questions))["tool_effects_to_acknowledge"]
+    if sorted(request.acknowledged_tool_effects) != expected:
+        raise ApiError(
+            422,
+            ErrorCode.EVAL_CANDIDATE_SETTINGS_INVALID,
+            f"acknowledged_tool_effects must name exactly the tools preflight lists in tool_effects_to_acknowledge, "
+            f"now {expected}",
+        )
+    return resolved
+
+
+class PreflightToolEffects(AddedToolEffects):
+    tool_effects_to_acknowledge: list[str]
+
+
+async def preflight_tool_effects(
+    agent_id: str,
+    configurations: list[EvaluationModelConfig],
+    questions: tuple[Sequence[str], Sequence[EvaluationQuestionInput] | None],
+) -> PreflightToolEffects:
+    """The tools the candidates add that have declared or undeclared effects, and those a launch must acknowledge:
+    all of them when any of the run's questions runs tools live.
+
+    ``questions`` are the run's question set ids and, when it reruns a source run's, those questions. An isolated
+    question answers such tools only from its saved responses, so a run of only isolated questions acknowledges none.
+    """
+    effects = await added_tool_effects(agent_id, [c.request_overrides for c in configurations])
+    named = _named_tool_effects(effects)
+    acknowledge = named if named and await _asks_live_questions(*questions) else []
+    return {**effects, "tool_effects_to_acknowledge": acknowledge}
+
+
+def _named_tool_effects(effects: AddedToolEffects) -> list[str]:
+    return sorted({*effects["added_tools_with_effects"], *effects["added_tools_with_undeclared_effects"]})
+
+
+async def _asks_live_questions(
+    question_set_ids: Sequence[str], snapshot_questions: Sequence[EvaluationQuestionInput] | None
+) -> bool:
+    """Whether a question of the run runs tools live; one without a tool effects mode does."""
+    if snapshot_questions is not None:
+        return any(question.tool_effects_mode != "isolated" for question in snapshot_questions)
+    saved = []
+    for question_set_id in question_set_ids:
+        packaged = find_packaged_question_set(question_set_id)
+        if packaged is None:
+            saved.append(question_set_id)
+        elif any(question.tool_effects_mode != "isolated" for question in packaged.questions):
+            return True
+    if not saved:
+        return False
+    async with session_scope(await get_database(), None) as scoped:
+        return bool(
+            await scoped.scalar(
+                sa.select(
+                    sa.exists().where(
+                        EvaluationQuestionSetItem.question_set_id.in_(saved),
+                        sa.or_(
+                            EvaluationQuestionSetItem.tool_effects_mode.is_(None),
+                            EvaluationQuestionSetItem.tool_effects_mode != "isolated",
+                        ),
+                    )
+                )
+            )
+        )
+
+
+async def _with_current_setup(
+    configuration: EvaluationModelConfig, agent_id: str, principal: AuthenticatedPrincipal, location: str
+) -> EvaluationModelConfig:
+    """A run-again candidate with the changes its source recorded, resolved as a new launch of them would be."""
+    if recorded_setup(configuration.request_overrides) is None:
+        return configuration
+    assert configuration.request_overrides is not None, "A recorded setup lives in the request overrides"
+    return dataclasses.replace(
+        configuration,
+        request_overrides=await _current_setup_overrides(
+            configuration.request_overrides, agent_id, principal, location
+        ),
+    )
+
+
+async def _current_setup_overrides(
+    request_overrides: dict[str, Any], agent_id: str, principal: AuthenticatedPrincipal, location: str
+) -> dict[str, Any]:
+    """``request_overrides`` with the setup they record resolved again for ``principal`` and the agent as it is now."""
+    setup = recorded_setup(request_overrides)
+    assert setup is not None, "Only a recorded setup is resolved again"
+    unsaved = candidate_resource_overrides(request_overrides).prompt_blocks
+    current, selected_tools = await _resolve_setup(
+        await get_database(),
+        agent_id,
+        principal,
+        location,
+        setup.requested,
+        [] if setup.proposed is None else setup.proposed.prompt_block_ids,
+        [] if unsaved is None else [block.name for block in unsaved],
+    )
+    assert current is not None, "A recorded setup changes something"
+    resolved = {**request_overrides, SETUP_KEY: current.model_dump(mode="json")}
+    if selected_tools is not None:
+        resolved["selected_tools"] = selected_tools
+    return resolved
+
+
+async def _resolve_setup(
+    db: Any,
+    agent_id: str,
+    principal: AuthenticatedPrincipal,
+    location: str,
+    requested: ResourceChanges,
+    added_block_ids: list[str],
+    unsaved_block_names: list[str],
+) -> tuple[RecordedSetup | None, list[str] | None]:
+    """The setup these changes resolve to for ``principal``, and the tool selection a setup that only removes tools
+    runs as; launching, running again and rerunning all resolve through here."""
+    setup = await resolve_candidate_setup(
+        requested,
+        added_block_ids,
+        unsaved_block_names,
+        db=db,
+        agent_id=agent_id,
+        principal=principal,
+        location=location,
+    )
+    if setup is None or setup.proposed is not None:
+        return setup, None
+    assigned = (await load_candidate_resolution_context(db, agent_id)).tool_ids
+    return setup, sorted(assigned - set(requested.tools.remove))
+
+
+async def require_rerunnable_setups(
+    sources: Sequence[EvaluationCandidateAttempt],
+    questions: Sequence[EvaluationQuestion],
+    principal: AuthenticatedPrincipal,
+    request: EvaluationRerunRequest,
+) -> None:
+    """Refuse a rerun of ``sources`` that their launch would refuse now.
+
+    Each recorded setup is resolved again for ``principal`` and must still resolve to what it recorded, and a rerun
+    of a question that runs tools live must acknowledge exactly the tools with effects its setups add.
+    """
+    live_question_ids = {question.id for question in questions if question.tool_effects_mode != "isolated"}
+    live_positions = {s.candidate_position for s in sources if s.question_id in live_question_ids}
+    by_candidate = {s.candidate_position: s for s in sources if recorded_setup(s.request_overrides) is not None}
+    live: dict[str, list[dict[str, Any]]] = {}
+    for source in by_candidate.values():
+        assert source.request_overrides is not None, "A recorded setup lives in the request overrides"
+        location = f"candidate {source.label or source.candidate_position + 1}"
+        current = await _current_setup_overrides(source.request_overrides, source.agent_id, principal, location)
+        recorded, resolved = recorded_setup(source.request_overrides), recorded_setup(current)
+        assert recorded is not None and resolved is not None, "Both overrides record a setup"
+        unchanged = resolved.model_dump(include={"proposed"}) == recorded.model_dump(include={"proposed"})
+        if not unchanged or current.get("selected_tools") != source.request_overrides.get("selected_tools"):
+            raise ApiError(
+                409,
+                ErrorCode.EVALUATION_RERUN_CONFLICT,
+                f"{location}: the agent changed since this run recorded the setup; start a new comparison",
+            )
+        if source.candidate_position in live_positions:
+            live.setdefault(source.agent_id, []).append(current)
+    expected = sorted(
+        {
+            name
+            for agent, setups in live.items()
+            for name in _named_tool_effects(await added_tool_effects(agent, setups))
+        }
+    )
+    if sorted(request.acknowledged_tool_effects) != expected:
+        raise ApiError(
+            422,
+            ErrorCode.EVAL_CANDIDATE_SETTINGS_INVALID,
+            f"acknowledged_tool_effects must name exactly the tools with effects the rerun's live questions run, now "
+            f"{expected}",
+        )
+
+
+async def _resolve_prompt_block_change(
+    agent_id: str, principal: AuthenticatedPrincipal, change: PromptBlockChange
+) -> dict[str, Any]:
+    """The change's unsaved blocks and removals as request prompt settings, checked against the agent's prompt; its
+    added saved blocks are part of the setup."""
+    if change.unsaved == [] and change.remove == []:
+        return {}
+    prompt_config = await (await get_prompt_config_service()).get_effective_prompt_config(
+        agent_id=agent_id, user_id=principal.user_id
+    )
+    composed = set() if prompt_config is None else set(prompt_config["block_ids"])
+    replaced = [block.name for block in change.unsaved if block.name in composed and block.name not in change.remove]
+    blocks = {"prompt_blocks": change.unsaved or None, "prompt_block_removals": [*change.remove, *replaced] or None}
+    require_prompt_composition(CandidateConfigOverrides(**blocks), prompt_config)
+    return blocks

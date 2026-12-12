@@ -42,6 +42,7 @@ from framework.context.tool_context import (
     get_user_id,
 )
 from framework.database.connection import resolved_tenant_name
+from framework.database.proposed_assignments import proposed_setup_sha256
 from framework.evals.context import active_prompt_eval_environment, evaluation_prompt_active
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_histogram, safe_increment
@@ -506,6 +507,7 @@ class PromptBlockCacheKey:
     block_name: str
     scope_key: str | None = None
     evaluation_scope: tuple[bool, str | None] = (False, None)
+    proposed_setup_sha256: str | None = None
     user_timezone: str | None = None
 
 
@@ -894,6 +896,7 @@ class PromptBlockRegistry:
             block_name=reg.name,
             user_timezone=(user_timezone if reg.builder_argument == "context" else None),
             scope_key=extra or None,
+            proposed_setup_sha256=proposed_setup_sha256(),
             evaluation_scope=(evaluation_prompt_active(), active_prompt_eval_environment()),
         )
 

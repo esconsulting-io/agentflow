@@ -30,6 +30,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from config.settings import AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED
 from framework.database.connection import require_resolved_tenant_name
+from framework.database.proposed_assignments import proposed_setup_scope
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data
 from framework.services.agent_resource_tool_requirements import lock_catalog_resource_assignments
@@ -147,7 +148,8 @@ class TenantToolState:
         Inactive rows are intentionally absent: runtime needs only the active
         assignment set, while admin APIs read the full table directly.
         """
-        assignments_by_agent_id = await get_active_agent_tool_assignments(db)
+        with proposed_setup_scope(None):
+            assignments_by_agent_id = await get_active_agent_tool_assignments(db)
 
         self._tenant_active_assignments.clear()
         assignment_count = 0
