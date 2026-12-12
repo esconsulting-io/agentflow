@@ -64,6 +64,7 @@ export async function scoped_read() {{
 """
     tool = tool_runtime_from_data(
         ToolData(
+            is_public=True,
             id=str(uuid4()),
             name="scoped_read",
             description="Resolve a synthetic saved integration without sending HTTP.",

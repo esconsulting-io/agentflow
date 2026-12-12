@@ -27,7 +27,7 @@ from app.endpoints.knowledge_bases.list_get import read_knowledge_base_page
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseSummary
 from app.endpoints.knowledge_bases_catalog import KNOWLEDGE_BASE_ASSIGNMENTS
 from app.endpoints.manifests import ApprovalMode, manifest_approval
-from app.endpoints.prompts import PromptAdmin, _load_agent_prompt_blocks, render_agent_request
+from app.endpoints.prompts import PromptReader, _load_agent_prompt_blocks, render_agent_request
 from app.endpoints.shared import AgentPromptBlocksResponse, SystemPromptPreviewRequest, get_agent_by_id
 from app.endpoints.skills import (
     SKILL_ASSIGNMENTS,
@@ -49,7 +49,7 @@ from framework.database.connection import get_database
 from framework.database.session import DbRow
 from framework.execution.request_preparation import load_user_settings
 from framework.execution.scoped_runtime import merge_runtime_effective_settings
-from framework.identity.authorization import principal_can_administer_agent_resources
+from framework.identity.authorization import principal_can_author_agent_resources
 from framework.llm.model_registry import get_model_spec, sort_model_ids_for_display
 from framework.llm.reasoning import supported_reasoning_efforts_payload
 from framework.models.agent_models import AgentConfig
@@ -309,7 +309,7 @@ class AgentContextResponse(BaseModel):
 async def get_agent_context(
     agent_id: AgentIdPath,
     request: Request,
-    current_user: PromptAdmin,
+    current_user: PromptReader,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
 ) -> AgentContextResponse:
     """The agent's model settings, its prompt block by block, its tools as sent, its resources, and a table of
@@ -625,12 +625,13 @@ async def _read_workspace(agent_id: str, request: Request, current_user: Authent
             knowledge_bases=await assigned(KNOWLEDGE_BASE_ASSIGNMENTS),
             artifacts=await assigned(ARTIFACT_TYPE_ASSIGNMENTS),
             sub_agents=await assigned(SUB_AGENT_ASSIGNMENTS),
-            # The tool list is a tool-admin read; another caller sees no tools to add.
+            # The tool list is read by signed-in users, each seeing the tools visible to them; a runtime session sees no
+            # tools to add.
             tool_catalog=(
                 await load_tool_summaries(
                     current_user, include_unavailable=False, limit=TOOL_LIST_LIMIT, session=session
                 )
-                if principal_can_administer_agent_resources(current_user)
+                if principal_can_author_agent_resources(current_user)
                 else []
             ),
             skill_catalog=await load_skill_summaries(

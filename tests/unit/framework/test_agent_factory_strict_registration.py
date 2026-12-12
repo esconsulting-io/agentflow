@@ -145,7 +145,7 @@ import worker_extension
 assert worker_extension.events == [()]
 assert AgentFactory.list_implementations()['WorkerExtensionAgent'] is worker_extension.WorkerExtensionAgent
 if mode == 'default':
-    assert AgentFactory.is_admin_only('ResourceAuthorAgent')
+    assert AgentFactory.agent_access('ResourceAuthorAgent') == 'agent_authors'
     assert AgentFactory.is_registered('MainAgent')
 elif mode == 'extension-only':
     assert list(AgentFactory.list_implementations()) == ['WorkerExtensionAgent']
@@ -382,6 +382,7 @@ async def test_create_from_db_registers_new_customer_tool_from_tenant_registry(m
 
     customer_tool = tool_runtime_from_data(
         ToolData(
+            is_public=True,
             id="tool-new-customer",
             name="customer_lookup",
             description="Look up a customer value.",

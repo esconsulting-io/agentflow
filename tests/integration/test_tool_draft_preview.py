@@ -158,10 +158,45 @@ async def test_native_preview_is_reviewed_idempotent_private_and_never_registers
     with pytest.raises(ArtifactStatePermissionError) as forged:
         await ArtifactService.update_artifact_state_for_user(draft.id, {"preview": first.json()}, owner.user_id)
     assert forged.value.forbidden_keys == ["preview"]
+    # Another user's draft does not exist for them, so it neither runs nor reveals its receipt.
     actor[0] = authenticated_principal_fixture(user_id="ordinary-user", tenant_name=owner.tenant_name)
     denied = await client.post(path, json={**request, "request_id": str(uuid4())})
-    assert denied.status_code == 403
+    assert (denied.status_code, denied.json()["code"]) == (409, "tool_draft_preview_conflict"), denied.text
+    assert (await client.get(path)).status_code == 409
     assert len(calls) == 2
+
+
+async def test_a_member_previews_their_own_draft_and_reads_system_values(draft_preview):
+    """Fails when previewing a draft or reading the system-value catalog needs a tenant admin, which leaves a member
+    unable to author a tool."""
+    client, owner, actor, _ = draft_preview
+    member = authenticated_principal_fixture(user_id="preview-member", tenant_name=owner.tenant_name)
+    conversation = await (await get_database()).create_conversation(
+        ConversationData(
+            id="preview_" + uuid4().hex,
+            owner_user_id=member.user_id,
+            title="Member tool preview",
+            origin_type="user_chat",
+            created_at=utc_now_naive(),
+            updated_at=utc_now_naive(),
+        )
+    )
+    actor[0] = member
+    draft = await make_draft(conversation.id)
+    result = await client.post(
+        f"/api/v1/tools/drafts/{draft.id}/preview",
+        json={
+            "request_id": str(uuid4()),
+            "permission_review_fingerprint": await reviewed(client, draft),
+            "arguments": {"left": 2, "right": 3},
+        },
+    )
+    assert result.status_code == 200, result.text
+    assert result.json()["status"] == "succeeded" and json.loads(result.json()["result_preview"]) == 5
+    assert result.json()["network_enabled"] is False and result.json()["integration_credentials_enabled"] is False
+    system_values = await client.get("/api/v1/tool-system-values")
+    assert system_values.status_code == 200, system_values.text
+    assert "current_user_id" in {value["name"] for value in system_values.json()}
 
 
 async def test_preview_denies_declared_network_and_times_out_in_native_worker(draft_preview):

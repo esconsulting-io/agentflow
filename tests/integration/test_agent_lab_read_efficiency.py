@@ -85,6 +85,7 @@ async def test_lab_catalog_keeps_visibility_and_direct_counts_without_payload_fa
                 ],
                 *[
                     ToolModel(
+                        is_public=True,
                         id=ident,
                         name=str(ident),
                         source="custom",

@@ -157,6 +157,7 @@ def _install_evidence_sources(
         definitions = {"search": _TOOL_DEFINITION}
         catalog = [
             ToolData(
+                is_public=True,
                 id="tool-1",
                 name="search",
                 description="Search records",
@@ -165,6 +166,7 @@ def _install_evidence_sources(
                 created_at=datetime(2026, 1, 1),
             ),
             ToolData(
+                is_public=True,
                 id="tool-2",
                 name="unassigned",
                 description="Must not be exposed",
@@ -178,6 +180,7 @@ def _install_evidence_sources(
         definitions = {definition["function"]["name"]: definition for definition in assigned_tool_definitions}
         catalog = [
             ToolData(
+                is_public=True,
                 id=f"tool-{name}",
                 name=name,
                 description=f"The {name} tool",
@@ -910,7 +913,9 @@ async def test_recommendation_resources_require_exact_assigned_ids(monkeypatch):
     monkeypatch.setattr(
         agent_lab.ToolService,
         "list_tools",
-        AsyncMock(return_value=[ToolData(id="tool-1", name="Search", description=None, function_code=None)]),
+        AsyncMock(
+            return_value=[ToolData(is_public=True, id="tool-1", name="Search", description=None, function_code=None)]
+        ),
     )
     monkeypatch.setattr(
         candidate_config,

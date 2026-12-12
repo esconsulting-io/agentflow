@@ -176,7 +176,7 @@ from framework.llm.response_formats import (
 from framework.llm.retry_manager import log_provider_retry_exhausted, provider_retry_after_seconds
 from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
-from framework.models.agent_models import AgentConfig
+from framework.models.agent_models import AgentAccess, AgentConfig
 from framework.models.enums import (
     ACTIVE_TURN_RUNTIME_CONTEXT_KEY,
     PENDING_ARTIFACT_CORRECTION_KEY,
@@ -826,12 +826,9 @@ def _finish_reason_value(raw_finish_reason: Any) -> str | None:
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class AgentDefinition:
-    """Code-owned access policy that ``@agent`` declares for an agent class.
+    """Code-owned access policy that ``@agent`` declares for an agent class: who may list and run it."""
 
-    ``admin_only`` agents are listed and run only for a verified control-plane admin.
-    """
-
-    admin_only: bool
+    access: AgentAccess
 
 
 class Agent(PromptMixin, TurnToolsMixin, Executable):
@@ -849,7 +846,7 @@ class Agent(PromptMixin, TurnToolsMixin, Executable):
     configuration_cloneable: ClassVar[bool] = False
 
     _agent_config: ClassVar[AgentConfig | None] = None
-    _agent_definition: ClassVar[AgentDefinition] = AgentDefinition(admin_only=False)
+    _agent_definition: ClassVar[AgentDefinition] = AgentDefinition(access="everyone")
 
     def _turn_status_event(
         self, context: ExecutionContext, content: dict[str, Any], *, seq: int | None = None
@@ -1019,9 +1016,9 @@ class Agent(PromptMixin, TurnToolsMixin, Executable):
         dispatch task's agent context. Bind at ``run`` entry so child tools resolve
         the child agent's resources, then restore the caller's context afterward.
         """
-        from framework.agents.access import can_access_admin_agents
+        from framework.agents.access import can_access_agent
 
-        if type(self)._agent_definition.admin_only and not can_access_admin_agents(get_auth_principal()):
+        if not can_access_agent(type(self)._agent_definition.access, get_auth_principal()):
             raise PermissionError("Tenant admin permission required for this agent.")
         previous_agent_id = get_agent_id()
         previous_agent_name = get_agent_name()

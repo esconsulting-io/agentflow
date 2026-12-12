@@ -38,7 +38,9 @@ from framework.error_codes import ErrorCode
 from framework.identity.authorization import (
     is_dev_bypass_principal,
     principal_can_administer_agent_resources,
+    principal_can_author_agent_resources,
     principal_has_scope,
+    principal_is_signed_in_member,
     principal_is_tenant_admin,
 )
 
@@ -86,7 +88,16 @@ HUMAN_MEMBER: Final = AuthorizationPolicy(
     id="human_member",
     summary="A user principal acting directly: never a runtime-session token.",
     default_detail="This endpoint requires a signed-in user.",
-    check=lambda principal: principal.principal_kind == "human" and not principal.is_runtime_session,
+    check=principal_is_signed_in_member,
+)
+AGENT_AUTHOR: Final = AuthorizationPolicy(
+    id="agent_author",
+    summary=(
+        "A user principal acting directly, or an agent-resource admin. Routes that change one agent also require "
+        "the caller to be that agent's creator or an admin."
+    ),
+    default_detail="A signed-in user is required.",
+    check=principal_can_author_agent_resources,
 )
 RESOURCE_ACCESS: Final = AuthorizationPolicy(
     id="resource_access",
@@ -118,6 +129,7 @@ POLICIES: Final[Mapping[str, AuthorizationPolicy]] = {
         AGENT_RESOURCE_ADMIN,
         HUMAN_USER,
         HUMAN_MEMBER,
+        AGENT_AUTHOR,
         RESOURCE_ACCESS,
         CALLER_OWNED,
         READ_ONLY,
@@ -128,6 +140,7 @@ POLICIES: Final[Mapping[str, AuthorizationPolicy]] = {
 MACHINE_SCOPE_FAMILY: Final = "machine_scope"
 MACHINE_ONLY_SCOPE_FAMILY: Final = "machine_only_scope"
 RESOURCE_WRITER_FAMILY: Final = "resource_writer"
+RESOURCE_AUTHOR_FAMILY: Final = "resource_author"
 USER_OR_MACHINE_SCOPE_FAMILY: Final = "user_or_machine_scope"
 SCOPE_OR_TENANT_ADMIN_FAMILY: Final = "scope_or_tenant_admin"
 POLICY_FAMILIES: Final = frozenset(
@@ -137,6 +150,7 @@ POLICY_FAMILIES: Final = frozenset(
         USER_OR_MACHINE_SCOPE_FAMILY,
         SCOPE_OR_TENANT_ADMIN_FAMILY,
         RESOURCE_WRITER_FAMILY,
+        RESOURCE_AUTHOR_FAMILY,
     }
 )
 
@@ -186,6 +200,25 @@ def resource_writer(write_scope: str, *admin_scopes: str) -> AuthorizationPolicy
         id=f"{RESOURCE_WRITER_FAMILY}:{write_scope}",
         summary=f"Agent-resource admin; a machine token also needs {write_scope} or {', '.join(admin_scopes)}.",
         default_detail="Tenant admin permission required.",
+        check=check,
+    )
+
+
+def resource_author(write_scope: str, *admin_scopes: str) -> AuthorizationPolicy:
+    """``AGENT_AUTHOR`` for a resource type users may own; a machine token also needs ``write_scope`` or an admin scope.
+
+    The route still decides ownership of the addressed resource: its creator or an admin may change it.
+    """
+
+    def check(principal: AuthenticatedPrincipal) -> bool:
+        return principal_can_author_agent_resources(principal) and has_resource_scope_for_machine(
+            principal, write_scope, admin_scopes=admin_scopes
+        )
+
+    return AuthorizationPolicy(
+        id=f"{RESOURCE_AUTHOR_FAMILY}:{write_scope}",
+        summary=f"Signed-in user or agent-resource admin; a machine token also needs {write_scope}.",
+        default_detail="A signed-in user is required.",
         check=check,
     )
 
@@ -285,6 +318,7 @@ def declared_policies(dependant: Any) -> list[AuthorizationPolicy]:
 
 
 __all__ = [
+    "AGENT_AUTHOR",
     "AGENT_RESOURCE_ADMIN",
     "CALLER_OWNED",
     "HUMAN_MEMBER",
@@ -299,6 +333,7 @@ __all__ = [
     "is_registered",
     "machine_only_scope",
     "machine_scope",
+    "resource_author",
     "resource_writer",
     "scope_or_tenant_admin",
     "user_or_machine_scope",

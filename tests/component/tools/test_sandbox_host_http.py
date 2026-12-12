@@ -22,6 +22,7 @@ async def test_sandbox_fetch_uses_host_transport_and_preserves_json(monkeypatch)
     monkeypatch.setattr("framework.tools.sandbox.http_requests.sandbox_http_request", transport)
     tool = tool_runtime_from_data(
         ToolData(
+            is_public=True,
             id=str(uuid4()),
             name="public_fetch",
             description="Read a declared public endpoint.",

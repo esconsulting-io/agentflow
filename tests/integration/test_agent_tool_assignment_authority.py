@@ -81,12 +81,14 @@ async def test_canonical_reader_counts_only_active_direct_catalog_assignments() 
             [
                 Agent(id=agent_id, name=agent_name, is_system_agent=False),
                 ToolModel(
+                    is_public=True,
                     id=active_catalog_tool_id,
                     name=active_catalog_tool_name,
                     description="Active reader probe",
                     source="custom",
                 ),
                 ToolModel(
+                    is_public=True,
                     id=deactivated_catalog_tool_id,
                     name=deactivated_catalog_tool_name,
                     description="Inactive reader probe",
@@ -449,12 +451,14 @@ async def test_user_snapshot_preserves_existing_choices_and_receives_future_defa
                 Agent(id=full_agent_id, name=full_agent_name, is_system_agent=False),
                 Agent(id=control_agent_id, name=control_agent_name, is_system_agent=False),
                 ToolModel(
+                    is_public=True,
                     id=assigned_tool_id,
                     name=assigned_tool_name,
                     description="Selected snapshot probe",
                     source="custom",
                 ),
                 ToolModel(
+                    is_public=True,
                     id=omitted_tool_id,
                     name=omitted_tool_name,
                     description="Omitted snapshot probe",
@@ -530,6 +534,7 @@ async def test_global_tool_delete_and_reactivate_preserve_default_provenance(
         session.add(Agent(id=agent_id, name=agent_name, is_system_agent=False))
         session.add(
             ToolModel(
+                is_public=True,
                 id=customer_tool_id,
                 name=customer_tool_name,
                 description="Customer tool provenance probe",
@@ -621,18 +626,21 @@ async def test_exact_empty_selection_and_invalid_names_are_atomic() -> None:
             session.add_all(
                 [
                     ToolModel(
+                        is_public=True,
                         id=assigned_tool_id,
                         name=assigned_tool_name,
                         description="active assignment probe",
                         source="custom",
                     ),
                     ToolModel(
+                        is_public=True,
                         id=unselected_tool_id,
                         name=unselected_tool_name,
                         description="other assignment probe",
                         source="custom",
                     ),
                     ToolModel(
+                        is_public=True,
                         id=inactive_catalog_tool_id,
                         name=inactive_catalog_tool_name,
                         description="inactive assignment probe",
@@ -705,6 +713,7 @@ async def test_agent_configuration_rolls_back_scalar_and_tools_when_approval_ove
             session.add(Agent(id=agent_id, name=f"ConfigurationUpdateAtomic{suffix}", description="Original"))
             session.add(
                 ToolModel(
+                    is_public=True,
                     id=tool_id,
                     name=tool_name,
                     description="configuration transaction probe",
@@ -740,6 +749,7 @@ async def _seed_active_tool(database: PostgreSQLDatabase, tool_id, tool_name: st
     async with database.async_session_factory() as session:
         session.add(
             ToolModel(
+                is_public=True,
                 id=tool_id,
                 name=tool_name,
                 description="preserve-provenance probe",
@@ -910,6 +920,7 @@ async def test_assigned_but_catalog_disabled_tool_round_trips_through_save() -> 
         session.add(Agent(id=agent_id, name=agent_name, is_system_agent=False))
         session.add(
             ToolModel(
+                is_public=True,
                 id=never_assigned_inactive_id,
                 name=never_assigned_inactive_name,
                 description="never assigned inactive probe",

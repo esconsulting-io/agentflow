@@ -18,6 +18,7 @@ from app.knowledge_base_authoring import (
 )
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
+from framework.identity.authorization import principal_can_administer_agent_resources
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.security.redaction import redact_text
 from framework.services.resource_authoring import ResourceOperation, ResourceType, register_resource_authoring_handler
@@ -46,9 +47,13 @@ async def _read(kind: ResourceType, resource_id: str | None, principal: Authenti
             case "skill":
                 result = await skills.list_catalog_skills(principal, include_unavailable=True)
             case "tool":
-                result = await tools.list_catalog_tools(principal, include_unavailable=True)
+                result = await tools.list_catalog_tools(
+                    principal, include_unavailable=principal_can_administer_agent_resources(principal)
+                )
             case "agent":
-                result = await agents.list_agents(principal, include_unavailable=True)
+                result = await agents.list_agents(
+                    principal, include_unavailable=principal_can_administer_agent_resources(principal)
+                )
             case "guardrail":
                 result = await guardrails.list_guardrails(principal, include_unavailable=True)
             case "artifact_type":
@@ -97,8 +102,9 @@ async def _mutate(
     definition: dict[str, JsonValue],
     principal: AuthenticatedPrincipal,
 ) -> BaseModel | Response:
-    # These functions are the HTTP endpoints' actual implementation, not HTTP calls. Their authorization,
-    # ownership checks, revision checks, audit writes and invalidation run unchanged.
+    # These functions are the HTTP endpoints' actual implementation, not HTTP calls: their in-handler ownership,
+    # revision checks, audit writes and invalidation run unchanged, but route dependencies do not, so
+    # framework.services.resource_authoring limits non-admins to the kinds whose handlers check the caller.
     if operation == "create":
         model = _MODELS[kind][0].model_validate(definition)
         match kind:

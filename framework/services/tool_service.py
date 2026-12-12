@@ -167,6 +167,8 @@ class ToolData:
     created_at: datetime | None = None
     updated_at: datetime | None = None
     available: bool = True
+    # Shared with the workspace; a private tool is seen and assigned only by its creator and tenant admins.
+    is_public: bool = field(kw_only=True)
     archived_at: datetime | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
 
@@ -199,6 +201,7 @@ class ToolCatalogRow:
     source: ToolSource
     created_by_user_id: str | None
     available: bool
+    is_public: bool
     created_at: datetime
     updated_at: datetime
     revision: int
@@ -473,6 +476,7 @@ _REPLACE_ARCHIVED_TOOL_SQL = """
                         source = :source,
                         extra_metadata = CAST(:metadata AS jsonb),
                         available = true,
+                        is_public = :is_public,
                         archived_at = NULL,
                         updated_at = :updated_at
                     WHERE id = :tool_id
@@ -519,6 +523,16 @@ async def _replace_archived_tool_row(
     )
 
 
+class ToolInUseByOtherAgents(Exception):
+    """A tool cannot be made private while agents its creator did not create have it assigned."""
+
+    def __init__(self, agents: list[tuple[str, str]]) -> None:
+        self.agents = agents
+        super().__init__(
+            "Remove the tool from these agents before making it private: " + ", ".join(name for _, name in agents) + "."
+        )
+
+
 class ToolService:
     """Service for managing tools (database-per-tenant provides isolation)."""
 
@@ -526,6 +540,8 @@ class ToolService:
     async def create_tool(
         user_id: str,
         name: str,
+        *,
+        is_public: bool,
         description: str | None,
         function_code: str,
         parameters: JsonObject | None = None,
@@ -629,6 +645,7 @@ class ToolService:
             source=source,
             created_at=now,
             updated_at=now,
+            is_public=is_public,
             metadata=metadata_payload,
         )
 
@@ -643,6 +660,7 @@ class ToolService:
         tool_id: str,
         *,
         user_id: str,
+        is_public: bool,
         name: str,
         description: str | None,
         function_code: str,
@@ -742,6 +760,7 @@ class ToolService:
         params = {
             "tool_id": tool_id,
             "user_id": user_id,
+            "is_public": is_public,
             "description": description,
             "function_code": function_code,
             "configuration": json.dumps(configuration),
@@ -843,6 +862,7 @@ class ToolService:
             created_at=now,
             updated_at=now,
             available=available,
+            is_public=True,
             metadata=metadata_payload,
         )
         return tool_data
@@ -944,6 +964,7 @@ class ToolService:
             function_code=None,
             configuration=configuration,
             source=CUSTOM_TOOL_SOURCE,
+            is_public=True,
             metadata=metadata_payload,
         )
         await ToolService._save_tool(tool_data, session=session)
@@ -984,6 +1005,7 @@ class ToolService:
                     "created_at": tool.created_at.isoformat(),
                     "updated_at": tool.updated_at.isoformat(),
                     "available": tool.available,
+                    "is_public": tool.is_public,
                     "metadata": tool.metadata,
                 }
             )
@@ -991,13 +1013,13 @@ class ToolService:
             sa.text("""
                 INSERT INTO tools (
                     id, created_by_user_id, name, description, function_code, configuration, source,
-                    created_at, updated_at, available, archived_at, extra_metadata
+                    created_at, updated_at, available, is_public, archived_at, extra_metadata
                 )
                 SELECT id, created_by_user_id, name, description, NULL, configuration, 'mcp_server',
-                    created_at, updated_at, available, NULL, metadata
+                    created_at, updated_at, available, is_public, NULL, metadata
                 FROM jsonb_to_recordset(CAST(:tools AS jsonb)) AS imported(
                     id uuid, created_by_user_id text, name text, description text, configuration jsonb,
-                    created_at timestamp, updated_at timestamp, available boolean, metadata jsonb
+                    created_at timestamp, updated_at timestamp, available boolean, is_public boolean, metadata jsonb
                 )
             """),
             {"tools": json.dumps(rows)},
@@ -1010,13 +1032,13 @@ class ToolService:
                 INSERT INTO tools (
                     id, created_by_user_id, name, description,
                     function_code, configuration, source,
-                    created_at, updated_at, available, archived_at, extra_metadata
+                    created_at, updated_at, available, is_public, archived_at, extra_metadata
                 )
                 VALUES (
                     :tool_id, :created_by_user_id, :name, :description,
                     :function_code, CAST(:configuration AS jsonb),
                     :source, :created_at, :updated_at,
-                    :available, :archived_at, CAST(:metadata AS jsonb)
+                    :available, :is_public, :archived_at, CAST(:metadata AS jsonb)
                 )
             """),
             {
@@ -1030,6 +1052,7 @@ class ToolService:
                 "created_at": tool.created_at,
                 "updated_at": tool.updated_at,
                 "available": tool.available,
+                "is_public": tool.is_public,
                 "archived_at": tool.archived_at,
                 "metadata": json.dumps(tool.metadata),
             },
@@ -1165,7 +1188,8 @@ class ToolService:
         """Unarchived catalog rows without executable code or credentials, optionally narrowed by id or name."""
         result = await session.execute(
             sa.text("""
-            SELECT id::text AS id, name, description, source, created_by_user_id, available, created_at, updated_at,
+            SELECT id::text AS id, name, description, source, created_by_user_id, available, is_public,
+                   created_at, updated_at,
                    revision,
                    CASE WHEN extra_metadata->'runtime_load_failed_revision' = to_jsonb(revision)
                         THEN 'tool_unloadable' END AS runtime_issue,
@@ -1276,6 +1300,50 @@ class ToolService:
             return await execute(write_session)
 
     @staticmethod
+    async def set_tool_public(tool_id: str, is_public: bool, *, session: AsyncSession) -> ToolData | None:
+        """Share an unarchived tool with the workspace or make it private to its creator; ``None`` when no such tool
+        exists. The caller owns the transaction.
+
+        A tool stays shared while an agent its creator did not create has it assigned: making it private raises
+        ``ToolInUseByOtherAgents`` naming those agents and changes nothing. The check runs under the tool's row lock,
+        which assignments take before inserting, so no assignment slips in between.
+        """
+        creator = (
+            await session.execute(
+                sa.text("SELECT created_by_user_id FROM tools WHERE id = :tool_id AND archived_at IS NULL FOR UPDATE"),
+                {"tool_id": tool_id},
+            )
+        ).one_or_none()
+        if creator is None:
+            return None
+        if not is_public:
+            others = (
+                await session.execute(
+                    sa.text("""
+                    SELECT a.id, a.name FROM agent_tools at
+                    JOIN agents a ON a.id = at.agent_id AND a.archived_at IS NULL
+                    WHERE at.tool_id = CAST(:tool_id AS uuid) AND at.archived_at IS NULL
+                      AND a.created_by_user_id IS DISTINCT FROM :creator
+                    ORDER BY a.name, a.id
+                """),
+                    {"tool_id": tool_id, "creator": creator.created_by_user_id},
+                )
+            ).all()
+            if others:
+                raise ToolInUseByOtherAgents([(other.id, other.name) for other in others])
+        row = (
+            await session.execute(
+                sa.text("""
+                    UPDATE tools SET is_public = :is_public, updated_at = :updated_at
+                    WHERE id = :tool_id
+                    RETURNING *
+                """),
+                {"tool_id": tool_id, "is_public": is_public, "updated_at": utc_now_aware()},
+            )
+        ).one()
+        return ToolService._row_to_tool_data(row)
+
+    @staticmethod
     async def set_tool_approval_config(
         tool_id: str,
         *,
@@ -1285,7 +1353,9 @@ class ToolService:
     ) -> ToolData | None:
         """Set the workspace approval default of an unarchived tool; ``None`` when no such tool exists.
 
-        Without ``session`` the change commits on its own; with it, the caller owns the transaction.
+        Turning approval on removes every agent's override that turns it off, so a waiver granted while the tool
+        needed no approval never outlives the new requirement. Without ``session`` the change commits on its own;
+        with it, the caller owns the transaction.
         """
         if not isinstance(require_approval, bool):
             raise ValueError("require_approval must be a boolean")
@@ -1321,6 +1391,15 @@ class ToolService:
                 },
             )
             row = result.fetchone()
+            if row is not None and require_approval and tool.configuration.get("require_approval") is not True:
+                await write_session.execute(
+                    sa.text("""
+                        UPDATE agent_tools SET config = config - 'require_approval' - 'approval_timeout',
+                            updated_at = CURRENT_TIMESTAMP
+                        WHERE tool_id = CAST(:tool_id AS uuid) AND config->'require_approval' = 'false'::jsonb
+                    """),
+                    {"tool_id": tool_id},
+                )
             return ToolService._row_to_tool_data(row) if row else None
 
         if session is not None:
@@ -1602,6 +1681,7 @@ class ToolService:
             created_at=row.created_at,
             updated_at=row.updated_at,
             available=row.available,
+            is_public=row.is_public,
             archived_at=row.archived_at,
             metadata=row.extra_metadata or {},
         )

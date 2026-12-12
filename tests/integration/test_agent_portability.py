@@ -127,6 +127,7 @@ async def test_agent_export_import_rebinds_behavior_and_rejects_partial_or_inacc
     tool_names = {}
     for _ in range(3):
         tool = await ToolService.create_tool(
+            is_public=True,
             user_id=owner.user_id,
             name="portable_choice_" + uuid4().hex,
             description="Choice",
@@ -449,6 +450,7 @@ async def test_agent_import_crosses_tenants_only_with_destination_bindings(porta
 
     async def tool():
         return await ToolService.create_tool(
+            is_public=True,
             user_id=owner.user_id,
             name="portable_tenant_" + uuid4().hex,
             description="Local binding",

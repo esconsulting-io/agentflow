@@ -19,7 +19,11 @@ import pytest
 
 from app.api_errors import ApiError
 from app.asgi import app
-from app.endpoints import chat_preparation as chat_preparation_endpoints, prompts as prompts_endpoints
+from app.endpoints import (
+    agent_assignment_routes,
+    chat_preparation as chat_preparation_endpoints,
+    prompts as prompts_endpoints,
+)
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.agent_identity import MAIN_AGENT_NAME
 from framework.agents._turn_tools_mixin import TurnTools
@@ -401,7 +405,7 @@ def prompt_api_harness(app_dependency_overrides, monkeypatch):
                 agent = await _get_agent_by_id(agent_id)
             except ApiError:
                 return None
-            return SimpleNamespace(name=agent.name, is_active=True, catalog_entry=agent)
+            return SimpleNamespace(name=agent.name, is_active=True, catalog_entry=agent, created_by_user_id=None)
 
         async def get_prompt_config(self, config_key: str, _user_id: str | None, *, session: Any = None) -> Any:
             del session
@@ -702,7 +706,9 @@ def prompt_api_harness(app_dependency_overrides, monkeypatch):
         return []
 
     monkeypatch.setattr(prompts_endpoints, "get_agent_by_id", _get_agent_by_id)
-    monkeypatch.setattr(prompts_endpoints, "get_database", AsyncMock(return_value=_PromptStateDatabase()))
+    prompt_state_database = AsyncMock(return_value=_PromptStateDatabase())
+    monkeypatch.setattr(prompts_endpoints, "get_database", prompt_state_database)
+    monkeypatch.setattr(agent_assignment_routes, "get_database", prompt_state_database)
     monkeypatch.setattr(prompts_endpoints, "agent_metadata_read_session", _metadata_read_session)
     monkeypatch.setattr(prompts_endpoints, "agent_catalog_entry", lambda config: config.catalog_entry)
     monkeypatch.setattr(
@@ -979,15 +985,19 @@ async def test_parentless_agent_full_preview_uses_its_saved_prompt(parentless_pr
 
 
 @pytest.mark.parametrize(
-    ("method", "path"),
+    ("method", "path", "body"),
     [
-        ("GET", "/prompt-blocks"),
-        ("PUT", "/prompt-blocks"),
-        ("POST", "/prompt-blocks/preview"),
+        ("GET", "/prompt-blocks", None),
+        (
+            "PUT",
+            "/prompt-blocks",
+            {"prompt_block_ids": [], "expected_revision": 1, "expected_catalog_revision": "a" * 64},
+        ),
+        ("POST", "/prompt-blocks/preview", {"message": "Preview"}),
     ],
 )
-async def test_parentless_prompt_routes_require_tenant_admin(
-    app_dependency_overrides, parentless_prompt_agent, method, path
+async def test_parentless_prompt_routes_require_the_agents_creator_or_an_admin(
+    app_dependency_overrides, parentless_prompt_agent, method, path, body
 ):
     harness, _ = parentless_prompt_agent
 
@@ -1004,10 +1014,10 @@ async def test_parentless_prompt_routes_require_tenant_admin(
     response = await _request(
         method,
         f"/api/v1/agents/{harness['subagent_id']}{path}",
-        **({"json": {}} if method in {"PUT", "POST"} else {}),
+        **({"json": body} if body is not None else {}),
     )
-    assert response.status_code == 403
-    assert response.json()["code"] == "permission_denied"
+    assert response.status_code == 403, response.text
+    assert response.json()["code"] == "agent_configuration_forbidden"
     assert harness["prompt_config_service"].publish_calls == []
 
 
@@ -1403,6 +1413,7 @@ async def test_full_preview_renders_staged_resource_assignments(
     kb_id = str(uuid.uuid4())
     tools = [
         ToolData(
+            is_public=True,
             id=tool_ids[0],
             name="load_skill",
             description="Load a selected skill.",
@@ -1410,6 +1421,7 @@ async def test_full_preview_renders_staged_resource_assignments(
             configuration={"secure_execution": False, "sandbox_mode": "sugarbun", "export_name": "load_skill"},
         ),
         ToolData(
+            is_public=True,
             id=tool_ids[1],
             name="retrieval",
             description="Search selected knowledge bases.",
@@ -1622,17 +1634,16 @@ async def test_prospective_full_preview_rejects_invalid_contract(prompt_api_harn
     assert response.status_code == expected_status
 
 
-async def test_prospective_full_preview_requires_prompt_admin(app_dependency_overrides, prompt_api_harness):
-    async def _ordinary_user() -> AuthenticatedPrincipal:
+async def test_prospective_full_preview_requires_a_signed_in_user(app_dependency_overrides, prompt_api_harness):
+    async def _machine() -> AuthenticatedPrincipal:
         return authenticated_principal_fixture(
-            user_id=canonical_test_user_id("auth0|ordinary-user"),
-            email="ordinary@example.com",
+            user_id="prompt-preview-machine",
             tenant_name="test-tenant",
-            name="Ordinary User",
+            principal_type="machine",
             token_scopes=(),
         )
 
-    app_dependency_overrides[get_current_user] = _ordinary_user
+    app_dependency_overrides[get_current_user] = _machine
     response = await _request(
         "POST",
         "/api/v1/agents/preview",

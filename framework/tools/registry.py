@@ -84,8 +84,8 @@ _SYSTEM_TOOL_AVAILABLE_SQL = """
 """
 # A registered tool is never archived: convergence restores a tool archived when it left the code.
 _SYSTEM_TOOL_UPSERT_SQL = f"""
-    INSERT INTO tools (id, name, description, configuration, source, available)
-    SELECT gen_random_uuid(), spec.name, spec.description, spec.configuration, 'system', true
+    INSERT INTO tools (id, name, description, configuration, source, available, is_public)
+    SELECT gen_random_uuid(), spec.name, spec.description, spec.configuration, 'system', true, true
     FROM jsonb_to_recordset(CAST(:specs AS jsonb))
         AS spec(name text, description text, configuration jsonb)
     ON CONFLICT (name) DO UPDATE SET

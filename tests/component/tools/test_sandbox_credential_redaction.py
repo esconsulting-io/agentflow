@@ -100,6 +100,7 @@ async def echo_tool(monkeypatch):
     monkeypatch.setattr("framework.tools.sandbox.http_requests.sandbox_http_request", provider)
     tool = tool_runtime_from_data(
         ToolData(
+            is_public=True,
             id=str(uuid4()),
             name="echo_probe",
             description="Probe a simulated provider using fictional authentication.",

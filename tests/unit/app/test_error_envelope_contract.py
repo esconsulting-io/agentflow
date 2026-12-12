@@ -6,6 +6,7 @@ added without a case here fails ``test_every_registered_handler_has_a_contract_c
 
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from uuid import UUID
 
 from fastapi import HTTPException
 from fastapi.exceptions import RequestValidationError, WebSocketRequestValidationError
@@ -40,6 +41,7 @@ from framework.llm.litellm_service import LLMRateLimitExceeded
 from framework.llm.reasoning import ReasoningBudgetTooLargeError, ReasoningNotSupportedError
 from framework.mcp.token_refresh import McpReauthRequiredError
 from framework.plugins.contracts import ScopeDirectoryLoadingError
+from framework.services.agent_resource_tool_requirements import PrivateToolAssignmentError
 from framework.services.prompt_config_service import PromptConfigReadTimeout
 from framework.services.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable
 from framework.services.secrets_manager import PlatformSecretUnavailable
@@ -54,6 +56,11 @@ _CASES: dict[type[BaseException], tuple[Callable[[], BaseException], int, str]] 
     StarletteHTTPException: (lambda: HTTPException(404, "Thing not found"), 404, "not_found"),
     DomainOperationError: (lambda: DomainOperationError("access_denied", "No."), 403, "permission_denied"),
     UploadValidationError: (lambda: UploadValidationError("Bad file."), 400, "knowledge_base_upload_invalid"),
+    PrivateToolAssignmentError: (
+        lambda: PrivateToolAssignmentError([str(UUID(int=1))]),
+        409,
+        "tool_private_to_creator",
+    ),
     AgentRegistryUnavailable: (lambda: AgentRegistryUnavailable("down"), 503, "agent_registry_unavailable"),
     ScopeDirectoryLoadingError: (lambda: ScopeDirectoryLoadingError(), 503, "scope_directory_loading"),
     TenantSchemaNotReady: (lambda: TenantSchemaNotReady("upgrading"), 503, "tenant_schema_not_ready"),

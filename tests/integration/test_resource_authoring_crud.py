@@ -129,11 +129,11 @@ async def test_create_read_update_delete(author, monkeypatch, kind):
     assert missing.value.error_type == f"{kind}_not_found"
 
 
-async def test_non_admin_cannot_read_or_mutate_catalog(processing_tenant):
+async def test_a_member_cannot_author_skills(processing_tenant):
     register_resource_authoring_runtime()
     set_auth_principal(authenticated_principal_fixture(user_id="member", tenant_name=processing_tenant))
     for operation in ("read", "create", "update", "delete"):
-        with pytest.raises(ToolError, match="administrator permission") as failure:
+        with pytest.raises(ToolError, match="Only a tenant admin can author skill resources") as failure:
             await execute_resource_operation(operation, "skill", definition={})
         assert failure.value.error_type == "FORBIDDEN"
 
@@ -251,3 +251,54 @@ async def test_admin_assigns_and_reads_kb_outside_executing_agents_retrieval_sel
     )
     assert [value.model_dump() for value in read.values] == [{"path": "resources.knowledgeBaseIds", "value": [kb.id]}]
     assert get_knowledge_bases() == []
+
+
+async def test_a_member_authors_only_tools_and_agents_and_changes_only_their_own(author) -> None:
+    """Fails when a member's resource author is refused agent creation, may author an admin-only kind, or changes an
+    agent another user created (route dependencies do not run for resource tools)."""
+    await execute_resource_operation("read", "tool")
+    admins_agent = await execute_resource_operation(
+        "create",
+        "agent",
+        definition={
+            "name": f"AdminAuthored{uuid4().hex[:12]}",
+            "description": "Created by an admin",
+            "tool_ids": [],
+            "skill_ids": [],
+            "artifact_type_ids": [],
+            "knowledge_base_ids": [],
+            "prompt_block_ids": [],
+            "parent_ids": [],
+        },
+    )
+    member = authenticated_principal_fixture(user_id="resource-member", tenant_name=author.tenant_name)
+    set_auth_principal(member)
+    created = await execute_resource_operation(
+        "create",
+        "agent",
+        definition={
+            "name": f"MemberAuthored{uuid4().hex[:12]}",
+            "description": "Created by a member",
+            "tool_ids": [],
+            "skill_ids": [],
+            "artifact_type_ids": [],
+            "knowledge_base_ids": [],
+            "prompt_block_ids": [],
+            "parent_ids": [],
+        },
+    )
+    assert created["result"]["created_by_user_id"] == member.user_id
+    await execute_resource_operation("delete", "agent", created["resource_id"])
+    with pytest.raises(ToolError) as refused_kind:
+        await execute_resource_operation("read", "skill")
+    assert refused_kind.value.error_type == "FORBIDDEN"
+    with pytest.raises(ToolError) as refused_agent:
+        await execute_resource_operation("delete", "agent", admins_agent["resource_id"])
+    assert refused_agent.value.error_type == "agent_configuration_forbidden"
+    runtime = authenticated_principal_fixture(
+        user_id="resource-member", tenant_name=author.tenant_name, token_use="runtime_session"
+    )
+    set_auth_principal(runtime)
+    with pytest.raises(ToolError) as refused_session:
+        await execute_resource_operation("read", "agent")
+    assert refused_session.value.error_type == "FORBIDDEN"

@@ -90,6 +90,14 @@ def test_tool_execution_policy_payload_rejects_coerced_supports_async() -> None:
     ],
 )
 def test_only_custom_tools_authored_here_have_editable_definitions(source, metadata, editable) -> None:
-    tool = ToolData(id="tool-1", name="probe", description=None, function_code=None, source=source, metadata=metadata)
+    tool = ToolData(
+        is_public=True,
+        id="tool-1",
+        name="probe",
+        description=None,
+        function_code=None,
+        source=source,
+        metadata=metadata,
+    )
 
     assert _is_editable_kind(tool) is editable

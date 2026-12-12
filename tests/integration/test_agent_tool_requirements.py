@@ -78,8 +78,8 @@ async def state(monkeypatch):
         for name in names:
             await session.execute(
                 text("""
-                INSERT INTO tools (id, name, description, source, available)
-                VALUES (:id, :name, 'Requirement fixture', 'system', true)
+                INSERT INTO tools (id, name, description, source, available, is_public)
+                VALUES (:id, :name, 'Requirement fixture', 'system', true, true)
                 ON CONFLICT (name) DO UPDATE SET available = true, archived_at = NULL
             """),
                 {"id": uuid4(), "name": name},

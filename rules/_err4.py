@@ -35,7 +35,7 @@ _TEXT_WORDS = frozenset(
 # catches only those does not leak. Subclasses defined in another module are listed here; tests/unit/rules keeps the
 # list in step with the tree. Subclasses defined in the checked file are found by name. An HTTPException or ApiError
 # already is a client response: passing its detail on adds no new text.
-DOMAIN_ERRORS = frozenset({"DomainOperationError", "ConversationAccessDenied"})
+DOMAIN_ERRORS = frozenset({"DomainOperationError", "ConversationAccessDenied", "PrivateToolAssignmentError"})
 AUTHORED_EXCEPTIONS = DOMAIN_ERRORS | {"HTTPException", "ApiError"}
 
 

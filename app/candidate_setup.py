@@ -35,7 +35,11 @@ from framework.models.enums import ExecutionType
 from framework.models.proposed_setup import AssignmentChange, ProposedSetup, unsaved_skill_id
 from framework.models.skill_preview import SkillPreviewRun
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
-from framework.services.agent_resource_tool_requirements import attach_agent_resource_with_required_tools
+from framework.services.agent_catalog_access import AgentResourceNotVisible, require_agent_resource_visibility
+from framework.services.agent_resource_tool_requirements import (
+    PrivateToolAssignmentError,
+    attach_agent_resource_with_required_tools,
+)
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.catalog_ownership import CatalogKind, catalog_owners
 from framework.services.catalog_scope_policy import can_read_catalog_owner
@@ -110,7 +114,7 @@ async def resolve_candidate_setup(
             if unavailable:
                 raise ValueError(f"Added skills or artifact types cannot run on this agent: {sorted(unavailable)}")
             fingerprint = (await capture_configuration(agent_id, principal.user_id)).fingerprint
-    except ValueError as exc:
+    except (ValueError, PrivateToolAssignmentError) as exc:
         raise ApiError(422, ErrorCode.EVAL_CANDIDATE_SETTINGS_INVALID, f"{location}: {exc}") from exc
     return RecordedSetup(requested=requested, proposed=proposed, fingerprint=fingerprint)
 
@@ -214,6 +218,12 @@ async def _require_assignable(db: Any, requested: ResourceChanges, principal: Au
     await validate_knowledge_base_ids(db, requested.knowledge_bases.add)
     hidden: list[str] = []
     async with session_scope(db, None) as session:
+        try:
+            await require_agent_resource_visibility(
+                session, principal, tool_ids=requested.tools.add, knowledge_base_ids=[]
+            )
+        except AgentResourceNotVisible as exc:
+            hidden += exc.tool_ids
         kinds: list[tuple[CatalogKind, Any, list[str]]] = [
             ("skill", SkillModel, requested.skills.add),
             ("artifact_type", ArtifactModel, requested.artifact_types.add),
@@ -229,7 +239,7 @@ async def _require_assignable(db: Any, requested: ResourceChanges, principal: Au
             owners = await catalog_owners(session, kind, list(found))
             hidden += [i for i in ids if i not in owners or not can_read_catalog_owner(owners[i], principal)]
     if hidden:
-        raise ValueError(f"Skills or artifact types not found or unavailable: {hidden}")
+        raise ValueError(f"Tools, skills or artifact types not found or unavailable: {hidden}")
     if requested.knowledge_bases.add:
         authorize = await knowledge_base_assignment_authorizer(None, principal)
         manageable = (await authorize(requested.knowledge_bases.add, None)).manageable_ids

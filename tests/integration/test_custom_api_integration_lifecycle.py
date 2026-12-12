@@ -467,11 +467,13 @@ async def test_tool_save_rejects_missing_and_unconfigured_integration_references
         assert (await preview(slug)).valid
         with pytest.raises(ValueError, match="does not exist in this tenant"):
             await tool_service.ToolService.create_tool(
-                **kwargs, integration_dependencies=[{"integration_id": "missing_" + suffix, "mode": "required"}]
+                **kwargs,
+                is_public=True,
+                integration_dependencies=[{"integration_id": "missing_" + suffix, "mode": "required"}],
             )
         assert await tool_service.ToolService.get_tool_by_name(name) is None
         tool = await tool_service.ToolService.create_tool(
-            **kwargs, integration_dependencies=[{"integration_id": slug, "mode": "required"}]
+            **kwargs, is_public=True, integration_dependencies=[{"integration_id": slug, "mode": "required"}]
         )
         with pytest.raises(ValueError, match="does not exist in this tenant"):
             await tool_service.ToolService.update_tool(

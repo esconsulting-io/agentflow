@@ -28,7 +28,7 @@ from pydantic import (
 )
 
 from app.api_errors import ApiError, api_error_responses
-from app.authorization import READ_ONLY, TENANT_ADMIN, authorize
+from app.authorization import AGENT_AUTHOR, READ_ONLY, TENANT_ADMIN, authorize
 from app.endpoints.agent_assignment_routes import (
     AgentAssignmentSpec,
     AgentIdPath,
@@ -847,7 +847,9 @@ router.include_router(
             id_type=MentionTypeId,
             response_model=MentionTypeSummary,
             authorize_read=allow_assignment_read,
-            write_policy=authorize(TENANT_ADMIN, detail=_MENTION_TYPE_ADMIN_MESSAGE),
+            write_policy=authorize(
+                AGENT_AUTHOR, detail="A signed-in user is required to change an agent's mention types."
+            ),
             list_assigned=_list_agent_mention_types,
             assign=_assign_mention_type,
             unassign=_unassign_mention_type,

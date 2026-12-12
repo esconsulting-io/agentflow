@@ -1,0 +1,68 @@
+"""A tool's workspace approval default, and the rule that only an agent-resource admin waives it for an agent."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any, Literal
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from framework.identity.authorization import principal_can_administer_agent_resources
+from framework.identity.principal import AuthenticatedPrincipal
+from framework.models.approval_models import ApprovalConfig, validate_approval_timeout_seconds
+from framework.services.tool_service import ToolCatalogRow, ToolService
+from framework.tools.registry import tool_registry
+
+
+class ApprovalWaiverDenied(PermissionError):
+    """A non-admin tried to turn off approval that the workspace requires for a tool."""
+
+
+def stored_workspace_approval(
+    configuration: dict[str, Any], *, tool_name: str
+) -> ApprovalConfig | None | Literal["unset"]:
+    """The workspace approval default stored on the tool row, or ``"unset"`` when the row stores none."""
+    if "require_approval" not in configuration:
+        return "unset"
+    require_approval = configuration["require_approval"]
+    if not isinstance(require_approval, bool):
+        raise RuntimeError(f"tools.configuration.require_approval for tool '{tool_name}' must be a boolean")
+    if not require_approval:
+        return None
+    timeout = validate_approval_timeout_seconds(
+        configuration.get("approval_timeout"),
+        field_name=f"tools.configuration.approval_timeout for tool '{tool_name}'",
+    )
+    return ApprovalConfig(enabled=True, timeout_seconds=timeout)
+
+
+def workspace_approval(row: ToolCatalogRow) -> ApprovalConfig | None:
+    """The approval every run of the tool gets unless an agent overrides it: the stored default, else the tool's
+    registered default."""
+    stored = stored_workspace_approval(row.configuration, tool_name=row.name)
+    if stored != "unset":
+        return stored
+    runtime = tool_registry.get_tool(row.name)
+    if runtime is None:
+        return ApprovalConfig(enabled=True) if row.default_requires_approval else None
+    approval = getattr(runtime, "approval_config", None)
+    return approval if isinstance(approval, ApprovalConfig) and approval.enabled else None
+
+
+async def require_approval_overrides_within_policy(
+    session: AsyncSession, principal: AuthenticatedPrincipal, require_approval: Mapping[str, bool | None]
+) -> None:
+    """Refuse a non-admin's agent override that turns off approval the workspace requires; tightening is allowed.
+
+    ``require_approval`` maps tool ids to the agent's ``require_approval`` override (None: no override).
+    """
+    if principal_can_administer_agent_resources(principal):
+        return
+    waived = [tool_id for tool_id, required in require_approval.items() if required is False]
+    if not waived:
+        return
+    rows = await ToolService.list_catalog_metadata(include_unavailable=True, session=session, tool_ids=waived)
+    if required := sorted(row.name for row in rows if workspace_approval(row) is not None):
+        raise ApprovalWaiverDenied(
+            f"Only a tenant admin can turn off approval the workspace requires for: {', '.join(required)}."
+        )

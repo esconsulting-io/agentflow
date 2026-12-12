@@ -84,7 +84,7 @@ async def test_deleted_listing_tools_replay_and_sync_retires_tenant_rows(
                 Agent(id=seeded_agent_id, name=f"DeletedToolSeeded{suffix}", is_system_agent=True),
                 Agent(id=user_agent_id, name=user_agent_name, is_system_agent=False),
                 *(
-                    ToolModel(id=tool_id, name=name, description=f"{name} catalog row", source="system")
+                    ToolModel(is_public=True, id=tool_id, name=name, description=f"{name} catalog row", source="system")
                     for name, tool_id in tool_ids.items()
                 ),
             ]

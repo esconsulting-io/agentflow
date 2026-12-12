@@ -129,7 +129,10 @@ async def test_tool_history_restores_source_without_rewinding_policy_credentials
     comparison = comparison_response.json()
     assert comparison["current_revision"] == 2
     assert {v["field"] for v in comparison["changes"]} >= {"description", "function_code", "provenance.source_sha256"}
-    actor[0] = authenticated_principal_fixture(user_id=owner.user_id, tenant_name=owner.tenant_name, token_scopes=())
+    # A runtime session is no tool author, even for the tool's creator.
+    actor[0] = authenticated_principal_fixture(
+        user_id=owner.user_id, tenant_name=owner.tenant_name, token_scopes=(), token_use="runtime_session"
+    )
 
     async def forbidden_database():
         raise AssertionError("Unauthorized readers must not initialize a tenant database")
@@ -370,8 +373,8 @@ async def test_archived_registration_retains_source_but_not_legacy_authority_or_
         async with db.async_session_factory() as session, session.begin():
             await session.execute(
                 text(
-                    "INSERT INTO tools(id,name,source,configuration,extra_metadata,archived_at) "
-                    "VALUES(CAST(:id AS uuid),:name,:source,'{}'::jsonb,CAST(:metadata AS jsonb),now())"
+                    "INSERT INTO tools(id,name,source,is_public,configuration,extra_metadata,archived_at) "
+                    "VALUES(CAST(:id AS uuid),:name,:source,true,'{}'::jsonb,CAST(:metadata AS jsonb),now())"
                 ),
                 {"id": owned_id, "name": name, "source": source, "metadata": json.dumps({"created_via": created_via})},
             )

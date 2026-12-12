@@ -7,7 +7,7 @@ knowledge base integration.
 
 from datetime import datetime
 from enum import Enum
-from typing import Any, Self
+from typing import Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, StrictBool, field_validator, model_validator
 
@@ -65,6 +65,11 @@ class PlanStatus(str, Enum):
     ACTIVE = "active"
     COMPLETED = "completed"
     ARCHIVED = "archived"
+
+
+# Who may list and run a code-defined agent: every caller, signed-in users who may author agent resources (never a
+# runtime session), or verified agent-resource admins.
+AgentAccess = Literal["everyone", "agent_authors", "admins"]
 
 
 class AgentConfig(BaseAgentInfo):

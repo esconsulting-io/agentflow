@@ -35,6 +35,7 @@ async def test_migration_archives_python_function_code_tools_and_the_catalog_loa
         session.add_all(
             [
                 ToolModel(
+                    is_public=True,
                     id=python_id,
                     name=python_name,
                     description="Saved before Python function-code tools were retired.",
@@ -45,6 +46,7 @@ async def test_migration_archives_python_function_code_tools_and_the_catalog_loa
                     updated_at=saved_at,
                 ),
                 ToolModel(
+                    is_public=True,
                     id=javascript_id,
                     name=javascript_name,
                     description="Echo a value.",

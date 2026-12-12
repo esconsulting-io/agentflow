@@ -30,7 +30,7 @@ from pydantic import (
 )
 
 from app.api_errors import ApiError, api_error_responses
-from app.authorization import authorize, resource_writer
+from app.authorization import authorize, resource_author, resource_writer
 from app.conversation_access import require_conversation_access
 from app.endpoints.agent_assignment_routes import (
     AgentAssignmentSpec,
@@ -93,6 +93,7 @@ from framework.services.catalog_agent_associations import AgentRef, visible_agen
 from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.services.catalog_scope_policy import (
     can_manage_catalog_owner,
+    can_read_catalog_owner,
     catalog_owner_path,
     selected_catalog_scope,
 )
@@ -125,7 +126,10 @@ ArtifactAutoOpen = Literal["never", "on_start", "on_progress", "on_output", "on_
 
 CurrentUser = Annotated[AuthenticatedPrincipal, Depends(get_current_user)]
 _ARTIFACT_TYPE_WRITER = resource_writer("artifacts:write", "artifacts:admin", "artifacts:*")
-ARTIFACT_TYPE_ASSIGNMENT_WRITE_GATE = authorize(_ARTIFACT_TYPE_WRITER, detail=_ARTIFACT_TYPE_ADMIN_MESSAGE)
+ARTIFACT_TYPE_ASSIGNMENT_WRITE_GATE = authorize(
+    resource_author("artifacts:write", "artifacts:admin", "artifacts:*"),
+    detail="A signed-in user is required to change an agent's artifact types.",
+)
 ArtifactTypeIdPath = Annotated[UUID, Path(description="The artifact type id")]
 
 
@@ -1008,11 +1012,21 @@ def _assignment_conflict(exc: Exception) -> ApiError:
     return ApiError(status.HTTP_409_CONFLICT, ErrorCode.ARTIFACT_TYPE_ASSIGNMENT_CONFLICT, str(exc))
 
 
+async def _require_assignable_artifact_type(
+    db: PostgreSQLDatabase, artifact_type_id: UUID, current_user: AuthenticatedPrincipal
+) -> Artifact:
+    """An artifact type the caller can see at its selected catalog scope, available or not."""
+    spec = await _require_artifact_type(db, artifact_type_id)
+    if not can_read_catalog_owner(spec.owner_scope, current_user):
+        raise _artifact_type_not_found(artifact_type_id)
+    return spec
+
+
 async def _assign_artifact_type(
     agent: AgentRef, artifact_type_id: UUID, current_user: AuthenticatedPrincipal
 ) -> ArtifactTypeSummary:
     db = await get_database()
-    spec = await _require_artifact_type(db, artifact_type_id)
+    spec = await _require_assignable_artifact_type(db, artifact_type_id, current_user)
     if not spec.available:
         raise ApiError(
             status.HTTP_409_CONFLICT,
@@ -1042,14 +1056,21 @@ async def _assign_artifact_type(
             await db.get_agent_refs_by_artifact([spec.id], session=session), principal=current_user
         )[spec.id]
         resource_graph = await read_skill_dependency_graph(session)
-    return ArtifactTypeSummary(**_field_values(spec, agents=agents, resource_graph=resource_graph, can_write=True))
+    return ArtifactTypeSummary(
+        **_field_values(
+            spec,
+            agents=agents,
+            resource_graph=resource_graph,
+            can_write=await _is_artifact_type_writer(current_user),
+        )
+    )
 
 
 async def _unassign_artifact_type(
     agent: AgentRef, artifact_type_id: UUID, current_user: AuthenticatedPrincipal
 ) -> None:
     db = await get_database()
-    spec = await _require_artifact_type(db, artifact_type_id)
+    spec = await _require_assignable_artifact_type(db, artifact_type_id, current_user)
     try:
         async with write_scope(db, None) as session:
             removed = await db.unassign_artifact(agent.id, spec.id, session=session)

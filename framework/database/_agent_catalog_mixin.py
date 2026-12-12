@@ -36,6 +36,7 @@ from framework.observability.usage_context import is_reserved_usage_agent_name
 from framework.services.agent_resource_tool_requirements import (
     InvalidToolAssignmentsError,
     lock_catalog_resource_assignments,
+    require_private_tools_stay_with_their_creator,
     validate_tool_assignment_ids,
 )
 from framework.services.agent_tool_requirements import (
@@ -808,6 +809,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
             )
         await lock_catalog_resource_assignments(session, tool_ids=[tool_id])
         await acquire_locks(session, [*(agent_lock_key(agent_id) for agent_id in agent_ids), tool_lock_key(tool_id)])
+        await require_private_tools_stay_with_their_creator(session, [(agent_id, tool_id) for agent_id in agent_ids])
         result = await session.execute(
             text("""
                 INSERT INTO agent_tools (
@@ -940,6 +942,9 @@ class _AgentCatalogMixin(AgentCatalogHost):
             missing_ids = [tool_id for tool_id in desired_ids if tool_id not in existing_ids]
             if missing_ids:
                 raise InvalidToolAssignmentsError(f"Tool ids not found or inactive: {', '.join(missing_ids)}")
+            await require_private_tools_stay_with_their_creator(
+                session, [(agent_id, tool_id) for tool_id in desired_ids]
+            )
 
         agent_result = await session.execute(
             text("SELECT id FROM agents WHERE id = :agent_id AND archived_at IS NULL"),

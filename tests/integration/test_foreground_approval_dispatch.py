@@ -148,6 +148,7 @@ async def test_foreground_tool_resumes_the_same_approved_call_after_redis_restar
     async with get_async_session() as session, session.begin():
         session.add(
             ToolModel(
+                is_public=True,
                 id=UUID(str(tool.id)),
                 name=tool.name,
                 description=tool.description,

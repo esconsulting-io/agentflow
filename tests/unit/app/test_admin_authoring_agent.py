@@ -12,13 +12,14 @@ from tests.fixtures.principals import authenticated_principal_fixture
 @pytest.mark.parametrize(
     ("token_use", "scopes", "visible"),
     [
-        ("user_exchange", (), False),
+        ("user_exchange", (), True),
         ("user_exchange", ("agentflow:admin",), True),
         ("runtime_session", ("agentflow:admin",), False),
     ],
 )
 async def test_authoring_agent_catalog_and_direct_access(monkeypatch, token_use, scopes, visible):
-    """A customer cannot discover or address the code-owned admin agent by UUID."""
+    """A signed-in user discovers and addresses the code-owned authoring agent by UUID; a runtime session never
+    does."""
     principal = authenticated_principal_fixture(
         user_id="auth0|author", tenant_name="tenant", token_use=token_use, token_scopes=scopes
     )

@@ -226,6 +226,7 @@ async def test_inactive_hidden_tool_assignment_cannot_be_reactivated() -> None:
                 [
                     Agent(id=agent_id, name=f"InactiveHiddenAgent{suffix}", is_system_agent=False),
                     ToolModel(
+                        is_public=True,
                         id=hidden_tool_id,
                         name=hidden_tool_name,
                         description="Historically assigned hidden tool",
@@ -407,8 +408,10 @@ async def test_evaluated_agent_clone_preserves_behavior_without_mutating_source_
                         extra_metadata={"require_approval": True},
                     ),
                     Agent(id=child_id, name=f"CloneChild{suffix}", is_system_agent=False),
-                    ToolModel(id=tool_id, name=f"clone_tool_{suffix}", source="custom"),
-                    ToolModel(id=excluded_tool_id, name=f"excluded_clone_tool_{suffix}", source="custom"),
+                    ToolModel(is_public=True, id=tool_id, name=f"clone_tool_{suffix}", source="custom"),
+                    ToolModel(
+                        is_public=True, id=excluded_tool_id, name=f"excluded_clone_tool_{suffix}", source="custom"
+                    ),
                     ArtifactModel(
                         id=artifact_id,
                         name=f"clone_artifact_{suffix}",
@@ -628,7 +631,9 @@ async def test_clone_rejects_hidden_resources_without_an_active_available_source
     try:
         async with db.async_session_factory() as session:
             resource = (
-                ToolModel(id=resource_id, name=name, source="custom", available=invalid_state != "unavailable")
+                ToolModel(
+                    is_public=True, id=resource_id, name=name, source="custom", available=invalid_state != "unavailable"
+                )
                 if resource_kind == "tool"
                 else ArtifactModel(
                     id=resource_id,

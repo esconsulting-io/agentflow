@@ -38,7 +38,7 @@ static_block(
 @sub_agent(
     agent_id="3795144a-9d91-47b2-a5f0-928f82a9fd21",
     parents=[MAIN_AGENT_NAME],
-    admin_only=True,
+    authors_only=True,
     label="Resource Author",
     icon="code_bracket",
     description="Create, edit or delete skills and their files, tools, agents, guardrails, artifact types and prompt "

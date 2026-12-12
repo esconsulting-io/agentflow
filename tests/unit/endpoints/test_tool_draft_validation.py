@@ -183,17 +183,19 @@ def test_validation_accepts_runtime_import_alias_and_local_bindings_without_exec
     assert len(permissions["fingerprint"]) == 64
 
 
-def test_validation_requires_tool_write_permission(client):
-    member = authenticated_principal_fixture(user_id="tool-member", tenant_name="tenant-a")
-    client.app.dependency_overrides[tools.get_current_user] = lambda: member
+def test_validation_requires_a_signed_in_user(client):
+    runtime = authenticated_principal_fixture(
+        user_id="tool-member", tenant_name="tenant-a", token_use="runtime_session"
+    )
+    client.app.dependency_overrides[tools.get_current_user] = lambda: runtime
     response = client.post("/tools/validate", json=payload())
     assert response.status_code == 403
     assert response.json() == {
         "request_id": response.headers["X-Request-ID"],
         "code": "permission_denied",
-        "message": "Tenant admin permission required to access tool configuration.",
+        "message": "A signed-in user is required to change tools.",
         "details": None,
-        "detail": "Tenant admin permission required to access tool configuration.",
+        "detail": "A signed-in user is required to change tools.",
     }
 
 

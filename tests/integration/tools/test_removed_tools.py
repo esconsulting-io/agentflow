@@ -73,6 +73,7 @@ async def test_removed_tool_history_replays_and_sync_retires_tenant_rows(
                 Agent(id=seeded_agent_id, name=f"RemovedToolSeeded{suffix}", is_system_agent=True),
                 Agent(id=user_agent_id, name=user_agent_name, is_system_agent=False),
                 ToolModel(
+                    is_public=True,
                     id=tool_id,
                     name=removed_tool,
                     description="Converts text into a JSON object with the fields you specify.",

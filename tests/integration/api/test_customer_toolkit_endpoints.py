@@ -1034,6 +1034,7 @@ async def _build_tool_data(row: Any) -> Any:
 
         metadata = json.loads(metadata)
     return ToolData(
+        is_public=True,
         id=str(mapping["id"]),
         name=str(mapping["name"]),
         description=mapping.get("description"),

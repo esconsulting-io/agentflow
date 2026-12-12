@@ -3247,6 +3247,12 @@ export type AgentToolSummary = {
         [key: string]: JsonValue;
     }>;
     /**
+     * Is Public
+     *
+     * Shared with the workspace; a private tool is seen and assigned only by its creator and admins.
+     */
+    is_public: boolean;
+    /**
      * Kind
      *
      * Lifecycle owner: bundled code, an MCP server, a toolkit, or a custom tool.
@@ -27662,6 +27668,12 @@ export type ToolDetail = {
         [key: string]: JsonValue;
     }>;
     /**
+     * Is Public
+     *
+     * Shared with the workspace; a private tool is seen and assigned only by its creator and admins.
+     */
+    is_public: boolean;
+    /**
      * Kind
      *
      * Lifecycle owner: bundled code, an MCP server, a toolkit, or a custom tool.
@@ -28282,6 +28294,12 @@ export type ToolSummary = {
         [key: string]: JsonValue;
     }>;
     /**
+     * Is Public
+     *
+     * Shared with the workspace; a private tool is seen and assigned only by its creator and admins.
+     */
+    is_public: boolean;
+    /**
      * Kind
      *
      * Lifecycle owner: bundled code, an MCP server, a toolkit, or a custom tool.
@@ -28392,8 +28410,8 @@ export type ToolSystemValue = {
 /**
  * ToolUpdateRequest
  *
- * Partial update. Only custom tools accept definition fields; every tool accepts ``available``, approval,
- * ``locked_arguments`` and ``bound_arguments``.
+ * Partial update. Only custom tools accept definition fields; every tool accepts ``available``, ``is_public``,
+ * approval, ``locked_arguments`` and ``bound_arguments``, which only tenant admins may change.
  */
 export type ToolUpdateRequest = {
     /**
@@ -28488,6 +28506,12 @@ export type ToolUpdateRequest = {
     integration_dependencies?: Array<{
         [key: string]: unknown;
     }> | null;
+    /**
+     * Is Public
+     *
+     * Share the tool with the workspace (true) or make it private to its creator.
+     */
+    is_public?: boolean | null;
     /**
      * Llm Usage
      */

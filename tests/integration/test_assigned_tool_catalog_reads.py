@@ -36,6 +36,7 @@ async def _seed(monkeypatch, size: int) -> tuple[str, list]:
         session.add_all(
             [
                 ToolModel(
+                    is_public=True,
                     id=tool_id,
                     name=name,
                     description="Read fixture",
@@ -157,7 +158,11 @@ async def test_unloadable_assignment_reports_only_its_current_revision(processin
     tool_id = uuid4()
     name = f"broken_{tool_id.hex}"
     async with db.async_session_factory() as session:
-        session.add(ToolModel(id=tool_id, name=name, source="custom", configuration={"custom_api": {}}, available=True))
+        session.add(
+            ToolModel(
+                is_public=True, id=tool_id, name=name, source="custom", configuration={"custom_api": {}}, available=True
+            )
+        )
         await session.commit()
     agent = SimpleNamespace(name="FixtureAgent")
     assert await AgentFactory._resolve_assignment_tools(agent, [name]) == []

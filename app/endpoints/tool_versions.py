@@ -1,4 +1,4 @@
-"""Compare and restore saved authored source through the current tool writer."""
+"""Compare and restore saved authored source: the tool's creator or a tenant admin, through the current tool writer."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from fastapi import APIRouter, Path, Query
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 
 from app.api_errors import ApiError, api_error_responses
-from app.authorization import authorize, resource_writer
+from app.authorization import authorize, resource_author
 from app.endpoints import tools
 from framework.database.connection import get_database
 from framework.database.definition_versions import (
@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
 router = APIRouter(prefix="/tools", tags=["Tools"])
 ToolVersionPath = Annotated[int, Path(ge=1, le=MAX_TOOL_DEFINITION_REVISION)]
-_TOOL_WRITER = resource_writer("tools:write", "tools:admin", "tools:*")
+_TOOL_AUTHOR = resource_author("tools:write", "tools:admin", "tools:*")
 
 
 class ToolVersionSummary(BaseModel):
@@ -44,12 +44,15 @@ class RestoreToolVersionRequest(BaseModel):
 
 
 async def _history_database(current_user: tools.AuthenticatedPrincipal) -> PostgreSQLDatabase:
-    await tools._require_tool_write(current_user)
+    await tools._require_tool_reader(current_user, include_unavailable=False)
     return await get_database()
 
 
-async def _require_history_tool(session: DbSession, tool_id: UUID) -> ToolData:
-    tool = await tools._require_tool(tool_id, session=session)
+async def _require_history_tool(
+    session: DbSession, tool_id: UUID, current_user: tools.AuthenticatedPrincipal
+) -> ToolData:
+    tool = await tools._require_visible_tool(tool_id, current_user, session=session)
+    tools._require_tool_change(current_user, tool)
     if not tools._is_editable_kind(tool):
         raise ApiError(
             409, ErrorCode.TOOL_NOT_EDITABLE, "Only authored custom tools have restorable definition history."
@@ -78,7 +81,7 @@ async def list_tool_versions(
 ) -> list[ToolVersionSummary]:
     db = await _history_database(current_user)
     async with db.async_session_factory() as session:
-        await _require_history_tool(session, tool_id)
+        await _require_history_tool(session, tool_id, current_user)
         rows = await list_definition_versions(session, "tool", tool_id, before_revision=before_revision, limit=limit)
         return [ToolVersionSummary.model_validate(row) for row in rows]
 
@@ -93,7 +96,7 @@ async def get_tool_version(
 ) -> ToolDefinitionDocument:
     db = await _history_database(current_user)
     async with db.async_session_factory() as session:
-        await _require_history_tool(session, tool_id)
+        await _require_history_tool(session, tool_id, current_user)
         return await _read_version(session, tool_id, revision)
 
 
@@ -121,7 +124,7 @@ async def compare_tool_version(
     db = await _history_database(current_user)
     async with db.async_session_factory() as session:
         await use_repeatable_read(session)
-        tool = await _require_history_tool(session, tool_id)
+        tool = await _require_history_tool(session, tool_id, current_user)
         previous = (await _read_version(session, tool_id, revision)).model_dump(mode="json")
         current = tool_definition_document(tool).model_dump(mode="json")
     changes = []
@@ -140,7 +143,7 @@ async def compare_tool_version(
     "/{tool_id}/versions/{revision}/restore",
     response_model=tools.ToolDetail,
     responses=api_error_responses(403, 404, 409, 422, 503),
-    dependencies=[authorize(_TOOL_WRITER, detail=tools._TOOL_ADMIN_MESSAGE)],
+    dependencies=[authorize(_TOOL_AUTHOR, detail=tools._TOOL_AUTHOR_MESSAGE)],
 )
 async def restore_tool_version(
     tool_id: tools.ToolIdPath,

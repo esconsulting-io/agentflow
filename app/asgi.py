@@ -8,6 +8,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from pydantic import JsonValue
 from redis.exceptions import RedisError
 from sqlalchemy.exc import IntegrityError
 from starlette.datastructures import Headers
@@ -76,6 +77,7 @@ from framework.services.agent_chat_error_classifier import (
     PROMPT_CONFIG_UNAVAILABLE_MESSAGE,
     REASONING_BUDGET_TOO_LARGE_MESSAGE,
 )
+from framework.services.agent_resource_tool_requirements import PrivateToolAssignmentError
 from framework.services.prompt_config_service import PromptConfigReadTimeout
 from framework.services.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable
 from framework.services.secrets_manager import PlatformSecretUnavailable
@@ -199,6 +201,14 @@ async def http_exception_handler(request: Request, exc: HTTPException):
         detail=detail,
     )
     return _attach_cors_headers(request, response)
+
+
+@app.exception_handler(PrivateToolAssignmentError)
+async def private_tool_assignment_error_handler(request: Request, exc: PrivateToolAssignmentError) -> JSONResponse:
+    """Every route that assigns tools refuses a private tool on another person's agent the same way."""
+    return await api_error_handler(
+        request, ApiError(409, ErrorCode.TOOL_PRIVATE_TO_CREATOR, str(exc), {"tool_ids": list[JsonValue](exc.tool_ids)})
+    )
 
 
 @app.exception_handler(UploadValidationError)

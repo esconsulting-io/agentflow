@@ -113,6 +113,7 @@ def _toolkit_tool(export_name: str, *, execution_timeout: float = 10.0):
     spec = discovered[export_name]
     return tool_runtime_from_data(
         ToolData(
+            is_public=True,
             id=str(uuid4()),
             name=spec.name,
             description=spec.description,
@@ -324,6 +325,7 @@ async def test_sdk_used_without_a_runtime_import_fails_when_called(sandbox_tenan
     source = declaration + 'export async function lookup() { return integration.client("qa_api").get("/"); }'
     tool = tool_runtime_from_data(
         ToolData(
+            is_public=True,
             id=str(uuid4()),
             name="lookup",
             description="Use the SDK without importing it.",

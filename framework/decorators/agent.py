@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 from framework.decorators.exceptions import DefinitionKind, InvalidDefinitionError
 from framework.llm.model_registry import validate_model_response_format
-from framework.models.agent_models import AgentConfig
+from framework.models.agent_models import AgentAccess, AgentConfig
 
 if TYPE_CHECKING:
     from framework.agents.agent import Agent
@@ -62,6 +62,7 @@ def agent(
     icon: str,
     label: str | None = None,
     admin_only: bool = False,
+    authors_only: bool = False,
     tenant_configurable_llm: bool = False,
     voice: str | None = None,
     style: str | None = None,
@@ -82,6 +83,8 @@ def agent(
         icon: ``SIcon`` icon key for UI display.
         label: Display label, used when the tenant has not renamed the agent.
         admin_only: Whether only a verified control-plane admin may list and run the agent. Customer runtime
+            sessions never see it.
+        authors_only: Whether only signed-in users acting directly may list and run the agent; customer runtime
             sessions never see it.
         tenant_configurable_llm: Whether tenant admins can change this agent's model and sampling settings.
         voice: Default response voice.
@@ -116,8 +119,11 @@ def agent(
             raise InvalidDefinitionError(
                 "agent", agent_name, f"class '{cls.__name__}' inherits from SubAgent; use @sub_agent"
             )
-        if type(admin_only) is not bool:
-            raise InvalidDefinitionError("agent", agent_name, "admin_only must be a boolean")
+        if type(admin_only) is not bool or type(authors_only) is not bool or (admin_only and authors_only):
+            raise InvalidDefinitionError(
+                "agent", agent_name, "admin_only and authors_only must be booleans, at most one of them true"
+            )
+        access: AgentAccess = "admins" if admin_only else "agent_authors" if authors_only else "everyone"
 
         cls._agent_config = build_agent_config(
             "agent",
@@ -135,7 +141,7 @@ def agent(
                 "tenant_configurable_llm": tenant_configurable_llm,
             },
         )
-        cls._agent_definition = AgentDefinition(admin_only=admin_only)
+        cls._agent_definition = AgentDefinition(access=access)
 
         return cls
 

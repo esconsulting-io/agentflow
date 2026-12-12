@@ -203,8 +203,6 @@ async def test_non_admins_are_forbidden_before_types_or_agents_are_loaded(act_as
         ("PATCH", f"/api/v1/mention-types/{system_id}", {"available": False}),
         ("PATCH", f"/api/v1/mention-types/{missing_type}", {"available": False}),
         ("DELETE", f"/api/v1/mention-types/{missing_type}", None),
-        ("PUT", f"/api/v1/agents/{missing_agent}/mention-types/{system_id}", None),
-        ("DELETE", f"/api/v1/agents/{missing_agent}/mention-types/{missing_type}", None),
     ]
     for method, path, body in requests:
         response = await contract_client.request(method, path, json=body)
@@ -212,6 +210,13 @@ async def test_non_admins_are_forbidden_before_types_or_agents_are_loaded(act_as
             403,
             {**_ADMIN_DENIAL, "request_id": response.headers["X-Request-ID"]},
         ), (method, path)
+    # Agent assignments are the agent creator's or an admin's: a missing agent is simply not found.
+    for method, path in (
+        ("PUT", f"/api/v1/agents/{missing_agent}/mention-types/{system_id}"),
+        ("DELETE", f"/api/v1/agents/{missing_agent}/mention-types/{missing_type}"),
+    ):
+        response = await contract_client.request(method, path)
+        assert (response.status_code, response.json()["code"]) == (404, "agent_not_found"), (method, path)
 
 
 async def test_system_type_takes_only_availability_and_unavailable_types_gate_new_use(

@@ -438,6 +438,7 @@ async def test_retry_after_pre_tool_text_finishes_the_interrupted_root_turn(comp
     async with completion.db.async_session_factory() as session:
         session.add(
             ToolModel(
+                is_public=True,
                 id=tool_id,
                 name=tool_name,
                 source="custom",

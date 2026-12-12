@@ -19,6 +19,7 @@ import pytest_asyncio
 import sqlalchemy as sa
 from sqlalchemy import event
 
+from agents.eval_improver_agent import EVAL_IMPROVER_AGENT_ID
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import connections as connections_endpoints, shared as shared_endpoint
 from framework.agents.database_registry import DatabaseBackedRegistry
@@ -286,7 +287,7 @@ async def test_availability_endpoint_returns_the_exact_contract(
     )
 
 
-RESOURCE_AUTHOR_AGENT_ID = "3795144a-9d91-47b2-a5f0-928f82a9fd21"
+ADMIN_ONLY_AGENT_ID = EVAL_IMPROVER_AGENT_ID
 
 
 @pytest_asyncio.fixture
@@ -326,9 +327,9 @@ async def test_availability_refuses_an_agent_the_member_cannot_use_and_an_unknow
     member = registry_client()
     admin = registry_client(token_scopes=("agentflow:admin",))
 
-    refused = await member.get("/connections/availability", params={"agent_id": RESOURCE_AUTHOR_AGENT_ID})
+    refused = await member.get("/connections/availability", params={"agent_id": ADMIN_ONLY_AGENT_ID})
     unknown = await member.get("/connections/availability", params={"agent_id": str(uuid.uuid4())})
-    allowed = await admin.get("/connections/availability", params={"agent_id": RESOURCE_AUTHOR_AGENT_ID})
+    allowed = await admin.get("/connections/availability", params={"agent_id": ADMIN_ONLY_AGENT_ID})
 
     assert refused.status_code == 403, refused.text
     assert refused.json()["code"] == "permission_denied"
@@ -337,7 +338,7 @@ async def test_availability_refuses_an_agent_the_member_cannot_use_and_an_unknow
     for response in (refused, unknown):
         assert "requirements" not in response.text and "tool_names" not in response.text
     assert allowed.status_code == 200, allowed.text
-    assert allowed.json()["agent_id"] == RESOURCE_AUTHOR_AGENT_ID
+    assert allowed.json()["agent_id"] == ADMIN_ONLY_AGENT_ID
 
 
 async def _connection_required_event(tool_under_test: Tool, *, user_id: str) -> Event:

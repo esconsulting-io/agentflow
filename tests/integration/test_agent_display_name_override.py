@@ -109,12 +109,15 @@ async def test_admin_sets_the_override_and_a_rejected_agent_update_leaves_it_unc
         ((AGENT_IDENTITY_WRITE_SCOPE,), {"display_name_override": "Acme Copilot", "description": "Escalated"}),
     ],
 )
-async def test_other_callers_are_rejected_before_the_agent_is_loaded(processing_tenant, monkeypatch, scopes, body):
+async def test_other_callers_cannot_change_an_agent_they_did_not_create(processing_tenant, monkeypatch, scopes, body):
     async with display_fixture(processing_tenant, monkeypatch) as (agent_id, name, principal):
-        for target in (agent_id, str(uuid4())):
+        for target, expected in (
+            (agent_id, (403, "agent_configuration_forbidden")),
+            (str(uuid4()), (404, "agent_not_found")),
+        ):
             with pytest.raises(ApiError) as exc:
                 await agents.update_agent(target, agents.AgentUpdateRequest(**body), principal(*scopes))
-            assert (exc.value.status_code, exc.value.code) == (403, "permission_denied")
+            assert (exc.value.status_code, exc.value.code) == expected
         assert name not in await get_agent_display_name_overrides()
 
 

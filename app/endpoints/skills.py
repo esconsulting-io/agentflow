@@ -26,7 +26,7 @@ from pydantic import (
 )
 
 from app.api_errors import ApiError, api_error_responses
-from app.authorization import authorize, resource_writer
+from app.authorization import authorize, resource_author, resource_writer
 from app.endpoints.agent_assignment_routes import AgentAssignmentSpec, AgentIds, agent_assignment_router
 from app.endpoints.catalog_scope import (
     cached_catalog_scope_selection,
@@ -77,7 +77,7 @@ from framework.services.catalog_draft_service import (
     mark_catalog_draft_created,
     require_catalog_draft,
 )
-from framework.services.catalog_scope_policy import can_manage_catalog_owner
+from framework.services.catalog_scope_policy import can_manage_catalog_owner, can_read_catalog_owner
 from framework.skills import (
     Skill,
     SkillFileEntry,
@@ -111,8 +111,9 @@ router = APIRouter(
 )
 
 _SKILL_ADMIN_MESSAGE = "Tenant admin permission required for skill changes."
+_SKILL_ASSIGNMENT_MESSAGE = "A signed-in user is required to change an agent's skills."
 SKILL_ASSIGNMENT_WRITE_GATE = authorize(
-    resource_writer("skills:write", "skills:admin", "skills:*"), detail=_SKILL_ADMIN_MESSAGE
+    resource_author("skills:write", "skills:admin", "skills:*"), detail=_SKILL_ASSIGNMENT_MESSAGE
 )
 
 CurrentUser = Annotated[AuthenticatedPrincipal, Depends(get_current_user)]
@@ -985,9 +986,19 @@ def _assignment_conflict(exc: Exception) -> ApiError:
     return ApiError(status.HTTP_409_CONFLICT, ErrorCode.SKILL_ASSIGNMENT_CONFLICT, str(exc))
 
 
+async def _require_assignable_skill(
+    db: PostgreSQLDatabase, skill_id: UUID, current_user: AuthenticatedPrincipal
+) -> Skill:
+    """A skill the caller can see at its selected catalog scope, available or not."""
+    skill = await _require_any_skill(db, skill_id)
+    if not can_read_catalog_owner(skill.owner_scope, current_user):
+        raise _skill_not_found(skill_id)
+    return skill
+
+
 async def _assign_skill(agent: AgentRef, skill_id: UUID, current_user: AuthenticatedPrincipal) -> SkillSummary:
     db = await get_database()
-    skill = await _require_any_skill(db, skill_id)
+    skill = await _require_assignable_skill(db, skill_id, current_user)
     if not skill.available:
         raise ApiError(
             status.HTTP_409_CONFLICT,
@@ -1019,14 +1030,17 @@ async def _assign_skill(agent: AgentRef, skill_id: UUID, current_user: Authentic
     agents_by_skill = visible_agent_associations(await db.get_agent_refs_by_skill([skill.id]), principal=current_user)
     return SkillSummary(
         **_summary_values(
-            skill, agents=agents_by_skill[skill.id], can_write=True, default_skill_ids=new_agent_default_skill_ids()
+            skill,
+            agents=agents_by_skill[skill.id],
+            can_write=await _can_write_skills(current_user),
+            default_skill_ids=new_agent_default_skill_ids(),
         )
     )
 
 
 async def _unassign_skill(agent: AgentRef, skill_id: UUID, current_user: AuthenticatedPrincipal) -> None:
     db = await get_database()
-    skill = await _require_any_skill(db, skill_id)
+    skill = await _require_assignable_skill(db, skill_id, current_user)
     try:
         async with write_scope(db, None) as session:
             ToolGrantChanges.track(session)

@@ -1,4 +1,5 @@
-"""Compare and restore authored agent settings through the current configuration writer."""
+"""Compare and restore authored agent settings: the agent's creator or a tenant admin, through the current
+configuration writer."""
 
 from __future__ import annotations
 
@@ -11,7 +12,7 @@ from fastapi import APIRouter, Path, Query
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, model_validator
 
 from app.api_errors import ApiError, api_error_responses
-from app.authorization import TENANT_ADMIN, authorize
+from app.authorization import AGENT_AUTHOR, authorize
 from app.endpoints import agents
 from framework.database.agent_definition_history import (
     AGENT_DEFINITION_FIELDS,
@@ -74,7 +75,7 @@ class RestoreAgentVersionRequest(BaseModel):
 
 
 async def _current(session: DbSession, agent_id: str, principal: agents.AuthenticatedPrincipal) -> AuthoredAgent:
-    await agents.load_assignment_agent(agent_id, principal, session=session)
+    await agents.load_configurable_agent_config(agent_id, principal, session=session)
     row = await get_authored_agent(session, agent_id)
     if row is None or not row.is_active:
         raise agents._not_found(agent_id)
@@ -102,7 +103,6 @@ async def list_agent_versions(
     before_revision: Annotated[int | None, Query(ge=1, le=2_147_483_647)] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 25,
 ) -> list[AgentVersionSummary]:
-    await agents._require_admin(current_user)
     db = await get_database()
     async with db.async_session_factory() as session:
         await _current(session, agent_id, current_user)
@@ -120,7 +120,6 @@ async def list_agent_versions(
 async def get_agent_version(
     agent_id: agents.AgentIdPath, revision: Revision, current_user: agents.CurrentUser
 ) -> AgentDefinitionDocument:
-    await agents._require_admin(current_user)
     db = await get_database()
     async with db.async_session_factory() as session:
         await _current(session, agent_id, current_user)
@@ -135,7 +134,6 @@ async def get_agent_version(
 async def compare_agent_version(
     agent_id: agents.AgentIdPath, revision: Revision, current_user: agents.CurrentUser
 ) -> AgentVersionComparison:
-    await agents._require_admin(current_user)
     db = await get_database()
     async with db.async_session_factory() as session:
         await use_repeatable_read(session)
@@ -156,7 +154,7 @@ async def compare_agent_version(
     "/{agent_id}/versions/{revision}/restore",
     response_model=agents.AgentDetail,
     responses=api_error_responses(403, 404, 409, 422),
-    dependencies=[authorize(TENANT_ADMIN, detail=agents._ADMIN_MESSAGE)],
+    dependencies=[authorize(AGENT_AUTHOR, detail=agents._AUTHOR_MESSAGE)],
 )
 async def restore_agent_version(
     agent_id: agents.AgentIdPath,

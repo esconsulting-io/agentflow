@@ -16,6 +16,7 @@ from app.endpoints.knowledge_bases.api_errors import KnowledgeBaseNotFound
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.knowledge.catalog import KnowledgeBaseCatalogEntry
 from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
+from framework.models.agent_models import AgentConfig
 from framework.plugins.contracts import ScopeRef
 from framework.services.agent_tool_requirements import RequiredResourceError
 from framework.services.catalog_agent_associations import AgentRef
@@ -172,7 +173,7 @@ async def test_agent_kb_assignment_authorizes_then_attaches_with_scope_guard(mon
     result = await catalog._assign_knowledge_base(AGENT, KB_ID, _user(admin=True), request=_request())
 
     assert result == f"summary:{KB_ID}"
-    assert authorize.await_args.kwargs == {"request": ANY, "write": True}
+    assert authorize.await_args.kwargs == {"request": ANY, "management": True}
     attach.assert_awaited_once_with(
         db,
         "agent-db-id",
@@ -207,9 +208,11 @@ async def test_signed_scope_denial_is_not_found_without_mutation(monkeypatch, op
     # The real authorization helper runs; only the row load is stubbed.
     monkeypatch.setattr(
         authorization,
-        "load_knowledge_base_for_runtime",
+        "load_knowledge_base_without_initialization",
         AsyncMock(return_value=KnowledgeBaseCatalogEntry(id=str(KB_ID), name="Denied", description=None)),
     )
+    # No selected owner scope: the signed runtime decisions alone refuse the KB.
+    monkeypatch.setattr(authorization, "resolve_knowledge_base_scope", AsyncMock(return_value=None))
     database = AsyncMock(side_effect=AssertionError("must not touch assignments outside signed KB scope"))
     monkeypatch.setattr(catalog, "get_database", database)
     callable_ = catalog._assign_knowledge_base if operation == "assign" else catalog._unassign_knowledge_base
@@ -235,7 +238,7 @@ async def test_agent_kb_unassignment_allows_an_unavailable_assigned_kb(monkeypat
 
     await catalog._unassign_knowledge_base(AGENT, KB_ID, _user(admin=True), request=_request())
 
-    assert authorize.await_args.kwargs == {"request": ANY, "write": True}
+    assert authorize.await_args.kwargs == {"request": ANY, "management": True}
     db.unassign_knowledge_base.assert_awaited_once_with("agent-db-id", str(KB_ID))
     runtime_cache.assert_awaited_once_with("agent-db-id", tools=False, operation="knowledge base detachment")
 
@@ -302,7 +305,12 @@ def catalog_client(monkeypatch) -> TestClient:
     app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(catalog.router, prefix="/api/v1")
     app.dependency_overrides[get_current_user] = lambda: _user(admin=True)
-    monkeypatch.setattr(agent_assignment_routes, "load_assignment_agent", AsyncMock(return_value=AGENT))
+    # MainAgent is code-defined: it has no creator, so only a tenant admin changes it.
+    monkeypatch.setattr(
+        agent_assignment_routes,
+        "load_visible_agent_config",
+        AsyncMock(return_value=AgentConfig(id=AGENT.id, name=AGENT.name, is_system_agent=True)),
+    )
     return TestClient(app)
 
 
@@ -329,5 +337,5 @@ def test_non_admin_cannot_change_assignments(monkeypatch, catalog_client) -> Non
     response = catalog_client.put(f"/api/v1/agents/MainAgent/knowledge-bases/{KB_ID}")
 
     assert response.status_code == 403
-    assert response.json()["code"] == "permission_denied"
+    assert response.json()["code"] == "agent_configuration_forbidden"
     authorize.assert_not_awaited()

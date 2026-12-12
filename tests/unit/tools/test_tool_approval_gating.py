@@ -112,6 +112,7 @@ async def test_persisted_custom_tool_uses_structured_approval_before_sandbox_exe
     monkeypatch: pytest.MonkeyPatch,
 ):
     persisted = ToolData(
+        is_public=True,
         id=str(uuid.uuid4()),
         created_by_user_id=APPROVAL_TEST_USER_ID,
         name="custom_lookup",

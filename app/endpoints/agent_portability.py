@@ -6,7 +6,7 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from app.api_errors import ApiError, api_error_responses
-from app.authorization import TENANT_ADMIN, authorize
+from app.authorization import AGENT_AUTHOR, authorize
 from app.endpoints import agents
 from app.endpoints.catalog_scope import bind_catalog_scope
 from app.endpoints.knowledge_bases.authorization import knowledge_base_assignment_authorizer
@@ -162,7 +162,6 @@ def _contains_secret(value: object) -> bool:
 async def export_agent(
     agent_id: agents.AgentIdPath, http_request: Request, current_user: agents.CurrentUser
 ) -> PortableAgentDocument:
-    await agents._require_admin(current_user)
     try:
         current_user = await bind_catalog_scope(http_request, current_user)
         authorize_kbs = await knowledge_base_assignment_authorizer(http_request, current_user)
@@ -173,7 +172,7 @@ async def export_agent(
     db = await get_database()
     async with db.async_session_factory() as session:
         await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
-        await agents.load_assignment_agent(agent_id, current_user, session=session)
+        await agents.load_configurable_agent_config(agent_id, current_user, session=session)
         row = await load_agent(session, agent_id)
         assert row is not None
         if cast(bool, row.is_system_agent):
@@ -319,7 +318,7 @@ async def export_agent(
     status_code=201,
     response_model=agents.AgentDetail,
     responses=api_error_responses(403, 409, 422, 503),
-    dependencies=[authorize(TENANT_ADMIN, detail=agents._ADMIN_MESSAGE)],
+    dependencies=[authorize(AGENT_AUTHOR, detail=agents._AUTHOR_MESSAGE)],
 )
 async def import_agent(
     request: ImportAgentRequest, http_request: Request, current_user: agents.CurrentUser

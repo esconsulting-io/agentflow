@@ -196,6 +196,7 @@ async def test_second_root_wait_survives_worker_and_redis_loss_without_repeating
     async with get_async_session() as session, session.begin():
         session.add(
             ToolModel(
+                is_public=True,
                 id=UUID(str(tool.id)),
                 name=tool.name,
                 description=tool.description,

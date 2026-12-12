@@ -64,7 +64,11 @@ async def test_agent_update_route_preserves_typed_reasoning_error(monkeypatch: p
     async def raise_from_update(*_args: object, **_kwargs: object) -> None:
         raise error
 
-    monkeypatch.setattr(agents, "load_assignment_agent", AsyncMock(return_value=SimpleNamespace(id="a", name="A")))
+    monkeypatch.setattr(
+        agents,
+        "load_visible_agent_config",
+        AsyncMock(return_value=SimpleNamespace(id="a", name="A", created_by_user_id=None)),
+    )
     monkeypatch.setattr(agents.AgentConfigurationService, "update_agent", raise_from_update)
 
     with pytest.raises(ReasoningNotSupportedError) as exc_info:

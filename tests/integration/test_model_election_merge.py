@@ -157,8 +157,8 @@ def _seed_then_migrate(
     election_tool_id = uuid.uuid4()
     connection.execute(
         sa.text(
-            "INSERT INTO tools (id, name, description, configuration, source, available) "
-            "SELECT :id, 'model_election', description, configuration, 'system', true "
+            "INSERT INTO tools (id, name, description, configuration, source, available, is_public) "
+            "SELECT :id, 'model_election', description, configuration, 'system', true, true "
             "FROM tools WHERE name = 'model_council'"
         ),
         {"id": election_tool_id},

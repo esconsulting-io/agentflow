@@ -528,3 +528,42 @@ async def _saved_tool_rows(agent_id: str) -> list[str]:
             {"agent": agent_id},
         )
         return list(rows.scalars())
+
+
+async def test_an_edit_cannot_put_another_creators_private_tool_on_the_agent(edit_settings_tenant: Tenant) -> None:
+    """Fails when the approved edit saves, or fails with anything but a refusal naming the tool, for a private tool
+    whose creator did not create the agent."""
+    from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
+    from framework.services.tool_service import ToolService
+
+    async with tenant_context(edit_settings_tenant.name):
+        private = await ToolService.create_tool(
+            is_public=False,
+            user_id=canonical_test_user_id("auth0|edit-settings-tool-owner"),
+            name=f"private_edit_{uuid.uuid4().hex[:10]}",
+            description="Private to its creator",
+            function_code="export function run() { return 0; }",
+            auth="service",
+            sandbox_mode="sugarbun",
+            export_name="run",
+            param_names=[],
+            args_schema={"type": "object", "properties": {}, "additionalProperties": False},
+        )
+        before = await _saved_tool_rows(edit_settings_tenant.main_agent_id)
+        db = await get_database()
+        assignments = await get_active_agent_tool_assignments(db, [edit_settings_tenant.main_agent_id])
+        assigned = list(assignments[edit_settings_tenant.main_agent_id].tool_ids)
+    conversation_id = await edit_settings_tenant.create_conversation()
+
+    events = await edit_settings_tenant.run(
+        {"scope": "agent", "changes": [{"path": "resources.toolIds", "value": [*assigned, private.id]}]},
+        edit_settings_tenant.runtime(conversation_id),
+        is_tenant_admin=True,
+        approval=ApprovalStatus.APPROVED,
+    )
+
+    error = _error(events)
+    assert error["error_type"] == "TOOL_PRIVATE_TO_CREATOR"
+    assert private.id in error["error_message"]
+    async with tenant_context(edit_settings_tenant.name):
+        assert await _saved_tool_rows(edit_settings_tenant.main_agent_id) == before

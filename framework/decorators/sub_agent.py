@@ -10,6 +10,7 @@ from framework.content_layout import validate_agent_names
 from framework.decorators.agent import build_agent_config
 from framework.decorators.exceptions import InvalidDefinitionError
 from framework.decorators.tool import ApprovalConfigInput, _process_approval_config
+from framework.models.agent_models import AgentAccess
 from framework.personalization import DEFAULT_SUB_AGENT_VERBOSITY
 from framework.tools.registry import tool_registry
 
@@ -37,6 +38,7 @@ def sub_agent(
     require_approval: ApprovalConfigInput = False,
     evictable: bool = True,
     admin_only: bool = False,
+    authors_only: bool = False,
     progress_updates: Sequence[ProgressPhraseInput] = (),
 ) -> Callable[[SubAgentClass], SubAgentClass]:
     """Declare a ``SubAgent`` class's code-owned configuration and delegation contract.
@@ -67,6 +69,8 @@ def sub_agent(
         require_approval: Whether delegating needs user approval: a bool, an ``ApprovalConfig``, or the
             ``ApprovalConfig`` fields as a dict. A tenant setting can override it.
         admin_only: Restrict listing, direct execution and delegation to verified administrators.
+        authors_only: Restrict listing, direct execution and delegation to signed-in users acting directly (never a
+            runtime session).
         evictable: Whether conversation hydration may replace a large, stale result of this sub-agent with an
             eviction marker.
         progress_updates: ``ProgressPhrase`` entries (or ``(phase, status)`` pairs) shown in rotation while the
@@ -100,8 +104,11 @@ def sub_agent(
             raise InvalidDefinitionError("sub-agent", agent_name, f"class '{cls.__name__}' must inherit from SubAgent")
         if type(tenant_configurable_llm) is not bool:
             raise InvalidDefinitionError("sub-agent", agent_name, "tenant_configurable_llm must be a boolean")
-        if type(admin_only) is not bool:
-            raise InvalidDefinitionError("sub-agent", agent_name, "admin_only must be a boolean")
+        if type(admin_only) is not bool or type(authors_only) is not bool or (admin_only and authors_only):
+            raise InvalidDefinitionError(
+                "sub-agent", agent_name, "admin_only and authors_only must be booleans, at most one of them true"
+            )
+        access: AgentAccess = "admins" if admin_only else "agent_authors" if authors_only else "everyone"
         if type(evictable) is not bool:
             raise InvalidDefinitionError("sub-agent", agent_name, "evictable must be a boolean")
         if input_model is not None and not (isinstance(input_model, type) and issubclass(input_model, BaseModel)):
@@ -138,7 +145,7 @@ def sub_agent(
             AgentDefinition,
         )
 
-        cls._agent_definition = AgentDefinition(admin_only=admin_only)
+        cls._agent_definition = AgentDefinition(access=access)
         cls._sub_agent_definition = definition
         tool_registry.register_sub_agent_evictability(agent_name, definition.evictable)
 

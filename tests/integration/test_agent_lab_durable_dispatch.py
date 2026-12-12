@@ -479,7 +479,9 @@ async def test_request_owned_user_auth_survives_teardown_and_recovers_only_with_
     monkeypatch.setitem(tool_registry._tools_by_name, name, runtime_tool)
     db = await get_database()
     async with db.async_session_factory() as session, session.begin():
-        session.add(ToolModel(id=tool_id, name=name, description="Fixture", source="system", configuration={}))
+        session.add(
+            ToolModel(is_public=True, id=tool_id, name=name, description="Fixture", source="system", configuration={})
+        )
         await session.flush()
         session.add(AgentTools(agent_id=agent_id, tool_id=tool_id))
 

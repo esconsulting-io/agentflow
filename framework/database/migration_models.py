@@ -4004,6 +4004,8 @@ class ToolModel(Base):
     )
     # Workspace switch: an unavailable tool is not assignable and is not offered to the model in any run.
     available: Mapped[bool] = mapped_column(Boolean, server_default=sa.true(), nullable=False)
+    # Shared with the workspace; a private tool is seen and assigned only by its creator and tenant admins.
+    is_public: Mapped[bool] = mapped_column(Boolean, server_default=sa.true(), nullable=False)
     # Set when the tool is deleted; the row stays so saved conversations that reference it still resolve.
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     extra_metadata: Mapped[Any] = mapped_column(

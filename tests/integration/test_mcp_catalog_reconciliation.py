@@ -293,7 +293,9 @@ async def test_refresh_reloads_changed_schemas_and_reconciles_removed_tools_with
         removed = after["_confirm"]
         assert removed.mcp.catalog_status == ("unavailable" if refresh_method == "update_server_catalog" else "active")
         catalog_rows = await tools_endpoint._load_summaries(
-            authenticated_principal_fixture(user_id="dev|local-dev-user", tenant_name=get_current_tenant()),
+            authenticated_principal_fixture(
+                user_id="dev|local-dev-user", tenant_name=get_current_tenant(), token_scopes=("agentflow:admin",)
+            ),
             include_unavailable=True,
             tool_ids=[retained_id, removed.tool.id],
         )

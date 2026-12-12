@@ -180,15 +180,23 @@ async def test_catalog_output_limit_tracks_whether_a_model_can_run(
 async def test_new_agent_template_is_what_create_applies_to_omitted_lists(
     act_as, agent_contract_client: AsyncClient
 ) -> None:
-    act_as(_member())
-    denied = await agent_contract_client.get("/api/v1/agents/new-agent-template")
-    assert denied.status_code == 403
-    assert denied.json()["code"] == "permission_denied"
-    denied_create = await agent_contract_client.post("/api/v1/agents", json={"name": "Denied", "description": "No"})
-    assert denied_create.status_code == 403
-
     act_as(_admin())
     main_id = await _main_agent_id(agent_contract_client)
+
+    # A member's template has no parents: they may not change the template parents an admin's template names.
+    act_as(_member())
+    member_template = await agent_contract_client.get("/api/v1/agents/new-agent-template")
+    assert member_template.status_code == 200, member_template.text
+    assert member_template.json()["parent_ids"] == []
+    denied_parent = await agent_contract_client.post(
+        "/api/v1/agents", json={"name": f"AgentContract{uuid4().hex}", "description": "No", "parent_ids": [main_id]}
+    )
+    assert (denied_parent.status_code, denied_parent.json()["message"]) == (
+        403,
+        "Only the agent's creator or a tenant admin can change this agent.",
+    )
+
+    act_as(_admin())
     template = await agent_contract_client.get("/api/v1/agents/new-agent-template")
     assert template.status_code == 200, template.text
     template = template.json()
@@ -340,22 +348,15 @@ async def test_sub_agent_links_are_idempotent_assignments(act_as, agent_contract
     assert listed.json() == []
 
 
-async def test_delete_rules(act_as, agent_contract_client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_delete_rules(act_as, agent_contract_client: AsyncClient) -> None:
     act_as(_admin())
     main_id = await _main_agent_id(agent_contract_client)
     agent = await _create(agent_contract_client)
 
-    # The original author's current tenant role controls deletion after demotion.
-    with monkeypatch.context() as demoted:
-        demoted.setattr("app.endpoints.agents._is_admin", AsyncMock(return_value=False))
-        denied_creator = await agent_contract_client.delete(f"/api/v1/agents/{agent['id']}")
-        assert denied_creator.status_code == 403, denied_creator.text
-        assert denied_creator.json()["code"] == "permission_denied"
-
     act_as(_member())
     denied = await agent_contract_client.delete(f"/api/v1/agents/{agent['id']}")
     assert denied.status_code == 403
-    assert denied.json()["code"] == "permission_denied"
+    assert denied.json()["code"] == "agent_configuration_forbidden"
 
     act_as(_admin())
     system = await agent_contract_client.delete(f"/api/v1/agents/{main_id}")

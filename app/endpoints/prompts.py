@@ -20,8 +20,13 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials
 
 from app.api_errors import ApiError, api_error_responses
-from app.authorization import TENANT_ADMIN, authorize
-from app.endpoints.agent_assignment_routes import AgentIdPath
+from app.authorization import AGENT_AUTHOR, authorize
+from app.endpoints.agent_assignment_routes import (
+    AgentIdPath,
+    load_configurable_agent_config,
+    load_visible_agent_config,
+    require_agent_configuration_access,
+)
 from app.endpoints.attachment_access import gather_authorized_attachment_contents
 from app.endpoints.chat_preparation import (
     KnowledgeSearchOutcome,
@@ -59,9 +64,8 @@ from app.endpoints.shared import (
     logger,
     prompt_block_payloads_for_principal,
 )
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, security
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user, security
 from framework.agents._turn_tools_mixin import TurnTools
-from framework.agents.access import agent_is_accessible
 from framework.agents.agent import Agent
 from framework.agents.new_agent_template import new_agent_prompt_catalog
 from framework.agents.sub_agent import SubAgent
@@ -95,6 +99,7 @@ from framework.execution.runtime_context import AgentInvocationMode, RuntimeCont
 from framework.execution.scoped_runtime import merge_runtime_effective_settings, runtime_resource_is_enabled
 from framework.extensions import RequestUserProfile
 from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
+from framework.identity.authorization import principal_can_see_tool, principal_is_tenant_admin
 from framework.knowledge.catalog import list_knowledge_bases
 from framework.knowledge.retrieval_mode import resolve_retrieval_mode
 from framework.knowledge.scope_policy import runtime_principal_can_read_owner
@@ -173,20 +178,29 @@ _PREVIEW_CONVERSATION_RECALL_TIMEOUT = 5.0
 # Bounds the format step (DB-bound conversation rehydrate); search-side
 # timeout is _PREVIEW_CONVERSATION_RECALL_TIMEOUT above.
 _PREVIEW_FORMAT_CONVERSATION_RECALL_TIMEOUT = 5.0
-_ADMIN_MESSAGE = "Tenant admin permission required."
 
 
-PROMPT_BLOCKS_WRITE_GATE = authorize(TENANT_ADMIN, detail=_ADMIN_MESSAGE)
+_AUTHOR_MESSAGE = "A signed-in user is required to compose agent prompts."
+PROMPT_BLOCKS_WRITE_GATE = authorize(AGENT_AUTHOR, detail=_AUTHOR_MESSAGE)
 
 
-async def _require_scoped_prompt_admin(
+async def _require_scoped_prompt_author(
     request: Request,
     current_user: Annotated[AuthenticatedPrincipal, PROMPT_BLOCKS_WRITE_GATE],
 ) -> AuthenticatedPrincipal:
     return await bind_prompt_block_scope(request, current_user)
 
 
-PromptAdmin = Annotated[AuthenticatedPrincipal, Depends(_require_scoped_prompt_admin)]
+async def _require_scoped_prompt_reader(
+    request: Request, current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)]
+) -> AuthenticatedPrincipal:
+    return await bind_prompt_block_scope(request, current_user)
+
+
+# The other routes here compose a new agent or one agent the caller may change (its creator or a tenant admin).
+PromptAuthor = Annotated[AuthenticatedPrincipal, Depends(_require_scoped_prompt_author)]
+# A tenant admin reads any visible agent's composition; anyone else reads the agents they may change.
+PromptReader = Annotated[AuthenticatedPrincipal, Depends(_require_scoped_prompt_reader)]
 
 
 def _composition_invalid(message: str, exc: Exception) -> ApiError:
@@ -253,19 +267,18 @@ def _catalog_fields(blocks: list[PromptBlockCatalogItem]) -> dict[str, Any]:
 async def _load_agent(
     agent_id: str, principal: AuthenticatedPrincipal, *, session: DbSession | None = None
 ) -> AgentCatalogEntry:
-    """The active agent ``principal`` may see, or ``agent_not_found`` / ``permission_denied``."""
-    config = await (await get_database()).get_agent(agent_id, session=session)
-    if config is None or not config.is_active:
-        raise ApiError(
-            status.HTTP_404_NOT_FOUND,
-            ErrorCode.AGENT_NOT_FOUND,
-            f"Agent '{agent_id}' not found.",
-            {"agent_id": agent_id},
-        )
-    if not agent_is_accessible(config.name, principal):
-        raise ApiError(
-            status.HTTP_403_FORBIDDEN, ErrorCode.PERMISSION_DENIED, "Tenant admin permission required for this agent."
-        )
+    """The active agent ``principal`` may see and change, or ``agent_not_found`` / ``permission_denied``."""
+    return agent_catalog_entry(await load_configurable_agent_config(agent_id, principal, session=session))
+
+
+async def _load_readable_agent(
+    agent_id: str, principal: AuthenticatedPrincipal, *, session: DbSession
+) -> AgentCatalogEntry:
+    """The active agent whose composition ``principal`` may read: any visible agent for a tenant admin (runtime
+    sessions included), otherwise one the caller may change."""
+    config = await load_visible_agent_config(agent_id, principal, session=session)
+    if not principal_is_tenant_admin(principal):
+        require_agent_configuration_access(principal, config)
     return agent_catalog_entry(config)
 
 
@@ -275,7 +288,7 @@ async def _read_prompt_state(
     """The agent, its config key, saved composition row and prompt block rows, read on one connection."""
     db = await get_database()
     async with agent_metadata_read_session(db, agent_id=agent_id, session=session) as session:
-        agent = await _load_agent(agent_id, principal, session=session)
+        agent = await _load_readable_agent(agent_id, principal, session=session)
         config_key = _resolve_agent_db_id(agent, agent_id)
         saved_row = await db.get_prompt_config(config_key, None, session=session)
         rows = await db.list_prompt_blocks(owner_agent_id=config_key, session=session)
@@ -402,7 +415,7 @@ async def _publish_prompt_blocks(
     response_model=PromptBlockCatalog,
     responses=api_error_responses(403),
 )
-async def get_new_agent_prompt_block_catalog(_current_user: PromptAdmin) -> PromptBlockCatalog:
+async def get_new_agent_prompt_block_catalog(_current_user: PromptAuthor) -> PromptBlockCatalog:
     """The catalog Prompt Builder composes from before an agent exists.
 
     The template's ordered ``prompt_block_ids`` are on ``GET /agents/new-agent-template``.
@@ -416,7 +429,7 @@ async def get_new_agent_prompt_block_catalog(_current_user: PromptAdmin) -> Prom
     response_model=AgentPromptBlocksResponse,
     responses=api_error_responses(403, 404, 409),
 )
-async def get_agent_prompt_blocks(agent_id: AgentIdPath, current_user: PromptAdmin) -> AgentPromptBlocksResponse:
+async def get_agent_prompt_blocks(agent_id: AgentIdPath, current_user: PromptReader) -> AgentPromptBlocksResponse:
     """The agent's ordered composition, its effective blocks, and the catalog both were read against."""
     return await _load_agent_prompt_blocks(agent_id, current_user)
 
@@ -430,7 +443,7 @@ async def get_agent_prompt_blocks(agent_id: AgentIdPath, current_user: PromptAdm
 async def put_agent_prompt_blocks(
     agent_id: AgentIdPath,
     request: AgentPromptBlocksUpdateRequest,
-    current_user: PromptAdmin,
+    current_user: PromptAuthor,
 ) -> AgentPromptBlocksResponse:
     """Publish the whole ordered composition and its block mutations atomically.
 
@@ -452,7 +465,7 @@ async def preview_agent_prompt(
     agent_id: AgentIdPath,
     request: SystemPromptPreviewRequest,
     http_request: Request,
-    current_user: PromptAdmin,
+    current_user: PromptAuthor,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
 ) -> SystemPromptPreviewResponse:
     """The outbound LLM messages for a request to this agent, optionally with a draft composition or definition."""
@@ -478,7 +491,7 @@ async def preview_agent_prompt(
 async def preview_prospective_agent_prompt(
     request: ProspectiveSystemPromptPreviewRequest,
     http_request: Request,
-    current_user: PromptAdmin,
+    current_user: PromptAuthor,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
 ) -> SystemPromptPreviewResponse:
     """Preview a create draft without persisting or borrowing another agent."""
@@ -529,7 +542,13 @@ async def _build_draft_preview_agent(
     """
     db = await get_database()
     preview_tool_ids = definition.tool_ids
-    tool_rows = await ToolService.list_tools_by_ids(preview_tool_ids)
+    tool_rows = [
+        tool
+        for tool in await ToolService.list_tools_by_ids(preview_tool_ids)
+        if principal_can_see_tool(
+            current_user, available=tool.available, is_public=tool.is_public, created_by_user_id=tool.created_by_user_id
+        )
+    ]
     skills = await list_skills(db=db, scope=definition.skill_ids) if definition.skill_ids else []
     artifacts = await list_artifacts(db=db, scope=definition.artifact_type_ids) if definition.artifact_type_ids else []
     requested_tool_ids = set(definition.tool_ids)

@@ -204,6 +204,7 @@ async def import_customer_toolkit(
                 config = _configuration_for_tool(tool_spec)
                 tool_data = await ToolService.create_tool(
                     user_id=principal.user_id,
+                    is_public=True,
                     name=tool_spec.name,
                     description=tool_spec.description,
                     function_code=CUSTOMER_TOOLKIT_EMPTY_FUNCTION_CODE,

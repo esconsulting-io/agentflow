@@ -39,7 +39,7 @@ async def test_reviewed_lab_row_saves_exact_mocks_and_reference_once_without_dis
     isolate_tool_registry()
     tool_registry.register_tool(tool)
     async with db.async_session_factory() as session, session.begin():
-        session.add(ToolModel(id=UUID(str(tool.id)), name=tool.name, source="system"))
+        session.add(ToolModel(is_public=True, id=UUID(str(tool.id)), name=tool.name, source="system"))
     mock = {
         "tool_id": str(tool.id),
         "tool_name": tool.name,

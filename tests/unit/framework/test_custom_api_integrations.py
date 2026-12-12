@@ -61,6 +61,7 @@ def test_persisted_custom_api_operation_hydrates_as_remote_tool_without_credenti
     config = _operation_config()
     runtime = tool_runtime_from_data(
         ToolData(
+            is_public=True,
             id="5fdbb3a8-ddb0-4ca1-a4f6-b066f52bb2ed",
             name="api_orders_get_order",
             description="Get an order",
@@ -163,6 +164,7 @@ async def test_custom_api_runtime_injects_tenant_key_into_fixed_header_and_hides
         description="Get an order",
         api_config=tool_runtime_from_data(
             ToolData(
+                is_public=True,
                 id="5fdbb3a8-ddb0-4ca1-a4f6-b066f52bb2ed",
                 name="api_orders_get_order",
                 description="Get an order",

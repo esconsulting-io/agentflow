@@ -214,7 +214,9 @@ def test_agent_lab_tool_evidence_uses_registered_definition_for_system_tools(mon
             lambda _tool: pytest.fail("system tool rows must not be rehydrated as executable tools"),
         )
 
-        tool = ToolData(id="tool-search", name="search", description=None, function_code=None, source="system")
+        tool = ToolData(
+            is_public=True, id="tool-search", name="search", description=None, function_code=None, source="system"
+        )
 
         assert _agent_lab_tool_definition(tool) == {
             "type": "function",

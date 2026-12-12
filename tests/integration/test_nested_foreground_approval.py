@@ -118,6 +118,7 @@ async def test_nested_approval_restores_child_then_parent_after_worker_and_redis
     async with get_async_session() as session, session.begin():
         session.add(
             ToolModel(
+                is_public=True,
                 id=UUID(str(tool.id)),
                 name=tool.name,
                 description=tool.description,

@@ -93,6 +93,7 @@ async def test_ordinary_root_recovers_only_its_certified_join(
     async with get_async_session() as session, session.begin():
         session.add(
             ToolModel(
+                is_public=True,
                 id=UUID(str(tool.id)),
                 name=tool.name,
                 description=tool.description,
@@ -131,6 +132,7 @@ async def test_ordinary_root_recovers_only_its_certified_join(
         async with get_async_session() as session, session.begin():
             session.add(
                 ToolModel(
+                    is_public=True,
                     id=UUID(str(approved.id)),
                     name=approved.name,
                     description=approved.description,

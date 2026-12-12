@@ -10,7 +10,7 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 
 from app.api_errors import ApiError, api_error_handler
-from app.endpoints import agents, prompt_blocks, prompts
+from app.endpoints import agent_assignment_routes, agents, prompt_blocks, prompts
 from app.middleware.auth0_middleware import get_current_principal, get_current_user
 from framework.plugins.contracts import PluginProviderUnavailableError
 from framework.services.prompt_block_ownership import PromptBlockOwnershipError
@@ -48,7 +48,7 @@ async def test_prompt_ownership_failure_has_safe_http_response(
         get_prompt_block=AsyncMock(return_value=None),
         create_prompt_block=write,
         async_session_factory=session_factory,
-        get_agent=AsyncMock(return_value=SimpleNamespace(name="Guard", is_active=True)),
+        get_agent=AsyncMock(return_value=SimpleNamespace(name="Guard", is_active=True, created_by_user_id=None)),
     )
     monkeypatch.setattr(prompt_blocks, "get_database", AsyncMock(return_value=database))
     monkeypatch.setattr(prompt_blocks, "record_catalog_mutation", followup)
@@ -59,6 +59,7 @@ async def test_prompt_ownership_failure_has_safe_http_response(
         publish_tenant_prompt_config=write,
     )
     monkeypatch.setattr(prompts, "get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr(agent_assignment_routes, "get_database", AsyncMock(return_value=database))
     monkeypatch.setattr(
         prompts,
         "agent_catalog_entry",

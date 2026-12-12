@@ -7,23 +7,38 @@
 
 Resource assignments other than sub-agents change through each type's ``/agents/{agent_id}/<type>`` routes.
 Errors are ``ApiError`` bodies.
+
+Any signed-in user creates agents and becomes their creator (``created_by_user_id``). An agent's creator and tenant
+admins change it: its fields, its assignments and sub-agents, its prompt blocks, and its deletion. Nobody else does.
 """
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from typing import Annotated, Any, Literal, Self, cast
 
 from fastapi import APIRouter, Depends, Query, Request, Response, status
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationInfo, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    StrictBool,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 from pydantic.json_schema import SkipJsonSchema
 
 from app.api_errors import ApiError, api_error_responses
-from app.authorization import TENANT_ADMIN, authorize, scope_or_tenant_admin
+from app.authorization import AGENT_AUTHOR, RESOURCE_ACCESS, authorize
 from app.endpoints.agent_assignment_routes import (
     AgentAssignmentSpec,
     AgentId,
     AgentIdPath,
     agent_assignment_router,
     load_assignment_agent,
+    load_configurable_agent_config,
+    load_visible_agent_config,
+    require_agent_configuration_access,
 )
 from app.endpoints.catalog_scope import bind_catalog_scope
 from app.endpoints.knowledge_bases.authorization import knowledge_base_assignment_authorizer
@@ -61,6 +76,7 @@ from framework.agents.configuration_service import (
 from framework.agents.new_agent_template import NewAgentTemplate, build_new_agent_template
 from framework.database.agent_definition_history import AgentDefinitionRevisionConflict
 from framework.database.connection import get_database
+from framework.database.errors import AgentsNotFoundError
 from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
 from framework.execution.scoped_runtime import (
@@ -69,6 +85,10 @@ from framework.execution.scoped_runtime import (
     runtime_resource_decisions,
 )
 from framework.icons.contracts import IconSelection
+from framework.identity.authorization import (
+    principal_can_administer_agent_resources,
+    principal_can_change_owned_resource,
+)
 from framework.knowledge.retrieval_mode import DEFAULT_RETRIEVAL_MODE, RetrievalMode
 from framework.llm.llm_config import (
     build_llm_config,
@@ -94,7 +114,11 @@ from framework.personalization import (
 )
 from framework.plugins.contracts import PluginProviderUnavailableError
 from framework.prompts.configuration import validate_prompt_block_ids
-from framework.services.agent_catalog_access import AgentCatalogAccessDenied
+from framework.services.agent_catalog_access import (
+    AgentCatalogAccessDenied,
+    AgentNotConfigurable,
+    AgentResourceNotVisible,
+)
 from framework.services.agent_catalog_service import list_agent_catalog
 from framework.services.agent_tool_requirements import RequiredToolError
 from framework.services.prompt_block_ownership import PromptBlockOwnershipError
@@ -104,6 +128,7 @@ from framework.services.tenant_llm_service import (
     get_tenant_llm_service,
     resolved_agent_llm_config,
 )
+from framework.tools.approval_policy import ApprovalWaiverDenied
 from framework.tools.assignment import ToolAssignmentOverrides
 from framework.tools.registry import tool_registry
 from framework.utils.json_types import JsonObject
@@ -112,6 +137,7 @@ router = APIRouter(tags=["agents"])
 
 CurrentUser = Annotated[AuthenticatedPrincipal, Depends(get_current_user)]
 _ADMIN_MESSAGE = "Tenant admin permission required for agent changes."
+_AUTHOR_MESSAGE = "A signed-in user is required to create or change agents."
 
 
 # =============================================================================
@@ -449,13 +475,14 @@ async def _require_admin(current_user: AuthenticatedPrincipal) -> None:
         raise ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.PERMISSION_DENIED, _ADMIN_MESSAGE)
 
 
-async def _require_updater(current_user: AuthenticatedPrincipal, request: AgentUpdateRequest) -> None:
-    """Tenant admins update every field; the agent-identity scope alone updates ``display_name_override``."""
-    if request.model_fields_set - {"expected_revision"} == {"display_name_override"} and principal_has_scope(
-        current_user, AGENT_IDENTITY_WRITE_SCOPE
-    ):
-        return
-    await _require_admin(current_user)
+def _is_identity_update(current_user: AuthenticatedPrincipal, request: AgentUpdateRequest) -> bool:
+    """A user or machine principal with the agent-identity scope alone updates ``display_name_override`` of any
+    agent."""
+    return (
+        request.model_fields_set - {"expected_revision"} == {"display_name_override"}
+        and current_user.principal_kind in {"human", "service"}
+        and principal_has_scope(current_user, AGENT_IDENTITY_WRITE_SCOPE)
+    )
 
 
 async def _require_reader(current_user: AuthenticatedPrincipal, include_unavailable: bool) -> None:
@@ -542,13 +569,13 @@ def _summary_values(
     *,
     parent_ids: list[str],
     names: dict[str, str],
-    is_admin: bool,
+    current_user: AuthenticatedPrincipal,
     model_policy: TenantModelPolicy,
 ) -> dict[str, Any]:
     return {
         **payload,
         "resolved_llm_config": _resolved_llm_config(model_policy, payload["llm_config"]),
-        "editable": is_admin,
+        "editable": principal_can_change_owned_resource(current_user, payload["created_by_user_id"]),
         "default_for_new_agent": False,
         "agents": [
             ResourceAgentRef(id=parent_id, name=names[parent_id]) for parent_id in parent_ids if parent_id in names
@@ -561,7 +588,7 @@ def _summaries(
     parents: dict[str, list[str]],
     agent_ids: list[str],
     *,
-    is_admin: bool,
+    current_user: AuthenticatedPrincipal,
     model_policy: TenantModelPolicy,
 ) -> list[AgentSummary]:
     names = {agent_id: payload["name"] for agent_id, (_entry, payload) in catalog.items()}
@@ -571,7 +598,7 @@ def _summaries(
                 catalog[agent_id][1],
                 parent_ids=parents.get(agent_id, []),
                 names=names,
-                is_admin=is_admin,
+                current_user=current_user,
                 model_policy=model_policy,
             )
         )
@@ -593,13 +620,12 @@ async def _detail(agent_id: str, current_user: AuthenticatedPrincipal) -> AgentD
     entry, payload = catalog[agent_id]
     config = entry.config
     names = {other_id: other_payload["name"] for other_id, (_entry, other_payload) in catalog.items()}
-    is_admin = await _is_admin(current_user)
     return AgentDetail(
         **_summary_values(
             payload,
             parent_ids=parents.get(agent_id, []),
             names=names,
-            is_admin=is_admin,
+            current_user=current_user,
             model_policy=await tenant_model_policy(current_user),
         ),
         revision=config.revision,
@@ -650,7 +676,7 @@ async def list_agents(
         catalog,
         parents,
         agent_ids,
-        is_admin=await _is_admin(current_user),
+        current_user=current_user,
         model_policy=await tenant_model_policy(current_user),
     )
 
@@ -660,16 +686,25 @@ async def list_agents(
     summary="Get the new-agent template",
     response_model=NewAgentTemplateResponse,
     responses=api_error_responses(403),
+    dependencies=[authorize(AGENT_AUTHOR, detail=_AUTHOR_MESSAGE)],
 )
 async def get_new_agent_template(current_user: CurrentUser) -> NewAgentTemplateResponse:
-    await _require_admin(current_user)
-    template = await build_new_agent_template(await get_database())
+    template = await _new_agent_template(current_user)
     return NewAgentTemplateResponse(
         **asdict(template),
         resolved_llm_config=ResolvedLLMConfig.model_validate(
             _resolved_llm_config(await tenant_model_policy(current_user), {})
         ),
     )
+
+
+async def _new_agent_template(current_user: AuthenticatedPrincipal) -> NewAgentTemplate:
+    """The caller's template. A non-admin's new agent has no parents: assigning a sub-agent changes the parent, and the
+    template parents are agents only an admin may change."""
+    template = await build_new_agent_template(await get_database())
+    if principal_can_administer_agent_resources(current_user):
+        return template
+    return replace(template, parent_ids=[])
 
 
 def _template(template: NewAgentTemplate | None) -> NewAgentTemplate:
@@ -700,7 +735,7 @@ async def _mention_type_keys(mention_type_ids: list[str]) -> list[str]:
     status_code=status.HTTP_201_CREATED,
     response_model=AgentDetail,
     responses=api_error_responses(403, 409, 422, 503),
-    dependencies=[authorize(TENANT_ADMIN, detail=_ADMIN_MESSAGE)],
+    dependencies=[authorize(AGENT_AUTHOR, detail=_AUTHOR_MESSAGE)],
 )
 async def create_agent(request: AgentCreateRequest, http_request: Request, current_user: CurrentUser) -> AgentDetail:
     return await _create_agent(request, http_request, current_user)
@@ -715,11 +750,11 @@ async def _create_agent(
     prior_disabled_tool_ids: list[str] | None = None,
     draft_creation: ResourceDraftCreation | None = None,
 ) -> AgentDetail:
-    await _require_admin(current_user)
+    """Create an agent the caller owns. A non-admin's parents must be agents they may change, and its tools and
+    knowledge bases ones they can see."""
     current_user = await bind_catalog_scope(http_request, current_user)
-    db = await get_database()
     template = (
-        await build_new_agent_template(db)
+        await _new_agent_template(current_user)
         if None
         in (
             request.tool_ids,
@@ -782,10 +817,29 @@ async def _create_agent(
             else None,
             authorize_kb_assignment=await knowledge_base_assignment_authorizer(http_request, current_user),
         )
-    except AgentConfigurationTargetMissing as exc:
+    except (AgentConfigurationTargetMissing, AgentsNotFoundError) as exc:
         raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, ErrorCode.AGENT_INVALID, str(exc)) from exc
     except AgentCatalogAccessDenied as exc:
         raise ApiError(403, ErrorCode.PERMISSION_DENIED, str(exc)) from exc
+    except AgentNotConfigurable as exc:
+        raise ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.AGENT_CONFIGURATION_FORBIDDEN, str(exc)) from exc
+    except AgentResourceNotVisible as exc:
+        # A resource the caller cannot see is not found, as on the assignment routes.
+        if exc.tool_ids:
+            raise ApiError(
+                status.HTTP_404_NOT_FOUND,
+                ErrorCode.TOOL_NOT_FOUND,
+                str(exc),
+                {"tool_ids": list[JsonValue](exc.tool_ids)},
+            ) from exc
+        raise ApiError(
+            status.HTTP_404_NOT_FOUND,
+            ErrorCode.KNOWLEDGE_BASE_NOT_FOUND,
+            str(exc),
+            {"knowledge_base_ids": list[JsonValue](exc.knowledge_base_ids)},
+        ) from exc
+    except ApprovalWaiverDenied as exc:
+        raise ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.TOOL_APPROVAL_WAIVER_FORBIDDEN, str(exc)) from exc
     except PromptBlockOwnershipError:
         raise prompt_block_scope_invalid() from None
     except (InvalidToolAssignmentsError, InvalidPromptCompositionError) as exc:
@@ -815,7 +869,8 @@ async def get_agent(agent_id: AgentIdPath, current_user: CurrentUser) -> AgentDe
     summary="Update an agent",
     response_model=AgentDetail,
     responses=api_error_responses(403, 404, 409, 422),
-    dependencies=[authorize(scope_or_tenant_admin(AGENT_IDENTITY_WRITE_SCOPE), detail=_ADMIN_MESSAGE)],
+    # The agent's creator or a tenant admin; the agent-identity scope alone sets display_name_override.
+    dependencies=[authorize(RESOURCE_ACCESS)],
 )
 async def update_agent(agent_id: AgentIdPath, request: AgentUpdateRequest, current_user: CurrentUser) -> AgentDetail:
     return await _update_agent(agent_id, request, current_user)
@@ -829,8 +884,9 @@ async def _update_agent(
     restored_from_revision: int | None = None,
     clear_definition_fields: frozenset[str] = frozenset(),
 ) -> AgentDetail:
-    await _require_updater(current_user, request)
-    agent = await load_assignment_agent(agent_id, current_user)
+    agent = await load_visible_agent_config(agent_id, current_user)
+    if not _is_identity_update(current_user, request):
+        require_agent_configuration_access(current_user, agent)
     if request.available is False and is_main_agent(agent):
         raise ApiError(
             status.HTTP_409_CONFLICT,
@@ -883,16 +939,11 @@ async def _update_agent(
     status_code=status.HTTP_204_NO_CONTENT,
     response_class=Response,
     responses=api_error_responses(403, 404, 409),
-    dependencies=[authorize(TENANT_ADMIN, detail=_ADMIN_MESSAGE)],
+    dependencies=[authorize(AGENT_AUTHOR, detail=_AUTHOR_MESSAGE)],
 )
 async def delete_agent(agent_id: AgentIdPath, current_user: CurrentUser) -> Response:
-    """Tenant admins can delete active, workspace-created agents."""
-    # Kept for the direct (non-HTTP) caller in app.resource_authoring; the route gates via its dependency.
-    await _require_admin(current_user)
-    db = await get_database()
-    config = await db.get_agent(agent_id)
-    if config is None or not config.is_active:
-        raise _not_found(agent_id)
+    """An agent's creator or a tenant admin deletes an active, workspace-created agent."""
+    config = await load_configurable_agent_config(agent_id, current_user)
     if config.is_system_agent:
         raise ApiError(
             status.HTTP_409_CONFLICT,
@@ -925,7 +976,7 @@ async def _list_sub_agents(
         catalog,
         parents,
         child_ids,
-        is_admin=await _is_admin(current_user),
+        current_user=current_user,
         model_policy=await tenant_model_policy(current_user, session=session),
     )
 
@@ -936,7 +987,7 @@ async def _sub_agent_summary(child_id: str, current_user: AuthenticatedPrincipal
         catalog,
         parents,
         [child_id],
-        is_admin=await _is_admin(current_user),
+        current_user=current_user,
         model_policy=await tenant_model_policy(current_user),
     )
     if not summaries:
@@ -989,7 +1040,7 @@ SUB_AGENT_ASSIGNMENTS = AgentAssignmentSpec(
     id_type=AgentId,
     response_model=AgentSummary,
     authorize_read=_require_assignment_reader,
-    write_policy=authorize(TENANT_ADMIN, detail=_ADMIN_MESSAGE),
+    write_policy=authorize(AGENT_AUTHOR, detail=_AUTHOR_MESSAGE),
     list_assigned=_list_sub_agents,
     assign=_assign_sub_agent,
     unassign=_unassign_sub_agent,

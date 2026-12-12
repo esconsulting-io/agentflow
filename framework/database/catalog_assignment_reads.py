@@ -18,16 +18,13 @@ async def lock_artifact_type_row(session: AsyncSession, artifact_type_id: str) -
     )
 
 
-async def active_agent_ids(session: AsyncSession, agent_ids: list[str]) -> set[str]:
-    """The subset of ``agent_ids`` naming active agents."""
-    return set(
-        (
-            await session.execute(
-                text("SELECT id FROM agents WHERE id = ANY(CAST(:ids AS text[])) AND archived_at IS NULL"),
-                {"ids": agent_ids},
-            )
-        ).scalars()
+async def active_agent_creators(session: AsyncSession, agent_ids: list[str]) -> dict[str, str | None]:
+    """``{agent id: created_by_user_id}`` for the active agents among ``agent_ids``; code-defined agents map to None."""
+    rows = await session.execute(
+        text("SELECT id, created_by_user_id FROM agents WHERE id = ANY(CAST(:ids AS text[])) AND archived_at IS NULL"),
+        {"ids": agent_ids},
     )
+    return {row.id: row.created_by_user_id for row in rows}
 
 
 async def agent_tool_assignment_configs(

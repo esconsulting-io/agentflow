@@ -61,6 +61,7 @@ async def credential_stack(monkeypatch, *, pool_size=3):
     )
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     legacy = ToolData(
+        is_public=True,
         id=str(uuid.uuid4()),
         name="legacy_credential_tool",
         description="Fixture tool",
@@ -213,6 +214,7 @@ async def test_current_legacy_workflow_and_source_changes_gate_atomic_tenant_ret
             set_auth_principal(principal)
         credentials.assert_not_awaited()
         new = ToolData(
+            is_public=True,
             id=str(uuid.uuid4()),
             name="new_credential_tool",
             description="New",

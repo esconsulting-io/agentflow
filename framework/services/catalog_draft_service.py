@@ -16,6 +16,7 @@ from framework.database.migration_models import (
 )
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.services.access_control_service import require_conversation_access
+from framework.services.agent_catalog_access import require_configurable_agents
 from framework.services.agent_tool_requirements import ToolGrantChanges
 from framework.services.artifact_review_markers import review_marker_id
 from framework.services.catalog_audit_service import record_catalog_mutation
@@ -121,6 +122,7 @@ async def assign_saved_catalog_draft(
             resource_uuid = UUID(resource_id)
         except ValueError as exc:
             raise CatalogDraftError("The saved draft has an invalid catalog identifier.") from exc
+        await require_configurable_agents(write_session, principal, agent_ids)
         resource = await write_session.get(model, resource_uuid)
         if resource is None or resource.archived_at is not None:
             raise CatalogDraftError("The saved draft's catalog resource no longer exists.")

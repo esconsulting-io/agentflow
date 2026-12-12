@@ -76,11 +76,16 @@ def make_scope_key(
     def _key() -> str:
         from framework.agents.access import (  # noqa: PLC0415  # LAYER-1: cycle via framework.agents.access
             can_access_admin_agents,
+            principal_can_author_agent_resources,
         )
 
         agent_token = get_agent_id() or "_"
         scope = scope_getter()
-        policy_token = f"{_runtime_policy_token()}:admin:{can_access_admin_agents(get_auth_principal())}"
+        principal = get_auth_principal()
+        policy_token = (
+            f"{_runtime_policy_token()}:admin:{can_access_admin_agents(principal)}"
+            f":author:{principal_can_author_agent_resources(principal)}"
+        )
         if extra_scope_getter is None and scope is None:
             return f"agent:{agent_token}:scope:all:policy:{policy_token}"
         scope_token = _scope_token(scope)

@@ -107,6 +107,7 @@ async def test_pre_tool_transcript_failure_prevents_effects_after_one_accepted_m
     async with get_async_session() as session, session.begin():
         session.add(
             ToolModel(
+                is_public=True,
                 id=UUID(str(tool.id)),
                 name=tool.name,
                 description=tool.description,

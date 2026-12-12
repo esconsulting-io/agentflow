@@ -94,6 +94,7 @@ def _toolkit_row(*, archived_at: datetime | None = None, version: int = 1) -> Si
         created_at=None,
         updated_at=None,
         available=True,
+        is_public=True,
         archived_at=archived_at,
         extra_metadata={"module_name": "acme-tools", "version": version},
     )
@@ -174,6 +175,7 @@ async def test_import_customer_toolkit_persists_sandbox_tools(
     async def fake_create_tool(**kwargs):
         created_kwargs.update(kwargs)
         return ToolData(
+            is_public=True,
             id="tool-1",
             name=kwargs["name"],
             description=kwargs["description"],
@@ -223,6 +225,7 @@ async def test_import_customer_toolkit_persists_sandbox_tools(
 def test_tool_runtime_from_data_carries_customer_integration_dependencies() -> None:
     tool = tool_runtime_from_data(
         ToolData(
+            is_public=True,
             id="tool-1",
             name="customer_echo",
             description="Echo",
@@ -273,6 +276,7 @@ async def test_import_customer_toolkit_revives_uninstalled_tool(monkeypatch: pyt
         assert tool_id == "tool-1"
         assert kwargs["description"] == "Echo a value."
         return ToolData(
+            is_public=True,
             id="tool-1",
             name="customer_echo",
             description=kwargs["description"],
@@ -286,6 +290,7 @@ async def test_import_customer_toolkit_revives_uninstalled_tool(monkeypatch: pyt
     async def fake_get_tool(tool_id, *, session=None):
         assert tool_id == "tool-1"
         return ToolData(
+            is_public=True,
             id="tool-1",
             name="customer_echo",
             description="Echo a value.",

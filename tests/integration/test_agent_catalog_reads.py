@@ -59,7 +59,11 @@ async def test_agent_list_is_read_only_bounded_and_observes_revocation(processin
                 for index, agent_id in enumerate(agent_ids)
             ]
         )
-        session.add(ToolModel(id=tool_id, name="catalog_read_tool", description="Catalog fixture", source="custom"))
+        session.add(
+            ToolModel(
+                is_public=True, id=tool_id, name="catalog_read_tool", description="Catalog fixture", source="custom"
+            )
+        )
         session.add(SkillModel(id=skill_id, name="catalog_read_skill", description="Catalog fixture", body="Skill"))
         await session.flush()
         session.add_all([AgentTools(agent_id=agent_id, tool_id=tool_id) for agent_id in agent_ids])
@@ -273,7 +277,9 @@ async def test_agent_list_skips_only_the_agent_with_a_malformed_authority_row(pr
                 Agent(id=broken_id, name="AuthorityBrokenAgent", is_system_agent=False, description="broken"),
             ]
         )
-        session.add(ToolModel(id=tool_id, name="authority_fixture_tool", description="fixture", source="custom"))
+        session.add(
+            ToolModel(is_public=True, id=tool_id, name="authority_fixture_tool", description="fixture", source="custom")
+        )
         await session.flush()
         session.add(AgentTools(agent_id=broken_id, tool_id=tool_id))
         await session.execute(text("UPDATE tools SET configuration = '[]'::jsonb WHERE id = :id"), {"id": tool_id})
@@ -382,9 +388,14 @@ async def test_catalog_counts_follow_exposure_mcp_status_and_fresh_assignment_ch
         session.add(Agent(id=main_id, name="MainAgent", is_system_agent=True))
         session.add_all(
             [
-                ToolModel(id=tool_ids[0], name="catalog_visible_read", description="visible", source="custom"),
-                ToolModel(id=tool_ids[1], name="catalog_hidden_read", description="hidden", source="custom"),
                 ToolModel(
+                    is_public=True, id=tool_ids[0], name="catalog_visible_read", description="visible", source="custom"
+                ),
+                ToolModel(
+                    is_public=True, id=tool_ids[1], name="catalog_hidden_read", description="hidden", source="custom"
+                ),
+                ToolModel(
+                    is_public=True,
                     id=tool_ids[2],
                     name="catalog_remote_read",
                     description="remote",

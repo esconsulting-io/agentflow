@@ -92,6 +92,7 @@ async def test_artifact_review_executes_approval_gated_tool_without_second_promp
         "get_tool_by_name",
         AsyncMock(
             return_value=ToolData(
+                is_public=True,
                 id="tool-1",
                 name="artifact_review_requires_approval",
                 description="Approval-gated test tool.",
@@ -164,6 +165,7 @@ async def test_artifact_review_closes_tool_stream_before_return(
         "get_tool_by_name",
         AsyncMock(
             return_value=ToolData(
+                is_public=True,
                 id="tool-1",
                 name="artifact_review_requires_approval",
                 description="Approval-gated test tool.",
@@ -243,6 +245,7 @@ async def test_artifact_review_rejects_malformed_error_events(
         "get_tool_by_name",
         AsyncMock(
             return_value=ToolData(
+                is_public=True,
                 id="tool-1",
                 name="artifact_review_requires_approval",
                 description="Malformed error event test.",
@@ -288,6 +291,7 @@ async def test_artifact_review_preserves_tool_error_type(monkeypatch: pytest.Mon
         "get_tool_by_name",
         AsyncMock(
             return_value=ToolData(
+                is_public=True,
                 id="tool-2",
                 name="artifact_review_validation_error",
                 description="Artifact review validation test tool.",
@@ -366,6 +370,7 @@ async def test_artifact_review_rejects_lease_shorter_than_tool_budget(
         "get_tool_by_name",
         AsyncMock(
             return_value=ToolData(
+                is_public=True,
                 id="tool-1",
                 name="artifact_review_requires_approval",
                 description="Approval-gated test tool.",

@@ -10,7 +10,7 @@ from sqlalchemy import select
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.database.connection import get_database
 from framework.database.migration_models import ArtifactInstance, ConversationPart
-from framework.identity.authorization import principal_is_tenant_admin
+from framework.identity.authorization import principal_can_author_agent_resources
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.security.redaction import is_sensitive_key, redact_known_secrets, redact_text, redact_value
 from framework.services.catalog_draft_service import CatalogDraftError, lock_catalog_draft, require_catalog_draft
@@ -114,8 +114,8 @@ async def execute_preview(
     The claim commits before the sandbox runs, so a concurrent request sees the running preview, and the result
     commits in a second transaction. Each transaction is its own helper.
     """
-    if not principal_is_tenant_admin(principal):
-        raise PermissionError("Tenant admin permission is required to preview tool code")
+    if not principal_can_author_agent_resources(principal):
+        raise PermissionError("A signed-in user is required to preview tool code")
     request_hash = canonical_json_hash(
         {
             "permission_review_fingerprint": permission_review_fingerprint,

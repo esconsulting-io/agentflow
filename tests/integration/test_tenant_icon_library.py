@@ -151,7 +151,9 @@ async def test_each_catalog_owns_a_deletion_protecting_reference(processing_tena
         session.add(IconAsset(id=asset_id, name="Used", png=content.getvalue()))
     resource_id = uuid4()
     if resource == "tool":
-        row = ToolModel(id=resource_id, name="icon_tool", source="custom", configuration={"icon": str(asset_id)})
+        row = ToolModel(
+            is_public=True, id=resource_id, name="icon_tool", source="custom", configuration={"icon": str(asset_id)}
+        )
     elif resource == "kb":
         row = KnowledgeBaseModel(id=resource_id, name="Icon KB", config={"icon": str(asset_id)})
     elif resource == "artifact":
@@ -195,7 +197,9 @@ async def test_saved_history_retains_pixels_after_current_selection_changes(proc
         if history == "agent":
             owner = Agent(id=str(owner_id), name="HistoricalAgent", icon="crew-lead")
         elif history == "tool":
-            owner = ToolModel(id=owner_id, name="historical_tool", source="custom", configuration={"icon": "crew-act"})
+            owner = ToolModel(
+                is_public=True, id=owner_id, name="historical_tool", source="custom", configuration={"icon": "crew-act"}
+            )
         else:
             owner = Conversation(id=str(owner_id), origin_type="agent_chat")
         session.add(owner)

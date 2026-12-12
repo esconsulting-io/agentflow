@@ -12,7 +12,7 @@ from uuid import UUID
 from fastapi import APIRouter, Request, status
 
 from app.api_errors import ApiError
-from app.authorization import TENANT_ADMIN, authorize
+from app.authorization import AGENT_AUTHOR, authorize
 from app.endpoints.agent_assignment_routes import AgentAssignmentSpec, agent_assignment_router
 from app.endpoints.knowledge_bases.api_errors import require_knowledge_base_admin
 from app.endpoints.knowledge_bases.authorization import (
@@ -40,7 +40,8 @@ from framework.services.catalog_agent_associations import AgentRef
 from framework.services.knowledge_base_scope_service import knowledge_base_scope_allows
 
 _AGENT_KB_ADMIN_DETAIL = "Tenant admin permission required to manage agent knowledge base assignments."
-KNOWLEDGE_BASE_ASSIGNMENT_WRITE_GATE = authorize(TENANT_ADMIN, detail=_AGENT_KB_ADMIN_DETAIL)
+_AGENT_KB_AUTHOR_DETAIL = "A signed-in user is required to change an agent's knowledge bases."
+KNOWLEDGE_BASE_ASSIGNMENT_WRITE_GATE = authorize(AGENT_AUTHOR, detail=_AGENT_KB_AUTHOR_DETAIL)
 
 
 async def _authorize_assignment_read(current_user: AuthenticatedPrincipal, include_unavailable: bool) -> None:
@@ -113,7 +114,7 @@ async def _assign_knowledge_base(
     agent: AgentRef, knowledge_base_id: UUID, current_user: AuthenticatedPrincipal, *, request: Request
 ) -> KnowledgeBaseSummary:
     kb_id = str(knowledge_base_id)
-    kb = await get_authorized_kb_from_database(kb_id, current_user, request=request, write=True)
+    kb = await get_authorized_kb_from_database(kb_id, current_user, request=request, management=True)
     authorize_kb_assignment = await knowledge_base_assignment_authorizer(request, current_user)
     if not kb.available:
         raise ApiError(
@@ -142,7 +143,7 @@ async def _unassign_knowledge_base(
     agent: AgentRef, knowledge_base_id: UUID, current_user: AuthenticatedPrincipal, *, request: Request
 ) -> None:
     kb_id = str(knowledge_base_id)
-    await get_authorized_kb_from_database(kb_id, current_user, request=request, write=True)
+    await get_authorized_kb_from_database(kb_id, current_user, request=request, management=True)
     try:
         removed = await (await get_database()).unassign_knowledge_base(agent.id, kb_id)
     except RequiredResourceError as exc:

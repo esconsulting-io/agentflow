@@ -28,6 +28,7 @@ from framework.database.migration_models import Agent, ArtifactModel, KnowledgeB
 from framework.database.proposed_assignments import proposed_setup_scope
 from framework.exceptions import ToolError
 from framework.extensions.registry import extension_registry
+from framework.identity.authorization import AGENT_CONFIGURATION_DENIED_MESSAGE, principal_can_change_owned_resource
 from framework.llm.llm_config import (
     apply_llm_config_update,
     validate_llm_config_update,
@@ -43,7 +44,9 @@ from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
 from framework.prompts.configuration import validate_prompt_block_ids
 from framework.security.redaction import redact_text
 from framework.services.admin_audit_log_service import record_audit_event
+from framework.services.agent_catalog_access import AgentResourceNotVisible, require_agent_resource_visibility
 from framework.services.agent_resource_tool_requirements import (
+    PrivateToolAssignmentError,
     lock_catalog_resource_assignments,
 )
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
@@ -552,6 +555,30 @@ async def _prompt_role(agent: AgentConfig, block_ids: list[str]) -> str | None:
     return role
 
 
+async def _require_visible_resources(
+    db: PostgreSQLDatabase, raw_resources: dict[str, list[str]], *, session: AsyncSession | None = None
+) -> None:
+    """A tenant admin assigns any resource; the agent's creator assigns only the tools and knowledge bases they see.
+
+    It runs before the approval request and again in the transaction that writes the assignments.
+    """
+    if get_is_tenant_admin():
+        return
+    principal = get_auth_principal()
+    if principal is None:
+        raise _error("edit_settings requires an authenticated user.", "AUTHENTICATION_REQUIRED")
+    try:
+        async with session_scope(db, session) as scoped:
+            await require_agent_resource_visibility(
+                scoped,
+                principal,
+                tool_ids=raw_resources.get("tool_ids", []),
+                knowledge_base_ids=raw_resources.get("kb_ids", []),
+            )
+    except AgentResourceNotVisible as exc:
+        raise _error(str(exc), "RESOURCE_NOT_FOUND") from exc
+
+
 async def _check_agent_edit(agent_id: str, changes: list[EditSettingChange]) -> _AgentEdit:
     try:
         db = await get_database()
@@ -563,6 +590,10 @@ async def _check_agent_edit(agent_id: str, changes: list[EditSettingChange]) -> 
             or not agent_is_accessible(agent.name, get_auth_principal())
         ):
             raise _error("Agent not found or unavailable.", "AGENT_NOT_FOUND")
+        if not (
+            get_is_tenant_admin() or principal_can_change_owned_resource(get_auth_principal(), agent.created_by_user_id)
+        ):
+            raise _error(AGENT_CONFIGURATION_DENIED_MESSAGE, "PERMISSION_DENIED")
         paths = [change.path for change in changes]
         if paths == ["prompts.blockIds"]:
             role = await _prompt_role(agent, _string_list(changes[0].value))
@@ -572,6 +603,7 @@ async def _check_agent_edit(agent_id: str, changes: list[EditSettingChange]) -> 
         if agent.is_system_agent and not is_main_agent(agent):
             raise _error("Cannot edit this system agent setting.", "SYSTEM_AGENT_SETTING_LOCKED")
         updates, raw_resources = _agent_updates(agent, changes)
+        await _require_visible_resources(db, raw_resources)
         authorize_kb_assignment = await runtime_knowledge_base_assignment_authorizer()
         resources = await _validate_resource_updates(
             db,
@@ -619,8 +651,6 @@ async def _check_edit(
                 "TENANT_SETTINGS_SHARED",
             )
         return None
-    if not get_is_tenant_admin():
-        raise _error("Tenant admin permission is required to edit agent settings.", "PERMISSION_DENIED")
     resolved_agent_id = agent_id or runtime.identity.agent_id
     if resolved_agent_id is None:
         raise _error("agent scope requires agent_id when no executing agent ID is available.", "INVALID_ARGUMENTS")
@@ -786,6 +816,7 @@ async def _update_agent_settings(
                         "Agent resources changed while approval was pending. Request a new preview and approval.",
                         "APPROVAL_SCOPE_CHANGED",
                     )
+            await _require_visible_resources(db, edit.raw_resources, session=session)
             if "kb_ids" in validated_resources:
                 validated_resources["kb_ids"] = await validate_knowledge_base_ids(
                     db,
@@ -841,6 +872,8 @@ async def _update_agent_settings(
         )
     except ToolError:
         raise
+    except PrivateToolAssignmentError as exc:
+        raise _error(str(exc), "TOOL_PRIVATE_TO_CREATOR") from exc
     except PromptConfigRevisionConflict as exc:
         raise _error(
             f"Prompt configuration changed; read prompts.revision again (current revision: {exc.current_revision}).",
@@ -858,7 +891,8 @@ async def _update_agent_settings(
     description=(
         "Update exact current-user or active-agent settings paths after the user approves the change. Call "
         "read_settings first to learn paths and current values. User scope updates the authenticated user's "
-        "application preferences. Agent scope needs tenant admin permission and defaults to the executing agent "
+        "application preferences. Agent scope changes an agent the user created (any agent for a tenant admin) and "
+        "defaults to the executing agent "
         "unless agent_id is provided. prompts.blockIds must be the only change and requires the current "
         f"prompts.revision as expected_revision. appearance.chatBackgroundCss must be {CHAT_BACKGROUND_CSS_FORMAT}, or "
         "an empty string to reset it; image URLs and url() backgrounds are rejected. Returns {mode, scope, values: "

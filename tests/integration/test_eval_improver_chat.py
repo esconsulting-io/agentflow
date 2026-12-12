@@ -828,7 +828,13 @@ async def test_launches_labeled_candidate_overrides_and_applies_the_winner_in_pl
     deployed_tool = str(uuid4())
     async with get_async_session() as session:
         session.add(
-            ToolModel(id=deployed_tool, name="default_" + deployed_tool[:8], description="New", source="system")
+            ToolModel(
+                is_public=True,
+                id=deployed_tool,
+                name="default_" + deployed_tool[:8],
+                description="New",
+                source="system",
+            )
         )
         await session.flush()
         session.add(AgentTools(agent_id=agent_id, tool_id=deployed_tool, config={}, assignment_source="system_default"))

@@ -514,6 +514,7 @@ async def test_mcp_tool_preserves_underscore_fields_through_native_events_withou
     }
     arguments = {"_confirm": False, "payload": {"_value": 7}, "extra": "preserve"}
     persisted = ToolData(
+        is_public=True,
         id=str(uuid.uuid4()),
         name="mcp_retail_demo__confirm",
         description="This tool requires user approval before execution.",
@@ -834,6 +835,7 @@ async def test_tool_service_create_mcp_tool_persists_exact_initial_availability(
 @pytest.mark.protected_behavior("security-0417")
 def test_tool_service_mcp_hydration_rejects_non_boolean_require_approval() -> None:
     tool_data = ToolData(
+        is_public=True,
         id=str(uuid.uuid4()),
         name="mcp_retail_demo_return_policy",
         description="Return policy",

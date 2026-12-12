@@ -1254,7 +1254,7 @@ export const previewProspectiveAgentPromptApiV1AgentsPreviewPost = <ThrowOnError
 /**
  * Delete an agent
  *
- * Tenant admins can delete active, workspace-created agents.
+ * An agent's creator or a tenant admin deletes an active, workspace-created agent.
  */
 export const deleteAgentApiV1AgentsAgentIdDelete = <ThrowOnError extends boolean = false>(options: Options<DeleteAgentApiV1AgentsAgentIdDeleteData, ThrowOnError>): RequestResult<DeleteAgentApiV1AgentsAgentIdDeleteResponses, DeleteAgentApiV1AgentsAgentIdDeleteErrors, ThrowOnError> => (options.client ?? client).delete<DeleteAgentApiV1AgentsAgentIdDeleteResponses, DeleteAgentApiV1AgentsAgentIdDeleteErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
@@ -6388,6 +6388,8 @@ export const getTenantProvisioningStatusApiV1TenantsTenantProvisioningStatusGet 
 
 /**
  * List the system values a tool argument can be bound to
+ *
+ * Any tool author reads the catalog; binding an argument to a value remains a tenant-admin setting.
  */
 export const listToolSystemValuesApiV1ToolSystemValuesGet = <ThrowOnError extends boolean = false>(options?: Options<ListToolSystemValuesApiV1ToolSystemValuesGetData, ThrowOnError>): RequestResult<ListToolSystemValuesApiV1ToolSystemValuesGetResponses, ListToolSystemValuesApiV1ToolSystemValuesGetErrors, ThrowOnError> => (options?.client ?? client).get<ListToolSystemValuesApiV1ToolSystemValuesGetResponses, ListToolSystemValuesApiV1ToolSystemValuesGetErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
@@ -6460,6 +6462,8 @@ export const exportToolkitApiV1ToolkitsModuleNameExportGet = <ThrowOnError exten
 
 /**
  * List tools
+ *
+ * The tools the caller can see: shared tools, plus a signed-in user's own private tools; admins see all.
  */
 export const listCatalogToolsApiV1ToolsGet = <ThrowOnError extends boolean = false>(options?: Options<ListCatalogToolsApiV1ToolsGetData, ThrowOnError>): RequestResult<ListCatalogToolsApiV1ToolsGetResponses, ListCatalogToolsApiV1ToolsGetErrors, ThrowOnError> => (options?.client ?? client).get<ListCatalogToolsApiV1ToolsGetResponses, ListCatalogToolsApiV1ToolsGetErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
@@ -6533,7 +6537,7 @@ export const validateToolDraftApiV1ToolsValidatePost = <ThrowOnError extends boo
 /**
  * Delete a custom tool
  *
- * Tenant admins can delete unassigned custom tools.
+ * A custom tool's creator or a tenant admin deletes it once it is unassigned.
  */
 export const deleteToolApiV1ToolsToolIdDelete = <ThrowOnError extends boolean = false>(options: Options<DeleteToolApiV1ToolsToolIdDeleteData, ThrowOnError>): RequestResult<DeleteToolApiV1ToolsToolIdDeleteResponses, DeleteToolApiV1ToolsToolIdDeleteErrors, ThrowOnError> => (options.client ?? client).delete<DeleteToolApiV1ToolsToolIdDeleteResponses, DeleteToolApiV1ToolsToolIdDeleteErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
@@ -6553,7 +6557,8 @@ export const getToolDetailApiV1ToolsToolIdGet = <ThrowOnError extends boolean = 
 /**
  * Update a tool
  *
- * Atomically update workspace availability, approval and argument settings, and authored custom definitions.
+ * Atomically update workspace availability and sharing, approval and argument settings (tenant admins), and an
+ * authored custom definition (its creator or a tenant admin).
  */
 export const updateToolApiV1ToolsToolIdPatch = <ThrowOnError extends boolean = false>(options: Options<UpdateToolApiV1ToolsToolIdPatchData, ThrowOnError>): RequestResult<UpdateToolApiV1ToolsToolIdPatchResponses, UpdateToolApiV1ToolsToolIdPatchErrors, ThrowOnError> => (options.client ?? client).patch<UpdateToolApiV1ToolsToolIdPatchResponses, UpdateToolApiV1ToolsToolIdPatchErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
@@ -6568,7 +6573,7 @@ export const updateToolApiV1ToolsToolIdPatch = <ThrowOnError extends boolean = f
 /**
  * Export a custom tool definition
  *
- * Export authored source under the tool-author permission, without destination grants or review receipts.
+ * Export authored source for the tool's creator or an admin, without destination grants or review receipts.
  */
 export const exportToolApiV1ToolsToolIdExportGet = <ThrowOnError extends boolean = false>(options: Options<ExportToolApiV1ToolsToolIdExportGetData, ThrowOnError>): RequestResult<ExportToolApiV1ToolsToolIdExportGetResponses, ExportToolApiV1ToolsToolIdExportGetErrors, ThrowOnError> => (options.client ?? client).get<ExportToolApiV1ToolsToolIdExportGetResponses, ExportToolApiV1ToolsToolIdExportGetErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],

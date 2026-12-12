@@ -9379,6 +9379,11 @@ class ToolUpdateRequest(BaseModel):
     integration_dependencies: list[dict[str, Any]] | None = Field(
         None, title='Integration Dependencies'
     )
+    is_public: bool | None = Field(
+        None,
+        description='Share the tool with the workspace (true) or make it private to its creator.',
+        title='Is Public',
+    )
     llm_usage: dict[str, Any] | None = Field(None, title='Llm Usage')
     locked_arguments: dict[str, Any] | None = Field(
         None,
@@ -23139,6 +23144,11 @@ class ToolSummary(BaseModel):
     integration_dependencies: list[dict[str, JsonValue | None]] = Field(
         ..., title='Integration Dependencies'
     )
+    is_public: bool = Field(
+        ...,
+        description='Shared with the workspace; a private tool is seen and assigned only by its creator and admins.',
+        title='Is Public',
+    )
     kind: Kind23 = Field(
         ...,
         description='Lifecycle owner: bundled code, an MCP server, a toolkit, or a custom tool.',
@@ -23398,6 +23408,11 @@ class AgentToolSummary(BaseModel):
     integration_dependencies: list[dict[str, JsonValue | None]] = Field(
         ..., title='Integration Dependencies'
     )
+    is_public: bool = Field(
+        ...,
+        description='Shared with the workspace; a private tool is seen and assigned only by its creator and admins.',
+        title='Is Public',
+    )
     kind: Kind5 = Field(
         ...,
         description='Lifecycle owner: bundled code, an MCP server, a toolkit, or a custom tool.',
@@ -23598,6 +23613,11 @@ class ToolDetail(BaseModel):
     )
     integration_dependencies: list[dict[str, JsonValue | None]] = Field(
         ..., title='Integration Dependencies'
+    )
+    is_public: bool = Field(
+        ...,
+        description='Shared with the workspace; a private tool is seen and assigned only by its creator and admins.',
+        title='Is Public',
     )
     kind: Kind23 = Field(
         ...,

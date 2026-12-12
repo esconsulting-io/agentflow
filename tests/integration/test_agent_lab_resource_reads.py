@@ -91,6 +91,7 @@ async def test_lab_resources_preserve_hidden_assignments_and_only_offer_availabl
         session.add_all(
             [
                 ToolModel(
+                    is_public=True,
                     id=ident,
                     name=str(ident),
                     source="custom",
@@ -274,7 +275,7 @@ async def test_lab_promotion_preserves_source_owned_prompts_and_runtime_resource
             session.add(
                 Agent(id=source_id, name=f"LabCloneSource{suffix}", is_system_agent=False, llm_config=source_llm_config)
             )
-            session.add(ToolModel(id=hidden_tool, name=f"hidden_clone_{suffix}", source="custom"))
+            session.add(ToolModel(is_public=True, id=hidden_tool, name=f"hidden_clone_{suffix}", source="custom"))
             for index, ident in enumerate(skill_ids):
                 session.add(
                     SkillModel(

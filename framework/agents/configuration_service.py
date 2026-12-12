@@ -54,7 +54,11 @@ from framework.prompts.catalog import (
 )
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
 from framework.prompts.errors import PromptBlockContractError
-from framework.services.agent_catalog_access import require_agent_catalog_read_access
+from framework.services.agent_catalog_access import (
+    require_agent_catalog_read_access,
+    require_agent_resource_visibility,
+    require_configurable_agents,
+)
 from framework.services.agent_resource_tool_requirements import (
     InvalidToolAssignmentsError,
     lock_catalog_resource_assignments,
@@ -73,6 +77,7 @@ from framework.services.prompt_config_service import (
     require_prompt_cache_tenant_name,
 )
 from framework.services.resource_drafts import ResourceDraftCreation
+from framework.tools.approval_policy import require_approval_overrides_within_policy
 from framework.tools.assignment import USER_ASSIGNMENT_SOURCE, ToolAssignmentOverrides
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
@@ -735,6 +740,24 @@ class AgentConfigurationService:
             if audit_principal is not None:
                 await require_agent_catalog_read_access(
                     session, audit_principal, skill_ids=validated_skill_ids, artifact_type_ids=validated_artifact_ids
+                )
+                await require_agent_resource_visibility(
+                    session,
+                    audit_principal,
+                    tool_ids=[*selected_tool_ids, *prior_disabled],
+                    knowledge_base_ids=validated_kb_ids,
+                )
+                await require_configurable_agents(session, audit_principal, parent_ids)
+                await require_approval_overrides_within_policy(
+                    session,
+                    audit_principal,
+                    {
+                        **(validated_tool_approval_overrides or {}),
+                        **{
+                            tool_id: ToolAssignmentOverrides.model_validate(value).require_approval
+                            for tool_id, value in (tool_assignment_overrides or {}).items()
+                        },
+                    },
                 )
             if source_agent is not None:
                 await _require_unchanged_clone_source(

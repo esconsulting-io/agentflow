@@ -8,6 +8,7 @@ from sqlalchemy import RowMapping, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.agents.configuration_errors import AgentConfigurationConflict
+from framework.domain_errors import DomainOperationError
 from framework.services.execution_locks import acquire_locks, agent_lock_key
 from framework.services.knowledge_base_assignments import (
     KnowledgeBaseAssignmentAuthorizer,
@@ -48,6 +49,56 @@ _CATALOG_RESOURCES_BY_NAME_SQL: dict[Literal["skill", "artifact"], str] = {
 
 class InvalidToolAssignmentsError(ValueError):
     """Raised when a requested tool assignment is invalid."""
+
+
+class PrivateToolAssignmentError(DomainOperationError):
+    """A private tool was assigned to an agent its creator did not create."""
+
+    def __init__(self, tool_ids: list[str]) -> None:
+        self.tool_ids = tool_ids
+        super().__init__(
+            "conflict",
+            f"Tools {', '.join(tool_ids)} are private to their creator and go only on agents they created; a tenant "
+            "admin shares a tool with the workspace before it is assigned to anyone else's agent.",
+        )
+
+
+async def require_private_tools_stay_with_their_creator(
+    session: AsyncSession, grants: Collection[tuple[str, str]]
+) -> None:
+    """A private tool is granted only to agents its creator created, whoever or whatever grants it.
+
+    ``grants`` are ``(agent_id, tool_id)`` pairs. Share-locks the tool rows, so an un-share either waits for this
+    transaction's grants or commits first and is seen here.
+    """
+    if not grants:
+        return
+    tools = (
+        await session.execute(
+            text(
+                "SELECT id::text AS id, created_by_user_id FROM tools "
+                "WHERE id = ANY(CAST(:ids AS uuid[])) AND NOT is_public ORDER BY id FOR SHARE"
+            ),
+            {"ids": sorted({tool_id for _, tool_id in grants})},
+        )
+    ).all()
+    if not tools:
+        return
+    creator_of_tool = {tool.id: tool.created_by_user_id for tool in tools}
+    agents = await session.execute(
+        text("SELECT id, created_by_user_id FROM agents WHERE id = ANY(CAST(:ids AS text[]))"),
+        {"ids": sorted({agent_id for agent_id, tool_id in grants if tool_id in creator_of_tool})},
+    )
+    creator_of_agent = {agent.id: agent.created_by_user_id for agent in agents}
+    if stranded := sorted(
+        {
+            tool_id
+            for agent_id, tool_id in grants
+            if tool_id in creator_of_tool
+            and (creator_of_tool[tool_id] is None or creator_of_agent.get(agent_id) != creator_of_tool[tool_id])
+        }
+    ):
+        raise PrivateToolAssignmentError(stranded)
 
 
 def validate_tool_assignment_ids(tool_ids: list[str]) -> list[str]:

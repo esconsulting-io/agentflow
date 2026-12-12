@@ -1418,6 +1418,7 @@
     "icon:keyword_only",
     "label:keyword_only?",
     "admin_only:keyword_only?",
+    "authors_only:keyword_only?",
     "tenant_configurable_llm:keyword_only?",
     "voice:keyword_only?",
     "style:keyword_only?",
@@ -1461,6 +1462,7 @@
     "require_approval:keyword_only?",
     "evictable:keyword_only?",
     "admin_only:keyword_only?",
+    "authors_only:keyword_only?",
     "progress_updates:keyword_only?"
    ]
   },

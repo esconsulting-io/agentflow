@@ -468,6 +468,31 @@ async def test_a_setup_the_agent_could_not_be_saved_with_is_refused(lab) -> None
     assert (refused.status_code, refused.json()["code"]) == (404, "knowledge_base_not_found"), refused.text
 
 
+async def test_a_setup_cannot_put_another_creators_private_tool_on_the_agent(lab) -> None:
+    """Fails when a candidate runs, or the launch reports anything but a validation error naming the tool, with a
+    private tool its creator did not create the agent for."""
+    tool = await ToolService.create_tool(
+        is_public=False,
+        user_id=f"auth0|private-tool-{uuid4().hex[:8]}",
+        name=f"private_candidate_{uuid4().hex[:10]}",
+        description="Private to its creator",
+        function_code="export function run() { return 0; }",
+        auth="service",
+        sandbox_mode="sugarbun",
+        export_name="run",
+        param_names=[],
+        args_schema={"type": "object", "properties": {}, "additionalProperties": False},
+    )
+    try:
+        refused = await lab.client.post(
+            "/api/v1/evals/runs/preflight", json=await lab.body({"tools": {"add": [tool.id]}})
+        )
+        assert (refused.status_code, refused.json()["code"]) == (422, "eval_candidate_settings_invalid"), refused.text
+        assert tool.id in refused.json()["message"] and "private" in refused.json()["message"]
+    finally:
+        await _rows("DELETE FROM tools WHERE id = CAST(:id AS uuid)", id=tool.id)
+
+
 async def test_a_setup_takes_the_permission_saving_it_takes(lab, policy_kb) -> None:
     """Whoever may save a change to the agent may test it, and whoever may not gets the save route's refusal."""
     calculator, loader = await _tool_ids("calculator", "load_skill")
@@ -488,7 +513,13 @@ async def test_a_setup_takes_the_permission_saving_it_takes(lab, policy_kb) -> N
         ({"tools": {"add": [calculator]}}, lab.client.put(f"{agent}/tools/{calculator}")),
         ({"tools": {"remove": [loader]}}, lab.client.delete(f"{agent}/tools/{loader}")),
         ({"knowledge_bases": {"remove": [policy_kb.id]}}, lab.client.delete(f"{agent}/knowledge-bases/{policy_kb.id}")),
-        ({"prompt_blocks": {"add": [block]}}, lab.client.put(f"{agent}/prompt-blocks", json={"block_ids": [block]})),
+        (
+            {"prompt_blocks": {"add": [block]}},
+            lab.client.put(
+                f"{agent}/prompt-blocks",
+                json={"prompt_block_ids": [block], "expected_revision": 1, "expected_catalog_revision": "0" * 64},
+            ),
+        ),
     ):
         refused_save = await save
         denied = await lab.client.post("/api/v1/evals/runs/preflight", json=await lab.body(change))
@@ -581,7 +612,7 @@ async def test_running_again_resolves_the_setup_for_the_agent_and_launcher_now(l
         tool=calculator,
     )
     denied = await lab.client.post("/api/v1/evals/runs", json=again, headers={"Idempotency-Key": uuid4().hex})
-    assert (denied.status_code, denied.json()["code"]) == (403, "permission_denied"), denied.text
+    assert (denied.status_code, denied.json()["code"]) == (403, "agent_configuration_forbidden"), denied.text
 
 
 def _run_again(lab: _Lab, source: dict[str, Any]) -> dict[str, Any]:
@@ -693,7 +724,7 @@ async def test_a_rerun_takes_what_launching_the_candidate_takes(lab) -> None:
     _act_as(lab, authenticated_principal_fixture(user_id=admin.user_id, tenant_name=get_current_tenant()))
     for path in reruns:
         denied = await _rerun(lab, path, acknowledged)
-        assert (denied.status_code, denied.json()["code"]) == (403, "permission_denied"), denied.text
+        assert (denied.status_code, denied.json()["code"]) == (403, "agent_configuration_forbidden"), denied.text
     _act_as(lab, admin)
     for path in reruns:
         unacknowledged = await _rerun(lab, path, None)

@@ -141,6 +141,7 @@ async def _dispatch(monkeypatch, tenant, *, with_evidence=False):
     async with database.async_session_factory() as session:
         session.add(
             ToolModel(
+                is_public=True,
                 id=UUID(str(tool.id)),
                 name=tool.name,
                 source="system",

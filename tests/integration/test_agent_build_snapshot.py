@@ -37,7 +37,12 @@ async def test_execution_graph_uses_one_read_phase_and_preserves_live_policy(pro
         )
         session.add(
             ToolModel(
-                id=tool_id, name=name, description="Fixture", source="system", configuration={"require_approval": True}
+                is_public=True,
+                id=tool_id,
+                name=name,
+                description="Fixture",
+                source="system",
+                configuration={"require_approval": True},
             )
         )
         await session.flush()
@@ -345,7 +350,11 @@ async def test_snapshot_copy_is_avoided_for_a_single_owner_and_overlapping_owner
     tool_name = f"ownership_tool_{uuid4().hex}"
     async with db.async_session_factory() as session:
         session.add(Agent(id=root_id, name=f"Ownership{uuid4().hex}", is_system_agent=False))
-        session.add(ToolModel(id=tool_id, name=tool_name, source="custom", configuration={"nested": {"value": 1}}))
+        session.add(
+            ToolModel(
+                is_public=True, id=tool_id, name=tool_name, source="custom", configuration={"nested": {"value": 1}}
+            )
+        )
         await session.flush()
         session.add(AgentTools(agent_id=root_id, tool_id=tool_id, config={"nested": {"value": 2}}))
         await session.commit()
@@ -415,7 +424,9 @@ async def test_malformed_rows_under_an_integration_gated_child_do_not_fail_the_r
                 Agent(id=root, name=f"Root{uuid4().hex[:6]}", is_system_agent=False),
                 Agent(id=child, name=f"Gated{uuid4().hex[:6]}", is_system_agent=False),
                 Agent(id=grandchild, name=f"Leaf{uuid4().hex[:6]}", is_system_agent=False),
-                ToolModel(id=tool_id, name=f"gated_tool_{uuid4().hex}", description="Fixture", source="custom"),
+                ToolModel(
+                    is_public=True, id=tool_id, name=f"gated_tool_{uuid4().hex}", description="Fixture", source="custom"
+                ),
             ]
         )
         await session.flush()

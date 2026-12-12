@@ -43,6 +43,7 @@ _TOOLKIT_FORM_DEPENDENCIES = [
 
 async def _create_tool(dependencies: list[dict[str, object]]) -> str:
     tool = await ToolService.create_tool(
+        is_public=True,
         user_id=_OWNER,
         name=f"openweather_removal_{uuid.uuid4().hex[:12]}",
         description="Stored tool naming OpenWeather.",

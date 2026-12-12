@@ -101,6 +101,7 @@ async def test_descendant_resource_edits_stop_continuation_without_operational_c
                 "args_schema": {"type": "object", "properties": {"token": {"type": "string", "minLength": 1}}},
             }
             tool = ToolModel(
+                is_public=True,
                 id=tool_id,
                 name=uuid4().hex,
                 source="custom",

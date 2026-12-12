@@ -49,6 +49,7 @@ _SUMMARY_FIELDS = {
     "source",
     "kind",
     "available",
+    "is_public",
     "editable",
     "default_for_new_agent",
     "agents",
@@ -551,11 +552,15 @@ async def test_delete_archives_an_unassigned_custom_tool_and_frees_its_name(
         await tool_contract_client.delete(f"/api/v1/agents/{tool_contract_agent}/tools/{created['id']}")
     ).status_code == 204
 
-    # The original author's current tenant role controls deletion after demotion.
-    act_as(creator)
-    denied_creator = await tool_contract_client.delete(f"/api/v1/tools/{created['id']}")
-    assert denied_creator.status_code == 403, denied_creator.text
-    assert denied_creator.json()["code"] == "permission_denied"
+    # An admin's tool is shared with the workspace, so only a tenant admin deletes it, even its creator once demoted.
+    for member in (_principal("auth0|tools-other-member"), creator):
+        act_as(member)
+        denied = await tool_contract_client.delete(f"/api/v1/tools/{created['id']}")
+        assert (denied.status_code, denied.json()["message"]) == (
+            403,
+            "Only a tenant admin can change a tool shared with the workspace; its creator changes it only while it is "
+            "private.",
+        )
 
     act_as(elevated)
     assert (await tool_contract_client.delete(f"/api/v1/tools/{created['id']}")).status_code == 204
@@ -620,15 +625,15 @@ async def test_create_with_unknown_agent_writes_nothing(tool_contract_client: As
         assert await session.scalar(text("SELECT count(*) FROM tools WHERE name = :name"), {"name": name}) == 0
 
 
-async def test_non_admin_is_refused_before_the_tool_is_loaded(
+async def test_non_admin_is_refused_tool_administration_before_the_tool_is_loaded(
     act_as, tool_contract_client: AsyncClient, tool_contract_agent: str
 ) -> None:
     act_as(_member())
     unknown = uuid4()
     for response in (
-        await tool_contract_client.get(f"/api/v1/tools/{unknown}"),
         await tool_contract_client.patch(f"/api/v1/tools/{unknown}", json={"available": False}),
-        await tool_contract_client.get("/api/v1/tools"),
+        await tool_contract_client.patch(f"/api/v1/tools/{unknown}", json={"is_public": True}),
+        await tool_contract_client.get("/api/v1/tools", params={"include_unavailable": True}),
         await tool_contract_client.get(
             f"/api/v1/agents/{tool_contract_agent}/tools", params={"include_unavailable": True}
         ),
@@ -641,6 +646,8 @@ async def test_non_admin_is_refused_before_the_tool_is_loaded(
             "details": None,
             "detail": "Tenant admin permission required to access tool configuration.",
         }
+    missing = await tool_contract_client.get(f"/api/v1/tools/{unknown}")
+    assert (missing.status_code, missing.json()["code"]) == (404, "tool_not_found")
     # Ordinary assignment reads remain available without granting access to hidden configuration.
     visible = await tool_contract_client.get(f"/api/v1/agents/{tool_contract_agent}/tools")
     assert visible.status_code == 200, visible.text

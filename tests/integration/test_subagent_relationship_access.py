@@ -202,7 +202,7 @@ async def test_agent_projection_omits_hidden_parents_and_child_counts(
 @pytest.mark.usefixtures("processing_tool_catalog")
 async def test_sub_agent_links_are_present_or_absent(relationship_catalog, relationship_reader, monkeypatch):
     db, ids, public, _private, names = relationship_catalog
-    client, _admin, scoped_admin = relationship_reader
+    client, admin, _scoped_admin = relationship_reader
     inactive = await client.get(f"/api/v1/agents/{ids['inactive_parent']}/sub-agents")
     assert inactive.status_code == 404, inactive.text
     assert inactive.json()["code"] == "agent_not_found"
@@ -211,9 +211,10 @@ async def test_sub_agent_links_are_present_or_absent(relationship_catalog, relat
     listed = {row["id"] for row in listing.json()}
     assert ids["disabled"] not in listed
     assert ids["orphan"] not in listed
+    # Only the agent's creator or a tenant admin acting directly (not a runtime session) changes its sub-agents.
     assigned = await client.put(f"/api/v1/agents/{ids['other']}/sub-agents/{ids['orphan']}")
-    assert assigned.status_code == (200 if scoped_admin else 403), assigned.text
-    if scoped_admin:
+    assert assigned.status_code == (200 if admin else 403), assigned.text
+    if admin:
         assert {parent["id"] for parent in assigned.json()["agents"]} == {ids["other"]}
         removed = await client.delete(f"/api/v1/agents/{ids['other']}/sub-agents/{ids['orphan']}")
         assert removed.status_code == 204, removed.text

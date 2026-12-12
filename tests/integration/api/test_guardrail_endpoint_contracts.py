@@ -225,7 +225,11 @@ async def test_writes_authorize_before_loading(
         ("DELETE", f"/api/v1/agents/{agent_id}/guardrails/{_SLUG}", None),
     ):
         response = await guardrail_contract_client.request(method, url, json=body)
-        assert (response.status_code, response.json()) == (403, _ADMIN_DENIAL), (method, url)
+        if url.startswith("/api/v1/agents/"):
+            # Only the agent's creator or a tenant admin changes its guardrails.
+            assert (response.status_code, response.json()["code"]) == (403, "agent_configuration_forbidden"), url
+        else:
+            assert (response.status_code, response.json()) == (403, _ADMIN_DENIAL), (method, url)
 
 
 async def test_partial_update_keeps_unchanged_settings(

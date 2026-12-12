@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.connection import get_database
 from framework.database.proposed_assignments import assignment_text
+from framework.identity.authorization import resource_is_owned_by
 from framework.mcp.models import McpServerRecord
 from framework.mcp.service import McpService, McpServiceError, _row_to_server
 from framework.services.agent_tool_requirements import sync_agent_tool_requirements
@@ -92,7 +93,7 @@ async def require_agent_mcp_manager(
     ).first()
     if agent is None:
         raise McpServiceError("Agent was not found")
-    if not is_admin and agent.created_by_user_id != actor_user_id:
+    if not is_admin and not resource_is_owned_by(agent.created_by_user_id, actor_user_id):
         raise PermissionError("Only the agent owner or a tenant admin may add integrations")
 
 

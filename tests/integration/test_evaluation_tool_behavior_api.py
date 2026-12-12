@@ -31,7 +31,7 @@ async def test_invalid_mock_cannot_be_saved(requires_database):
     tool_registry.register_tool(tool)
     principal = authenticated_principal_fixture(user_id=f"template-{uuid4().hex}", tenant_name=os.environ["TENANT"])
     async with get_async_session() as session:
-        session.add(ToolModel(id=UUID(str(tool.id)), name=tool.name, source="system"))
+        session.add(ToolModel(is_public=True, id=UUID(str(tool.id)), name=tool.name, source="system"))
         await session.commit()
     app = FastAPI()
     app.include_router(evals.router, prefix="/api/v1")

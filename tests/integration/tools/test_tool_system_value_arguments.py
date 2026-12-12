@@ -417,6 +417,7 @@ async def _whoami_mcp_tool(monkeypatch):
 
 def _javascript_tool(name: str) -> ToolData:
     return ToolData(
+        is_public=True,
         id=str(uuid.uuid4()),
         name=name,
         description="Echo the arguments",

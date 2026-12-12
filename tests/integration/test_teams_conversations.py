@@ -321,7 +321,7 @@ async def test_account_enrollment_respects_agent_access_and_admin_identity_mappi
     get_encryption_service.cache_clear()
     db = await get_database()
     agent_id = "teams-restricted-agent"
-    await db.create_agent(AgentConfig(id=agent_id, name="ResourceAuthorAgent", is_system_agent=False))
+    await db.create_agent(AgentConfig(id=agent_id, name="EvalImproverAgent", is_system_agent=False))
     bot_id = await save_bot(
         TeamsBotSettings(
             agent_id=agent_id,

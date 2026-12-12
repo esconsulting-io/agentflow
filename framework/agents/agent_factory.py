@@ -17,6 +17,7 @@ from framework.context.tool_context import ensure_request_cache
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.proposed_assignments import assignment_text
 from framework.logging.enhanced_logger import get_logger
+from framework.models.agent_models import AgentAccess
 from framework.models.approval_models import ApprovalConfig
 from framework.models.enums import ExecutionType
 from framework.observability.tracing import start_span
@@ -727,11 +728,11 @@ class AgentFactory:
         return bool(getattr(impl_class, "_inherit_parent_tools", False))
 
     @classmethod
-    def is_admin_only(cls, agent_name: str) -> bool:
-        """Read access restrictions from code, never mutable tenant metadata."""
+    def agent_access(cls, agent_name: str) -> AgentAccess:
+        """Read access restrictions from code, never mutable tenant metadata; database-only agents are open."""
         cls.ensure_implementations_registered()
         implementation = cls._implementations.get(agent_name)
-        return implementation is not None and implementation._agent_definition.admin_only
+        return "everyone" if implementation is None else implementation._agent_definition.access
 
     @classmethod
     def clear_registrations_for_testing(cls) -> None:

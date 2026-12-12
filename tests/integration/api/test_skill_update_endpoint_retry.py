@@ -53,8 +53,8 @@ async def _ensure_active_tool(db, name: str) -> None:
     async with db.async_session_factory() as session:
         await session.execute(
             text(
-                "INSERT INTO tools (id, name, description, source, available) "
-                "VALUES (gen_random_uuid(), :name, :description, 'system', true) "
+                "INSERT INTO tools (id, name, description, source, available, is_public) "
+                "VALUES (gen_random_uuid(), :name, :description, 'system', true, true) "
                 "ON CONFLICT (name) DO UPDATE SET available = true, archived_at = NULL"
             ),
             {"name": name, "description": "skill loader (integration-test seed)"},
@@ -67,8 +67,8 @@ async def _create_unavailable_tool(db, name: str) -> str:
         row = (
             await session.execute(
                 text(
-                    "INSERT INTO tools (id, name, description, source, available) "
-                    "VALUES (gen_random_uuid(), :name, :description, 'custom', false) "
+                    "INSERT INTO tools (id, name, description, source, available, is_public) "
+                    "VALUES (gen_random_uuid(), :name, :description, 'custom', false, true) "
                     "RETURNING id::text AS id"
                 ),
                 {"name": name, "description": "temporary retry-test tool"},

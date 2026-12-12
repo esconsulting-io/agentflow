@@ -89,6 +89,7 @@ class _FakeDB:
 
 def _tool_data(*, source: str = "custom", version: int = 1) -> ToolData:
     return ToolData(
+        is_public=True,
         id="tool-1",
         created_by_user_id="auth0|user",
         name="custom_lookup",
@@ -138,6 +139,7 @@ def _tool_row(*, configuration: dict[str, object] | None = None, metadata: dict[
         created_at=None,
         updated_at=None,
         available=True,
+        is_public=True,
         archived_at=None,
         extra_metadata=metadata or {},
     )
@@ -161,6 +163,7 @@ async def test_create_tool_persists_user_tool(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(tool_service, "get_database", AsyncMock(return_value=_FakeDB(session)))
 
     created = await ToolService.create_tool(
+        is_public=True,
         user_id="auth0|user",
         name="custom_lookup",
         description="Lookup a thing",
@@ -198,6 +201,7 @@ async def test_create_tool_canonicalizes_omitted_integration_dependencies(
     monkeypatch.setattr(tool_service, "get_database", AsyncMock(return_value=_FakeDB(session)))
 
     created = await ToolService.create_tool(
+        is_public=True,
         user_id="auth0|user",
         name="custom_lookup",
         description="Lookup a thing",
@@ -215,6 +219,7 @@ async def test_create_tool_rejects_reserved_blocking_before_persistence(monkeypa
 
     with pytest.raises(ValueError, match="parameter 'blocking' is reserved"):
         await ToolService.create_tool(
+            is_public=True,
             user_id="auth0|user",
             name="custom_lookup",
             description="Lookup a thing",

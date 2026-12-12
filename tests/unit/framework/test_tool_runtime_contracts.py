@@ -52,6 +52,7 @@ def test_domain_specific_conversation_filter_remains_public_tool_parameter():
 
 def test_persisted_tool_runtime_restores_integration_dependencies() -> None:
     data = ToolData(
+        is_public=True,
         id="tool-runtime-integration-dependencies",
         name="persisted_integration_tool",
         description="Persisted integration dependency probe",
@@ -83,6 +84,7 @@ def test_persisted_tool_runtime_restores_integration_dependencies() -> None:
 
 def test_persisted_tool_runtime_rejects_malformed_integration_dependency() -> None:
     data = ToolData(
+        is_public=True,
         id="tool-runtime-invalid-integration-dependencies",
         name="persisted_invalid_integration_tool",
         description="Persisted integration dependency probe",
@@ -101,6 +103,7 @@ def test_persisted_tool_runtime_rejects_malformed_integration_dependency() -> No
 
 def test_persisted_tool_runtime_restores_sandbox_mode():
     data = ToolData(
+        is_public=True,
         id="tool-runtime-sandbox",
         name="persisted_sandbox_tool",
         description="Persisted sandbox mode probe",
@@ -128,6 +131,7 @@ async def test_concurrent_sandbox_assignments_keep_their_own_execution_timeouts(
 
     tool = tool_runtime_from_data(
         ToolData(
+            is_public=True,
             id="deadline-check",
             name="deadline_check",
             description="Return the deadline received by the worker.",
@@ -166,6 +170,7 @@ async def test_concurrent_sandbox_assignments_keep_their_own_execution_timeouts(
 def test_persisted_function_code_tool_validates_provided_args_schema():
     tool = tool_runtime_from_data(
         ToolData(
+            is_public=True,
             id="tool-runtime-schema",
             name="customer_echo",
             description="Customer echo probe",
@@ -194,6 +199,7 @@ def test_persisted_function_code_tool_validates_provided_args_schema():
 def test_persisted_function_code_tool_preserves_primitive_union_validation() -> None:
     tool = tool_runtime_from_data(
         ToolData(
+            is_public=True,
             id="tool-runtime-union-schema",
             name="customer_union_echo",
             description="Customer union validation probe",
@@ -253,6 +259,7 @@ def test_persisted_function_code_tool_rejects_nested_unsupported_union_schema(
     with pytest.raises(MalformedSchemaError, match="is not supported: 'unsupported'"):
         tool_runtime_from_data(
             ToolData(
+                is_public=True,
                 id="tool-runtime-invalid-nested-union-schema",
                 name="customer_invalid_union_echo",
                 description="Invalid nested union validation probe",

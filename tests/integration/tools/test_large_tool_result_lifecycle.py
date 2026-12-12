@@ -84,6 +84,7 @@ async def _source_tool(kind, payload, monkeypatch, runtime, requests=None):
             expected = {"result": [payload], "type": "other"}
         tool = tool_runtime_from_data(
             ToolData(
+                is_public=True,
                 id=str(uuid4()),
                 name=name,
                 description="Return a large document",
@@ -141,6 +142,7 @@ async def _source_tool(kind, payload, monkeypatch, runtime, requests=None):
             )[0]
             tool = tool_runtime_from_data(
                 ToolData(
+                    is_public=True,
                     id=str(uuid4()),
                     name=name,
                     description="Read document",

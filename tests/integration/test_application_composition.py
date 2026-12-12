@@ -59,7 +59,7 @@ with TestClient(app) as client:
     assert ready.json() == {'ready': False, 'reason': 'database not configured'}
     if mode == 'default':
         assert AgentFactory.is_registered('MainAgent')
-        assert AgentFactory.is_admin_only('ResourceAuthorAgent')
+        assert AgentFactory.agent_access('ResourceAuthorAgent') == 'agent_authors'
         assert 'read_artifact' in extension_contribution_registry.agent_tool_defaults()['MainAgent']
         assert tool_registry.get_tool('read_artifact') is not None
         assert prompt_block_registry.get_block('evaluation_judge_role') is not None

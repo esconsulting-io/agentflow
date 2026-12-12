@@ -8,7 +8,8 @@
 - ``DELETE /agents/{agent_id}/<segment>/{<type>_id}``: unassign (idempotent, 204 even when not assigned).
 
 Every route authorizes before it loads the agent, then hands the loaded agent to the type's callables. The write
-routes declare the type's ``write_policy`` (an ``app.authorization.authorize`` dependency) as their gate.
+routes declare the type's ``write_policy`` (an ``app.authorization.authorize`` dependency) as their gate, and change
+only an agent the caller may configure: its creator or a tenant admin (``load_configurable_agent``).
 
 This module does not use postponed annotations: FastAPI resolves the route parameter annotations built inside
 ``agent_assignment_router`` from the function's globals, so they must stay concrete objects.
@@ -28,6 +29,8 @@ from framework.agents.access import agent_is_accessible
 from framework.database.connection import get_database
 from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
+from framework.identity.authorization import AGENT_CONFIGURATION_DENIED_MESSAGE, principal_can_change_owned_resource
+from framework.models.agent_models import AgentConfig
 from framework.services.agent_catalog_service import agent_metadata_read_session
 from framework.services.catalog_agent_associations import AgentRef
 
@@ -73,7 +76,8 @@ class AgentAssignmentSpec(Generic[SummaryT, IdT]):
     ``segment`` is the path segment (``"skills"``), ``id_param`` the resource path parameter (``"skill_id"``), and
     ``id_type`` the path parameter's type (``UUID`` for row ids, an exact slug type for code-defined resources).
     ``authorize_read`` receives whether unavailable resources were requested. ``write_policy`` is the
-    ``authorize(<policy>, ...)`` dependency gating the PUT and DELETE routes. The type callables receive the
+    ``authorize(<policy>, ...)`` dependency gating the PUT and DELETE routes before the agent's own configuration
+    rule applies. The type callables receive the
     already-authorized, loaded agent; ``list_assigned`` also receives the read session the agent was loaded in, so a
     listing is one consistent read on one connection.
 
@@ -99,9 +103,9 @@ class AgentAssignmentSpec(Generic[SummaryT, IdT]):
     request_scoped: bool = False
 
 
-async def load_assignment_agent(
+async def load_visible_agent_config(
     agent_id: str, principal: AuthenticatedPrincipal, *, session: DbSession | None = None
-) -> AgentRef:
+) -> AgentConfig:
     """The active agent ``principal`` may see, or ``agent_not_found`` / ``permission_denied``."""
     db = await get_database()
     config = await db.get_agent(agent_id, session=session)
@@ -116,13 +120,50 @@ async def load_assignment_agent(
         raise ApiError(
             status.HTTP_403_FORBIDDEN, ErrorCode.PERMISSION_DENIED, "Tenant admin permission required for this agent."
         )
+    return config
+
+
+def can_configure_agent(principal: AuthenticatedPrincipal, config: AgentConfig) -> bool:
+    """Whether ``principal`` may change the agent's configuration: a tenant admin, or the user who created it."""
+    return principal_can_change_owned_resource(principal, config.created_by_user_id)
+
+
+def require_agent_configuration_access(principal: AuthenticatedPrincipal, config: AgentConfig) -> None:
+    if not can_configure_agent(principal, config):
+        raise ApiError(
+            status.HTTP_403_FORBIDDEN, ErrorCode.AGENT_CONFIGURATION_FORBIDDEN, AGENT_CONFIGURATION_DENIED_MESSAGE
+        )
+
+
+async def load_configurable_agent_config(
+    agent_id: str, principal: AuthenticatedPrincipal, *, session: DbSession | None = None
+) -> AgentConfig:
+    """The active agent ``principal`` may see and change, or ``agent_not_found`` / ``permission_denied``."""
+    config = await load_visible_agent_config(agent_id, principal, session=session)
+    require_agent_configuration_access(principal, config)
+    return config
+
+
+async def load_assignment_agent(
+    agent_id: str, principal: AuthenticatedPrincipal, *, session: DbSession | None = None
+) -> AgentRef:
+    """The active agent ``principal`` may see, or ``agent_not_found`` / ``permission_denied``."""
+    config = await load_visible_agent_config(agent_id, principal, session=session)
+    return AgentRef(id=agent_id, name=config.name)
+
+
+async def load_configurable_agent(
+    agent_id: str, principal: AuthenticatedPrincipal, *, session: DbSession | None = None
+) -> AgentRef:
+    """The active agent ``principal`` may see and change, or ``agent_not_found`` / ``permission_denied``."""
+    config = await load_configurable_agent_config(agent_id, principal, session=session)
     return AgentRef(id=agent_id, name=config.name)
 
 
 async def require_assignment_change(write_policy: Any, agent_id: str, principal: AuthenticatedPrincipal) -> None:
     """The checks a PUT or DELETE route gated by ``write_policy`` makes before changing ``agent_id``'s assignments."""
     await write_policy.dependency(principal)
-    await load_assignment_agent(agent_id, principal)
+    await load_configurable_agent(agent_id, principal)
 
 
 async def read_assigned(
@@ -194,7 +235,7 @@ def agent_assignment_router(spec: AgentAssignmentSpec[Any, Any]) -> APIRouter:
             resource_id: ResourceId,  # pyright: ignore[reportInvalidTypeForm]
             current_user: CurrentUser,
         ) -> Any:
-            agent = await load_assignment_agent(agent_id, current_user)
+            agent = await load_configurable_agent(agent_id, current_user)
             return await spec.assign(agent, resource_id, current_user, **request_kwargs(request))
 
     else:
@@ -208,7 +249,7 @@ def agent_assignment_router(spec: AgentAssignmentSpec[Any, Any]) -> APIRouter:
             current_user: CurrentUser,
             body: AssignBody = None,  # pyright: ignore[reportInvalidTypeForm]
         ) -> Any:
-            agent = await load_assignment_agent(agent_id, current_user)
+            agent = await load_configurable_agent(agent_id, current_user)
             return await spec.assign(agent, resource_id, current_user, body, **request_kwargs(request))
 
     @router.delete(
@@ -226,7 +267,7 @@ def agent_assignment_router(spec: AgentAssignmentSpec[Any, Any]) -> APIRouter:
         resource_id: ResourceId,  # pyright: ignore[reportInvalidTypeForm]
         current_user: CurrentUser,
     ) -> Response:
-        agent = await load_assignment_agent(agent_id, current_user)
+        agent = await load_configurable_agent(agent_id, current_user)
         await spec.unassign(agent, resource_id, current_user, **request_kwargs(request))
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 

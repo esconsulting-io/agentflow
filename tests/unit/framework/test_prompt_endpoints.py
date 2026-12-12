@@ -13,7 +13,7 @@ from pydantic import ValidationError
 import pytest
 
 from app.api_errors import ApiError
-from app.endpoints import prompts as prompts_endpoint
+from app.endpoints import agent_assignment_routes, prompts as prompts_endpoint
 from app.endpoints.shared import (
     AgentPromptBlocksUpdateRequest,
     ProspectiveSystemPromptPreviewRequest,
@@ -89,7 +89,10 @@ class _TenantDatabase:
 
     def __init__(self, saved_row: object = None) -> None:
         self.saved_row = saved_row
-        self.get_agent = AsyncMock(return_value=SimpleNamespace(name="PromptAgent", is_active=True))
+        # Created by the previewing user, who may therefore change it.
+        self.get_agent = AsyncMock(
+            return_value=SimpleNamespace(name="PromptAgent", is_active=True, created_by_user_id="admin-1")
+        )
 
     async def get_prompt_config(self, _agent_id: str, _user_id: None, *, session: object = None) -> object:
         return self.saved_row
@@ -106,6 +109,7 @@ def _use_tenant_database(monkeypatch: pytest.MonkeyPatch, database: _TenantDatab
         yield object() if session is None else session
 
     monkeypatch.setattr(prompts_endpoint, "get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr(agent_assignment_routes, "get_database", AsyncMock(return_value=database))
     monkeypatch.setattr(prompts_endpoint, "agent_metadata_read_session", read_session)
     monkeypatch.setattr(prompts_endpoint, "agent_catalog_entry", lambda _config: agent)
 

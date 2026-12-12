@@ -228,7 +228,7 @@ async def test_custom_artifact_export_recreates_the_renderer_without_grants(
 async def test_non_admins_are_forbidden_before_types_or_agents_are_loaded(
     act_as, contract_client: AsyncClient, agent: tuple[str, str]
 ) -> None:
-    """A non-admin gets the same 403 body for existing and missing types and agents, so it learns nothing."""
+    """A non-admin gets the same 403 body for existing and missing types, so it learns nothing."""
     agent_id, _name = agent
     act_as(_admin())
     created = await _create(contract_client)
@@ -251,6 +251,11 @@ async def test_non_admins_are_forbidden_before_types_or_agents_are_loaded(
                 ]
         for method, url, body in requests:
             response = await contract_client.request(method, url, json=body)
+            if method in {"PUT", "DELETE"} and url.startswith("/api/v1/agents/"):
+                # Agent assignments are the agent creator's or an admin's; a missing agent is not found.
+                expected = (404, "agent_not_found") if missing_agent in url else (403, "agent_configuration_forbidden")
+                assert (response.status_code, response.json()["code"]) == expected, (method, url)
+                continue
             assert (response.status_code, response.json()) == (
                 403,
                 {**_ADMIN_DENIAL, "request_id": response.headers["X-Request-ID"]},

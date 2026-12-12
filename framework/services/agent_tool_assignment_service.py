@@ -129,6 +129,7 @@ def agent_tool_catalog_from_rows(rows: list[Any]) -> ActiveAgentToolCatalog:
                     function_code=contract["function_code"],
                     configuration={} if row.catalog_config is None else row.catalog_config,
                     created_by_user_id=contract["created_by_user_id"],
+                    is_public=contract["is_public"],
                     source=contract["source"],
                     created_at=row.tool_created_at,
                     updated_at=row.tool_updated_at,
@@ -200,7 +201,8 @@ async def _load_active_agent_tool_rows(
                         'source', t.source,
                         'description', t.description,
                         'function_code', t.function_code,
-                        'created_by_user_id', t.created_by_user_id
+                        'created_by_user_id', t.created_by_user_id,
+                        'is_public', t.is_public
                     ) AS tool_contract
                     {catalog_columns}
                     {authorization_column}

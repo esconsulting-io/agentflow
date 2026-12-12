@@ -75,6 +75,7 @@ async def create(client, **fields):
 async def test_agent_restore_replaces_settings_but_preserves_live_policy_and_prompt_composition(history_api):
     client, owner, actor = history_api
     tool = await ToolService.create_tool(
+        is_public=True,
         user_id=owner.user_id,
         name="history_choice_" + uuid4().hex[:12],
         description="Retained user choice",

@@ -197,7 +197,9 @@ async def test_tool_assignment_bulk_cost_and_override_semantics(processing_tenan
     tool_id = uuid4()
     async with db.async_session_factory() as session, session.begin():
         session.add_all([Agent(id=id_, name=id_, is_system_agent=False) for id_ in ids])
-        session.add(ToolModel(id=tool_id, name=f"bulk_{tool_id.hex}", source="custom", configuration={}))
+        session.add(
+            ToolModel(is_public=True, id=tool_id, name=f"bulk_{tool_id.hex}", source="custom", configuration={})
+        )
     counts = []
 
     def record(_conn, _cursor, statement, _params, _context, _many):

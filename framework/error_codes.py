@@ -32,6 +32,7 @@ class ErrorCode(StrEnum):
     )
     AGENT_ALWAYS_AVAILABLE = "agent_always_available", "agents", "Example message: ... is always available."
     AGENT_CONFLICT = "agent_conflict", "agents", "The agent change conflicts with the agent's current state."
+    AGENT_CONFIGURATION_FORBIDDEN = "agent_configuration_forbidden", "agents", "Only its creator or an admin edits it."
     AGENT_CYCLE = "agent_cycle", "agents", "The change would make an agent delegate to itself through its sub-agents."
     AGENT_EXPORT_UNSUPPORTED = (
         "agent_export_unsupported",
@@ -1244,6 +1245,11 @@ class ErrorCode(StrEnum):
         "tools",
         "The tool draft changed since the preview started.",
     )
+    TOOL_APPROVAL_WAIVER_FORBIDDEN = "tool_approval_waiver_forbidden", "tools", "Only an admin waives approval."
+    TOOL_IN_USE_BY_OTHER_AGENTS = "tool_in_use_by_other_agents", "tools", "Unassign it before unsharing."
+    TOOL_PRIVATE_TO_CREATOR = "tool_private_to_creator", "tools", "Share the tool before assigning it elsewhere."
+    TOOL_INTEGRATIONS_FORBIDDEN = "tool_integrations_forbidden", "tools", "Only an admin sets a tool's integrations."
+    TOOL_CHANGE_FORBIDDEN = "tool_change_forbidden", "tools", "Only the tool's creator or a tenant admin may change it."
     TOOL_DRAFT_PREVIEW_FORBIDDEN = (
         "tool_draft_preview_forbidden",
         "tools",

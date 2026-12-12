@@ -40,6 +40,7 @@ async def shared_tool_name(owned_tenant: str, monkeypatch: pytest.MonkeyPatch) -
     for tenant, dependencies in ((owned_tenant, _REQUIRES_PERPLEXITY), (other_tenant, _OPTIONALLY_USES_NEWSAPI)):
         async with tenant_context(tenant):
             await ToolService.create_tool(
+                is_public=True,
                 user_id=_OWNER,
                 name=name,
                 description="Tenancy probe.",

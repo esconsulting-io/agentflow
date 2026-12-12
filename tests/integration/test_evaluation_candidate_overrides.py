@@ -84,7 +84,11 @@ async def test_candidate_overrides_dispatch_then_adopt_and_apply_with_assignment
     assert built_in is not None and built_in.is_system_agent
     custom_tool_id = str(uuid4())
     async with db.async_session_factory() as session, session.begin():
-        session.add(ToolModel(id=custom_tool_id, name="custom_" + uuid4().hex[:12], description="V1", source="custom"))
+        session.add(
+            ToolModel(
+                is_public=True, id=custom_tool_id, name="custom_" + uuid4().hex[:12], description="V1", source="custom"
+            )
+        )
     source = await AgentConfigurationService.create_agent(
         user_id=user.user_id,
         audit_principal=user,
@@ -385,7 +389,11 @@ async def test_candidate_overrides_dispatch_then_adopt_and_apply_with_assignment
             """Add a new system tool as a default of the built-in sub-agent and the evaluated agent."""
             tool_id = str(uuid4())
             async with db.async_session_factory() as session, session.begin():
-                session.add(ToolModel(id=tool_id, name="default_" + tool_id[:8], description="New", source="system"))
+                session.add(
+                    ToolModel(
+                        is_public=True, id=tool_id, name="default_" + tool_id[:8], description="New", source="system"
+                    )
+                )
                 await session.flush()
                 for agent_id in (built_in.id, source.id):
                     await session.execute(

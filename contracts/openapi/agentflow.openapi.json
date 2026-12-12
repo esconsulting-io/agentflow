@@ -6141,6 +6141,11 @@
             "title": "Integration Dependencies",
             "type": "array"
           },
+          "is_public": {
+            "description": "Shared with the workspace; a private tool is seen and assigned only by its creator and admins.",
+            "title": "Is Public",
+            "type": "boolean"
+          },
           "kind": {
             "description": "Lifecycle owner: bundled code, an MCP server, a toolkit, or a custom tool.",
             "enum": [
@@ -6292,6 +6297,7 @@
           "approval_timeout",
           "revision",
           "created_by_user_id",
+          "is_public",
           "mcp_server_id",
           "mcp_server_name",
           "required_for",
@@ -52732,6 +52738,11 @@
             "title": "Integration Dependencies",
             "type": "array"
           },
+          "is_public": {
+            "description": "Shared with the workspace; a private tool is seen and assigned only by its creator and admins.",
+            "title": "Is Public",
+            "type": "boolean"
+          },
           "kind": {
             "description": "Lifecycle owner: bundled code, an MCP server, a toolkit, or a custom tool.",
             "enum": [
@@ -52929,6 +52940,7 @@
           "approval_timeout",
           "revision",
           "created_by_user_id",
+          "is_public",
           "mcp_server_id",
           "mcp_server_name",
           "required_for",
@@ -53864,6 +53876,11 @@
             "title": "Integration Dependencies",
             "type": "array"
           },
+          "is_public": {
+            "description": "Shared with the workspace; a private tool is seen and assigned only by its creator and admins.",
+            "title": "Is Public",
+            "type": "boolean"
+          },
           "kind": {
             "description": "Lifecycle owner: bundled code, an MCP server, a toolkit, or a custom tool.",
             "enum": [
@@ -54015,6 +54032,7 @@
           "approval_timeout",
           "revision",
           "created_by_user_id",
+          "is_public",
           "mcp_server_id",
           "mcp_server_name",
           "required_for",
@@ -54074,7 +54092,7 @@
       },
       "ToolUpdateRequest": {
         "additionalProperties": false,
-        "description": "Partial update. Only custom tools accept definition fields; every tool accepts ``available``, approval,\n``locked_arguments`` and ``bound_arguments``.",
+        "description": "Partial update. Only custom tools accept definition fields; every tool accepts ``available``, ``is_public``,\napproval, ``locked_arguments`` and ``bound_arguments``, which only tenant admins may change.",
         "properties": {
           "animation_type": {
             "anyOf": [
@@ -54326,6 +54344,18 @@
               }
             ],
             "title": "Integration Dependencies"
+          },
+          "is_public": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Share the tool with the workspace (true) or make it private to its creator.",
+            "title": "Is Public"
           },
           "llm_usage": {
             "anyOf": [
@@ -66951,7 +66981,7 @@
     },
     "/api/v1/agents/{agent_id}": {
       "delete": {
-        "description": "Tenant admins can delete active, workspace-created agents.",
+        "description": "An agent's creator or a tenant admin deletes an active, workspace-created agent.",
         "operationId": "delete_agent_api_v1_agents__agent_id__delete",
         "parameters": [
           {
@@ -96143,6 +96173,7 @@
     },
     "/api/v1/tool-system-values": {
       "get": {
+        "description": "Any tool author reads the catalog; binding an argument to a value remains a tenant-admin setting.",
         "operationId": "list_tool_system_values_api_v1_tool_system_values_get",
         "parameters": [
           {
@@ -96456,6 +96487,7 @@
     },
     "/api/v1/tools": {
       "get": {
+        "description": "The tools the caller can see: shared tools, plus a signed-in user's own private tools; admins see all.",
         "operationId": "list_catalog_tools_api_v1_tools_get",
         "parameters": [
           {
@@ -96945,7 +96977,7 @@
     },
     "/api/v1/tools/{tool_id}": {
       "delete": {
-        "description": "Tenant admins can delete unassigned custom tools.",
+        "description": "A custom tool's creator or a tenant admin deletes it once it is unassigned.",
         "operationId": "delete_tool_api_v1_tools__tool_id__delete",
         "parameters": [
           {
@@ -97095,7 +97127,7 @@
         ]
       },
       "patch": {
-        "description": "Atomically update workspace availability, approval and argument settings, and authored custom definitions.",
+        "description": "Atomically update workspace availability and sharing, approval and argument settings (tenant admins), and an\nauthored custom definition (its creator or a tenant admin).",
         "operationId": "update_tool_api_v1_tools__tool_id__patch",
         "parameters": [
           {
@@ -97196,7 +97228,7 @@
     },
     "/api/v1/tools/{tool_id}/export": {
       "get": {
-        "description": "Export authored source under the tool-author permission, without destination grants or review receipts.",
+        "description": "Export authored source for the tool's creator or an admin, without destination grants or review receipts.",
         "operationId": "export_tool_api_v1_tools__tool_id__export_get",
         "parameters": [
           {
@@ -98655,6 +98687,12 @@
     {
       "code": "agent_always_available",
       "description": "Example message: ... is always available.",
+      "owner": "agents",
+      "transitional": false
+    },
+    {
+      "code": "agent_configuration_forbidden",
+      "description": "Only its creator or an admin edits it.",
       "owner": "agents",
       "transitional": false
     },
@@ -101761,6 +101799,12 @@
       "transitional": false
     },
     {
+      "code": "tool_approval_waiver_forbidden",
+      "description": "Only an admin waives approval.",
+      "owner": "tools",
+      "transitional": false
+    },
+    {
       "code": "tool_assigned",
       "description": "Example message: Tool '...' is assigned to ... agent(s); unassign it from every agent before deleting.",
       "owner": "tools",
@@ -101769,6 +101813,12 @@
     {
       "code": "tool_assignment_conflict",
       "description": "The tool assignment conflicts with an existing assignment.",
+      "owner": "tools",
+      "transitional": false
+    },
+    {
+      "code": "tool_change_forbidden",
+      "description": "Only the tool's creator or a tenant admin may change it.",
       "owner": "tools",
       "transitional": false
     },
@@ -101793,6 +101843,18 @@
     {
       "code": "tool_draft_preview_invalid",
       "description": "Example message: Check the saved draft definition before previewing it.",
+      "owner": "tools",
+      "transitional": false
+    },
+    {
+      "code": "tool_in_use_by_other_agents",
+      "description": "Unassign it before unsharing.",
+      "owner": "tools",
+      "transitional": false
+    },
+    {
+      "code": "tool_integrations_forbidden",
+      "description": "Only an admin sets a tool's integrations.",
       "owner": "tools",
       "transitional": false
     },
@@ -101841,6 +101903,12 @@
     {
       "code": "tool_permission_review_stale",
       "description": "Example message: The tool changed after review. Review its permissions again.",
+      "owner": "tools",
+      "transitional": false
+    },
+    {
+      "code": "tool_private_to_creator",
+      "description": "Share the tool before assigning it elsewhere.",
       "owner": "tools",
       "transitional": false
     },

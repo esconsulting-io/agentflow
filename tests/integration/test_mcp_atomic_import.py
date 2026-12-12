@@ -390,6 +390,7 @@ async def test_bulk_import_unrelated_name_collision_is_loud_and_rolls_back_whole
     try:
         await McpService.update_server_catalog(server.id, discovery=discovery, expected_server=server)
         collision = await ToolService.create_tool(
+            is_public=True,
             user_id=user,
             name=f"mcp_{server.name}_zeta",
             description="Unrelated custom tool",

@@ -41,9 +41,9 @@ async def toolkit_fixture(monkeypatch, noise):
         async with db.async_session_factory() as session:
             await session.execute(
                 text(
-                    "INSERT INTO tools (id,name,description,source,archived_at,function_code,"
+                    "INSERT INTO tools (id,name,description,source,is_public,archived_at,function_code,"
                     "configuration,extra_metadata,created_at) "
-                    "VALUES (:id,:name,'Fixture',:source,CASE WHEN :active THEN NULL ELSE now() END,:code,"
+                    "VALUES (:id,:name,'Fixture',:source,true,CASE WHEN :active THEN NULL ELSE now() END,:code,"
                     "CAST(:configuration AS jsonb),"
                     "CAST(:metadata AS jsonb), "
                     "timestamp '2020-01-01' + :ordinal * interval '1 second')"
