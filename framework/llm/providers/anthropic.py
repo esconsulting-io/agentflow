@@ -296,8 +296,6 @@ class _AnthropicStream:
     async def _events(self) -> AsyncGenerator[ChatOutput, None]:
         identity: dict[str, Any] = {}
         usage: dict[str, Any] = {}
-        blocks: dict[int, dict[str, Any]] = {}
-        argument_indices: set[int] = set()
         async for sse in EventSource(self._response).aiter_sse():
             if not sse.data:
                 continue
@@ -322,8 +320,9 @@ class _AnthropicStream:
             elif kind == "content_block_start":
                 index = event["index"]
                 block = event["content_block"]
-                blocks[index] = block
                 if block["type"] == "tool_use":
+                    if block["input"] != {}:
+                        raise ProviderTransportError("Anthropic streamed tool input outside input_json_delta")
                     message.tool_calls = [
                         ToolCall(id=block["id"], index=index, type="function", function=FunctionCall(block["name"], ""))
                     ]
@@ -344,25 +343,15 @@ class _AnthropicStream:
                 elif delta["type"] == "signature_delta":
                     message.thinking_blocks = [{"type": "thinking", "thinking": "", "signature": delta["signature"]}]
                 elif delta["type"] == "input_json_delta":
-                    if not delta["partial_json"]:
-                        # An argument-less call streams one empty fragment; its start block's input is the arguments.
-                        continue
-                    argument_indices.add(event["index"])
                     message.tool_calls = [
                         ToolCall(index=event["index"], function=FunctionCall(arguments=delta["partial_json"]))
                     ]
                 else:
                     raise ProviderTransportError(f"Unsupported Anthropic stream delta: {delta['type']}")
-            elif kind == "content_block_stop":
-                index = event["index"]
-                if blocks[index]["type"] == "tool_use" and index not in argument_indices:
-                    message.tool_calls = [
-                        ToolCall(index=index, function=FunctionCall(arguments=json.dumps(blocks[index]["input"])))
-                    ]
             elif kind == "message_delta":
                 usage.update(event.get("usage", {}))
                 finish = _finish(event["delta"].get("stop_reason"))
-            elif kind == "message_stop":
+            elif kind in {"content_block_stop", "message_stop"}:
                 pass
             elif kind != "ping":
                 raise ProviderTransportError(f"Unsupported Anthropic stream event: {kind}")
