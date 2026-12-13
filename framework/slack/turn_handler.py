@@ -43,6 +43,7 @@ from framework.slack.assistant_surface import (
     set_assistant_thread_title,
 )
 from framework.slack.events import (
+    SLACK_THREAD_GRANT_SOURCE,
     SlackAssistantContext,
     SlackRoute,
     SlackTurn,
@@ -84,7 +85,6 @@ UNMAPPED_SLACK_USER_MESSAGE = (
     "I can see this Slack message, but your Slack user is not linked to an AgentFlow user yet. "
     "Ask an AgentFlow tenant admin to link your Slack profile by email."
 )
-SLACK_THREAD_GRANT_SOURCE = "slack_thread"
 _OWNER_GRANT_UPSERT_ERROR = "Owner grants cannot be changed through conversation grant upserts"
 _SLACK_ROUTES = frozenset(get_args(SlackRoute))
 _SLACK_METADATA_STRING_MAX_LENGTH = 255

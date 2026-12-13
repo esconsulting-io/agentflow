@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 import hashlib
+import re
 from typing import Any, Literal
 import uuid
 
@@ -15,6 +16,11 @@ SlackRoute = Literal[
     "assistant_thread_started",
     "assistant_thread_context_changed",
 ]
+
+SLACK_THREAD_REF_SYSTEM = "slack_thread"
+SLACK_THREAD_REF_TYPE = "thread"
+SLACK_THREAD_GRANT_SOURCE = "slack_thread"
+_SLACK_THREAD_REF_ID_RE = re.compile(r"([TE][A-Z0-9]{1,63}):([CDG][A-Z0-9]{1,63}):([0-9]{1,20}\.[0-9]{1,20})")
 
 _IGNORED_MESSAGE_SUBTYPES = frozenset(
     {
@@ -183,7 +189,7 @@ def normalize_slack_event(envelope: Mapping[str, Any]) -> SlackTurn | None:
             channel_id=channel_id,
             conversation_type=conversation_type,
             thread_ts=thread_ts,
-            user_id=user_id,
+            message_ts=message_ts,
             file_ids=file_ids,
         ),
         raw_event=event,
@@ -220,6 +226,27 @@ def slack_origin_id(*, team_id: str, channel_id: str, thread_ts: str) -> str:
         return value
     digest = hashlib.sha256(value.encode()).hexdigest()
     return f"slack_thread_{digest}"
+
+
+@dataclass(frozen=True)
+class SlackThreadRef:
+    """The Slack thread a ``slack_thread`` context ref names."""
+
+    team_id: str
+    channel_id: str
+    thread_ts: str
+
+    @property
+    def ref_id(self) -> str:
+        return f"{self.team_id}:{self.channel_id}:{self.thread_ts}"
+
+
+def parse_slack_thread_ref_id(ref_id: str) -> SlackThreadRef:
+    """Read a ``slack_thread`` ref id ``"<team_id>:<channel_id>:<thread_ts>"``, e.g. ``T1:C1:1737677000.000100``."""
+    match = _SLACK_THREAD_REF_ID_RE.fullmatch(ref_id)
+    if match is None:
+        raise ValueError(f"{SLACK_THREAD_REF_SYSTEM} ref_id must have the form '<team_id>:<channel_id>:<thread_ts>'")
+    return SlackThreadRef(team_id=match.group(1), channel_id=match.group(2), thread_ts=match.group(3))
 
 
 def _payload_from_envelope(envelope: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -406,36 +433,25 @@ def _context_refs(
     channel_id: str,
     conversation_type: str,
     thread_ts: str,
-    user_id: str | None,
+    message_ts: str,
     file_ids: tuple[str, ...],
 ) -> list[dict[str, Any]]:
-    refs: list[dict[str, Any]] = [
-        {
-            "ref_system": "slack",
-            "ref_type": conversation_type,
-            "ref_id": channel_id,
-            "label": channel_id,
-            "metadata": {
-                "team_id": team_id,
-                "conversation_id": channel_id,
-                "conversation_type": conversation_type,
-                "thread_ts": thread_ts,
-            },
-        }
-    ]
-    if user_id:
+    refs: list[dict[str, Any]] = []
+    thread_ref_id = f"{team_id}:{channel_id}:{thread_ts}"
+    # Slack-issued ids always form a thread ref; ids that do not name no thread the bot can read.
+    if _SLACK_THREAD_REF_ID_RE.fullmatch(thread_ref_id):
         refs.append(
             {
-                "ref_system": "slack",
-                "ref_type": "user",
-                "ref_id": user_id,
-                "label": user_id,
+                "ref_system": SLACK_THREAD_REF_SYSTEM,
+                "ref_type": SLACK_THREAD_REF_TYPE,
+                "ref_id": thread_ref_id,
+                "label": "Slack thread",
                 "metadata": {
                     "team_id": team_id,
                     "conversation_id": channel_id,
                     "conversation_type": conversation_type,
                     "thread_ts": thread_ts,
-                    "user_id": user_id,
+                    "message_ts": message_ts,
                 },
             }
         )

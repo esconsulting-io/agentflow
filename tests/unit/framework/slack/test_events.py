@@ -40,20 +40,21 @@ def test_normalizes_message_im_socket_mode_event() -> None:
     )
     assert turn.origin_id == slack_origin_id(team_id="T123", channel_id="D123", thread_ts="1737678000.123456")
     assert turn.origin_metadata["route"] == "message.im"
-    assert turn.context_refs[0] == {
-        "ref_system": "slack",
-        "ref_type": "direct_message",
-        "ref_id": "D123",
-        "label": "D123",
-        "metadata": {
-            "team_id": "T123",
-            "conversation_id": "D123",
-            "conversation_type": "direct_message",
-            "thread_ts": "1737678000.123456",
-        },
-    }
-    assert turn.context_refs[1]["ref_type"] == "user"
-    assert turn.context_refs[1]["metadata"]["conversation_id"] == "D123"
+    assert turn.context_refs == [
+        {
+            "ref_system": "slack_thread",
+            "ref_type": "thread",
+            "ref_id": "T123:D123:1737678000.123456",
+            "label": "Slack thread",
+            "metadata": {
+                "team_id": "T123",
+                "conversation_id": "D123",
+                "conversation_type": "direct_message",
+                "thread_ts": "1737678000.123456",
+                "message_ts": "1737678000.123456",
+            },
+        }
+    ]
 
 
 def test_normalizes_app_mention_and_strips_leading_bot_mentions() -> None:
@@ -77,7 +78,8 @@ def test_normalizes_app_mention_and_strips_leading_bot_mentions() -> None:
     assert turn.thread_ts == "1737677999.000001"
     assert turn.message_ts == "1737678000.123456"
     assert turn.text == "help with the account plan"
-    assert turn.context_refs[0]["ref_type"] == "public_channel"
+    assert turn.context_refs[0]["ref_id"] == "T123:C123:1737677999.000001"
+    assert turn.context_refs[0]["metadata"]["conversation_type"] == "public_channel"
 
 
 def test_app_mention_parser_handles_many_mentions_without_regex_backtracking() -> None:
@@ -195,7 +197,7 @@ def test_normalizes_assistant_thread_events(event_type: str, route: str) -> None
     assert turn.user_id == "U123"
     assert turn.text == ""
     assert turn.origin_id == "slack:T123:D123:1737678000.123456"
-    assert turn.context_refs[0]["ref_id"] == "D123"
+    assert turn.context_refs[0]["ref_id"] == "T123:D123:1737678000.123456"
     assert turn.assistant_context is None
     assert turn.assistant_context_candidate is not None
     assert turn.assistant_context_candidate.channel_id == "C999"

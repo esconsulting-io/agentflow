@@ -1,0 +1,248 @@
+"""A Slack turn's own thread reaches the model through the bot token, and only for that thread's participants.
+
+Refs come from a real normalized Slack event and resolve through ``resolve_entities`` with the resolver startup
+registers, against real PostgreSQL thread bindings, conversations and grants; only Slack HTTP is stubbed.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Iterator
+from contextlib import contextmanager
+import json
+from typing import Any
+import uuid
+
+import pytest
+
+from framework.context.entity_resolvers import UnavailableContextRef, entity_resolvers_for_testing, resolve_entities
+from framework.context.tool_context import get_auth_principal, set_auth_principal, set_conversation_id
+from framework.database.connection import get_async_session, get_database
+from framework.database.migration_models import Agent, Conversation
+from framework.services.conversation_service import ConversationService
+from framework.services.slack_integration_service import SlackIntegrationService
+from framework.slack import thread_context
+from framework.slack.events import SLACK_THREAD_GRANT_SOURCE, SLACK_THREAD_REF_SYSTEM, normalize_slack_event
+from framework.slack.identity import slack_member_identity
+from framework.utils.encryption import get_encryption_service
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+
+pytestmark = [pytest.mark.integration, pytest.mark.database]
+
+TEAM_ID = "T0THREAD"
+CHANNEL_ID = "C0THREAD"
+THREAD_TS = "1737677000.000100"
+TRIGGER_TS = "1737677100.000400"
+BOT_TOKEN = "xoxb-thread-context-test"
+OWNER = canonical_test_user_id("slack-thread-owner")
+PARTICIPANT = slack_member_identity(TEAM_ID, "UPARTICIPANT")
+OUTSIDER = canonical_test_user_id("slack-thread-outsider")
+
+
+class _Slack:
+    """Slack Web API stub serving one thread over two pages, with the turn's own message last."""
+
+    def __init__(self) -> None:
+        self.tokens: list[str] = []
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def conversations_replies(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("conversations.replies", kwargs))
+        assert (kwargs["channel"], kwargs["ts"]) == (CHANNEL_ID, THREAD_TS)
+        if "cursor" not in kwargs:
+            return {
+                "ok": True,
+                "messages": [
+                    {"ts": THREAD_TS, "user": "UOWNER", "text": "Q3 renewal for Acme is at risk"},
+                    {"ts": "1737677010.000200", "user": "UPARTICIPANT", "text": "Legal flagged the indemnity clause"},
+                ],
+                "has_more": True,
+                "response_metadata": {"next_cursor": "page-2"},
+            }
+        assert kwargs["cursor"] == "page-2"
+        return {
+            "ok": True,
+            "messages": [
+                {
+                    "ts": "1737677020.000300",
+                    "bot_id": "B0AGENT",
+                    "bot_profile": {"name": "Agent"},
+                    "text": "Noted the indemnity concern",
+                },
+                {"ts": TRIGGER_TS, "user": "UPARTICIPANT", "text": "<@U0AGENT> what should we offer?"},
+            ],
+            "has_more": False,
+            "response_metadata": {"next_cursor": ""},
+        }
+
+    async def users_info(self, *, user: str) -> dict[str, Any]:
+        self.calls.append(("users.info", {"user": user}))
+        names = {"UOWNER": "Dana Owner", "UPARTICIPANT": "Pat Participant"}
+        return {"ok": True, "user": {"id": user, "profile": {"display_name": names[user]}}}
+
+
+@contextmanager
+def _requester(user_id: str | None, *, conversation_id: str, tenant: str) -> Iterator[None]:
+    previous = get_auth_principal()
+    if user_id == PARTICIPANT.user_id:
+        principal = authenticated_principal_fixture(identity=PARTICIPANT, tenant_name=tenant)
+    else:
+        principal = authenticated_principal_fixture(user_id=user_id, tenant_name=tenant)
+    set_auth_principal(principal)
+    set_conversation_id(conversation_id)
+    try:
+        yield
+    finally:
+        set_auth_principal(previous)
+        set_conversation_id(None)
+
+
+@pytest.fixture
+async def bound_thread(processing_tenant: str, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[dict[str, Any]]:
+    monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
+    get_encryption_service.cache_clear()
+    agent_id, conversation_id, other_conversation_id = (str(uuid.uuid4()) for _ in range(3))
+    async with get_async_session() as session:
+        session.add(Agent(id=agent_id, name=f"Slack thread agent {agent_id}"))
+        await session.commit()
+        session.add_all(
+            [
+                Conversation(id=id, origin_type="slack_thread", agent_id=agent_id, owner_user_id=OWNER)
+                for id in (conversation_id, other_conversation_id)
+            ]
+        )
+        await session.commit()
+    bot = SlackIntegrationService(bot_id=uuid.uuid4())
+    await bot.save_bot(
+        tenant_id=processing_tenant,
+        agent_id=agent_id,
+        name="Thread bot",
+        commands=["/thread"],
+        bot_scopes=["channels:history", "users:read"],
+        is_active=True,
+        updated_by_user_id="test-admin",
+    )
+    await bot.save_installation(
+        tenant_id=processing_tenant,
+        slack_team_id=TEAM_ID,
+        bot_token=BOT_TOKEN,
+        app_id="ATHREAD",
+        installed_by_user_id="test-admin",
+    )
+    await bot.create_thread_binding(
+        tenant_id=processing_tenant,
+        slack_team_id=TEAM_ID,
+        slack_channel_id=CHANNEL_ID,
+        slack_thread_ts=THREAD_TS,
+        conversation_id=conversation_id,
+    )
+    await ConversationService.upsert_grant(
+        conversation_id=conversation_id,
+        grantee_type="user",
+        grantee_id=PARTICIPANT.user_id,
+        access_level="editor",
+        grant_source=SLACK_THREAD_GRANT_SOURCE,
+        granted_by_user_id=PARTICIPANT.user_id,
+    )
+    slack = _Slack()
+
+    def client(*, token: str, retry_handlers: list[Any]) -> _Slack:
+        slack.tokens.append(token)
+        return slack
+
+    monkeypatch.setattr(thread_context, "AsyncWebClient", client)
+    turn = normalize_slack_event(
+        {
+            "team_id": TEAM_ID,
+            "event": {
+                "type": "app_mention",
+                "channel": CHANNEL_ID,
+                "user": "UPARTICIPANT",
+                "text": "<@U0AGENT> what should we offer?",
+                "thread_ts": THREAD_TS,
+                "ts": TRIGGER_TS,
+            },
+        }
+    )
+    assert turn is not None
+    with entity_resolvers_for_testing({SLACK_THREAD_REF_SYSTEM: thread_context.resolve_slack_thread_entities}):
+        yield {
+            "tenant": processing_tenant,
+            "conversation_id": conversation_id,
+            "other_conversation_id": other_conversation_id,
+            "refs": [dict(ref) for ref in turn.context_refs],
+            "slack": slack,
+        }
+
+
+@pytest.mark.parametrize("requester", [OWNER, PARTICIPANT.user_id], ids=["owner", "slack_thread_participant"])
+async def test_thread_participant_gets_the_thread_read_with_the_bot_token(
+    bound_thread: dict[str, Any], requester: str
+) -> None:
+    """Fails when a participant's own Slack turn does not see its thread through the installation bot token,
+    loses author names, repeats the triggering message, or makes unbounded Slack calls."""
+    with _requester(requester, conversation_id=bound_thread["conversation_id"], tenant=bound_thread["tenant"]):
+        resolution = await resolve_entities(bound_thread["refs"], db=await get_database())
+
+    assert resolution.unavailable == []
+    [entity] = resolution.entities
+    assert (entity.system, entity.type, entity.id) == ("slack_thread", "thread", f"{TEAM_ID}:{CHANNEL_ID}:{THREAD_TS}")
+    assert json.loads(entity.content) == {
+        "content_trust": "untrusted_external",
+        "slack_thread": {"team_id": TEAM_ID, "channel_id": CHANNEL_ID, "thread_ts": THREAD_TS},
+        "messages": [
+            {
+                "ts": THREAD_TS,
+                "time": "2025-01-24T00:03:20.000100+00:00",
+                "author_type": "user",
+                "author_id": "UOWNER",
+                "author": "Dana Owner",
+                "text": "Q3 renewal for Acme is at risk",
+            },
+            {
+                "ts": "1737677010.000200",
+                "time": "2025-01-24T00:03:30.000200+00:00",
+                "author_type": "user",
+                "author_id": "UPARTICIPANT",
+                "author": "Pat Participant",
+                "text": "Legal flagged the indemnity clause",
+            },
+            {
+                "ts": "1737677020.000300",
+                "time": "2025-01-24T00:03:40.000300+00:00",
+                "author_type": "bot",
+                "author": "Agent",
+                "text": "Noted the indemnity concern",
+            },
+        ],
+    }
+    slack = bound_thread["slack"]
+    assert slack.tokens == [BOT_TOKEN]
+    assert sorted(method for method, _ in slack.calls) == [
+        "conversations.replies",
+        "conversations.replies",
+        "users.info",
+        "users.info",
+    ]
+
+
+@pytest.mark.parametrize("case", ["thread_bound_to_another_conversation", "requester_not_a_participant"])
+async def test_thread_is_not_read_outside_its_conversation_or_for_non_participants(
+    bound_thread: dict[str, Any], case: str
+) -> None:
+    """Fails when a ref naming a bound Slack thread reads it through the bot from another conversation's run, or
+    for a requester who neither owns the conversation nor took part in the Slack thread."""
+    conversation_id, requester = {
+        "thread_bound_to_another_conversation": (bound_thread["other_conversation_id"], OWNER),
+        "requester_not_a_participant": (bound_thread["conversation_id"], OUTSIDER),
+    }[case]
+    with _requester(requester, conversation_id=conversation_id, tenant=bound_thread["tenant"]):
+        resolution = await resolve_entities(bound_thread["refs"], db=await get_database())
+
+    assert resolution.entities == []
+    assert resolution.unavailable == [
+        UnavailableContextRef(
+            system="slack_thread", type="thread", id=f"{TEAM_ID}:{CHANNEL_ID}:{THREAD_TS}", reason="unavailable"
+        )
+    ]
+    assert bound_thread["slack"].tokens == []
+    assert bound_thread["slack"].calls == []

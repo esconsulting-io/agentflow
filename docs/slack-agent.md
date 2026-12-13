@@ -198,7 +198,7 @@ uv run python scripts/run_slack_socket_worker.py
    - assistant thread event handling;
    - active assistant context capture and stale context clearing;
    - Slack file attachment ingestion;
-   - user, channel, usergroup, and file context refs;
+   - the agent sees the thread it replies in (the `slack_thread` context ref, read with the bot token for the thread's conversation owner and Slack participants only) and file context refs;
    - unmapped user setup response;
    - restart while Slack retries an event without duplicate replies;
    - streaming fallback when Slack returns an unsupported streaming method error.

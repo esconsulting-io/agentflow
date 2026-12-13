@@ -122,6 +122,7 @@ from framework.services.budget_warning_service import get_for_turn
 from framework.services.conversation_service import ConversationService, is_stale_conversation_run
 from framework.services.execution_service import ExecutionService
 from framework.services.tool_pre_authorization import ToolPreAuthorization
+from framework.slack.events import SLACK_THREAD_REF_SYSTEM, SLACK_THREAD_REF_TYPE, parse_slack_thread_ref_id
 from framework.tools.integration_dependencies import (
     integration_dependencies_to_dicts,
     normalize_tool_integration_dependencies,
@@ -312,6 +313,8 @@ def _validate_context_refs(v: list[dict[str, Any]] | None) -> list[dict[str, Any
         }
         if (validated_ref["ref_system"], validated_ref["ref_type"]) == ("agentflow", AGENTFLOW_ARTIFACT_REF_TYPE):
             parse_agentflow_artifact_ref(validated_ref["ref_id"])
+        if (validated_ref["ref_system"], validated_ref["ref_type"]) == (SLACK_THREAD_REF_SYSTEM, SLACK_THREAD_REF_TYPE):
+            parse_slack_thread_ref_id(validated_ref["ref_id"])
 
         metadata = _validate_json_object(ref.get("metadata"), f"context_refs[{index}].metadata", 4_000) or {}
         for key in ("relationship", "label"):
@@ -968,14 +971,11 @@ class BaseAgentRequest(AgentRuntimeOverrides):
     # Artifacts override (allowlist; narrows agent's effective artifact catalog for this run)
     artifacts: list[str] | None = None
 
-    # Request-time prompt context supplied by SDK/client. These persist as
-    # hidden model input with the turn, separate from visible chat content.
+    # Request-time prompt context from the SDK/client, persisted as hidden model input with the turn.
     prompt_blocks: list[InlinePromptBlock] | None = None
     prompt_block_removals: list[str] | None = None
 
-    # Unified context references (CRM records, Slack channels/users, future sources)
-    # Example: [{"ref_system": "crm", "ref_type": "account", "ref_id": "001xxx"},
-    #           {"ref_system": "slack", "ref_type": "public_channel", "ref_id": "C0123..."}]
+    # Unified context references, e.g. [{"ref_system": "crm", "ref_type": "account", "ref_id": "001xxx"}]
     context_refs: list[dict[str, Any]] | None = None
 
     # Execution control

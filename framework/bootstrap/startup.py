@@ -28,6 +28,7 @@ from framework.bootstrap.composition import validate_composition
 from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred, TenantBootstrapError
 from framework.content_validation import log_content_summary
 from framework.context.discovery import import_context_modules
+from framework.context.entity_resolvers import register_entity_resolver
 from framework.database.connection import close_database, get_database, tenant_context
 from framework.extensions.contributions import extension_contribution_registry
 from framework.extensions.loader import load_configured_extensions
@@ -39,6 +40,8 @@ from framework.mentions.defaults import load_mention_definitions
 from framework.prompts.blocks import discover_extension_prompts
 from framework.security.redaction import exception_log_data
 from framework.services import ServiceRegistry
+from framework.slack.events import SLACK_THREAD_REF_SYSTEM
+from framework.slack.thread_context import resolve_slack_thread_entities
 from framework.tools.discovery import import_tool_modules
 from framework.tools.registry import tool_registry
 from framework.utils.db_session import session_scope
@@ -358,7 +361,7 @@ class Application:
         logger.debug("BatchLLMService registered")
 
     def _load_code_definitions(self) -> None:
-        """Import code-defined tool, mention and entity-resolver modules. Tenant-agnostic.
+        """Import code-defined tool, mention and entity-resolver modules and register Core resolvers. Tenant-agnostic.
 
         Their decorators register into the process-wide registries. Tenant tool
         assignments and user-created tools load lazily via TenantToolState.
@@ -377,6 +380,7 @@ class Application:
             raise RuntimeError(
                 f"Failed to load {ctx_discovery.failed_count} context modules: {ctx_discovery.failed_modules}"
             )
+        register_entity_resolver(SLACK_THREAD_REF_SYSTEM, resolve_slack_thread_entities)
 
     async def shutdown(self) -> None:
         """Clean shutdown."""
