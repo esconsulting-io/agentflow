@@ -1853,12 +1853,14 @@ class ErrorCode(StrEnum):
     AGENT_LAB_SOURCE_PROMPT_MISMATCH = (auto(), "agent_lab", "The selected source prompt did not trigger the response.")
     AGENT_LAB_SOURCE_PROMPT_TOO_LARGE = (auto(), "agent_lab", "The source prompt exceeds the Lab size limit.")
     AGENT_LAB_SOURCE_PROMPT_UNAVAILABLE = (auto(), "agent_lab", "The retained source prompt is unavailable.")
+    AGENT_LAB_SOURCE_REPLAY_TOO_LARGE = (auto(), "agent_lab", "The source chat exceeds the Lab replay limits.")
     AGENT_LAB_SOURCE_RESPONSE_TOO_LARGE = (auto(), "agent_lab", "The source response exceeds the Lab size limit.")
     AGENT_LAB_SOURCE_RESPONSE_UNAVAILABLE = (
         auto(),
         "agent_lab",
         "The retained source response is unavailable or invalid.",
     )
+    AGENT_LAB_SOURCE_TOOL_RESULTS_UNAVAILABLE = (auto(), "agent_lab", "The source tool results were not retained.")
     AGENT_LAB_TENANT_REQUIRED = (auto(), "agent_lab", "Generating Lab recommendations requires tenant context.")
     AGENT_LAB_VALIDATION_CANDIDATE_MISMATCH = (
         auto(),

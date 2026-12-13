@@ -3992,9 +3992,25 @@
             "title": "Attachments",
             "type": "array"
           },
+          "history": {
+            "description": "Visible turns before the seeded question; every candidate answers with this history.",
+            "items": {
+              "$ref": "#/components/schemas/AgentLabSeedTurn"
+            },
+            "title": "History",
+            "type": "array"
+          },
           "prompt": {
             "title": "Prompt",
             "type": "string"
+          },
+          "recorded_tool_calls": {
+            "description": "Tool calls of the observed turn with their results; seeded candidates receive these results.",
+            "items": {
+              "$ref": "#/components/schemas/RecordedToolCall"
+            },
+            "title": "Recorded Tool Calls",
+            "type": "array"
           },
           "response": {
             "title": "Response",
@@ -4013,14 +4029,8 @@
             "type": "string"
           },
           "source_runtime_defaults": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/AgentRuntimeOverrides"
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "$ref": "#/components/schemas/AgentRuntimeOverrides",
+            "description": "The settings that produced the observed response, read from its recorded request."
           },
           "source_user_part_id": {
             "title": "Source User Part Id",
@@ -4033,7 +4043,10 @@
           "source_user_part_id",
           "source_agent_id",
           "prompt",
-          "response"
+          "response",
+          "source_runtime_defaults",
+          "history",
+          "recorded_tool_calls"
         ],
         "title": "AgentLabSeed",
         "type": "object"
@@ -4041,6 +4054,13 @@
       "AgentLabSeedAudit": {
         "additionalProperties": false,
         "properties": {
+          "history_turn_count": {
+            "default": 0,
+            "description": "Visible source turns replayed as history before the seeded question.",
+            "minimum": 0.0,
+            "title": "History Turn Count",
+            "type": "integer"
+          },
           "source_agent_id": {
             "title": "Source Agent Id",
             "type": "string"
@@ -4104,6 +4124,30 @@
           "source_agent_id"
         ],
         "title": "AgentLabSeedRequest",
+        "type": "object"
+      },
+      "AgentLabSeedTurn": {
+        "additionalProperties": false,
+        "description": "One visible turn of the source conversation before the seeded question.",
+        "properties": {
+          "content": {
+            "title": "Content",
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "user",
+              "assistant"
+            ],
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "content"
+        ],
+        "title": "AgentLabSeedTurn",
         "type": "object"
       },
       "AgentLabSession": {
@@ -43397,6 +43441,56 @@
         "title": "RecordedConversationCreationScope",
         "type": "object"
       },
+      "RecordedToolCall": {
+        "additionalProperties": false,
+        "description": "One tool call of an observed turn: its exact model-sent arguments and the result the tool returned.",
+        "properties": {
+          "arguments": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "title": "Arguments",
+            "type": "object"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "output": {
+            "$ref": "#/components/schemas/JsonValue"
+          },
+          "status": {
+            "enum": [
+              "completed",
+              "failed"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "tool_name": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Tool Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tool_name",
+          "arguments",
+          "status"
+        ],
+        "title": "RecordedToolCall",
+        "type": "object"
+      },
       "RecoveryContent": {
         "additionalProperties": true,
         "properties": {
@@ -52009,15 +52103,24 @@
       },
       "ToolBehavior": {
         "additionalProperties": false,
-        "description": "Accepted Lab execution policy; mocks never expand assignments or grant tool authority.",
+        "description": "Accepted Lab execution policy; mocks never expand assignments or grant tool authority.\n\n``recorded`` replays an observed turn: each tool call must match an unconsumed recorded call with the same tool\nname and exact arguments, consumed in recorded order, and any other call fails as unrecorded.",
         "properties": {
           "mode": {
             "enum": [
               "live",
-              "isolated"
+              "isolated",
+              "recorded"
             ],
             "title": "Mode",
             "type": "string"
+          },
+          "recorded_tool_calls": {
+            "items": {
+              "$ref": "#/components/schemas/RecordedToolCall"
+            },
+            "maxItems": 200,
+            "title": "Recorded Tool Calls",
+            "type": "array"
           },
           "tool_mocks": {
             "items": {
@@ -64399,6 +64502,7 @@
     },
     "/api/v1/agent-lab/seed": {
       "get": {
+        "description": "Preview what a seeded session would replay. Only creating the session reads the source on record.",
         "operationId": "get_agent_lab_seed_api_v1_agent_lab_seed_get",
         "parameters": [
           {
@@ -99323,6 +99427,12 @@
       "transitional": false
     },
     {
+      "code": "agent_lab_source_replay_too_large",
+      "description": "The source chat exceeds the Lab replay limits.",
+      "owner": "agent_lab",
+      "transitional": false
+    },
+    {
       "code": "agent_lab_source_response_too_large",
       "description": "The source response exceeds the Lab size limit.",
       "owner": "agent_lab",
@@ -99331,6 +99441,12 @@
     {
       "code": "agent_lab_source_response_unavailable",
       "description": "The retained source response is unavailable or invalid.",
+      "owner": "agent_lab",
+      "transitional": false
+    },
+    {
+      "code": "agent_lab_source_tool_results_unavailable",
+      "description": "The source tool results were not retained.",
       "owner": "agent_lab",
       "transitional": false
     },

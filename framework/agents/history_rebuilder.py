@@ -24,6 +24,7 @@ from framework.database.base import (
     split_compare_variant_root_call_id,
 )
 from framework.database.connection import resolved_tenant_name
+from framework.evals.lab_seed_history import replayed_event_turns
 from framework.llm.message_metadata import REASONING_PROVENANCE_KEY, TOOL_IMAGE_BLOCKS_KEY
 from framework.llm.model_registry import get_model_spec
 from framework.logging import runtime_events
@@ -1072,12 +1073,11 @@ class _HistoryRebuilder:
                 # useless. The anchor is byte-stable for the same reason it is
                 # on user turns -- it derives from the part's immutable
                 # ``started_at``, never from a clock read at assembly.
-                event_message: dict[str, Any] = {"role": MessageRole.USER, "content": part.content or ""}
-                stamp_user_message(event_message, part.started_at)
-                self._append(
-                    event_message,
-                    part.seq if isinstance(part.seq, int) else None,
-                )
+                # A seeded Lab conversation's history event replays as the source conversation's own turns.
+                for turn in replayed_event_turns(part.extra_metadata, part.content or "", part.started_at):
+                    event_message: dict[str, Any] = {"role": MessageRole(turn.role), "content": turn.content}
+                    stamp_user_message(event_message, turn.started_at)
+                    self._append(event_message, part.seq if isinstance(part.seq, int) else None)
                 i += 1
 
             elif getattr(part, "part_type", None) in AGENT_TRANSCRIPT_PART_TYPES:

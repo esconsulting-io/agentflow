@@ -12,7 +12,9 @@ from app.endpoints import agent_lab
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, BatchJob, Conversation, ConversationGrant, ConversationPart
 from framework.services.conversation_service import ConversationService
+from framework.utils.invariants import present
 from tests.fixtures.principals import authenticated_principal_fixture
+from tests.integration.test_agent_lab_seed_fidelity import record_final_request
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -590,6 +592,7 @@ async def test_seeded_lane_takes_overrides_at_start_and_then_locks_its_slot(proc
         owner_user_id=owner.user_id, agent_id=ids[0], title="Observed source"
     )
     prompt_id, answer_id = f"prompt-{uuid4().hex[:12]}", f"answer-{uuid4().hex[:12]}"
+    root_call_id = f"call-{uuid4().hex[:12]}"
     db = await get_database()
     async with db.async_session_factory() as session, session.begin():
         session.add_all(
@@ -607,11 +610,16 @@ async def test_seeded_lane_takes_overrides_at_start_and_then_locks_its_slot(proc
                     conversation_id=source.id,
                     part_type="agent_text",
                     seq=101,
+                    call_id=root_call_id,
+                    root_call_id=root_call_id,
                     status="completed",
                     content="Observed answer",
                 ),
             ]
         )
+    await record_final_request(
+        source.id, root_call_id, present(await db.get_agent(ids[0]), "the fixture agent exists"), model="openai/gpt-5.4"
+    )
     created = await agent_lab.create_agent_lab_session(
         agent_lab.AgentLabCreateSessionRequest(
             candidate_ids=[ids[0], ids[1]],

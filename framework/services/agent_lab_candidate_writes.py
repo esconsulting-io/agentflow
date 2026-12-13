@@ -4,12 +4,21 @@ from collections.abc import Sequence
 from typing import Any, cast
 import uuid
 
+from pydantic import JsonValue
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.base import AGENT_LAB_ORIGIN_TYPE, ConversationData, ConversationPartData
+from framework.database.base import (
+    AGENT_LAB_ORIGIN_TYPE,
+    AGENT_TEXT_PART_TYPE,
+    SYSTEM_EVENT_PART_TYPE,
+    ConversationData,
+    ConversationPartData,
+)
 from framework.database.connection import get_database
 from framework.database.migration_models import BatchJob, Conversation, ConversationPart, ConversationRun
+from framework.evals.lab_seed_history import SEED_HISTORY_METADATA_KEY, SEED_HISTORY_TURNS, SeedHistoryTurn
+from framework.prompts.context_aggregation import TURN_INPUT_ENRICHMENT_KEY, extract_turn_input_content
 from framework.services.agent_lab_conversations import agent_lab_candidate_experiment_id, agent_lab_lane_job_id
 from framework.services.conversation_service import ConversationService
 from framework.services.outbox_handler_names import HANDLER_CLEANUP_DELETED_CONVERSATIONS
@@ -18,6 +27,56 @@ from framework.streaming.conversation_stream_notifications import notify_convers
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import write_scope
 from framework.utils.json_types import JsonObject
+
+
+async def _write_seed_history_event(session: AsyncSession, conversation_id: str, turns: JsonValue) -> None:
+    await ConversationService.add_system_event_part(
+        conversation_id,
+        "",
+        f"se_labhist_{uuid.uuid4().hex}",
+        extra_metadata={SEED_HISTORY_METADATA_KEY: turns, "show_in_timeline": False},
+        session=session,
+    )
+
+
+def _seed_history_turn(part: ConversationPartData) -> SeedHistoryTurn:
+    if part.part_type == "user":
+        turn_input = (part.enrichment_data or {}).get(TURN_INPUT_ENRICHMENT_KEY)
+        replay = extract_turn_input_content(turn_input) if turn_input is not None else None
+        return SeedHistoryTurn.model_validate(
+            {"role": "user", "content": replay if replay is not None else part.content, "started_at": part.started_at}
+        )
+    if part.part_type == AGENT_TEXT_PART_TYPE:
+        return SeedHistoryTurn(role="assistant", content=part.content, started_at=None)
+    raise ValueError(f"Seed history holds only user and assistant turns, not {part.part_type!r}")
+
+
+async def write_seed_history(
+    session: AsyncSession, conversation_id: str, turns: Sequence[ConversationPartData]
+) -> None:
+    """Open a new candidate conversation with the source chat's prior turns, in order, as its history."""
+    if turns:
+        await _write_seed_history_event(
+            session,
+            conversation_id,
+            SEED_HISTORY_TURNS.dump_python([_seed_history_turn(part) for part in turns], mode="json"),
+        )
+
+
+async def _copy_seed_history(session: AsyncSession, from_conversation_id: str, to_conversation_id: str) -> None:
+    events = [
+        part
+        for part in await ConversationService.get_conversation_parts(
+            from_conversation_id, part_type=SYSTEM_EVENT_PART_TYPE, session=session
+        )
+        if SEED_HISTORY_METADATA_KEY in (part.extra_metadata or {})
+    ]
+    if len(events) > 1:
+        raise ValueError("A candidate conversation holds at most one seed history")
+    if events:
+        await _write_seed_history_event(
+            session, to_conversation_id, events[0].extra_metadata[SEED_HISTORY_METADATA_KEY]
+        )
 
 
 class AgentLabCandidateConflict(ValueError):
@@ -82,6 +141,7 @@ async def commit_candidate_change(
     new_candidate: JsonObject | None = None,
     replacement: JsonObject | None = None,
     removed: JsonObject | None = None,
+    seed_history_conversation_id: str | None = None,
     session: AsyncSession | None = None,
 ) -> ConversationData:
     """CAS the parent, optional linked child and seed responses in one commit.
@@ -131,6 +191,8 @@ async def commit_candidate_change(
                 scope_partition_key=parent_data.scope_partition_key,
                 session=write_session,
             )
+            if seed_history_conversation_id is not None:
+                await _copy_seed_history(write_session, seed_history_conversation_id, child.id)
             next_payload["candidates"] = [*next_payload["candidates"], {**new_candidate, "conversation_id": child.id}]
         changed_child = replacement if replacement is not None else removed
         if changed_child is not None:

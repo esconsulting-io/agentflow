@@ -17,13 +17,11 @@ import pytest
 
 from app import agent_lab_promotion as promotion, agent_lab_sessions
 from app.endpoints.agent_lab import (
-    _PROMPT_MAX_CHARS,
     AgentLabCandidate,
     AgentLabCreateMessageRequest,
     AgentLabCreateSessionRequest,
     AgentLabExperimentCandidate,
     AgentLabSeed,
-    AgentLabSeedRequest,
     AgentLabUpdateCandidateOverridesRequest,
     _agent_lab_candidates,
     _agent_lab_should_auto_title,
@@ -31,7 +29,6 @@ from app.endpoints.agent_lab import (
     _conversation_to_session,
     _create_seeded_agent_lab_message,
     _iso,
-    _load_agent_lab_seed,
     _proposal_with_effective_config,
     _require_configurable_agent_lab_session,
     _session_messages,
@@ -44,9 +41,7 @@ from app.endpoints.agent_lab import (
 from app.endpoints.shared import AgentRuntimeOverrides
 from framework.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
-    AGENT_TEXT_PART_TYPE,
     ConversationData,
-    ConversationPartData,
 )
 from framework.llm.reasoning import (
     ReasoningConfig,
@@ -1013,108 +1008,6 @@ async def test_session_messages_preserves_observed_response_without_a_run(monkey
     assert messages[0].responses[1].status == "idle"
 
 
-@pytest.mark.parametrize("with_attachment", [False, True])
-async def test_load_agent_lab_seed_uses_the_root_prompt_that_triggered_the_response(
-    monkeypatch, lab_attachment, with_attachment
-):
-    monkeypatch.setattr(
-        "app.endpoints.agent_lab.get_database",
-        AsyncMock(
-            return_value=SimpleNamespace(get_agent=AsyncMock(return_value=AgentConfig(id="agent-main", name="Main")))
-        ),
-    )
-    now = datetime.now(timezone.utc)
-    source_conversation = ConversationData(
-        id="source-conversation",
-        origin_type="user_chat",
-        owner_user_id="auth0|user",
-        title="Source",
-        agent_id="agent-main",
-        created_at=now,
-        updated_at=now,
-    )
-    user_part = ConversationPartData(
-        id="user-part",
-        conversation_id=source_conversation.id,
-        part_type="user",
-        seq=7,
-        content="Original prompt",
-    )
-    assistant_part = ConversationPartData(
-        id="assistant-part",
-        conversation_id=source_conversation.id,
-        part_type=AGENT_TEXT_PART_TYPE,
-        seq=8,
-        content="Original answer",
-        status="completed",
-    )
-    require_access = AsyncMock(side_effect=HTTPException(status_code=404, detail="Not personally shared"))
-    monkeypatch.setattr("app.endpoints.agent_lab.require_conversation_access", require_access)
-    monkeypatch.setattr(
-        "app.endpoints.agent_lab.ConversationService.get_conversation",
-        AsyncMock(return_value=source_conversation),
-    )
-    get_conversation_part = AsyncMock(side_effect=[assistant_part, user_part])
-    monkeypatch.setattr(
-        "app.endpoints.agent_lab.ConversationService.get_conversation_part",
-        get_conversation_part,
-    )
-    get_latest_user_part = AsyncMock(return_value=user_part)
-    monkeypatch.setattr(
-        "app.endpoints.agent_lab.ConversationService.get_latest_root_user_part_before_seq",
-        get_latest_user_part,
-    )
-
-    if with_attachment:
-        user_part.enrichment_data = {"attachments": [{"file_id": lab_attachment["file_id"]}]}
-    authorize = AsyncMock(return_value={lab_attachment["file_id"]: lab_attachment} if with_attachment else {})
-    monkeypatch.setattr("app.endpoints.agent_lab.gather_authorized_attachment_metadata_by_file_id", authorize)
-    audit = AsyncMock()
-    monkeypatch.setattr("app.endpoints.agent_lab.record_audit_event", audit)
-    seed = await _load_agent_lab_seed(
-        AgentLabSeedRequest(
-            source_conversation_id=source_conversation.id,
-            source_assistant_part_id=assistant_part.id,
-            source_user_part_id=user_part.id,
-            source_agent_id="agent-main",
-        ),
-        authenticated_principal_fixture(
-            user_id="auth0|user", tenant_name="tenant-a", token_scopes=("agentflow:admin",)
-        ),
-    )
-
-    assert [file.file_id for file in seed.attachments] == ([lab_attachment["file_id"]] if with_attachment else [])
-    authorize.assert_awaited_once()
-    assert seed.prompt == user_part.content
-    assert seed.response == assistant_part.content
-    assert seed.source_agent_id == "agent-main"
-    assert all(
-        call.kwargs["conversation_id"] == source_conversation.id for call in get_conversation_part.await_args_list
-    )
-    get_latest_user_part.assert_awaited_once_with(source_conversation.id, assistant_part.seq)
-    require_access.assert_not_awaited()
-    audit.assert_awaited_once()
-    assert audit.await_args.kwargs["action"] == "agent_lab.seed"
-    assert audit.await_args.kwargs["resource_id"] == source_conversation.id
-    assert audit.await_args.kwargs["after"]["source_owner_user_id"] == "auth0|user"
-    assert len(audit.await_args.kwargs["after"]["source_response_sha256"]) == 64
-    assert user_part.content not in str(audit.await_args)
-    assert assistant_part.content not in str(audit.await_args)
-
-    oversized_user_part = user_part.model_copy(update={"content": "x" * (_PROMPT_MAX_CHARS + 1)})
-    get_conversation_part.side_effect = [assistant_part, oversized_user_part]
-    with pytest.raises(HTTPException, match="Source prompt exceeds"):
-        await _load_agent_lab_seed(
-            AgentLabSeedRequest(
-                source_conversation_id=source_conversation.id,
-                source_assistant_part_id=assistant_part.id,
-                source_user_part_id=oversized_user_part.id,
-                source_agent_id="agent-main",
-            ),
-            authenticated_principal_fixture(user_id="auth0|user", tenant_name="tenant-a"),
-        )
-
-
 async def test_seeded_message_persists_original_lane_as_read_only(monkeypatch):
     add_system_event_part = AsyncMock(return_value=SimpleNamespace(started_at=datetime(2026, 1, 1)))
     monkeypatch.setattr(
@@ -1150,6 +1043,9 @@ async def test_seeded_message_persists_original_lane_as_read_only(monkeypatch):
             source_agent_id="agent-main",
             prompt="Original prompt",
             response="Original answer",
+            source_runtime_defaults=AgentRuntimeOverrides(),
+            history=[],
+            recorded_tool_calls=[],
         ),
     )
 

@@ -37,6 +37,9 @@ from framework.context.tool_context import (
     is_interactive_client,
 )
 from framework.database.connection import get_current_tenant
+from framework.evals import dispatcher as eval_dispatcher
+from framework.evals.context import live_tool_scope
+from framework.evals.tool_behavior import blocks_live_tool, find_tool_mock
 from framework.exceptions import (
     MalformedSchemaError,
     ToolError,
@@ -1226,9 +1229,7 @@ class Tool(Executable):
     def _is_eval_environment_mock(self, eval_environment: str | None) -> bool:
         if eval_environment is None:
             return False
-        from framework.evals.dispatcher import eval_environment_includes_tool
-
-        return eval_environment_includes_tool(eval_environment, self.name)
+        return eval_dispatcher.eval_environment_includes_tool(eval_environment, self.name)
 
     async def _execute_with_retry(
         self,
@@ -1238,9 +1239,9 @@ class Tool(Executable):
         *,
         call_timeout: float,
     ) -> Any:
-        """Dispatch eval-environment data before any concrete tool implementation can perform I/O."""
-        from framework.evals.tool_behavior import find_tool_mock
-
+        """Dispatch recorded and eval-environment data before any concrete tool implementation can perform I/O."""
+        if context.recorded_tool_call is not None:
+            return context.recorded_tool_call.replay(self.name)
         saved_mock = find_tool_mock(runtime.client.eval_tool_mocks, self)
         if saved_mock is not None:
             if self.argument_validator is not None:
@@ -1255,12 +1256,10 @@ class Tool(Executable):
                     runtime,
                     call_timeout=call_timeout,
                 )
-            from framework.evals.dispatcher import dispatch_eval_environment_tool
-
             arguments = self._eval_environment_arguments(validated_args)
             if self.argument_validator is not None:
                 self.argument_validator(arguments)
-            return await dispatch_eval_environment_tool(
+            return await eval_dispatcher.dispatch_eval_environment_tool(
                 eval_environment=eval_environment,
                 conversation_id=runtime.conversation.conversation_id,
                 tool_name=self.name,
@@ -2088,15 +2087,19 @@ class Tool(Executable):
             raise ValueError(f"Tool {self.name!r} runtime cancellation_token does not match execution context")
 
         from framework.agents.trace_phases import TracePhase, queue_trace_phase_persistence
-        from framework.evals.context import live_tool_scope
 
         prepare_phase = None
         eval_environment = runtime.client.eval_environment
-        from framework.evals.tool_behavior import blocks_live_tool, find_tool_mock
+        from framework.services.agent_lab_tool_behavior import recorded_tool_replay_active, take_recorded_tool_call
 
-        is_eval_environment_mock = find_tool_mock(
-            runtime.client.eval_tool_mocks, self
-        ) is not None or self._is_eval_environment_mock(eval_environment)
+        if recorded_tool_replay_active():
+            context.recorded_tool_call = take_recorded_tool_call(
+                self.name, dict(parse_tool_input_to_args(tool_name=self.name, raw_input=input))
+            )
+        is_eval_environment_mock = context.recorded_tool_call is not None or (
+            find_tool_mock(runtime.client.eval_tool_mocks, self) is not None
+            or self._is_eval_environment_mock(eval_environment)
+        )
 
         if not is_eval_environment_mock and blocks_live_tool(runtime.client.tool_effects_mode, self):
             raise ToolError(
@@ -2511,8 +2514,6 @@ class Tool(Executable):
         ``_drive_with_progress_emission`` polls this stream via ``create_task(__anext__)``,
         which would otherwise resume the generator in a different task context.
         """
-        from framework.evals.context import live_tool_scope
-
         eval_environment = runtime.client.eval_environment
         use_live_tool_scope = eval_environment is not None and not self._is_eval_environment_mock(eval_environment)
         live_scope = live_tool_scope(self.name) if use_live_tool_scope else contextlib.nullcontext()
@@ -2537,11 +2538,10 @@ class Tool(Executable):
                     if self.concurrency == "bounded"
                     else contextlib.nullcontext()
                 )
-                from framework.evals.tool_behavior import find_tool_mock
-
-                mocked = find_tool_mock(
-                    runtime.client.eval_tool_mocks, self
-                ) is not None or self._is_eval_environment_mock(eval_environment)
+                mocked = context.recorded_tool_call is not None or (
+                    find_tool_mock(runtime.client.eval_tool_mocks, self) is not None
+                    or self._is_eval_environment_mock(eval_environment)
+                )
                 receipt = (
                     contextlib.nullcontext()
                     if mocked

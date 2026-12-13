@@ -657,6 +657,19 @@ class AgentLabSeedRequest(BaseModel):
     source_user_part_id: str = Field(..., title='Source User Part Id')
 
 
+class Role2(StrEnum):
+    user = 'user'
+    assistant = 'assistant'
+
+
+class AgentLabSeedTurn(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    content: str = Field(..., title='Content')
+    role: Role2 = Field(..., title='Role')
+
+
 class Origin1(StrEnum):
     agent_lab = 'agent_lab'
     evaluation_run = 'evaluation_run'
@@ -918,6 +931,11 @@ class ReasoningSummary(StrEnum):
     auto = 'auto'
     concise = 'concise'
     detailed = 'detailed'
+
+
+class Role3(StrEnum):
+    agent = 'agent'
+    sub_agent = 'sub_agent'
 
 
 class BoundArguments(StrEnum):
@@ -1984,7 +2002,7 @@ class ChatContentPart(BaseModel):
     type: str = Field(..., title='Type')
 
 
-class Role3(StrEnum):
+class Role4(StrEnum):
     system = 'system'
     user = 'user'
     assistant = 'assistant'
@@ -2043,7 +2061,7 @@ class ColorBlendStop(BaseModel):
     name: constr(min_length=1, max_length=60) = Field(..., title='Name')
 
 
-class Role4(StrEnum):
+class Role5(StrEnum):
     key = 'key'
     base = 'base'
     accent = 'accent'
@@ -2056,7 +2074,7 @@ class ColorRole(BaseModel):
     description: constr(max_length=500) | None = Field(None, title='Description')
     hex: constr(pattern=r'^#[0-9A-Fa-f]{6}$') = Field(..., title='Hex')
     name: constr(min_length=1, max_length=60) = Field(..., title='Name')
-    role: Role4 = Field(..., title='Role')
+    role: Role5 = Field(..., title='Role')
 
 
 class CompareVariantSelectRequest(BaseModel):
@@ -2537,7 +2555,7 @@ class ConversationMessageCreateRequest(BaseModel):
     role: Literal['user'] = Field(..., title='Role')
 
 
-class Role5(StrEnum):
+class Role6(StrEnum):
     user = 'user'
     assistant = 'assistant'
 
@@ -2547,7 +2565,7 @@ class ConversationMessageResponse(BaseModel):
     conversation_id: str = Field(..., title='Conversation Id')
     guardrails: dict[str, Any] | None = Field(None, title='Guardrails')
     id: str = Field(..., title='Id')
-    role: Role5 = Field(..., title='Role')
+    role: Role6 = Field(..., title='Role')
     timestamp: str | None = Field(None, title='Timestamp')
 
 
@@ -3816,7 +3834,7 @@ class FollowUpMessage(BaseModel):
         extra='forbid',
     )
     content: str = Field(..., title='Content')
-    role: Role5 = Field(..., title='Role')
+    role: Role6 = Field(..., title='Role')
 
 
 class FollowUpSuggestion(BaseModel):
@@ -7277,6 +7295,22 @@ class RecordedConversationCreationScope(BaseModel):
     version: Literal[1] = Field(1, title='Version')
 
 
+class Status46(StrEnum):
+    completed = 'completed'
+    failed = 'failed'
+
+
+class RecordedToolCall(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    arguments: dict[str, JsonValue | None] = Field(..., title='Arguments')
+    error: constr(min_length=1, max_length=2000) | None = Field(None, title='Error')
+    output: JsonValue | None = None
+    status: Status46 = Field(..., title='Status')
+    tool_name: constr(min_length=1, max_length=255) = Field(..., title='Tool Name')
+
+
 class RecoveryContent(BaseModel):
     model_config = ConfigDict(
         extra='allow',
@@ -7503,7 +7537,7 @@ class ReasonCode(StrEnum):
     CHILD_DRAIN_UNAVAILABLE = 'CHILD_DRAIN_UNAVAILABLE'
 
 
-class Status46(StrEnum):
+class Status47(StrEnum):
     STOPPING = 'STOPPING'
     STOPPED = 'STOPPED'
     UNKNOWN = 'UNKNOWN'
@@ -7525,7 +7559,7 @@ class RetainedRunCancellationReceipt(BaseModel):
     root_call_id: str | None = Field(..., title='Root Call Id')
     run_id: str = Field(..., title='Run Id')
     scope_partition_key: str | None = Field(..., title='Scope Partition Key')
-    status: Status46 = Field(..., title='Status')
+    status: Status47 = Field(..., title='Status')
     stop_job_id: str | None = Field(..., title='Stop Job Id')
     tenant_id: str = Field(..., title='Tenant Id')
 
@@ -7649,7 +7683,7 @@ class RootAgentChatConfigurationChangeRequest(BaseModel):
     to_id: str = Field(..., title='To Id')
 
 
-class Status47(StrEnum):
+class Status48(StrEnum):
     cancelled = 'cancelled'
     cancellation_requested = 'cancellation_requested'
 
@@ -7665,7 +7699,7 @@ class RunCallCancellationResponse(BaseModel):
     retryable: bool = Field(..., title='Retryable')
     root_call_id: str | None = Field(..., title='Root Call Id')
     run_id: str = Field(..., title='Run Id')
-    status: Status47 = Field(..., title='Status')
+    status: Status48 = Field(..., title='Status')
     success: Literal[True] = Field(..., title='Success')
     system_event_written: bool = Field(..., title='System Event Written')
 
@@ -7680,7 +7714,7 @@ class RunCancellationResponse(BaseModel):
     retryable: bool = Field(..., title='Retryable')
     root_call_id: str | None = Field(..., title='Root Call Id')
     run_id: str = Field(..., title='Run Id')
-    status: Status47 = Field(..., title='Status')
+    status: Status48 = Field(..., title='Status')
     success: Literal[True] = Field(..., title='Success')
     system_event_written: bool = Field(..., title='System Event Written')
 
@@ -7876,7 +7910,7 @@ class Comparison(StrEnum):
     incomparable = 'incomparable'
 
 
-class Status49(StrEnum):
+class Status50(StrEnum):
     not_started = 'not_started'
     queued = 'queued'
     running = 'running'
@@ -7902,7 +7936,7 @@ class SavedAgentEvaluationResult(BaseModel):
     run_id: str | None = Field(None, title='Run Id')
     saved_agent_passed: int | None = Field(None, title='Saved Agent Passed')
     source_passed: int = Field(..., title='Source Passed')
-    status: Status49 = Field(..., title='Status')
+    status: Status50 = Field(..., title='Status')
     trials_per_question: int | None = Field(1, title='Trials Per Question')
     validated_passed: int = Field(..., title='Validated Passed')
     validation_candidate_position: int = Field(
@@ -8211,7 +8245,7 @@ class SkillPreviewCase(BaseModel):
     should_trigger: bool | None = Field(True, title='Should Trigger')
 
 
-class Status50(StrEnum):
+class Status51(StrEnum):
     queued = 'queued'
     running = 'running'
     completed = 'completed'
@@ -8800,14 +8834,14 @@ class SystemPromptUse(BaseModel):
     scope_key: str = Field(..., title='Scope Key')
 
 
-class Status51(StrEnum):
+class Status52(StrEnum):
     cancelled = 'cancelled'
     cancellation_requested = 'cancellation_requested'
 
 
 class TaskCancellationResponse(BaseModel):
     message: str = Field(..., title='Message')
-    status: Status51 = Field(..., title='Status')
+    status: Status52 = Field(..., title='Status')
     success: Literal[True] = Field(..., title='Success')
     task_id: str = Field(..., title='Task Id')
 
@@ -9066,6 +9100,7 @@ class ToolAssignmentOverrides(BaseModel):
 class Mode18(StrEnum):
     live = 'live'
     isolated = 'isolated'
+    recorded = 'recorded'
 
 
 class ToolCreateRequest(BaseModel):
@@ -9202,7 +9237,7 @@ class ToolDocument(BaseModel):
     timeline_source: constr(max_length=64) | None = Field(None, title='Timeline Source')
 
 
-class Status52(StrEnum):
+class Status53(StrEnum):
     running = 'running'
     succeeded = 'succeeded'
     failed = 'failed'
@@ -9237,7 +9272,7 @@ class ToolDraftPreviewReceipt(BaseModel):
     )
     result_preview: constr(max_length=8192) | None = Field(None, title='Result Preview')
     started_at: AwareDatetime = Field(..., title='Started At')
-    status: Status52 = Field(..., title='Status')
+    status: Status53 = Field(..., title='Status')
     timeout_seconds: conint(ge=1, le=10) = Field(..., title='Timeout Seconds')
 
 
@@ -9506,7 +9541,7 @@ class Topic(BaseModel):
     source: Source24 = Field(..., title='Source')
 
 
-class Status53(StrEnum):
+class Status54(StrEnum):
     failed = 'failed'
     too_large = 'too_large'
     dispatching = 'dispatching'
@@ -9515,7 +9550,7 @@ class Status53(StrEnum):
 class TopicIssue(BaseModel):
     conversation_id: str = Field(..., title='Conversation Id')
     error: str | None = Field(..., title='Error')
-    status: Status53 = Field(..., title='Status')
+    status: Status54 = Field(..., title='Status')
     updated_at: AwareDatetime = Field(..., title='Updated At')
 
 
@@ -9603,7 +9638,7 @@ class Casing1(StrEnum):
     title = 'title'
 
 
-class Role7(StrEnum):
+class Role8(StrEnum):
     primary = 'primary'
     label = 'label'
 
@@ -9618,7 +9653,7 @@ class TypographyStyle(BaseModel):
     )
     casing: Casing1 | None = Field(None, title='Casing')
     family: constr(min_length=1, max_length=120) = Field(..., title='Family')
-    role: Role7 = Field(..., title='Role')
+    role: Role8 = Field(..., title='Role')
     weights: list[Weight] = Field(..., max_length=12, min_length=1, title='Weights')
 
 
@@ -9638,7 +9673,7 @@ class UnavailablePromptSection(BaseModel):
     section: Section = Field(..., title='Section')
 
 
-class Status54(StrEnum):
+class Status55(StrEnum):
     partition_only = 'partition_only'
     unknown = 'unknown'
 
@@ -10384,7 +10419,7 @@ class ViewCredential(BaseModel):
     viewer_id: UUID = Field(..., title='Viewer Id')
 
 
-class Status55(StrEnum):
+class Status56(StrEnum):
     applied = 'applied'
     unavailable = 'unavailable'
     superseded = 'superseded'
@@ -10398,7 +10433,7 @@ class ViewOutcome(BaseModel):
     observed: dict[str, JsonValue | None] | None = Field(
         None, max_length=16, title='Observed'
     )
-    status: Status55 = Field(..., title='Status')
+    status: Status56 = Field(..., title='Status')
 
 
 class ViewReceipt(BaseModel):
@@ -18537,7 +18572,7 @@ class AgentSummary(BaseModel):
     prompt_chips_source: PromptChipsSource = Field(..., title='Prompt Chips Source')
     resolved_llm_config: ResolvedLLMConfig
     retrieval_mode: RetrievalMode = Field(..., title='Retrieval Mode')
-    role: Role = Field(..., title='Role')
+    role: Role3 = Field(..., title='Role')
     skill_count: int = Field(..., title='Skill Count')
     source: Source1 = Field(
         ...,
@@ -21740,7 +21775,7 @@ class SkillPreviewReceipt(BaseModel):
     run_id: str = Field(..., title='Run Id')
     source_sha256: str = Field(..., title='Source Sha256')
     started_at: AwareDatetime = Field(..., title='Started At')
-    status: Status50 = Field(..., title='Status')
+    status: Status51 = Field(..., title='Status')
     superseded: bool | None = Field(False, title='Superseded')
 
 
@@ -21885,6 +21920,9 @@ class ToolBehavior(BaseModel):
         extra='forbid',
     )
     mode: Mode18 = Field(..., title='Mode')
+    recorded_tool_calls: list[RecordedToolCall] | None = Field(
+        None, max_length=200, title='Recorded Tool Calls'
+    )
     tool_mocks: list[EvaluationToolMock] | None = Field(
         None, max_length=100, title='Tool Mocks'
     )
@@ -22614,7 +22652,7 @@ class ChatMessage(BaseModel):
     )
     content: str | list[ChatContentPart] | None = Field(None, title='Content')
     name: str | None = Field(None, title='Name')
-    role: Role3 = Field(..., title='Role')
+    role: Role4 = Field(..., title='Role')
     tool_call_id: str | None = Field(None, title='Tool Call Id')
     tool_calls: list[ChatToolCall] | None = Field(None, title='Tool Calls')
 
@@ -23329,18 +23367,36 @@ class AgentLabSeed(BaseModel):
     attachments: list[AttachmentFileMetadataResponse] | None = Field(
         None, title='Attachments'
     )
+    history: list[AgentLabSeedTurn] = Field(
+        ...,
+        description='Visible turns before the seeded question; every candidate answers with this history.',
+        title='History',
+    )
     prompt: str = Field(..., title='Prompt')
+    recorded_tool_calls: list[RecordedToolCall] = Field(
+        ...,
+        description='Tool calls of the observed turn with their results; seeded candidates receive these results.',
+        title='Recorded Tool Calls',
+    )
     response: str = Field(..., title='Response')
     source_agent_id: str = Field(..., title='Source Agent Id')
     source_assistant_part_id: str = Field(..., title='Source Assistant Part Id')
     source_conversation_id: str = Field(..., title='Source Conversation Id')
-    source_runtime_defaults: AgentRuntimeOverrides | None = None
+    source_runtime_defaults: AgentRuntimeOverrides = Field(
+        ...,
+        description='The settings that produced the observed response, read from its recorded request.',
+    )
     source_user_part_id: str = Field(..., title='Source User Part Id')
 
 
 class AgentLabSeedAudit(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
+    )
+    history_turn_count: conint(ge=0) | None = Field(
+        0,
+        description='Visible source turns replayed as history before the seeded question.',
+        title='History Turn Count',
     )
     source_agent_id: str = Field(..., title='Source Agent Id')
     source_assistant_part_id: str = Field(..., title='Source Assistant Part Id')

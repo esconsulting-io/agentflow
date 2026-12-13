@@ -2112,9 +2112,21 @@ export type AgentLabSeed = {
      */
     attachments?: Array<AttachmentFileMetadataResponse>;
     /**
+     * History
+     *
+     * Visible turns before the seeded question; every candidate answers with this history.
+     */
+    history: Array<AgentLabSeedTurn>;
+    /**
      * Prompt
      */
     prompt: string;
+    /**
+     * Recorded Tool Calls
+     *
+     * Tool calls of the observed turn with their results; seeded candidates receive these results.
+     */
+    recorded_tool_calls: Array<RecordedToolCall>;
     /**
      * Response
      */
@@ -2131,7 +2143,10 @@ export type AgentLabSeed = {
      * Source Conversation Id
      */
     source_conversation_id: string;
-    source_runtime_defaults?: AgentRuntimeOverrides | null;
+    /**
+     * The settings that produced the observed response, read from its recorded request.
+     */
+    source_runtime_defaults: AgentRuntimeOverrides;
     /**
      * Source User Part Id
      */
@@ -2142,6 +2157,12 @@ export type AgentLabSeed = {
  * AgentLabSeedAudit
  */
 export type AgentLabSeedAudit = {
+    /**
+     * History Turn Count
+     *
+     * Visible source turns replayed as history before the seeded question.
+     */
+    history_turn_count?: number;
     /**
      * Source Agent Id
      */
@@ -2181,6 +2202,22 @@ export type AgentLabSeedRequest = {
      * Source User Part Id
      */
     source_user_part_id: string;
+};
+
+/**
+ * AgentLabSeedTurn
+ *
+ * One visible turn of the source conversation before the seeded question.
+ */
+export type AgentLabSeedTurn = {
+    /**
+     * Content
+     */
+    content: string;
+    /**
+     * Role
+     */
+    role: 'user' | 'assistant';
 };
 
 /**
@@ -22818,6 +22855,33 @@ export type RecordedConversationCreationScope = {
 };
 
 /**
+ * RecordedToolCall
+ *
+ * One tool call of an observed turn: its exact model-sent arguments and the result the tool returned.
+ */
+export type RecordedToolCall = {
+    /**
+     * Arguments
+     */
+    arguments: {
+        [key: string]: JsonValue;
+    };
+    /**
+     * Error
+     */
+    error?: string | null;
+    output?: JsonValue;
+    /**
+     * Status
+     */
+    status: 'completed' | 'failed';
+    /**
+     * Tool Name
+     */
+    tool_name: string;
+};
+
+/**
  * RecoveryContent
  */
 export type RecoveryContent = {
@@ -27302,12 +27366,19 @@ export type ToolAssignmentOverrides = {
  * ToolBehavior
  *
  * Accepted Lab execution policy; mocks never expand assignments or grant tool authority.
+ *
+ * ``recorded`` replays an observed turn: each tool call must match an unconsumed recorded call with the same tool
+ * name and exact arguments, consumed in recorded order, and any other call fails as unrecorded.
  */
 export type ToolBehavior = {
     /**
      * Mode
      */
-    mode: 'live' | 'isolated';
+    mode: 'live' | 'isolated' | 'recorded';
+    /**
+     * Recorded Tool Calls
+     */
+    recorded_tool_calls?: Array<RecordedToolCall>;
     /**
      * Tool Mocks
      */

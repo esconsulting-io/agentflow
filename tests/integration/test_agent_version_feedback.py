@@ -201,7 +201,7 @@ async def test_populated_version_receipt_upgrade_and_indexed_root_selection_keep
             plans = []
 
             def explain(_conn, cursor, statement, parameters, _context, _many):
-                if "SELECT u.created_at,p.saved_agent_id,p.saved_agent_revision" in statement:
+                if "SELECT u.created_at,u.agent_id,p.model_id" in statement:
                     cursor.execute("EXPLAIN (ANALYZE,FORMAT JSON) " + statement, parameters)
                     plans.append(cursor.fetchone()[0][0]["Plan"])
 

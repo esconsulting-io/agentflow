@@ -70,6 +70,7 @@ from framework.utils.serialization import safe_json_loads
 if TYPE_CHECKING:
     from framework.agents.trace_phases import TracePhase
     from framework.citations.egress import CitationInvocation
+    from framework.evals.tool_behavior import RecordedToolCall
 
 logger = get_logger()
 
@@ -134,6 +135,8 @@ class ExecutionContext:
     # The result a run reports when it completes without producing new text.
     final_result_override: str | None = None
     saved_agent_definition: SavedAgentDefinition | None = field(default=None, repr=False, kw_only=True)
+    # The observed result a recorded Lab lane replays for this tool call instead of running it.
+    recorded_tool_call: "RecordedToolCall | None" = field(default=None, repr=False, kw_only=True)
     citation_invocation: "CitationInvocation | None" = field(default=None, repr=False)
     cancellation_token: asyncio.Event | None = None
     bearer_token: str | None = None

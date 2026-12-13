@@ -810,6 +810,8 @@ export const listAgentLabCandidatesApiV1AgentLabCandidatesGet = <ThrowOnError ex
 
 /**
  * Get Agent Lab Seed
+ *
+ * Preview what a seeded session would replay. Only creating the session reads the source on record.
  */
 export const getAgentLabSeedApiV1AgentLabSeedGet = <ThrowOnError extends boolean = false>(options: Options<GetAgentLabSeedApiV1AgentLabSeedGetData, ThrowOnError>): RequestResult<GetAgentLabSeedApiV1AgentLabSeedGetResponses, GetAgentLabSeedApiV1AgentLabSeedGetErrors, ThrowOnError> => (options.client ?? client).get<GetAgentLabSeedApiV1AgentLabSeedGetResponses, GetAgentLabSeedApiV1AgentLabSeedGetErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],

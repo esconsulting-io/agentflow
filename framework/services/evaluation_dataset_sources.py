@@ -34,9 +34,25 @@ class PreparedDatasetQuestion(BaseModel):
     attachment_count: int
     source: DatasetQuestionSource
 
+    @property
+    def tool_effects_mode(self) -> Literal["live", "isolated"] | None:
+        return question_tool_effects_mode(self.tool_behavior)
+
 
 class DatasetSourceChanged(ValueError):
     pass
+
+
+def question_tool_effects_mode(behavior: ToolBehavior | None) -> Literal["live", "isolated"] | None:
+    """The tool effects mode a question set stores for a source's tool behavior."""
+    if behavior is None:
+        return None
+    if behavior.mode == "recorded":
+        raise DatasetSourceChanged(
+            "This Lab prompt replays a chat's recorded tool results, which a question set cannot store. "
+            "Copy the original chat message instead."
+        )
+    return behavior.mode
 
 
 async def read_dataset_question_source(
@@ -79,6 +95,7 @@ async def read_dataset_question_source(
             behavior = stored_tool_behavior(part.extra_metadata)
         except ValidationError as exc:
             raise DatasetSourceChanged("The saved source tool policy is invalid") from exc
+        question_tool_effects_mode(behavior)
         attachment_ids = part.extra_metadata.get("attachments", [])
     else:
         if part.part_type != "user" or not is_user_visible_part(

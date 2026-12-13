@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from hashlib import sha256
 import json
 from typing import Any, Literal, get_type_hints
@@ -23,6 +24,7 @@ from pydantic.errors import PydanticInvalidForJsonSchema, PydanticSchemaGenerati
 from referencing import Registry
 from referencing.exceptions import Unresolvable
 
+from framework.exceptions import ToolError
 from framework.utils.validation import is_unpadded_str
 
 
@@ -42,12 +44,58 @@ class EvaluationToolMock(BaseModel):
         return value
 
 
+RECORDED_TOOL_CALLS_MAX_BYTES = 1024 * 1024
+
+
+class RecordedToolCall(BaseModel):
+    """One tool call of an observed turn: its exact model-sent arguments and the result the tool returned."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+
+    tool_name: StrictStr = Field(min_length=1, max_length=255)
+    arguments: dict[str, JsonValue]
+    status: Literal["completed", "failed"]
+    output: JsonValue = None
+    error: StrictStr | None = Field(default=None, min_length=1, max_length=2000)
+
+    @model_validator(mode="after")
+    def outcome_matches_status(self) -> RecordedToolCall:
+        if (self.status == "failed") != (self.error is not None):
+            raise ValueError("A recorded tool call has an error exactly when it failed")
+        if self.status == "failed" and self.output is not None:
+            raise ValueError("A failed recorded tool call has no output")
+        return self
+
+    @property
+    def key(self) -> str:
+        return recorded_call_key(self.tool_name, self.arguments)
+
+    def replay(self, tool_name: str) -> JsonValue:
+        """Return the recorded output again, or raise the recorded failure again."""
+        if self.error is not None:
+            raise ToolError(self.error, tool_name=tool_name, is_retryable=False, error_type="TOOL_RECORDED_ERROR")
+        return copy.deepcopy(self.output)
+
+
+def recorded_call_key(tool_name: str, arguments: dict[str, Any]) -> str:
+    """Identify a call by its tool name and exact arguments, independent of key order."""
+    return json.dumps([tool_name, arguments], sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
 class ToolBehavior(BaseModel):
-    """Accepted Lab execution policy; mocks never expand assignments or grant tool authority."""
+    """Accepted Lab execution policy; mocks never expand assignments or grant tool authority.
+
+    ``recorded`` replays an observed turn: each tool call must match an unconsumed recorded call with the same tool
+    name and exact arguments, consumed in recorded order, and any other call fails as unrecorded.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
-    mode: Literal["live", "isolated"]
+    mode: Literal["live", "isolated", "recorded"]
     tool_mocks: list[EvaluationToolMock] = Field(default_factory=list, max_length=100)
+    # Omitted from the serialized form unless recorded, so a live or isolated behavior keeps its stored shape and hash.
+    recorded_tool_calls: list[RecordedToolCall] = Field(
+        default_factory=list, max_length=200, exclude_if=lambda calls: not calls
+    )
 
     @model_validator(mode="after")
     def unique_mocks(self) -> ToolBehavior:
@@ -57,6 +105,13 @@ class ToolBehavior(BaseModel):
             raise ValueError("Tool mocks must have unique IDs and names")
         if len(json.dumps([mock.model_dump(mode="json") for mock in self.tool_mocks]).encode()) > 1024 * 1024:
             raise ValueError("Lab tool mocks must fit within 1 MiB")
+        if self.mode == "recorded" and self.tool_mocks:
+            raise ValueError("Recorded tool behavior replays recorded calls, not saved mocks")
+        if self.mode != "recorded" and self.recorded_tool_calls:
+            raise ValueError("Recorded tool calls require recorded tool behavior")
+        recorded = [call.model_dump(mode="json") for call in self.recorded_tool_calls]
+        if len(json.dumps(recorded).encode()) > RECORDED_TOOL_CALLS_MAX_BYTES:
+            raise ValueError("Recorded tool results must fit within 1 MiB")
         return self
 
 

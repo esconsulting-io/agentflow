@@ -17,6 +17,9 @@ from framework.models.agent_lab_source_change import AgentLabSourceChangeReceipt
 from framework.utils.json_types import JsonObject
 from framework.utils.validation import require_exact_str
 
+AGENT_LAB_PROMPT_MAX_CHARS = 20000
+AGENT_LAB_SESSION_MESSAGE_PART_LIMIT = 100
+
 
 class AgentLabSeedAudit(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -26,6 +29,9 @@ class AgentLabSeedAudit(BaseModel):
     source_user_part_id: str
     source_agent_id: str
     source_runtime_defaults: AgentRuntimeOverrides | None = None
+    history_turn_count: int = Field(
+        default=0, ge=0, description="Visible source turns replayed as history before the seeded question."
+    )
 
 
 class AgentLabRecommendationRequest(BaseModel):

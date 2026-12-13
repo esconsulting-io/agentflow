@@ -25,6 +25,7 @@ from framework.database.connection import get_database
 from framework.services.conversation_service import ConversationService
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import authenticated_principal_fixture
+from tests.integration.test_agent_lab_seed_fidelity import record_final_request
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -79,6 +80,10 @@ async def test_seed_response_expands_source_citations_to_canonical_tags(agent_la
             extra_metadata={CITATION_AUTHORITY_METADATA_KEY: authority.to_metadata()},
             started_at=_STARTED_AT + timedelta(seconds=5),
         ),
+    )
+
+    await record_final_request(
+        conversation.id, root_call_id, agent, model=(agent.llm_config or {}).get("model", "openai/gpt-5.4")
     )
 
     response = await client.get(

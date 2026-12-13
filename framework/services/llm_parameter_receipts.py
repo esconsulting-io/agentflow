@@ -3,7 +3,7 @@
 from collections.abc import Sequence
 import hashlib
 import json
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal, NamedTuple, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
@@ -154,21 +154,32 @@ async def retain_parameters(*, tenant_id: str | None, context: Any, usage_event_
         )
 
 
-async def get_final_saved_agent_definition(
+class FinalRequestReceipt(NamedTuple):
+    """The retained receipt of the request whose response answered one execution."""
+
+    parameters: LLMRequestParameters | None
+    saved_agent_definition: SavedAgentDefinition | None
+
+
+async def get_final_request_receipt(
     conversation_id: str, call_id: str, *, session: AsyncSession | None = None
-) -> SavedAgentDefinition | None:
-    """Use only the unique final successful request for this exact execution, never its children or current agent."""
+) -> FinalRequestReceipt | None:
+    """Read only the unique final successful request for this exact execution, never its children or current agent.
+
+    ``None`` means the execution has no unique final successful request.
+    """
     db = await get_database()
     async with session_scope(db, session) as read_session:
         rows = (
             (
                 await read_session.execute(
                     text("""
-                        SELECT u.created_at,p.saved_agent_id,p.saved_agent_revision
+                        SELECT u.created_at,u.agent_id,p.model_id,p.temperature,p.max_tokens,p.top_p,
+                               p.frequency_penalty,p.presence_penalty,p.response_format_type,p.response_format_sha256,
+                               p.saved_agent_id,p.saved_agent_revision
                         FROM llm_usage_events u
                         LEFT JOIN llm_parameter_receipts p ON p.usage_event_key=u.usage_event_key
                           AND p.conversation_id=u.conversation_id AND p.call_id=u.call_id
-                          AND p.saved_agent_id=u.agent_id
                         WHERE u.conversation_id=:conversation_id AND u.call_id=:call_id AND u.success IS TRUE
                         ORDER BY u.created_at DESC LIMIT 2
                     """),
@@ -181,9 +192,25 @@ async def get_final_saved_agent_definition(
     if not rows or (len(rows) == 2 and rows[0]["created_at"] == rows[1]["created_at"]):
         return None
     latest = rows[0]
-    if latest["saved_agent_id"] is None:
-        return None
-    return SavedAgentDefinition(agent_id=latest["saved_agent_id"], revision=latest["saved_agent_revision"])
+    parameters = (
+        None
+        if latest["model_id"] is None
+        else LLMRequestParameters.model_validate({key: latest[key] for key in LLMRequestParameters.model_fields})
+    )
+    definition = (
+        SavedAgentDefinition(agent_id=latest["saved_agent_id"], revision=latest["saved_agent_revision"])
+        if latest["saved_agent_id"] is not None and latest["saved_agent_id"] == latest["agent_id"]
+        else None
+    )
+    return FinalRequestReceipt(parameters=parameters, saved_agent_definition=definition)
+
+
+async def get_final_saved_agent_definition(
+    conversation_id: str, call_id: str, *, session: AsyncSession | None = None
+) -> SavedAgentDefinition | None:
+    """Use only the unique final successful request for this exact execution, never its children or current agent."""
+    receipt = await get_final_request_receipt(conversation_id, call_id, session=session)
+    return receipt.saved_agent_definition if receipt is not None else None
 
 
 async def get_parameters(

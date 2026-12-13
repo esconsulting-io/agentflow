@@ -34,6 +34,8 @@ from app.conversation_access import require_conversation_access
 from app.endpoints.agent_assignment_routes import load_configurable_agent_config
 from app.endpoints.agent_lab_dispatch import stored_dispatch_fingerprint
 from app.endpoints.agent_lab_models import (
+    AGENT_LAB_PROMPT_MAX_CHARS,
+    AGENT_LAB_SESSION_MESSAGE_PART_LIMIT,
     AgentLabCreatedAgent,
     AgentLabPromotedAgent,
     AgentLabPromotionRequest,
@@ -48,6 +50,13 @@ from app.endpoints.agent_lab_models import (
     require_recommendation_seed,
 )
 from app.endpoints.agent_lab_promotion_receipts import promotion_receipt_fields
+from app.endpoints.agent_lab_seed import (
+    AgentLabSeed,
+    AgentLabSeedRequest,
+    agent_runtime_values,
+    load_agent_lab_seed,
+    record_seed_read,
+)
 from app.endpoints.attachment_access import gather_authorized_attachment_metadata_by_file_id
 from app.endpoints.attachments import AttachmentFileMetadataResponse, _attachment_file_metadata_response
 from app.endpoints.conversation_cursor import (
@@ -90,9 +99,12 @@ from framework.database.conversation_pages import ConversationPageFilters, Conve
 from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
 from framework.evals.regression import ProductRunReceipt, product_scoring_receipt
-from framework.evals.tool_behavior import ToolBehavior, tool_contract_hash, tool_output_schema
+from framework.evals.tool_behavior import (
+    ToolBehavior,
+    tool_contract_hash,
+    tool_output_schema,
+)
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
-from framework.identity.authorization import principal_can_author_agent_resources
 from framework.listing_cursor import decode_named_cursor, encode_named_cursor
 from framework.llm.llm_config import (
     LLM_CONFIG_KEYS,
@@ -127,12 +139,12 @@ from framework.models.system_prompt_provenance import SystemPromptUse
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
 from framework.security.redaction import redact_text
 from framework.services import conversation_title_store
-from framework.services.admin_audit_log_service import record_audit_event
 from framework.services.agent_lab_candidate_writes import (
     AgentLabCandidateConflict,
     AgentLabCandidateLocked,
     commit_candidate_change,
     lock_candidate_configuration,
+    write_seed_history,
 )
 from framework.services.agent_lab_conversations import (
     AGENT_LAB_CANDIDATE_ID_KEY,
@@ -219,26 +231,16 @@ logger = get_logger()
 _MIN_CANDIDATES = 1
 _MAX_CANDIDATES = 6
 _TITLE_MAX_CHARS = 120
-_PROMPT_MAX_CHARS = 20000
-_SESSION_MESSAGE_PART_LIMIT = 100
 _CANDIDATE_ORIGIN_ID_PREFIX = AGENT_LAB_METADATA_KEY
 _DEFAULT_AGENT_LAB_TITLE = "Agent Lab"
 _DEFAULT_CONVERSATION_TITLE = "New Conversation"
 _TITLE_MODE_AUTO = "auto"
 _TITLE_MODE_MANUAL = "manual"
-_OBSERVED_RESPONSE_MAX_CHARS = 100_000
 
 
 def _runtime_defaults_from_agent_config(agent: AgentConfig) -> AgentRuntimeOverrides:
     """Snapshot the runtime settings that Agent Lab can vary per candidate."""
-    values = {
-        field_name: agent.llm_config[field_name]
-        for field_name in AgentRuntimeOverrides.model_fields
-        if field_name in agent.llm_config
-    }
-    values["memory_policy"] = agent.memory_policy
-    values["retrieval_mode"] = agent.retrieval_mode
-    return AgentRuntimeOverrides.model_validate(values)
+    return AgentRuntimeOverrides.model_validate(agent_runtime_values(agent))
 
 
 class AgentLabCandidate(AgentLabStoredCandidate):
@@ -322,36 +324,10 @@ class AgentLabSessionPageResponse(BaseModel):
     total: int
 
 
-class AgentLabSeedRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    source_conversation_id: str
-    source_assistant_part_id: str
-    source_user_part_id: str
-    source_agent_id: str
-
-    @field_validator(
-        "source_conversation_id",
-        "source_assistant_part_id",
-        "source_user_part_id",
-        "source_agent_id",
-    )
-    @classmethod
-    def validate_ids(cls, value: str, info) -> str:
-        return require_exact_str(value, info.field_name, max_chars=128)
-
-
-class AgentLabSeed(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    source_conversation_id: str
-    source_assistant_part_id: str
-    source_user_part_id: str
-    source_agent_id: str
-    prompt: str
-    response: str
-    source_runtime_defaults: AgentRuntimeOverrides | None = None
-    attachments: list[AttachmentFileMetadataResponse] = Field(default_factory=list)
+def _client_tool_behavior(value: ToolBehavior | None) -> ToolBehavior | None:
+    if value is not None and value.mode == "recorded":
+        raise ValueError("Recorded tool behavior is read from the seeded conversation, not supplied by a request")
+    return value
 
 
 class AgentLabCreateSessionRequest(BaseModel):
@@ -368,6 +344,11 @@ class AgentLabCreateSessionRequest(BaseModel):
         if value is None:
             return None
         return require_exact_str(value, "title", max_chars=_TITLE_MAX_CHARS)
+
+    @field_validator("tool_behavior")
+    @classmethod
+    def validate_tool_behavior(cls, value: ToolBehavior | None) -> ToolBehavior | None:
+        return _client_tool_behavior(value)
 
     @field_validator("candidate_ids")
     @classmethod
@@ -399,7 +380,7 @@ class AgentLabCandidateMutationRequest(BaseModel):
 class AgentLabCreateMessageRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    message: str = Field(default="", max_length=_PROMPT_MAX_CHARS)
+    message: str = Field(default="", max_length=AGENT_LAB_PROMPT_MAX_CHARS)
     attachment_ids: list[str] | None = None
     request_id: str | None = None
     tool_behavior: ToolBehavior | None = None
@@ -416,10 +397,15 @@ class AgentLabCreateMessageRequest(BaseModel):
     def validate_attachment_ids(cls, value: list[str] | None) -> list[str] | None:
         return _validate_attachment_id_list(value)
 
+    @field_validator("tool_behavior")
+    @classmethod
+    def validate_tool_behavior(cls, value: ToolBehavior | None) -> ToolBehavior | None:
+        return _client_tool_behavior(value)
+
     @field_validator("message")
     @classmethod
     def validate_message(cls, value: str) -> str:
-        return require_exact_str(value, "message", max_chars=_PROMPT_MAX_CHARS) if value else value
+        return require_exact_str(value, "message", max_chars=AGENT_LAB_PROMPT_MAX_CHARS) if value else value
 
     @model_validator(mode="after")
     def require_content(self) -> AgentLabCreateMessageRequest:
@@ -751,13 +737,13 @@ async def _session_messages(
     parts = await ConversationService.get_conversation_parts(
         session_id,
         part_type="system_event",
-        limit=_SESSION_MESSAGE_PART_LIMIT + 1,
+        limit=AGENT_LAB_SESSION_MESSAGE_PART_LIMIT + 1,
         max_seq=None if before_seq is None else before_seq - 1,
         newest_first=True,
         extra_metadata_contains={agent_lab_sessions.AGENT_LAB_EVENT_KEY: agent_lab_sessions.AGENT_LAB_MESSAGE_EVENT},
     )
-    visible_parts = list(reversed(parts[:_SESSION_MESSAGE_PART_LIMIT]))
-    has_more = len(parts) > _SESSION_MESSAGE_PART_LIMIT
+    visible_parts = list(reversed(parts[:AGENT_LAB_SESSION_MESSAGE_PART_LIMIT]))
+    has_more = len(parts) > AGENT_LAB_SESSION_MESSAGE_PART_LIMIT
     conversation_id_by_candidate_id = {candidate.id: candidate.conversation_id for candidate in candidates}
     stored_messages = [(part, agent_lab_sessions.stored_message_responses(part)) for part in visible_parts]
 
@@ -829,119 +815,6 @@ async def _session_messages(
             )
         )
     return messages, visible_parts[0].seq if has_more else None
-
-
-async def _load_agent_lab_seed(
-    request: AgentLabSeedRequest,
-    current_user: AuthenticatedPrincipal,
-) -> AgentLabSeed:
-    if not principal_can_author_agent_resources(current_user):
-        raise ApiError(
-            403, ErrorCode.AGENT_LAB_SEED_FORBIDDEN, "A signed-in user is required to test responses in Agent Lab."
-        )
-    source_conversation = await ConversationService.get_conversation(request.source_conversation_id)
-    if source_conversation is None:
-        raise ApiError(404, ErrorCode.CONVERSATION_NOT_FOUND, "Source conversation not found")
-    if source_conversation.agent_id != request.source_agent_id:
-        raise ApiError(409, ErrorCode.CONVERSATION_AGENT_MISMATCH, "Source agent does not match the conversation")
-
-    assistant_part, user_part = await asyncio.gather(
-        ConversationService.get_conversation_part(
-            request.source_assistant_part_id,
-            conversation_id=source_conversation.id,
-        ),
-        ConversationService.get_conversation_part(
-            request.source_user_part_id,
-            conversation_id=source_conversation.id,
-        ),
-    )
-    if (
-        assistant_part is None
-        or assistant_part.part_type != AGENT_TEXT_PART_TYPE
-        or assistant_part.parent_call_id is not None
-        or assistant_part.status != "completed"
-        or not isinstance(assistant_part.content, str)
-        or not assistant_part.content.strip()
-    ):
-        raise ApiError(422, ErrorCode.AGENT_LAB_SOURCE_RESPONSE_UNAVAILABLE, "Source response is unavailable")
-    if (
-        user_part is None
-        or user_part.part_type != "user"
-        or user_part.seq >= assistant_part.seq
-        or not isinstance(user_part.content, str)
-        or (
-            not user_part.content.strip()
-            and not (user_part.enrichment_data is not None and user_part.enrichment_data.get("attachments"))
-        )
-    ):
-        raise ApiError(422, ErrorCode.AGENT_LAB_SOURCE_PROMPT_UNAVAILABLE, "Source prompt is unavailable")
-    if len(user_part.content) > _PROMPT_MAX_CHARS:
-        raise ApiError(
-            422,
-            ErrorCode.AGENT_LAB_SOURCE_PROMPT_TOO_LARGE,
-            f"Source prompt exceeds the {_PROMPT_MAX_CHARS}-character limit",
-        )
-    if len(assistant_part.content) > _OBSERVED_RESPONSE_MAX_CHARS:
-        raise ApiError(
-            422,
-            ErrorCode.AGENT_LAB_SOURCE_RESPONSE_TOO_LARGE,
-            f"Source response exceeds the {_OBSERVED_RESPONSE_MAX_CHARS}-character limit",
-        )
-
-    nearest_user_part = await ConversationService.get_latest_root_user_part_before_seq(
-        source_conversation.id,
-        assistant_part.seq,
-    )
-    if nearest_user_part is None or nearest_user_part.id != user_part.id:
-        raise ApiError(422, ErrorCode.AGENT_LAB_SOURCE_PROMPT_MISMATCH, "Source prompt is not the response trigger")
-
-    db = await get_database()
-    source_agent = await db.get_agent(request.source_agent_id)
-    if source_agent is None:
-        raise ApiError(409, ErrorCode.AGENT_UNAVAILABLE, "The selected response's source agent is unavailable")
-    try:
-        source_runtime_defaults = _runtime_defaults_from_agent_config(source_agent)
-    except ValidationError as exc:
-        raise ApiError(
-            409,
-            ErrorCode.AGENT_LAB_RUNTIME_SETTINGS_INVALID,
-            f"Source agent '{request.source_agent_id}' has invalid runtime settings for Lab",
-        ) from exc
-
-    [assistant_part] = await expand_visible_citation_parts([assistant_part], surface="agent_lab_seed")
-    observed_response = present(assistant_part.content, "expansion keeps the checked text row's content")
-    source_attachment_ids = (
-        [item["file_id"] for item in user_part.enrichment_data.get("attachments", [])]
-        if user_part.enrichment_data is not None
-        else []
-    )
-    source_attachments = await gather_authorized_attachment_metadata_by_file_id(source_attachment_ids, current_user)
-    await record_audit_event(
-        tenant_name=current_user.tenant_name,
-        actor_user_id=current_user.user_id,
-        actor_principal_kind=current_user.principal_kind,
-        action="agent_lab.seed",
-        resource_type="conversation",
-        resource_id=source_conversation.id,
-        before=None,
-        after={
-            "source_owner_user_id": source_conversation.owner_user_id,
-            "source_user_part_id": user_part.id,
-            "source_assistant_part_id": assistant_part.id,
-            "source_prompt_sha256": hashlib.sha256(user_part.content.encode()).hexdigest(),
-            "source_response_sha256": hashlib.sha256(observed_response.encode()).hexdigest(),
-        },
-    )
-    return AgentLabSeed(
-        source_conversation_id=source_conversation.id,
-        source_assistant_part_id=assistant_part.id,
-        source_user_part_id=user_part.id,
-        source_agent_id=request.source_agent_id,
-        prompt=user_part.content,
-        response=observed_response,
-        source_runtime_defaults=source_runtime_defaults,
-        attachments=[_attachment_file_metadata_response(item) for item in source_attachments.values()],
-    )
 
 
 async def _create_agent_lab_candidate_conversation(
@@ -1354,7 +1227,10 @@ async def _build_agent_lab_recommendation_evidence(
     source_conversation = await ConversationService.get_conversation(seed.source_conversation_id)
     if source_conversation is None:
         raise ApiError(404, ErrorCode.CONVERSATION_NOT_FOUND, "Source conversation not found")
-    if not await is_tenant_admin_principal(current_user, detail="Tenant admin permission required"):
+    # A chat source requires read access to it; an evaluation source is authorized by its tenant evaluation run.
+    if "evaluation_source" not in payload or not await is_tenant_admin_principal(
+        current_user, detail="Tenant admin permission required"
+    ):
         await require_conversation_access(source_conversation.id, current_user.user_id, required_access_level="viewer")
     if source_conversation.agent_id != seed.source_agent_id:
         raise ApiError(
@@ -1668,7 +1544,8 @@ async def get_agent_lab_seed(
     source_agent_id: str = Query(...),
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> AgentLabSeed:
-    return await _load_agent_lab_seed(
+    """Preview what a seeded session would replay. Only creating the session reads the source on record."""
+    loaded = await load_agent_lab_seed(
         AgentLabSeedRequest(
             source_conversation_id=source_conversation_id,
             source_assistant_part_id=source_assistant_part_id,
@@ -1677,6 +1554,7 @@ async def get_agent_lab_seed(
         ),
         current_user,
     )
+    return loaded.seed
 
 
 def _recommendation_in_progress_error(attempt_id: str) -> ApiError:
@@ -2402,7 +2280,12 @@ async def start_agent_lab_session(
     evaluation_source: EvaluationLabSource | None = None,
 ) -> AgentLabSession:
     candidates = await _resolve_candidates(request.candidate_ids)
-    seed = await _load_agent_lab_seed(request.seed, current_user) if request.seed is not None else None
+    loaded_seed = (
+        await load_agent_lab_seed(request.seed, current_user, evaluation_source=evaluation_source)
+        if request.seed is not None
+        else None
+    )
+    seed = loaded_seed.seed if loaded_seed is not None else None
     if seed is not None and seed.source_agent_id not in {candidate.agent_id for candidate in candidates}:
         raise ApiError(
             422,
@@ -2412,9 +2295,9 @@ async def start_agent_lab_session(
     if evaluation_source is not None:
         if seed is None:
             raise ValueError("Evaluation provenance requires a seeded experiment")
-        overrides = AgentRuntimeOverrides.model_validate(evaluation_source.runtime_overrides)
-        candidates = [candidate.model_copy(update={"runtime_overrides": overrides}) for candidate in candidates]
-        seed = seed.model_copy(update={"source_runtime_defaults": overrides})
+        candidates = [
+            candidate.model_copy(update={"runtime_overrides": seed.source_runtime_defaults}) for candidate in candidates
+        ]
     behavior = request.tool_behavior
     if behavior is None and seed is not None:
         behavior = ToolBehavior.model_validate(
@@ -2425,6 +2308,13 @@ async def start_agent_lab_session(
             await validate_saved_tool_mocks(behavior.tool_mocks)
         except ValueError as exc:
             raise ApiError(422, ErrorCode.AGENT_LAB_SESSION_INVALID, str(exc)) from exc
+    # A chat seed's own question always replays the observed turn's tool results; the requested or default
+    # session policy governs only later prompts.
+    seed_behavior = (
+        ToolBehavior(mode="recorded", recorded_tool_calls=seed.recorded_tool_calls)
+        if seed is not None and evaluation_source is None
+        else behavior
+    )
     title = request.title or _DEFAULT_CONVERSATION_TITLE
     title_mode = _TITLE_MODE_MANUAL if request.title is not None else _TITLE_MODE_AUTO
     source_conversation_id = seed.source_conversation_id if seed is not None else None
@@ -2435,6 +2325,7 @@ async def start_agent_lab_session(
             source_user_part_id=seed.source_user_part_id,
             source_agent_id=seed.source_agent_id,
             source_runtime_defaults=seed.source_runtime_defaults,
+            history_turn_count=len(seed.history),
         )
         if seed is not None
         else None
@@ -2443,7 +2334,7 @@ async def start_agent_lab_session(
         await source_turn_tool_errors(
             seed.source_conversation_id, seed.source_user_part_id, seed.source_assistant_part_id
         )
-        if evaluation_source is not None and seed is not None
+        if seed is not None
         else None
     )
     candidate_title = request.title or _DEFAULT_AGENT_LAB_TITLE
@@ -2476,6 +2367,8 @@ async def start_agent_lab_session(
                 candidate=candidate,
                 session=sql_session,
             )
+            if loaded_seed is not None:
+                await write_seed_history(sql_session, child.id, loaded_seed.history_parts)
             experiment_candidates.append(
                 AgentLabExperimentCandidate(
                     **_stored_candidate_payload(resolved),
@@ -2500,14 +2393,16 @@ async def start_agent_lab_session(
         )
         updated = db._conversation_to_data(row)
         seeded_message = None
-        if seed is not None:
+        if loaded_seed is not None:
+            seed = loaded_seed.seed
             seeded_message = await _create_seeded_agent_lab_message(
                 session_id=updated.id,
                 candidates=experiment_candidates,
                 seed=seed,
                 session=sql_session,
-                tool_behavior=behavior,
+                tool_behavior=seed_behavior,
             )
+            await record_seed_read(current_user, loaded_seed, updated.id, sql_session)
     if seeded_message is not None:
         await notify_conversation_stream_changed(updated.id)
     logger.info(
@@ -2571,6 +2466,7 @@ async def add_agent_lab_candidate(
         if stored_responses is None
         else [_stored_message_response_payload(item) for item in stored_responses],
         new_candidate=_stored_candidate_payload(candidate),
+        seed_history_conversation_id=candidates[0].conversation_id if stored_responses is not None else None,
     )
 
     logger.info(

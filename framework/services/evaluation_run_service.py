@@ -1508,7 +1508,7 @@ class EvaluationRunService:
                 mocks = prepared.tool_behavior.tool_mocks if prepared.tool_behavior is not None else []
                 if question.tool_mocks != mocks:
                     raise DatasetSourceChanged("The copied question must preserve its source's recorded tool mocks.")
-                source_mode = prepared.tool_behavior.mode if prepared.tool_behavior is not None else None
+                source_mode = prepared.tool_effects_mode
                 if requested_mode is not None and requested_mode != source_mode:
                     raise DatasetSourceChanged(
                         "The copied question must preserve its source's recorded tool effects mode."
