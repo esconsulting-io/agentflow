@@ -519,9 +519,9 @@ async def test_chat_reads_the_evaluated_agents_context_and_opens_an_available_it
     or if a locked argument value reaches it through either."""
     await lock_budget(improver, LOCKED_BUDGET_SENTINEL)
     agent_id = await evaluated_agent(improver, tools=("launch_eval_run",))
-    artifact_types = (
-        await ApplicationEvalImprovement(app).get(f"{API_PREFIX}/agents/{agent_id}/context", {}, improver)
-    )["available"]["artifact_types"]
+    full_context = await ApplicationEvalImprovement(app).get(f"{API_PREFIX}/agents/{agent_id}/context", {}, improver)
+    assert LOCKED_BUDGET_SENTINEL not in json.dumps(full_context)
+    artifact_types = full_context["available"]["artifact_types"]
     available = artifact_types["items"][0]
 
     results, asked = await chat(

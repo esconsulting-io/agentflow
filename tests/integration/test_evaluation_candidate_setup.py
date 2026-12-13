@@ -319,7 +319,13 @@ async def test_candidate_runs_its_whole_setup_and_saves_none_of_it(lab, policy_k
     assert preflight["tool_effects_to_acknowledge"] == (expected if mode == "live" else [])
     unacknowledged = await lab.client.post("/api/v1/evals/runs", json=body, headers={"Idempotency-Key": uuid4().hex})
     if mode == "live":
-        assert unacknowledged.status_code == 422 and "acknowledged_tool_effects" in unacknowledged.text
+        assert unacknowledged.status_code == 422, unacknowledged.text
+        refusal = unacknowledged.json()
+        assert refusal["message"] == (
+            "acknowledged_tool_effects must name exactly the tools preflight lists in tool_effects_to_acknowledge, "
+            f"now {expected}"
+        )
+        assert refusal["details"] == {"tool_effects_to_acknowledge": expected}
         created = await lab.create(body)
     else:
         assert unacknowledged.status_code == 202, unacknowledged.text
@@ -728,7 +734,13 @@ async def test_a_rerun_takes_what_launching_the_candidate_takes(lab) -> None:
     _act_as(lab, admin)
     for path in reruns:
         unacknowledged = await _rerun(lab, path, None)
-        assert unacknowledged.status_code == 422 and "acknowledged_tool_effects" in unacknowledged.text
+        assert unacknowledged.status_code == 422, unacknowledged.text
+        refusal = unacknowledged.json()
+        assert refusal["message"] == (
+            "acknowledged_tool_effects must name exactly the tools with effects the rerun's live questions run, now "
+            f"{acknowledged}"
+        )
+        assert refusal["details"] == {"tool_effects_to_acknowledge": acknowledged}
 
     rerun = await _rerun(lab, reruns[0], acknowledged)
     assert rerun.status_code == 202, rerun.text

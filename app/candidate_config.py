@@ -413,6 +413,7 @@ async def resolve_launched_candidates(
             ErrorCode.EVAL_CANDIDATE_SETTINGS_INVALID,
             f"acknowledged_tool_effects must name exactly the tools preflight lists in tool_effects_to_acknowledge, "
             f"now {expected}",
+            {"tool_effects_to_acknowledge": list(expected)},
         )
     return resolved
 
@@ -580,6 +581,7 @@ async def require_rerunnable_setups(
             ErrorCode.EVAL_CANDIDATE_SETTINGS_INVALID,
             f"acknowledged_tool_effects must name exactly the tools with effects the rerun's live questions run, now "
             f"{expected}",
+            {"tool_effects_to_acknowledge": list(expected)},
         )
 
 
