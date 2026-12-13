@@ -8,6 +8,8 @@ from framework.prompts.block_registry import PromptBlockEmpty, prompt_block, sta
 
 EVAL_IMPROVER_AGENT_ID = "7c07bebd-a1d8-4b35-8a93-f6a930e854df"
 EVAL_IMPROVER_AGENT_NAME = "EvalImproverAgent"
+# Diagnosing failures and choosing what to apply is worth a strong model's cost; a tenant may still choose another.
+EVAL_IMPROVER_MODEL = "anthropic/claude-opus-5-5"
 
 static_block(
     "eval_improver_role",
@@ -80,6 +82,7 @@ async def eval_improver_routes() -> str:
     name=EVAL_IMPROVER_AGENT_NAME,
     parents=[MAIN_AGENT_NAME],
     authors_only=True,
+    llm_config={"model": EVAL_IMPROVER_MODEL},
     tenant_configurable_llm=True,
     exclude_prompt_block_ids=("action_guidance", "artifact_reuse", "citations", "current_conversation"),
     label="Eval Improver",

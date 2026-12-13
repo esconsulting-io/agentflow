@@ -3510,12 +3510,7 @@ async def test_one_model_compares_reasoning_shapes_and_unrunnable_models_are_ref
             assert final is not None and final.status == "completed"
             assert len(final.questions[0].candidate_attempts) == 5
     finally:
-        await tenant_llm.set_model_availability(
-            tenant,
-            disabled_providers=sorted(original_policy.disabled_providers),
-            enabled_models=sorted(original_policy.enabled_models),
-            updated_by=owner_user_id,
-        )
+        await set_enabled(set(original_policy.enabled_models))
         async with database.async_session_factory() as session, session.begin():
             await session.execute(delete(Agent).where(Agent.id == agent_id))
             await session.execute(
