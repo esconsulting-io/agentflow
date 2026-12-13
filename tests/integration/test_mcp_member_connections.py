@@ -104,8 +104,10 @@ async def test_member_list_is_secret_free_user_scoped_and_constant_query(monkeyp
         assert "secret" not in str(serialized)
         from agents.eval_improver_agent import EvalImproverAgent
         from framework.agents.agent_factory import AgentFactory
+        from tests.fixtures.admin_only_agent import declare_admin_only
 
         with monkeypatch.context() as restricted:
+            declare_admin_only(restricted, EvalImproverAgent)
             restricted.setitem(AgentFactory._implementations, agent_id, EvalImproverAgent)
             visible = {row.server_id for row in await list_user_connections(principal)}
             assert visible & {server.id for server in servers} == {servers[0].id}

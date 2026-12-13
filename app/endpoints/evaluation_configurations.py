@@ -27,6 +27,7 @@ from framework.llm.reasoning import ReasoningConfig
 from framework.models.agent_lab_source_change import AgentLabSourceApplyIntent
 from framework.models.candidate_config_overrides import candidate_resource_overrides, request_settings
 from framework.models.evaluation_lab import EvaluationRunApplyEvidence, EvaluationRunCandidateScore
+from framework.services.agent_catalog_access import AgentResourceNotVisible
 from framework.services.agent_lab_source_changes import SourceChangeConflict, source_change_replay
 from framework.services.evaluation_config_integrity import (
     EvaluationConfigurationConflict,
@@ -194,20 +195,28 @@ async def adopt_run_candidate(
     runtime = promotion.evaluated_agent_runtime(
         attempt.model_id, ReasoningConfig.model_validate(attempt.reasoning), overrides
     )
-    return await promotion.create_improved_agent(
-        source_agent_id=attempt.agent_id,
-        name=name,
-        description=description,
-        current_user=principal,
-        tested_user_id=principal.user_id,
-        effective_config=candidate_resource_overrides(overrides),
-        runtime_overrides={},
-        tested_runtime={**overrides, **runtime.model_dump(mode="json", exclude_none=True)},
-        source_config_fingerprint=configuration["fingerprint"],
-        recorded_definition=configuration["definition"],
-        runtime_defaults=None,
-        creation_metadata={"evaluation_origin": {"run_id": run_id, "candidate_position": candidate_position}},
-    )
+    try:
+        return await promotion.create_improved_agent(
+            source_agent_id=attempt.agent_id,
+            name=name,
+            description=description,
+            current_user=principal,
+            tested_user_id=principal.user_id,
+            effective_config=candidate_resource_overrides(overrides),
+            runtime_overrides={},
+            tested_runtime={**overrides, **runtime.model_dump(mode="json", exclude_none=True)},
+            source_config_fingerprint=configuration["fingerprint"],
+            recorded_definition=configuration["definition"],
+            runtime_defaults=None,
+            creation_metadata={"evaluation_origin": {"run_id": run_id, "candidate_position": candidate_position}},
+        )
+    except AgentResourceNotVisible as exc:
+        # A resource the caller cannot see is not found, as when they create an agent with it.
+        if exc.tool_ids:
+            raise ApiError(404, ErrorCode.TOOL_NOT_FOUND, str(exc), {"tool_ids": list(exc.tool_ids)}) from exc
+        raise ApiError(
+            404, ErrorCode.KNOWLEDGE_BASE_NOT_FOUND, str(exc), {"knowledge_base_ids": list(exc.knowledge_base_ids)}
+        ) from exc
 
 
 async def check_run_candidate_apply(

@@ -27,6 +27,7 @@ from starlette.types import Receive, Scope, Send
 
 from app.api_errors import ApiError
 from app.endpoints import evals
+from app.endpoints.agent_assignment_routes import load_configurable_agent, load_visible_agent_config
 from app.endpoints.agent_lab_source_changes import compare_source_change, roll_back_change
 from app.endpoints.agents import tenant_model_policy
 from app.endpoints.evals import EvaluationRunCandidateResponse
@@ -42,7 +43,8 @@ from framework.agents.configuration_errors import AgentConfigurationConflict
 from framework.context.tool_context import EVALUATION_SERVICE_IDENTITY
 from framework.database._agent_catalog_mixin import require_agent_name_available
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE
-from framework.database.connection import get_database, tenant_session_scope
+from framework.database.connection import tenant_session_scope
+from framework.error_codes import ErrorCode
 from framework.evals.improvement import (
     ApplyMode,
     QueryValue,
@@ -59,6 +61,7 @@ from framework.llm.reasoning import ReasoningConfig, reasoning_in_use
 from framework.models.approval_models import RequiredApproval
 from framework.models.candidate_config_overrides import EvaluationCandidateOverrides
 from framework.security.redaction import redact_text, redact_value
+from framework.services.agent_resource_tool_requirements import PrivateToolAssignmentError
 from framework.services.conversation_service import ConversationService
 from framework.services.evaluation_config_integrity import (
     AgentInUse,
@@ -281,15 +284,19 @@ class ApplicationEvalImprovement:
         return body if trust is None else {"content_trust": trust, **body}
 
     async def _agent_now(self, run_id: str, principal: AuthenticatedPrincipal) -> dict[str, JsonValue] | None:
-        """The evaluated agent as its chats run now, and whether the run's baseline is that agent."""
+        """The evaluated agent as its chats run now, and whether the run's baseline is that agent; None when the agent
+        is deleted or ``principal`` cannot see it, as the agent read refuses it."""
         try:
             run = await evals.get_evaluation_run(run_id, principal)
         except HTTPException as exc:
             raise _tool_error(exc) from exc
         baseline = run.candidates[BASELINE_CANDIDATE_POSITION]
-        agent = await (await get_database()).get_agent(baseline.agent_id)
-        if agent is None or not agent.is_active:
-            return None
+        try:
+            await load_visible_agent_config(baseline.agent_id, principal)
+        except ApiError as exc:
+            if exc.code in (ErrorCode.AGENT_NOT_FOUND, ErrorCode.PERMISSION_DENIED):
+                return None
+            raise
         current = await agent_in_use(baseline.agent_id, principal)
         return {
             **setup_in_use(current.model_id, current.reasoning),
@@ -319,6 +326,7 @@ class ApplicationEvalImprovement:
         self, request: EvaluationRunCreateRequest, principal: AuthenticatedPrincipal
     ) -> dict[str, JsonValue]:
         try:
+            await load_configurable_agent(request.agent_id, principal)
             preflight = await evals.evaluation_run_preflight(request, principal)
             source = (
                 None
@@ -364,6 +372,7 @@ class ApplicationEvalImprovement:
         self, request: EvaluationRunCreateRequest, idempotency_key: str, principal: AuthenticatedPrincipal
     ) -> dict[str, JsonValue]:
         try:
+            await load_configurable_agent(request.agent_id, principal)
             run_id = await evals.queue_evaluation_run(request, principal=principal, idempotency_key=idempotency_key)
             run = await evals.get_evaluation_run(run_id, principal)
         except HTTPException as exc:
@@ -386,6 +395,14 @@ class ApplicationEvalImprovement:
         assert isinstance(report, dict), "The report read returns an object"
         return report
 
+    async def require_changeable_run(self, run_id: str, principal: AuthenticatedPrincipal) -> None:
+        try:
+            run = await evals.get_evaluation_run(run_id, principal)
+            for agent_id in dict.fromkeys(candidate.agent_id for candidate in run.candidates):
+                await load_configurable_agent(agent_id, principal)
+        except HTTPException as exc:
+            raise _tool_error(exc) from exc
+
     async def apply_approval(
         self,
         run_id: str,
@@ -397,6 +414,7 @@ class ApplicationEvalImprovement:
         conversation_id: str,
         principal: AuthenticatedPrincipal,
     ) -> RequiredApproval:
+        await self.require_changeable_run(run_id, principal)
         try:
             run = await evals.get_evaluation_run(run_id, principal)
             configurations = {candidate.candidate_position: candidate for candidate in run.candidates}
@@ -461,6 +479,9 @@ class ApplicationEvalImprovement:
             )
         except HTTPException as exc:
             raise _tool_error(exc) from exc
+        except PrivateToolAssignmentError as exc:
+            refusal = ApiError(409, ErrorCode.TOOL_PRIVATE_TO_CREATOR, str(exc), {"tool_ids": list(exc.tool_ids)})
+            raise _tool_error(refusal) from exc
         return {"mode": "new_agent", "agent": cast(JsonValue, agent.model_dump(mode="json"))}
 
     async def apply_in_place(

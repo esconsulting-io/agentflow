@@ -19,7 +19,7 @@ import pytest_asyncio
 import sqlalchemy as sa
 from sqlalchemy import event
 
-from agents.eval_improver_agent import EVAL_IMPROVER_AGENT_ID
+from agents.eval_improver_agent import EVAL_IMPROVER_AGENT_ID, EvalImproverAgent
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import connections as connections_endpoints, shared as shared_endpoint
 from framework.agents.database_registry import DatabaseBackedRegistry
@@ -37,6 +37,7 @@ from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from framework.tools.tool import Tool
 from framework.utils.datetime_utils import utc_now_aware
+from tests.fixtures.admin_only_agent import declare_admin_only
 from tests.fixtures.connections import AUTH_HOST, provider_manifest
 from tests.fixtures.prerequisites import session_tenant
 from tests.fixtures.principals import (
@@ -323,7 +324,10 @@ async def registry_client(bootstrapped_tenant: str) -> AsyncIterator[Any]:
         shared_endpoint.set_agent_registry(previous)
 
 
-async def test_availability_refuses_an_agent_the_member_cannot_use_and_an_unknown_agent(registry_client: Any) -> None:
+async def test_availability_refuses_an_agent_the_member_cannot_use_and_an_unknown_agent(
+    registry_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    declare_admin_only(monkeypatch, EvalImproverAgent)
     member = registry_client()
     admin = registry_client(token_scopes=("agentflow:admin",))
 

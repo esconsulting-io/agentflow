@@ -1594,7 +1594,8 @@ async def test_candidate_catalog_preserves_runtime_defaults_and_display_override
             )
         ),
     )
-    projected, rejected = await _agent_lab_candidates()
+    member = authenticated_principal_fixture(user_id="lab-member", tenant_name="test")
+    projected, rejected = await _agent_lab_candidates(member)
     assert projected.display_name == "Tenant display override"
     assert projected.runtime_defaults.retrieval_mode == "tool_calls"
 
@@ -1603,7 +1604,7 @@ async def test_candidate_catalog_preserves_runtime_defaults_and_display_override
     from app.endpoints.agent_lab import _resolve_candidates
 
     with pytest.raises(HTTPException, match="invalid runtime settings") as conflict:
-        await _resolve_candidates([invalid.id])
+        await _resolve_candidates([invalid.id], member)
     assert conflict.value.status_code == 409
 
 

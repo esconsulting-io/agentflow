@@ -484,6 +484,7 @@ async def wait_for_eval_run(
         max_wait_seconds: Longest wait before returning the run's progress.
     """
     service, principal = eval_improvement_context()
+    await service.require_changeable_run(run_id, principal)
     deadline = time.monotonic() + max_wait_seconds
     while True:
         progress = await run_progress(run_id)

@@ -79,6 +79,7 @@ from app.endpoints.shared import (
     _validate_attachment_id_list,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
+from framework.agents.access import agent_is_accessible
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.budget.context import BudgetContext
 from framework.citations.egress import expand_visible_citation_parts
@@ -159,7 +160,7 @@ from framework.services.agent_lab_dispatch_jobs import (
 )
 from framework.services.agent_lab_reads import (
     get_agent_lab_run_states,
-    has_agent_adoption_origin,
+    is_agent_lab_candidate,
     load_agent_lab_candidate_data,
     source_turn_tool_errors,
 )
@@ -606,17 +607,9 @@ def _candidate_from_agent_config(
     )
 
 
-def _is_hidden_unparented_agent(agent: AgentConfig, internal_system_sub_agent_names: set[str]) -> bool:
-    if agent.is_system_agent and agent.name in internal_system_sub_agent_names:
-        return True
-    metadata = agent.metadata or {}
-    if isinstance(metadata, dict) and metadata.get("ui_created") is True:
-        # Adopted agents are intentional independent roots, not orphaned sub-agents.
-        return not has_agent_adoption_origin(metadata)
-    return False
-
-
-async def _agent_lab_candidates() -> list[AgentLabCandidate]:
+async def _agent_lab_candidates(principal: AuthenticatedPrincipal) -> list[AgentLabCandidate]:
+    """Every agent ``principal`` can see that runs on its own: a top-level agent, whoever created it, or a sub-agent;
+    internal code sub-agents that no parent delegates to are not candidates."""
     data = await load_agent_lab_candidate_data()
     agents = data.agents
     overrides = data.display_names
@@ -630,7 +623,12 @@ async def _agent_lab_candidates() -> list[AgentLabCandidate]:
         if not agent.id or agent.id in seen_agent_ids:
             continue
         parent_agent_id = parent_ids_by_child.get(agent.id)
-        if parent_agent_id is None and _is_hidden_unparented_agent(agent, internal_system_sub_agent_names):
+        if not agent_is_accessible(agent.name, principal) or not is_agent_lab_candidate(
+            is_system_agent=agent.is_system_agent,
+            name=agent.name,
+            has_parent=parent_agent_id is not None,
+            internal_system_names=internal_system_sub_agent_names,
+        ):
             continue
         candidates.append(
             _candidate_from_agent_config(
@@ -646,8 +644,8 @@ async def _agent_lab_candidates() -> list[AgentLabCandidate]:
     return candidates
 
 
-async def _resolve_candidates(candidate_ids: list[str]) -> list[AgentLabCandidate]:
-    candidates_by_id = {candidate.id: candidate for candidate in await _agent_lab_candidates()}
+async def _resolve_candidates(candidate_ids: list[str], principal: AuthenticatedPrincipal) -> list[AgentLabCandidate]:
+    candidates_by_id = {candidate.id: candidate for candidate in await _agent_lab_candidates(principal)}
     missing = [candidate_id for candidate_id in candidate_ids if candidate_id not in candidates_by_id]
     if missing:
         raise ApiError(400, ErrorCode.AGENT_LAB_CANDIDATE_NOT_FOUND, f"Unknown Agent Lab candidates: {missing}")
@@ -1794,8 +1792,10 @@ async def reject_agent_lab_recommendation(
     return await _agent_lab_session_response(updated, available_agent_ids=available_agent_ids)
 
 
-async def _require_recommendation_source_candidate(source_agent_id: str) -> AgentLabCandidate:
-    resolved_source_candidates = await _resolve_candidates([source_agent_id])
+async def _require_recommendation_source_candidate(
+    source_agent_id: str, principal: AuthenticatedPrincipal
+) -> AgentLabCandidate:
+    resolved_source_candidates = await _resolve_candidates([source_agent_id], principal)
     source_catalog_candidate = next(
         (candidate for candidate in resolved_source_candidates if candidate.agent_id == source_agent_id),
         None,
@@ -1857,7 +1857,9 @@ async def approve_agent_lab_recommendation(
                 f"Agent Lab supports at most {_MAX_CANDIDATES} candidates",
             )
         source_seed = require_recommendation_seed(payload)
-        source_catalog_candidate = await _require_recommendation_source_candidate(source_seed.source_agent_id)
+        source_catalog_candidate = await _require_recommendation_source_candidate(
+            source_seed.source_agent_id, current_user
+        )
         await load_configurable_agent_config(source_seed.source_agent_id, current_user)
         next_candidate = _candidate_with_next_slot_id(source_catalog_candidate, candidates)
         db = await get_database()
@@ -2164,9 +2166,9 @@ async def _promote_selected_response(
 
 @router.get("/candidates", response_model=AgentLabCandidateListResponse)
 async def list_agent_lab_candidates(
-    _current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> AgentLabCandidateListResponse:
-    return AgentLabCandidateListResponse(candidates=await _agent_lab_candidates())
+    return AgentLabCandidateListResponse(candidates=await _agent_lab_candidates(current_user))
 
 
 @router.get("/sessions", response_model=AgentLabSessionListResponse)
@@ -2279,7 +2281,7 @@ async def start_agent_lab_session(
     *,
     evaluation_source: EvaluationLabSource | None = None,
 ) -> AgentLabSession:
-    candidates = await _resolve_candidates(request.candidate_ids)
+    candidates = await _resolve_candidates(request.candidate_ids, current_user)
     loaded_seed = (
         await load_agent_lab_seed(request.seed, current_user, evaluation_source=evaluation_source)
         if request.seed is not None
@@ -2447,7 +2449,9 @@ async def add_agent_lab_candidate(
             f"Agent Lab sessions cannot contain more than {_MAX_CANDIDATES} candidates",
         )
 
-    candidate = _candidate_with_next_slot_id((await _resolve_candidates([request.candidate_id]))[0], candidates)
+    candidate = _candidate_with_next_slot_id(
+        (await _resolve_candidates([request.candidate_id], current_user))[0], candidates
+    )
     await load_configurable_agent_config(candidate.agent_id, current_user)
     stored_responses = None
     if isinstance(payload.get("source_seed"), dict) and message_parts:
@@ -2502,7 +2506,7 @@ async def replace_agent_lab_candidate(
         )
 
     current_candidate = candidates[candidate_index]
-    requested_candidate = (await _resolve_candidates([request.candidate_id]))[0]
+    requested_candidate = (await _resolve_candidates([request.candidate_id], current_user))[0]
     await load_configurable_agent_config(requested_candidate.agent_id, current_user)
     next_candidate = AgentLabExperimentCandidate(
         **_stored_candidate_payload(requested_candidate),

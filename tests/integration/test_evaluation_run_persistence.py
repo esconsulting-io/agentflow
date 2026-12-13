@@ -2745,7 +2745,13 @@ async def test_capped_run_judges_every_completed_attempt_and_refuses_the_ones_no
     agent_id = f"eval-source-{uuid4().hex}"
     async with database.async_session_factory() as session, session.begin():
         session.add(
-            Agent(id=agent_id, name=agent_id, is_system_agent=False, llm_config={"model": "openai/gpt-5.4-mini"})
+            Agent(
+                id=agent_id,
+                name=agent_id,
+                is_system_agent=False,
+                created_by_user_id=owner_user_id,
+                llm_config={"model": "openai/gpt-5.4-mini"},
+            )
         )
     monkeypatch.setattr(evals_endpoint, "EVALUATION_CANDIDATE_CONCURRENCY_LIMIT", concurrent)
     high = ReasoningConfig.from_effort("high")

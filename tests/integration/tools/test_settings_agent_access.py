@@ -17,6 +17,7 @@ import uuid
 import pytest
 import pytest_asyncio
 
+from agents.eval_improver_agent import EvalImproverAgent
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.budget.providers import tenant_budget_context
 from framework.context.tool_context import clear_context
@@ -29,6 +30,7 @@ from framework.services.approval_manager import get_approval_manager
 from framework.services.conversation_service import ConversationService
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from framework.utils.serialization import safe_json_serialize
+from tests.fixtures.admin_only_agent import declare_admin_only
 from tests.fixtures.principals import (
     authenticated_principal_fixture,
     canonical_test_user_id,
@@ -46,7 +48,7 @@ pytestmark = [
 ]
 
 _TENANT_PREFIX = "processing-test-settings-agent-access-"
-_ADMIN_ONLY_AGENT = "EvalImproverAgent"
+_ADMIN_ONLY_AGENT = EvalImproverAgent.__name__
 _READ_RESPONSE = {"scope": "agent", "paths": ["response.verbosity"]}
 
 
@@ -135,6 +137,11 @@ def _error(events: list[Event]) -> dict[str, Any]:
     assert [event for event in events if event.type == EventType.END] == []
     [error] = [event.content for event in events if event.type == EventType.ERROR]
     return safe_json_serialize(error)
+
+
+@pytest.fixture(autouse=True)
+def _admin_only_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+    declare_admin_only(monkeypatch, EvalImproverAgent)
 
 
 @pytest_asyncio.fixture(loop_scope="module")

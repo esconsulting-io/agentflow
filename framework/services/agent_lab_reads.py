@@ -21,13 +21,12 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
 
-def has_agent_adoption_origin(metadata: Mapping[str, Any]) -> bool:
-    return any(
-        isinstance(origin := metadata.get(key), dict)
-        and isinstance(origin.get(identifier), str)
-        and bool(origin[identifier])
-        for key, identifier in (("agent_lab_origin", "session_id"), ("evaluation_origin", "run_id"))
-    )
+def is_agent_lab_candidate(
+    *, is_system_agent: bool, name: str, has_parent: bool, internal_system_names: set[str]
+) -> bool:
+    """Whether an agent can be evaluated or tested in the Lab: any agent but an internal code sub-agent no parent
+    delegates to."""
+    return has_parent or not (is_system_agent and name in internal_system_names)
 
 
 async def list_available_agent_lab_agent_ids(
@@ -49,9 +48,6 @@ async def list_available_agent_lab_agent_ids(
                     Agent.id,
                     Agent.name,
                     Agent.is_system_agent,
-                    Agent.extra_metadata["ui_created"].label("ui_created"),
-                    Agent.extra_metadata["agent_lab_origin"].label("agent_lab_origin"),
-                    Agent.extra_metadata["evaluation_origin"].label("evaluation_origin"),
                     active_parent.label("has_parent"),
                 ).where(Agent.live())
             )
@@ -59,15 +55,11 @@ async def list_available_agent_lab_agent_ids(
     return {
         row.id
         for row in rows
-        if row.has_parent
-        or (
-            not (row.is_system_agent and row.name in internal_system_names)
-            and (
-                row.ui_created is not True
-                or has_agent_adoption_origin(
-                    {"agent_lab_origin": row.agent_lab_origin, "evaluation_origin": row.evaluation_origin}
-                )
-            )
+        if is_agent_lab_candidate(
+            is_system_agent=row.is_system_agent,
+            name=row.name,
+            has_parent=row.has_parent,
+            internal_system_names=internal_system_names,
         )
     }
 
@@ -182,9 +174,6 @@ async def load_agent_lab_candidate_data(*, session: "AsyncSession | None" = None
                     Agent.memory_policy,
                     Agent.extra_metadata["label"].label("label"),
                     Agent.extra_metadata["icon_color"].label("icon_color"),
-                    Agent.extra_metadata["ui_created"].label("ui_created"),
-                    Agent.extra_metadata["agent_lab_origin"].label("agent_lab_origin"),
-                    Agent.extra_metadata["evaluation_origin"].label("evaluation_origin"),
                     anchor_parent.label("parent_id"),
                 )
                 .where(Agent.live())
@@ -204,11 +193,6 @@ async def load_agent_lab_candidate_data(*, session: "AsyncSession | None" = None
             memory_policy=row.memory_policy,
             label=row.label,
             icon_color=row.icon_color,
-            metadata={
-                "ui_created": row.ui_created,
-                "agent_lab_origin": row.agent_lab_origin,
-                "evaluation_origin": row.evaluation_origin,
-            },
         )
         for row in rows
     ]

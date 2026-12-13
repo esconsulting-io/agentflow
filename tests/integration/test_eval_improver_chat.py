@@ -13,9 +13,10 @@ from fastapi import Depends, FastAPI
 from httpx import ASGITransport, AsyncClient
 import pytest
 import pytest_asyncio
-from sqlalchemy import select, text, update
+from sqlalchemy import func, select, text, update
 
 from agents.eval_improver_agent import EVAL_IMPROVER_AGENT_ID, EVAL_IMPROVER_AGENT_NAME
+from agents.resource_author_agent import ResourceAuthorAgent
 from app import agent_start_service
 from app.api_errors import ApiError, api_error_handler
 from app.asgi import app
@@ -29,7 +30,13 @@ from app.endpoints import (
     tools as tools_endpoint,
 )
 from app.endpoints.shared import BaseAgentRequest
-from app.eval_improvement import API_PREFIX, READ_ROUTES, ApplicationEvalImprovement, register_eval_improvement
+from app.eval_improvement import (
+    API_PREFIX,
+    READ_ROUTES,
+    RUN_REPORT_ROUTE,
+    ApplicationEvalImprovement,
+    register_eval_improvement,
+)
 from app.middleware.auth0_middleware import get_current_principal, get_current_user
 from config.agent_identity import MAIN_AGENT_NAME
 from framework.agents import shared_registry
@@ -68,6 +75,8 @@ from framework.services.tool_service import ToolService
 from framework.tools.content_trust import UNTRUSTED_WEB
 from framework.tools.execution_safety import record_untrusted_content
 from scripts.sync_system_catalog import register_runtime_catalog_modules
+from tests.fixtures.admin_only_agent import declare_admin_only
+from tests.fixtures.api_client import authenticated_client
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.request_snapshot_payloads import compress_b64
 from tests.fixtures.session_database import clone_migrated_tenant
@@ -1072,8 +1081,9 @@ async def test_an_agent_on_inherited_settings_is_compared_applied_and_rolled_bac
 async def test_in_place_apply_requires_a_run_that_compared_with_the_agent_as_it_runs_now(improver, monkeypatch):
     """Fails if a run whose baseline is another model, or that ran before the workspace default model changed under
     the agent, is offered for approval or applied in place, if the refusal does not name both models, if a new
-    agent's preview shows the change from the run's baseline instead of the current agent, or if the run's report
-    does not say what the agent runs now and whether the baseline is that agent."""
+    agent's preview shows the change from the run's baseline instead of the current agent, if the run's report
+    does not say what the agent runs now and whether the baseline is that agent, or if the improver waits on a run
+    whose agent no longer exists to change."""
     default, other = "openai/gpt-5.4", "openai/gpt-5.4-nano"
 
     def set_default(model: str) -> None:
@@ -1144,7 +1154,12 @@ async def test_in_place_apply_requires_a_run_that_compared_with_the_agent_as_it_
     assert (await db.get_agent(agent_id)).revision == revision
 
     await db.delete_agent(agent_id)
-    assert await agent_now(launched["run_id"]) is None
+    path = f"{API_PREFIX}/evals/runs/{launched['run_id']}/report"
+    (read, waited), _ = await chat(
+        improver, [("agentflow_get", {"path": path}), ("wait_for_eval_run", {"run_id": launched["run_id"]})]
+    )
+    assert json.loads(read)["agent_now"] is None
+    assert "agent_not_found" in waited
 
 
 async def test_a_launch_that_cannot_queue_is_refused_before_asking(improver):
@@ -1458,3 +1473,184 @@ async def test_an_approved_launch_acknowledges_exactly_the_tool_effects_its_card
             text("SELECT count(*) FROM evaluation_candidate_attempts WHERE agent_id = :id"), {"id": agent_id}
         )
     assert attempts == (0 if effects_change_while_waiting else 2)
+
+
+def member(admin: AuthenticatedPrincipal, name: str) -> AuthenticatedPrincipal:
+    """A signed-in user of the admin's tenant without admin scope."""
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id(f"{name}-{uuid4().hex}"), tenant_name=admin.tenant_name
+    )
+
+
+async def private_tool(creator: AuthenticatedPrincipal) -> ToolModel:
+    """A custom tool private to ``creator``, written through the service so no sandbox compiles it."""
+    return await ToolService.create_tool(
+        is_public=False,
+        user_id=creator.user_id,
+        name="private_" + uuid4().hex[:10],
+        description="Private tool",
+        function_code="export function run() { return 0; }",
+        auth="service",
+        sandbox_mode="sugarbun",
+        export_name="run",
+        param_names=[],
+        args_schema={"type": "object", "properties": {}, "additionalProperties": False},
+        require_approval=False,
+    )
+
+
+async def test_an_owner_improves_their_own_agent_through_every_tool(improver):
+    """Fails if a member who created an agent cannot, through the improver, read its context, launch and wait for
+    a run of it, adopt a candidate as a new agent they own, apply a candidate in place, and roll that back."""
+    db = await get_database()
+    owner = member(improver, "owner")
+    agent_id = await evaluated_agent(owner)
+    launch = {
+        "agent_id": agent_id,
+        "candidates": [{"model_id": MODEL, "reasoning": HIGH}],
+        "max_cost_usd": "1",
+        "reason": REASON,
+        "question_set_ids": [await question_set(owner, count=1)],
+    }
+
+    (context, launched), asked = await chat(
+        owner, [("agentflow_get", {"path": f"{API_PREFIX}/agents/{agent_id}/context"}), ("launch_eval_run", launch)]
+    )
+    run_id = json.loads(launched)["run_id"]
+    await execute(run_id, owner)
+    name = f"Owned {uuid4().hex[:8]}"
+    in_place = {"run_id": run_id, "candidate_position": 1, "mode": "in_place", "reason": REASON}
+    new_agent = {**in_place, "mode": "new_agent", "name": name}
+    (waited, adopted, applied), _ = await chat(
+        owner,
+        [
+            ("wait_for_eval_run", {"run_id": run_id, "max_wait_seconds": 0}),
+            ("apply_configuration", new_agent),
+            ("apply_configuration", in_place),
+        ],
+    )
+    revision = (await db.get_agent(agent_id)).revision
+    change_id = json.loads(applied)["agent"]["source_change"]["id"]
+    (rolled_back,), _ = await chat(owner, [("rollback_configuration", {"agent_id": agent_id, "change_id": change_id})])
+
+    assert json.loads(context)["id"] == agent_id
+    assert [tool for tool, _, _ in asked] == ["launch_eval_run"]
+    assert json.loads(waited)["finished"] is True
+    created = await db.get_agent(json.loads(adopted)["agent"]["agent_id"])
+    assert (created.name, created.created_by_user_id) == (name, owner.user_id)
+    assert json.loads(rolled_back)["rollback_revision"] == revision + 1
+    assert (await db.get_agent(agent_id)).llm_config["reasoning"] == LOW
+
+
+async def test_the_improver_refuses_a_member_on_another_users_agent_and_lets_an_admin_act(improver, monkeypatch):
+    """Fails if a member can, through the improver, read the context of an agent another user created, or launch,
+    wait for, apply in place, adopt as a new agent or roll back on it, if any refused step asks or changes anything,
+    or if a tenant admin cannot act on that agent; or if a run report shows a member how an agent they cannot see
+    runs now."""
+    db = await get_database()
+    owner, outsider = member(improver, "owner"), member(improver, "outsider")
+    agent_id = await evaluated_agent(owner)
+    run_id = (await launch_and_execute(owner, agent_id, {"model_id": MODEL, "reasoning": HIGH}, 1))["run_id"]
+    in_place = {"run_id": run_id, "candidate_position": 1, "mode": "in_place", "reason": REASON}
+    (applied,), _ = await chat(owner, [("apply_configuration", in_place)])
+    change = {"agent_id": agent_id, "change_id": json.loads(applied)["agent"]["source_change"]["id"]}
+    revision = (await db.get_agent(agent_id)).revision
+    name = f"Taken {uuid4().hex[:8]}"
+
+    refused, asked = await chat(
+        outsider,
+        [
+            ("agentflow_get", {"path": f"{API_PREFIX}/agents/{agent_id}/context"}),
+            (
+                "launch_eval_run",
+                {
+                    "agent_id": agent_id,
+                    "candidates": [{"model_id": MODEL, "reasoning": LOW}],
+                    "max_cost_usd": "1",
+                    "reason": REASON,
+                    "source_run_id": run_id,
+                },
+            ),
+            ("wait_for_eval_run", {"run_id": run_id, "max_wait_seconds": 0}),
+            ("apply_configuration", in_place),
+            ("apply_configuration", {**in_place, "mode": "new_agent", "name": name}),
+            ("rollback_configuration", change),
+        ],
+    )
+
+    assert asked == []
+    assert len(refused) == 6
+    for result in refused:
+        assert "agent_configuration_forbidden" in result, result
+    assert (await db.get_agent(agent_id)).revision == revision
+    assert await db.get_agent_by_name(name) is None
+    async with get_async_session() as session:
+        launches = await session.scalar(
+            select(func.count())
+            .select_from(EvaluationRequestReceipt)
+            .where(EvaluationRequestReceipt.owner_user_id == outsider.user_id)
+        )
+    assert launches == 0
+    (rolled_back,), asked = await chat(improver, [("rollback_configuration", change)])
+    assert [tool for tool, _, _ in asked] == ["rollback_configuration"]
+    assert json.loads(rolled_back)["rollback_revision"] == revision + 1
+
+    declare_admin_only(monkeypatch, ResourceAuthorAgent)
+    restricted = await db.get_agent_by_name(ResourceAuthorAgent.__name__)
+    assert restricted is not None
+    report = {"path": RUN_REPORT_ROUTE.format(run_id=await seed_run(improver, agent_id=restricted.id))}
+    (hidden,), _ = await chat(outsider, [("agentflow_get", report)])
+    (shown,), _ = await chat(improver, [("agentflow_get", report)])
+    assert json.loads(hidden)["agent_now"] is None
+    assert json.loads(shown)["agent_now"] is not None
+
+
+async def test_another_users_private_tool_is_refused_in_a_candidate_and_in_an_adopted_agent(improver):
+    """Fails if a member can read or add another user's private tool to a candidate, or if adopting a candidate as a
+    new agent gives that tool to an agent its creator did not create, as the agent update path refuses it; or if the
+    tool's creator cannot adopt the candidate with their own tool."""
+    db = await get_database()
+    owner, outsider = member(improver, "owner"), member(improver, "outsider")
+    tool = await private_tool(owner)
+    agent_id = await evaluated_agent(owner, tools=(tool.name,))
+    run_id = (await launch_and_execute(owner, agent_id, {"model_id": MODEL, "reasoning": HIGH}, 1))["run_id"]
+    candidate = {"model_id": MODEL, "reasoning": LOW, "overrides": {"tools": {"add": [str(tool.id)]}}}
+
+    (read, launched), asked = await chat(
+        outsider,
+        [
+            ("agentflow_get", {"path": f"{API_PREFIX}/tools/{tool.id}"}),
+            (
+                "launch_eval_run",
+                {
+                    "agent_id": await evaluated_agent(outsider),
+                    "candidates": [candidate],
+                    "max_cost_usd": "1",
+                    "reason": REASON,
+                    "question_set_ids": [await question_set(outsider, count=1)],
+                },
+            ),
+        ],
+    )
+    assert asked == []
+    assert "not_found" in read
+    assert f"not found or unavailable: ['{tool.id}']" in launched
+    adoption = {"run_id": run_id, "candidate_position": 1, "mode": "new_agent", "reason": REASON}
+    (refused,), _ = await chat(improver, [("apply_configuration", {**adoption, "name": "Admin " + uuid4().hex[:8]})])
+    assert "tool_private_to_creator" in refused and str(tool.id) in refused
+    # The REST adoption creates an agent the caller owns from any run they can read: a member does not find a tool
+    # they cannot see, and the agent writer refuses an admin's agent the creator's private tool.
+    rest = {}
+    for caller in (outsider, improver):
+        async with authenticated_client(caller) as client:
+            rest[caller.user_id] = await client.post(
+                f"{API_PREFIX}/evals/runs/{run_id}/configurations/1/adopt", json={"name": "Rest " + uuid4().hex[:8]}
+            )
+    hidden, guarded = rest[outsider.user_id], rest[improver.user_id]
+    assert (hidden.status_code, hidden.json()["code"]) == (404, "tool_not_found"), hidden.text
+    assert (guarded.status_code, guarded.json()["code"]) == (409, "tool_private_to_creator"), guarded.text
+    name = "Owned " + uuid4().hex[:8]
+    (adopted,), _ = await chat(owner, [("apply_configuration", {**adoption, "name": name})])
+    created = await db.get_agent(json.loads(adopted)["agent"]["agent_id"])
+    assert created.created_by_user_id == owner.user_id
+    assert tool.name in await db.get_agent_tool_configs(created.id)

@@ -123,7 +123,7 @@ async def test_lab_catalog_keeps_visibility_and_direct_counts_without_payload_fa
     assert (len(catalog.statements), catalog.checkouts) == (3, 1)
     assert (len(availability.statements), availability.checkouts) == (1, 1)
     by_id = {candidate.id: candidate for candidate in candidates}
-    assert set(by_id) == {*ids, parent, text_flag, *adopted}
+    assert set(by_id) == {*ids, parent, orphan, text_flag, *adopted, *invalid_origins}
     assert [(by_id[ident].kind, by_id[ident].parent_agent_id) for ident in adopted] == [("agent", None)] * 2
     assert [
         (
@@ -143,7 +143,8 @@ async def test_lab_catalog_keeps_visibility_and_direct_counts_without_payload_fa
     async with db.async_session_factory() as session:
         await session.execute(update(Agent).where(Agent.id == parent).values(archived_at=sa.func.now()))
         await session.commit()
-    assert await list_available_agent_lab_agent_ids({internal}) == {text_flag, *adopted}
+    # Agents whose parent is archived stay candidates as top-level agents.
+    assert await list_available_agent_lab_agent_ids({internal}) == {*ids, orphan, text_flag, *adopted, *invalid_origins}
 
 
 @pytest.mark.parametrize("lane_count", [1, 4])

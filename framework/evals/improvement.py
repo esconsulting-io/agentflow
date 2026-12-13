@@ -27,7 +27,7 @@ from framework.database.migration_models import (
 )
 from framework.evals.run_requests import EvaluationRunCreateRequest
 from framework.exceptions import ToolError
-from framework.identity.authorization import principal_can_administer_agent_resources
+from framework.identity.authorization import principal_can_author_agent_resources
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.reasoning import ReasoningConfig, reasoning_in_use
 from framework.models.approval_models import RequiredApproval
@@ -53,9 +53,9 @@ class EvalImprovementRuntime(Protocol):
         """The JSON body an allowlisted GET route returns to ``principal``.
 
         A run report also carries ``agent_now``: the model and reasoning the evaluated agent's chats run on now and
-        whether the run's baseline is that agent as it is now (``is_baseline``), or None once the agent is deleted.
-        A conversation that read untrusted content, and every read of a run with such a conversation, carries that
-        content's ``content_trust`` label."""
+        whether the run's baseline is that agent as it is now (``is_baseline``), or None once the agent is deleted or
+        when ``principal`` cannot see it. A conversation that read untrusted content, and every read of a run with such
+        a conversation, carries that content's ``content_trust`` label."""
         ...
 
     def api_catalog(self) -> str:
@@ -65,7 +65,8 @@ class EvalImprovementRuntime(Protocol):
     async def launch_preview(
         self, request: EvaluationRunCreateRequest, principal: AuthenticatedPrincipal
     ) -> dict[str, JsonValue]:
-        """Make every check queueing ``request`` would make, without queueing it; raise ToolError on failure.
+        """Make every check queueing ``request`` would make, without queueing it, and refuse an agent ``principal``
+        may not change; raise ToolError on failure.
 
         Returns what the run tests, as its approval card shows it. ``estimated_cost_usd`` prices each candidate at
         the source run's mean settled cost per execution, judging included, of the same model and reasoning; None
@@ -75,11 +76,16 @@ class EvalImprovementRuntime(Protocol):
     async def launch_run(
         self, request: EvaluationRunCreateRequest, idempotency_key: str, principal: AuthenticatedPrincipal
     ) -> dict[str, JsonValue]:
-        """Queue an evaluation run as ``principal``; returns its id, status, baseline and candidates."""
+        """Queue an evaluation run of an agent ``principal`` may change, as ``principal``; returns its id, status,
+        baseline and candidates."""
         ...
 
     async def run_report(self, run_id: str, principal: AuthenticatedPrincipal) -> dict[str, JsonValue]:
         """The run's report as ``get`` returns it."""
+        ...
+
+    async def require_changeable_run(self, run_id: str, principal: AuthenticatedPrincipal) -> None:
+        """Refuse a run ``principal`` cannot read, or whose evaluated agent ``principal`` may not change."""
         ...
 
     async def apply_approval(
@@ -156,10 +162,12 @@ def register_eval_improvement_runtime(runtime: EvalImprovementRuntime) -> None:
 
 
 def eval_improvement_context() -> tuple[EvalImprovementRuntime, AuthenticatedPrincipal]:
-    """The registered runtime and the invoking tenant administrator; refuses every other caller."""
+    """The registered runtime and the invoking user, who may create agents; refuses every other caller.
+
+    Each operation then acts with that user's permissions: it changes only agents the user may change."""
     principal = get_auth_principal()
-    if not principal_can_administer_agent_resources(principal) or principal is None:
-        raise ToolError("Eval improvement requires tenant administrator permission.", error_type="FORBIDDEN")
+    if not principal_can_author_agent_resources(principal) or principal is None:
+        raise ToolError("Eval improvement requires a signed-in user.", error_type="FORBIDDEN")
     if principal.principal_kind != "human":
         raise ToolError("Eval improvement requires a user principal.", error_type="FORBIDDEN")
     if principal.tenant_name != get_current_tenant():

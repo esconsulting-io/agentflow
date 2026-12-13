@@ -11,6 +11,7 @@ from framework.database.connection import get_database
 from framework.models.agent_models import AgentConfig
 from framework.teams.conversations import resolve_teams_conversation
 from framework.teams.events import TeamsChannelMessage
+from tests.fixtures.admin_only_agent import declare_admin_only
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.test_conversation_read_efficiency import endpoint_kwargs
 
@@ -309,6 +310,7 @@ async def test_account_enrollment_respects_agent_access_and_admin_identity_mappi
     from fastapi import HTTPException
     import sqlalchemy as sa
 
+    from agents.eval_improver_agent import EvalImproverAgent
     from app.endpoints.teams import connect_account
     from framework.context.tool_context import get_auth_principal, set_auth_principal
     from framework.database.migration_models import TeamsUserLink
@@ -319,9 +321,10 @@ async def test_account_enrollment_respects_agent_access_and_admin_identity_mappi
 
     monkeypatch.setenv("ENCRYPTION_KEY", secrets.token_hex(32))
     get_encryption_service.cache_clear()
+    declare_admin_only(monkeypatch, EvalImproverAgent)
     db = await get_database()
     agent_id = "teams-restricted-agent"
-    await db.create_agent(AgentConfig(id=agent_id, name="EvalImproverAgent", is_system_agent=False))
+    await db.create_agent(AgentConfig(id=agent_id, name=EvalImproverAgent.__name__, is_system_agent=False))
     bot_id = await save_bot(
         TeamsBotSettings(
             agent_id=agent_id,

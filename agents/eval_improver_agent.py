@@ -1,4 +1,4 @@
-"""An administrator's agent for improving an agent from its evaluation results."""
+"""The agent that improves an agent its user may change from that agent's evaluation results."""
 
 from config.agent_identity import MAIN_AGENT_NAME
 from framework.agents.sub_agent import SubAgent
@@ -79,7 +79,7 @@ async def eval_improver_routes() -> str:
     agent_id=EVAL_IMPROVER_AGENT_ID,
     name=EVAL_IMPROVER_AGENT_NAME,
     parents=[MAIN_AGENT_NAME],
-    admin_only=True,
+    authors_only=True,
     tenant_configurable_llm=True,
     exclude_prompt_block_ids=("action_guidance", "artifact_reuse", "citations", "current_conversation"),
     label="Eval Improver",

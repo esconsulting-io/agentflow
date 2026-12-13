@@ -17,6 +17,7 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import text
 
+from agents.research_agent import ResearchAgent
 from app.asgi import app
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.shared_registry import set_agent_registry
@@ -24,6 +25,7 @@ from framework.database.connection import close_database, get_database, set_curr
 from framework.guardrails.constants import PII_GUARDRAIL_ID
 from framework.services.tool_service import ToolService
 from framework.skills.defaults import skill_id_for
+from tests.fixtures.admin_only_agent import declare_admin_only
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
@@ -650,3 +652,28 @@ async def test_an_assignment_racing_an_unshare_never_leaves_a_private_tool_on_an
             {"agent": others_agent["id"], "tool": tool["id"]},
         )
     assert held == 0
+
+
+async def test_a_members_own_top_level_agent_is_an_evaluation_candidate(
+    act_as, owner_client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails if the agent a member created without a parent is not an evaluation candidate for them or for another
+    member who can see it, or if a member is offered an agent they cannot see."""
+    declare_admin_only(monkeypatch, ResearchAgent)
+    restricted = await (await get_database()).get_agent_by_name(ResearchAgent.__name__)
+    assert restricted is not None
+    act_as(_OWNER)
+    agent = await _create_agent(owner_client)
+
+    offered = {}
+    for principal in (_OWNER, _OTHER, _ADMIN):
+        act_as(principal)
+        response = await owner_client.get("/api/v1/agent-lab/candidates")
+        assert response.status_code == 200, response.text
+        offered[principal.user_id] = {candidate["agent_id"]: candidate for candidate in response.json()["candidates"]}
+
+    for member in (_OWNER, _OTHER):
+        assert offered[member.user_id][agent["id"]]["kind"] == "agent"
+        assert offered[member.user_id][agent["id"]]["is_available"] is True
+        assert restricted.id not in offered[member.user_id]
+    assert {agent["id"], restricted.id} <= set(offered[_ADMIN.user_id])
