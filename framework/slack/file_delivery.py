@@ -1,5 +1,6 @@
 """Deliver saved agent output files using the existing persistence outbox."""
 
+import asyncio
 from typing import Any, Literal
 import uuid
 
@@ -27,6 +28,10 @@ from framework.utils.http_client import create_http_client
 
 _UPLOAD = "slack_upload_file"
 _SHARE = "slack_share_file"
+# Slack processes a completed upload asynchronously and rejects image blocks that
+# reference it until then. The wait stays well inside the outbox tenant poll budget.
+_FILE_READY_TIMEOUT_SECONDS = 8.0
+_FILE_READY_POLL_SECONDS = (0.25, 0.5, 1.0)
 
 
 class SlackOutputPart(BaseModel):
@@ -132,6 +137,49 @@ async def upload_file(payload: dict[str, Any], *, session: AsyncSession) -> None
         await enqueue_outbox_in_session(session, next_handler, delivery.model_dump(mode="json"))
 
 
+def _file_metadata(info: Any) -> dict[str, Any]:
+    file_info = info["file"]
+    if not isinstance(file_info, dict):
+        raise RuntimeError("Slack did not return valid file metadata.")
+    return file_info
+
+
+def _is_processed(file_info: dict[str, Any]) -> bool:
+    """Slack fills ``mimetype`` once it has finished processing an upload."""
+    mimetype = file_info.get("mimetype")
+    return isinstance(mimetype, str) and bool(mimetype)
+
+
+async def _await_processed_files(client: AsyncWebClient, slack_file_ids: dict[str, str]) -> dict[str, dict[str, Any]]:
+    """Poll ``files.info`` until every upload is processed; past the bound, raise so the outbox retries."""
+    processed: dict[str, dict[str, Any]] = {}
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _FILE_READY_TIMEOUT_SECONDS
+    attempt = 0
+    while True:
+        for file_id, slack_file_id in slack_file_ids.items():
+            if file_id in processed:
+                continue
+            try:
+                file_info = _file_metadata(await client.files_info(file=slack_file_id))
+            except SlackApiError as exc:
+                if exc.response["error"] != "file_not_found":
+                    raise
+                continue
+            if _is_processed(file_info):
+                processed[file_id] = file_info
+        waiting = [slack_file_ids[file_id] for file_id in slack_file_ids if file_id not in processed]
+        if not waiting:
+            return processed
+        delay = _FILE_READY_POLL_SECONDS[min(attempt, len(_FILE_READY_POLL_SECONDS) - 1)]
+        if loop.time() + delay > deadline:
+            raise RuntimeError(
+                f"Slack has not finished processing uploaded files {waiting} within {_FILE_READY_TIMEOUT_SECONDS}s."
+            )
+        attempt += 1
+        await asyncio.sleep(delay)
+
+
 async def share_file(payload: dict[str, Any], *, session: AsyncSession) -> None:
     delivery = SlackResponseDelivery.model_validate(payload)
     if set(delivery.uploads) != set(delivery.file_ids):
@@ -140,6 +188,7 @@ async def share_file(payload: dict[str, Any], *, session: AsyncSession) -> None:
         client = await _delivery_client(delivery, session=session)
         pending = []
         infos = {}
+        unprocessed = {}
         for file_id in delivery.file_ids:
             upload = delivery.uploads[file_id]
             try:
@@ -148,11 +197,13 @@ async def share_file(payload: dict[str, Any], *, session: AsyncSession) -> None:
                 if exc.response["error"] not in {"file_not_found", "file_deleted"}:
                     raise
                 pending.append({"id": upload.slack_file_id})
+                unprocessed[file_id] = upload.slack_file_id
             else:
-                file_info = info["file"]
-                if not isinstance(file_info, dict):
-                    raise RuntimeError("Slack did not return valid file metadata.")
-                infos[file_id] = file_info
+                file_info = _file_metadata(info)
+                if _is_processed(file_info):
+                    infos[file_id] = file_info
+                else:
+                    unprocessed[file_id] = upload.slack_file_id
                 shares = file_info.get("shares", {})
                 if delivery.message_ts is None and any(
                     share.get("thread_ts") == delivery.thread_ts
@@ -166,6 +217,8 @@ async def share_file(payload: dict[str, Any], *, session: AsyncSession) -> None:
             # Finalize privately: channel-sharing here would append a separate file
             # card after all prose instead of preserving the agent's presentation.
             await client.files_completeUploadExternal(files=pending)
+        if unprocessed:
+            infos.update(await _await_processed_files(client, unprocessed))
         blocks = []
         for part in delivery.parts:
             if part.kind == "text":
@@ -178,11 +231,7 @@ async def share_file(payload: dict[str, Any], *, session: AsyncSession) -> None:
                     {"type": "image", "slack_file": {"id": upload.slack_file_id}, "alt_text": upload.filename}
                 )
             else:
-                info = infos.get(part.value)
-                if info is None:
-                    info = (await client.files_info(file=upload.slack_file_id))["file"]
-                    if not isinstance(info, dict):
-                        raise RuntimeError("Slack did not return valid file metadata.")
+                info = infos[part.value]
                 label = upload.filename.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
                 blocks.append(markdown_text_block(f"[{label}]({info['permalink']})"))
         fallback = "\n".join(

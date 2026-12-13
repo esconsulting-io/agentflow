@@ -445,6 +445,8 @@ async def test_file_delivery_resumes_saved_upload_without_regenerating_and_rejec
     slack_ids = {"image.png": "FIMAGE", "notes.txt": "FTEXT"}
     # An existing private completion must not be repeated when only the post needs retrying.
     completed = set(slack_ids.values()) if pending_file_error is None else set()
+    # Slack processes a privately completed upload asynchronously; each file needs one more files.info to finish.
+    processing = set()
     shares = {}
     complete_calls, post_calls, http_uploads, delete_calls = [], [], [], []
     progress_deleted = False
@@ -475,11 +477,16 @@ async def test_file_delivery_resumes_saved_upload_without_regenerating_and_rejec
         async def files_info(self, *, file):
             if file not in completed:
                 raise SlackApiError("Upload is not finalized", {"ok": False, "error": pending_file_error})
-            return {"file": {"shares": shares.get(file, {}), "permalink": f"https://slack.test/files/{file}"}}
+            metadata = {"shares": shares.get(file, {}), "permalink": f"https://slack.test/files/{file}"}
+            if file in processing:
+                processing.discard(file)
+                return {"file": metadata}
+            return {"file": {**metadata, "mimetype": "image/png" if file == "FIMAGE" else "text/plain"}}
 
         async def files_completeUploadExternal(self, **kwargs):
             complete_calls.append(kwargs)
             completed.update(file["id"] for file in kwargs["files"])
+            processing.update(file["id"] for file in kwargs["files"])
             return {"ok": True}
 
         async def chat_delete(self, **kwargs):
@@ -494,6 +501,7 @@ async def test_file_delivery_resumes_saved_upload_without_regenerating_and_rejec
         async def chat_postMessage(self, **kwargs):
             post_calls.append(kwargs)
             assert completed == {"FIMAGE", "FTEXT"}
+            assert not processing, "Image blocks must reference only processed files"
             for file in completed:
                 shares[file] = {"private": {"COUTPUT": [{"thread_ts": None}]}}
             # Slack accepted the entire ordered response, but its acknowledgement was lost.
