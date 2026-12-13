@@ -10,7 +10,7 @@ from fastapi import HTTPException, Request
 from pydantic import ValidationError
 import pytest
 
-from app import agent_lab_sessions
+from app import agent_lab_promotion as promotion, agent_lab_sessions
 from app.endpoints import agent_lab_evaluations as improvements
 from app.endpoints.eval_run_again import run_again_configurations
 from app.endpoints.shared import AgentRuntimeOverrides
@@ -372,7 +372,13 @@ async def test_promotion_requires_completed_unchanged_fully_judged_question_set(
             return_value=[]
             if state == "no_validation"
             else [
-                EvaluationLabRunReference(run_id="eval-validation", scope="question_set", candidate_ids=["proposal-1"])
+                EvaluationLabRunReference(
+                    run_id="eval-validation",
+                    status="completed",
+                    scope="question_set",
+                    candidate_ids=["proposal-1"],
+                    validation_question_set_ids=["reserved-set"],
+                )
             ]
         ),
     )
@@ -455,17 +461,23 @@ async def test_promotion_requires_completed_unchanged_fully_judged_question_set(
         assert validated.runtime.model == (
             "openai/gpt-5.4" if state == "fresh_selected_sweep" else "openai/gpt-5.4-mini"
         )
+    elif state == "reasoning_summary":
+        # The winner is valid evidence; saving it as an agent refuses the per-call setting.
+        validated = await improvements.require_evaluated_lab_winner(
+            SimpleNamespace(id="lab-session", owner_user_id="owner"), "proposal-1", proposed
+        )
+        with pytest.raises(HTTPException) as failure:
+            promotion.require_persistable_agent_overrides(validated.overrides)
+        assert failure.value.status_code == 409
+        assert (
+            failure.value.detail == "These per-call settings cannot be saved as agent configuration: reasoning_summary"
+        )
     else:
         with pytest.raises(HTTPException) as failure:
             await improvements.require_evaluated_lab_winner(
                 SimpleNamespace(id="lab-session", owner_user_id="owner"), "proposal-1", proposed
             )
         assert failure.value.status_code == 409
-        if state == "reasoning_summary":
-            assert (
-                failure.value.detail
-                == "These per-call settings cannot be saved as agent configuration: reasoning_summary"
-            )
 
 
 async def test_legacy_snapshot_is_exact_and_missing_or_ambiguous_successful_calls_are_refused(monkeypatch) -> None:
@@ -605,7 +617,9 @@ async def test_comparison_endpoint_queues_frozen_questions_and_exact_judge_and_p
             tool_effects_mode=snapshot.tool_effects_mode,
         ),
     ]
-    original = SimpleNamespace(question_set_ids=["deleted-set"], questions=original_questions, source_evaluation=None)
+    original = SimpleNamespace(
+        question_set_ids=["deleted-set"], questions=original_questions, source_evaluation=None, agent_configuration=None
+    )
     require_access = serve_agent_lab_sessions(monkeypatch, conversation)
     monkeypatch.setattr(agent_lab_sessions, "require_writable_agent_lab_session", AsyncMock())
     monkeypatch.setattr(
@@ -618,6 +632,7 @@ async def test_comparison_endpoint_queues_frozen_questions_and_exact_judge_and_p
     )
     monkeypatch.setattr(agent_lab_sessions, "stored_candidates", lambda _: candidates)
     monkeypatch.setattr(improvements, "require_configuration_fingerprint", AsyncMock())
+    monkeypatch.setattr(improvements, "load_configurable_agent_config", AsyncMock())
     monkeypatch.setattr(agent_lab_sessions, "require_configuration_fingerprint", AsyncMock())
     monkeypatch.setattr(
         improvements.lab,
@@ -765,7 +780,7 @@ async def test_promotion_creates_the_validated_agent_or_returns_an_actionable_co
     from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
     lab = improvements.lab
-    conversation = SimpleNamespace(id="lab-session")
+    conversation = SimpleNamespace(id="lab-session", owner_user_id="lab-owner")
     proposed = lab.AgentLabMessageResponse(
         candidate_id="proposal",
         message_id="proposal-message",
@@ -791,7 +806,7 @@ async def test_promotion_creates_the_validated_agent_or_returns_an_actionable_co
         get_knowledge_bases=AsyncMock(return_value=[]),
         get_guardrails=AsyncMock(return_value=[]),
     )
-    monkeypatch.setattr(lab, "_require_agent_lab_session", AsyncMock(return_value=conversation))
+    monkeypatch.setattr(lab, "require_agent_lab_session", AsyncMock(return_value=conversation))
     monkeypatch.setattr(agent_lab_sessions, "require_writable_agent_lab_session", AsyncMock())
     monkeypatch.setattr(
         agent_lab_sessions, "agent_lab_payload", lambda _: {"evaluation_source": source().model_dump(mode="json")}
@@ -847,7 +862,7 @@ async def test_promotion_creates_the_validated_agent_or_returns_an_actionable_co
     monkeypatch.setattr(
         improvements,
         "require_evaluated_lab_winner",
-        AsyncMock(return_value=improvements.ValidatedLabWinner(validated, validation, 0, 1)),
+        AsyncMock(return_value=improvements.ValidatedLabWinner(validated, {}, validation, 0, 1)),
     )
     retained = AsyncMock(
         return_value={
@@ -859,27 +874,36 @@ async def test_promotion_creates_the_validated_agent_or_returns_an_actionable_co
     from framework.services import agent_lab_promotions
 
     monkeypatch.setattr(agent_lab_promotions, "retain_promotion_evidence", retained)
-    monkeypatch.setattr("app.endpoints.agent_lab.retain_promotion_evidence", retained)
+    monkeypatch.setattr(promotion, "retain_promotion_evidence", retained)
     monkeypatch.setattr(lab, "get_database", AsyncMock(return_value=database))
-    monkeypatch.setattr(lab, "resolve_candidate_overrides", AsyncMock(return_value=proposed.effective_config))
-    monkeypatch.setattr(lab, "get_active_agent_tool_assignments", AsyncMock(return_value={}))
+    monkeypatch.setattr(promotion, "get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr(promotion, "resolve_candidate_overrides", AsyncMock(return_value=proposed.effective_config))
+    monkeypatch.setattr(promotion, "get_active_agent_tool_assignments", AsyncMock(return_value={}))
     monkeypatch.setattr("app.candidate_config.get_active_agent_tool_assignments", AsyncMock(return_value={}))
     monkeypatch.setattr(
-        lab,
+        promotion,
         "get_prompt_config_service",
         AsyncMock(
             return_value=SimpleNamespace(get_effective_prompt_config=AsyncMock(return_value={"block_ids": ["base"]}))
         ),
     )
-    create = AsyncMock(return_value=SimpleNamespace(id="new-agent", name="Winner", description=None, metadata={}))
+    monkeypatch.setattr(promotion, "require_configuration_fingerprint", AsyncMock())
+    create = AsyncMock(
+        return_value=SimpleNamespace(
+            id="new-agent",
+            name="Winner",
+            description=None,
+            metadata={"initial_configuration": {"fingerprint": "c" * 64}},
+        )
+    )
     create.side_effect = creation_error
-    monkeypatch.setattr(lab.AgentConfigurationService, "create_agent", create)
+    monkeypatch.setattr(promotion.AgentConfigurationService, "create_agent", create)
     principal = authenticated_principal_fixture(
         user_id=canonical_test_user_id("lab-owner"), tenant_name="lab-tenant", token_scopes=("agentflow:admin",)
     )
     monkeypatch.setattr(lab, "bind_knowledge_base_scope_authority", AsyncMock())
     monkeypatch.setattr(
-        lab,
+        promotion,
         "runtime_knowledge_base_assignment_authorizer",
         AsyncMock(return_value=AsyncMock(return_value=SimpleNamespace(manageable_ids=frozenset()))),
     )
@@ -917,6 +941,7 @@ async def test_promotion_creates_the_validated_agent_or_returns_an_actionable_co
     assert create.await_args.kwargs["block_ids"] == ["base"]
     assert create.await_args.kwargs["clone_source_agent_id"] == "source-agent"
     assert create.await_args.kwargs["clone_source_config_fingerprint"] == "a" * 64
+    assert create.await_args.kwargs["clone_source_user_id"] == "lab-owner"
     assert create.await_args.kwargs["parent_ids"] == []
 
 

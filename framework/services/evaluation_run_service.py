@@ -1432,8 +1432,7 @@ class EvaluationRunService:
                     }
                 )
 
-            # Old clients omit the new field. Preserve policy by stable scenario
-            # identity, or exact unchanged anonymous content, never by position.
+            # A request without the field keeps policy by scenario identity or unchanged content, never position.
             saved_policies: dict[tuple[str, str], set[Literal["live", "isolated"] | None]] = {}
             for item in existing.questions:
                 saved_policies.setdefault(policy_key(item), set()).add(item.tool_effects_mode)
@@ -2530,7 +2529,7 @@ class EvaluationRunService:
         async with session_scope(await get_database(), session) as read_session:
             rows = (
                 await read_session.execute(
-                    select(EvaluationRun.id, context, EvaluationRun.created_at)
+                    select(EvaluationRun.id, EvaluationRun.status, context, EvaluationRun.created_at)
                     .where(context["session_id"].astext == session_id)
                     .distinct(scope, candidate_ids, validation_ids)
                     .order_by(
@@ -2541,6 +2540,7 @@ class EvaluationRunService:
         return [
             EvaluationLabRunReference(
                 run_id=row.id,
+                status=stored_run_status(row.status),
                 scope=row.source_evaluation["scope"],
                 candidate_ids=row.source_evaluation["candidate_ids"],
                 validation_question_set_ids=row.source_evaluation.get("validation_question_set_ids"),

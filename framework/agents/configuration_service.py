@@ -84,6 +84,9 @@ from framework.utils.db_session import session_scope, write_scope
 from framework.utils.invariants import present
 from framework.utils.json_types import JsonObject
 
+# Workspace-created agents compose their prompt in the sub-agent role, whatever agent they were cloned from.
+CREATED_AGENT_PROMPT_ROLE = ExecutionType.SUB_AGENT
+
 logger = get_logger()
 
 
@@ -113,7 +116,7 @@ async def _apply_prompt_composition_in_session(
         projected_config, projected_rows = await prompt_config_service.preview_tenant_prompt_state(
             agent_id=present(source_agent.id, "a stored agent has an ID") if source_agent is not None else agent_id,
             agent_name=source_agent.name if source_agent is not None else agent_name,
-            role=ExecutionType.SUB_AGENT,
+            role=CREATED_AGENT_PROMPT_ROLE,
             block_ids=block_ids,
             block_mutations=block_mutations,
             session=session,
@@ -123,7 +126,7 @@ async def _apply_prompt_composition_in_session(
     catalog = await load_agent_prompt_block_catalog(
         source_agent.name if source_agent is not None else agent_name,
         owner_agent_id=source_agent.id if source_agent is not None else agent_id,
-        role=ExecutionType.SUB_AGENT.value,
+        role=CREATED_AGENT_PROMPT_ROLE.value,
         rows=projected_rows,
     )
     selected_block_ids = projected_config["block_ids"]
@@ -562,6 +565,7 @@ class AgentConfigurationService:
         clone_source_agent_id: str | None = None,
         clone_source_config_fingerprint: str | None = None,
         clone_source_definition: JsonObject | None = None,
+        clone_source_user_id: str | None = None,
         record_initial_configuration: bool = False,
         audit_principal: AuthenticatedPrincipal | None = None,
         draft_creation: ResourceDraftCreation | None = None,
@@ -574,7 +578,8 @@ class AgentConfigurationService:
 
         A clone's source must be unchanged: with ``clone_source_definition`` (an evaluation run's saved definition) in
         everything a person can edit, otherwise its complete configuration must hash to
-        ``clone_source_config_fingerprint``.
+        ``clone_source_config_fingerprint``. Both are read as ``clone_source_user_id`` sees the source, the user whose
+        view was tested.
         """
         _require_agent_audit_actor(audit_principal, user_id=user_id)
         tenant_name = require_prompt_cache_tenant_name()
@@ -582,6 +587,8 @@ class AgentConfigurationService:
         source_agent = await db.get_agent(clone_source_agent_id) if clone_source_agent_id is not None else None
         if clone_source_agent_id is not None and (source_agent is None or not source_agent.is_active):
             raise AgentConfigurationTargetMissing(f"Clone source agent '{clone_source_agent_id}' not found or inactive")
+        if (clone_source_agent_id is None) != (clone_source_user_id is None):
+            raise ValueError("A clone names both its source agent and the user whose view of it was tested")
 
         if not name:
             raise AgentConfigurationConflict("Sub-agent name is required")
@@ -719,7 +726,7 @@ class AgentConfigurationService:
             prompt_catalog = await load_agent_prompt_block_catalog(
                 name,
                 owner_agent_id=agent_id,
-                role=ExecutionType.SUB_AGENT.value,
+                role=CREATED_AGENT_PROMPT_ROLE.value,
                 rows=[*await db.list_prompt_blocks()],
             )
             block_ids = default_prompt_block_ids(prompt_catalog, agent_name=name)
@@ -761,7 +768,11 @@ class AgentConfigurationService:
                 )
             if source_agent is not None:
                 await _require_unchanged_clone_source(
-                    session, source_agent, user_id, clone_source_config_fingerprint, clone_source_definition
+                    session,
+                    source_agent,
+                    present(clone_source_user_id, "a clone names its tested user"),
+                    clone_source_config_fingerprint,
+                    clone_source_definition,
                 )
             validated_kb_ids = await validate_knowledge_base_ids(
                 db,
@@ -837,7 +848,11 @@ class AgentConfigurationService:
                     session, source_agent_id=present(source_agent.id, "a stored agent has an ID"), agent_id=agent_id
                 )
                 await _require_unchanged_clone_source(
-                    session, source_agent, user_id, clone_source_config_fingerprint, clone_source_definition
+                    session,
+                    source_agent,
+                    present(clone_source_user_id, "a clone names its tested user"),
+                    clone_source_config_fingerprint,
+                    clone_source_definition,
                 )
             if expected_tool_ids is not None or tool_assignment_overrides:
                 if expected_tool_ids is not None and prompt_chips is not None:

@@ -15,7 +15,7 @@ from fastapi import HTTPException, Request
 from pydantic import ValidationError
 import pytest
 
-from app import agent_lab_sessions
+from app import agent_lab_promotion as promotion, agent_lab_sessions
 from app.endpoints.agent_lab import (
     _PROMPT_MAX_CHARS,
     AgentLabCandidate,
@@ -33,12 +33,12 @@ from app.endpoints.agent_lab import (
     _iso,
     _load_agent_lab_seed,
     _proposal_with_effective_config,
-    _require_agent_lab_session,
     _require_configurable_agent_lab_session,
     _session_messages,
     create_agent_lab_message,
     get_agent_lab_session,
     remove_agent_lab_candidate,
+    require_agent_lab_session,
     update_agent_lab_candidate_overrides,
 )
 from app.endpoints.shared import AgentRuntimeOverrides
@@ -124,6 +124,9 @@ def message_transaction_boundary(monkeypatch) -> AsyncMock:
 
 @pytest.fixture(autouse=True)
 def _canonical_assignment_reader(monkeypatch):
+    # The caller may configure every candidate agent, and each dispatched lane records one source configuration.
+    monkeypatch.setattr("app.endpoints.agent_lab.load_configurable_agent_config", AsyncMock())
+    monkeypatch.setattr("app.agent_lab_sessions.configuration_fingerprint", AsyncMock(return_value="a" * 64))
     monkeypatch.setattr("app.endpoints.agent_lab.get_system_prompt_uses", AsyncMock(return_value={}))
     monkeypatch.setattr(
         "framework.services.agent_lab_source_changes.source_changes_for_session", AsyncMock(return_value=[])
@@ -150,6 +153,9 @@ def _canonical_assignment_reader(monkeypatch):
     monkeypatch.setattr(
         "app.endpoints.agent_lab.get_active_agent_tool_assignments",
         fake_get_active_agent_tool_assignments,
+    )
+    monkeypatch.setattr(
+        "app.agent_lab_promotion.get_active_agent_tool_assignments", fake_get_active_agent_tool_assignments
     )
     monkeypatch.setattr(
         "app.endpoints.agent_lab.ConversationService.get_first_conversation_part_contents",
@@ -1042,9 +1048,7 @@ async def test_load_agent_lab_seed_uses_the_root_prompt_that_triggered_the_respo
         content="Original answer",
         status="completed",
     )
-    require_admin = AsyncMock()
     require_access = AsyncMock(side_effect=HTTPException(status_code=404, detail="Not personally shared"))
-    monkeypatch.setattr("app.endpoints.agent_lab.require_tenant_admin_principal", require_admin)
     monkeypatch.setattr("app.endpoints.agent_lab.require_conversation_access", require_access)
     monkeypatch.setattr(
         "app.endpoints.agent_lab.ConversationService.get_conversation",
@@ -1088,7 +1092,6 @@ async def test_load_agent_lab_seed_uses_the_root_prompt_that_triggered_the_respo
         call.kwargs["conversation_id"] == source_conversation.id for call in get_conversation_part.await_args_list
     )
     get_latest_user_part.assert_awaited_once_with(source_conversation.id, assistant_part.seq)
-    require_admin.assert_awaited_once()
     require_access.assert_not_awaited()
     audit.assert_awaited_once()
     assert audit.await_args.kwargs["action"] == "agent_lab.seed"
@@ -1108,7 +1111,7 @@ async def test_load_agent_lab_seed_uses_the_root_prompt_that_triggered_the_respo
                 source_user_part_id=oversized_user_part.id,
                 source_agent_id="agent-main",
             ),
-            SimpleNamespace(user_id="auth0|user"),
+            authenticated_principal_fixture(user_id="auth0|user", tenant_name="tenant-a"),
         )
 
 
@@ -1243,7 +1246,9 @@ async def test_get_session_exposes_terminal_lane_run_without_assistant_reply(
     from framework.models.evaluation_lab import EvaluationLabRunReference
 
     references = [
-        EvaluationLabRunReference(run_id="eval-validation", scope="question_set", candidate_ids=["agent-main"])
+        EvaluationLabRunReference(
+            run_id="eval-validation", status="completed", scope="question_set", candidate_ids=["agent-main"]
+        )
     ]
     monkeypatch.setattr("app.endpoints.agent_lab.tenant_session_scope", _no_created_agents_session)
     saved_runs = AsyncMock(return_value=references)
@@ -1614,7 +1619,7 @@ async def test_require_agent_lab_session_distinguishes_missing_conversation(monk
     monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.get_conversation", get_conversation)
 
     with pytest.raises(HTTPException) as exc_info:
-        await _require_agent_lab_session("conv_missing", "auth0|user")
+        await require_agent_lab_session("conv_missing", "auth0|user")
 
     assert exc_info.value.status_code == 404
     assert exc_info.value.detail == "Agent Lab session 'conv_missing' not found"
@@ -1638,7 +1643,7 @@ async def test_require_agent_lab_session_rejects_non_agent_lab_origin(monkeypatc
     monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.get_conversation", get_conversation)
 
     with pytest.raises(HTTPException) as exc_info:
-        await _require_agent_lab_session("conv_chat", "auth0|user")
+        await require_agent_lab_session("conv_chat", "auth0|user")
 
     assert exc_info.value.status_code == 404
     assert exc_info.value.detail == "Conversation 'conv_chat' is not an Agent Lab session"
@@ -1667,7 +1672,7 @@ async def test_require_agent_lab_session_rejects_agent_lab_child_metadata(monkey
     monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.get_conversation", get_conversation)
 
     with pytest.raises(HTTPException) as exc_info:
-        await _require_agent_lab_session("conv_lane", "auth0|user")
+        await require_agent_lab_session("conv_lane", "auth0|user")
 
     assert exc_info.value.status_code == 404
     assert exc_info.value.detail == "Conversation 'conv_lane' is not an Agent Lab session"
@@ -1748,6 +1753,7 @@ async def test_promoting_saved_response_preserves_overrides_or_rejects_per_call_
                     "candidate_id": "agent-main",
                     "message_id": "candidate-message",
                     "runtime_overrides": overrides,
+                    "source_config_fingerprint": "a" * 64,
                 }
             ]
         }
@@ -1763,15 +1769,22 @@ async def test_promoting_saved_response_preserves_overrides_or_rejects_per_call_
         get_knowledge_bases=AsyncMock(return_value=[]),
         list_agent_guardrail_instances=AsyncMock(return_value=[]),
     )
-    create = AsyncMock(return_value=AgentConfig(id="promoted", name="Promoted", description="Tested agent"))
+    create = AsyncMock(
+        return_value=AgentConfig(
+            id="promoted",
+            name="Promoted",
+            description="Tested agent",
+            metadata={"initial_configuration": {"fingerprint": "b" * 64}},
+        )
+    )
     serve_agent_lab_sessions(monkeypatch, session)
-    monkeypatch.setattr(agent_lab, "get_database", AsyncMock(return_value=db))
+    monkeypatch.setattr(promotion, "get_database", AsyncMock(return_value=db))
     monkeypatch.setattr(agent_lab.ConversationService, "get_conversation_part", AsyncMock(return_value=part))
     monkeypatch.setattr(
         agent_lab.ConversationService, "list_runs", AsyncMock(return_value=[SimpleNamespace(status="completed")])
     )
     monkeypatch.setattr(
-        agent_lab,
+        promotion,
         "get_prompt_config_service",
         AsyncMock(
             return_value=SimpleNamespace(
@@ -1779,10 +1792,10 @@ async def test_promoting_saved_response_preserves_overrides_or_rejects_per_call_
             )
         ),
     )
-    monkeypatch.setattr(agent_lab.AgentConfigurationService, "create_agent", create)
-    monkeypatch.setattr(agent_lab, "configuration_fingerprint", AsyncMock(return_value="a" * 64))
+    monkeypatch.setattr(promotion.AgentConfigurationService, "create_agent", create)
+    monkeypatch.setattr(promotion, "require_configuration_fingerprint", AsyncMock())
     monkeypatch.setattr(
-        agent_lab, "get_agent_lab_resource_options", AsyncMock(return_value=SimpleNamespace(skills=[], artifacts=[]))
+        promotion, "get_agent_lab_resource_options", AsyncMock(return_value=SimpleNamespace(skills=[], artifacts=[]))
     )
     monkeypatch.setattr(agent_lab, "bind_knowledge_base_scope_authority", AsyncMock())
 
@@ -1812,6 +1825,7 @@ async def test_promoting_saved_response_preserves_overrides_or_rejects_per_call_
     assert create.await_args.kwargs["llm_config"] == {"temperature": 0}
     assert create.await_args.kwargs["clone_source_agent_id"] == source.id
     assert create.await_args.kwargs["clone_source_config_fingerprint"] == "a" * 64
+    assert create.await_args.kwargs["clone_source_user_id"] == "auth0|user"
     assert create.await_args.kwargs["parent_ids"] == []
     assert create.await_args.kwargs["kb_ids"] == []
     db.get_knowledge_bases.assert_not_awaited()
@@ -1940,67 +1954,38 @@ def test_lab_rejects_invalid_attachment_sets(attachment_ids):
         AgentLabCreateMessageRequest(message="Inspect", attachment_ids=attachment_ids)
 
 
-@pytest.mark.parametrize(
-    "endpoint",
-    [
-        "promote_agent_lab_response",
-        "approve_agent_lab_recommendation",
-        "add_agent_lab_candidate",
-        "replace_agent_lab_candidate",
-        "remove_agent_lab_candidate",
-        "update_agent_lab_candidate_overrides",
-    ],
-)
-async def test_non_admin_editor_cannot_author_lab_agents_or_configurations(endpoint):
-    """The routes gate on TENANT_ADMIN before the handler (and so before any session read) runs."""
-    from fastapi.routing import APIRoute
-
-    from app.api_errors import ApiError
-    from app.authorization import POLICY_MARKER
-    import app.endpoints.agent_lab as lab
-
-    route = next(r for r in lab.router.routes if isinstance(r, APIRoute) and r.endpoint is getattr(lab, endpoint))
-    gates = [d.call for d in route.dependant.dependencies if getattr(d.call, POLICY_MARKER, None) is not None]
-    assert [getattr(gate, POLICY_MARKER).id for gate in gates] == ["tenant_admin"]
-    principal = authenticated_principal_fixture(user_id="editor", tenant_name="tenant-a")
-    with pytest.raises(ApiError) as error:
-        await gates[0](principal)
-    assert error.value.status_code == 403
-    assert error.value.code == "permission_denied"
-    assert error.value.message.startswith("Tenant admin permission required")
-
-
 async def test_promotion_refuses_to_drop_unassignable_knowledge_bases(monkeypatch):
-    import app.endpoints.agent_lab as lab
 
     source = AgentConfig(id="source", name="Source", knowledge_bases=["restricted-kb"])
     db = SimpleNamespace(get_agent=AsyncMock(return_value=source))
-    monkeypatch.setattr(lab, "get_database", AsyncMock(return_value=db))
-    monkeypatch.setattr(lab, "get_active_agent_tool_assignments", AsyncMock(return_value={}))
+    monkeypatch.setattr(promotion, "get_database", AsyncMock(return_value=db))
+    monkeypatch.setattr(promotion, "get_active_agent_tool_assignments", AsyncMock(return_value={}))
     monkeypatch.setattr("app.candidate_config.get_active_agent_tool_assignments", AsyncMock(return_value={}))
     monkeypatch.setattr(
-        lab,
+        promotion,
         "get_prompt_config_service",
         AsyncMock(return_value=SimpleNamespace(get_effective_prompt_config=AsyncMock(return_value={"block_ids": []}))),
     )
     monkeypatch.setattr(
-        lab, "get_agent_lab_resource_options", AsyncMock(return_value=SimpleNamespace(skills=[], artifacts=[]))
+        promotion, "get_agent_lab_resource_options", AsyncMock(return_value=SimpleNamespace(skills=[], artifacts=[]))
     )
     monkeypatch.setattr(
-        lab,
+        promotion,
         "runtime_knowledge_base_assignment_authorizer",
         AsyncMock(return_value=AsyncMock(return_value=SimpleNamespace(manageable_ids=frozenset()))),
     )
+    monkeypatch.setattr(promotion, "require_configuration_fingerprint", AsyncMock())
     create = AsyncMock()
-    monkeypatch.setattr(lab.AgentConfigurationService, "create_agent", create)
+    monkeypatch.setattr(promotion.AgentConfigurationService, "create_agent", create)
     with pytest.raises(HTTPException) as error:
-        await lab.create_improved_agent(
+        await promotion.create_improved_agent(
             source_agent_id="source",
             name="Improved",
             description=None,
             current_user=authenticated_principal_fixture(
                 user_id="admin", tenant_name="tenant-a", token_scopes=("agentflow:admin",)
             ),
+            tested_user_id="admin",
             effective_config=None,
             runtime_overrides={},
             tested_runtime=None,

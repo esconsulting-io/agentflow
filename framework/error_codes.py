@@ -1803,6 +1803,7 @@ class ErrorCode(StrEnum):
         "The saved source must be reloaded before it can be copied.",
     )
     AGENT_LAB_SCORING_CONTRACT_CHANGED = (auto(), "agent_lab", "The scoring contract changed since validation.")
+    AGENT_LAB_SEED_FORBIDDEN = (auto(), "agent_lab", "Only a signed-in user may seed Agent Lab from a response.")
     AGENT_LAB_SEED_REQUIRED = (
         auto(),
         "agent_lab",

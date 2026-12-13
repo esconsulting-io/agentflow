@@ -92,6 +92,7 @@ async def test_same_model_proposals_preserve_frozen_inputs_overrides_and_retry(m
         assert [r.model_dump(exclude_none=True) for r in references] == [
             {
                 "run_id": run_id,
+                "status": "queued",
                 "scope": "attempt",
                 "candidate_ids": ["proposal-a", "proposal-b", "proposal-c", "proposal-d", "proposal-e"],
                 "source_config_fingerprint": "a" * 64,

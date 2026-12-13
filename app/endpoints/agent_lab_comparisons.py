@@ -4,7 +4,7 @@ import json
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, Request
+from fastapi import APIRouter, Depends, Header, Query, Request
 
 from app import agent_lab_sessions
 from app.api_errors import ApiError
@@ -33,7 +33,7 @@ router = APIRouter(prefix="/agent-lab", tags=["Agent Lab"])
 
 
 async def comparison_input(session_id: str, message_id: str, current_user: AuthenticatedPrincipal) -> ComparisonInput:
-    conversation = await agent_lab._require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
+    conversation = await agent_lab.require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
     await agent_lab_sessions.require_writable_agent_lab_session(conversation)
     part = await ConversationService.get_conversation_part(message_id, conversation_id=session_id)
     if (
@@ -132,7 +132,14 @@ async def create_comparison(
 async def list_comparisons(
     session_id: str,
     current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    before_seq: Annotated[int | None, Query(ge=1)] = None,
 ) -> AgentLabComparisonList:
-    await agent_lab._require_agent_lab_session(session_id, current_user.user_id, access_level="viewer")
-    receipts, has_more = await list_receipts(session_id)
-    return AgentLabComparisonList(receipts=receipts, has_more=has_more)
+    """List the session's answer comparisons, newest first, one page at a time.
+
+    Pass the returned ``next_before_seq`` as ``before_seq`` to read the next older page.
+    """
+    await agent_lab.require_agent_lab_session(session_id, current_user.user_id, access_level="viewer")
+    receipts, next_before_seq = await list_receipts(session_id, before_seq=before_seq)
+    return AgentLabComparisonList(
+        receipts=receipts, next_before_seq=next_before_seq, has_more=next_before_seq is not None
+    )

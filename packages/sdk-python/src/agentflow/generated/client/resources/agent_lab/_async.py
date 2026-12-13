@@ -337,6 +337,7 @@ class AsyncAgentLabResource:
         self,
         *,
         session_id: str,
+        before_seq: int | None | UNSET = UNSET,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> ListComparisonsApiV1AgentLabSessionsSessionIdComparisonsGetResponse:
@@ -346,7 +347,7 @@ class AsyncAgentLabResource:
         return (
             await self._core.execute(
                 OPERATION_79,
-                (session_id,),
+                (session_id, before_seq),
                 options=options,
                 response_media_type=response_media_type,
             )
@@ -612,6 +613,11 @@ class AsyncAgentLabResource:
         *,
         session_id: str,
         proposal_id: str,
+        body: (
+            models.ApiV1AgentLabSessionsSessionIdRecommendationsProposalsProposalIdApprovePostRequest
+            | UNSET
+        ) = UNSET,
+        media_type: Literal['application/json'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> ApproveAgentLabRecommendationApiV1AgentLabSessionsSessionIdRecommendationsProposalsProposalIdApprovePostResponse:
@@ -622,6 +628,8 @@ class AsyncAgentLabResource:
             await self._core.execute(
                 OPERATION_95,
                 (session_id, proposal_id),
+                body=body,
+                media_type=media_type,
                 options=options,
                 response_media_type=response_media_type,
             )
@@ -922,6 +930,7 @@ class AsyncAgentLabWithResponse:
         self,
         *,
         session_id: str,
+        before_seq: int | None | UNSET = UNSET,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> Response[ListComparisonsApiV1AgentLabSessionsSessionIdComparisonsGetResponse]:
@@ -930,7 +939,7 @@ class AsyncAgentLabWithResponse:
         """
         return await self._core.execute(
             OPERATION_79,
-            (session_id,),
+            (session_id, before_seq),
             options=options,
             response_media_type=response_media_type,
         )
@@ -1195,6 +1204,11 @@ class AsyncAgentLabWithResponse:
         *,
         session_id: str,
         proposal_id: str,
+        body: (
+            models.ApiV1AgentLabSessionsSessionIdRecommendationsProposalsProposalIdApprovePostRequest
+            | UNSET
+        ) = UNSET,
+        media_type: Literal['application/json'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> Response[
@@ -1206,6 +1220,8 @@ class AsyncAgentLabWithResponse:
         return await self._core.execute(
             OPERATION_95,
             (session_id, proposal_id),
+            body=body,
+            media_type=media_type,
             options=options,
             response_media_type=response_media_type,
         )
@@ -1495,6 +1511,7 @@ class AsyncAgentLabWithRawResponse:
         self,
         *,
         session_id: str,
+        before_seq: int | None | UNSET = UNSET,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> AsyncRawResponse:
@@ -1503,7 +1520,7 @@ class AsyncAgentLabWithRawResponse:
         """
         return await self._core.execute_raw(
             OPERATION_79,
-            (session_id,),
+            (session_id, before_seq),
             options=options,
             response_media_type=response_media_type,
         )
@@ -1746,6 +1763,11 @@ class AsyncAgentLabWithRawResponse:
         *,
         session_id: str,
         proposal_id: str,
+        body: (
+            models.ApiV1AgentLabSessionsSessionIdRecommendationsProposalsProposalIdApprovePostRequest
+            | UNSET
+        ) = UNSET,
+        media_type: Literal['application/json'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> AsyncRawResponse:
@@ -1755,6 +1777,8 @@ class AsyncAgentLabWithRawResponse:
         return await self._core.execute_raw(
             OPERATION_95,
             (session_id, proposal_id),
+            body=body,
+            media_type=media_type,
             options=options,
             response_media_type=response_media_type,
         )
@@ -2040,6 +2064,7 @@ class AsyncAgentLabWithStreamingResponse:
         self,
         *,
         session_id: str,
+        before_seq: int | None | UNSET = UNSET,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> AbstractAsyncContextManager[AsyncRawResponse]:
@@ -2048,7 +2073,7 @@ class AsyncAgentLabWithStreamingResponse:
         """
         return self._core.stream(
             OPERATION_79,
-            (session_id,),
+            (session_id, before_seq),
             options=options,
             response_media_type=response_media_type,
         )
@@ -2291,6 +2316,11 @@ class AsyncAgentLabWithStreamingResponse:
         *,
         session_id: str,
         proposal_id: str,
+        body: (
+            models.ApiV1AgentLabSessionsSessionIdRecommendationsProposalsProposalIdApprovePostRequest
+            | UNSET
+        ) = UNSET,
+        media_type: Literal['application/json'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> AbstractAsyncContextManager[AsyncRawResponse]:
@@ -2300,6 +2330,8 @@ class AsyncAgentLabWithStreamingResponse:
         return self._core.stream(
             OPERATION_95,
             (session_id, proposal_id),
+            body=body,
+            media_type=media_type,
             options=options,
             response_media_type=response_media_type,
         )

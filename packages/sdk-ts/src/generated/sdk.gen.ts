@@ -918,6 +918,10 @@ export const updateAgentLabCandidateOverridesApiV1AgentLabSessionsSessionIdCandi
 
 /**
  * List Comparisons
+ *
+ * List the session's answer comparisons, newest first, one page at a time.
+ *
+ * Pass the returned ``next_before_seq`` as ``before_seq`` to read the next older page.
  */
 export const listComparisonsApiV1AgentLabSessionsSessionIdComparisonsGet = <ThrowOnError extends boolean = false>(options: Options<ListComparisonsApiV1AgentLabSessionsSessionIdComparisonsGetData, ThrowOnError>): RequestResult<ListComparisonsApiV1AgentLabSessionsSessionIdComparisonsGetResponses, ListComparisonsApiV1AgentLabSessionsSessionIdComparisonsGetErrors, ThrowOnError> => (options.client ?? client).get<ListComparisonsApiV1AgentLabSessionsSessionIdComparisonsGetResponses, ListComparisonsApiV1AgentLabSessionsSessionIdComparisonsGetErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
@@ -1108,11 +1112,20 @@ export const updateAgentLabRecommendationApiV1AgentLabSessionsSessionIdRecommend
 
 /**
  * Approve Agent Lab Recommendation
+ *
+ * Approve a recommended proposal: add it as a new candidate and run it on the seeded prompt.
+ *
+ * Requires the source agent's creator or an admin. When the body names the reviewed ``revision``, a proposal that
+ * changed since then is refused with 409.
  */
 export const approveAgentLabRecommendationApiV1AgentLabSessionsSessionIdRecommendationsProposalsProposalIdApprovePost = <ThrowOnError extends boolean = false>(options: Options<ApproveAgentLabRecommendationApiV1AgentLabSessionsSessionIdRecommendationsProposalsProposalIdApprovePostData, ThrowOnError>): RequestResult<ApproveAgentLabRecommendationApiV1AgentLabSessionsSessionIdRecommendationsProposalsProposalIdApprovePostResponses, ApproveAgentLabRecommendationApiV1AgentLabSessionsSessionIdRecommendationsProposalsProposalIdApprovePostErrors, ThrowOnError> => (options.client ?? client).post<ApproveAgentLabRecommendationApiV1AgentLabSessionsSessionIdRecommendationsProposalsProposalIdApprovePostResponses, ApproveAgentLabRecommendationApiV1AgentLabSessionsSessionIdRecommendationsProposalsProposalIdApprovePostErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/api/v1/agent-lab/sessions/{session_id}/recommendations/proposals/{proposal_id}/approve',
-    ...options
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
 });
 
 /**

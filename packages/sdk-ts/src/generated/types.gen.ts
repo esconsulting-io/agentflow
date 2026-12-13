@@ -1362,8 +1362,16 @@ export type AgentLabChangePath = 'model' | 'reasoning' | 'temperature' | 'top_p'
 export type AgentLabComparisonList = {
     /**
      * Has More
+     *
+     * Whether an older page exists; equal to next_before_seq being non-null.
      */
     has_more: boolean;
+    /**
+     * Next Before Seq
+     *
+     * Pass as before_seq for the next older page; null on the last.
+     */
+    next_before_seq: number | null;
     /**
      * Receipts
      */
@@ -1722,6 +1730,12 @@ export type AgentLabMessageResponse = {
     recommended_reason?: string | null;
     runtime_overrides?: RecordedAgentRuntimeOverrides | null;
     /**
+     * Source Config Fingerprint
+     *
+     * The candidate agent's configuration, as the session owner sees it, when this lane was dispatched.
+     */
+    source_config_fingerprint?: string | null;
+    /**
      * Status
      */
     status?: 'queued' | 'running' | 'waiting_for_user' | 'completed' | 'failed' | 'cancelled' | 'idle' | 'dispatch_pending' | null;
@@ -1897,6 +1911,18 @@ export type AgentLabProposal = {
      * Title
      */
     title: string;
+};
+
+/**
+ * AgentLabProposalApprovalRequest
+ */
+export type AgentLabProposalApprovalRequest = {
+    /**
+     * Revision
+     *
+     * The proposal revision the caller reviewed.
+     */
+    revision: number;
 };
 
 /**
@@ -2445,6 +2471,12 @@ export type AgentLabStoredMessageResponse = {
      */
     recommended_reason?: string | null;
     runtime_overrides?: RecordedAgentRuntimeOverrides | null;
+    /**
+     * Source Config Fingerprint
+     *
+     * The candidate agent's configuration, as the session owner sees it, when this lane was dispatched.
+     */
+    source_config_fingerprint?: string | null;
 };
 
 /**
@@ -12273,6 +12305,10 @@ export type EvaluationLabRunReference = {
      * Source Config Fingerprint
      */
     source_config_fingerprint?: string | null;
+    /**
+     * Status
+     */
+    status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
     /**
      * Validation Question Set Ids
      */
@@ -23496,12 +23532,6 @@ export type ReviewedSourceConfiguration = {
  * RollbackSourceChangeRequest
  */
 export type RollbackSourceChangeRequest = {
-    /**
-     * Expected Fingerprint
-     *
-     * Accepted for clients that send it and not checked; the revision and retained state decide.
-     */
-    expected_fingerprint?: string | null;
     /**
      * Expected Revision
      */
@@ -34923,7 +34953,12 @@ export type ListComparisonsApiV1AgentLabSessionsSessionIdComparisonsGetData = {
          */
         session_id: string;
     };
-    query?: never;
+    query?: {
+        /**
+         * Before Seq
+         */
+        before_seq?: number | null;
+    };
     url: '/api/v1/agent-lab/sessions/{session_id}/comparisons';
 };
 
@@ -35552,7 +35587,12 @@ export type UpdateAgentLabRecommendationApiV1AgentLabSessionsSessionIdRecommenda
 export type UpdateAgentLabRecommendationApiV1AgentLabSessionsSessionIdRecommendationsProposalsProposalIdPatchResponse = UpdateAgentLabRecommendationApiV1AgentLabSessionsSessionIdRecommendationsProposalsProposalIdPatchResponses[keyof UpdateAgentLabRecommendationApiV1AgentLabSessionsSessionIdRecommendationsProposalsProposalIdPatchResponses];
 
 export type ApproveAgentLabRecommendationApiV1AgentLabSessionsSessionIdRecommendationsProposalsProposalIdApprovePostData = {
-    body?: never;
+    /**
+     * Request
+     *
+     * The reviewed revision; when sent, a changed proposal is refused.
+     */
+    body?: AgentLabProposalApprovalRequest | null;
     path: {
         /**
          * Session Id

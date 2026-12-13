@@ -230,7 +230,11 @@ async def test_agent_lab_reasoning_recommendation_applies_as_reasoning(reasoning
     assert legacy.status_code == 422, legacy.text
     assert "reasoning_effort" in legacy.text
 
-    approved = await client.post(f"/agent-lab/sessions/{session_id}/recommendations/proposals/proposal-1/approve")
+    approve_path = f"/agent-lab/sessions/{session_id}/recommendations/proposals/proposal-1/approve"
+    stale = await client.post(approve_path, json={"revision": listed_proposal["revision"]})
+    assert stale.status_code == 409, stale.text
+    assert stale.json()["detail"] == "This recommendation changed; reload and try again"
+    approved = await client.post(approve_path, json={"revision": edited_proposal["revision"]})
     assert approved.status_code == 200, approved.text
     body = approved.json()
     [stored_proposal] = body["auto"]["proposals"]

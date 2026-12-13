@@ -525,6 +525,15 @@ class AgentLabPromotionRequest(BaseModel):
     request_id: UUID | None = Field(None, title='Request Id')
 
 
+class AgentLabProposalApprovalRequest(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    revision: conint(ge=0) = Field(
+        ..., description='The proposal revision the caller reviewed.', title='Revision'
+    )
+
+
 class Status4(StrEnum):
     idle = 'idle'
     queued = 'queued'
@@ -3506,6 +3515,14 @@ class EvaluationLabRunLink(BaseModel):
     )
 
 
+class Status23(StrEnum):
+    queued = 'queued'
+    running = 'running'
+    completed = 'completed'
+    failed = 'failed'
+    cancelled = 'cancelled'
+
+
 class EvaluationLabRunReference(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -3516,6 +3533,7 @@ class EvaluationLabRunReference(BaseModel):
     source_config_fingerprint: str | None = Field(
         None, title='Source Config Fingerprint'
     )
+    status: Status23 = Field(..., title='Status')
     validation_question_set_ids: list[str] | None = Field(
         None, title='Validation Question Set Ids'
     )
@@ -3553,7 +3571,7 @@ class Provenance(StrEnum):
     usage_ledger = 'usage_ledger'
 
 
-class Status23(StrEnum):
+class Status24(StrEnum):
     available = 'available'
     partial = 'partial'
     incomplete = 'incomplete'
@@ -3582,7 +3600,7 @@ class EvaluationReportMetricResponse(BaseModel):
     numerator: float | None = Field(..., title='Numerator')
     provenance: Provenance = Field(..., title='Provenance')
     reason: str | None = Field(..., title='Reason')
-    status: Status23 = Field(..., title='Status')
+    status: Status24 = Field(..., title='Status')
     total_attempts: int = Field(
         ...,
         description='Attempts the metric is about, covered or not.',
@@ -3632,7 +3650,7 @@ class EvaluationRerunRequest(BaseModel):
     )
 
 
-class Status24(StrEnum):
+class Status25(StrEnum):
     available = 'available'
     unavailable = 'unavailable'
 
@@ -3642,7 +3660,7 @@ class EvaluationRunBudgetResponse(BaseModel):
         extra='forbid',
     )
     limit: EvaluationBudgetLimitResponse | None
-    status: Status24 = Field(..., title='Status')
+    status: Status25 = Field(..., title='Status')
     unavailable_reason: str | None = Field(..., title='Unavailable Reason')
 
 
@@ -3677,7 +3695,7 @@ class SourceReuse(StrEnum):
     questions_and_judge = 'questions_and_judge'
 
 
-class Status25(StrEnum):
+class Status26(StrEnum):
     queued = 'queued'
     running = 'running'
     completed = 'completed'
@@ -3710,7 +3728,7 @@ class EvaluationScoredVerdict(BaseModel):
     verdict: Verdict = Field(..., title='Verdict')
 
 
-class Status28(StrEnum):
+class Status29(StrEnum):
     available = 'available'
     incomplete = 'incomplete'
     incomparable = 'incomparable'
@@ -3870,7 +3888,7 @@ class GoalOverviewAttentionResponse(BaseModel):
     updated_at: str = Field(..., title='Updated At')
 
 
-class Status29(StrEnum):
+class Status30(StrEnum):
     active = 'active'
     completed = 'completed'
     cancelled = 'cancelled'
@@ -3893,7 +3911,7 @@ class GoalOverviewContinuationResponse(BaseModel):
     goal_id: str = Field(..., title='Goal Id')
     health_check_at: str | None = Field(None, title='Health Check At')
     id: str = Field(..., title='Id')
-    status: Status29 = Field(..., title='Status')
+    status: Status30 = Field(..., title='Status')
     summary: str = Field(..., title='Summary')
     updated_at: str = Field(..., title='Updated At')
     wait_kind: WaitKind | None = Field(None, title='Wait Kind')
@@ -3901,7 +3919,7 @@ class GoalOverviewContinuationResponse(BaseModel):
     workflow_run_id: str | None = Field(..., title='Workflow Run Id')
 
 
-class Status30(StrEnum):
+class Status31(StrEnum):
     pending = 'pending'
     in_progress = 'in_progress'
     satisfied = 'satisfied'
@@ -3987,7 +4005,7 @@ class Autonomy(StrEnum):
     autonomous = 'autonomous'
 
 
-class Status31(StrEnum):
+class Status32(StrEnum):
     in_progress = 'in_progress'
     waiting = 'waiting'
     blocked = 'blocked'
@@ -4016,7 +4034,7 @@ class GoalOverviewGoalResponse(BaseModel):
     journal: str | None = Field(..., title='Journal')
     objective: str = Field(..., title='Objective')
     seconds_until_deadline: int | None = Field(None, title='Seconds Until Deadline')
-    status: Status31 = Field(..., title='Status')
+    status: Status32 = Field(..., title='Status')
     updated_at: str = Field(..., title='Updated At')
     version: int = Field(..., title='Version')
 
@@ -4154,7 +4172,7 @@ class ImageGenerationCapabilities(BaseModel):
     sizes: list[str] = Field(..., title='Sizes')
 
 
-class Status32(StrEnum):
+class Status33(StrEnum):
     created = 'created'
     updated = 'updated'
 
@@ -4163,7 +4181,7 @@ class ImportedToolkitToolResponse(BaseModel):
     export_name: str = Field(..., title='Export Name')
     name: str = Field(..., title='Name')
     revision: int = Field(..., title='Revision')
-    status: Status32 = Field(..., title='Status')
+    status: Status33 = Field(..., title='Status')
     tool_id: str = Field(..., title='Tool Id')
 
 
@@ -4358,7 +4376,7 @@ class IntegrationProvisioningResponse(BaseModel):
     state: State3 = Field(..., title='State')
 
 
-class Status33(StrEnum):
+class Status34(StrEnum):
     pending = 'pending'
     connecting = 'connecting'
     continuing = 'continuing'
@@ -4369,7 +4387,7 @@ class Status33(StrEnum):
 class IntegrationRequestStatusResponse(BaseModel):
     id: str = Field(..., title='Id')
     root_call_id: str | None = Field(..., title='Root Call Id')
-    status: Status33 = Field(..., title='Status')
+    status: Status34 = Field(..., title='Status')
 
 
 class Kind15(StrEnum):
@@ -4799,12 +4817,12 @@ class KnowledgeBaseRefreshError(BaseModel):
     message: constr(max_length=1000) = Field(..., title='Message')
 
 
-class Status34(StrEnum):
+class Status35(StrEnum):
     failed = 'failed'
     cancelled = 'cancelled'
 
 
-class Status35(StrEnum):
+class Status36(StrEnum):
     queued = 'queued'
     processing = 'processing'
 
@@ -5347,7 +5365,7 @@ class RiskTier(StrEnum):
     high = 'high'
 
 
-class Status36(StrEnum):
+class Status37(StrEnum):
     supported = 'supported'
     beta = 'beta'
     blocked = 'blocked'
@@ -5377,7 +5395,7 @@ class McpCatalogEntry(BaseModel):
     risk_tier: RiskTier = Field(..., title='Risk Tier')
     server_name: str | None = Field(..., title='Server Name')
     source_urls: list[str] = Field(..., title='Source Urls')
-    status: Status36 = Field(..., title='Status')
+    status: Status37 = Field(..., title='Status')
     status_reason: str = Field(..., title='Status Reason')
     supports_secretless_discovery: bool = Field(
         ..., title='Supports Secretless Discovery'
@@ -5389,7 +5407,7 @@ class McpCatalogEntry(BaseModel):
     validation_notes: str = Field(..., title='Validation Notes')
 
 
-class Status37(StrEnum):
+class Status38(StrEnum):
     active = 'active'
     disabled = 'disabled'
     needs_reauth = 'needs_reauth'
@@ -5404,7 +5422,7 @@ class McpConnection(BaseModel):
     credential_id: str | None = Field(..., title='Credential Id')
     display_name: str = Field(..., title='Display Name')
     server_id: str = Field(..., title='Server Id')
-    status: Status37 = Field(..., title='Status')
+    status: Status38 = Field(..., title='Status')
 
 
 class CredentialScope(StrEnum):
@@ -5412,7 +5430,7 @@ class CredentialScope(StrEnum):
     user = 'user'
 
 
-class Status38(StrEnum):
+class Status39(StrEnum):
     active = 'active'
     disabled = 'disabled'
     needs_reauth = 'needs_reauth'
@@ -5428,7 +5446,7 @@ class McpCredential(BaseModel):
     needs_reauth: bool = Field(..., title='Needs Reauth')
     refreshable: bool = Field(..., title='Refreshable')
     server_id: str = Field(..., title='Server Id')
-    status: Status38 = Field(..., title='Status')
+    status: Status39 = Field(..., title='Status')
     token_expires_at: AwareDatetime | None = Field(..., title='Token Expires At')
     updated_at: AwareDatetime | None = Field(..., title='Updated At')
     user_id: str | None = Field(..., title='User Id')
@@ -5439,7 +5457,7 @@ class McpCredentialSummary(BaseModel):
     background_safe: bool = Field(..., title='Background Safe')
     credential_scope: CredentialScope = Field(..., title='Credential Scope')
     refreshable: bool = Field(..., title='Refreshable')
-    status: Status38 = Field(..., title='Status')
+    status: Status39 = Field(..., title='Status')
     user_id: str | None = Field(..., title='User Id')
 
 
@@ -5546,14 +5564,14 @@ class McpOauthFlowStart(BaseModel):
     scopes: str | None = Field(None, title='Scopes')
 
 
-class Status40(StrEnum):
+class Status41(StrEnum):
     pending = 'pending'
     completed = 'completed'
     failed = 'failed'
 
 
 class McpOauthFlowStatus(BaseModel):
-    status: Status40 = Field(..., title='Status')
+    status: Status41 = Field(..., title='Status')
 
 
 class McpProbeRequest(BaseModel):
@@ -5859,7 +5877,7 @@ class MentionResolveRequest(BaseModel):
     )
 
 
-class Status41(StrEnum):
+class Status42(StrEnum):
     resolved = 'resolved'
     unavailable = 'unavailable'
 
@@ -5873,7 +5891,7 @@ class MentionResolveResult(BaseModel):
     icon_color: str | None = Field(None, title='Icon Color')
     id: str = Field(..., title='Id')
     name: str | None = Field(None, title='Name')
-    status: Status41 = Field(..., title='Status')
+    status: Status42 = Field(..., title='Status')
     type: str = Field(..., title='Type')
 
 
@@ -6495,14 +6513,14 @@ class PreviewSuggestionsEvent(BaseModel):
     type: Literal['suggestions'] = Field(..., title='Type')
 
 
-class Status42(StrEnum):
+class Status43(StrEnum):
     scheduled = 'scheduled'
     warm = 'warm'
 
 
 class PrewarmResponse(BaseModel):
     model: str = Field(..., title='Model')
-    status: Status42 = Field(..., title='Status')
+    status: Status43 = Field(..., title='Status')
 
 
 class PrimaryBudgetResponse(BaseModel):
@@ -6820,7 +6838,7 @@ class PromptBlockPreviewRequest(BaseModel):
     body: str | None = Field(None, title='Body')
 
 
-class Status43(StrEnum):
+class Status44(StrEnum):
     ok = 'ok'
     empty = 'empty'
     error = 'error'
@@ -6835,7 +6853,7 @@ class PromptBlockPreviewResponse(BaseModel):
     )
     error: str | None = Field(None, title='Error')
     id: str = Field(..., title='Id')
-    status: Status43 = Field(..., title='Status')
+    status: Status44 = Field(..., title='Status')
     wrapped: str = Field(
         ...,
         description='The block as it renders into the prompt; empty unless status is ok.',
@@ -7120,7 +7138,7 @@ class ProviderBatchRecoveryResponse(BaseModel):
     total_items: int = Field(..., title='Total Items')
 
 
-class Status44(StrEnum):
+class Status45(StrEnum):
     answered = 'answered'
     skipped = 'skipped'
 
@@ -7128,7 +7146,7 @@ class Status44(StrEnum):
 class QuestionAnswerReceipt(BaseModel):
     question_id: str = Field(..., title='Question Id')
     responder: str = Field(..., title='Responder')
-    status: Status44 = Field(..., title='Status')
+    status: Status45 = Field(..., title='Status')
     success: Literal[True] = Field(..., title='Success')
 
 
@@ -7485,7 +7503,7 @@ class ReasonCode(StrEnum):
     CHILD_DRAIN_UNAVAILABLE = 'CHILD_DRAIN_UNAVAILABLE'
 
 
-class Status45(StrEnum):
+class Status46(StrEnum):
     STOPPING = 'STOPPING'
     STOPPED = 'STOPPED'
     UNKNOWN = 'UNKNOWN'
@@ -7507,7 +7525,7 @@ class RetainedRunCancellationReceipt(BaseModel):
     root_call_id: str | None = Field(..., title='Root Call Id')
     run_id: str = Field(..., title='Run Id')
     scope_partition_key: str | None = Field(..., title='Scope Partition Key')
-    status: Status45 = Field(..., title='Status')
+    status: Status46 = Field(..., title='Status')
     stop_job_id: str | None = Field(..., title='Stop Job Id')
     tenant_id: str = Field(..., title='Tenant Id')
 
@@ -7618,11 +7636,6 @@ class RollbackSourceChangeRequest(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
     )
-    expected_fingerprint: constr(pattern=r'^[0-9a-f]{64}$') | None = Field(
-        None,
-        description='Accepted for clients that send it and not checked; the revision and retained state decide.',
-        title='Expected Fingerprint',
-    )
     expected_revision: conint(ge=1) = Field(..., title='Expected Revision')
     request_id: UUID = Field(..., title='Request Id')
 
@@ -7636,7 +7649,7 @@ class RootAgentChatConfigurationChangeRequest(BaseModel):
     to_id: str = Field(..., title='To Id')
 
 
-class Status46(StrEnum):
+class Status47(StrEnum):
     cancelled = 'cancelled'
     cancellation_requested = 'cancellation_requested'
 
@@ -7652,7 +7665,7 @@ class RunCallCancellationResponse(BaseModel):
     retryable: bool = Field(..., title='Retryable')
     root_call_id: str | None = Field(..., title='Root Call Id')
     run_id: str = Field(..., title='Run Id')
-    status: Status46 = Field(..., title='Status')
+    status: Status47 = Field(..., title='Status')
     success: Literal[True] = Field(..., title='Success')
     system_event_written: bool = Field(..., title='System Event Written')
 
@@ -7667,7 +7680,7 @@ class RunCancellationResponse(BaseModel):
     retryable: bool = Field(..., title='Retryable')
     root_call_id: str | None = Field(..., title='Root Call Id')
     run_id: str = Field(..., title='Run Id')
-    status: Status46 = Field(..., title='Status')
+    status: Status47 = Field(..., title='Status')
     success: Literal[True] = Field(..., title='Success')
     system_event_written: bool = Field(..., title='System Event Written')
 
@@ -7863,7 +7876,7 @@ class Comparison(StrEnum):
     incomparable = 'incomparable'
 
 
-class Status48(StrEnum):
+class Status49(StrEnum):
     not_started = 'not_started'
     queued = 'queued'
     running = 'running'
@@ -7889,7 +7902,7 @@ class SavedAgentEvaluationResult(BaseModel):
     run_id: str | None = Field(None, title='Run Id')
     saved_agent_passed: int | None = Field(None, title='Saved Agent Passed')
     source_passed: int = Field(..., title='Source Passed')
-    status: Status48 = Field(..., title='Status')
+    status: Status49 = Field(..., title='Status')
     trials_per_question: int | None = Field(1, title='Trials Per Question')
     validated_passed: int = Field(..., title='Validated Passed')
     validation_candidate_position: int = Field(
@@ -8198,7 +8211,7 @@ class SkillPreviewCase(BaseModel):
     should_trigger: bool | None = Field(True, title='Should Trigger')
 
 
-class Status49(StrEnum):
+class Status50(StrEnum):
     queued = 'queued'
     running = 'running'
     completed = 'completed'
@@ -8787,14 +8800,14 @@ class SystemPromptUse(BaseModel):
     scope_key: str = Field(..., title='Scope Key')
 
 
-class Status50(StrEnum):
+class Status51(StrEnum):
     cancelled = 'cancelled'
     cancellation_requested = 'cancellation_requested'
 
 
 class TaskCancellationResponse(BaseModel):
     message: str = Field(..., title='Message')
-    status: Status50 = Field(..., title='Status')
+    status: Status51 = Field(..., title='Status')
     success: Literal[True] = Field(..., title='Success')
     task_id: str = Field(..., title='Task Id')
 
@@ -9189,7 +9202,7 @@ class ToolDocument(BaseModel):
     timeline_source: constr(max_length=64) | None = Field(None, title='Timeline Source')
 
 
-class Status51(StrEnum):
+class Status52(StrEnum):
     running = 'running'
     succeeded = 'succeeded'
     failed = 'failed'
@@ -9224,7 +9237,7 @@ class ToolDraftPreviewReceipt(BaseModel):
     )
     result_preview: constr(max_length=8192) | None = Field(None, title='Result Preview')
     started_at: AwareDatetime = Field(..., title='Started At')
-    status: Status51 = Field(..., title='Status')
+    status: Status52 = Field(..., title='Status')
     timeout_seconds: conint(ge=1, le=10) = Field(..., title='Timeout Seconds')
 
 
@@ -9493,7 +9506,7 @@ class Topic(BaseModel):
     source: Source24 = Field(..., title='Source')
 
 
-class Status52(StrEnum):
+class Status53(StrEnum):
     failed = 'failed'
     too_large = 'too_large'
     dispatching = 'dispatching'
@@ -9502,7 +9515,7 @@ class Status52(StrEnum):
 class TopicIssue(BaseModel):
     conversation_id: str = Field(..., title='Conversation Id')
     error: str | None = Field(..., title='Error')
-    status: Status52 = Field(..., title='Status')
+    status: Status53 = Field(..., title='Status')
     updated_at: AwareDatetime = Field(..., title='Updated At')
 
 
@@ -9625,7 +9638,7 @@ class UnavailablePromptSection(BaseModel):
     section: Section = Field(..., title='Section')
 
 
-class Status53(StrEnum):
+class Status54(StrEnum):
     partition_only = 'partition_only'
     unknown = 'unknown'
 
@@ -10371,7 +10384,7 @@ class ViewCredential(BaseModel):
     viewer_id: UUID = Field(..., title='Viewer Id')
 
 
-class Status54(StrEnum):
+class Status55(StrEnum):
     applied = 'applied'
     unavailable = 'unavailable'
     superseded = 'superseded'
@@ -10385,7 +10398,7 @@ class ViewOutcome(BaseModel):
     observed: dict[str, JsonValue | None] | None = Field(
         None, max_length=16, title='Observed'
     )
-    status: Status54 = Field(..., title='Status')
+    status: Status55 = Field(..., title='Status')
 
 
 class ViewReceipt(BaseModel):
@@ -11649,6 +11662,12 @@ ApiV1AgentLabSessionsSessionIdComparisonsGetPathSessionIdParameter = TypeAliasTy
 )
 
 
+ApiV1AgentLabSessionsSessionIdComparisonsGetQueryBeforeSeqParameter = TypeAliasType(
+    "ApiV1AgentLabSessionsSessionIdComparisonsGetQueryBeforeSeqParameter",
+    Annotated[Annotated[int, Field(ge=1)] | None, Field(..., title='Before Seq')],
+)
+
+
 ApiV1AgentLabSessionsSessionIdCreatedAgentsAgentIdEvaluationGetPathSessionIdParameter = TypeAliasType(
     "ApiV1AgentLabSessionsSessionIdCreatedAgentsAgentIdEvaluationGetPathSessionIdParameter",
     Annotated[str, Field(..., title='Session Id')],
@@ -11942,6 +11961,16 @@ ApiV1AgentLabSessionsSessionIdRecommendationsProposalsProposalIdApprovePostPathP
         str, Field(..., description='Agent Lab proposal ID', title='Proposal Id')
     ],
 )
+
+
+class ApiV1AgentLabSessionsSessionIdRecommendationsProposalsProposalIdApprovePostRequest(
+    RootModel[AgentLabProposalApprovalRequest | None]
+):
+    root: AgentLabProposalApprovalRequest | None = Field(
+        ...,
+        description='The reviewed revision; when sent, a changed proposal is refused.',
+        title='Request',
+    )
 
 
 ApiV1AgentLabSessionsSessionIdRecommendationsProposalsProposalIdRejectPostPathSessionIdParameter = TypeAliasType(
@@ -20093,7 +20122,7 @@ class EvaluationRunListItemResponse(BaseModel):
     question_count: int = Field(..., title='Question Count')
     question_set_ids: list[str] = Field(..., title='Question Set Ids')
     source_evaluation: EvaluationLabRunLink | None = None
-    status: Status25 = Field(..., title='Status')
+    status: Status26 = Field(..., title='Status')
     total_cost: EvaluationReportMetricResponse
     total_execution_time: EvaluationReportMetricResponse
     updated_at: AwareDatetime = Field(..., title='Updated At')
@@ -20173,7 +20202,7 @@ class EvaluationRunReportResponse(BaseModel):
     run_budget: EvaluationRunBudgetResponse | None
     run_id: str = Field(..., title='Run Id')
     scoring_judges: list[EvaluationJudgeResponse] = Field(..., title='Scoring Judges')
-    status: Status25 = Field(..., title='Status')
+    status: Status26 = Field(..., title='Status')
     total_cost: EvaluationReportMetricResponse
     total_execution_time: EvaluationReportMetricResponse
     trials_per_question: int = Field(
@@ -20199,7 +20228,7 @@ class EvaluationTrialSummary(BaseModel):
     )
     candidates: list[TrialCandidateSummary] = Field(..., title='Candidates')
     question_count: int = Field(..., title='Question Count')
-    status: Status28 = Field(..., title='Status')
+    status: Status29 = Field(..., title='Status')
     trials_per_question: int = Field(..., title='Trials Per Question')
 
 
@@ -20209,7 +20238,7 @@ class GoalOverviewCriterionResponse(BaseModel):
     id: str = Field(..., title='Id')
     note: str | None = Field(None, title='Note')
     ordinal: int = Field(..., title='Ordinal')
-    status: Status30 = Field(..., title='Status')
+    status: Status31 = Field(..., title='Status')
     title: str = Field(..., title='Title')
     updated_at: str = Field(..., title='Updated At')
 
@@ -21711,7 +21740,7 @@ class SkillPreviewReceipt(BaseModel):
     run_id: str = Field(..., title='Run Id')
     source_sha256: str = Field(..., title='Source Sha256')
     started_at: AwareDatetime = Field(..., title='Started At')
-    status: Status49 = Field(..., title='Status')
+    status: Status50 = Field(..., title='Status')
     superseded: bool | None = Field(False, title='Superseded')
 
 
@@ -22255,7 +22284,16 @@ class AgentGuardrail(BaseModel):
 
 
 class AgentLabComparisonList(BaseModel):
-    has_more: bool = Field(..., title='Has More')
+    has_more: bool = Field(
+        ...,
+        description='Whether an older page exists; equal to next_before_seq being non-null.',
+        title='Has More',
+    )
+    next_before_seq: int | None = Field(
+        ...,
+        description='Pass as before_seq for the next older page; null on the last.',
+        title='Next Before Seq',
+    )
     receipts: list[AgentLabComparisonReceipt] = Field(..., title='Receipts')
 
 
@@ -23692,6 +23730,11 @@ class AgentLabMessageResponse(BaseModel):
         None, title='Recommended Reason'
     )
     runtime_overrides: RecordedAgentRuntimeOverrides | None = None
+    source_config_fingerprint: constr(pattern=r'^[0-9a-f]{64}$') | None = Field(
+        None,
+        description="The candidate agent's configuration, as the session owner sees it, when this lane was dispatched.",
+        title='Source Config Fingerprint',
+    )
     status: Status2 | Status3 | None = Field(None, title='Status')
     system_prompt_provenance: list[SystemPromptUse] | None = Field(
         None, title='System Prompt Provenance'
@@ -23746,6 +23789,11 @@ class AgentLabStoredMessageResponse(BaseModel):
         None, title='Recommended Reason'
     )
     runtime_overrides: RecordedAgentRuntimeOverrides | None = None
+    source_config_fingerprint: constr(pattern=r'^[0-9a-f]{64}$') | None = Field(
+        None,
+        description="The candidate agent's configuration, as the session owner sees it, when this lane was dispatched.",
+        title='Source Config Fingerprint',
+    )
 
 
 class AgentLabStoredProposal(BaseModel):
@@ -23946,7 +23994,7 @@ class EvaluationRunResponse(BaseModel):
     questions: list[EvaluationQuestionResponse] = Field(..., title='Questions')
     repetition_summary: RepetitionSummary | None = None
     source_evaluation: EvaluationLabRunLink | None = None
-    status: Status25 = Field(..., title='Status')
+    status: Status26 = Field(..., title='Status')
     trial_summary: EvaluationTrialSummary | None = None
     trials_per_question: int | None = Field(1, title='Trials Per Question')
     updated_at: AwareDatetime = Field(..., title='Updated At')

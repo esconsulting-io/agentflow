@@ -16,7 +16,7 @@ import json
 from typing import Annotated, Any, Literal, cast
 import uuid
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Query, Request, status
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Path, Query, Request, status
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
@@ -24,18 +24,20 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from app import agent_lab_sessions
 from app.agent_lab_job_admission import enqueue_lane_in_session
 from app.agent_lab_lane_runtime import request_lane_publication, request_owned_lab_response
+from app.agent_lab_promotion import create_improved_agent, source_change_result
 from app.agent_lab_response_writes import write_response
 from app.agent_lab_sessions import AgentLabExperimentCandidate, AgentLabStoredCandidate, AgentLabStoredMessageResponse
 from app.api_errors import ApiError, api_error_responses
-from app.authorization import CALLER_OWNED, RESOURCE_ACCESS, TENANT_ADMIN, authorize
+from app.authorization import AGENT_AUTHOR, CALLER_OWNED, RESOURCE_ACCESS, authorize
 from app.candidate_config import resolve_candidate_overrides
 from app.conversation_access import require_conversation_access
-from app.endpoints.agent_assignment_routes import load_assignment_agent
+from app.endpoints.agent_assignment_routes import load_configurable_agent_config
 from app.endpoints.agent_lab_dispatch import stored_dispatch_fingerprint
 from app.endpoints.agent_lab_models import (
     AgentLabCreatedAgent,
     AgentLabPromotedAgent,
     AgentLabPromotionRequest,
+    AgentLabProposalApprovalRequest,
     AgentLabProposalUpdateRequest,
     AgentLabRecommendationRequest,
     AgentLabRetryMessageResponseRequest,
@@ -45,7 +47,7 @@ from app.endpoints.agent_lab_models import (
     AgentLabUpdateMessageResponseRequest,
     require_recommendation_seed,
 )
-from app.endpoints.agent_lab_promotion_receipts import _promotion_receipt_fields
+from app.endpoints.agent_lab_promotion_receipts import promotion_receipt_fields
 from app.endpoints.attachment_access import gather_authorized_attachment_metadata_by_file_id
 from app.endpoints.attachments import AttachmentFileMetadataResponse, _attachment_file_metadata_response
 from app.endpoints.conversation_cursor import (
@@ -68,8 +70,6 @@ from app.endpoints.shared import (
     _validate_attachment_id_list,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
-from framework.agents.configuration_errors import AgentConfigurationConflict, AgentConfigurationTargetMissing
-from framework.agents.configuration_service import AgentConfigurationService, InvalidPromptCompositionError
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.budget.context import BudgetContext
 from framework.citations.egress import expand_visible_citation_parts
@@ -92,10 +92,10 @@ from framework.error_codes import ErrorCode
 from framework.evals.regression import ProductRunReceipt, product_scoring_receipt
 from framework.evals.tool_behavior import ToolBehavior, tool_contract_hash, tool_output_schema
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
+from framework.identity.authorization import principal_can_author_agent_resources
 from framework.listing_cursor import decode_named_cursor, encode_named_cursor
 from framework.llm.llm_config import (
     LLM_CONFIG_KEYS,
-    merge_inherited_llm_config,
 )
 from framework.llm.model_registry import get_model_spec
 from framework.llm.reasoning import supported_reasoning_efforts_payload
@@ -113,7 +113,6 @@ from framework.models.agent_lab_recommendations import (
 from framework.models.agent_lab_source_change import (
     AgentLabSourceApplyIntent,
     AgentLabSourceChangeReceipt,
-    RetainedSourceSettings,
 )
 from framework.models.agent_models import AGENT_TOOL_COUNT_DESCRIPTION, AgentConfig
 from framework.models.candidate_config_overrides import CandidateConfigOverrides, candidate_resource_overrides
@@ -122,16 +121,13 @@ from framework.models.evaluation_lab import (
     AgentLabPromotionEvidence,
     EvaluationLabRunReference,
     EvaluationLabSource,
-    source_change_validation,
 )
 from framework.models.legacy_paging import DeprecatedOffset
 from framework.models.system_prompt_provenance import SystemPromptUse
-from framework.prompts.catalog import append_prompt_block_ids, build_prompt_block_catalog
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
 from framework.security.redaction import redact_text
 from framework.services import conversation_title_store
 from framework.services.admin_audit_log_service import record_audit_event
-from framework.services.agent_catalog_access import AgentCatalogAccessDenied
 from framework.services.agent_lab_candidate_writes import (
     AgentLabCandidateConflict,
     AgentLabCandidateLocked,
@@ -149,7 +145,6 @@ from framework.services.agent_lab_dispatch_jobs import (
     RequestLaneClaim,
     lane_job_metadata,
 )
-from framework.services.agent_lab_promotions import retain_promotion_evidence
 from framework.services.agent_lab_reads import (
     get_agent_lab_run_states,
     has_agent_adoption_origin,
@@ -174,18 +169,14 @@ from framework.services.agent_lab_resource_reads import (
 )
 from framework.services.agent_lab_source_changes import (
     SourceChangeConflict,
-    apply_source_change,
-    load_source_change_evidence,
     source_change_replay,
     source_changes_for_session,
 )
 from framework.services.agent_lab_tool_behavior import stored_tool_behavior
-from framework.services.agent_resource_tool_requirements import InvalidToolAssignmentsError
 from framework.services.agent_tool_assignment_service import (
     get_active_agent_tool_assignments,
     get_active_agent_tool_counts,
 )
-from framework.services.agent_tool_requirements import RequiredToolError
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_system_prompts import get_system_prompt_uses
 from framework.services.conversation_title_generation import (
@@ -197,11 +188,9 @@ from framework.services.conversation_trace_service import (
     get_conversation_trace,
     get_public_request_snapshot,
 )
-from framework.services.evaluation_config_integrity import EvaluationConfigurationConflict, configuration_fingerprint
 from framework.services.evaluation_run_service import EvaluationRunService
 from framework.services.evaluation_tool_behavior_service import available_mock_tool_page, validate_saved_tool_mocks
 from framework.services.execution_service import ExecutionService
-from framework.services.knowledge_base_scope_service import runtime_knowledge_base_assignment_authorizer
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.services.tool_service import ToolData, ToolService, tool_runtime_from_data
 from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
@@ -214,13 +203,13 @@ from framework.utils.db_session import write_scope
 from framework.utils.display_name import resolve_agent_display_name
 from framework.utils.icon_resolver import get_icon_metadata
 from framework.utils.invariants import present
-from framework.utils.json_types import JsonObject
 from framework.utils.validation import require_exact_str
 
-_CANDIDATES_DETAIL = "Tenant admin permission required to configure Lab candidates."
-_CREATE_AGENTS_DETAIL = "Tenant admin permission required to create agents."
-_CANDIDATE_ADMIN = authorize(TENANT_ADMIN, detail=_CANDIDATES_DETAIL, principal=Depends(get_current_principal))
-_AGENT_CREATOR = authorize(TENANT_ADMIN, detail=_CREATE_AGENTS_DETAIL, principal=Depends(get_current_principal))
+_CANDIDATES_DETAIL = "A signed-in user is required to configure Lab candidates."
+_CREATE_AGENTS_DETAIL = "A signed-in user is required to create or change agents."
+# Candidate routes also require the caller to be the candidate agent's creator or an admin.
+_CANDIDATE_EDITOR = authorize(AGENT_AUTHOR, detail=_CANDIDATES_DETAIL, principal=Depends(get_current_principal))
+_AGENT_CREATOR = authorize(AGENT_AUTHOR, detail=_CREATE_AGENTS_DETAIL, principal=Depends(get_current_principal))
 _BY_RESOURCE = [authorize(RESOURCE_ACCESS)]
 _BY_CALLER = [authorize(CALLER_OWNED)]
 
@@ -736,7 +725,7 @@ def _conversation_to_session(
     return result
 
 
-async def _require_agent_lab_session(
+async def require_agent_lab_session(
     session_id: str,
     user_id: str,
     *,
@@ -846,10 +835,10 @@ async def _load_agent_lab_seed(
     request: AgentLabSeedRequest,
     current_user: AuthenticatedPrincipal,
 ) -> AgentLabSeed:
-    await require_tenant_admin_principal(
-        current_user,
-        detail="Tenant admin permission required to test responses in Agent Lab.",
-    )
+    if not principal_can_author_agent_resources(current_user):
+        raise ApiError(
+            403, ErrorCode.AGENT_LAB_SEED_FORBIDDEN, "A signed-in user is required to test responses in Agent Lab."
+        )
     source_conversation = await ConversationService.get_conversation(request.source_conversation_id)
     if source_conversation is None:
         raise ApiError(404, ErrorCode.CONVERSATION_NOT_FOUND, "Source conversation not found")
@@ -1023,7 +1012,7 @@ async def _require_configurable_agent_lab_session(
     user_id: str,
 ) -> tuple[ConversationData, dict[str, Any], list[Any], set[str]]:
     """Return the session, its payload, its pre-comparison prompt parts and the available candidate agent ids."""
-    conversation = await _require_agent_lab_session(session_id, user_id, access_level="editor")
+    conversation = await require_agent_lab_session(session_id, user_id, access_level="editor")
     available_agent_ids = await agent_lab_sessions.require_writable_agent_lab_session(conversation)
     payload = agent_lab_sessions.agent_lab_payload(conversation)
     message_parts = await _session_message_parts_for_mutation(session_id)
@@ -1155,7 +1144,7 @@ async def _created_agents_for_session(session_id: str) -> list[AgentLabCreatedAg
             name=agent.name,
             description=agent.description or "",
             candidate_id=cast(dict[str, Any], agent.extra_metadata)["agent_lab_origin"]["candidate_id"],
-            **_promotion_receipt_fields(agent.extra_metadata),
+            **promotion_receipt_fields(cast(dict[str, Any], agent.extra_metadata)),
         )
         for agent in agents
     ]
@@ -1261,6 +1250,20 @@ async def _persist_current_agent_lab_message(
                             for r in agent_lab_sessions.stored_message_responses(existing)
                         ],
                     )
+                candidates = {c.id: c for c in agent_lab_sessions.stored_candidates(conversation)}
+                fingerprints = await agent_lab_sessions.dispatched_source_fingerprints(
+                    conversation,
+                    (candidates[r.candidate_id].agent_id for r in stored_responses if not r.observed),
+                    session=session,
+                )
+                stored_responses = [
+                    r
+                    if r.observed
+                    else r.model_copy(
+                        update={"source_config_fingerprint": fingerprints[candidates[r.candidate_id].agent_id]}
+                    )
+                    for r in stored_responses
+                ]
             message = await _persist_agent_lab_message(
                 session_id=conversation.id,
                 message_id=message_id,
@@ -1272,7 +1275,6 @@ async def _persist_current_agent_lab_message(
                 tool_behavior=tool_behavior,
             )
             if principal is not None:
-                candidates = {c.id: c for c in agent_lab_sessions.stored_candidates(conversation)}
                 for response in stored_responses:
                     if not response.observed:
                         await enqueue_lane_in_session(
@@ -1697,7 +1699,7 @@ async def generate_agent_lab_recommendations(
     session_id: str = Path(..., description="Agent Lab session conversation ID"),
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> AgentLabSession:
-    conversation = await _require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
+    conversation = await require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
     available_agent_ids = await agent_lab_sessions.require_writable_agent_lab_session(conversation)
     tenant_id = current_user.tenant_name
     if not tenant_id:
@@ -1770,7 +1772,7 @@ async def generate_agent_lab_recommendations(
             updated = await _update_agent_lab_auto(conversation, queued_auto, expected_auto=auto)
         except HTTPException as exc:
             if exc.status_code == status.HTTP_409_CONFLICT:
-                latest = await _require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
+                latest = await require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
                 latest_attempt = agent_lab_auto_state(latest).attempt
                 if latest_attempt is not None and latest_attempt.status in {"queued", "processing"}:
                     raise _recommendation_in_progress_error(latest_attempt.id) from exc
@@ -1810,7 +1812,7 @@ async def get_agent_lab_recommendation_state(
     session_id: str = Path(..., description="Agent Lab session conversation ID"),
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> AgentLabAutoState:
-    conversation = await _require_agent_lab_session(session_id, current_user.user_id, access_level="viewer")
+    conversation = await require_agent_lab_session(session_id, current_user.user_id, access_level="viewer")
     return agent_lab_auto_state(conversation)
 
 
@@ -1854,7 +1856,7 @@ async def update_agent_lab_recommendation(
     proposal_id: str = Path(..., description="Agent Lab proposal ID"),
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> AgentLabSession:
-    conversation = await _require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
+    conversation = await require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
     available_agent_ids = await agent_lab_sessions.require_writable_agent_lab_session(conversation)
     auto = agent_lab_auto_state(conversation)
     stored = _recommendation_by_id(auto, proposal_id)
@@ -1894,7 +1896,7 @@ async def reject_agent_lab_recommendation(
     proposal_id: str = Path(..., description="Agent Lab proposal ID"),
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> AgentLabSession:
-    conversation = await _require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
+    conversation = await require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
     available_agent_ids = await agent_lab_sessions.require_writable_agent_lab_session(conversation)
     auto = agent_lab_auto_state(conversation)
     stored = _recommendation_by_id(auto, proposal_id)
@@ -1931,15 +1933,23 @@ async def _require_recommendation_source_candidate(source_agent_id: str) -> Agen
 )
 async def approve_agent_lab_recommendation(
     http_request: Request,
+    request: AgentLabProposalApprovalRequest | None = Body(
+        default=None, description="The reviewed revision; when sent, a changed proposal is refused."
+    ),
     session_id: str = Path(..., description="Agent Lab session conversation ID"),
     proposal_id: str = Path(..., description="Agent Lab proposal ID"),
-    current_user: AuthenticatedPrincipal = _AGENT_CREATOR,
+    current_user: AuthenticatedPrincipal = _CANDIDATE_EDITOR,
     background_tasks: BackgroundTasks = None,  # type: ignore[assignment]
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> AgentLabSession | JSONResponse:
+    """Approve a recommended proposal: add it as a new candidate and run it on the seeded prompt.
+
+    Requires the source agent's creator or an admin. When the body names the reviewed ``revision``, a proposal that
+    changed since then is refused with 409.
+    """
     current_user = await get_execution_principal(http_request, current_user)
     with request_lane_publication(background_tasks, current_user, credentials) as request_claims:
-        conversation = await _require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
+        conversation = await require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
         available_agent_ids = await agent_lab_sessions.require_writable_agent_lab_session(conversation)
         payload = agent_lab_sessions.agent_lab_payload(conversation)
         auto = agent_lab_auto_state(conversation)
@@ -1955,6 +1965,12 @@ async def approve_agent_lab_recommendation(
             raise ApiError(
                 409, ErrorCode.AGENT_LAB_RECOMMENDATION_STATE_CONFLICT, "A rejected recommendation cannot be approved"
             )
+        if request is not None and stored_proposal.revision != request.revision:
+            raise ApiError(
+                409,
+                ErrorCode.AGENT_LAB_RECOMMENDATION_REVISION_CONFLICT,
+                "This recommendation changed; reload and try again",
+            )
         candidates = agent_lab_sessions.stored_candidates(conversation)
         if len(candidates) >= _MAX_CANDIDATES:
             raise ApiError(
@@ -1964,6 +1980,7 @@ async def approve_agent_lab_recommendation(
             )
         source_seed = require_recommendation_seed(payload)
         source_catalog_candidate = await _require_recommendation_source_candidate(source_seed.source_agent_id)
+        await load_configurable_agent_config(source_seed.source_agent_id, current_user)
         next_candidate = _candidate_with_next_slot_id(source_catalog_candidate, candidates)
         db = await get_database()
         effective_config = await resolve_candidate_overrides(
@@ -2002,11 +2019,15 @@ async def approve_agent_lab_recommendation(
             **_stored_candidate_payload(next_candidate),
             conversation_id=candidate_conversation_id,
         )
+        fingerprints = await agent_lab_sessions.dispatched_source_fingerprints(
+            conversation, [experiment_candidate.agent_id]
+        )
         response = AgentLabStoredMessageResponse(
             candidate_id=experiment_candidate.id,
             message_id=f"{_stored_message_id(message_part)}_{len(existing_message_responses)}",
             runtime_overrides=runtime_overrides,
             effective_config=effective_config,
+            source_config_fingerprint=fingerprints[experiment_candidate.agent_id],
         )
         next_candidates = [*candidates, experiment_candidate]
         next_message_responses = [*existing_message_responses, response]
@@ -2058,7 +2079,7 @@ async def approve_agent_lab_recommendation(
         except ValueError as exc:
             raise ApiError(409, ErrorCode.AGENT_LAB_RECOMMENDATION_APPROVAL_INVALID, str(exc)) from exc
         if approval_result is None:
-            latest = await _require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
+            latest = await require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
             latest_auto = agent_lab_auto_state(latest)
             latest_proposal = _recommendation_by_id(latest_auto, proposal_id)
             if latest_proposal.status == "approved":
@@ -2095,7 +2116,7 @@ async def promote_agent_lab_response(
 ) -> AgentLabPromotedAgent:
     await bind_knowledge_base_scope_authority(http_request, current_user)
     current_user = await get_execution_principal(http_request, current_user)
-    conversation = await _require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
+    conversation = await require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
     if request.destination == "fork":
         await agent_lab_sessions.require_writable_agent_lab_session(conversation)
     part = await ConversationService.get_conversation_part(message_id, conversation_id=session_id)
@@ -2115,7 +2136,7 @@ async def promote_agent_lab_response(
     source_request_sha = None
     if request.destination == "source":
         require_user_principal(current_user, detail="Source apply requires an explicit user review")
-        await load_assignment_agent(candidate.agent_id, current_user)
+        await load_configurable_agent_config(candidate.agent_id, current_user)
         source_request_sha = canonical_json_hash(
             {
                 "session_id": session_id,
@@ -2131,7 +2152,7 @@ async def promote_agent_lab_response(
         except SourceChangeConflict as exc:
             raise ApiError(409, ErrorCode.AGENT_LAB_SOURCE_CHANGE_CONFLICT, str(exc)) from exc
         if replay is not None:
-            return await _source_change_result(replay, current_user)
+            return await source_change_result(replay, current_user)
     try:
         if request.destination == "source":
             await agent_lab_sessions.require_writable_agent_lab_session(conversation)
@@ -2154,7 +2175,7 @@ async def promote_agent_lab_response(
             except SourceChangeConflict as exc:
                 raise ApiError(409, ErrorCode.AGENT_LAB_SOURCE_CHANGE_CONFLICT, str(exc)) from exc
             if replay is not None:
-                return await _source_change_result(replay, current_user)
+                return await source_change_result(replay, current_user)
         raise
 
 
@@ -2168,58 +2189,15 @@ async def _promote_selected_response(
     source_request_sha: str | None,
 ) -> AgentLabPromotedAgent:
     session_id, candidate_id = conversation.id, candidate.id
-    source_intent = None
-    evaluated_runtime = None
-    promotion_origin = {"session_id": session_id, "candidate_id": candidate_id}
-    if request.evaluation_run_id is not None and "evaluation_source" not in agent_lab_sessions.agent_lab_payload(
-        conversation
-    ):
-        raise ApiError(
-            409, ErrorCode.AGENT_LAB_EVALUATION_REQUIRED, "This Lab session has no evaluation configuration to select"
-        )
-    if "evaluation_source" in agent_lab_sessions.agent_lab_payload(conversation):
-        # agent_lab_evaluations imports this module at load for its route models.
-        from app.endpoints.agent_lab_evaluations import (  # noqa: PLC0415  # LAYER-1: import cycle
-            require_evaluated_lab_winner,
-        )
-
-        validated_winner = await require_evaluated_lab_winner(
-            conversation,
-            candidate_id,
-            response,
-            evaluation_run_id=request.evaluation_run_id,
-            candidate_position=request.candidate_position,
-        )
-        evaluated_runtime = validated_winner.runtime
-
-        try:
-            saved_run = ProductRunReceipt.model_validate(validated_winner.run, from_attributes=True)
-            promotion_evidence = AgentLabPromotionEvidence(
-                trials_per_question=validated_winner.trials_per_question,
-                session_id=session_id,
-                candidate_id=candidate_id,
-                message_id=response.message_id,
-                source_agent_id=candidate.agent_id,
-                baseline=product_scoring_receipt(saved_run, candidate_position=validated_winner.baseline_position),
-                validated=product_scoring_receipt(saved_run, candidate_position=validated_winner.candidate_position),
-            )
-        except ValueError as exc:
+    payload = agent_lab_sessions.agent_lab_payload(conversation)
+    owner_user_id = present(conversation.owner_user_id, "an Agent Lab session belongs to its creator")
+    if "evaluation_source" not in payload:
+        if request.evaluation_run_id is not None:
             raise ApiError(
                 409,
-                ErrorCode.AGENT_LAB_VALIDATION_INCOMPLETE,
-                "The validation scoring evidence is incomplete; run a new validation",
-            ) from exc
-        promotion_origin = await retain_promotion_evidence(promotion_evidence)
-        if request.destination == "source":
-            source_intent = AgentLabSourceApplyIntent(
-                request_id=cast(uuid.UUID, request.request_id),
-                expected_revision=cast(int, request.expected_source_revision),
-                request_sha256=cast(str, source_request_sha),
-                role="agent" if candidate.kind == "agent" else "sub_agent",
-                evidence=promotion_evidence,
+                ErrorCode.AGENT_LAB_EVALUATION_REQUIRED,
+                "This Lab session has no evaluation configuration to select",
             )
-
-    else:
         runs = await ConversationService.list_runs(
             candidate.conversation_id, message_ids=(response.message_id,), limit=1
         )
@@ -2227,320 +2205,82 @@ async def _promote_selected_response(
             raise ApiError(
                 409, ErrorCode.AGENT_LAB_RESPONSE_NOT_COMPLETED, "Only a completed candidate response can be promoted"
             )
-    effective_config = response.effective_config
-    if evaluated_runtime is not None:
-        # agent_lab_evaluations imports this module at load for its route models.
-        from app.endpoints.agent_lab_evaluations import (  # noqa: PLC0415  # LAYER-1: import cycle
-            _execution_config,
+        if response.source_config_fingerprint is None:
+            raise ApiError(
+                409,
+                ErrorCode.AGENT_LAB_PROMOTION_CONFIG_CONFLICT,
+                "This response has no recorded agent configuration; retry it before promoting",
+            )
+        return await create_improved_agent(
+            source_agent_id=candidate.agent_id,
+            name=request.name,
+            description=request.description,
+            current_user=current_user,
+            tested_user_id=owner_user_id,
+            effective_config=response.effective_config,
+            runtime_overrides=response.runtime_overrides.model_dump(exclude_none=True)
+            if response.runtime_overrides
+            else {},
+            tested_runtime=None,
+            source_config_fingerprint=response.source_config_fingerprint,
+            runtime_defaults=None,
+            creation_metadata={"agent_lab_origin": {"session_id": session_id, "candidate_id": candidate_id}},
         )
+    source = EvaluationLabSource.model_validate(payload["evaluation_source"])
+    # agent_lab_evaluations imports this module at load for its route models.
+    from app.endpoints.agent_lab_evaluations import (  # noqa: PLC0415  # LAYER-1: import cycle
+        require_evaluated_lab_winner,
+    )
 
-        _, _, evaluated_overrides = _execution_config(
-            EvaluationLabSource.model_validate(agent_lab_sessions.agent_lab_payload(conversation)["evaluation_source"]),
-            response,
+    winner = await require_evaluated_lab_winner(
+        conversation,
+        candidate_id,
+        response,
+        evaluation_run_id=request.evaluation_run_id,
+        candidate_position=request.candidate_position,
+    )
+    try:
+        saved_run = ProductRunReceipt.model_validate(winner.run, from_attributes=True)
+        promotion_evidence = AgentLabPromotionEvidence(
+            trials_per_question=winner.trials_per_question,
+            session_id=session_id,
+            candidate_id=candidate_id,
+            message_id=response.message_id,
+            source_agent_id=candidate.agent_id,
+            baseline=product_scoring_receipt(saved_run, candidate_position=winner.baseline_position),
+            validated=product_scoring_receipt(saved_run, candidate_position=winner.candidate_position),
         )
-        effective_config = candidate_resource_overrides(evaluated_overrides)
+    except ValueError as exc:
+        raise ApiError(
+            409,
+            ErrorCode.AGENT_LAB_VALIDATION_INCOMPLETE,
+            "The validation scoring evidence is incomplete; run a new validation",
+        ) from exc
+    source_apply = None
+    if request.destination == "source":
+        source_apply = AgentLabSourceApplyIntent(
+            request_id=cast(uuid.UUID, request.request_id),
+            expected_revision=cast(int, request.expected_source_revision),
+            request_sha256=cast(str, source_request_sha),
+            role="agent" if candidate.kind == "agent" else "sub_agent",
+            evidence=promotion_evidence,
+        )
     return await create_improved_agent(
         source_agent_id=candidate.agent_id,
         name=request.name,
         description=request.description,
-        source_apply=source_intent,
+        source_apply=source_apply,
+        promotion_evidence=None if source_apply is not None else promotion_evidence,
         current_user=current_user,
-        effective_config=effective_config,
-        runtime_overrides=response.runtime_overrides.model_dump(exclude_none=True)
-        if response.runtime_overrides
-        else {},
-        tested_runtime={**evaluated_overrides, **evaluated_runtime.model_dump(exclude_none=True)}
-        if evaluated_runtime is not None
-        else None,
-        source_config_fingerprint=agent_lab_sessions.agent_lab_payload(conversation)["evaluation_source"][
-            "source_config_fingerprint"
-        ]
-        if evaluated_runtime is not None
-        else None,
-        runtime_defaults=agent_lab_sessions.agent_lab_payload(conversation)
-        .get("evaluation_source", {})
-        .get("runtime_overrides"),
-        creation_metadata={"agent_lab_origin": promotion_origin},
-    )
-
-
-def _require_persistable_agent_overrides(overrides: dict[str, Any]) -> None:
-    """Reject per-call settings that canonical agent creation cannot preserve."""
-    persistent_fields = (set(AgentRuntimeOverrides.model_fields) - {"reasoning_summary"}) | {
-        "selected_tools",
-        "skills",
-        "artifacts",
-        "prompt_blocks",
-        "prompt_block_removals",
-        "max_turns",
-        "voice",
-        "style",
-        "verbosity",
-    }
-    unsupported = sorted(set(overrides) - persistent_fields)
-    if unsupported:
-        raise ApiError(
-            409,
-            ErrorCode.AGENT_LAB_SETTINGS_NOT_PERSISTABLE,
-            "These per-call settings cannot be saved as agent configuration: " + ", ".join(unsupported),
-        )
-
-
-def _evaluated_agent_runtime(model: str, reasoning: Any, overrides: dict[str, Any]) -> AgentRuntimeOverrides:
-    _require_persistable_agent_overrides(overrides)
-    return AgentRuntimeOverrides.model_validate(
-        {
-            "model": model,
-            "reasoning": reasoning,
-            **{key: value for key, value in overrides.items() if key in AgentRuntimeOverrides.model_fields},
-        }
-    )
-
-
-async def create_improved_agent(
-    *,
-    source_agent_id: str,
-    name: str | None,
-    description: str | None,
-    current_user: AuthenticatedPrincipal,
-    effective_config: CandidateConfigOverrides | None,
-    runtime_overrides: JsonObject,
-    tested_runtime: JsonObject | None,
-    source_config_fingerprint: str | None,
-    runtime_defaults: JsonObject | None,
-    creation_metadata: JsonObject,
-    recorded_definition: JsonObject | None = None,
-    source_apply: AgentLabSourceApplyIntent | None = None,
-) -> AgentLabPromotedAgent:
-    """Materialize a reviewed configuration through the canonical agent creation path."""
-    db = await get_database()
-    if source_config_fingerprint is None:
-        try:
-            source_config_fingerprint = await configuration_fingerprint(source_agent_id, current_user.user_id)
-        except EvaluationConfigurationConflict as exc:
-            raise ApiError(404, ErrorCode.AGENT_NOT_FOUND, "The candidate agent no longer exists") from exc
-    source_agent = await db.get_agent(source_agent_id)
-    if source_agent is None:
-        raise ApiError(404, ErrorCode.AGENT_NOT_FOUND, "The candidate agent no longer exists")
-    if effective_config is not None:
-        effective_config = await resolve_candidate_overrides(
-            effective_config,
-            db=db,
-            agent_id=source_agent_id,
-            tenant_id=current_user.tenant_name,
-            principal=current_user,
-            runtime_defaults=runtime_defaults,
-        )
-    assignments = await get_active_agent_tool_assignments(db, [source_agent_id])
-    if effective_config is not None and effective_config.selected_tools is not None:
-        tool_ids = list(effective_config.selected_tools)
-    else:
-        tool_ids = list(assignments[source_agent_id].tool_ids) if source_agent_id in assignments else []
-    effective_runtime = runtime_overrides
-    if effective_config is not None:
-        effective_runtime = {**effective_runtime, **effective_config.runtime_values()}
-    if tested_runtime is not None:
-        effective_runtime = tested_runtime
-    _require_persistable_agent_overrides(effective_runtime)
-    prompt_config_service = await get_prompt_config_service()
-    source_prompt_config = await prompt_config_service.get_effective_prompt_config(
-        agent_id=source_agent_id, user_id=current_user.user_id
-    )
-    block_ids = source_prompt_config.get("block_ids") if isinstance(source_prompt_config, dict) else None
-    replaced_ids = set(block_ids or []) if source_apply is not None else set()
-    block_mutations: list[dict[str, Any]] = []
-    if effective_config is not None and effective_config.prompt_block_removals:
-        if not isinstance(block_ids, list):
-            raise ApiError(
-                422,
-                ErrorCode.AGENT_LAB_SOURCE_PROMPT_CONFIG_UNAVAILABLE,
-                "The source agent prompt configuration is unavailable",
-            )
-        removals = set(effective_config.prompt_block_removals)
-        missing_block_ids = sorted(removals - set(block_ids))
-        if missing_block_ids:
-            raise ApiError(
-                422,
-                ErrorCode.AGENT_LAB_PROMPT_BLOCK_NOT_FOUND,
-                f"Cannot remove unavailable prompt blocks: {missing_block_ids}",
-            )
-        block_ids = [block_id for block_id in block_ids if block_id not in removals]
-    if effective_config is not None and effective_config.prompt_blocks:
-        selected_block_ids = list(block_ids or [])
-        existing_block_ids = set(selected_block_ids)
-        for inline_block in effective_config.prompt_blocks:
-            if inline_block.name in existing_block_ids:
-                raise ApiError(
-                    422,
-                    ErrorCode.AGENT_LAB_PROMPT_BLOCK_CONFLICT,
-                    f"Cannot promote prompt block '{inline_block.name}' because it already exists on the source agent",
-                )
-            block_mutations.append(
-                {
-                    "action": "update" if inline_block.name in replaced_ids else "create",
-                    "block_id": inline_block.name,
-                    "block_type": "static",
-                    "body": inline_block.body,
-                    "description": inline_block.description or (None if inline_block.name in replaced_ids else ""),
-                    "message": inline_block.message,
-                    "mode": inline_block.mode,
-                    "scope": inline_block.scope,
-                    "tags": inline_block.tags,
-                    "order": inline_block.order,
-                    "ttl": inline_block.ttl,
-                    "available": inline_block.enabled,
-                }
-            )
-            existing_block_ids.add(inline_block.name)
-            selected_block_ids.append(inline_block.name)
-        _, projected_rows = await prompt_config_service.preview_tenant_prompt_state(
-            agent_id=source_agent_id,
-            agent_name=source_agent.name,
-            role=ExecutionType(source_apply.role) if source_apply is not None else ExecutionType.AGENT,
-            block_ids=selected_block_ids,
-            block_mutations=block_mutations,
-        )
-        catalog = build_prompt_block_catalog(
-            agent_name=source_agent.name,
-            role=ExecutionType(source_apply.role) if source_apply is not None else ExecutionType.AGENT,
-            db_prompt_blocks=projected_rows,
-        )
-        block_ids = append_prompt_block_ids(catalog, block_ids or [], {m["block_id"] for m in block_mutations})
-    skill_ids = (
-        list(effective_config.skills) if effective_config is not None and effective_config.skills is not None else None
-    )
-    artifact_ids = (
-        list(effective_config.artifacts)
-        if effective_config is not None and effective_config.artifacts is not None
-        else None
-    )
-    if skill_ids is None or artifact_ids is None:
-        inherited = await get_agent_lab_resource_options(db, source_agent_id, include_body=False)
-        if skill_ids is None:
-            skill_ids = [resource["id"] for resource in inherited.skills]
-        if artifact_ids is None:
-            artifact_ids = [resource["id"] for resource in inherited.artifacts]
-    llm_config = merge_inherited_llm_config(
-        source_agent.llm_config,
-        {key: value for key, value in effective_runtime.items() if key in LLM_CONFIG_KEYS},
-    )
-    memory_policy = effective_runtime.get("memory_policy", source_agent.memory_policy)
-    if source_apply is not None:
-        try:
-            receipt = await apply_source_change(
-                agent_id=source_agent_id,
-                expected_revision=source_apply.expected_revision,
-                request_id=source_apply.request_id,
-                request_sha256=source_apply.request_sha256,
-                settings=RetainedSourceSettings(
-                    llm_config=llm_config,
-                    memory_policy=memory_policy,
-                    retrieval_mode=effective_runtime.get("retrieval_mode", source_agent.retrieval_mode),
-                    **{
-                        key: effective_runtime.get(key, getattr(source_agent, key))
-                        for key in ("max_turns", "voice", "style", "verbosity")
-                    },
-                ),
-                block_ids=block_ids,
-                block_mutations=block_mutations,
-                source_fingerprint=source_config_fingerprint,
-                recorded_definition=recorded_definition,
-                evidence=source_apply.evidence,
-                selected_tools=effective_config.selected_tools if effective_config is not None else None,
-                skills=effective_config.skills if effective_config is not None else None,
-                artifacts=effective_config.artifacts if effective_config is not None else None,
-                principal=current_user,
-                role=ExecutionType(source_apply.role),
-            )
-        except PermissionError as exc:
-            raise ApiError(403, ErrorCode.AGENT_LAB_PROMOTION_FORBIDDEN, str(exc)) from exc
-        except (SourceChangeConflict, EvaluationConfigurationConflict, ValueError) as exc:
-            raise ApiError(409, ErrorCode.AGENT_LAB_SOURCE_CHANGE_CONFLICT, str(exc)) from exc
-        return await _source_change_result(receipt, current_user)
-    kb_ids = (
-        list(source_agent.knowledge_bases)
-        if source_agent.knowledge_bases is not None
-        else await db.get_knowledge_bases(source_agent_id)
-    )
-    if name is None:
-        raise ApiError(422, ErrorCode.AGENT_LAB_FORK_NAME_REQUIRED, "Fork promotion requires an agent name")
-    assignment_authorizer = await runtime_knowledge_base_assignment_authorizer()
-    if kb_ids:
-        assignment_authorization = await assignment_authorizer(kb_ids, None)
-        unassignable = sorted(set(kb_ids) - set(assignment_authorization.manageable_ids))
-        if unassignable:
-            raise ApiError(
-                409,
-                ErrorCode.KNOWLEDGE_BASE_NOT_ASSIGNABLE,
-                f"Cannot promote with unassignable knowledge bases: {', '.join(unassignable)}",
-            )
-    try:
-        created = await AgentConfigurationService.create_agent(
-            user_id=current_user.user_id,
-            audit_principal=current_user,
-            name=name,
-            description=(source_agent.description or "") if description is None else description,
-            tool_ids=tool_ids,
-            kb_ids=kb_ids,
-            skill_ids=skill_ids,
-            artifact_ids=artifact_ids,
-            # The clone path copies the source's guardrail instances with their settings.
-            guardrail_ids=[],
-            llm_config=llm_config,
-            memory_policy=memory_policy,
-            kb_retrieval_options=source_agent.kb_retrieval_options,
-            retrieval_mode=effective_runtime.get("retrieval_mode", source_agent.retrieval_mode),
-            **(
-                {
-                    key: effective_runtime[key]
-                    for key in ("max_turns", "voice", "style", "verbosity")
-                    if key in effective_runtime
-                }
-            ),
-            parent_ids=[],
-            block_ids=block_ids,
-            block_mutations=block_mutations or None,
-            creation_metadata=creation_metadata,
-            authorize_kb_assignment=assignment_authorizer,
-            clone_source_agent_id=source_agent_id,
-            clone_source_config_fingerprint=source_config_fingerprint,
-            clone_source_definition=recorded_definition,
-            record_initial_configuration=True,
-        )
-    except AgentCatalogAccessDenied as exc:
-        raise ApiError(403, ErrorCode.AGENT_LAB_PROMOTION_FORBIDDEN, str(exc)) from exc
-    except (
-        AgentConfigurationConflict,
-        AgentConfigurationTargetMissing,
-        EvaluationConfigurationConflict,
-        InvalidPromptCompositionError,
-        InvalidToolAssignmentsError,
-        RequiredToolError,
-    ) as exc:
-        raise ApiError(409, ErrorCode.AGENT_LAB_PROMOTION_CONFIG_CONFLICT, str(exc)) from exc
-    return AgentLabPromotedAgent(
-        agent_id=present(created.id, "a stored agent has an ID"),
-        name=created.name,
-        description=created.description or "",
-        **_promotion_receipt_fields(created.metadata),
-    )
-
-
-async def _source_change_result(
-    receipt: AgentLabSourceChangeReceipt, principal: AuthenticatedPrincipal
-) -> AgentLabPromotedAgent:
-    db = await get_database()
-    agent = await db.get_agent(receipt.agent_id)
-    evidence = await load_source_change_evidence(receipt.agent_id, receipt.id, principal)
-    if agent is None or evidence is None:
-        raise ApiError(404, ErrorCode.AGENT_NOT_FOUND, "Applied source agent not found")
-    return AgentLabPromotedAgent(
-        agent_id=present(agent.id, "a stored agent has an ID"),
-        name=agent.name,
-        description=agent.description or "",
-        source_change=receipt,
-        initial_configuration_fingerprint=receipt.after_fingerprint,
-        **source_change_validation(evidence),
+        tested_user_id=owner_user_id,
+        effective_config=candidate_resource_overrides(winner.overrides),
+        runtime_overrides={},
+        tested_runtime={**winner.overrides, **winner.runtime.model_dump(exclude_none=True)},
+        source_config_fingerprint=present(
+            source.source_config_fingerprint, "the evaluated winner's source matched its fingerprint"
+        ),
+        runtime_defaults=source.runtime_overrides,
+        creation_metadata={},
     )
 
 
@@ -2798,7 +2538,7 @@ async def start_agent_lab_session(
 async def add_agent_lab_candidate(
     request: AgentLabCandidateMutationRequest,
     session_id: str = Path(..., description="Agent Lab session conversation ID"),
-    current_user: AuthenticatedPrincipal = _CANDIDATE_ADMIN,
+    current_user: AuthenticatedPrincipal = _CANDIDATE_EDITOR,
 ) -> AgentLabSession:
     conversation, payload, message_parts, available_agent_ids = await _require_configurable_agent_lab_session(
         session_id,
@@ -2813,6 +2553,7 @@ async def add_agent_lab_candidate(
         )
 
     candidate = _candidate_with_next_slot_id((await _resolve_candidates([request.candidate_id]))[0], candidates)
+    await load_configurable_agent_config(candidate.agent_id, current_user)
     stored_responses = None
     if isinstance(payload.get("source_seed"), dict) and message_parts:
         stored_responses = agent_lab_sessions.stored_message_responses(message_parts[0])
@@ -2845,7 +2586,7 @@ async def replace_agent_lab_candidate(
     request: AgentLabCandidateMutationRequest,
     session_id: str = Path(..., description="Agent Lab session conversation ID"),
     candidate_id: str = Path(..., description="Agent Lab candidate slot ID"),
-    current_user: AuthenticatedPrincipal = _CANDIDATE_ADMIN,
+    current_user: AuthenticatedPrincipal = _CANDIDATE_EDITOR,
 ) -> AgentLabSession:
     conversation, payload, message_parts, available_agent_ids = await _require_configurable_agent_lab_session(
         session_id,
@@ -2866,6 +2607,7 @@ async def replace_agent_lab_candidate(
 
     current_candidate = candidates[candidate_index]
     requested_candidate = (await _resolve_candidates([request.candidate_id]))[0]
+    await load_configurable_agent_config(requested_candidate.agent_id, current_user)
     next_candidate = AgentLabExperimentCandidate(
         **_stored_candidate_payload(requested_candidate),
         conversation_id=current_candidate.conversation_id,
@@ -2917,7 +2659,7 @@ async def replace_agent_lab_candidate(
 async def remove_agent_lab_candidate(
     session_id: str = Path(..., description="Agent Lab session conversation ID"),
     candidate_id: str = Path(..., description="Agent Lab candidate slot ID"),
-    current_user: AuthenticatedPrincipal = _CANDIDATE_ADMIN,
+    current_user: AuthenticatedPrincipal = _CANDIDATE_EDITOR,
 ) -> AgentLabSession:
     conversation, payload, message_parts, available_agent_ids = await _require_configurable_agent_lab_session(
         session_id,
@@ -2974,7 +2716,7 @@ async def delete_agent_lab_session(
     current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
 ) -> None:
     # Configuration drift prevents execution, but must not prevent owner erasure.
-    await _require_agent_lab_session(session_id, current_user.user_id, access_level="owner")
+    await require_agent_lab_session(session_id, current_user.user_id, access_level="owner")
     if not await ConversationService.delete_conversation(session_id):
         raise ApiError(404, ErrorCode.AGENT_LAB_SESSION_NOT_FOUND, "Agent Lab session not found")
 
@@ -2984,7 +2726,7 @@ async def get_agent_lab_session(
     session_id: str = Path(..., description="Agent Lab session conversation ID"),
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> AgentLabSession:
-    conversation = await _require_agent_lab_session(session_id, current_user.user_id)
+    conversation = await require_agent_lab_session(session_id, current_user.user_id)
     return await _agent_lab_session_response(
         conversation, available_agent_ids=await agent_lab_sessions.available_agent_lab_agent_ids()
     )
@@ -2999,16 +2741,17 @@ async def update_agent_lab_candidate_overrides(
     http_request: Request,
     session_id: str = Path(..., description="Agent Lab session conversation ID"),
     candidate_id: str = Path(..., description="Agent Lab candidate ID"),
-    current_user: AuthenticatedPrincipal = _CANDIDATE_ADMIN,
+    current_user: AuthenticatedPrincipal = _CANDIDATE_EDITOR,
 ) -> AgentLabSession:
     current_user = await get_execution_principal(http_request, current_user)
-    conversation = await _require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
+    conversation = await require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
     available_agent_ids = await agent_lab_sessions.require_writable_agent_lab_session(conversation)
     payload = agent_lab_sessions.agent_lab_payload(conversation)
     updated_candidates: list[AgentLabStoredCandidate] = []
     matched_candidate = False
     for candidate in agent_lab_sessions.stored_candidates(conversation, payload=payload):
         if candidate.id == candidate_id:
+            await load_configurable_agent_config(candidate.agent_id, current_user)
             runtime_overrides = request.runtime_overrides
             if runtime_overrides is not None:
                 llm_override_values = {
@@ -3053,7 +2796,7 @@ async def list_agent_lab_messages(
     current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
     before_seq: Annotated[int, Query(ge=1)],
 ) -> AgentLabMessagePage:
-    conversation = await _require_agent_lab_session(session_id, current_user.user_id)
+    conversation = await require_agent_lab_session(session_id, current_user.user_id)
     candidates = agent_lab_sessions.stored_candidates(conversation)
     messages, cursor = await _session_messages(session_id, candidates, before_seq=before_seq)
     return AgentLabMessagePage(messages=messages, next_before_seq=cursor)
@@ -3070,7 +2813,7 @@ async def create_agent_lab_message(
 ) -> AgentLabCreateMessageResponse | JSONResponse:
     current_user = await get_execution_principal(http_request, current_user)
     with request_lane_publication(background_tasks, current_user, credentials) as request_claims:
-        conversation = await _require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
+        conversation = await require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
         await agent_lab_sessions.require_writable_agent_lab_session(conversation)
         candidates = agent_lab_sessions.stored_candidates(conversation)
 
@@ -3153,7 +2896,7 @@ async def update_agent_lab_message_response(
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> AgentLabUpdateMessageResponse:
     """Mark a response whose message_id still matches the server-stored identity."""
-    conversation = await _require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
+    conversation = await require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
     await agent_lab_sessions.require_writable_agent_lab_session(conversation)
     try:
         response = await write_response(
@@ -3192,7 +2935,7 @@ async def start_agent_lab_message_response(
     """Durably enqueue a saved pending lane without accepting client configuration."""
     current_user = await get_execution_principal(http_request, current_user)
     with request_lane_publication(background_tasks, current_user, credentials) as request_claims:
-        conversation = await _require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
+        conversation = await require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
         await agent_lab_sessions.require_writable_agent_lab_session(conversation)
         try:
             response = await write_response(
@@ -3237,7 +2980,7 @@ async def retry_agent_lab_message_response(
     """Prepare one user-requested retry without dispatching or invoking a model."""
     current_user = await get_execution_principal(http_request, current_user)
     with request_lane_publication(background_tasks, current_user, credentials) as request_claims:
-        conversation = await _require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
+        conversation = await require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
         await agent_lab_sessions.require_writable_agent_lab_session(conversation)
         try:
             response = await write_response(
@@ -3266,5 +3009,5 @@ async def get_recommendation_receipts(
     before_seq: int | None = Query(default=None, ge=0),
     limit: int = Query(default=20, ge=1, le=50),
 ) -> AgentLabRecommendationHistory:
-    await _require_agent_lab_session(session_id, current_user.user_id, access_level="viewer")
+    await require_agent_lab_session(session_id, current_user.user_id, access_level="viewer")
     return await recommendation_history(session_id, before_seq=before_seq, limit=limit)

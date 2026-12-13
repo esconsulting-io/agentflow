@@ -8,7 +8,7 @@ from fastapi import HTTPException
 import pytest
 from sqlalchemy import delete, event
 
-from app import candidate_config
+from app import agent_lab_promotion, candidate_config
 from app.endpoints import agent_lab
 from framework.database.connection import get_database
 from framework.database.migration_models import (
@@ -315,15 +315,16 @@ async def test_lab_promotion_preserves_source_owned_prompts_and_runtime_resource
                 hidden_artifacts={f"clone_artifact_0_{suffix}"},
             )
         fingerprint = await configuration_fingerprint(source_id, principal.user_id)
-        created = await agent_lab.create_improved_agent(
+        created = await agent_lab_promotion.create_improved_agent(
             source_agent_id=source_id,
             name=f"LabCloneWinner{suffix}",
             description="Validated clone",
             current_user=principal,
+            tested_user_id=principal.user_id,
             effective_config=None,
             runtime_overrides={} if evaluated else tested_runtime,
             tested_runtime=tested_runtime if evaluated else None,
-            source_config_fingerprint=fingerprint if evaluated else None,
+            source_config_fingerprint=fingerprint,
             runtime_defaults=None,
             creation_metadata={},
         )

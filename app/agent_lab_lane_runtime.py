@@ -252,6 +252,12 @@ async def process_agent_lab_lane_job(
                     raise ValueError(
                         "Lab configuration changed after dispatch was accepted. Use Retry to run the new configuration."
                     )
+                current_source = await agent_lab_sessions.dispatched_source_fingerprints(parent, [candidate.agent_id])
+                if current_source[candidate.agent_id] != response.source_config_fingerprint:
+                    raise ValueError(
+                        "The candidate agent changed after dispatch was accepted. Use Retry to run its current "
+                        "configuration."
+                    )
                 runs = await ConversationService.list_runs(
                     candidate.conversation_id, message_id=response.message_id, limit=1
                 )

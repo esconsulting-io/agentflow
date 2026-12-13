@@ -43,6 +43,12 @@ class AgentLabProposalUpdateRequest(BaseModel):
     revision: int = Field(ge=0)
 
 
+class AgentLabProposalApprovalRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    revision: int = Field(ge=0, description="The proposal revision the caller reviewed.")
+
+
 class AgentLabPromotionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

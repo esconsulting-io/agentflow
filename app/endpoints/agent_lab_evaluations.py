@@ -8,18 +8,20 @@ from fastapi import APIRouter, Depends, Header
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, ValidationError, field_validator, model_validator
 from starlette.requests import Request
 
-from app import agent_lab_sessions
+from app import agent_lab_promotion as promotion, agent_lab_sessions
 from app.api_errors import ApiError
-from app.authorization import TENANT_ADMIN, authorize
+from app.authorization import AGENT_AUTHOR, authorize
 from app.candidate_config import candidate_execution, load_candidate_resolution_context, resolve_candidate_overrides
 from app.candidate_setup import require_saveable_candidate
 from app.endpoints import agent_lab as lab, evals
+from app.endpoints.agent_assignment_routes import load_configurable_agent_config
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.shared import AgentRuntimeOverrides
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.database.base import AGENT_TEXT_PART_TYPE, is_user_visible_part
 from framework.database.connection import get_database
 from framework.error_codes import ErrorCode
+from framework.evals.candidate_verdicts import latest_judged_attempt
 from framework.evals.datasets import EvaluationQuestionInput
 from framework.evals.judge_contract import EvaluationJudgeContract
 from framework.evals.run_requests import EvaluationJudgeCreateRequest
@@ -35,6 +37,7 @@ from framework.services.conversation_trace_service import get_conversation_trace
 from framework.services.evaluation_config_integrity import configuration_fingerprint, require_configuration_fingerprint
 from framework.services.evaluation_run_service import EvaluationModelConfig, EvaluationRunService
 from framework.services.llm_parameter_receipts import get_parameters, response_format_digest
+from framework.utils.invariants import present
 
 router = APIRouter(tags=["Agent Lab evaluations"])
 
@@ -171,8 +174,8 @@ async def improve_evaluation_in_lab(
     current_user: Annotated[
         AuthenticatedPrincipal,
         authorize(
-            TENANT_ADMIN,
-            detail="Tenant admin permission required to improve in Lab",
+            AGENT_AUTHOR,
+            detail="A signed-in user is required to improve in Lab",
             principal=Depends(get_current_principal),
         ),
     ],
@@ -237,8 +240,8 @@ async def improve_evaluation_in_lab(
         raise ApiError(
             409, ErrorCode.AGENT_LAB_BASELINE_JUDGE_REQUEST_UNAVAILABLE, "The original judge request is unavailable"
         )
-    saved_configuration = getattr(run, "agent_configuration", None)
-    saved_response_format = (attempt.request_overrides or {}).get("response_format")
+    saved_configuration = run.agent_configuration
+    saved_response_format = request_settings(attempt.request_overrides).get("response_format")
     if saved_response_format is None and saved_configuration is not None:
         definition = EvaluationAgentConfiguration.model_validate(saved_configuration).definition
         saved_agent = next((row for row in definition["agents"] if row["id"] == attempt.agent_id), None)
@@ -247,7 +250,7 @@ async def improve_evaluation_in_lab(
     runtime = {
         **{
             key: value
-            for key, value in (attempt.request_overrides or {}).items()
+            for key, value in request_settings(attempt.request_overrides).items()
             if key in AgentRuntimeOverrides.model_fields
         },
         **await _snapshot_parameters(
@@ -335,15 +338,16 @@ async def evaluate_lab_configurations(
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=128)],
     current_user: Annotated[
         AuthenticatedPrincipal,
+        # The session's source agent must also be the caller's own, or the caller an admin.
         authorize(
-            TENANT_ADMIN,
-            detail="Tenant admin permission required to evaluate Lab configurations",
+            AGENT_AUTHOR,
+            detail="A signed-in user is required to evaluate Lab configurations",
             principal=Depends(get_current_principal),
         ),
     ],
 ) -> evals.EvaluationRunResponse:
     principal = await get_execution_principal(http_request, current_user)
-    conversation = await lab._require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
+    conversation = await lab.require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
     await agent_lab_sessions.require_writable_agent_lab_session(conversation)
     payload = agent_lab_sessions.agent_lab_payload(conversation)
     if "evaluation_source" not in payload:
@@ -351,8 +355,10 @@ async def evaluate_lab_configurations(
             409, ErrorCode.AGENT_LAB_EVALUATION_ORIGIN_REQUIRED, "This Lab session did not originate from an evaluation"
         )
     source = EvaluationLabSource.model_validate(payload["evaluation_source"])
+    source_agent_id = payload["source_seed"]["source_agent_id"]
+    await load_configurable_agent_config(source_agent_id, current_user)
     await agent_lab_sessions.require_source_unchanged(
-        source, payload["source_seed"]["source_agent_id"], current_user.user_id
+        source, source_agent_id, present(conversation.owner_user_id, "an Agent Lab session belongs to its creator")
     )
     original = await evals.require_tenant_evaluation_run(source.run_id, current_user)
     candidates = {c.id: c for c in agent_lab_sessions.stored_candidates(conversation)}
@@ -492,7 +498,7 @@ async def evaluate_lab_configurations(
         source_config_fingerprint=source.source_config_fingerprint,
         trials_per_question=request.trials_per_question,
     )
-    saved_configuration = getattr(original, "agent_configuration", None)
+    saved_configuration = original.agent_configuration
     if saved_configuration is not None:
         saved = EvaluationAgentConfiguration.model_validate(saved_configuration)
         saved_configuration = saved.model_copy(
@@ -570,21 +576,17 @@ async def _selected_configuration(
         )
     selected = None
     for question in run.questions:
-        attempt = max(
-            (a for a in question.candidate_attempts if a.candidate_position == position),
-            key=lambda a: a.attempt_number,
-            default=None,
-        )
+        attempt, judge = latest_judged_attempt(question, position)
         if attempt is None or attempt.status != "completed" or attempt.request_overrides != expected_overrides:
             raise ApiError(
                 409,
                 ErrorCode.AGENT_LAB_VALIDATION_INCOMPLETE,
                 "The selected configuration changed or did not complete its question-set check",
             )
-        judge = max(attempt.judge_attempts, key=lambda j: j.attempt_number, default=None)
         if judge is None or judge.status != "completed" or judge.verdict is None:
             raise ApiError(409, ErrorCode.AGENT_LAB_VALIDATION_INCOMPLETE, "Every selected answer must have a verdict")
-        signature = (attempt.model_id, attempt.reasoning, attempt.request_overrides)
+        model_id = present(attempt.model_id, "a Lab validation attempt runs an explicit model")
+        signature = (model_id, attempt.reasoning, expected_overrides)
         if selected is not None and selected != signature:
             raise ApiError(
                 409,
@@ -624,11 +626,7 @@ def _require_paired_improvement(
     for question in run.questions:
         verdicts = []
         for slot in (position, baseline_position):
-            attempt = max(
-                (attempt for attempt in question.candidate_attempts if attempt.candidate_position == slot),
-                key=lambda attempt: attempt.attempt_number,
-                default=None,
-            )
+            attempt, judge = latest_judged_attempt(question, slot)
             if attempt is None or attempt.status != "completed":
                 raise ApiError(
                     409,
@@ -645,7 +643,6 @@ def _require_paired_improvement(
                     ErrorCode.AGENT_LAB_PAIRED_BASELINE_MISMATCH,
                     "The paired baseline does not match the preserved source configuration",
                 )
-            judge = max(attempt.judge_attempts, key=lambda judge: judge.attempt_number, default=None)
             if judge is None or judge.status != "completed" or judge.verdict is None:
                 raise ApiError(
                     409,
@@ -690,6 +687,7 @@ def _require_paired_improvement(
 
 class ValidatedLabWinner(NamedTuple):
     runtime: AgentRuntimeOverrides
+    overrides: dict[str, Any]
     run: Any
     candidate_position: int
     baseline_position: int
@@ -710,13 +708,23 @@ async def require_evaluated_lab_winner(
     candidate = next((c for c in agent_lab_sessions.stored_candidates(conversation) if c.id == candidate_id), None)
     if candidate is None:
         raise ApiError(404, ErrorCode.AGENT_LAB_CANDIDATE_NOT_FOUND, "Agent Lab candidate not found")
-    await agent_lab_sessions.require_source_unchanged(source, candidate.agent_id, conversation.owner_user_id)
+    await agent_lab_sessions.require_source_unchanged(
+        source, candidate.agent_id, present(conversation.owner_user_id, "an Agent Lab session belongs to its creator")
+    )
     model, reasoning, overrides = _execution_config(source, response)
     explicit_selection = evaluation_run_id is not None
     if evaluation_run_id is None:
         references = await EvaluationRunService.list_lab_evaluations(session_id=conversation.id)
         reference = next(
-            (r for r in reversed(references) if r.scope == "question_set" and candidate_id in r.candidate_ids), None
+            (
+                r
+                for r in reversed(references)
+                if r.scope == "question_set"
+                and r.validation_question_set_ids is not None
+                and r.status == "completed"
+                and candidate_id in r.candidate_ids
+            ),
+            None,
         )
         if reference is None:
             raise ApiError(
@@ -730,6 +738,12 @@ async def require_evaluated_lab_winner(
     if run is None or run.status != "completed":
         raise ApiError(409, ErrorCode.AGENT_LAB_VALIDATION_INCOMPLETE, "Question-set validation has not completed")
     original = cast(Any, await EvaluationRunService.get_run(run_id=source.run_id))
+    if original is None:
+        raise ApiError(
+            409,
+            ErrorCode.AGENT_LAB_VALIDATION_COVERAGE_INCOMPLETE,
+            "Validation must cover the full original question set under the original judge settings",
+        )
     if not run.source_evaluation:
         raise ApiError(
             409, ErrorCode.AGENT_LAB_VALIDATION_PROVENANCE_MISSING, "Question-set check has no Lab provenance"
@@ -741,39 +755,18 @@ async def require_evaluated_lab_winner(
             ErrorCode.AGENT_LAB_HELD_OUT_VALIDATION_REQUIRED,
             "Validate on held-out question sets before promoting an improved agent",
         )
-    if original is not None:
-        original_questions = {tuple(turn["question"] for turn in question.turns) for question in original.questions}
-        if any(tuple(turn["question"] for turn in question.turns) in original_questions for question in run.questions):
-            raise ApiError(
-                409,
-                ErrorCode.AGENT_LAB_HELD_OUT_VALIDATION_REQUIRED,
-                "Validation questions must be held out from the original evaluation",
-            )
-
-    def question_settings(question: Any) -> tuple[Any, ...]:
-        return (
-            question.turns,
-            question.scenario_id,
-            question.eval_environment,
-            question.tool_mocks,
-            question.tool_effects_mode,
+    original_questions = {tuple(turn["question"] for turn in question.turns) for question in original.questions}
+    if any(tuple(turn["question"] for turn in question.turns) in original_questions for question in run.questions):
+        raise ApiError(
+            409,
+            ErrorCode.AGENT_LAB_HELD_OUT_VALIDATION_REQUIRED,
+            "Validation questions must be held out from the original evaluation",
         )
-
     if (
-        original is None
-        or link.run_id != source.run_id
+        link.run_id != source.run_id
         or link.attempt_id != source.attempt_id
-        or (
-            link.validation_question_set_ids is None
-            and [question_settings(q) for q in run.questions] != [question_settings(q) for q in original.questions]
-        )
-        or (
-            link.validation_question_set_ids is not None
-            and (
-                run.question_set_ids != link.validation_question_set_ids
-                or bool(set(link.validation_question_set_ids) & set(original.question_set_ids))
-            )
-        )
+        or run.question_set_ids != link.validation_question_set_ids
+        or bool(set(link.validation_question_set_ids) & set(original.question_set_ids))
         or run.judge_model_id != source.judge_model_id
         or run.judge_reasoning != source.judge_reasoning.model_dump(mode="json")
         or run.judge_request_overrides != {"max_tokens": source.judge_max_tokens}
@@ -798,7 +791,8 @@ async def require_evaluated_lab_winner(
         )
     evals.require_recorded_model_in_catalog(selected_model)
     return ValidatedLabWinner(
-        lab._evaluated_agent_runtime(selected_model, selected_reasoning, selected_overrides),
+        promotion.evaluated_agent_runtime(selected_model, selected_reasoning, selected_overrides),
+        selected_overrides,
         run,
         cast(int, candidate_position),
         cast(int, link.baseline_candidate_position),

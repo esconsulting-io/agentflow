@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Discriminator, Field, Tag, TypeAdapt
 from framework.evals.datasets import QuestionTurn
 from framework.evals.judge_contract import EvaluationJudgeContract
 from framework.evals.regression import ProductScoringReceipt
+from framework.evals.run_status import EvaluationRunStatus
 from framework.llm.reasoning import ReasoningConfig
 
 
@@ -49,6 +50,7 @@ class EvaluationLabRunReference(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     run_id: str
+    status: EvaluationRunStatus
     scope: Literal["attempt", "question_set"]
     candidate_ids: list[str]
     validation_question_set_ids: list[str] | None = None

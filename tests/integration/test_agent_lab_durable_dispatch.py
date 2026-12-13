@@ -423,6 +423,7 @@ async def test_shared_editor_approval_atomically_queues_with_parent_ownership(ch
     )
     seeded = await ConversationService.get_conversation(saved.id)
     valid_payload = seeded.metadata["agent_lab"]
+    approval = agent_lab.AgentLabProposalApprovalRequest(revision=0)
     for retained_seed in ("absent", None, {}):
         invalid_payload = {**valid_payload}
         if retained_seed == "absent":
@@ -433,12 +434,17 @@ async def test_shared_editor_approval_atomically_queues_with_parent_ownership(ch
             expected_error = "The retained source response is invalid; create a new seeded Lab session"
         await ConversationService.update_conversation(saved.id, metadata={"agent_lab": invalid_payload})
         with pytest.raises(agent_lab.HTTPException) as invalid:
-            await agent_lab.approve_agent_lab_recommendation(None, saved.id, "proposal", editor)
+            await agent_lab.approve_agent_lab_recommendation(None, approval, saved.id, "proposal", editor)
         assert invalid.value.status_code == 409 and invalid.value.detail == expected_error
         retained = await ConversationService.get_conversation(saved.id)
         assert len(retained.metadata["agent_lab"]["candidates"]) == 1
         assert retained.metadata["agent_lab"]["auto"]["proposals"][0]["status"] == "recommended"
     await ConversationService.update_conversation(saved.id, metadata={"agent_lab": valid_payload})
+    with pytest.raises(agent_lab.HTTPException) as stale:
+        await agent_lab.approve_agent_lab_recommendation(
+            None, agent_lab.AgentLabProposalApprovalRequest(revision=1), saved.id, "proposal", editor
+        )
+    assert stale.value.status_code == 409 and stale.value.detail == "This recommendation changed; reload and try again"
     real_create = job_store.create_job_in_session
 
     async def fail_after_job(*args, **kwargs):
@@ -448,7 +454,7 @@ async def test_shared_editor_approval_atomically_queues_with_parent_ownership(ch
     with monkeypatch.context() as patch:
         patch.setattr(job_store, "create_job_in_session", fail_after_job)
         with pytest.raises(RuntimeError, match="Approval queue fixture failure"):
-            await agent_lab.approve_agent_lab_recommendation(None, saved.id, "proposal", editor)
+            await agent_lab.approve_agent_lab_recommendation(None, approval, saved.id, "proposal", editor)
     current = await agent_lab.get_agent_lab_session(saved.id, owner)
     assert len(current.candidates) == 1
     assert len(current.messages[0].responses) == 1
@@ -468,7 +474,10 @@ async def test_shared_editor_approval_atomically_queues_with_parent_ownership(ch
     with monkeypatch.context() as patch:
         patch.setattr(ConversationService, "commit_agent_lab_recommendation_approval", simultaneous_approval)
         approved, duplicate = await asyncio.gather(
-            *[agent_lab.approve_agent_lab_recommendation(None, saved.id, "proposal", editor) for _ in range(2)]
+            *[
+                agent_lab.approve_agent_lab_recommendation(None, approval, saved.id, "proposal", editor)
+                for _ in range(2)
+            ]
         )
     assert len(approved.candidates) == len(duplicate.candidates) == 2
     child = approved.candidates[1]

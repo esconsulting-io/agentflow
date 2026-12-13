@@ -38,6 +38,17 @@ def latest_slot_attempts(
     return slots
 
 
+def latest_judged_attempt(
+    question: EvaluationQuestion, candidate_position: int
+) -> tuple[EvaluationCandidateAttempt | None, EvaluationJudgeAttempt | None]:
+    """The candidate's latest attempt at ``question`` and that attempt's latest judge attempt."""
+    attempts = [attempt for attempt in question.candidate_attempts if attempt.candidate_position == candidate_position]
+    attempt = max(attempts, key=lambda item: item.attempt_number, default=None)
+    if attempt is None:
+        return None, None
+    return attempt, max(attempt.judge_attempts, key=lambda item: item.attempt_number, default=None)
+
+
 def candidate_slot_verdicts(
     run: EvaluationRun, candidate_position: int
 ) -> list[tuple[EvaluationQuestion, Literal["pass", "fail"] | None]]:

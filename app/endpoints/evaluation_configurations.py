@@ -10,10 +10,12 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Path
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
 from starlette.requests import Request
 
+from app import agent_lab_promotion as promotion
 from app.api_errors import ApiError, legacy_detail_message
-from app.authorization import HUMAN_USER, TENANT_ADMIN, authorize
+from app.authorization import AGENT_AUTHOR, HUMAN_USER, authorize
 from app.candidate_setup import require_saveable_candidate
 from app.endpoints import agent_lab as lab, evals
+from app.endpoints.agent_assignment_routes import load_configurable_agent_config
 from app.endpoints.execution_principal import get_execution_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.artifacts.json_contract import sorted_json_sha256
@@ -189,14 +191,15 @@ async def adopt_run_candidate(
     """Create a new agent from a completed run candidate, carrying its model, runtime and resource overrides."""
     attempt, configuration = await check_run_candidate_adoption(run_id, candidate_position, principal=principal)
     overrides = request_settings(attempt.request_overrides)
-    runtime = lab._evaluated_agent_runtime(
+    runtime = promotion.evaluated_agent_runtime(
         attempt.model_id, ReasoningConfig.model_validate(attempt.reasoning), overrides
     )
-    return await lab.create_improved_agent(
+    return await promotion.create_improved_agent(
         source_agent_id=attempt.agent_id,
         name=name,
         description=description,
         current_user=principal,
+        tested_user_id=principal.user_id,
         effective_config=candidate_resource_overrides(overrides),
         runtime_overrides={},
         tested_runtime={**overrides, **runtime.model_dump(mode="json", exclude_none=True)},
@@ -214,9 +217,11 @@ async def check_run_candidate_apply(
 
     The candidate must exist with a recorded configuration, nothing a person can edit on the agent may have
     changed since the run captured it (a deploy's own definitions may), and the agent must still be at
-    ``expected_revision``. Scores are not checked: the human who approves the apply decides from them.
+    ``expected_revision``, and ``principal`` must be the agent's creator or an admin. Scores are not checked: the
+    human who approves the apply decides from them.
     """
     _, attempts, configuration = await _run_candidate(run_id, candidate_position, principal)
+    await load_configurable_agent_config(attempts[0].agent_id, principal)
     require_saveable_candidate(attempts[0].request_overrides)
     await _require_unchanged_agent(attempts[0].agent_id, configuration, expected_revision, principal)
 
@@ -317,7 +322,7 @@ async def _source_change_replay(
         replay = await source_change_replay(agent_id, request_id, request_sha256, principal)
     except SourceChangeConflict as exc:
         raise ApiError(409, ErrorCode.SOURCE_CHANGE_REQUEST_REUSED, str(exc)) from exc
-    return await lab._source_change_result(replay, principal) if replay is not None else None
+    return await promotion.source_change_result(replay, principal) if replay is not None else None
 
 
 async def _pins_model(agent_id: str, model_id: str, principal: AuthenticatedPrincipal) -> bool:
@@ -359,16 +364,17 @@ async def _apply_run_candidate(
     )
     overrides = request_settings(attempt.request_overrides)
     evals.require_recorded_model_in_catalog(attempt.model_id)
-    runtime = lab._evaluated_agent_runtime(
+    runtime = promotion.evaluated_agent_runtime(
         attempt.model_id, ReasoningConfig.model_validate(attempt.reasoning), overrides
     ).model_dump(mode="json", exclude_none=True)
     if not await _pins_model(attempt.agent_id, attempt.model_id, principal):
         runtime.pop("model")
-    return await lab.create_improved_agent(
+    return await promotion.create_improved_agent(
         source_agent_id=attempt.agent_id,
         name=None,
         description=None,
         current_user=principal,
+        tested_user_id=principal.user_id,
         effective_config=candidate_resource_overrides(overrides),
         runtime_overrides={},
         tested_runtime={**overrides, **runtime},
@@ -398,8 +404,8 @@ async def adopt_evaluation_configuration(
     current_user: Annotated[
         AuthenticatedPrincipal,
         authorize(
-            TENANT_ADMIN,
-            detail="Tenant admin permission required to create an agent.",
+            AGENT_AUTHOR,
+            detail="A signed-in user is required to create agents.",
             principal=Depends(get_current_principal),
         ),
     ],
@@ -427,9 +433,10 @@ async def apply_evaluation_configuration(
     candidate_position: Annotated[int, Path(ge=0)],
     current_user: Annotated[
         AuthenticatedPrincipal,
+        # The run's agent must also be the caller's own, or the caller an admin.
         authorize(
-            TENANT_ADMIN,
-            detail="Tenant admin permission required to change the source agent.",
+            AGENT_AUTHOR,
+            detail="A signed-in user is required to change the source agent.",
             principal=Depends(get_current_principal),
         ),
     ],

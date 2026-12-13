@@ -1,9 +1,10 @@
 """Stored Agent Lab candidate records and the write-access policy shared by application entry points."""
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api_errors import ApiError
 from app.endpoints.shared import AgentRuntimeOverrides, RecordedAgentRuntimeOverrides
@@ -23,6 +24,7 @@ from framework.services.agent_lab_reads import list_available_agent_lab_agent_id
 from framework.services.conversation_service import ConversationService
 from framework.services.evaluation_config_integrity import (
     EvaluationConfigurationConflict,
+    configuration_fingerprint,
     require_configuration_fingerprint,
 )
 from framework.utils.invariants import present
@@ -74,6 +76,11 @@ class AgentLabStoredMessageResponse(BaseModel):
     effective_config: CandidateConfigOverrides | None = None
     recommended: bool = False
     recommended_reason: str | None = Field(default=None, max_length=2000)
+    source_config_fingerprint: str | None = Field(
+        default=None,
+        pattern=r"^[0-9a-f]{64}$",
+        description="The candidate agent's configuration, as the session owner sees it, when this lane was dispatched.",
+    )
 
 
 def agent_lab_payload(conversation: ConversationData) -> JsonObject:
@@ -171,6 +178,20 @@ async def require_writable_agent_lab_conversation(conversation: ConversationData
     if parent is None or not is_agent_lab_session_conversation(parent):
         raise ApiError(409, ErrorCode.CONFLICT, f"Agent Lab experiment '{experiment_id}' is no longer available")
     await require_writable_agent_lab_session(parent)
+
+
+async def dispatched_source_fingerprints(
+    conversation: ConversationData, agent_ids: Iterable[str], *, session: AsyncSession | None = None
+) -> dict[str, str]:
+    """Each candidate agent's configuration fingerprint, under the session owner, for the lanes being dispatched."""
+    owner_user_id = present(conversation.owner_user_id, "an Agent Lab session belongs to its creator")
+    fingerprints = {}
+    for agent_id in dict.fromkeys(agent_ids):
+        try:
+            fingerprints[agent_id] = await configuration_fingerprint(agent_id, owner_user_id, session=session)
+        except EvaluationConfigurationConflict as exc:
+            raise ApiError(409, ErrorCode.AGENT_LAB_DISPATCH_CONFLICT, str(exc)) from exc
+    return fingerprints
 
 
 async def require_source_unchanged(source: EvaluationLabSource, agent_id: str, user_id: str) -> None:

@@ -8,12 +8,11 @@ from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
 
 from app import agent_lab_sessions
 from app.api_errors import ApiError
-from app.authorization import TENANT_ADMIN, authorize
+from app.authorization import AGENT_AUTHOR, authorize
 from app.endpoints import agent_lab as lab, evals
-from app.endpoints.agent_assignment_routes import load_assignment_agent
+from app.endpoints.agent_assignment_routes import load_configurable_agent_config
 from app.endpoints.agent_lab_evaluations import LabEvaluationRequest
 from app.endpoints.execution_principal import get_execution_principal
-from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.database.base import ConversationData
 from framework.database.connection import get_database
@@ -77,9 +76,7 @@ class SavedAgentEvaluationResult(BaseModel):
 async def _target(
     session_id: str, agent_id: str, user: AuthenticatedPrincipal, *, write: bool, source_change_id: str | None = None
 ) -> tuple[AgentConfig, str, dict[str, Any], AgentLabPromotionEvidence, ConversationData]:
-    parent = await lab._require_agent_lab_session(
-        session_id, user.user_id, access_level="editor" if write else "viewer"
-    )
+    parent = await lab.require_agent_lab_session(session_id, user.user_id, access_level="editor" if write else "viewer")
     if write and source_change_id is None:
         await agent_lab_sessions.require_writable_agent_lab_session(parent)
     db = await get_database()
@@ -87,8 +84,7 @@ async def _target(
     if agent is None or not agent.is_active or agent.metadata is None:
         raise ApiError(404, ErrorCode.AGENT_NOT_FOUND, "Promoted agent not found")
     if source_change_id is not None:
-        await require_tenant_admin_principal(user, detail="Tenant admin permission required to inspect source checks")
-        await load_assignment_agent(agent_id, user)
+        await load_configurable_agent_config(agent_id, user)
         try:
             change = await get_source_change(agent_id, source_change_id, user)
         except PermissionError as exc:
@@ -179,8 +175,8 @@ def _result(
         result.comparison, result.reason = "incomparable", str(exc)
         return result
     except ValueError:
-        result.comparison = "incomparable"
-        result.reason = "The saved-agent scoring evidence is incomplete or invalid"
+        # A receipt validation error can quote private stored values, so its text is not shown.
+        result.comparison, result.reason = "incomparable", "The saved-agent scoring evidence is incomplete or invalid"
         return result
     result.comparison = "measured"
     result.saved_agent_passed = sum(q.verdict == "pass" for q in after.questions)
@@ -230,8 +226,8 @@ async def evaluate_saved_agent(
     current_user: Annotated[
         AuthenticatedPrincipal,
         authorize(
-            TENANT_ADMIN,
-            detail="Tenant admin permission required to evaluate a saved agent",
+            AGENT_AUTHOR,
+            detail="A signed-in user is required to evaluate a saved agent",
             principal=Depends(get_current_principal),
         ),
     ],

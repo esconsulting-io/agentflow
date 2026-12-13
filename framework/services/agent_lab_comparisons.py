@@ -24,12 +24,14 @@ from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.litellm_service import get_llm_service
 from framework.llm.reasoning import background_reasoning_for_model
 from framework.llm.response_formats import strict_json_schema
+from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_lab_comparisons import (
     AgentLabComparisonReceipt,
     AgentLabComparisonSide,
     AgentLabComparisonVerdict,
 )
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
+from framework.security.redaction import redact_text
 from framework.services.agent_lab_recommendations import _response_text
 from framework.services.conversation_service import ConversationService
 from framework.services.tenant_llm_service import resolve_tenant_model
@@ -141,29 +143,34 @@ async def read_receipt(session_id: str, receipt_id: str) -> AgentLabComparisonRe
     return receipt
 
 
+COMPARISON_PAGE_SIZE = 100
+
+
 async def list_receipts(
-    session_id: str, *, session: "AsyncSession | None" = None
-) -> tuple[list[AgentLabComparisonReceipt], bool]:
-    """Project receipts without loading the retained answer evidence on list reads."""
+    session_id: str, *, before_seq: int | None = None, session: "AsyncSession | None" = None
+) -> tuple[list[AgentLabComparisonReceipt], int | None]:
+    """One newest-first page of receipts recorded before ``before_seq``, and the cursor of the next older page.
+
+    Lists project receipts without loading the retained answer evidence.
+    """
     db = await get_database()
-    async with session_scope(db, session) as read_session:
-        payloads = (
-            (
-                await read_session.execute(
-                    select(cast(ConversationPart.content, JSONB)["receipt"])
-                    .where(
-                        ConversationPart.conversation_id == session_id,
-                        ConversationPart.part_type == "system_event",
-                        ConversationPart.extra_metadata.contains({"agent_lab_event": COMPARISON_EVENT}),
-                    )
-                    .order_by(ConversationPart.seq.desc())
-                    .limit(101)
-                )
-            )
-            .scalars()
-            .all()
+    query = (
+        select(ConversationPart.seq, cast(ConversationPart.content, JSONB)["receipt"])
+        .where(
+            ConversationPart.conversation_id == session_id,
+            ConversationPart.part_type == "system_event",
+            ConversationPart.extra_metadata.contains({"agent_lab_event": COMPARISON_EVENT}),
         )
-    return [AgentLabComparisonReceipt.model_validate(value) for value in payloads[:100]], len(payloads) > 100
+        .order_by(ConversationPart.seq.desc())
+        .limit(COMPARISON_PAGE_SIZE + 1)
+    )
+    if before_seq is not None:
+        query = query.where(ConversationPart.seq < before_seq)
+    async with session_scope(db, session) as read_session:
+        rows = (await read_session.execute(query)).all()
+    page = rows[:COMPARISON_PAGE_SIZE]
+    next_before_seq = page[-1][0] if len(rows) > COMPARISON_PAGE_SIZE else None
+    return [AgentLabComparisonReceipt.model_validate(receipt) for _, receipt in page], next_before_seq
 
 
 async def _save(
@@ -368,6 +375,16 @@ async def compare_answers(
         await _save(receipt, evidence)
         return receipt
     except (Exception, asyncio.CancelledError) as exc:
+        get_logger().warning(
+            "Agent Lab answer comparison did not complete",
+            event="agent_lab.comparison.failed",
+            data={
+                "session_id": evidence.session_id,
+                "receipt_id": receipt_id,
+                "error_type": type(exc).__name__,
+                "error": redact_text(str(exc), max_chars=512),
+            },
+        )
         if receipt is not None:
             receipt.status, receipt.outcome, receipt.winner_candidate_id = "failed", "failed", None
             receipt.reason = "Comparison did not complete; no automated recommendation was made"

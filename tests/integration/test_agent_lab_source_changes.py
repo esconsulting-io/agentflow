@@ -75,6 +75,8 @@ async def test_reviewed_source_apply_compares_and_rolls_back_one_version_with_re
         tenant_name=processing_tenant,
         token_scopes=("agentflow:admin",),
     )
+    # The agent's creator acting as a member applies and rolls back; admin rights are not required.
+    member_owner = authenticated_principal_fixture(user_id=user.user_id, tenant_name=processing_tenant)
     actor = [user]
     reasoning = ReasoningConfig(mode="effort", effort="low")
     source = await AgentConfigurationService.create_agent(
@@ -310,6 +312,7 @@ async def test_reviewed_source_apply_compares_and_rolls_back_one_version_with_re
             guardrail_ids=[],
             clone_source_agent_id=source.id,
             clone_source_definition=copy_source.definition,
+            clone_source_user_id=user.user_id,
             block_ids=(
                 await (await lab.get_prompt_config_service()).get_effective_prompt_config(
                     agent_id=source.id, user_id=user.user_id
@@ -318,6 +321,8 @@ async def test_reviewed_source_apply_compares_and_rolls_back_one_version_with_re
         )
         assert not ({"agent_lab_origin", "evaluation_origin", "initial_configuration"} & set(copied.metadata))
         assert (await client.get(f"/api/v1/catalog/agent/{copied.id}/origin")).json()["authoring_reference"] is None
+        # Catalog origin reads above are admin-only; the creator applies and rolls back as a member.
+        actor[0] = member_owner
         # An audit failure must abort the same definition/history/receipt transaction.
         audit = source_changes.record_catalog_mutation
         monkeypatch.setattr(
@@ -383,16 +388,14 @@ async def test_reviewed_source_apply_compares_and_rolls_back_one_version_with_re
         assert (
             await client.post(path, json={**body, "expected_source_revision": source.revision + 1})
         ).status_code == 409
-        rollback = {
-            "request_id": str(uuid4()),
-            "expected_revision": receipt["after_revision"],
-            "expected_fingerprint": receipt["after_fingerprint"],
-        }
-        # Revocation is evaluated against the current principal, including retained private content.
-        actor[0] = authenticated_principal_fixture(user_id=user.user_id, tenant_name=processing_tenant)
+        rollback = {"request_id": str(uuid4()), "expected_revision": receipt["after_revision"]}
+        # A member who did not create the agent cannot read or roll back its source change.
+        actor[0] = authenticated_principal_fixture(
+            user_id=canonical_test_user_id("source-change-other-member"), tenant_name=processing_tenant
+        )
         assert (await client.get(compare)).status_code == 403
         assert (await client.post(compare + "/rollback", json=rollback)).status_code == 403
-        actor[0] = user
+        actor[0] = member_owner
         # A post-update check is explicit, binds this exact receipt/source, and retains the validated questions.
         check_path = f"/api/v1/agent-lab/sessions/{session.id}/created-agents/{source.id}/evaluation"
         query = {"source_change_id": receipt["id"]}

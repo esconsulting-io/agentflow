@@ -8,10 +8,10 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pydantic.json_schema import SkipJsonSchema
 
 from app.api_errors import ApiError
-from app.authorization import HUMAN_USER, TENANT_ADMIN, authorize
-from app.endpoints.agent_assignment_routes import load_assignment_agent
+from app.authorization import AGENT_AUTHOR, HUMAN_USER, authorize
+from app.endpoints.agent_assignment_routes import load_configurable_agent_config
 from app.endpoints.execution_principal import get_execution_principal
-from app.endpoints.principal_guards import require_tenant_admin_principal, require_user_principal
+from app.endpoints.principal_guards import require_user_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.agents.configuration_errors import AgentConfigurationConflict
 from framework.error_codes import ErrorCode
@@ -55,19 +55,12 @@ class RollbackSourceChangeRequest(BaseModel):
 
     request_id: UUID
     expected_revision: int = Field(strict=True, ge=1)
-    expected_fingerprint: str | None = Field(
-        default=None,
-        pattern=r"^[0-9a-f]{64}$",
-        description="Accepted for clients that send it and not checked; the revision and retained state decide.",
-    )
 
 
-async def _require(agent_id: str, current_user: AuthenticatedPrincipal):
+async def _require(agent_id: str, current_user: AuthenticatedPrincipal) -> None:
+    """Reviewing a source change is for a user who may change the agent: its creator or an admin."""
     require_user_principal(current_user, detail="Source changes require an explicit user review")
-    await require_tenant_admin_principal(
-        current_user, detail="Tenant admin permission required to review source changes"
-    )
-    return await load_assignment_agent(agent_id, current_user)
+    await load_configurable_agent_config(agent_id, current_user)
 
 
 @router.get("/{agent_id}/lab-source-changes/{change_id}", response_model=SourceChangeComparison)
@@ -104,8 +97,8 @@ async def compare_source_change(agent_id: str, change_id: str, current_user: Cur
             principal=Depends(get_current_principal),
         ),
         authorize(
-            TENANT_ADMIN,
-            detail="Tenant admin permission required to review source changes",
+            AGENT_AUTHOR,
+            detail="A signed-in user is required to roll back source changes",
             principal=Depends(get_current_principal),
         ),
     ],
@@ -122,8 +115,8 @@ async def rollback_source_change_endpoint(
 async def roll_back_change(
     agent_id: str, change_id: str, *, request_id: UUID, expected_revision: int, principal: AuthenticatedPrincipal
 ) -> AgentLabSourceChangeReceipt:
-    """Roll back a source change of an agent ``principal`` may see; failures carry the route's status and code."""
-    await load_assignment_agent(agent_id, principal)
+    """Roll back a source change of an agent ``principal`` may change; failures carry the route's status and code."""
+    await load_configurable_agent_config(agent_id, principal)
     try:
         return await rollback_source_change(
             agent_id=agent_id,

@@ -135,16 +135,15 @@ async def write_response(
                 receipts[candidate_id] = {"previous_message_id": response.message_id, "message_id": next_id}
                 response = response.model_copy(update={"message_id": next_id})
             if response.runtime_overrides is None:
+                recorded = candidate.runtime_overrides
                 response = response.model_copy(
-                    update={
-                        "runtime_overrides": (
-                            candidate.runtime_overrides
-                            if candidate.runtime_overrides is not None
-                            else RecordedAgentRuntimeOverrides()
-                        )
-                    }
+                    update={"runtime_overrides": RecordedAgentRuntimeOverrides() if recorded is None else recorded}
                 )
             if not start or terminal is None:
+                fingerprints = await agent_lab_sessions.dispatched_source_fingerprints(
+                    conversation, [candidate.agent_id], session=session
+                )
+                response = response.model_copy(update={"source_config_fingerprint": fingerprints[candidate.agent_id]})
                 await enqueue_lane_in_session(
                     session,
                     principal=execution_principal,

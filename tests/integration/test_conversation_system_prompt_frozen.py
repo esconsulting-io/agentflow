@@ -24,8 +24,8 @@ from fastapi import HTTPException
 import pytest
 import sqlalchemy as sa
 
-from app import agent_start_service as execution
-from app.endpoints import agent_lab, shared as shared_endpoints
+from app import agent_lab_promotion, agent_start_service as execution
+from app.endpoints import shared as shared_endpoints
 from app.endpoints.shared import BaseAgentRequest
 from framework.agents import shared_registry
 from framework.agents.agent_factory import AgentFactory
@@ -941,11 +941,12 @@ async def test_an_evaluated_candidate_renders_the_system_prompt_its_apply_saves(
         prompt_blocks=overrides.prompt_blocks, prompt_block_removals=overrides.prompt_block_removals
     )
     assert "Answer in haiku." in candidate and candidate != baseline
-    applied = await agent_lab.create_improved_agent(
+    applied = await agent_lab_promotion.create_improved_agent(
         source_agent_id=source.id,
         name=None,
         description=None,
         current_user=conversation.principal,
+        tested_user_id=conversation.principal.user_id,
         effective_config=overrides,
         runtime_overrides={},
         tested_runtime=None,

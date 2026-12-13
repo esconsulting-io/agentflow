@@ -49,6 +49,7 @@ async def test_initial_configuration_is_atomic_excludes_its_receipt_and_is_not_i
         guardrail_ids=[],
         clone_source_agent_id=created.id,
         clone_source_definition=configuration.definition,
+        clone_source_user_id=owner,
         block_ids=next(
             row["block_ids"] for row in configuration.definition["prompt_configs"] if row["agent_id"] == created.id
         ),

@@ -497,6 +497,7 @@ async def test_evaluated_agent_clone_preserves_behavior_without_mutating_source_
                 block_ids=[block_name],
                 clone_source_agent_id=parent_id,
                 clone_source_config_fingerprint=source_fingerprint,
+                clone_source_user_id="clone-test",
             )
         async with db.async_session_factory() as session:
             assert (
@@ -527,6 +528,7 @@ async def test_evaluated_agent_clone_preserves_behavior_without_mutating_source_
             block_ids=[block_name],
             clone_source_agent_id=parent_id,
             clone_source_config_fingerprint=source_fingerprint,
+            clone_source_user_id="clone-test",
         )
         created_id = created.id
         saved = await db.get_agent(created_id)

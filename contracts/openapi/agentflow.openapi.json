@@ -2353,8 +2353,21 @@
       "AgentLabComparisonList": {
         "properties": {
           "has_more": {
+            "description": "Whether an older page exists; equal to next_before_seq being non-null.",
             "title": "Has More",
             "type": "boolean"
+          },
+          "next_before_seq": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Pass as before_seq for the next older page; null on the last.",
+            "title": "Next Before Seq"
           },
           "receipts": {
             "items": {
@@ -2366,6 +2379,7 @@
         },
         "required": [
           "receipts",
+          "next_before_seq",
           "has_more"
         ],
         "title": "AgentLabComparisonList",
@@ -3110,6 +3124,19 @@
               }
             ]
           },
+          "source_config_fingerprint": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The candidate agent's configuration, as the session owner sees it, when this lane was dispatched.",
+            "title": "Source Config Fingerprint"
+          },
           "status": {
             "anyOf": [
               {
@@ -3494,6 +3521,22 @@
           "expected_tradeoffs"
         ],
         "title": "AgentLabProposal",
+        "type": "object"
+      },
+      "AgentLabProposalApprovalRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "description": "The proposal revision the caller reviewed.",
+            "minimum": 0.0,
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision"
+        ],
+        "title": "AgentLabProposalApprovalRequest",
         "type": "object"
       },
       "AgentLabProposalUpdateRequest": {
@@ -4594,6 +4637,19 @@
                 "type": "null"
               }
             ]
+          },
+          "source_config_fingerprint": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The candidate agent's configuration, as the session owner sees it, when this lane was dispatched.",
+            "title": "Source Config Fingerprint"
           }
         },
         "required": [
@@ -23332,6 +23388,17 @@
             ],
             "title": "Source Config Fingerprint"
           },
+          "status": {
+            "enum": [
+              "queued",
+              "running",
+              "completed",
+              "failed",
+              "cancelled"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
           "validation_question_set_ids": {
             "anyOf": [
               {
@@ -23349,6 +23416,7 @@
         },
         "required": [
           "run_id",
+          "status",
           "scope",
           "candidate_ids"
         ],
@@ -44740,19 +44808,6 @@
       "RollbackSourceChangeRequest": {
         "additionalProperties": false,
         "properties": {
-          "expected_fingerprint": {
-            "anyOf": [
-              {
-                "pattern": "^[0-9a-f]{64}$",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Accepted for clients that send it and not checked; the revision and retained state decide.",
-            "title": "Expected Fingerprint"
-          },
           "expected_revision": {
             "minimum": 1.0,
             "title": "Expected Revision",
@@ -64960,6 +65015,7 @@
     },
     "/api/v1/agent-lab/sessions/{session_id}/comparisons": {
       "get": {
+        "description": "List the session's answer comparisons, newest first, one page at a time.\n\nPass the returned ``next_before_seq`` as ``before_seq`` to read the next older page.",
         "operationId": "list_comparisons_api_v1_agent_lab_sessions__session_id__comparisons_get",
         "parameters": [
           {
@@ -64969,6 +65025,23 @@
             "schema": {
               "title": "Session Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "before_seq",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before Seq"
             }
           }
         ],
@@ -66099,6 +66172,7 @@
     },
     "/api/v1/agent-lab/sessions/{session_id}/recommendations/proposals/{proposal_id}/approve": {
       "post": {
+        "description": "Approve a recommended proposal: add it as a new candidate and run it on the seeded prompt.\n\nRequires the source agent's creator or an admin. When the body names the reviewed ``revision``, a proposal that\nchanged since then is refused with 409.",
         "operationId": "approve_agent_lab_recommendation_api_v1_agent_lab_sessions__session_id__recommendations_proposals__proposal_id__approve_post",
         "parameters": [
           {
@@ -66124,6 +66198,24 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/AgentLabProposalApprovalRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The reviewed revision; when sent, a changed proposal is refused.",
+                "title": "Request"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "content": {
@@ -99119,6 +99211,12 @@
     {
       "code": "agent_lab_scoring_contract_changed",
       "description": "The scoring contract changed since validation.",
+      "owner": "agent_lab",
+      "transitional": false
+    },
+    {
+      "code": "agent_lab_seed_forbidden",
+      "description": "Only a signed-in user may seed Agent Lab from a response.",
       "owner": "agent_lab",
       "transitional": false
     },

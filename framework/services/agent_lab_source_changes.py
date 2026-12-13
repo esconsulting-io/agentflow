@@ -17,7 +17,6 @@ from framework.database.prompt_block_history import capture_prompt_block_history
 from framework.identity.authorization import (
     AGENT_CONFIGURATION_DENIED_MESSAGE,
     principal_can_change_owned_resource,
-    principal_is_tenant_admin,
 )
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.models.agent_lab_source_change import (
@@ -61,10 +60,11 @@ class SourceChangeConflict(ValueError):
 
 
 def _require_actor(principal: AuthenticatedPrincipal) -> None:
+    """A user of this tenant reviews every source change; changing an agent also requires the owner rule."""
     if principal.tenant_name != resolved_tenant_name():
         raise PermissionError("Source changes require the authenticated tenant")
-    if principal.principal_kind != "human" or not principal_is_tenant_admin(principal):
-        raise PermissionError("Source changes require a tenant administrator's explicit review")
+    if principal.principal_kind != "human":
+        raise PermissionError("Source changes require a user's explicit review")
 
 
 _VALIDATION_FIELDS = frozenset(
@@ -480,6 +480,7 @@ async def apply_source_change(
     skills: list[str] | None,
     artifacts: list[str] | None,
     principal: AuthenticatedPrincipal,
+    tested_user_id: str,
     role: ExecutionType,
     recorded_definition: JsonObject | None = None,
     session: AsyncSession | None = None,
@@ -491,7 +492,8 @@ async def apply_source_change(
     differ from them; ``None`` keeps an assignment kind unchanged. The before-state retains every assignment, so
     :func:`rollback_source_change` restores them.
     With ``recorded_definition`` (an evaluation run's saved agent definition) the source must match it in everything
-    a person can edit; otherwise its complete configuration must still hash to ``source_fingerprint``.
+    a person can edit; otherwise its complete configuration must still hash to ``source_fingerprint``. The source
+    is read as ``tested_user_id`` sees it, the user whose view of it was tested; ``principal`` is the actor.
     A selection the catalog no longer allows raises ``AgentConfigurationConflict`` from the assignment writer.
 
     A caller that passes ``session`` must hand over a transaction that has run no statement yet (the isolation
@@ -509,7 +511,7 @@ async def apply_source_change(
             await write_session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"))
             # REPEATABLE READ: this first read fixes the snapshot every later read in the transaction sees.
             current = (
-                await write_session.execute(_SOURCE_STATE, {"id": agent_id, "user": principal.user_id})
+                await write_session.execute(_SOURCE_STATE, {"id": agent_id, "user": tested_user_id})
             ).scalar_one()
             assignment_changes = _assignment_changes(
                 current, tool_ids=selected_tools, skill_ids=skills, artifact_ids=artifacts
@@ -529,19 +531,19 @@ async def apply_source_change(
                 raise SourceChangeConflict("The source version changed. Reload it before applying this improvement")
             if recorded_definition is not None:
                 await require_person_editable_configuration(
-                    agent_id, principal.user_id, recorded_definition, session=write_session
+                    agent_id, tested_user_id, recorded_definition, session=write_session
                 )
             else:
                 await require_configuration_fingerprint(
-                    agent_id, principal.user_id, source_fingerprint, session=write_session
+                    agent_id, tested_user_id, source_fingerprint, session=write_session
                 )
-            before, personal = await _state(write_session, agent, principal.user_id, role)
+            before, personal = await _state(write_session, agent, tested_user_id, role)
             if block_ids is None:  # No effective composition; _state rejects a missing shared one the same way.
                 raise SourceChangeConflict("Save the source's prompt composition before applying a Lab change")
             _require_prompt_read(before, principal)
             if personal:
                 raise SourceChangeConflict("Source apply requires the shared prompt composition; create a fork instead")
-            frozen_before = await capture_configuration(agent_id, principal.user_id, session=write_session)
+            frozen_before = await capture_configuration(agent_id, tested_user_id, session=write_session)
             prompt_service = await get_prompt_config_service()
             _, projected = await prompt_service.preview_tenant_prompt_state(
                 agent_id=agent_id,
@@ -569,8 +571,8 @@ async def apply_source_change(
             if assignment_changes:
                 await _replace_assignments(db, write_session, agent_id, assignment_changes)
             updated = await _write_settings(db, write_session, agent, settings, principal, restoring=False)
-            after, _ = await _state(write_session, updated, principal.user_id, role)
-            frozen_after = await capture_configuration(agent_id, principal.user_id, session=write_session)
+            after, _ = await _state(write_session, updated, tested_user_id, role)
+            frozen_after = await capture_configuration(agent_id, tested_user_id, session=write_session)
             row = AgentLabSourceChange(
                 id="lab_source_change_" + uuid4().hex,
                 agent_id=agent_id,

@@ -86,7 +86,8 @@ class AgentLabComparisonReceipt(BaseModel):
 
 class AgentLabComparisonList(BaseModel):
     receipts: list[AgentLabComparisonReceipt]
-    has_more: bool
+    next_before_seq: int | None = Field(description="Pass as before_seq for the next older page; null on the last.")
+    has_more: bool = Field(description="Whether an older page exists; equal to next_before_seq being non-null.")
 
 
 class AgentLabComparisonVerdict(BaseModel):

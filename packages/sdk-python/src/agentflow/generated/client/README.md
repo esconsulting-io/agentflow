@@ -1233,6 +1233,7 @@ def update_agent_lab_candidate_overrides_api_v1_agent_lab_sessions__session_id__
 def list_comparisons_api_v1_agent_lab_sessions__session_id__comparisons_get(
     *,
     session_id: str,
+    before_seq: int | None | UNSET = UNSET,
     response_media_type: Literal['application/json'] | None = None,
     options: RequestOptions | None = None,
 ) -> ListComparisonsApiV1AgentLabSessionsSessionIdComparisonsGetResponse: ...
@@ -1476,13 +1477,15 @@ def update_agent_lab_recommendation_api_v1_agent_lab_sessions__session_id__recom
 
 ### `client.agent_lab.approve_agent_lab_recommendation_api_v1_agent_lab_sessions__session_id__recommendations_proposals__proposal_id__approve_post`
 
-`POST /api/v1/agent-lab/sessions/{session_id}/recommendations/proposals/{proposal_id}/approve`, operation reference `/paths/~1api~1v1~1agent-lab~1sessions~1{session_id}~1recommendations~1proposals~1{proposal_id}~1approve/post`
+`POST /api/v1/agent-lab/sessions/{session_id}/recommendations/proposals/{proposal_id}/approve`, operation reference `/paths/~1api~1v1~1agent-lab~1sessions~1{session_id}~1recommendations~1proposals~1{proposal_id}~1approve/post`, request body as `body=` only (`application/json`)
 
 ```python
 def approve_agent_lab_recommendation_api_v1_agent_lab_sessions__session_id__recommendations_proposals__proposal_id__approve_post(
     *,
     session_id: str,
     proposal_id: str,
+    body: models.ApiV1AgentLabSessionsSessionIdRecommendationsProposalsProposalIdApprovePostRequest | UNSET = UNSET,
+    media_type: Literal['application/json'] | None = None,
     response_media_type: Literal['application/json'] | None = None,
     options: RequestOptions | None = None,
 ) -> ApproveAgentLabRecommendationApiV1AgentLabSessionsSessionIdRecommendationsProposalsProposalIdApprovePostResponse: ...

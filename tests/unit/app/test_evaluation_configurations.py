@@ -70,7 +70,7 @@ def comparison(monkeypatch):
             agent_id="new-agent", name="Improved", description="Original description"
         )
     )
-    monkeypatch.setattr(direct.lab, "create_improved_agent", create_agent)
+    monkeypatch.setattr(direct.promotion, "create_improved_agent", create_agent)
     app = FastAPI()
     app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(direct.router, prefix="/api/v1")
@@ -129,17 +129,6 @@ def test_direct_adoption_rejects_unverified_or_changed_evidence_without_creating
         comparison.run.source_evaluation = {"session_id": "private-lab"}
     response = comparison.client.post("/api/v1/evals/runs/source-run/configurations/1/adopt", json={"name": "Improved"})
     assert response.status_code == 409
-    comparison.create_agent.assert_not_awaited()
-
-
-def test_direct_adoption_uses_canonical_admin_permission(comparison):
-    non_admin = comparison.principal.model_copy(update={"token_scopes": []})
-    comparison.client.app.dependency_overrides[get_current_principal] = lambda: non_admin
-    response = comparison.client.post("/api/v1/evals/runs/source-run/configurations/1/adopt", json={"name": "Improved"})
-    assert response.status_code == 403
-    assert response.json()["code"] == "permission_denied"
-    assert response.json()["message"] == "Tenant admin permission required to create an agent."
-    assert response.json()["detail"] == response.json()["message"]
     comparison.create_agent.assert_not_awaited()
 
 
