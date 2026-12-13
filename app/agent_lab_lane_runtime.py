@@ -218,9 +218,12 @@ async def process_agent_lab_lane_job(
             with bound_scope_partition(parent.scope_partition_key, creation_scope=parent.creation_scope):
                 await require_conversation_access(parent.id, principal.user_id, required_access_level="editor")
                 await agent_lab_sessions.require_writable_agent_lab_session(parent)
-                candidate = next(
+                candidates = [
                     c for c in agent_lab_sessions.stored_candidates(parent) if c.id == request_payload["candidate_id"]
-                )
+                ]
+                if len(candidates) != 1:
+                    raise ValueError("Lab candidate removed")
+                candidate = candidates[0]
                 if candidate.conversation_id != request_payload["conversation_id"]:
                     raise ValueError("Lab candidate conversation changed")
                 part = await ConversationService.get_conversation_part(
@@ -228,20 +231,21 @@ async def process_agent_lab_lane_job(
                 )
                 if part is None or not isinstance(part.content, str):
                     raise ValueError("Lab prompt is unavailable")
-                response = next(
+                responses = [
                     r
                     for r in agent_lab_sessions.stored_message_responses(part)
                     if r.candidate_id == candidate.id and r.message_id == request_payload["message_id"]
-                )
+                ]
+                if len(responses) != 1:
+                    raise ValueError("Lab response missing")
+                response = responses[0]
                 if response.observed or job_id != agent_lab_lane_job_id(candidate.conversation_id, response.message_id):
                     raise ValueError("Lab response is not this job's dispatch target")
+                attachment_ids = agent_lab_sessions.stored_attachment_ids(part)
+                behavior = stored_tool_behavior(part.extra_metadata)
                 if (
                     stored_dispatch_fingerprint(
-                        candidate,
-                        response,
-                        prompt=part.content,
-                        attachment_ids=[a["file_id"] for a in part.extra_metadata.get("attachments", [])],
-                        tool_behavior=stored_tool_behavior(part.extra_metadata),
+                        candidate, response, prompt=part.content, attachment_ids=attachment_ids, tool_behavior=behavior
                     )
                     != request_payload["dispatch_fingerprint"]
                 ):
@@ -260,14 +264,13 @@ async def process_agent_lab_lane_job(
                     else:
                         await mark_completed(ownership)
                     return
-                behavior = stored_tool_behavior(part.extra_metadata)
                 if behavior is not None:
                     await validate_saved_tool_mocks(behavior.tool_mocks)
                 request = build_stored_dispatch_request(
                     candidate,
                     response,
                     prompt=part.content,
-                    attachment_ids=[a["file_id"] for a in part.extra_metadata.get("attachments", [])],
+                    attachment_ids=attachment_ids,
                     stream=False,
                 )
                 with job_claim_scope(ownership), agent_lab_tool_behavior_scope(behavior):

@@ -64,6 +64,7 @@ from app.endpoints.principal_guards import (
 )
 from app.endpoints.shared import (
     AgentRuntimeOverrides,
+    RecordedAgentRuntimeOverrides,
     _validate_attachment_id_list,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
@@ -133,6 +134,7 @@ from framework.services.admin_audit_log_service import record_audit_event
 from framework.services.agent_catalog_access import AgentCatalogAccessDenied
 from framework.services.agent_lab_candidate_writes import (
     AgentLabCandidateConflict,
+    AgentLabCandidateLocked,
     commit_candidate_change,
     lock_candidate_configuration,
 )
@@ -694,28 +696,13 @@ def _conversation_to_session(
 ) -> AgentLabSession:
     payload = agent_lab_sessions.agent_lab_payload(conversation)
     stored_candidates = agent_lab_sessions.stored_candidates(conversation, payload=payload)
-    visible_stored_candidates = stored_candidates[:_MAX_CANDIDATES]
-    visible_candidate_ids = {candidate.id for candidate in visible_stored_candidates}
     candidates = [
         AgentLabSessionCandidate(
             **candidate.model_dump(),
             tool_count=assignments_by_agent_id.get(candidate.agent_id, 0),
             is_available=candidate.agent_id in available_agent_ids,
         )
-        for candidate in visible_stored_candidates
-    ]
-    should_filter_excess_candidates = len(stored_candidates) > _MAX_CANDIDATES
-    visible_messages = [
-        message.model_copy(
-            update={
-                "responses": (
-                    [response for response in message.responses if response.candidate_id in visible_candidate_ids]
-                    if should_filter_excess_candidates
-                    else message.responses
-                ),
-            }
-        )
-        for message in (messages or [])
+        for candidate in stored_candidates
     ]
     result = AgentLabSession(
         id=conversation.id,
@@ -734,7 +721,7 @@ def _conversation_to_session(
         evaluation_source=payload.get("evaluation_source"),
         evaluation_runs=[],
         execution_issues=payload.get("source_execution_issues", []),
-        messages=visible_messages,
+        messages=messages or [],
         messages_has_more=messages_before_seq is not None,
         messages_before_seq=messages_before_seq,
         auto=agent_lab_auto_state(conversation),
@@ -783,18 +770,7 @@ async def _session_messages(
     visible_parts = list(reversed(parts[:_SESSION_MESSAGE_PART_LIMIT]))
     has_more = len(parts) > _SESSION_MESSAGE_PART_LIMIT
     conversation_id_by_candidate_id = {candidate.id: candidate.conversation_id for candidate in candidates}
-    stored_messages: list[tuple[Any, list[AgentLabStoredMessageResponse]]] = []
-    for part in visible_parts:
-        metadata = part.extra_metadata or {}
-        if not isinstance(metadata, dict):
-            continue
-        raw_responses = metadata.get("responses")
-        responses = (
-            [AgentLabStoredMessageResponse.model_validate(item) for item in raw_responses]
-            if isinstance(raw_responses, list)
-            else []
-        )
-        stored_messages.append((part, responses))
+    stored_messages = [(part, agent_lab_sessions.stored_message_responses(part)) for part in visible_parts]
 
     message_ids_by_conversation: dict[str, list[str]] = {}
     for _, responses in stored_messages:
@@ -1017,7 +993,6 @@ async def _create_seeded_agent_lab_message(
     if source_candidate is None:
         raise ValueError(f"Seed source agent '{seed.source_agent_id}' is not selected")
     source_candidate_id = source_candidate.id
-    runtime_overrides_by_candidate_id = {candidate.id: candidate.runtime_overrides for candidate in candidates}
     stored_responses = [
         AgentLabStoredMessageResponse(
             candidate_id=candidate.id,
@@ -1025,9 +1000,9 @@ async def _create_seeded_agent_lab_message(
             content=seed.response if candidate.id == source_candidate_id else "",
             observed=candidate.id == source_candidate_id,
             runtime_overrides=(
-                runtime_overrides_by_candidate_id[candidate.id]
-                if runtime_overrides_by_candidate_id[candidate.id] is not None
-                else AgentRuntimeOverrides()
+                (candidate.runtime_overrides if candidate.runtime_overrides is not None else AgentRuntimeOverrides())
+                if candidate.id == source_candidate_id
+                else None
             ),
         )
         for index, candidate in enumerate(candidates)
@@ -1046,16 +1021,12 @@ async def _create_seeded_agent_lab_message(
 async def _require_configurable_agent_lab_session(
     session_id: str,
     user_id: str,
-) -> tuple[ConversationData, dict[str, Any], list[Any]]:
+) -> tuple[ConversationData, dict[str, Any], list[Any], set[str]]:
+    """Return the session, its payload, its pre-comparison prompt parts and the available candidate agent ids."""
     conversation = await _require_agent_lab_session(session_id, user_id, access_level="editor")
-    await agent_lab_sessions.require_writable_agent_lab_session(conversation)
+    available_agent_ids = await agent_lab_sessions.require_writable_agent_lab_session(conversation)
     payload = agent_lab_sessions.agent_lab_payload(conversation)
-    message_parts = await ConversationService.get_conversation_parts(
-        session_id,
-        part_type="system_event",
-        limit=_SESSION_MESSAGE_PART_LIMIT + 1,
-        extra_metadata_contains={agent_lab_sessions.AGENT_LAB_EVENT_KEY: agent_lab_sessions.AGENT_LAB_MESSAGE_EVENT},
-    )
+    message_parts = await _session_message_parts_for_mutation(session_id)
     allowed_message_count = 1 if isinstance(payload.get("source_seed"), dict) else 0
     if len(message_parts) > allowed_message_count:
         raise ApiError(
@@ -1063,22 +1034,24 @@ async def _require_configurable_agent_lab_session(
             ErrorCode.AGENT_LAB_CANDIDATES_LOCKED,
             "Agent Lab candidates can only be changed before comparison prompts are sent",
         )
-    return conversation, payload, message_parts
+    return conversation, payload, message_parts, available_agent_ids
 
 
 async def _session_message_parts_for_mutation(session_id: str) -> list[Any]:
-    parts = await ConversationService.get_conversation_parts(
+    """The oldest two prompt parts: enough to read the seed and to tell whether comparisons followed it."""
+    return await ConversationService.get_conversation_parts(
         session_id,
         part_type="system_event",
-        limit=_SESSION_MESSAGE_PART_LIMIT + 1,
+        limit=2,
         extra_metadata_contains={agent_lab_sessions.AGENT_LAB_EVENT_KEY: agent_lab_sessions.AGENT_LAB_MESSAGE_EVENT},
     )
-    return parts
 
 
 async def _commit_agent_lab_candidate_change(conversation: ConversationData, **changes: Any) -> ConversationData:
     try:
         return await commit_candidate_change(conversation, **changes)
+    except AgentLabCandidateLocked as exc:
+        raise ApiError(409, ErrorCode.AGENT_LAB_CANDIDATES_LOCKED, str(exc)) from exc
     except AgentLabCandidateConflict as exc:
         raise ApiError(409, ErrorCode.AGENT_LAB_CANDIDATE_CONFLICT, str(exc)) from exc
 
@@ -1139,14 +1112,15 @@ def _proposal_with_effective_config(
     return proposal.model_copy(update={"changes": changes, "effective_config": effective_config})
 
 
-async def _agent_lab_session_response(conversation: ConversationData) -> AgentLabSession:
+async def _agent_lab_session_response(
+    conversation: ConversationData, *, available_agent_ids: set[str]
+) -> AgentLabSession:
     candidates = agent_lab_sessions.stored_candidates(conversation)
     db = await get_database()
     assignments_by_agent_id = await get_active_agent_tool_counts(
         db,
         [candidate.agent_id for candidate in candidates],
     )
-    available_agent_ids = await agent_lab_sessions.available_agent_lab_agent_ids()
     messages, messages_before_seq = await _session_messages(conversation.id, candidates)
     result = _conversation_to_session(
         conversation,
@@ -1724,7 +1698,7 @@ async def generate_agent_lab_recommendations(
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> AgentLabSession:
     conversation = await _require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
-    await agent_lab_sessions.require_writable_agent_lab_session(conversation)
+    available_agent_ids = await agent_lab_sessions.require_writable_agent_lab_session(conversation)
     tenant_id = current_user.tenant_name
     if not tenant_id:
         raise ApiError(400, ErrorCode.AGENT_LAB_TENANT_REQUIRED, "Tenant context is required")
@@ -1825,7 +1799,7 @@ async def generate_agent_lab_recommendations(
                 runtime_events.log_agent_lab_recommendation_failure_publish_failed(logger, session_id, exc_info=True)
         await remove_agent_lab_recommendation_evidence(session_id, evidence_part_id, job_id)
         raise
-    return await _agent_lab_session_response(updated)
+    return await _agent_lab_session_response(updated, available_agent_ids=available_agent_ids)
 
 
 @router.get(
@@ -1881,7 +1855,7 @@ async def update_agent_lab_recommendation(
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> AgentLabSession:
     conversation = await _require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
-    await agent_lab_sessions.require_writable_agent_lab_session(conversation)
+    available_agent_ids = await agent_lab_sessions.require_writable_agent_lab_session(conversation)
     auto = agent_lab_auto_state(conversation)
     stored = _recommendation_by_id(auto, proposal_id)
     if stored.status in {"approved", "rejected"}:
@@ -1907,7 +1881,7 @@ async def update_agent_lab_recommendation(
         auto.model_copy(update={"proposals": next_proposals}),
         expected_auto=auto,
     )
-    return await _agent_lab_session_response(updated)
+    return await _agent_lab_session_response(updated, available_agent_ids=available_agent_ids)
 
 
 @router.post(
@@ -1921,7 +1895,7 @@ async def reject_agent_lab_recommendation(
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> AgentLabSession:
     conversation = await _require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
-    await agent_lab_sessions.require_writable_agent_lab_session(conversation)
+    available_agent_ids = await agent_lab_sessions.require_writable_agent_lab_session(conversation)
     auto = agent_lab_auto_state(conversation)
     stored = _recommendation_by_id(auto, proposal_id)
     if stored.status == "approved":
@@ -1937,7 +1911,7 @@ async def reject_agent_lab_recommendation(
         auto.model_copy(update={"proposals": next_proposals}),
         expected_auto=auto,
     )
-    return await _agent_lab_session_response(updated)
+    return await _agent_lab_session_response(updated, available_agent_ids=available_agent_ids)
 
 
 async def _require_recommendation_source_candidate(source_agent_id: str) -> AgentLabCandidate:
@@ -1966,13 +1940,13 @@ async def approve_agent_lab_recommendation(
     current_user = await get_execution_principal(http_request, current_user)
     with request_lane_publication(background_tasks, current_user, credentials) as request_claims:
         conversation = await _require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
-        await agent_lab_sessions.require_writable_agent_lab_session(conversation)
+        available_agent_ids = await agent_lab_sessions.require_writable_agent_lab_session(conversation)
         payload = agent_lab_sessions.agent_lab_payload(conversation)
         auto = agent_lab_auto_state(conversation)
         stored_proposal = _recommendation_by_id(auto, proposal_id)
         if stored_proposal.status == "approved":
             return request_owned_lab_response(
-                await _agent_lab_session_response(conversation),
+                await _agent_lab_session_response(conversation, available_agent_ids=available_agent_ids),
                 tasks=background_tasks,
                 claims=request_claims,
                 principal=current_user,
@@ -2075,7 +2049,7 @@ async def approve_agent_lab_recommendation(
                         experiment_candidate,
                         response,
                         prompt=message_part.content,
-                        attachment_ids=[a["file_id"] for a in message_part.extra_metadata.get("attachments", [])],
+                        attachment_ids=agent_lab_sessions.stored_attachment_ids(message_part),
                         tool_behavior=stored_tool_behavior(cast(dict[str, Any], message_part.extra_metadata)),
                     ),
                 ),
@@ -2089,7 +2063,7 @@ async def approve_agent_lab_recommendation(
             latest_proposal = _recommendation_by_id(latest_auto, proposal_id)
             if latest_proposal.status == "approved":
                 return request_owned_lab_response(
-                    await _agent_lab_session_response(latest),
+                    await _agent_lab_session_response(latest, available_agent_ids=available_agent_ids),
                     tasks=background_tasks,
                     claims=request_claims,
                     principal=current_user,
@@ -2099,7 +2073,7 @@ async def approve_agent_lab_recommendation(
             )
         updated, _candidate_conversation = approval_result
         return request_owned_lab_response(
-            await _agent_lab_session_response(updated),
+            await _agent_lab_session_response(updated, available_agent_ids=available_agent_ids),
             tasks=background_tasks,
             claims=request_claims,
             principal=current_user,
@@ -2826,7 +2800,7 @@ async def add_agent_lab_candidate(
     session_id: str = Path(..., description="Agent Lab session conversation ID"),
     current_user: AuthenticatedPrincipal = _CANDIDATE_ADMIN,
 ) -> AgentLabSession:
-    conversation, payload, message_parts = await _require_configurable_agent_lab_session(
+    conversation, payload, message_parts, available_agent_ids = await _require_configurable_agent_lab_session(
         session_id,
         current_user.user_id,
     )
@@ -2863,7 +2837,7 @@ async def add_agent_lab_candidate(
         event="agent_lab_candidate_added",
         data={"session_id": session_id, "candidate_id": candidate.id, "user_id": current_user.user_id},
     )
-    return await _agent_lab_session_response(updated)
+    return await _agent_lab_session_response(updated, available_agent_ids=available_agent_ids)
 
 
 @router.patch("/sessions/{session_id}/candidates/{candidate_id}", response_model=AgentLabSession)
@@ -2873,7 +2847,7 @@ async def replace_agent_lab_candidate(
     candidate_id: str = Path(..., description="Agent Lab candidate slot ID"),
     current_user: AuthenticatedPrincipal = _CANDIDATE_ADMIN,
 ) -> AgentLabSession:
-    conversation, payload, message_parts = await _require_configurable_agent_lab_session(
+    conversation, payload, message_parts, available_agent_ids = await _require_configurable_agent_lab_session(
         session_id,
         current_user.user_id,
     )
@@ -2936,7 +2910,7 @@ async def replace_agent_lab_candidate(
             "user_id": current_user.user_id,
         },
     )
-    return await _agent_lab_session_response(updated)
+    return await _agent_lab_session_response(updated, available_agent_ids=available_agent_ids)
 
 
 @router.delete("/sessions/{session_id}/candidates/{candidate_id}", response_model=AgentLabSession)
@@ -2945,7 +2919,7 @@ async def remove_agent_lab_candidate(
     candidate_id: str = Path(..., description="Agent Lab candidate slot ID"),
     current_user: AuthenticatedPrincipal = _CANDIDATE_ADMIN,
 ) -> AgentLabSession:
-    conversation, payload, message_parts = await _require_configurable_agent_lab_session(
+    conversation, payload, message_parts, available_agent_ids = await _require_configurable_agent_lab_session(
         session_id,
         current_user.user_id,
     )
@@ -2991,7 +2965,7 @@ async def remove_agent_lab_candidate(
         event="agent_lab_candidate_removed",
         data={"session_id": session_id, "candidate_id": candidate_id, "user_id": current_user.user_id},
     )
-    return await _agent_lab_session_response(updated)
+    return await _agent_lab_session_response(updated, available_agent_ids=available_agent_ids)
 
 
 @router.delete("/sessions/{session_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=_BY_RESOURCE)
@@ -3011,7 +2985,9 @@ async def get_agent_lab_session(
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> AgentLabSession:
     conversation = await _require_agent_lab_session(session_id, current_user.user_id)
-    return await _agent_lab_session_response(conversation)
+    return await _agent_lab_session_response(
+        conversation, available_agent_ids=await agent_lab_sessions.available_agent_lab_agent_ids()
+    )
 
 
 @router.patch(
@@ -3027,7 +3003,7 @@ async def update_agent_lab_candidate_overrides(
 ) -> AgentLabSession:
     current_user = await get_execution_principal(http_request, current_user)
     conversation = await _require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
-    await agent_lab_sessions.require_writable_agent_lab_session(conversation)
+    available_agent_ids = await agent_lab_sessions.require_writable_agent_lab_session(conversation)
     payload = agent_lab_sessions.agent_lab_payload(conversation)
     updated_candidates: list[AgentLabStoredCandidate] = []
     matched_candidate = False
@@ -3068,7 +3044,7 @@ async def update_agent_lab_candidate_overrides(
             },
         },
     )
-    return await _agent_lab_session_response(updated)
+    return await _agent_lab_session_response(updated, available_agent_ids=available_agent_ids)
 
 
 @router.get("/sessions/{session_id}/messages", response_model=AgentLabMessagePage)
@@ -3097,16 +3073,6 @@ async def create_agent_lab_message(
         conversation = await _require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
         await agent_lab_sessions.require_writable_agent_lab_session(conversation)
         candidates = agent_lab_sessions.stored_candidates(conversation)
-        if len(candidates) > _MAX_CANDIDATES:
-            raise ApiError(
-                409,
-                ErrorCode.AGENT_LAB_CANDIDATE_LIMIT_EXCEEDED,
-                f"Agent Lab sessions cannot run more than {_MAX_CANDIDATES} candidates; start a new experiment",
-            )
-        if not candidates:
-            raise ApiError(
-                400, ErrorCode.AGENT_LAB_CANDIDATE_REQUIRED, "Agent Lab message must select at least one configured run"
-            )
 
         attachment_metadata = await gather_authorized_attachment_metadata_by_file_id(
             request.attachment_ids, current_user
@@ -3117,12 +3083,15 @@ async def create_agent_lab_message(
             if request.request_id is not None
             else f"labmsg_{uuid.uuid4().hex}"
         )
-        runtime_overrides_by_candidate_id = {candidate.id: candidate.runtime_overrides for candidate in candidates}
         stored_response_messages = [
             AgentLabStoredMessageResponse(
                 candidate_id=candidate.id,
                 message_id=f"{message_id}_{index}",
-                runtime_overrides=runtime_overrides_by_candidate_id.get(candidate.id),
+                runtime_overrides=(
+                    candidate.runtime_overrides
+                    if candidate.runtime_overrides is not None
+                    else RecordedAgentRuntimeOverrides()
+                ),
             )
             for index, candidate in enumerate(candidates)
         ]

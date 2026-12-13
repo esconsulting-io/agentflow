@@ -22,8 +22,6 @@ from app.endpoints.agent_lab import (
     AgentLabCreateMessageRequest,
     AgentLabCreateSessionRequest,
     AgentLabExperimentCandidate,
-    AgentLabMessage,
-    AgentLabMessageResponse,
     AgentLabSeed,
     AgentLabSeedRequest,
     AgentLabUpdateCandidateOverridesRequest,
@@ -688,44 +686,6 @@ async def test_unavailable_candidate_makes_session_read_only_and_blocks_writes(m
         await agent_lab_sessions.require_writable_agent_lab_session(conversation)
 
 
-def test_conversation_to_session_caps_experiments_without_deleting_data():
-    ids = ["main", "research", "records", "renewals", "tasks", "email", "meetings"]
-    candidates = [_mutation_candidate(candidate_id) for candidate_id in ids]
-    lanes = [
-        CandidateConversation(
-            candidate_id=candidate.id,
-            conversation_id=f"lane-{candidate.id}",
-        )
-        for candidate in candidates
-    ]
-    conversation = _mutation_conversation(candidates, lanes, seeded=False)
-    message = AgentLabMessage(
-        id="labmsg-legacy",
-        prompt="Compare the legacy runs",
-        created_at="2026-08-21T00:00:00+00:00",
-        responses=[
-            AgentLabMessageResponse(
-                candidate_id=candidate.id,
-                message_id=f"lane-message-{candidate.id}",
-                status="dispatch_pending",
-            )
-            for candidate in candidates
-        ],
-    )
-
-    session = _conversation_to_session(
-        conversation,
-        {},
-        messages=[message],
-        available_agent_ids={candidate.agent_id for candidate in candidates[:-1]},
-    )
-
-    assert [candidate.id for candidate in session.candidates] == ids[:6]
-    assert [lane.candidate_id for lane in session.messages[0].responses] == ids[:6]
-    assert session.read_only is True
-    assert [candidate.id for candidate in agent_lab_sessions.stored_candidates(conversation)] == ids
-
-
 async def test_update_candidate_overrides_rejects_top_p_against_candidate_default_model(monkeypatch):
     now = datetime.utcnow()
     conversation = ConversationData(
@@ -998,41 +958,6 @@ async def test_session_messages_limits_system_event_parts(monkeypatch, lab_attac
         "newest_first": True,
         "extra_metadata_contains": {"agent_lab_event": "message"},
     }
-
-
-async def test_session_messages_skips_non_dict_metadata(monkeypatch):
-    now = datetime.now(timezone.utc)
-
-    async def fake_get_conversation_parts(*args, **kwargs):
-        return [
-            SimpleNamespace(
-                id="part_bad",
-                content="ignore me",
-                started_at=now,
-                completed_at=None,
-                extra_metadata=["bad metadata"],
-            ),
-            SimpleNamespace(
-                id="part_good",
-                content="Compare these",
-                started_at=now,
-                completed_at=None,
-                extra_metadata={
-                    "agent_lab_event": "message",
-                    "message_id": "msg_good",
-                    "responses": [],
-                },
-            ),
-        ]
-
-    monkeypatch.setattr(
-        "app.endpoints.agent_lab.ConversationService.get_conversation_parts",
-        fake_get_conversation_parts,
-    )
-
-    messages, cursor = await _session_messages("conv_lab", [])
-
-    assert [message.id for message in messages] == ["msg_good"]
 
 
 async def test_session_messages_preserves_observed_response_without_a_run(monkeypatch):
@@ -1535,36 +1460,6 @@ async def test_create_seeded_message_scope_always_includes_original_lane(monkeyp
     assert [lane.candidate_id for lane in response.message.responses] == ["main", "research", "records"]
 
 
-async def test_create_message_rejects_experiments_over_six_candidates(monkeypatch):
-    candidates = [
-        _mutation_candidate(candidate_id)
-        for candidate_id in ["main", "research", "records", "renewals", "tasks", "email", "meetings"]
-    ]
-    lanes = [
-        CandidateConversation(
-            candidate_id=candidate.id,
-            conversation_id=f"lane-{candidate.id}",
-        )
-        for candidate in candidates
-    ]
-    conversation = _mutation_conversation(candidates, lanes, seeded=False)
-
-    serve_agent_lab_sessions(monkeypatch, conversation)
-    monkeypatch.setattr(
-        "app.agent_lab_sessions.available_agent_lab_agent_ids",
-        AsyncMock(return_value={candidate.agent_id for candidate in candidates}),
-    )
-
-    with pytest.raises(HTTPException, match="cannot run more than 6 candidates") as exc_info:
-        await create_agent_lab_message(
-            AgentLabCreateMessageRequest(message="Do not run an over-cap session"),
-            "conv_lab",
-            SimpleNamespace(user_id="auth0|user"),
-        )
-
-    assert exc_info.value.status_code == 409
-
-
 @pytest.mark.usefixtures("message_transaction_boundary")
 async def test_create_message_schedules_title_generation_for_default_session(monkeypatch):
     now = datetime.utcnow()
@@ -1709,39 +1604,6 @@ async def test_create_message_keeps_manual_title(monkeypatch):
 
     update_conversation.assert_not_awaited()
     fire_and_forget.assert_not_called()
-
-
-async def test_create_message_rejects_invalid_lane_count_before_persisting(monkeypatch):
-    now = datetime.utcnow()
-    session = ConversationData(
-        id="conv_lab",
-        owner_user_id="auth0|user",
-        title="Agent Lab",
-        agent_id="agent-main",
-        origin_type=AGENT_LAB_ORIGIN_TYPE,
-        metadata={
-            AGENT_LAB_METADATA_KEY: {
-                "candidates": [],
-                "responses": [],
-            }
-        },
-        created_at=now,
-        updated_at=now,
-    )
-    add_system_event_part = AsyncMock(return_value=SimpleNamespace(started_at=datetime(2026, 1, 1)))
-
-    serve_agent_lab_sessions(monkeypatch, session)
-    monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.add_system_event_part", add_system_event_part)
-
-    with pytest.raises(HTTPException) as exc_info:
-        await create_agent_lab_message(
-            AgentLabCreateMessageRequest(message="Compare these"),
-            "conv_lab",
-            SimpleNamespace(user_id="auth0|user"),
-        )
-
-    assert exc_info.value.status_code == 400
-    add_system_event_part.assert_not_awaited()
 
 
 async def test_require_agent_lab_session_distinguishes_missing_conversation(monkeypatch):

@@ -195,18 +195,16 @@ async def test_queue_rollback_and_revoked_editor_authority_never_dispatch(chat, 
     saved = await agent_lab.create_agent_lab_session(
         agent_lab.AgentLabCreateSessionRequest(candidate_ids=[agent_id], title="Accepted authority"), owner
     )
-    parent_grant = None
-    for conversation_id in (saved.id, saved.candidates[0].conversation_id):
-        grant = await ConversationService.upsert_grant(
-            conversation_id=conversation_id,
+    parent_grant = (
+        await ConversationService.upsert_grant(
+            conversation_id=saved.id,
             grantee_type="user",
             grantee_id=editor.user_id,
             access_level="editor",
             grant_source="direct_share",
             granted_by_user_id=owner.user_id,
         )
-        if conversation_id == saved.id:
-            parent_grant = grant.id
+    ).id
     real_enqueue = agent_lab.enqueue_lane_in_session
 
     async def fail_after_queue(*args, **kwargs):
@@ -300,6 +298,65 @@ async def test_queue_rollback_and_revoked_editor_authority_never_dispatch(chat, 
             == 0
         )
     assert fake_lab_provider == []
+
+
+async def test_session_editor_prompt_runs_owner_lane_with_overrides_fixed_at_acceptance(chat, fake_lab_provider):  # noqa: F811
+    from framework.database.migration_models import ConversationGrant
+
+    tenant = get_current_tenant()
+    owner = authenticated_principal_fixture(user_id=OWNER, tenant_name=tenant, token_scopes=("agentflow:admin",))
+    editor = authenticated_principal_fixture(user_id="lab-prompt-editor", tenant_name=tenant)
+    _, agent_id, _ = chat
+    saved = await agent_lab.create_agent_lab_session(
+        agent_lab.AgentLabCreateSessionRequest(candidate_ids=[agent_id], title="Shared prompt"), owner
+    )
+    candidate = saved.candidates[0]
+    # The editor is granted the session only; its candidate conversation stays the owner's.
+    await ConversationService.upsert_grant(
+        conversation_id=saved.id,
+        grantee_type="user",
+        grantee_id=editor.user_id,
+        access_level="editor",
+        grant_source="direct_share",
+        granted_by_user_id=owner.user_id,
+    )
+    accepted = await agent_lab.create_agent_lab_message(
+        agent_lab.AgentLabCreateMessageRequest(message="Answer for the shared session.", request_id=str(uuid4())),
+        saved.id,
+        editor,
+    )
+    response = accepted.message.responses[0]
+    assert response.runtime_overrides is not None
+    assert response.runtime_overrides.model_dump(exclude_none=True) == {}
+    # An edit after acceptance governs later runs; the queued lane keeps the configuration it accepted.
+    await agent_lab.update_agent_lab_candidate_overrides(
+        agent_lab.AgentLabUpdateCandidateOverridesRequest(runtime_overrides={"max_tokens": 777}),
+        None,
+        saved.id,
+        candidate.id,
+        owner,
+    )
+    await drain_lane_worker(tenant)
+    job = await get_status(agent_lab_lane_job_id(candidate.conversation_id, response.message_id))
+    assert job["status"] == "completed", job["error"]
+    runs = await ConversationService.list_runs(candidate.conversation_id, message_id=response.message_id)
+    assert [run.status for run in runs] == ["completed"]
+    assert len(fake_lab_provider) == 1
+    assert fake_lab_provider[0].get("max_output_tokens") != 777
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        grants = list(
+            await session.scalars(
+                select(ConversationGrant).where(
+                    ConversationGrant.conversation_id == candidate.conversation_id,
+                    ConversationGrant.revoked_at.is_(None),
+                )
+            )
+        )
+    assert {(g.grantee_id, g.access_level, g.grant_source) for g in grants} == {
+        (owner.user_id, "owner", "owner"),
+        (editor.user_id, "editor", "agent_lab_lane"),
+    }
 
 
 async def test_shared_editor_approval_atomically_queues_with_parent_ownership(chat, fake_lab_provider, monkeypatch):  # noqa: F811

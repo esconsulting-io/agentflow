@@ -9,8 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.base import AGENT_LAB_ORIGIN_TYPE, ConversationData, ConversationPartData
 from framework.database.connection import get_database
-from framework.database.migration_models import Conversation, ConversationPart
-from framework.services.agent_lab_conversations import agent_lab_candidate_experiment_id
+from framework.database.migration_models import BatchJob, Conversation, ConversationPart, ConversationRun
+from framework.services.agent_lab_conversations import agent_lab_candidate_experiment_id, agent_lab_lane_job_id
 from framework.services.conversation_service import ConversationService
 from framework.services.outbox_handler_names import HANDLER_CLEANUP_DELETED_CONVERSATIONS
 from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
@@ -22,6 +22,10 @@ from framework.utils.json_types import JsonObject
 
 class AgentLabCandidateConflict(ValueError):
     """The caller's candidate/message snapshot no longer owns this write."""
+
+
+class AgentLabCandidateLocked(AgentLabCandidateConflict):
+    """The candidate's lane was dispatched, so its slot can no longer be replaced or removed."""
 
 
 async def lock_candidate_configuration(session: AsyncSession, conversation: ConversationData) -> ConversationData:
@@ -38,6 +42,35 @@ async def lock_candidate_configuration(session: AsyncSession, conversation: Conv
     ):
         raise AgentLabCandidateConflict("Experiment changed. Refresh it before changing candidates.")
     return parent_data
+
+
+async def lock_candidate_child(
+    session: AsyncSession, parent: ConversationData, *, candidate_id: str, conversation_id: str
+) -> ConversationData:
+    """Lock a candidate's child conversation and require that it still belongs to this slot of ``parent``."""
+    db = await get_database()
+    child_row = await session.scalar(select(Conversation).where(Conversation.id == conversation_id).with_for_update())
+    child = None if child_row is None else db._conversation_to_data(child_row)
+    if (
+        child is None
+        or child.owner_user_id != parent.owner_user_id
+        or agent_lab_candidate_experiment_id(child) != parent.id
+        or child.metadata["agent_lab"]["candidate_id"] != candidate_id
+    ):
+        raise AgentLabCandidateConflict("Candidate conversation changed. Refresh the experiment.")
+    return child
+
+
+async def _lane_was_dispatched(session: AsyncSession, conversation_id: str, message_ids: Sequence[str]) -> bool:
+    run = await session.scalar(
+        select(ConversationRun.id).where(ConversationRun.conversation_id == conversation_id).limit(1)
+    )
+    if run is not None:
+        return True
+    job_ids = [agent_lab_lane_job_id(conversation_id, message_id) for message_id in message_ids]
+    return (
+        job_ids != [] and await session.scalar(select(BatchJob.id).where(BatchJob.id.in_(job_ids)).limit(1)) is not None
+    )
 
 
 async def commit_candidate_change(
@@ -101,17 +134,23 @@ async def commit_candidate_change(
             next_payload["candidates"] = [*next_payload["candidates"], {**new_candidate, "conversation_id": child.id}]
         changed_child = replacement if replacement is not None else removed
         if changed_child is not None:
-            child_row = await write_session.scalar(
-                select(Conversation).where(Conversation.id == changed_child["conversation_id"]).with_for_update()
+            child_data = await lock_candidate_child(
+                write_session,
+                parent_data,
+                candidate_id=changed_child["id"],
+                conversation_id=changed_child["conversation_id"],
             )
-            child_data = None if child_row is None else db._conversation_to_data(child_row)
-            if (
-                child_data is None
-                or child_data.owner_user_id != parent_data.owner_user_id
-                or agent_lab_candidate_experiment_id(child_data) != parent_data.id
-                or child_data.metadata["agent_lab"]["candidate_id"] != changed_child["id"]
-            ):
-                raise AgentLabCandidateConflict("Candidate conversation changed. Refresh the experiment.")
+            lane_message_ids = [
+                response["message_id"]
+                for part in parts
+                for response in part.extra_metadata["responses"]
+                if response["candidate_id"] == changed_child["id"]
+            ]
+            if await _lane_was_dispatched(write_session, child_data.id, lane_message_ids):
+                raise AgentLabCandidateLocked(
+                    "This candidate has already been started, so it can no longer be replaced or removed. "
+                    "Start a new experiment to compare a different configuration."
+                )
             if replacement is not None:
                 await write_session.execute(
                     update(Conversation)

@@ -105,6 +105,11 @@ def stored_message_responses(part: Any) -> list[AgentLabStoredMessageResponse]:
     return [AgentLabStoredMessageResponse.model_validate(item) for item in raw_responses]
 
 
+def stored_attachment_ids(part: Any) -> list[str]:
+    """File ids of the attachments recorded on a stored Lab prompt part."""
+    return [attachment["file_id"] for attachment in part.extra_metadata.get("attachments", [])]
+
+
 def internal_system_sub_agent_names() -> set[str]:
     AgentFactory.ensure_implementations_registered()
     internal_names: set[str] = set()
@@ -122,7 +127,8 @@ async def available_agent_lab_agent_ids() -> set[str]:
     return await list_available_agent_lab_agent_ids(internal_system_sub_agent_names())
 
 
-async def require_writable_agent_lab_session(conversation: ConversationData) -> None:
+async def require_writable_agent_lab_session(conversation: ConversationData) -> set[str]:
+    """Reject writes to a session whose source or candidates changed; return the available candidate agent ids."""
     payload = agent_lab_payload(conversation)
     source = payload.get("evaluation_source")
     if source is not None:
@@ -144,6 +150,7 @@ async def require_writable_agent_lab_session(conversation: ConversationData) -> 
             "Agent Lab session is read-only because these candidates are no longer available: "
             f"{', '.join(unavailable_candidates)}",
         )
+    return available_agent_ids
 
 
 async def require_writable_agent_lab_conversation(conversation: ConversationData) -> None:

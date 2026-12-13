@@ -10,7 +10,7 @@ from sqlalchemy.exc import DBAPIError
 
 from app.endpoints import agent_lab
 from framework.database.connection import get_database
-from framework.database.migration_models import Agent, Conversation, ConversationGrant, ConversationPart
+from framework.database.migration_models import Agent, BatchJob, Conversation, ConversationGrant, ConversationPart
 from framework.services.conversation_service import ConversationService
 from tests.fixtures.principals import authenticated_principal_fixture
 
@@ -579,3 +579,88 @@ async def test_retry_refuses_active_or_observed_responses_without_changing_saved
     )
     assert marked.response.content == "Original"
     assert marked.response.recommended is True
+
+
+async def test_seeded_lane_takes_overrides_at_start_and_then_locks_its_slot(processing_tenant):
+    from framework.error_codes import ErrorCode
+    from framework.services.agent_lab_conversations import agent_lab_lane_job_id
+
+    owner, _, ids = await experiment(processing_tenant)
+    source = await ConversationService.create_conversation(
+        owner_user_id=owner.user_id, agent_id=ids[0], title="Observed source"
+    )
+    prompt_id, answer_id = f"prompt-{uuid4().hex[:12]}", f"answer-{uuid4().hex[:12]}"
+    db = await get_database()
+    async with db.async_session_factory() as session, session.begin():
+        session.add_all(
+            [
+                ConversationPart(
+                    id=prompt_id,
+                    conversation_id=source.id,
+                    part_type="user",
+                    seq=100,
+                    status="completed",
+                    content="Observed prompt",
+                ),
+                ConversationPart(
+                    id=answer_id,
+                    conversation_id=source.id,
+                    part_type="agent_text",
+                    seq=101,
+                    status="completed",
+                    content="Observed answer",
+                ),
+            ]
+        )
+    created = await agent_lab.create_agent_lab_session(
+        agent_lab.AgentLabCreateSessionRequest(
+            candidate_ids=[ids[0], ids[1]],
+            title="Seeded slot",
+            seed=agent_lab.AgentLabSeedRequest(
+                source_conversation_id=source.id,
+                source_assistant_part_id=answer_id,
+                source_user_part_id=prompt_id,
+                source_agent_id=ids[0],
+            ),
+        ),
+        owner,
+    )
+    original, pending = created.messages[0].responses
+    assert original.observed and original.runtime_overrides is not None
+    assert pending.runtime_overrides is None
+    slot = created.candidates[1]
+    await agent_lab.update_agent_lab_candidate_overrides(
+        agent_lab.AgentLabUpdateCandidateOverridesRequest(runtime_overrides={"max_tokens": 777}),
+        None,
+        created.id,
+        slot.id,
+        owner,
+    )
+    started = await agent_lab.start_agent_lab_message_response(
+        agent_lab.AgentLabRetryMessageResponseRequest(expected_message_id=pending.message_id),
+        created.id,
+        created.messages[0].id,
+        slot.id,
+        owner,
+    )
+    assert started.response.runtime_overrides.max_tokens == 777
+    stored = await ConversationService.get_conversation_part(created.messages[0].id, conversation_id=created.id)
+    assert stored.extra_metadata["responses"][1]["runtime_overrides"] == {"max_tokens": 777}
+
+    # The queued lane owns the slot: neither a replacement agent nor removal may reuse or delete its conversation.
+    for change in (
+        agent_lab.replace_agent_lab_candidate(
+            agent_lab.AgentLabCandidateMutationRequest(candidate_id=ids[0]), created.id, slot.id, owner
+        ),
+        agent_lab.remove_agent_lab_candidate(created.id, slot.id, owner),
+    ):
+        with pytest.raises(HTTPException) as locked:
+            await change
+        assert locked.value.status_code == 409
+        assert locked.value.code == str(ErrorCode.AGENT_LAB_CANDIDATES_LOCKED)
+    retained = await agent_lab.get_agent_lab_session(created.id, owner)
+    assert [(item.id, item.agent_id) for item in retained.candidates] == [(ids[0], ids[0]), (slot.id, ids[1])]
+    child = await ConversationService.get_conversation(slot.conversation_id)
+    assert child is not None and child.agent_id == ids[1]
+    async with db.async_session_factory() as session:
+        assert await session.get(BatchJob, agent_lab_lane_job_id(slot.conversation_id, pending.message_id))

@@ -205,7 +205,7 @@ async def require_agent_lab_dispatch(
             candidate,
             response,
             prompt=part.content,
-            attachment_ids=[a["file_id"] for a in part.extra_metadata.get("attachments", [])],
+            attachment_ids=agent_lab_sessions.stored_attachment_ids(part),
             stream=request.stream,
         ).model_dump(exclude_none=True)
         if not expected_payload["attachment_ids"] and request.attachment_ids is None:

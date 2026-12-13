@@ -13,7 +13,8 @@ from framework.batch.job_store import (
     create_job_in_session,
     parse_job_metadata,
 )
-from framework.database.connection import require_resolved_tenant_name
+from framework.database.base import ConversationGrantData
+from framework.database.connection import get_database, require_resolved_tenant_name
 from framework.domain_errors import DomainOperationError
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
@@ -27,6 +28,7 @@ from framework.workers.batch_capacity import (
 )
 
 LAB_LANE_OPERATION = "agent_lab_lane"
+LAB_LANE_GRANT_SOURCE = "agent_lab_lane"
 
 
 @dataclass
@@ -95,6 +97,11 @@ async def enqueue_lane_in_session(
     dispatch_fingerprint: str,
     request_claims: list[RequestLaneClaim] | None = None,
 ) -> None:
+    """Record the lane intent; the caller has authorized ``principal`` as an editor of the parent Lab session.
+
+    Candidate conversations belong to the session owner. A session editor who dispatches a lane receives editor
+    access to that lane's conversation in the same transaction, because the run continues that conversation as them.
+    """
     existing = await create_job_in_session(
         session,
         job_id=agent_lab_lane_job_id(conversation_id, message_id),
@@ -128,6 +135,22 @@ async def enqueue_lane_in_session(
             )
     if existing is not None and existing["status"] in {"failed", "cancelled"}:
         raise DomainOperationError("conflict", "Lab dispatch failed or stopped. Use Retry to request a new attempt.")
+
+    db = await get_database()
+    if not await db.verify_conversation_access(
+        conversation_id, principal.user_id, required_access_level="editor", session=session
+    ):
+        await db.upsert_conversation_grant(
+            ConversationGrantData(
+                conversation_id=conversation_id,
+                grantee_type="user",
+                grantee_id=principal.user_id,
+                access_level="editor",
+                grant_source=LAB_LANE_GRANT_SOURCE,
+                granted_by_user_id=principal.user_id,
+            ),
+            session=session,
+        )
 
     if request_claims is not None:
         await claim_lane_in_session(

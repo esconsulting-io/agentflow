@@ -12,11 +12,11 @@ from app.endpoints.agent_lab_dispatch import stored_dispatch_fingerprint
 from app.endpoints.shared import RecordedAgentRuntimeOverrides
 from framework.database.base import ConversationData
 from framework.database.connection import get_database
-from framework.database.migration_models import BatchJob, Conversation, ConversationPart, ConversationRun
+from framework.database.migration_models import BatchJob, ConversationPart, ConversationRun
 from framework.error_codes import ErrorCode
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.services.agent_lab_candidate_writes import lock_candidate_configuration
-from framework.services.agent_lab_conversations import agent_lab_candidate_experiment_id, agent_lab_lane_job_id
+from framework.services.agent_lab_candidate_writes import lock_candidate_child, lock_candidate_configuration
+from framework.services.agent_lab_conversations import agent_lab_lane_job_id
 from framework.services.agent_lab_dispatch_jobs import RequestLaneClaim
 from framework.services.agent_lab_tool_behavior import stored_tool_behavior
 from framework.services.conversation_service import ConversationService
@@ -84,15 +84,10 @@ async def write_response(
             if len(candidates) != 1:
                 raise ApiError(409, ErrorCode.CONFLICT, "Agent Lab candidate changed. Refresh the experiment.")
             candidate = candidates[0]
-            child = await session.scalar(select(Conversation).where(Conversation.id == candidate.conversation_id))
-            child_data = None if child is None else db._conversation_to_data(child)
-            if (
-                child_data is None
-                or child_data.owner_user_id != conversation.owner_user_id
-                or agent_lab_candidate_experiment_id(child_data) != conversation.id
-                or child_data.metadata["agent_lab"]["candidate_id"] != candidate_id
-                or child_data.agent_id != candidate.agent_id
-            ):
+            child = await lock_candidate_child(
+                session, conversation, candidate_id=candidate_id, conversation_id=candidate.conversation_id
+            )
+            if child.agent_id != candidate.agent_id:
                 raise ApiError(
                     409, ErrorCode.CONFLICT, "Agent Lab candidate conversation changed. Refresh the experiment."
                 )
@@ -163,7 +158,7 @@ async def write_response(
                         candidate,
                         response,
                         prompt=part.content,
-                        attachment_ids=[a["file_id"] for a in part.extra_metadata.get("attachments", [])],
+                        attachment_ids=agent_lab_sessions.stored_attachment_ids(part),
                         tool_behavior=stored_tool_behavior(cast(dict[str, Any], part.extra_metadata)),
                     ),
                 )
