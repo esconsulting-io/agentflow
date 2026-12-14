@@ -73,7 +73,7 @@ async def test_execution_graph_uses_one_read_phase_and_preserves_live_policy(pro
         assert engine.pool.checkedout() == 0, "Configuration validation held a DB lease"
         return original_mapping(row)
 
-    from framework.services import agent_build_snapshot
+    from framework.agents import agent_build_snapshot
 
     original_relationships = agent_build_snapshot.sub_agent_relationships_from_rows
 
@@ -135,7 +135,7 @@ async def test_execution_graph_uses_one_read_phase_and_preserves_live_policy(pro
 
 
 async def test_snapshot_preserves_shared_edges_and_excludes_inactive_nodes_and_edges(processing_tenant):
-    from framework.services.agent_build_snapshot import load_agent_build_snapshot
+    from framework.agents.agent_build_snapshot import load_agent_build_snapshot
 
     db = await get_database()
     root, left, right, leaf, inactive, unlinked = [str(uuid4()) for _ in range(6)]
@@ -198,7 +198,7 @@ async def test_snapshot_relationship_fingerprints_equal_the_live_recheck(process
 
     Cache validation and dispatch compare the two, so they must stay byte-equal.
     """
-    from framework.services.agent_build_snapshot import load_agent_build_snapshot
+    from framework.agents.agent_build_snapshot import load_agent_build_snapshot
 
     db = await get_database()
     metadata = [
@@ -347,7 +347,7 @@ async def test_overlapping_builds_share_only_snapshot_work_and_one_cancel_does_n
 async def test_snapshot_copy_is_avoided_for_a_single_owner_and_overlapping_owners_are_isolated(
     processing_tenant, monkeypatch
 ):
-    from framework.services import agent_build_snapshot
+    from framework.agents import agent_build_snapshot
 
     db = await get_database()
     root_id, tool_id = str(uuid4()), uuid4()
@@ -665,8 +665,8 @@ async def test_archived_sub_agent_link_is_hidden_and_reassigning_restores_the_ro
     reaches a reader, including the handoff authority and the parent's build snapshot (composition), when assigning
     the sub-agent again does not restore the same row, or when the legacy ``is_active`` stops following
     ``archived_at`` (CQ-093)."""
+    from framework.agents.agent_build_snapshot import load_agent_build_snapshot
     from framework.agents.configuration_service import AgentConfigurationService
-    from framework.services.agent_build_snapshot import load_agent_build_snapshot
     from framework.services.agent_relationship_authority_service import get_active_sub_agent_child_ids
     from framework.services.evaluation_config_integrity import configuration_fingerprint
 

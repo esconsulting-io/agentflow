@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from config.settings import AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED
 import framework.agents as agent_types
+from framework.agents.agent_build_snapshot import AgentBuildSnapshot, load_agent_build_snapshot
 from framework.agents.implementations import AgentImplementations
 from framework.context.tool_context import ensure_request_cache
 from framework.database.agent_assignment_store import AgentAssignmentStore
@@ -24,7 +25,6 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig
 from framework.observability.tracing import start_span
 from framework.security.redaction import exception_log_data
-from framework.services.agent_build_snapshot import AgentBuildSnapshot, load_agent_build_snapshot
 from framework.services.agent_relationship_authority_service import get_active_sub_agent_relationships
 from framework.services.agent_tool_assignment_service import active_tool_authority
 from framework.tool_catalog import AGENT_MESSAGE_TOOL_NAME

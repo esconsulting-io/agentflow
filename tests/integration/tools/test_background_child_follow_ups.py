@@ -18,12 +18,12 @@ from typing import Any
 
 import pytest
 
+from framework.agents.child_message_wake_jobs import CHILD_MESSAGE_WAKE_OPERATION
 from framework.batch import internal_wake_jobs, wake_throttle
 from framework.batch.background_follow_up import background_follow_up_seed_part_id
 from framework.cancellation import wait_for_call_inactive
 from framework.execution_contract import build_execution_part_id
 from framework.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
-from framework.services.child_message_wake_jobs import CHILD_MESSAGE_WAKE_OPERATION
 from tests.fixtures.process_settings import configure_process_settings
 from tests.integration.tools.background_children import (
     SETTLE_TIMEOUT_SECONDS,

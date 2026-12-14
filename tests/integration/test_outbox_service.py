@@ -27,13 +27,13 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
+from framework.agents.child_message_wake_jobs import child_message_wake_job_id
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_current_tenant, get_database, set_current_tenant, tenant_context
 from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.database.migration_models import Agent, Conversation
 from framework.execution.runtime_partition import current_personal_scope_partition, current_runtime_scope_partition
 from framework.outbox_contract import HANDLER_RECORD_LLM_USAGE, HANDLER_TRIGGER_CHILD_MESSAGE_WAKE
-from framework.services.child_message_wake_jobs import child_message_wake_job_id
 from framework.services.conversation_part_store import ConversationPartStore
 from framework.services.outbox_service import (
     TerminalOutboxError,
@@ -348,9 +348,10 @@ class TestDrainOutbox:
     async def test_legacy_child_message_wake_drains_into_a_part_id_only_job(self, monkeypatch, scope_partition_key):
         """Fails if an intent persisted with message text and seq is lost, copies the text into its job,
         or runs its wake outside the conversation's durable partition."""
+        from framework.agents import child_message_wake_jobs
         from framework.batch.processor import process_async_job
         from framework.budget.providers import tenant_budget_context
-        from framework.services import child_message_wake_jobs, outbox_service
+        from framework.services import outbox_service
         from framework.workers.batch_worker import _request_payload_from_job
 
         def _capture_post_commit(coro, **_kwargs):

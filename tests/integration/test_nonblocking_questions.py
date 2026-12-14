@@ -24,6 +24,11 @@ from app.endpoints import questions as questions_endpoint
 from app.middleware.auth0_middleware import get_current_user
 from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory
+from framework.agents.question_answer_follow_up import (
+    question_answer_follow_up_job_id,
+    question_answer_follow_up_seed_part_id,
+    trigger_question_answer_follow_up,
+)
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_async_session, get_database, tenant_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
@@ -34,11 +39,6 @@ from framework.services import nonblocking_questions
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.services.outbox_service import drain_outbox
-from framework.services.question_answer_follow_up import (
-    question_answer_follow_up_job_id,
-    question_answer_follow_up_seed_part_id,
-    trigger_question_answer_follow_up,
-)
 from framework.services.tenant_llm_service import ResolvedTenantModel
 from framework.services.timeline_service import TimelineBuilder
 from framework.tenant_model_policy import TenantModelPolicy

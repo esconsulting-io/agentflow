@@ -29,6 +29,13 @@ from framework.agent_request_options import validate_selected_tools
 from framework.agents import goal_continuation_runner, goal_start_follow_up, shared_registry
 from framework.agents._models import resolve_sub_agent_tool_overrides
 from framework.agents.agent_factory import AgentFactory
+from framework.agents.child_message_wake_jobs import CHILD_MESSAGE_WAKE_OPERATION, process_child_message_wake_job
+from framework.agents.delegated_turn_checkpoint_service import prepare_delegated_turn_resume
+from framework.agents.integration_connected_follow_up import trigger_integration_connected_follow_up
+from framework.agents.question_answer_follow_up import (
+    QUESTION_ANSWER_FOLLOW_UP_OPERATION,
+    trigger_question_answer_follow_up,
+)
 from framework.artifacts import follow_up
 from framework.artifacts.follow_up import (
     ARTIFACT_ACTION_FOLLOW_UP_OPERATION,
@@ -222,10 +229,8 @@ from framework.services.background_follow_up_jobs import (
     persist_background_completion_receipt_in_session,
     process_background_follow_up_job,
 )
-from framework.services.child_message_wake_jobs import CHILD_MESSAGE_WAKE_OPERATION, process_child_message_wake_job
 from framework.services.conversation_part_store import ConversationPartStore
 from framework.services.conversation_service import ConversationService
-from framework.services.delegated_turn_checkpoint_service import prepare_delegated_turn_resume
 from framework.services.delegation_events import prepare_delegation_event_resume, queue_drained_delegation_wait
 from framework.services.executable_approval import (
     approval_terminal_event_from_event,
@@ -236,12 +241,7 @@ from framework.services.goal_background_run_guard import GoalBackgroundRunInFlig
 from framework.services.goal_check_now_jobs import GOAL_CHECK_NOW_REASON_KEY, USER_CHECK_NOW_SEED_NOTE
 from framework.services.goal_progress_follow_up import goal_progress_follow_up_call_id
 from framework.services.goal_service import GoalService
-from framework.services.integration_connected_follow_up import trigger_integration_connected_follow_up
 from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
-from framework.services.question_answer_follow_up import (
-    QUESTION_ANSWER_FOLLOW_UP_OPERATION,
-    trigger_question_answer_follow_up,
-)
 from framework.services.tenant_llm_service import resolve_tenant_litellm_credentials
 from framework.tools.clean_validation import (
     parse_tool_input_to_args,

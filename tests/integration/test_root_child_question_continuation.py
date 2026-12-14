@@ -14,6 +14,7 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
+from framework.agents.child_message_wake_jobs import child_message_wake_job_id, child_message_wake_seed_part_id
 from framework.agents.standalone_writer import standalone_conversation_writer
 from framework.batch import job_claim, job_identity, job_store
 from framework.database.connection import get_database
@@ -23,7 +24,6 @@ from framework.execution.root_turn_authority import current_root_turn, detached_
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.services.agent_chat_runtime import settle_conversation_run
-from framework.services.child_message_wake_jobs import child_message_wake_job_id, child_message_wake_seed_part_id
 from framework.services.conversation_service import ConversationService
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.async_tasks import drain_background_tasks

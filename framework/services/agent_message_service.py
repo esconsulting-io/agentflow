@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field
 import sqlalchemy as sa
 
+from framework.agents.sub_agent_continuation import continue_sub_agent
 from framework.batch.internal_wake_jobs import run_internal_wake_job
 from framework.batch.job_claim import BatchJobClaimLost, BatchJobOwnership, lock_processing_claim_in_session
 from framework.batch.subtree_cancellation import (
@@ -30,7 +31,6 @@ from framework.security.redaction import redact_text
 from framework.services.access_control_service import verify_conversation_access
 from framework.services.conversation_service import ConversationService
 from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
-from framework.services.sub_agent_continuation import continue_sub_agent
 from framework.services.sub_agent_messaging_service import (
     MISSING_CONTEXT,
     TASK_NOT_RUNNING,

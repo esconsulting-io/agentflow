@@ -52,6 +52,7 @@ from framework.agents.conversation_memory import (
     HistoryBudgetExceeded,
     OutboundContextBudgetExceeded,
 )
+from framework.agents.delegated_turn_checkpoint_service import save_delegated_turn_checkpoint
 from framework.agents.durable_text_outcome import early_exit_terminal_state
 from framework.agents.foreground_catalog import foreground_catalog_is_resumable
 from framework.agents.history_rebuilder import (
@@ -268,7 +269,6 @@ from framework.services.child_notice_receipts import (
     record_input_receipts,
 )
 from framework.services.conversation_service import ConversationService
-from framework.services.delegated_turn_checkpoint_service import save_delegated_turn_checkpoint
 from framework.services.delegation_events import save_delegation_turn_budget_checkpoint
 from framework.services.foreground_approvals import (
     AgentApprovalContinuation,
