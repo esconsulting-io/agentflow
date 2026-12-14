@@ -11,12 +11,12 @@ from framework.exceptions import ToolError
 from framework.llm.image_generation import ImageGenerationError, ImageModelUnavailableError
 from framework.llm.model_registry import ImageGenerationModelId
 from framework.services.artifact_service import ArtifactService
-from framework.services.image_generation_service import (
+from framework.tools.argument_locks import ModelArgumentUnavailableError
+from framework.tools.image_generation_service import (
     ImageGenerationOptions,
     generate_image as generate_image_bytes,
     resolve_image_generation_model,
 )
-from framework.tools.argument_locks import ModelArgumentUnavailableError
 
 
 @tool(

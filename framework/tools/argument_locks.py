@@ -46,9 +46,9 @@ from framework.llm.reasoning import ReasoningNotSupportedError, background_reaso
 from framework.llm.tenant_model_policy import TenantModelPolicyError
 from framework.llm.tenant_resolution import chat_model_waterfall, resolve_tenant_model
 from framework.services import tenant_llm_service
-from framework.services.image_generation_service import enabled_image_generation_models, resolve_image_generation_model
 from framework.services.tenant_llm_service import resolve_model_access_availability
 from framework.tool_catalog import BOUND_ARGUMENTS_KEY, LOCKED_ARGUMENTS_KEY
+from framework.tools.image_generation_service import enabled_image_generation_models, resolve_image_generation_model
 from framework.tools.system_values import SystemValue, get_system_value, resolve_system_value
 
 if TYPE_CHECKING:

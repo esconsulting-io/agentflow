@@ -110,7 +110,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M161-image-reasoning-attribution",
-        "framework/services/image_generation_service.py",
+        "framework/tools/image_generation_service.py",
         "reasoning_tokens=reasoning_tokens,",
         "reasoning_tokens=0,",
         "Image thinking tokens are billed as output but persisted as completion instead of reasoning.",
@@ -122,7 +122,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M162-image-provider-usage-receipt",
-        "framework/services/image_generation_service.py",
+        "framework/tools/image_generation_service.py",
         '**provider_usage_metadata(payload["usage"] if spec.provider == "openai" else payload["usageMetadata"]),',
         "**{},",
         "Paid image calls discard their provider usage receipt, preventing later accounting reconciliation.",

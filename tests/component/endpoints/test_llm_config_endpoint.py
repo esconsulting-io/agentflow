@@ -611,7 +611,7 @@ def test_get_llm_configuration_keeps_static_helpers_and_hides_unknown_models(mon
     tenant_service.resolve_litellm_credentials = AsyncMock(
         return_value=ResolvedLiteLLMCredentials(params={"api_key": "local-image-test-key"})
     )
-    monkeypatch.setattr("framework.services.image_generation_service.get_tenant_llm_service", lambda: tenant_service)
+    monkeypatch.setattr("framework.tools.image_generation_service.get_tenant_llm_service", lambda: tenant_service)
     monkeypatch.setattr(
         "framework.llm.tenant_resolution.resolve_provider_model_access",
         AsyncMock(

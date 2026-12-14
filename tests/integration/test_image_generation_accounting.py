@@ -16,7 +16,7 @@ import sqlalchemy as sa
 from config.settings import settings
 from framework.budget import funder_runtime
 from framework.context.usage import LLMUsageContext
-from framework.services import image_generation_service as images
+from framework.tools import image_generation_service as images
 from tests.integration.test_funder_recovery import recovery_stack
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

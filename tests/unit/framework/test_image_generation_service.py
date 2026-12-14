@@ -15,7 +15,7 @@ from framework.billing.attempt_price_snapshot import snapshot_provider_rate_card
 from framework.billing.code_pricing import code_catalog_rate_card
 from framework.billing.request_price_ceiling import price_request_reservation
 from framework.context.usage import LLMUsageContext
-from framework.services import image_generation_service as images
+from framework.tools import image_generation_service as images
 
 
 @pytest.fixture

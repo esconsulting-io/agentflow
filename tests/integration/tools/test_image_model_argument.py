@@ -28,10 +28,10 @@ from framework.database.connection import get_database, tenant_context
 from framework.llm.tenant_resolution import chat_model_waterfall
 from framework.models.executable import Event, EventType
 from framework.outbox_service import drain_outbox
-from framework.services import image_generation_service as images
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
 from framework.services.tenant_llm_service import get_tenant_llm_service
+from framework.tools import image_generation_service as images
 from framework.tools.tool_service import ToolService
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.datetime_utils import utc_now_aware
