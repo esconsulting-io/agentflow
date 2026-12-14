@@ -9,11 +9,11 @@ from app.endpoints.chat_preparation import PreparedActiveGoal, prepare_active_go
 from app.endpoints.shared import BaseAgentRequest
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.approval_config import ApprovalConfig
+from framework.approvals.tool_pre_authorization import effective_pre_authorized_tools
 from framework.context.tool_context import set_tool_approval_policies, set_tools
 from framework.database.base import ConversationData
 from framework.error_codes import ErrorCode
 from framework.execution.runtime_context import RuntimeContext
-from framework.services.tool_pre_authorization import effective_pre_authorized_tools
 from framework.tools.registry import tool_registry
 
 

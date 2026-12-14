@@ -50,6 +50,7 @@ from framework.agents.access import agent_is_accessible
 from framework.agents.agent import Agent
 from framework.agents.runtime_cache_invalidation import invalidate_runtime_caches_after_commit
 from framework.agents.sub_agent import SubAgent
+from framework.approvals.tool_pre_authorization import ToolPreAuthorization
 from framework.artifacts.custom_renderer import CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY, CustomArtifactAuthoringContext
 from framework.attachment_policy import MAX_ATTACHMENT_FILE_COUNT, validate_attachment_file_id
 from framework.context.system_context import data_provenance_disclosure, named_context_block
@@ -96,7 +97,6 @@ from framework.personalization import validate_style, validate_timezone, validat
 from framework.prompts.catalog import PromptBlockCatalogItem
 from framework.prompts.user_templates import PromptTemplateInput
 from framework.security.redaction import redact_text
-from framework.services.tool_pre_authorization import ToolPreAuthorization
 from framework.slack.events import SLACK_THREAD_REF_SYSTEM, SLACK_THREAD_REF_TYPE, parse_slack_thread_ref_id
 from framework.tools.integration_dependencies import (
     integration_dependencies_to_dicts,

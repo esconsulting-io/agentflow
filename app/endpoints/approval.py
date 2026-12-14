@@ -18,6 +18,7 @@ from app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
 from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE, require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
 from framework.approvals.approval_statistics import ApprovalStatisticsUnavailable
+from framework.approvals.tool_pre_authorization import approval_contract
 from framework.database.base import PendingApprovalPosition
 from framework.error_codes import ErrorCode
 from framework.listing_cursor import decode_keyset_cursor, encode_keyset_cursor, listing_context
@@ -34,7 +35,6 @@ from framework.models.approval_models import (
 )
 from framework.services.approval_manager import get_approval_manager
 from framework.services.artifact_service import ArtifactService
-from framework.services.tool_pre_authorization import approval_contract
 from framework.tools.registry import tool_registry
 
 logger = get_logger()

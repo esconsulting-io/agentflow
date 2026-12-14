@@ -344,7 +344,7 @@ def _registered_update_tool(name: str, executed: list[str], approval: ApprovalCo
 
 
 def _grant(tool: Tool, *, by: str, approval: ApprovalConfig | None = None):
-    from framework.services.tool_pre_authorization import ToolPreAuthorization, approval_fingerprint
+    from framework.approvals.tool_pre_authorization import ToolPreAuthorization, approval_fingerprint
 
     return ToolPreAuthorization(
         tool_name=tool.name,
@@ -493,7 +493,7 @@ async def test_the_contract_endpoint_reports_what_an_owner_can_pre_authorize(pro
     from app.asgi import app
     from app.endpoints.approval import ToolApprovalContractsRequest, get_tool_approval_contracts
     from app.middleware.auth0_middleware import _require_delegated_principal_scopes, get_current_principal
-    from framework.services.tool_pre_authorization import approval_fingerprint
+    from framework.approvals.tool_pre_authorization import approval_fingerprint
 
     owner_workflow = await _workflow_principal(processing_tenant, "auth0|owner")
     # The workflow engine calls it with the owner's delegated workflow token: the route's own auth admits it.
