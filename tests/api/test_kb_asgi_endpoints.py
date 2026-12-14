@@ -48,8 +48,8 @@ from framework.knowledge.vectordb.pgvector_db import PGVectorDB
 from framework.memory.auto_recall import AutoRecallOutcome
 from framework.memory_policy import MemoryPolicy
 from framework.plugins import ScopeOption, ScopePath, ScopeRef
+from framework.scoping.scoped_config_override_service import ScopedConfigOverrideService
 from framework.services.scoped_config_effective_service import ScopedConfigEffectiveService
-from framework.services.scoped_config_override_service import ScopedConfigOverrideService
 from framework.services.scoped_resource_binding_service import ScopedResourceBinding, ScopedResourceBindingService
 from tests.fixtures.knowledge_base_detail import knowledge_base_detail_fixture
 from tests.fixtures.knowledge_bases import make_knowledge_base, stored_config

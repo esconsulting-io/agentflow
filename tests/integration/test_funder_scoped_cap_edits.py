@@ -21,7 +21,7 @@ from framework.budget.funder_delivery import fence_from_row
 from framework.budget.policy import BudgetPolicyDocument
 from framework.budget.policy_store import ensure_budget_policy_in_session
 from framework.database.migration_models import BudgetPolicyActive, BudgetPolicyVersion, ScopedConfigOverrideModel
-from framework.services.scoped_config_override_service import ScopedConfigOverrideService
+from framework.scoping.scoped_config_override_service import ScopedConfigOverrideService
 from tests.integration.test_funder_recovery import enroll, recovery_stack
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -68,7 +68,7 @@ async def test_scoped_create_raise_and_remove_cap_preserve_an_existing_reservati
                 return None
 
             monkeypatch.setattr(
-                "framework.services.scoped_config_override_service.revoke_runtime_snapshots_for_scope_in_session",
+                "framework.scoping.scoped_config_override_service.revoke_runtime_snapshots_for_scope_in_session",
                 revoke,
             )
             monkeypatch.setattr(funder_runtime.funder_runtime, "authority", authority)

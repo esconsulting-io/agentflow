@@ -25,7 +25,7 @@ from framework.budget.policy_store import append_budget_policy_version_in_sessio
 from framework.database.connection import tenant_context
 from framework.database.migration_models import BudgetPolicyActive, BudgetPolicyVersion, ScopedConfigOverrideModel
 from framework.plugins.budget_context import BudgetSubject
-from framework.services.scoped_config_override_service import ScopedConfigConflictError, ScopedConfigOverrideService
+from framework.scoping.scoped_config_override_service import ScopedConfigConflictError, ScopedConfigOverrideService
 from tests.integration.test_durable_attempt_evidence import isolated_attempts
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -148,7 +148,7 @@ async def test_scoped_put_patch_delete_all_audit_budget_changes(monkeypatch):
         return None
 
     monkeypatch.setattr(
-        "framework.services.scoped_config_override_service.revoke_runtime_snapshots_for_scope_in_session", revoke
+        "framework.scoping.scoped_config_override_service.revoke_runtime_snapshots_for_scope_in_session", revoke
     )
     provider = "audit-" + uuid.uuid4().hex
     register_scoped_budget_definition_validator(provider, lambda **_kwargs: None)
@@ -284,7 +284,7 @@ async def test_unrelated_scoped_edit_preserves_unchanged_legacy_budget(monkeypat
         return None
 
     monkeypatch.setattr(
-        "framework.services.scoped_config_override_service.revoke_runtime_snapshots_for_scope_in_session", revoke
+        "framework.scoping.scoped_config_override_service.revoke_runtime_snapshots_for_scope_in_session", revoke
     )
     async with isolated_definitions(monkeypatch) as sessions:
         legacy_budget = {"monthlyBudgetUsd": "100", "poolEnabled": True}

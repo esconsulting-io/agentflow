@@ -19,7 +19,7 @@ from framework.budget.contributions import (
 )
 from framework.database.connection import tenant_context
 from framework.plugins.budget_context import BudgetSubject
-from framework.services.scoped_config_override_service import (
+from framework.scoping.scoped_config_override_service import (
     ScopedConfigConflictError,
     ScopedConfigOverride,
     ScopedConfigOverrideService,

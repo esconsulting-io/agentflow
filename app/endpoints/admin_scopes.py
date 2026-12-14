@@ -40,17 +40,17 @@ from framework.plugins.registry import (
     plugin_registry,
 )
 from framework.scoping._scoped_storage_common import validate_key, validate_required_string
+from framework.scoping.scoped_config_override_service import (
+    ScopedConfigConflictError,
+    ScopedConfigOverride,
+    ScopedConfigOverrideService,
+)
 from framework.scoping.tenant_mapping_service import TenantMapping, TenantMappingService
 from framework.services.scoped_config_effective_service import (
     EffectiveConfigSource,
     EffectiveResourceDecision,
     EffectiveScopedConfig,
     ScopedConfigEffectiveService,
-)
-from framework.services.scoped_config_override_service import (
-    ScopedConfigConflictError,
-    ScopedConfigOverride,
-    ScopedConfigOverrideService,
 )
 from framework.services.scoped_resource_binding_service import ScopedResourceBinding, ScopedResourceBindingService
 

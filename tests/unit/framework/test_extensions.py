@@ -74,11 +74,11 @@ from framework.plugins.contributed_resources import contributed_resources
 from framework.plugins.registry import PluginProviderSelection, PluginRegistry, plugin_registry
 from framework.plugins.request_profiles import request_user_profile_provider_registry
 from framework.plugins.workflow_events import workflow_event_provider_registry
+from framework.scoping.scoped_config_override_service import ScopedConfigOverrideService
 from framework.security.public_fetch_policy import (
     restore_public_fetch_policies,
     snapshot_public_fetch_policies,
 )
-from framework.services.scoped_config_override_service import ScopedConfigOverrideService
 from framework.services.tenant_llm_service import (
     SUPPORTED_PROVIDER_IDS,
     TenantLLMService,

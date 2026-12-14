@@ -32,7 +32,7 @@ from framework.database.migration_models import ScopedConfigOverrideModel
 from framework.llm.providers import litellm_transport
 from framework.plugins.budget_context import BudgetContext, BudgetSubject
 from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
-from framework.services.scoped_config_override_service import ScopedConfigOverrideService
+from framework.scoping.scoped_config_override_service import ScopedConfigOverrideService
 from framework.usage_contracts.canonical_json import canonical_json_digest
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.test_durable_attempt_evidence import record
@@ -125,7 +125,7 @@ async def test_mode_save_refresh_and_chat_preserve_each_funders_money(monkeypatc
                 lambda _provider_id: SimpleNamespace(resolve_scope_path=resolve_scope_path),
             )
             monkeypatch.setattr(
-                "framework.services.scoped_config_override_service.revoke_runtime_snapshots_for_scope_in_session",
+                "framework.scoping.scoped_config_override_service.revoke_runtime_snapshots_for_scope_in_session",
                 revoke,
             )
             app = FastAPI()
