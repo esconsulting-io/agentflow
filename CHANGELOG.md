@@ -16,6 +16,31 @@ The first public release. It contains:
   `examples/hello_extension/`.
 - Budget admission, usage accounting, and code-owned model pricing.
 
+## [0.10.0rc18] - 2026-12-13
+
+> **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
+>
+> - From `0.7.0.dev12`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0456_evaluation_repetitions`, `0457_memory_controls`, `0460_mcp_timestamptz`, `0463_goal_timestamptz`, `0464_catalog_timestamptz`, `0461_evaluation_timestamptz`, `0479_drop_tenant_labels`, `0477_outbox_claim_state`, `0462_conversation_timestamptz`, `0478_oauth_flow_states`, `0480_drop_legacy_lifecycle_columns`, `0483_drop_tenant_columns`, `0501_sandbox_mode_sugarbun`, `0505_drop_retired_tables`, `0506_bind_mcp_llm_secrets`.
+>
+> - From `0.7.0.dev13`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0456_evaluation_repetitions`, `0457_memory_controls`, `0460_mcp_timestamptz`, `0463_goal_timestamptz`, `0464_catalog_timestamptz`, `0461_evaluation_timestamptz`, `0479_drop_tenant_labels`, `0477_outbox_claim_state`, `0462_conversation_timestamptz`, `0478_oauth_flow_states`, `0480_drop_legacy_lifecycle_columns`, `0483_drop_tenant_columns`, `0501_sandbox_mode_sugarbun`, `0505_drop_retired_tables`, `0506_bind_mcp_llm_secrets`.
+>
+> - From `0.8.0`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0456_evaluation_repetitions`, `0457_memory_controls`, `0460_mcp_timestamptz`, `0463_goal_timestamptz`, `0464_catalog_timestamptz`, `0461_evaluation_timestamptz`, `0479_drop_tenant_labels`, `0477_outbox_claim_state`, `0462_conversation_timestamptz`, `0478_oauth_flow_states`, `0480_drop_legacy_lifecycle_columns`, `0483_drop_tenant_columns`, `0501_sandbox_mode_sugarbun`, `0505_drop_retired_tables`, `0506_bind_mcp_llm_secrets`.
+>
+> - From `0.9.0.dev1`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0456_evaluation_repetitions`, `0457_memory_controls`, `0460_mcp_timestamptz`, `0463_goal_timestamptz`, `0464_catalog_timestamptz`, `0461_evaluation_timestamptz`, `0479_drop_tenant_labels`, `0477_outbox_claim_state`, `0462_conversation_timestamptz`, `0478_oauth_flow_states`, `0480_drop_legacy_lifecycle_columns`, `0483_drop_tenant_columns`, `0501_sandbox_mode_sugarbun`, `0505_drop_retired_tables`, `0506_bind_mcp_llm_secrets`.
+>
+> - From `0.9.0.dev3`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0456_evaluation_repetitions`, `0457_memory_controls`, `0460_mcp_timestamptz`, `0463_goal_timestamptz`, `0464_catalog_timestamptz`, `0461_evaluation_timestamptz`, `0479_drop_tenant_labels`, `0477_outbox_claim_state`, `0462_conversation_timestamptz`, `0478_oauth_flow_states`, `0480_drop_legacy_lifecycle_columns`, `0483_drop_tenant_columns`, `0501_sandbox_mode_sugarbun`, `0505_drop_retired_tables`, `0506_bind_mcp_llm_secrets`.
+>
+> - From `0.10.0.dev1`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0456_evaluation_repetitions`, `0457_memory_controls`, `0460_mcp_timestamptz`, `0463_goal_timestamptz`, `0464_catalog_timestamptz`, `0461_evaluation_timestamptz`, `0479_drop_tenant_labels`, `0477_outbox_claim_state`, `0462_conversation_timestamptz`, `0478_oauth_flow_states`, `0480_drop_legacy_lifecycle_columns`, `0483_drop_tenant_columns`, `0501_sandbox_mode_sugarbun`, `0505_drop_retired_tables`, `0506_bind_mcp_llm_secrets`.
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.10.0rc18 -->
+
+### What's Changed
+#### Other changes
+* Pin EvalImproverAgent to Claude Opus 5.5 by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/3444
+
+
+**Full Changelog**: https://github.com/esconsulting-io/agentflow/compare/v0.10.0rc17...v0.10.0rc18
+
 ## [0.9.0rc1] - 2026-12-08
 
 > **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
