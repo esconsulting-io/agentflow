@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy.dialects import postgresql
 
 from framework.context.tool_context import clear_context, set_auth_principal
-from framework.services.knowledge_base_assignments import (
+from framework.knowledge.knowledge_base_assignments import (
     KnowledgeBaseAssignmentAuthorization,
     runtime_visible_knowledge_base_ids,
     validate_knowledge_base_ids,

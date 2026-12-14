@@ -25,6 +25,7 @@ from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_database
 from framework.error_codes import ErrorCode
 from framework.execution_contract import ExecutionType
+from framework.knowledge.knowledge_base_scope_service import runtime_knowledge_base_assignment_authorizer
 from framework.llm.llm_config import (
     LLM_CONFIG_KEYS,
     merge_inherited_llm_config,
@@ -62,7 +63,6 @@ from framework.services.evaluation_config_integrity import (
     EvaluationConfigurationConflict,
     require_configuration_fingerprint,
 )
-from framework.services.knowledge_base_scope_service import runtime_knowledge_base_assignment_authorizer
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.utils.invariants import present
 from framework.utils.json_types import JsonObject

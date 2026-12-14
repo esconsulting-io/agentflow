@@ -331,7 +331,7 @@ class InMemoryPromptConfigService:
 
 @pytest.fixture
 def prompt_api_harness(app_dependency_overrides, monkeypatch):
-    from framework.services import knowledge_base_scope_service
+    from framework.knowledge import knowledge_base_scope_service
 
     monkeypatch.setattr(
         knowledge_base_scope_service, "runtime_visible_knowledge_base_scope", AsyncMock(side_effect=lambda ids: ids)

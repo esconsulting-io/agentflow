@@ -23,9 +23,8 @@ from framework.database import connection as database_connection
 from framework.database.bounded_transaction import lock_wait
 from framework.database.connection import parse_database_url
 from framework.database.tenant_provisioning import TenantProvisioner
-from framework.knowledge import system_kbs as system_kbs_module
+from framework.knowledge import knowledge_base_scope_service, system_kbs as system_kbs_module
 from framework.knowledge.system_kbs import SystemKBSpec, sync_system_kb_catalog
-from framework.services import knowledge_base_scope_service
 from tests.fixtures.knowledge_bases import stored_config
 from tests.fixtures.principals import authenticated_principal_fixture
 

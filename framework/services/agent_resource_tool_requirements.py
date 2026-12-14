@@ -9,11 +9,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.agent_configuration_errors import AgentConfigurationConflict
 from framework.domain_errors import DomainOperationError
-from framework.services.execution_locks import acquire_locks, agent_lock_key
-from framework.services.knowledge_base_assignments import (
+from framework.knowledge.knowledge_base_assignments import (
     KnowledgeBaseAssignmentAuthorizer,
     validate_knowledge_base_ids,
 )
+from framework.services.execution_locks import acquire_locks, agent_lock_key
 from framework.services.resource_dependencies import ResourceRef, resource_closure, resource_dependencies
 from framework.skills.validation import (
     validate_skill_required_artifacts,

@@ -36,6 +36,10 @@ from framework.execution_contract import ExecutionType
 from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
 from framework.guardrails.catalog_store import GuardrailCatalogStore
 from framework.identity.principal import AuthenticatedPrincipal
+from framework.knowledge.knowledge_base_assignments import (
+    KnowledgeBaseAssignmentAuthorizer,
+    validate_knowledge_base_ids,
+)
 from framework.knowledge.retrieval_mode import DEFAULT_RETRIEVAL_MODE, RetrievalMode
 from framework.llm.llm_config import build_llm_config
 from framework.logging.enhanced_logger import get_logger
@@ -73,10 +77,6 @@ from framework.services.agent_tool_requirements import sync_agent_tool_requireme
 from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.services.evaluation_config_integrity import capture_configuration, require_person_editable_configuration
 from framework.services.execution_locks import acquire_locks, agent_lock_key, relationship_lock_key
-from framework.services.knowledge_base_assignments import (
-    KnowledgeBaseAssignmentAuthorizer,
-    validate_knowledge_base_ids,
-)
 from framework.services.prompt_config_service import (
     get_prompt_config_service,
     invalidate_prompt_block_caches,

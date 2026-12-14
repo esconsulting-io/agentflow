@@ -14,12 +14,12 @@ from framework.context.tool_context import get_auth_principal, get_is_tenant_adm
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
-from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
-from framework.services.knowledge_base_assignments import (
+from framework.knowledge.knowledge_base_assignments import (
     knowledge_base_assignment_selection,
     runtime_visible_knowledge_base_ids,
 )
-from framework.services.knowledge_base_scope_service import runtime_visible_knowledge_base_scope
+from framework.knowledge.knowledge_base_scope_service import runtime_visible_knowledge_base_scope
+from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.services.settings_service import (
     SETTINGS_SECTION_MODELS,

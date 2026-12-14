@@ -31,6 +31,15 @@ from framework.database.proposed_assignments import proposed_setup_scope
 from framework.exceptions import ToolError
 from framework.extensions.registry import extension_registry
 from framework.identity.authorization import AGENT_CONFIGURATION_DENIED_MESSAGE, principal_can_change_owned_resource
+from framework.knowledge.knowledge_base_assignments import (
+    KnowledgeBaseAssignmentAuthorizer,
+    runtime_visible_knowledge_base_ids,
+    validate_knowledge_base_ids,
+)
+from framework.knowledge.knowledge_base_scope_service import (
+    runtime_knowledge_base_assignment_authorizer,
+    runtime_visible_knowledge_base_scope,
+)
 from framework.llm.llm_config import (
     apply_llm_config_update,
     validate_llm_config_update,
@@ -53,15 +62,6 @@ from framework.services.agent_resource_tool_requirements import (
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.chat_background_css import CHAT_BACKGROUND_CSS_FORMAT
 from framework.services.execution_locks import acquire_locks, agent_lock_key
-from framework.services.knowledge_base_assignments import (
-    KnowledgeBaseAssignmentAuthorizer,
-    runtime_visible_knowledge_base_ids,
-    validate_knowledge_base_ids,
-)
-from framework.services.knowledge_base_scope_service import (
-    runtime_knowledge_base_assignment_authorizer,
-    runtime_visible_knowledge_base_scope,
-)
 from framework.services.prompt_config_service import (
     PromptConfigRevisionConflict,
     get_prompt_config_service,

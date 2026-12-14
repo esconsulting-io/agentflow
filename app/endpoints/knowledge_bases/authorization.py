@@ -31,6 +31,12 @@ from framework.execution.scoped_runtime import has_runtime_scope_context, runtim
 from framework.knowledge.access_policy import can_read_knowledge_base, can_write_knowledge_base
 from framework.knowledge.kb_lookup import load_knowledge_base_for_runtime, load_knowledge_base_without_initialization
 from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.knowledge.knowledge_base_assignments import KnowledgeBaseAssignmentAuthorizer
+from framework.knowledge.knowledge_base_scope_service import (
+    knowledge_base_scope_allows,
+    knowledge_base_scope_authorizer,
+    runtime_session_knowledge_base_projection,
+)
 from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.knowledge.search_models import ConversationHistoryMessage
 from framework.plugins.catalog_scope import scope_refs_from_runtime_path
@@ -39,12 +45,6 @@ from framework.plugins.principal_adapter import to_plugin_auth_principal
 from framework.plugins.registry import PluginProviderNotFoundError
 from framework.services.access_control_service import verify_conversation_access
 from framework.services.conversation_service import ConversationService
-from framework.services.knowledge_base_assignments import KnowledgeBaseAssignmentAuthorizer
-from framework.services.knowledge_base_scope_service import (
-    knowledge_base_scope_allows,
-    knowledge_base_scope_authorizer,
-    runtime_session_knowledge_base_projection,
-)
 from framework.services.scoped_config_effective_service import ScopedConfigEffectiveService
 
 KnowledgeBaseIdPath = Annotated[uuid.UUID, Path(description="The knowledge base id")]

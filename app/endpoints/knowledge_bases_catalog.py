@@ -34,10 +34,10 @@ from framework.error_codes import ErrorCode
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.knowledge.catalog import list_knowledge_bases
 from framework.knowledge.kb_catalog_reads import read_catalog_rows
+from framework.knowledge.knowledge_base_scope_service import knowledge_base_scope_allows
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.services.agent_resource_tool_requirements import attach_agent_resource_with_required_tools
 from framework.services.agent_tool_requirements import RequiredResourceError
-from framework.services.knowledge_base_scope_service import knowledge_base_scope_allows
 
 _AGENT_KB_ADMIN_DETAIL = "Tenant admin permission required to manage agent knowledge base assignments."
 _AGENT_KB_AUTHOR_DETAIL = "A signed-in user is required to change an agent's knowledge bases."

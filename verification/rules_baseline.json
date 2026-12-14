@@ -243,6 +243,7 @@
       "framework/integrations/web_search.py": 1,
       "framework/knowledge/base/__init__.py": 2,
       "framework/knowledge/chunking.py": 5,
+      "framework/knowledge/knowledge_base_assignments.py": 1,
       "framework/knowledge/metadata_extractor.py": 2,
       "framework/knowledge/scope_policy.py": 3,
       "framework/knowledge/sources/slide_deck.py": 1,
@@ -276,7 +277,6 @@
       "framework/services/conversation_root_turn_service.py": 1,
       "framework/services/conversation_service.py": 1,
       "framework/services/executable_approval.py": 2,
-      "framework/services/knowledge_base_assignments.py": 1,
       "framework/services/resource_dependencies.py": 2,
       "framework/services/response_write_fences.py": 10,
       "framework/services/s3_service.py": 4,
@@ -567,7 +567,7 @@
       "framework/tools/tool.py": 2625
     },
     "ORG-2/services-files": {
-      "framework/services/__init__.py": 141
+      "framework/services/__init__.py": 139
     }
   }
 }

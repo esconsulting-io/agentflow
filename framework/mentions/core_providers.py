@@ -11,6 +11,7 @@ from framework.database.connection import get_database
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge.catalog import KnowledgeBaseCatalogEntry, list_knowledge_bases
+from framework.knowledge.knowledge_base_scope_service import runtime_visible_knowledge_base_scope
 from framework.knowledge.scope_policy import runtime_principal_can_read_owner
 from framework.mentions.models import (
     MentionDefinition,
@@ -20,7 +21,6 @@ from framework.mentions.models import (
 )
 from framework.mentions.provider_contract import MentionSearchProvider
 from framework.services.access_control_service import get_accessible_conversation_ids
-from framework.services.knowledge_base_scope_service import runtime_visible_knowledge_base_scope
 from framework.utils.db_session import session_scope
 from framework.utils.validation import exact_str_or_none
 

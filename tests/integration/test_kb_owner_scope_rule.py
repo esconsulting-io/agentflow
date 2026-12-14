@@ -22,8 +22,8 @@ from app.endpoints.knowledge_bases import authorization as kb_authorization, lis
 from framework.context.tool_context import clear_context, set_auth_principal
 from framework.database import connection as database_connection
 from framework.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
+from framework.knowledge import knowledge_base_scope_service
 from framework.plugins.contracts import ScopeRef
-from framework.services import knowledge_base_scope_service
 from tests.fixtures.migration_operations import apply_revision_operation
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.test_scoped_kb_ownership_migration import _alembic, _disposable_migration_database

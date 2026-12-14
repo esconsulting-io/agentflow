@@ -16,6 +16,10 @@ from framework.execution.scoped_runtime import (
     runtime_resource_type_is_governed,
 )
 from framework.identity.principal import AuthenticatedPrincipal
+from framework.knowledge.knowledge_base_assignments import (
+    KnowledgeBaseAssignmentAuthorization,
+    KnowledgeBaseAssignmentAuthorizer,
+)
 from framework.knowledge.scope_policy import (
     KnowledgeBaseScopeAuthority,
     KnowledgeBaseScopeProjection,
@@ -23,10 +27,6 @@ from framework.knowledge.scope_policy import (
 )
 from framework.plugins.catalog_scope import scope_refs_from_runtime_path
 from framework.plugins.contracts import ScopeRef
-from framework.services.knowledge_base_assignments import (
-    KnowledgeBaseAssignmentAuthorization,
-    KnowledgeBaseAssignmentAuthorizer,
-)
 
 
 def runtime_session_knowledge_base_projection(principal: AuthenticatedPrincipal) -> KnowledgeBaseScopeProjection:

@@ -3,11 +3,11 @@ from types import SimpleNamespace
 import pytest
 
 from framework.context.tool_context import clear_context, set_auth_principal, set_knowledge_base_scope
-from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
-from framework.plugins.contracts import ScopeRef
-from framework.services.knowledge_base_scope_service import (
+from framework.knowledge.knowledge_base_scope_service import (
     runtime_knowledge_base_assignment_authorizer,
 )
+from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
+from framework.plugins.contracts import ScopeRef
 from tests.utils.principal_fakes import principal_namespace
 
 PRODUCT = ScopeRef(provider="fabrikam", scope_type="product", scope_id="product")
@@ -127,7 +127,7 @@ async def test_authorization_rejects_malformed_ids_before_database_access(monkey
 
     from app.endpoints.knowledge_bases import authorization
     from framework.database import connection as database_connection
-    from framework.services import knowledge_base_scope_service
+    from framework.knowledge import knowledge_base_scope_service
     from tests.fixtures.principals import authenticated_principal_fixture
 
     clear_context()

@@ -15,10 +15,10 @@ from app.endpoints.knowledge_bases.authorization import (
     visible_knowledge_base_ids,
 )
 from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE
+from framework.knowledge import knowledge_base_scope_service as scope_service_module
+from framework.knowledge.knowledge_base_scope_service import knowledge_base_scope_allows
 from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.plugins.contracts import ScopeRef
-from framework.services import knowledge_base_scope_service as scope_service_module
-from framework.services.knowledge_base_scope_service import knowledge_base_scope_allows
 from framework.services.scoped_resource_binding_service import ScopedResourceBinding, ScopedResourceBindingService
 from tests.fixtures.principals import authenticated_principal_fixture
 

@@ -420,7 +420,7 @@ async def test_chat_turn_kb_authorization_follows_selected_scope_bindings(proces
 async def test_requestless_turn_preserves_selected_kb_bindings_for_delegated_reads(processing_tenant):
     from app.endpoints.knowledge_base_scope import bind_knowledge_base_scope_authority
     from framework.context.tool_context import current_auth_principal, current_request_cache
-    from framework.services.knowledge_base_scope_service import runtime_visible_knowledge_base_scope
+    from framework.knowledge.knowledge_base_scope_service import runtime_visible_knowledge_base_scope
 
     bound, unbound = _scoped_kb("Bound"), _scoped_kb("Unbound")
     await _agent_with_kbs([bound, unbound], assigned=[bound, unbound])
