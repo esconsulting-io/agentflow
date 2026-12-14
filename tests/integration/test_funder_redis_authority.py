@@ -22,9 +22,9 @@ from framework.budget.funder_authority import (
     FunderFence,
     FunderRedisAuthority,
     ReservationDenied,
-    usd_units,
 )
 from framework.budget.identity import TenantShardIdentity
+from framework.utils.usd import usd_units
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -508,7 +508,7 @@ async def test_expiring_state_is_not_ready(authority):
 
 
 async def test_exact_money_at_maximum_and_overflow_does_not_partially_settle(authority):
-    from framework.budget.funder_authority import MAX_UNITS, SCALE
+    from framework.utils.usd import MAX_UNITS, SCALE
 
     engine, fence = authority
     maximum = Decimal(MAX_UNITS) / SCALE

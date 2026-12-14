@@ -58,6 +58,13 @@ from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.principal_guards import require_user_principal
 from app.endpoints.request_context import set_request_tool_context
 from app.endpoints.shared import BaseAgentRequest, get_agent_registry
+from app.evaluation_work import (
+    EvaluationRunSetup,
+    EvaluationWorkContexts,
+    evaluation_work_item,
+    load_evaluation_run_setup,
+    read_evaluation_work_page,
+)
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
 from app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY
 from config.settings import (
@@ -83,11 +90,9 @@ from framework.billing.provider_dispatch_attempt import (
     observe_provider_dispatch_attempts,
     provider_charge_outstanding,
 )
-from framework.budget.context import BudgetContext
 from framework.budget.funder_admission import read_admission_headroom, read_run_headroom
 from framework.budget.funder_authority import AuthorityUnavailable
 from framework.budget.funder_runtime import runtime_authority
-from framework.budget.run_budget import RunBudget
 from framework.context.tool_context import clear_context
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE, is_user_visible_part
 from framework.database.connection import get_async_session
@@ -128,17 +133,11 @@ from framework.evals.judge_reviews import (
     get_run_judge_reviews,
     record_judge_review,
 )
+from framework.evals.run_models import EvaluationBulkKind, EvaluationModelConfig
 from framework.evals.run_records import EvaluationRunRecord
 from framework.evals.run_requests import (
     EvaluationJudgeCreateRequest,
     EvaluationRunCreateRequest,
-)
-from framework.evals.work import (
-    EvaluationRunSetup,
-    EvaluationWorkContexts,
-    evaluation_work_item,
-    load_evaluation_run_setup,
-    read_evaluation_work_page,
 )
 from framework.execution.model_policy_snapshot import (
     require_runtime_model_policy_overlay,
@@ -157,6 +156,7 @@ from framework.llm.reasoning import (
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.models.candidate_config_overrides import request_settings
+from framework.plugins.budget_context import BudgetContext, RunBudget
 from framework.security.redaction import redact_text, redact_value
 from framework.services.access_control_service import ConversationAccessDenied
 from framework.services.artifact_service import ArtifactService
@@ -165,10 +165,8 @@ from framework.services.conversation_service import ConversationService
 from framework.services.conversation_trace_service import get_conversation_trace
 from framework.services.evaluation_config_integrity import require_configuration_fingerprint
 from framework.services.evaluation_run_service import (
-    EvaluationBulkKind,
     EvaluationCandidateAttemptUpdate,
     EvaluationJudgeAttemptUpdate,
-    EvaluationModelConfig,
     EvaluationQuestionSetNotFoundError,
     EvaluationRunService,
     failed_candidate_attempts,

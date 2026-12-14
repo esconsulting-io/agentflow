@@ -8,8 +8,8 @@ import pytest
 from framework.billing import provider_usage_recording
 from framework.billing.errors import ModelPricingMissingError
 from framework.billing.provider_charge_plan import capture_provider_charge_plan
-from framework.context.tool_context import current_tenant_id
 from framework.llm.capacity import ProviderCapacity
+from framework.tenant_scope import current_tenant_id
 
 
 def _resolved_credentials(*, pricing_authorization="scope_bound"):

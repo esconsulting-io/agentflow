@@ -7,6 +7,7 @@ from pydantic import BeforeValidator, Field
 
 from framework import ToolRuntimeContext
 from framework.context.tool_context import current_auth_principal, get_auth_principal
+from framework.context.usage import LLMUsageContext
 from framework.decisions.jobs import submit_decisions
 from framework.decisions.models import (
     ChoiceQuestion,
@@ -18,7 +19,6 @@ from framework.decisions.models import (
     Text,
 )
 from framework.decorators.tool import tool
-from framework.observability.usage_context import LLMUsageContext
 
 
 class ProbabilityQuestion(DecisionModel):

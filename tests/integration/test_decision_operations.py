@@ -290,7 +290,7 @@ async def test_decision_operation_has_one_charge_per_item_across_replay(
 async def test_restart_preserves_completed_items_and_refuses_to_redispatch_uncertain_items(
     processing_tenant, funded_processing_tenant, monkeypatch
 ):
-    from framework.observability.usage_context import LLMUsageContext
+    from framework.context.usage import LLMUsageContext
 
     budget, fence, authority = funded_processing_tenant
     principal, dispatches = native_decision_runtime(monkeypatch, processing_tenant, budget)

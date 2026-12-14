@@ -21,14 +21,15 @@ from framework.billing.provider_dispatch_attempt import (
     record_provider_dispatch_unknown,
 )
 from framework.budget.funder_runtime import deliver_committed_outcome
-from framework.context.tool_context import get_agent_id, get_agent_name, get_conversation_id
+from framework.context.tool_context import get_conversation_id
+from framework.context.usage import get_usage_principal_id, get_usage_principal_type
 from framework.database import connection
 from framework.database.connection import get_async_session, validate_tenant_name
 from framework.llm.model_registry import get_canonical_model_id, get_model_provider
 from framework.llm.provider_ids import BEDROCK_PROVIDER_ID
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import ExecutionContext
-from framework.observability.usage_context import get_usage_principal_id, get_usage_principal_type
+from framework.observability.usage_context import get_agent_id, get_agent_name
 from framework.outbox_contract import HANDLER_RECORD_LLM_USAGE
 from framework.services.outbox_service import enqueue_outbox, enqueue_outbox_in_session, schedule_outbox_apply
 from framework.utils.db_session import write_scope

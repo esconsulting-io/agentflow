@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, TypeAlias, cast
 
 from framework.integrations.custom_api_identity import is_custom_api_reference
-from framework.integrations.manifests import INTEGRATION_SPECS, integration_providers_for_capability
+from framework.provider_catalog.integrations import INTEGRATION_SPECS, integration_providers_for_capability
 
 if TYPE_CHECKING:
     from framework.connections.requirements import Connection

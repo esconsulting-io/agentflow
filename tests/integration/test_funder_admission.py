@@ -16,9 +16,10 @@ from framework.billing.provider_dispatch_attempt import arm_provider_dispatch_at
 from framework.budget.errors import BudgetLimitReached, RunBudgetReached
 from framework.budget.funder_authority import AuthorityUnavailable, ReservationDenied
 from framework.budget.funder_delivery import deliver_funder_events
-from framework.budget.run_budget import RunBudget, RunCounter, RunRedisCounter, RunReservationDenied
+from framework.budget.run_budget import RunCounter, RunRedisCounter, RunReservationDenied
 from framework.budget.user_redis import UserCounter, UserRedisCounter
 from framework.llm.providers import litellm_transport
+from framework.plugins.budget_context import RunBudget
 from tests.integration.test_durable_attempt_evidence import mark_historical_dispatch
 from tests.integration.test_funder_recovery import recovery_stack
 
@@ -384,7 +385,7 @@ async def test_run_and_monthly_caps_each_deny_when_tighter_with_distinct_errors(
     from framework.agent_chat_error_classifier import classify_agent_chat_error
     from framework.budget import funder_runtime
     from framework.context.tool_context import current_auth_principal
-    from framework.observability.usage_context import LLMUsageContext
+    from framework.context.usage import LLMUsageContext
     from tests.component.llm.test_litellm_service_core import _local_charge_plan
     from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
     from tests.fixtures.provider_prices import captured_chat_price_snapshot

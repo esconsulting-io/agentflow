@@ -14,9 +14,9 @@ from framework import cancellation
 from framework.batch import job_cancellation, job_store as store
 from framework.batch.job_metadata import parse_metadata_dict
 from framework.budget import budget_context_scope
-from framework.budget.run_budget import RunBudget
 from framework.cancellation import deregister_call, register_call
 from framework.context.tool_context import current_auth_principal
+from framework.context.usage import LLMUsageContext
 from framework.database.connection import get_database, tenant_context
 from framework.decisions.models import (
     DecisionItem,
@@ -37,7 +37,7 @@ from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, req
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.logging.enhanced_logger import get_logger
-from framework.observability.usage_context import LLMUsageContext
+from framework.plugins.budget_context import RunBudget
 from framework.security.redaction import redact_text
 from framework.utils.db_session import write_scope
 from framework.utils.encryption import get_encryption_service

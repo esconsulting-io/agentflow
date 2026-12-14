@@ -17,13 +17,13 @@ from framework.agents import shared_registry
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.batch.job_metadata import parse_metadata_dict
 from framework.batch.job_store import get_status
-from framework.budget.context import BudgetSubject
 from framework.budget.providers import tenant_budget_context
 from framework.database.connection import get_database, set_current_tenant
 from framework.database.migration_models import Conversation
 from framework.evals.judge_contract import JUDGE_SERIALIZATION_VERSION, EvaluationJudgeContract
 from framework.evals.judge_input import JUDGE_INSTRUCTIONS
 from framework.llm.reasoning import ReasoningConfig
+from framework.plugins.budget_context import BudgetSubject
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.evaluation_run_service import EvaluationRunService
 from framework.utils.service_registry import ServiceRegistry

@@ -7,13 +7,12 @@ payload and is exposed only through the debug-gated Agent Lab candidate endpoint
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime
 import json
 import re
 from typing import Any
 
-from framework.llm import usage_helpers
-from framework.llm.model_registry import get_model_context_window
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data, is_sensitive_key, redact_text
 
@@ -70,27 +69,23 @@ _SYSTEM_INSTRUCTION_TAGS = {"response_preferences"}
 _PUBLIC_CATEGORY_KEYS = frozenset({"id", "label", "tokens", "item_count"})
 
 
-def attach_context_usage_snapshot(context: Any, snapshot: dict[str, Any]) -> None:
-    """Attach a prebuilt context-usage snapshot to execution metrics."""
-    context.add_custom_metric(CONTEXT_USAGE_SUMMARY_METRIC_KEY, snapshot["summary"])
-    context.add_custom_metric(CONTEXT_USAGE_DETAIL_METRIC_KEY, snapshot["detail"])
-
-
-def build_context_usage_snapshot(
+def measure_context_usage(
     *,
+    count_tokens: Callable[[str], int],
+    model_window: Callable[[str], int | None],
     messages: list[dict[str, Any]],
     tools: list[dict[str, Any]] | None,
     model: str,
 ) -> dict[str, Any]:
     """Build per-category usage from the exact outbound request payload."""
-    builder = _ContextUsageBuilder(model=model)
+    builder = _ContextUsageBuilder(count_tokens=count_tokens)
     for index, message in enumerate(messages):
         builder.add_message(message, index=index)
     for index, tool_def in enumerate(tools or []):
         builder.add_tool(tool_def, index=index)
 
     categories = [category for category in builder.categories() if category["tokens"] > 0 or category["items"]]
-    context_window_tokens = _model_context_window(model)
+    context_window_tokens = _model_context_window(model, model_window)
     summary = {
         "version": 1,
         "context_window_tokens": context_window_tokens,
@@ -232,8 +227,8 @@ def context_usage_detail_from_metrics(metrics: dict[str, Any]) -> dict[str, Any]
 
 
 class _ContextUsageBuilder:
-    def __init__(self, *, model: str) -> None:
-        self._model = model
+    def __init__(self, *, count_tokens: Callable[[str], int]) -> None:
+        self._count_tokens = count_tokens
         self._items: dict[str, list[dict[str, Any]]] = {category_id: [] for category_id in _CATEGORY_ORDER}
         self._render_order = 0
 
@@ -363,7 +358,7 @@ class _ContextUsageBuilder:
         text = content.strip()
         if not text:
             return
-        tokens = _count_tokens(self._model, text)
+        tokens = self._count_tokens(text)
         item_id = f"{category_id}-{len(self._items[category_id]) + 1}"
         render_order = self._render_order
         self._render_order += 1
@@ -637,17 +632,7 @@ def _tool_label(tool_def: dict[str, Any]) -> str | None:
     return None
 
 
-def _count_tokens(model: str, text: str) -> int:
-    try:
-        tokens = usage_helpers.count_local_tokens(model=model, text=text)
-    except Exception as exc:  # noqa: BLE001 - diagnostics should never block a response
-        raise RuntimeError(f"Context usage token count failed for model={model}: {exc}") from exc
-    if tokens > 0:
-        return tokens
-    raise RuntimeError(f"Context usage token count returned {tokens} for model={model}")
-
-
-def _model_context_window(model: str) -> int | None:
+def _model_context_window(model: str, get_model_context_window: Callable[[str], int | None]) -> int | None:
     try:
         return get_model_context_window(model)
     except Exception as exc:  # noqa: BLE001 - diagnostics can fall back without a context-window hint

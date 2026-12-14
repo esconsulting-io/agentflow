@@ -31,13 +31,13 @@ from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRate
 from framework.billing.provider_usage_recording import record_raw_chat_completion_usage
 from framework.budget.identity import canonical_budget_subject_key
 from framework.budget.providers import tenant_budget_context
+from framework.context.usage import LLMUsageContext
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.llm import litellm_service as litellm_service_module
 from framework.llm.counter_redis import close_llm_counter_redis
 from framework.llm.litellm_service import LiteLLMService
 from framework.llm.providers import litellm_transport
-from framework.observability.usage_context import LLMUsageContext
 from framework.outbox_contract import HANDLER_RECORD_LLM_USAGE
 from framework.services.outbox_handlers import _record_llm_usage
 from framework.services.outbox_service import drain_outbox, enqueue_outbox
@@ -858,8 +858,9 @@ async def test_query_embedding_charges_only_for_new_provider_sends(
     from litellm.caching.caching import Cache
 
     from config.settings import settings
-    from framework.context.tool_context import current_auth_principal, current_tenant_id
+    from framework.context.tool_context import current_auth_principal
     from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+    from framework.tenant_scope import current_tenant_id
 
     model = "openai/text-embedding-3-small"
     user_id = "auth0|embedding-receipt-test"

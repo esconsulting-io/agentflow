@@ -211,8 +211,8 @@ async def test_catalog_readiness_ignores_legacy_scope_marker() -> None:
 
 
 async def test_extension_priced_dispatch_builds_matching_snapshot_before_dispatchable(monkeypatch) -> None:
-    from framework.budget.context import BudgetContext, BudgetSubject
-    from framework.observability.usage_context import LLMUsageContext
+    from framework.context.usage import LLMUsageContext
+    from framework.plugins.budget_context import BudgetContext, BudgetSubject
 
     _register_priced_model()
     monkeypatch.setattr(

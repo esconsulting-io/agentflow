@@ -14,7 +14,7 @@ from app.conversation_access import require_conversation_access
 from app.endpoints import chat_replay, shared
 from app.endpoints.shared import BaseAgentRequest
 from framework.agents.database_registry import DatabaseBackedRegistry
-from framework.context.tool_context import clear_context, set_agent_id, set_runtime_resources, set_tools
+from framework.context.tool_context import clear_context, set_runtime_resources, set_tools
 from framework.database.connection import get_current_tenant, get_database, set_current_tenant
 from framework.database.migration_models import Agent, AgentSkills, AgentTools, ConversationGrant, SkillModel, ToolModel
 from framework.database.proposed_assignments import proposed_setup_scope
@@ -25,6 +25,7 @@ from framework.llm.providers import litellm_transport
 from framework.models.executable import EventType
 from framework.models.proposed_setup import unsaved_skill_id
 from framework.models.skill_preview import SkillPreviewDefinition, skill_definition_sha256
+from framework.observability.usage_context import set_agent_id
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.builtins.dynamic.available_skills import PROMPT  # noqa: F401 - production registration
 from framework.services.agent_catalog_store import AgentCatalogStore

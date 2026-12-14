@@ -12,11 +12,11 @@ from app.endpoints import scope_selection
 from app.endpoints.knowledge_bases import authorization, documents, refresh as refresh_endpoints, source_actions
 from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE
 from framework.batch.job_store import BatchJobAlreadyExists
-from framework.budget.context import BudgetContext, BudgetSubject
 from framework.knowledge.refresh import RefreshJobSubmission
 from framework.knowledge.source_files import SourceGenerationConflict, SourceVersion
 from framework.knowledge.source_jobs import SourceJobSubmission
 from framework.plugins import ScopeOption, ScopePath, ScopeRef
+from framework.plugins.budget_context import BudgetContext, BudgetSubject
 from framework.plugins.contracts import PluginProviderUnavailableError
 from framework.services.scoped_config_effective_service import EffectiveScopedConfig, ScopedConfigEffectiveService
 from tests.api.test_kb_asgi_endpoints import (

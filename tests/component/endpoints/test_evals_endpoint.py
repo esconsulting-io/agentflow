@@ -27,6 +27,12 @@ from framework.evals.datasets import QuestionTurn
 from framework.evals.environment_registry import eval_environment_registry
 from framework.evals.judge_input import JUDGE_SECTION_HEADINGS, JudgeTurn, build_judge_message
 from framework.evals.question_sets import PackagedEvaluationQuestionSet
+from framework.evals.run_models import (
+    EvaluationAttemptMetrics,
+    EvaluationAttemptTokens,
+    EvaluationModelConfig,
+    EvaluationReportMetric,
+)
 from framework.execution.request_lock import RequestLockUnavailable
 from framework.extensions import EvalEnvironmentAttemptResources, EvalEnvironmentContribution
 from framework.llm.model_registry import (
@@ -36,14 +42,7 @@ from framework.llm.model_registry import (
 from framework.llm.reasoning import ReasoningConfig
 from framework.models.system_prompt_provenance import SystemPromptUse
 from framework.services import conversation_trace_service
-from framework.services.evaluation_run_service import (
-    EvaluationAttemptMetrics,
-    EvaluationAttemptTokens,
-    EvaluationJudgeAttemptUpdate,
-    EvaluationModelConfig,
-    EvaluationQuestionInput,
-    EvaluationReportMetric,
-)
+from framework.services.evaluation_run_service import EvaluationJudgeAttemptUpdate, EvaluationQuestionInput
 from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS, TenantLLMService
 from framework.tenant_model_policy import TenantModelPolicy
 from framework.utils.principal_ref import PrincipalRef
@@ -1934,7 +1933,7 @@ async def test_eval_worker_surfaces_lost_claim_when_mark_completed_fails(monkeyp
     ownership = make_batch_job_ownership("job-1")
     monkeypatch.setattr(evals, "mark_processing", AsyncMock(return_value=ownership))
     monkeypatch.setattr(
-        "framework.evals.work.get_pending_items",
+        "app.evaluation_work.get_pending_items",
         AsyncMock(return_value=[PendingJobItem(index=0, data={"candidate_attempt_id": "attempt-1"})]),
     )
     monkeypatch.setattr(evals, "execute_evaluation_run", AsyncMock())

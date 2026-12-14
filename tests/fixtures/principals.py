@@ -9,10 +9,9 @@ from framework.identity.principal import (
     DEFAULT_LOCAL_DEV_SUBJECT,
     AuthenticatedPrincipal,
     DelegatedActor,
-    PrincipalRef,
     local_dev_principal_ref,
 )
-from framework.utils.principal_ref import parse_canonical_principal_id
+from framework.utils.principal_ref import PrincipalRef, parse_canonical_principal_id
 
 _TEST_PROVIDER = "agentflow-test"
 _TEST_ISSUER = "https://identity.agentflow.test"

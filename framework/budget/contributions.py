@@ -11,9 +11,9 @@ from typing import Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from framework.budget.context import BudgetContext, BudgetGuardrailIdentity, BudgetSubject
 from framework.budget.policy import BudgetPolicyDocument
 from framework.exceptions import ExtensionContributionError
+from framework.plugins.budget_context import BudgetContext, BudgetGuardrailIdentity, BudgetSubject
 from framework.plugins.contracts import AuthPrincipal, ScopePath, ScopeRef
 
 

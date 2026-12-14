@@ -11,6 +11,7 @@ from uuid import NAMESPACE_OID, uuid5
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictStr, ValidationError
 
 from framework import ToolRuntimeContext, tool
+from framework.datasets import parse_dataset
 from framework.evals.improvement import (
     LAUNCH_TOOL_NAME,
     TERMINAL_RUN_STATUSES,
@@ -34,7 +35,7 @@ from framework.security.redaction import redact_text
 from framework.services.evaluation_config_integrity import agent_in_use
 from framework.tools.argument_locks import LOCKED_ARGUMENTS_KEY
 from framework.tools.content_trust import untrusted_content_label
-from framework.tools.datasets import parse_dataset, profile_dataset
+from framework.tools.datasets import profile_dataset
 from framework.tools.result_summarizers import register_cached_tool
 from framework.tools.tool_service import ToolService
 

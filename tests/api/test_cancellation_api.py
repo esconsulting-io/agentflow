@@ -670,7 +670,7 @@ async def test_cancel_execution_writes_user_cancellation_system_event(asgi_clien
     assert event["root_call_id"] is None
     assert event["part_id"].startswith(f"user_cancel_{call_id}_")
     # Content is wrapped in the canonical ``<system_events><user_cancellation>``
-    # envelope so ``conversation_memory._is_system_event_message`` treats it as
+    # envelope so ``system_context.is_system_event_message`` treats it as
     # a system event (not a user turn) during pruning/summarization.
     assert "<system_events>" in event["content"]
     assert "<user_cancellation>" in event["content"]

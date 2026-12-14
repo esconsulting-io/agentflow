@@ -5,7 +5,6 @@ from html import escape
 from typing import Any, Protocol, TypedDict, runtime_checkable
 
 from framework.integrations.availability import get_integration_availability
-from framework.integrations.manifests import get_integration_manifest, is_integration_provider_id
 from framework.mentions.core_providers import FileMentionProvider, KnowledgeBaseMentionProvider
 from framework.mentions.http_provider import HttpMentionProvider
 from framework.mentions.models import (
@@ -17,6 +16,7 @@ from framework.mentions.models import (
 )
 from framework.mentions.provider_contract import MentionProviderError, MentionSearchProvider
 from framework.mentions.templates import render_mention_template
+from framework.provider_catalog.integrations import get_integration_manifest, is_integration_provider_id
 
 
 @runtime_checkable

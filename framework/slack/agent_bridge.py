@@ -18,6 +18,7 @@ from framework.database.conversation_stream_notifications import (
     wait_for_conversation_stream_change,
 )
 from framework.error_codes import ErrorCode
+from framework.live_content import TOOL_PROGRESS_CONTENT_TYPE
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import Event, EventType, is_reasoning_content_type
 from framework.models.inline_prompt_block import InlinePromptBlock
@@ -40,7 +41,6 @@ from framework.slack.stream_sink import (
     post_slack_message,
 )
 from framework.streaming.event_collection import visible_text_delta
-from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE
 
 logger = get_logger()
 

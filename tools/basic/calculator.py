@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
-from framework.tools.clean_validation import AppliesWhen
+from framework.tool_arguments import AppliesWhen
 
 # Setup logger for this module
 logger = get_logger(__name__)

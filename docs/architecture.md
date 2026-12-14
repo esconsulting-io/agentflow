@@ -317,7 +317,7 @@ set of tool calls the LLM emits each turn.
   `ToolManager`, where tools and callable sub-agents are first-class
   entries distinguished by role. Arguments are
   parsed by `parse_tool_input_to_args` in
-  `framework/tools/clean_validation.py` against the tool's pydantic
+  `framework/tool_arguments.py` against the tool's pydantic
   `args_schema`.
 - **Non-blocking tools.** Only tools declared with
   `@tool(..., auth="service"|"internal", supports_async=True)` expose

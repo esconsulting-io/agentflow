@@ -21,12 +21,12 @@ from uuid import UUID, uuid4
 from sqlalchemy import text
 
 from config.settings import settings
+from framework.context.usage import LLMUsageContext
 from framework.database.connection import tenant_session_scope, tenant_write_scope
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, capture_current_runtime_scope_snapshot
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_gauge, safe_increment
-from framework.observability.usage_context import LLMUsageContext
 from framework.utils.async_tasks import await_cancellation_safe
 from framework.utils.background_retry import (
     BACKOFF_SECONDS_SQL as _BACKOFF_SECONDS_SQL,
@@ -38,7 +38,7 @@ from framework.utils.background_retry import (
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from framework.observability.usage_context import LLMUsageContext
+    from framework.context.usage import LLMUsageContext
 
 Operation = Literal["memory", "wiki"]
 logger = get_logger()

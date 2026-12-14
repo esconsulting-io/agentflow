@@ -110,11 +110,8 @@ from framework.budget.errors import (
     BudgetEnforcementUnavailable,
 )
 from framework.cancellation import OperationCancelled, await_with_cancellation
-from framework.context.tool_context import (
-    get_agent_name,
-    get_auth_principal,
-    get_tenant_id,
-)
+from framework.context.tool_context import get_auth_principal, get_tenant_id
+from framework.context.usage import get_usage_principal_id
 from framework.database.connection import require_matching_tenant_identity
 from framework.execution import root_turn_authority
 from framework.execution_contract import CACHED_TOOL_RESULT_KEY
@@ -225,10 +222,7 @@ from framework.models.enums import (
 from framework.observability import llmobs, metrics, tracing
 from framework.observability.llmobs import LLMObsSpanHandle
 from framework.observability.metrics import MetricsClient as _MC
-from framework.observability.usage_context import (
-    get_usage_principal_id,
-    llm_metrics_context,
-)
+from framework.observability.usage_context import get_agent_name, llm_metrics_context
 from framework.security.redaction import exception_log_data, redact_text
 from framework.services import llm_request_snapshot_service
 from framework.services.tenant_llm_service import (
@@ -587,7 +581,7 @@ def _set_diagnostic_fields(response_metadata: dict[str, Any] | None, section: st
 # doubles the cost: credential work reads as 807ms + 797ms of parallel effort
 # when it is 807ms total.
 #
-# Same shape as ``_OPEN_PHASE_CALL_IDS`` in ``framework/agents/trace_phases.py``
+# Same shape as ``_OPEN_PHASE_CALL_IDS`` in ``framework/models/trace_phases.py``
 # and a ContextVar for the same reason: concurrent LLM calls in one process must
 # not see each other's open spans. Kept local rather than shared because
 # ``framework.llm`` importing ``framework.agents`` would invert the layering.

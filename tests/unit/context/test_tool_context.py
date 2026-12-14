@@ -7,15 +7,12 @@ from contextvars import copy_context
 
 import pytest
 
-from framework.budget.context import BudgetSubject
 from framework.context.tool_context import (
     bind_client_capabilities_from_request_context,
     bind_resource_scopes_from_request_context,
     bind_tool_approval_policies_from_request_context,
     build_internal_proxy_principal,
     clear_context,
-    get_agent_id,
-    get_agent_name,
     get_artifacts,
     get_auth_principal,
     get_bearer_token,
@@ -29,8 +26,6 @@ from framework.context.tool_context import (
     get_tenant_context,
     get_tool_approval_policy,
     is_interactive_client,
-    set_agent_id,
-    set_agent_name,
     set_artifacts,
     set_auth_principal,
     set_bearer_token,
@@ -47,6 +42,8 @@ from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.execution.runtime_context import RuntimeContext
 from framework.identity.principal import AuthenticatedPrincipal, DelegatedActor
 from framework.models.memory_policy import MemoryPolicy
+from framework.observability.usage_context import get_agent_id, get_agent_name, set_agent_id, set_agent_name
+from framework.plugins.budget_context import BudgetSubject
 from framework.utils.principal_ref import PrincipalRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 

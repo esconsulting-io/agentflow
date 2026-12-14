@@ -17,7 +17,7 @@ from framework.agents.agent import Agent
 from framework.agents.history_rebuilder import tool_call_from_request_part
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
-from framework.context.tool_context import clear_context, get_agent_id
+from framework.context.tool_context import clear_context
 from framework.database.connection import tenant_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
@@ -25,6 +25,7 @@ from framework.llm.reasoning import ReasoningConfig
 from framework.models.approval_models import ApprovalConfig, ApprovalStatus
 from framework.models.enums import MessageRole
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
+from framework.observability.usage_context import get_agent_id
 from framework.services.agent_relationship_authority_service import (
     ActiveSubAgentRelationship,
     require_active_sub_agent_relationships,

@@ -37,8 +37,6 @@ from framework.context.tool_context import (
     get_knowledge_base_scope,
     get_tools,
     resolve_interactive_client,
-    set_agent_id,
-    set_agent_name,
     set_conversation_id,
     set_conversation_metadata,
     set_tools,
@@ -60,7 +58,6 @@ from framework.evals.actor import eval_actor_email, eval_actor_name
 from framework.evals.context import eval_environment_prompt_catalog_scope
 from framework.evals.reference import eval_environment_guidance, eval_environment_timezone
 from framework.execution import root_turn
-from framework.execution.attachments import build_user_content
 from framework.execution.request_preparation import (
     _prompt_config_for_agent,
     build_request_context,
@@ -94,6 +91,7 @@ from framework.models.inline_prompt_block import InlinePromptBlock
 from framework.models.kb_retrieval_options import RetrievalOptions, resolve_agent_retrieval_options
 from framework.models.memory_policy import MemoryPolicy
 from framework.observability.metrics import safe_histogram, safe_increment
+from framework.observability.usage_context import set_agent_id, set_agent_name
 from framework.personalization import response_preferences_override_block
 from framework.prompts.block_registry import CONTEXT_BLOCKS_TIMEOUT_SECONDS, prompt_block_registry
 from framework.prompts.block_selection import filter_db_prompt_blocks_for_agent, registered_prompt_block_overrides
@@ -136,6 +134,7 @@ from framework.vision.content_parts import extract_text_from_content
 from framework.vision.file_status import is_ready_vision_file
 from framework.vision.image_parts import count_attachment_images
 from framework.vision.slide_selection import build_automatic_slide_context
+from framework.vision.user_content import build_user_content
 
 # Per-task timeouts for the parallel pre-LLM gather. Critical tasks
 # (conversation history, attachments) have no timeout; enrichment tasks

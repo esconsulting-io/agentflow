@@ -11,13 +11,13 @@ from typing import Any, Literal
 import sqlalchemy as sa
 from sqlalchemy.exc import SQLAlchemyError
 
-from framework.budget.context import BudgetContext
 from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderState
 from framework.budget.funder_delivery import SessionFactory, fence_from_row, require_tenant
 from framework.budget.identity import TenantShardIdentity, canonical_budget_subject_key
 from framework.budget.policy import BudgetPolicyDocument, require_single_funder_policy
 from framework.database.bounded_transaction import TimeoutProfile, apply_profile
 from framework.database.connection import get_current_tenant
+from framework.plugins.budget_context import BudgetContext
 
 PolicyState = Literal["present", "missing", "inconsistent"]
 AuthorityState = Literal["absent", "rebuilding", "active", "retired", "unavailable"]

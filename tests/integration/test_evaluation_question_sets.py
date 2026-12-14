@@ -24,10 +24,10 @@ from framework.evals.environment_registry import eval_environment_registry
 from framework.evals.environments import EvalEnvironmentError
 from framework.evals.question_set_persistence import EvaluationQuestionSetInput
 from framework.evals.question_sets import find_packaged_question_set
+from framework.evals.run_models import EvaluationModelConfig
 from framework.extensions import AgentFlowExtension, EvaluationQuestionSetContribution
 from framework.llm.reasoning import ReasoningConfig
 from framework.services.evaluation_run_service import (
-    EvaluationModelConfig,
     EvaluationQuestionInput,
     EvaluationQuestionSetNotFoundError,
     EvaluationRunService,

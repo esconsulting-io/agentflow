@@ -121,10 +121,10 @@ async def test_recommendation_job_failure_marks_batch_job_failed_when_attempt_pu
 async def test_recommendation_worker_preserves_trusted_funding_and_refuses_unfunded_dispatch(monkeypatch, with_funding):
     from unittest.mock import Mock
 
-    from framework.budget.context import get_current_budget_context
     from framework.budget.providers import tenant_budget_context
     from framework.context.tool_context import get_tenant_id
     from framework.models.agent_lab_recommendations import AgentLabRecommendationResult
+    from framework.plugins.budget_context import get_current_budget_context
 
     funding = tenant_budget_context("tenant-1")
     auto = AgentLabAutoState(

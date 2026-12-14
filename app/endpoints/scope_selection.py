@@ -20,13 +20,13 @@ from app.scope_headers import (
 from config.settings import settings as config_settings
 from framework.budget.contributed_context import resolve_budget_context
 from framework.error_codes import ErrorCode
+from framework.identity.plugin_adapter import to_plugin_auth_principal
 from framework.plugins.contracts import (
     PluginProviderUnavailableError,
     ScopePath,
     ScopeRef,
     ValidatedScopePathResolver,
 )
-from framework.plugins.principal_adapter import to_plugin_auth_principal
 from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
 
 _PERSONAL_ADMIN_SCOPE_TYPES = frozenset({"account", "hq"})

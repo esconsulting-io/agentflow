@@ -17,9 +17,8 @@ from types import SimpleNamespace
 import pytest
 
 from framework.agents.agent import Agent, _active_turn_system_message
-from framework.agents.hydration_retention import INJECTED_CONTINUATION_KEY
 from framework.llm._prompt_cache import _validate_anthropic_ordered_system_messages
-from framework.models.enums import ACTIVE_TURN_RUNTIME_CONTEXT_KEY, MessageRole
+from framework.models.enums import ACTIVE_TURN_RUNTIME_CONTEXT_KEY, INJECTED_CONTINUATION_KEY, MessageRole
 from framework.vision.content_parts import extract_text_from_content
 
 

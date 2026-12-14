@@ -19,11 +19,12 @@ import hashlib
 from typing import Any
 
 from framework.agents.access import can_access_admin_agents, principal_can_author_agent_resources
-from framework.context.tool_context import get_agent_id, get_auth_principal, get_tools
+from framework.context.tool_context import get_auth_principal, get_tools
 from framework.database.connection import get_database
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
+from framework.observability.usage_context import get_agent_id
 from framework.prompts.errors import PromptBlockEmpty, SkipPromptBlockCache
 from framework.security.redaction import exception_log_data
 from framework.utils.prompt_read_budget import prompt_database_read

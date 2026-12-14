@@ -9,7 +9,6 @@ from datetime import date, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal
 
-from framework.budget.context import BudgetContext
 from framework.database.base import PromptBlockDefinition
 from framework.evals.tool_behavior import EvaluationToolMock
 from framework.execution.mcp_runtime_cache import McpRuntimeCache
@@ -22,6 +21,7 @@ from framework.models.enums import SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY, MessageRo
 from framework.models.memory_policy import MemoryPolicy
 from framework.models.skill_preview import SkillPreviewDefinition
 from framework.models.system_prompt_provenance import SystemPromptProvenance, prompt_sha256
+from framework.plugins.budget_context import BudgetContext
 from framework.utils.validation import is_unpadded_str
 from framework.vision.slide_context import AutomaticSlideContext
 

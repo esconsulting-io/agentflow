@@ -690,7 +690,7 @@ async def test_text_only_attachments_injected(monkeypatch):
             },
         }
 
-    from framework.execution import attachments as attach_mod
+    from framework.vision import user_content as attach_mod
 
     monkeypatch.setattr(attach_mod, "get_attachment_content", fake_get_attachment_content)
 
@@ -757,7 +757,7 @@ async def test_text_only_docx_attachments_injected(monkeypatch):
             },
         }
 
-    from framework.execution import attachments as attach_mod
+    from framework.vision import user_content as attach_mod
 
     monkeypatch.setattr(attach_mod, "get_attachment_content", fake_get_attachment_content)
 
@@ -817,7 +817,7 @@ async def test_processing_placeholder_injection(monkeypatch):
             "content": {"text": "", "structured": {}, "summary": "Processing..."},
         }
 
-    from framework.execution import attachments as attach_mod
+    from framework.vision import user_content as attach_mod
 
     monkeypatch.setattr(attach_mod, "get_attachment_content", fake_get_attachment_content)
 
@@ -958,7 +958,7 @@ async def test_combined_files_and_kb_injected(monkeypatch):
             "content": {"text": "col1,col2\n1,2", "structured": {}, "summary": "CSV"},
         }
 
-    from framework.execution import attachments as attach_mod
+    from framework.vision import user_content as attach_mod
 
     monkeypatch.setattr(attach_mod, "get_attachment_content", fake_get_attachment_content)
 
@@ -1058,7 +1058,7 @@ async def test_image_attachment_uses_vision_parts(monkeypatch):
             },
         }
 
-    from framework.execution import attachments as attach_mod
+    from framework.vision import user_content as attach_mod
 
     monkeypatch.setattr(attach_mod, "get_attachment_content", fake_get_attachment_content)
 

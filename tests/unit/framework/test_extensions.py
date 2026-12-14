@@ -56,8 +56,6 @@ from framework.extensions.loader import (
     load_configured_extensions,
     load_extensions,
 )
-from framework.extensions.request_profiles import request_user_profile_provider_registry
-from framework.extensions.workflow_events import workflow_event_provider_registry
 from framework.integrations.shared_provider import shared_integration_provider_registry
 from framework.llm.model_registry import (
     ModelSpec,
@@ -71,7 +69,10 @@ from framework.llm.model_registry import (
     is_supported_model,
 )
 from framework.plugins import AuthPrincipal, ScopeOption, ScopePath, ScopeRef
+from framework.plugins.contributed_resources import contributed_resources
 from framework.plugins.registry import PluginProviderSelection, PluginRegistry, plugin_registry
+from framework.plugins.request_profiles import request_user_profile_provider_registry
+from framework.plugins.workflow_events import workflow_event_provider_registry
 from framework.security.public_fetch_policy import (
     restore_public_fetch_policies,
     snapshot_public_fetch_policies,
@@ -930,6 +931,56 @@ def _pricing_source(*, effective_at: datetime | None = None) -> ExtensionModelPr
         effective_at=effective_at or datetime(2026, 8, 1, tzinfo=UTC),
         source_version="fabrikam-bedrock-2026-08-01",
     )
+
+
+def test_resource_readers_follow_registration_and_restoration() -> None:
+    saved = extension_contribution_registry.snapshot()
+    private = ExtensionContributionRegistry()
+    private.register_resource_policy("skill", "isolated", default_agents=("MainAgent",))
+    private.register_streaming_tags("isolated.ui", buffered_tags=("isolated_card",))
+    private.register_catalog_exposure_policy("isolated", hidden_tools=("isolated_tool",))
+    assert contributed_resources.resource_policy("skill", "isolated") is None
+    assert "isolated_tool" not in contributed_resources.hidden_catalog_tool_names()
+    before = contributed_resources.streaming_tags()
+    try:
+        extension_contribution_registry.restore(private.snapshot())
+        assert contributed_resources.resource_policy("skill", "isolated") == private.resource_policy(
+            "skill", "isolated"
+        )
+        assert contributed_resources.streaming_tags() == private.streaming_tags()
+        assert contributed_resources.hidden_catalog_tool_names() == frozenset({"isolated_tool"})
+        register_resource_policy("artifact_type", "second", default_agents=("MainAgent",))
+        assert contributed_resources.resource_policy("artifact_type", "second") is not None
+    finally:
+        extension_contribution_registry.restore(saved)
+    assert contributed_resources.resource_policy("skill", "isolated") is None
+    assert contributed_resources.resource_policy("artifact_type", "second") is None
+    assert contributed_resources.streaming_tags() == before
+    assert "isolated_tool" not in contributed_resources.hidden_catalog_tool_names()
+
+
+def test_model_readers_follow_shared_registry_restore_and_ignore_private_registries() -> None:
+    model_id = "bedrock/us.customer-isolated"
+    policy = {model_id: _priced_extension_spec()}
+    saved = extension_contribution_registry.snapshot()
+    private = ExtensionContributionRegistry()
+    private.register_platform_model_policy(
+        "isolated",
+        model_specs=policy,
+        platform_model_replacements={},
+        production_model_pricing={model_id: _pricing_source()},
+    )
+    assert private.platform_model_spec(model_id) == policy[model_id]
+    assert model_id not in get_model_catalog_ids(agent_invocable=False)
+    assert get_extension_model_pricing_provenance(model_id) is None
+
+    extension_contribution_registry.restore(private.snapshot())
+    assert get_model_spec(model_id) == policy[model_id]
+    assert get_extension_model_pricing_provenance(model_id) is not None
+    assert get_extension_model_pricing_provenance(model_id) == private.production_model_pricing_for_model(model_id)
+    extension_contribution_registry.restore(saved)
+    assert model_id not in get_model_catalog_ids(agent_invocable=False)
+    assert get_extension_model_pricing_provenance(model_id) is None
 
 
 def test_extension_model_pricing_is_default_deny() -> None:

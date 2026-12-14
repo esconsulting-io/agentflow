@@ -478,28 +478,6 @@ async def require_person_editable_configuration(
         )
 
 
-# The saved-configuration fields an evaluation request's idempotency fingerprint covers.
-_FINGERPRINTED_CONFIGURATION_FIELDS = frozenset(
-    {
-        "agent_id",
-        "fingerprint",
-        "baseline_run_id",
-        "purpose",
-        "source_run_id",
-        "source_candidate_position",
-        "promotion_session_id",
-        "promotion_receipt_id",
-        "promotion_request_id",
-        "promotion_judge_contract_sha256",
-        "skill_preview",
-    }
-)
-
-
-def fingerprinted_configuration_fields(agent_configuration: JsonObject) -> JsonObject:
-    return {key: value for key, value in agent_configuration.items() if key in _FINGERPRINTED_CONFIGURATION_FIELDS}
-
-
 async def resolve_run_agent_configuration(
     agent_id: str,
     user_id: str,

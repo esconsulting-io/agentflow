@@ -20,6 +20,7 @@ from config.settings import settings as config_settings
 from framework.budget.funder_authority import AuthorityUnavailable
 from framework.catalog_ownership import CatalogOwnershipError
 from framework.error_codes import ErrorCode
+from framework.identity.plugin_adapter import to_plugin_auth_principal
 from framework.knowledge.kb_lookup import load_knowledge_base_without_initialization
 from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority
 from framework.logging.enhanced_logger import get_logger
@@ -32,7 +33,6 @@ from framework.plugins.contracts import (
     TenantMapping as PluginTenantMapping,
     ValidatedScopePathResolver,
 )
-from framework.plugins.principal_adapter import to_plugin_auth_principal
 from framework.plugins.registry import (
     DEFAULT_PROVIDER_ID,
     PluginProviderNotFoundError,

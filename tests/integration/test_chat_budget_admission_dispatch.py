@@ -22,7 +22,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 async def test_missing_authority_never_dispatches(monkeypatch, operation):
     from framework.billing import dispatch_admission
     from framework.budget import funder_admission, funder_runtime
-    from framework.observability.usage_context import LLMUsageContext
+    from framework.context.usage import LLMUsageContext
     from tests.component.llm.test_litellm_service_core import _local_charge_plan
     from tests.fixtures.provider_prices import captured_chat_price_snapshot
 
@@ -74,7 +74,7 @@ async def test_missing_authority_never_dispatches(monkeypatch, operation):
 async def test_zero_priced_chat_binds_without_forcing_authority_rebuild(monkeypatch):
     from config import settings as config
     from framework.budget import funder_runtime
-    from framework.observability.usage_context import LLMUsageContext
+    from framework.context.usage import LLMUsageContext
     from tests.component.llm.test_litellm_service_core import _local_charge_plan
     from tests.fixtures.provider_prices import captured_chat_price_snapshot
 
@@ -123,7 +123,7 @@ async def test_zero_priced_chat_binds_without_forcing_authority_rebuild(monkeypa
 async def test_xai_responses_turn_binds_a_catalog_estimate_without_forcing_authority_rebuild(monkeypatch):
     from config import settings as config
     from framework.budget import funder_runtime
-    from framework.observability.usage_context import LLMUsageContext
+    from framework.context.usage import LLMUsageContext
     from tests.component.llm.test_litellm_service_core import _local_charge_plan
 
     model = "xai/grok-4-1-fast-non-reasoning"

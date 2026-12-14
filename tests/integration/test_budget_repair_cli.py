@@ -14,7 +14,6 @@ import pytest
 import sqlalchemy as sa
 
 from config import settings as config
-from framework.budget.context import BudgetContext, BudgetSubject
 from framework.budget.contributions import (
     ScopedBudgetFundingDefinition,
     register_budget_primary_context_provider,
@@ -29,6 +28,7 @@ from framework.budget.identity import canonical_budget_subject_key
 from framework.budget.operator_repair import InventoryTarget, RepairRefused, inventory_budget, repair_budget
 from framework.budget.providers import tenant_budget_context
 from framework.database.migration_models import ScopedConfigOverrideModel
+from framework.plugins.budget_context import BudgetContext, BudgetSubject
 from framework.plugins.contracts import ScopeRef
 from scripts import recover_funder_authority as cli
 from tests.fixtures.funder_redis_scripts import around_redis_scripts

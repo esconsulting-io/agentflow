@@ -14,9 +14,9 @@ from functools import cache
 from itertools import count
 import threading
 
-from framework.context.tool_context import get_tenant_id
 from framework.logging import enhanced_logger
 from framework.observability.backend import MetricsSink, observability_backend
+from framework.tenant_scope import current_tenant_id
 
 MAX_TAG_VALUES_PER_KEY = 500
 # Distinct (metric, tag key) pairs tracked; past this, tags on new pairs collapse to ``_other`` as well.
@@ -106,7 +106,7 @@ class MetricsClient:
         return _TAG_BOUNDS.bound(metric, self._with_tenant_tag(tags) if include_tenant else tags)
 
     def _with_tenant_tag(self, tags: list[str] | None) -> list[str] | None:
-        tenant_id = get_tenant_id()
+        tenant_id = current_tenant_id.get()
         if not tenant_id:
             return tags
         tenant_tag = f"tenant:{tenant_id}"

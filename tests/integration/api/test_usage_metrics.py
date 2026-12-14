@@ -22,7 +22,6 @@ import sqlalchemy as sa
 from app.endpoints import usage_metric_queries
 import app.endpoints.usage as usage_endpoints
 from framework.billing.usage_summary import refresh_usage_summary_day
-from framework.budget.context import BudgetContext, BudgetLineageRef, BudgetSubject
 from framework.budget.contributions import (
     BudgetReportingEntitlement,
     register_budget_reporting_entitlement_provider,
@@ -37,6 +36,7 @@ from framework.database.tenant_registry import (
     sessions_are_admission_leases,
 )
 from framework.execution.runtime_scope_keys import canonical_scope_partition
+from framework.plugins.budget_context import BudgetContext, BudgetLineageRef, BudgetSubject
 from tests.fixtures.budget_contributions import restored_budget_contributions  # noqa: F401 - pytest fixture
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.api.canonical_usage_columns import (

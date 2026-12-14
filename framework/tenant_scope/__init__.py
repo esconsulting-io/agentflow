@@ -9,3 +9,6 @@ from __future__ import annotations
 from contextvars import ContextVar
 
 CURRENT_TENANT: ContextVar[str | None] = ContextVar("agentflow_current_tenant", default=None)
+
+# Tool execution may bind a tenant independently of the database context.
+current_tenant_id: ContextVar[str | None] = ContextVar("current_tenant_id", default=None)

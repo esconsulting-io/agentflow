@@ -21,7 +21,7 @@ import pytest
 import sqlalchemy as sa
 
 from framework.agents.standalone_writer import standalone_conversation_writer
-from framework.context.tool_context import get_agent_id, get_user_id
+from framework.context.tool_context import get_user_id
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database
 from framework.database.migration_models import ArtifactModel, Conversation, ConversationPart
@@ -29,6 +29,7 @@ from framework.database.postgresql import PostgreSQLDatabase
 from framework.execution.recording import ExecutionService
 from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.guardrails.response_remediation import PublishedAnswer, replace_published_answer
+from framework.observability.usage_context import get_agent_id
 from framework.outbox_contract import HANDLER_COMPLETE_EXECUTION_PART
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_part_store import ConversationPartStore

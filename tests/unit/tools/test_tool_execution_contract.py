@@ -18,14 +18,14 @@ from framework.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
 )
 from framework.models.executable import Event, EventType, ExecutionContext
-from framework.tools import result_summarizers
-from framework.tools.clean_validation import (
+from framework.tool_arguments import (
     _inline_local_refs,
     create_model_from_openai_schema,
     create_model_from_signature,
     get_parameter_schema_clean,
     parse_tool_input_to_args,
 )
+from framework.tools import result_summarizers
 from framework.tools.discovery import import_tool_modules
 from framework.tools.registry import tool_registry
 from framework.tools.result_cache import CachedResultRef

@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from framework.execution import attachments as attachments_module
+from framework.vision import user_content as attachments_module
 
 FILE_ID = "11111111-1111-4111-8111-111111111111"
 

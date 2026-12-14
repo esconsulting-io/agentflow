@@ -138,7 +138,6 @@ from framework.budget.diagnostics import human_remaining, read_admission_diagnos
 from framework.budget.effective_policy import resolve_effective_budget_policy
 from framework.budget.funder_authority import AuthorityUnavailable
 from framework.budget.funder_runtime import AuthorityNotEnrolled
-from framework.budget.principals import has_individual_budget
 from framework.budget.providers import tenant_budget_context
 from framework.budget.user_admission import user_caps_in_session
 from framework.database import PostgreSQLDatabase
@@ -154,6 +153,7 @@ from framework.identity.display import PrincipalDisplay, load_principal_displays
 from framework.listing_cursor import listing_context
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.tracing import start_span
+from framework.plugins.budget_principals import has_individual_budget
 from framework.services.prompt_composition_service import prompt_composition_query
 from framework.slack.reporting import SLACK_REPORTING_SOURCE
 from framework.teams.reporting import TEAMS_REPORTING_SOURCE

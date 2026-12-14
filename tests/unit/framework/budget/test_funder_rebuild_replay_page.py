@@ -5,8 +5,8 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any
 
-from framework.budget.funder_authority import usd_units
 from framework.budget.funder_rebuild import _replay_page
+from framework.utils.usd import usd_units
 
 
 def _row(attempt: str, order: int, kind: str | None, **overrides: Any) -> dict[str, Any]:

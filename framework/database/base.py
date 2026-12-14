@@ -17,7 +17,7 @@ from config.database_pool import DB_MAX_OVERFLOW_DEFAULT, DB_POOL_SIZE_DEFAULT
 from config.env_types import env_bool
 from framework.conversation_scope import ConversationCreationScope
 from framework.execution_contract import AGENT_CHAT_ORIGIN_TYPE, SYSTEM_CHAT_ORIGIN_TYPE, ExecutionType
-from framework.utils.json_types import JsonObject
+from framework.utils.json_types import JsonObject, json_object_arg
 from framework.utils.prompt_validation import (
     validate_prompt_block_agents,
     validate_prompt_block_name,
@@ -246,15 +246,6 @@ class AttachmentLinkingError(ValueError):
         self.attachment_ids = tuple(attachment_ids)
         self.already_linked_ids = tuple(already_linked_ids)
         super().__init__("One or more attachments could not be linked to the message.")
-
-
-def json_object_arg(value: JsonObject | None, field_name: str) -> JsonObject:
-    """Return the JSON-object value for an optional service argument."""
-    if value is None:
-        return {}
-    if not isinstance(value, dict):
-        raise ValueError(f"{field_name} must be a JSON object")
-    return value
 
 
 def conversation_access_satisfies(access_level: str | None, required_access_level: str = "viewer") -> bool:

@@ -19,12 +19,12 @@ from framework.integrations import custom_api_catalog
 from framework.integrations.availability_cache import resolve_request_cached_integration_availability
 from framework.integrations.availability_types import IntegrationAvailability
 from framework.integrations.custom_api_identity import is_custom_api_reference
-from framework.integrations.manifests import INTEGRATION_SPECS, integration_providers_for_capability
 from framework.integrations.tool_dependencies import (
     IntegrationDependencyMode,
     IntegrationToolDependency,
 )
 from framework.logging.enhanced_logger import get_logger
+from framework.provider_catalog.integrations import INTEGRATION_SPECS, integration_providers_for_capability
 from framework.services.slack_integration_service import SLACK_APP_INTEGRATION_ID, resolve_slack_availability_snapshot
 from framework.tools.integration_dependencies import (
     TOOL_INTEGRATION_DEPENDENCY_VISIBILITY_RUNTIME,

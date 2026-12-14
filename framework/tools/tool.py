@@ -15,7 +15,6 @@ from datetime import datetime
 from functools import cached_property
 import inspect
 import json
-import math
 import time
 from typing import (
     TYPE_CHECKING,
@@ -33,15 +32,14 @@ import uuid
 
 from pydantic import BaseModel, TypeAdapter, ValidationError as PydanticValidationError
 
-from config.settings import settings
 from framework.agent_lab.tool_behavior import recorded_tool_replay_active, take_recorded_tool_call
-from framework.agents.trace_phases import TracePhase, queue_trace_phase_persistence
 from framework.artifacts.child_drafts import (
     child_scope_live_payload,
     current_artifact_authoring_scope,
 )
 from framework.artifacts.defaults import ProgressPhraseInput, normalize_progress_phrases
 from framework.artifacts.json_contract import json_values_equal
+from framework.artifacts.result_preview import _ClientBoundedToolResult, bounded_tool_result_to_jsonable
 from framework.artifacts.type_names import validate_required_artifact_types
 from framework.base_client import get_client, set_client_dependencies
 from framework.batch import job_claim
@@ -55,6 +53,7 @@ from framework.context.tool_context import (
     is_interactive_client,
 )
 from framework.database.connection import get_current_tenant
+from framework.datasets import DatasetContractError
 from framework.evals import dispatcher as eval_dispatcher
 from framework.evals.attempt import verify_eval_attempt
 from framework.evals.context import live_tool_scope
@@ -79,6 +78,7 @@ from framework.extensions.tool_runtime_policy import require_tool_runtime_enable
 from framework.goals.outbound_actions import enforce_unattended_goal_outbound_policy
 from framework.integrations.failure_actions import best_effort_integration_action, clear_integration_transport_failures
 from framework.integrations.tool_dependencies import IntegrationToolDependency
+from framework.live_content import validate_live_stream_content_type
 from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig, ApprovalStatus, RequiredApproval
@@ -93,6 +93,7 @@ from framework.models.executable import (
     ensure_owned_seq_capacity,
     progress_delta_event,
 )
+from framework.models.trace_phases import TracePhase, queue_trace_phase_persistence
 from framework.observability.metrics import safe_histogram, safe_increment
 from framework.observability.usage_context import tool_call_metrics_scope
 from framework.security.redaction import redact_text, redact_value
@@ -103,6 +104,15 @@ from framework.services.executable_approval import (
     handle_executable_approval_workflow,
 )
 from framework.skills.validation import validate_required_skill_names
+from framework.tool_arguments import (
+    compact_tool_schema,
+    create_model_from_openai_schema,
+    create_model_from_signature,
+    get_parameter_schema_clean,
+    parse_tool_input_to_args,
+    typed_call_arguments,
+    validate_parameters_clean,
+)
 from framework.tool_catalog import validate_tool_source
 from framework.tools.argument_locks import (
     SystemValueBinding,
@@ -113,17 +123,8 @@ from framework.tools.argument_locks import (
     shown_locked_arguments,
 )
 from framework.tools.auth import ToolAuth, validate_tool_execution_policy
-from framework.tools.clean_validation import (
-    compact_tool_schema,
-    create_model_from_openai_schema,
-    create_model_from_signature,
-    get_parameter_schema_clean,
-    parse_tool_input_to_args,
-    typed_call_arguments,
-    validate_parameters_clean,
-)
 from framework.tools.content_trust import UNTRUSTED_EXTERNAL, untrusted_content_label
-from framework.tools.datasets import DatasetContractError, canonical_dataset_result
+from framework.tools.datasets import canonical_dataset_result
 from framework.tools.execution_safety import (
     ConfirmationOutcome,
     ToolOperation,
@@ -142,18 +143,12 @@ from framework.tools.integration_dependencies import (
 )
 from framework.tools.operation_receipts import ToolSideEffects, operation_key, tool_operation_receipt
 from framework.tools.parameter_type_hints import build_parameter_type_hints
-from framework.tools.progress import (
-    DeclarativeProgressEmitter,
-    ToolProgress,
-    persist_live_stream_delta,
-    validate_live_stream_content_type,
-)
+from framework.tools.progress import DeclarativeProgressEmitter, ToolProgress, persist_live_stream_delta
 from framework.tools.reserved_parameters import (
     RESERVED_TOOL_EXECUTION_PARAM_NAMES,
     _reserved_param_error,
     reject_reserved_tool_parameters,
 )
-from framework.tools.result_preview import _ClientBoundedToolResult
 from framework.tools.result_summarizers import dataset_declaration
 from framework.tools.runtime_context import ToolRuntimeContext, tool_runtime_scope
 from framework.tools.sandbox import credential_policy
@@ -260,65 +255,6 @@ STRICT_TOOL_RUNTIME_PARAM_NAMES: frozenset[str] = frozenset(
         "tenant_id",
     }
 )
-
-
-MAX_TOOL_EVENT_CONTENT_CHARS = settings.AGENTFLOW_TOOL_EVENT_MAX_CHARS
-
-
-# Worst-case characters a single source character can expand to in a compact
-# JSON string body: a control char escaped as ``\uXXXX``. Used to derive a
-# cheap upper bound on the encoded length of a ``str`` without encoding it.
-_JSON_STR_MAX_CHAR_EXPANSION = 6
-
-
-def _definitely_within_cap(value: Any) -> bool:
-    """True only when ``value``'s compact-JSON length is provably <= the cap.
-
-    Streaming token deltas are almost always a short ``str`` (or a JSON
-    scalar) that cannot approach ``MAX_TOOL_EVENT_CONTENT_CHARS``. For those
-    we can bound the encoded size from a cheap ``len`` without walking the
-    value or running a full ``json.dumps`` purely to length-check it.
-
-    The bound is intentionally conservative: it never reports ``True`` for a
-    value whose encoded form could exceed the cap, so the truncation branch
-    is preserved exactly for genuinely large content.
-    """
-    if value is None or isinstance(value, (bool, int)):
-        # Compact JSON for these contains no escaping, so the decimal/repr
-        # length is an exact upper bound (matters only for pathological ints).
-        return len(str(value)) <= MAX_TOOL_EVENT_CONTENT_CHARS
-    if isinstance(value, float):
-        return math.isfinite(value) and len(str(value)) <= MAX_TOOL_EVENT_CONTENT_CHARS
-    if isinstance(value, str):
-        # Every source char expands to at most ``\uXXXX`` plus the two
-        # surrounding quotes; if even that worst case fits, the real
-        # encoding does too.
-        return len(value) * _JSON_STR_MAX_CHAR_EXPANSION + 2 <= MAX_TOOL_EVENT_CONTENT_CHARS
-    return False
-
-
-def bounded_tool_result_to_jsonable(value: Any, *, retain_full_result: bool = True) -> Any:
-    """Build a public size-limited value, optionally carrying the original for executor persistence."""
-    if isinstance(value, _ClientBoundedToolResult):
-        return value if retain_full_result else dict(value)
-    if _definitely_within_cap(value):
-        return safe_json_serialize(value)
-    jsonable = safe_json_serialize(value)
-    try:
-        encoded = json.dumps(jsonable, ensure_ascii=False, separators=(",", ":"), default=str)
-    except (TypeError, ValueError):
-        encoded = str(jsonable)
-    if len(encoded) <= MAX_TOOL_EVENT_CONTENT_CHARS:
-        return jsonable
-    preview_payload = {
-        "truncated": True,
-        "original_type": type(jsonable).__name__,
-        "preview": encoded[:MAX_TOOL_EVENT_CONTENT_CHARS],
-        "omitted_chars": len(encoded) - MAX_TOOL_EVENT_CONTENT_CHARS,
-    }
-    if not retain_full_result:
-        return preview_payload
-    return _ClientBoundedToolResult(preview_payload, jsonable)
 
 
 def _bounded_live_payload_to_jsonable(value: Any, content_type: str | None) -> Any:

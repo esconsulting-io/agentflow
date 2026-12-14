@@ -15,9 +15,9 @@ from framework.conversation_visibility import ConversationReadVisibility
 from framework.database.connection import get_current_tenant
 from framework.error_codes import ErrorCode
 from framework.execution.runtime_scope_keys import canonical_scope_partition
+from framework.identity.plugin_adapter import to_plugin_auth_principal
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.plugins.contracts import PluginProviderUnavailableError, ScopeDirectoryError, ScopePath
-from framework.plugins.principal_adapter import to_plugin_auth_principal
 from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
 
 

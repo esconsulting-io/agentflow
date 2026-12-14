@@ -328,7 +328,6 @@ async def test_withdrawn_extension_funder_fails_closed_until_an_admin_reenrolls(
 
     from app.endpoints import budget
     from framework.budget import funder_runtime
-    from framework.budget.context import BudgetContext, BudgetSubject
     from framework.budget.contributed_context import resolve_budget_primary_context
     from framework.budget.contributions import (
         register_budget_policy_template_default,
@@ -339,6 +338,7 @@ async def test_withdrawn_extension_funder_fails_closed_until_an_admin_reenrolls(
     from framework.budget.funder_authority import AuthorityUnavailable
     from framework.budget.policy import BudgetPolicyDocument
     from framework.budget.policy_store import append_budget_policy_version_in_session, ensure_budget_policy_in_session
+    from framework.plugins.budget_context import BudgetContext, BudgetSubject
     from framework.workers.funder_recovery_worker import reconcile_missing_tenant_budget
     from tests.fixtures.principals import authenticated_principal_fixture
     from tests.integration.test_funder_first_use import dispatch

@@ -86,9 +86,9 @@ async def _run(action: str, tenant: str, payload_path: Path | None) -> None:
         elif action == "responses-dispatch-crash":
             if payload_path is None:
                 raise ValueError("responses-dispatch-crash requires --payload")
-            from framework.budget.context import BudgetContext
             from framework.budget.funder_runtime import start_funder_runtime
             from framework.llm import litellm_service
+            from framework.plugins.budget_context import BudgetContext
 
             payload = json.loads(payload_path.read_text())
             await start_funder_runtime()

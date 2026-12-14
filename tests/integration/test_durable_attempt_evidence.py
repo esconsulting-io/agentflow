@@ -25,7 +25,7 @@ from framework.billing.attempt_funding import AttemptFundingEvidence
 from framework.billing.execution_charges import BillableLineItem, ExecutionCharge, request_ceiling_charge
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.billing.llm_usage_writer import insert_llm_usage_event_in_session
-from framework.budget.context import BudgetContext, BudgetLineageRef, BudgetSubject, budget_context_scope
+from framework.context.usage import LLMUsageContext
 from framework.database import connection
 from framework.database.migration_models import (
     LLMUsageAdjustment,
@@ -34,7 +34,7 @@ from framework.database.migration_models import (
     PersistenceOutboxLlmUsage,
 )
 from framework.llm import litellm_service as llm
-from framework.observability.usage_context import LLMUsageContext
+from framework.plugins.budget_context import BudgetContext, BudgetLineageRef, BudgetSubject, budget_context_scope
 from framework.services.outbox_service import enqueue_outbox_in_session
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]

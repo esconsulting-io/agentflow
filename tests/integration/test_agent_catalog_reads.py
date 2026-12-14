@@ -509,7 +509,7 @@ async def test_catalog_integration_status_is_shared_outside_the_metadata_lease(p
     from framework.agents import catalog
     from framework.context.tool_context import current_request_cache
     from framework.integrations import availability
-    from framework.integrations.manifests import IntegrationAgentBinding
+    from framework.provider_catalog.integrations import IntegrationAgentBinding
 
     db = await get_database()
     main_id = str(uuid4())

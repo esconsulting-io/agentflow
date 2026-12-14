@@ -2,8 +2,8 @@
 
 import asyncio
 
-from framework.agents.trace_phases import TracePhase, queue_trace_phase_persistence
 from framework.models.executable import Event, ExecutionContext
+from framework.models.trace_phases import TracePhase, queue_trace_phase_persistence
 from framework.utils.async_tasks import drain_background_tasks
 
 
@@ -28,7 +28,7 @@ async def test_trace_phase_write_is_queued_and_drained(monkeypatch):
         await release.wait()
 
     monkeypatch.setattr(
-        "framework.agents.trace_phases.ExecutionService.record_trace_phase",
+        "framework.models.trace_phases.ExecutionService.record_trace_phase",
         slow_record_trace_phase,
     )
 

@@ -18,7 +18,6 @@ from framework.batch.job_store import (
     mark_processing,
     run_with_processing_lease,
 )
-from framework.budget.context import BudgetContext, budget_context_scope
 from framework.context.tool_context import service_principal_context
 from framework.execution.model_policy_snapshot import (
     RuntimeModelPolicyOverlay,
@@ -33,6 +32,7 @@ from framework.models.agent_lab_recommendations import (
     AgentLabRecommendationResult,
     AgentLabStoredProposal,
 )
+from framework.plugins.budget_context import BudgetContext, budget_context_scope
 from framework.security.redaction import redact_text
 from framework.services.agent_lab_recommendations import (
     agent_lab_auto_state,

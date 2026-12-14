@@ -7,7 +7,6 @@ from decimal import Decimal
 
 import pytest
 
-from framework.budget.context import BudgetContext, BudgetSubject
 from framework.budget.identity import (
     BudgetCounterSpec,
     BudgetPeriod,
@@ -16,6 +15,7 @@ from framework.budget.identity import (
     canonical_dimension_set_key,
     validate_counter_set,
 )
+from framework.plugins.budget_context import BudgetContext, BudgetSubject
 
 
 def _counter(*, subject_key: str, kind: str, dimensions: dict[str, str]) -> BudgetCounterSpec:

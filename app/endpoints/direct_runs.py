@@ -48,13 +48,7 @@ from app.middleware.auth0_middleware import (
 from app.runtime_call_ids import ensure_runtime_call_id_available
 from app.sub_agent_start_service import adopt_direct_root, start_sub_agent
 from framework.agents.sub_agent import SubAgent
-from framework.context.tool_context import (
-    get_knowledge_base_scope,
-    get_user_id,
-    set_agent_id,
-    set_agent_name,
-    set_knowledge_bases,
-)
+from framework.context.tool_context import get_knowledge_base_scope, get_user_id, set_knowledge_bases
 from framework.database.connection import get_database
 from framework.error_codes import ErrorCode
 from framework.exceptions import ToolExecutionError
@@ -69,6 +63,7 @@ from framework.execution.scoped_runtime import (
     runtime_resource_decisions,
 )
 from framework.execution_contract import (
+    FILLED_ARGUMENTS_KEY,
     TERMINAL_OUTCOME_USER_STOPPED,
     build_execution_part_id,
     terminal_outcome_from_metadata,
@@ -76,6 +71,7 @@ from framework.execution_contract import (
 from framework.extensions.tool_runtime_policy import require_tool_runtime_enabled
 from framework.models.executable import Event, EventType
 from framework.models.memory_policy import MEMORY_TOOL_NAMES, MemoryPolicy
+from framework.observability.usage_context import set_agent_id, set_agent_name
 from framework.outbox_contract import HANDLER_COMPLETE_EXECUTION_PART
 from framework.security.redaction import exception_log_data
 from framework.services import agent_chat_runtime
@@ -87,12 +83,11 @@ from framework.services.conversation_service import ConversationService
 from framework.services.execution_guard import execution_guard
 from framework.services.foreground_approvals import foreground_tool_approval_events, foreground_tool_approval_scope
 from framework.services.outbox_service import enqueue_outbox, enqueue_outbox_and_apply
+from framework.stored_tool_results import sub_agent_result_for_parent, tool_result_to_storage
 from framework.streaming.response import DEFAULT_SSE_CONNECTION_TIMEOUT
 from framework.streaming.run_contract import RUN_SSE_MEDIA, DirectRunReceipt
-from framework.tools.argument_locks import FILLED_ARGUMENTS_KEY, framework_filled_arguments
+from framework.tools.argument_locks import framework_filled_arguments
 from framework.tools.auth import require_tool_runtime_policy
-from framework.tools.result_serialization import sub_agent_result_for_parent
-from framework.tools.result_storage import tool_result_to_storage
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool
 from framework.utils.async_tasks import bounded_gather

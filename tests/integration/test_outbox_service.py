@@ -33,10 +33,9 @@ from framework.database.connection import get_current_tenant, get_database, set_
 from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.database.migration_models import Agent, Conversation
 from framework.execution.runtime_partition import current_personal_scope_partition, current_runtime_scope_partition
-from framework.outbox_contract import HANDLER_RECORD_LLM_USAGE, HANDLER_TRIGGER_CHILD_MESSAGE_WAKE
+from framework.outbox_contract import HANDLER_RECORD_LLM_USAGE, HANDLER_TRIGGER_CHILD_MESSAGE_WAKE, TerminalOutboxError
 from framework.services.conversation_part_store import ConversationPartStore
 from framework.services.outbox_service import (
-    TerminalOutboxError,
     _handlers,
     drain_outbox,
     enqueue_outbox,

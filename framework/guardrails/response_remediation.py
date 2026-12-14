@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Literal
 
 from sqlalchemy import text
 
+from framework.context.usage import LLMUsageContext
 from framework.database.connection import get_database
 from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.guardrails.constants import GuardrailEvaluationStatus
@@ -20,7 +21,6 @@ from framework.guardrails.execution import (
 from framework.guardrails.review import guardrail_replacement_metadata
 from framework.llm.reasoning import background_reasoning_for_model
 from framework.logging.enhanced_logger import get_logger
-from framework.observability.usage_context import LLMUsageContext
 from framework.security.redaction import redact_text
 from framework.utils.db_session import write_scope
 from framework.utils.service_registry import ServiceRegistry

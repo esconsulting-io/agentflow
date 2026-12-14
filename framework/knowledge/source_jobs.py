@@ -9,7 +9,6 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.batch.job_store import BatchJobAlreadyExists, JobMetadata, create_job_in_session
-from framework.budget.context import BudgetContext
 from framework.database.connection import get_current_tenant, tenant_write_scope
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
 from framework.knowledge.source_files import (
@@ -21,6 +20,7 @@ from framework.knowledge.source_files import (
     lock_kb_source_custody_in_session,
     register_source_files_in_session,
 )
+from framework.plugins.budget_context import BudgetContext
 
 
 @dataclass(frozen=True)

@@ -154,8 +154,9 @@ async def test_unacknowledged_member_outcomes_block_rebuild_until_both_baselines
     from framework.budget.funder_authority import AuthorityUnavailable
     from framework.budget.funder_delivery import deliver_funder_events
     from framework.budget.funder_rebuild import rebuild_funder
-    from framework.budget.run_budget import RunBudget, RunCounter, RunRedisCounter
+    from framework.budget.run_budget import RunCounter, RunRedisCounter
     from framework.budget.user_redis import UserCounter, UserRedisCounter
+    from framework.plugins.budget_context import RunBudget
     from tests.integration.test_funder_admission import prepared
     from tests.integration.test_funder_recovery import expire_operator_lease
 

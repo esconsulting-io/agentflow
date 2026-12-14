@@ -31,10 +31,11 @@ import pytest_asyncio
 from sqlalchemy.exc import IntegrityError
 
 from framework.agents.standalone_writer import standalone_conversation_writer
-from framework.context.tool_context import get_agent_id, get_user_id
+from framework.context.tool_context import get_user_id
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
 from framework.database.connection import tenant_context
 from framework.execution.recording import ExecutionService
+from framework.observability.usage_context import get_agent_id
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.root_agent_follow_up_service import trigger_agent_follow_up

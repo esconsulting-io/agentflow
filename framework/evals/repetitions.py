@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from pydantic import BaseModel, ConfigDict
 
 if TYPE_CHECKING:
-    from framework.services.evaluation_run_service import EvaluationAttemptMetrics
+    from framework.evals.run_models import EvaluationAttemptMetrics
 
 
 class Spread(BaseModel):

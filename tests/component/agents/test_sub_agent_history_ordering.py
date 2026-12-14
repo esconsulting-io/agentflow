@@ -56,7 +56,7 @@ def mocked_sub_agent_persistence():
     """
     with (
         nonpersistent_agent_admission(),
-        patch("framework.agents.trace_phases.persist_trace_phase_completion", new=AsyncMock()),
+        patch("framework.models.trace_phases.persist_trace_phase_completion", new=AsyncMock()),
     ):
         yield
 

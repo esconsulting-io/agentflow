@@ -41,8 +41,8 @@ from framework.database.admin_audit_store import record_audit_event
 from framework.database.connection import get_current_tenant, get_database
 from framework.exceptions import ToolError
 from framework.execution_contract import ToolOperation
-from framework.integrations.manifests import get_connection_provider
 from framework.logging.enhanced_logger import get_logger
+from framework.provider_catalog.integrations import get_connection_provider
 from framework.tools.registry import tool_registry
 from framework.utils.db_session import session_scope, write_scope
 

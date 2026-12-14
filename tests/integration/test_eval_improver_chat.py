@@ -59,6 +59,7 @@ from framework.database.tenant_provisioning import TenantProvisioner
 from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn
 from framework.evals.judge_contract import EVALUATION_JUDGE_ROLE
 from framework.evals.question_set_persistence import EvaluationQuestionSetInput
+from framework.evals.run_models import EvaluationModelConfig
 from framework.evals.run_requests import EvaluationCandidateCreateRequest, EvaluationRunCreateRequest
 from framework.exceptions import ToolError
 from framework.identity.principal import AuthenticatedPrincipal
@@ -69,7 +70,7 @@ from framework.services import executable_approval
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.approval_manager import get_approval_manager
 from framework.services.evaluation_config_integrity import capture_configuration
-from framework.services.evaluation_run_service import EvaluationModelConfig, EvaluationRunService
+from framework.services.evaluation_run_service import EvaluationRunService
 from framework.services.llm_request_snapshot_service import _redacted_canonical_bytes, _sha256
 from framework.services.outbox_handlers import _record_llm_request_snapshot
 from framework.services.prompt_config_service import get_prompt_config_service

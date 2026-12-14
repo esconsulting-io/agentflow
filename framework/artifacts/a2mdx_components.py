@@ -19,7 +19,7 @@ from framework.artifacts.a2mdx_diagram import DiagramGraph
 from framework.artifacts.markers import ARTIFACT_ID_PATTERN
 from framework.artifacts.timeline_icons import TIMELINE_ICON_KEYS
 from framework.attachments.policy import validate_attachment_file_id
-from framework.tools.datasets import ISO_4217_CODES
+from framework.datasets import ISO_4217_CODES
 
 MAP_COUNTRY_IDS = frozenset(json.loads(Path(__file__).with_name("map_country_ids.json").read_text()))
 _FORMATS = {"text", "number", "currency", "percent"}

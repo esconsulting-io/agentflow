@@ -11,7 +11,6 @@ from framework.budget import get_current_budget_context, tenant_budget_context
 from framework.context.tool_context import (
     clear_context,
     ensure_request_cache,
-    get_agent_id,
     get_conversation_id,
     get_knowledge_base_scope,
     is_interactive_client,
@@ -22,6 +21,7 @@ from framework.exceptions import MalformedSchemaError
 from framework.execution.runtime_context import RuntimeContext
 from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.models.executable import EventType
+from framework.observability.usage_context import get_agent_id
 from framework.plugins.contracts import ScopeRef
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context, tool_runtime_scope
 from framework.tools.tool import Tool

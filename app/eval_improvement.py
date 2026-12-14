@@ -52,6 +52,7 @@ from framework.evals.improvement import (
     run_untrusted_label,
     setup_in_use,
 )
+from framework.evals.run_models import EvaluationRunReport
 from framework.evals.run_requests import EvaluationCandidateCreateRequest, EvaluationRunCreateRequest
 from framework.exceptions import ToolError
 from framework.identity.principal import EVALUATION_SERVICE_IDENTITY, AuthenticatedPrincipal
@@ -68,7 +69,7 @@ from framework.services.evaluation_config_integrity import (
     agent_in_use,
     require_person_editable_configuration,
 )
-from framework.services.evaluation_run_service import EvaluationRunReport, EvaluationRunService
+from framework.services.evaluation_run_service import EvaluationRunService
 from framework.tools.execution_safety import conversation_untrusted_sources
 
 API_PREFIX = "/api/v1"

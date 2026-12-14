@@ -19,7 +19,7 @@ Operator settings, all required when the provider is enabled:
 from __future__ import annotations
 
 from config.agent_identity import MAIN_AGENT_NAME
-from framework.connections.manifest import (
+from framework.provider_catalog.connections import (
     ConnectionAccountIdentity,
     ConnectionCapability,
     ConnectionProviderSpec,
@@ -27,7 +27,7 @@ from framework.connections.manifest import (
     ConnectionRateLimitPolicy,
     OAuthProviderClient,
 )
-from framework.integrations.manifests import IntegrationManifest, IntegrationToolBinding
+from framework.provider_catalog.integrations import IntegrationManifest, IntegrationToolBinding
 
 DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
 DRIVE_API_BASE = "https://www.googleapis.com/drive/v3"

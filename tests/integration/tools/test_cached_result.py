@@ -28,7 +28,6 @@ from framework.agents import history_rebuilder
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.context.tool_context import (
     clear_context,
-    get_agent_id,
     get_tenant_id,
     get_user_id,
     service_principal_context,
@@ -37,13 +36,13 @@ from framework.context.tool_context import (
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, validate_tenant_name
 from framework.exceptions import ToolError
-from framework.execution_contract import build_execution_part_id
+from framework.execution_contract import TRUNCATED_TOOL_RESULT_TYPE, build_execution_part_id
 from framework.llm.message_seq import strip_seq_keys
+from framework.observability.usage_context import get_agent_id
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.tools.builtins.cached_result import get_cached_result
 from framework.tools.result_bounding import (
-    TRUNCATED_TOOL_RESULT_TYPE,
     count_tool_message_tokens,
     dumps_tool_message,
     fit_tool_messages_to_model,
@@ -115,14 +114,13 @@ async def test_cr_prefix_round_trips_cached_result(monkeypatch, disposable_proce
 
     from app.endpoints import conversations
     from framework.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY
+    from framework.artifacts.result_preview import bounded_tool_result_to_jsonable, is_private_artifact_read_result
     from framework.database.connection import get_async_session, tenant_context
     from framework.database.migration_models import ConversationPart
     from framework.execution_contract import CACHED_TOOL_RESULT_KEY
     from framework.tools import result_summarizers
     from framework.tools.builtins import cached_result as cached_result_module
     from framework.tools.result_cache import CACHED_RESULTS_TABLE
-    from framework.tools.result_preview import is_private_artifact_read_result
-    from framework.tools.tool import bounded_tool_result_to_jsonable
     from tests.fixtures.principals import authenticated_principal_fixture
     from tools.attachments.save_as_file import _build_from_cache
 

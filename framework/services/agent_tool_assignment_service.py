@@ -16,9 +16,9 @@ if TYPE_CHECKING:
 from sqlalchemy import text
 
 from framework.database.proposed_assignments import assignment_text
-from framework.extensions.contributions import extension_contribution_registry
 from framework.mcp_contract import parse_mcp_tool_configuration
 from framework.models.tool_data import ToolData
+from framework.plugins.contributed_resources import contributed_resources
 from framework.tool_catalog import MCP_SERVER_TOOL_SOURCE, RUN_RESOURCE_TOOL_LABELS
 from framework.tools.tool_service import ToolService
 from framework.utils.db_session import session_scope
@@ -339,7 +339,7 @@ async def get_active_agent_tool_counts(
     requested_ids = list(agent_ids) if agent_ids is not None else None
     if requested_ids == []:
         return {}
-    hidden_tool_names = sorted(extension_contribution_registry.hidden_catalog_tool_names())
+    hidden_tool_names = sorted(contributed_resources.hidden_catalog_tool_names())
     async with session_scope(db, session) as scoped_session:
         result = await scoped_session.execute(
             text("""

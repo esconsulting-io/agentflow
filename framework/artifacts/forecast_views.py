@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from framework.tools.result_summarizers import CACHE_ID_TOKEN
+from framework.datasets import CACHE_ID_TOKEN
 
 DATE_COLUMN = "date"
 ACTUAL_COLUMN = "actual"

@@ -13,14 +13,9 @@ from framework.artifacts.progress import (
 from framework.exceptions import FrameworkError
 from framework.execution.recording import ExecutionService
 from framework.execution_contract import build_execution_part_id
+from framework.live_content import TOOL_PROGRESS_CONTENT_TYPE, TOOL_RESULT_DELTA_CONTENT_TYPE
 from framework.models.executable import Event, EventType
-from framework.tools.progress import (
-    TOOL_PROGRESS_CONTENT_TYPE,
-    TOOL_RESULT_DELTA_CONTENT_TYPE,
-    ToolProgress,
-    ToolResultDelta,
-    persist_live_stream_delta,
-)
+from framework.tools.progress import ToolProgress, ToolResultDelta, persist_live_stream_delta
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.streaming import AwaitableToolStream
 from framework.tools.tool import Tool

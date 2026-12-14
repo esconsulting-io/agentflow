@@ -18,8 +18,9 @@ from sqlalchemy import text as sa_text
 
 from framework.artifacts.html_charts import HTML_CHART_GUIDANCE
 from framework.artifacts.html_safety import HTML_SANDBOX_CONTRACT
-from framework.context.tool_context import current_agent_id, current_tools, set_runtime_resources
+from framework.context.tool_context import current_tools, set_runtime_resources
 from framework.database.connection import get_database
+from framework.observability.usage_context import current_agent_id
 from framework.services.content_catalog_store import ContentCatalogStore
 from framework.services.runtime_resource_catalog import runtime_resource_catalog
 from framework.skills import get_skill_by_id, get_skill_file_content

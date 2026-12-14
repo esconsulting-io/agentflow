@@ -27,15 +27,15 @@ from framework.database.conversation_stream_notifications import (
     capture_conversation_stream_wake_cursor,
     wait_for_conversation_stream_change,
 )
+from framework.datasets import Dataset, DatasetContractError, parse_dataset, partial_period_labels
 from framework.execution_contract import CACHED_TOOL_RESULT_KEY
 from framework.logging.enhanced_logger import get_logger
-from framework.tools.datasets import Dataset, DatasetContractError, parse_dataset, partial_period_labels
-from framework.tools.result_cache import OUTBOX_READY_WAIT_SECONDS, get_result_cache
-from framework.tools.result_serialization import (
+from framework.stored_tool_results import (
     complete_cached_result_value,
     historical_artifact_result_is_private,
     unique_active_result_source,
 )
+from framework.tools.result_cache import OUTBOX_READY_WAIT_SECONDS, get_result_cache
 from framework.tools.result_summarizers import DatasetDeclaration, dataset_declaration
 
 if TYPE_CHECKING:

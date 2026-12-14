@@ -7,6 +7,7 @@ import pytest
 
 from framework import context_usage
 from framework.agents.agent import Agent
+from framework.llm import context_snapshot
 from framework.models.executable import ExecutionContext
 from framework.utils.service_registry import ServiceRegistry
 from tests.fixtures.agent_chat import model_turn_inputs
@@ -64,7 +65,7 @@ async def test_context_usage_snapshot_counts_tokens_after_stream_open_off_loop(_
         assert thread_id != main_thread_id
         return max(len(text.split()), 1)
 
-    monkeypatch.setattr(context_usage, "get_model_context_window", lambda _model: 128_000)
+    monkeypatch.setattr(context_snapshot, "get_model_context_window", lambda _model: 128_000)
     agent = Agent(name="SnapshotAgent", llm_config={"model": "openai/gpt-5.4-mini"})
 
     with patch("framework.llm.usage_helpers.count_local_tokens", side_effect=_token_counter):

@@ -1905,7 +1905,8 @@ async def test_tool_run_aggregated_events_returns_events_key(
     test_registry, monkeypatch, selected_scope, runtime_visibility
 ):
     # Reuse same agent; register a trivial tool that returns a dict
-    from framework.context.tool_context import get_agent_id, get_auth_principal
+    from framework.context.tool_context import get_auth_principal
+    from framework.observability.usage_context import get_agent_id
     from framework.services.conversation_service import ConversationService
     from framework.tools.tool import Tool
 
@@ -3261,7 +3262,7 @@ async def test_tool_run_http_exception_finalizes_with_controlled_error_copy(test
 
 @pytest.mark.asyncio
 async def test_tool_run_sets_sub_agent_context_for_sub_agent_tool(test_registry, monkeypatch):
-    from framework.context.tool_context import get_agent_id
+    from framework.observability.usage_context import get_agent_id
     from framework.tools.tool import Tool
 
     seen: dict[str, str | None] = {}

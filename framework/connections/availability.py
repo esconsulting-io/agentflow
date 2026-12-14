@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.connections.requirements import Connection, MissingConnectionOwner, MissingConnectionReason
 from framework.connections.store import ConnectionRecord, default_user_connections
-from framework.integrations.manifests import CONNECTION_PROVIDERS, connection_provider_display_name
+from framework.provider_catalog.integrations import CONNECTION_PROVIDERS, connection_provider_display_name
 
 
 class _ConnectionTool(Protocol):

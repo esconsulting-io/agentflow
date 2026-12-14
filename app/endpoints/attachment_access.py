@@ -24,12 +24,12 @@ from framework.attachments.metadata import attachment_belongs_to_conversation, m
 from framework.database.base import conversation_part_attachment_reference_ids
 from framework.database.connection import get_database, tenant_context
 from framework.error_codes import ErrorCode
-from framework.execution.attachments import gather_attachment_contents
 from framework.services.access_control_service import get_accessible_conversation_ids
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.utils.db_session import session_scope
 from framework.utils.json_types import JsonObject
+from framework.vision.user_content import gather_attachment_contents
 
 _INACCESSIBLE_STATUS_CODES = frozenset(
     {

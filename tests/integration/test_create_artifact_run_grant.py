@@ -18,12 +18,12 @@ import pytest
 from sqlalchemy import text
 
 from agents.evaluation_judge_agent import EVALUATION_JUDGE_AGENT_NAME
-from framework.budget.context import BudgetContext, BudgetSubject
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_database, set_current_tenant
 from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
 from framework.goals.models import GoalCreate
 from framework.llm.response_formats import strict_json_schema
+from framework.plugins.budget_context import BudgetContext, BudgetSubject
 from framework.services.agent_catalog_store import attach_agent_resource_with_required_tools
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService

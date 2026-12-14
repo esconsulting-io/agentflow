@@ -44,7 +44,6 @@ from framework.context_usage import (
     CONTEXT_USAGE_DETAIL_METRIC_KEY,
     CONTEXT_USAGE_SUMMARY_METRIC_KEY,
     DEBUG_CAPTURE_METRIC_KEY,
-    build_context_usage_snapshot,
 )
 from framework.conversation_visibility import ConversationReadVisibility
 from framework.conversations.conversation_info_service import ConversationInfo
@@ -81,6 +80,7 @@ from framework.goals.models import (
     GoalRunStatus,
     GoalSnapshot,
 )
+from framework.llm.context_snapshot import build_context_usage_snapshot
 from framework.services import conversation_service
 from framework.services.goal_service import GoalServiceError, GoalVersionConflictError
 from framework.streaming.artifact_draft_projection import ArtifactPrivacyContext
@@ -5979,9 +5979,10 @@ def test_context_usage_route_redacts_json_encoded_tool_argument_secrets(
     from framework.streaming.artifact_draft_projection import ArtifactPrivacyContext
 
     monkeypatch.setattr(
-        "framework.context_usage.usage_helpers.count_local_tokens", lambda **kwargs: max(1, len(kwargs["text"].split()))
+        "framework.llm.context_snapshot.usage_helpers.count_local_tokens",
+        lambda **kwargs: max(1, len(kwargs["text"].split())),
     )
-    monkeypatch.setattr("framework.context_usage.get_model_context_window", lambda _model: 200_000)
+    monkeypatch.setattr("framework.llm.context_snapshot.get_model_context_window", lambda _model: 200_000)
     snapshot = build_context_usage_snapshot(
         model="openai/gpt-5.4",
         messages=[

@@ -68,14 +68,7 @@ from app.middleware.auth0_middleware import (
 )
 from app.runtime_call_ids import ensure_runtime_call_id_available
 from framework.cancellation import OperationCancelled
-from framework.context.tool_context import (
-    set_agent_id,
-    set_agent_name,
-    set_artifacts,
-    set_knowledge_bases,
-    set_memory_policy,
-    set_skills,
-)
+from framework.context.tool_context import set_artifacts, set_knowledge_bases, set_memory_policy, set_skills
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.connection import get_database
 from framework.error_codes import ErrorCode
@@ -91,6 +84,7 @@ from framework.execution.scoped_runtime import (
 )
 from framework.guardrails.prompt_block import prepare_prompt_guardrails
 from framework.observability.tracing import tag_span
+from framework.observability.usage_context import set_agent_id, set_agent_name
 from framework.services import agent_chat_runtime
 from framework.services.agent_relationship_authority_service import (
     InactiveSubAgentRelationshipError,

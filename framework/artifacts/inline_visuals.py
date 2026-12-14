@@ -23,7 +23,7 @@ from framework.artifacts.data_views import validate_view_spec
 from framework.artifacts.dataset_views import CHART_KIND_VIEWS
 from framework.artifacts.defaults import get_artifact_default
 from framework.artifacts.timeline_icons import TimelineIcon
-from framework.tools.datasets import DatasetColumn
+from framework.datasets import DatasetColumn
 
 Number = Annotated[StrictInt | StrictFloat, Field(ge=-sys.float_info.max, le=sys.float_info.max)]
 Text = Annotated[str, Field(min_length=1)]

@@ -19,10 +19,11 @@ from framework.artifacts.attachment_formats import CACHE_FORMATS, cache_source_t
 from framework.attachments import ingest_bytes
 from framework.attachments.artifact_export import materialize_artifact_attachment, render_query_result
 from framework.attachments.saved_file import SavedFileResult
-from framework.context.tool_context import get_agent_id, get_tenant_id
+from framework.context.tool_context import get_tenant_id
 from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
+from framework.observability.usage_context import get_agent_id
 from framework.services.artifact_service import ArtifactService
 from framework.tools.builtins.cached_result import cached_tool_result_for_export
 

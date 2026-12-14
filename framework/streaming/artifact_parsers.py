@@ -27,8 +27,8 @@ import xmltodict
 from framework.artifacts.data_views import _NUMBER_SPEC_KEYS, _literal_number, _tag_attributes
 from framework.artifacts.defaults import get_artifact_default, load_artifact_defaults
 from framework.database.connection import get_database, resolved_tenant_name
-from framework.extensions import contributions
 from framework.logging.enhanced_logger import get_logger
+from framework.plugins.contributed_resources import contributed_resources
 from framework.security.redaction import exception_log_data
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.db_session import session_scope
@@ -257,7 +257,7 @@ def get_all_buffered_tags() -> set[str]:
 
     extension_buffered: set[str] = set()
     extension_unbuffered: set[str] = set()
-    for contribution in contributions.extension_contribution_registry.streaming_tags():
+    for contribution in contributed_resources.streaming_tags():
         extension_buffered.update(contribution.buffered_tags)
         extension_unbuffered.update(contribution.unbuffered_tags)
 
@@ -279,7 +279,7 @@ def get_all_unbuffered_tags() -> set[str]:
     """Return core and extension UI tags that stream through unbuffered."""
 
     unbuffered = set(UNBUFFERED_UI_COMPONENT_TAGS)
-    for contribution in contributions.extension_contribution_registry.streaming_tags():
+    for contribution in contributed_resources.streaming_tags():
         unbuffered.update(contribution.unbuffered_tags)
     return unbuffered
 

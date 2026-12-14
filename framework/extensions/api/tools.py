@@ -3,7 +3,6 @@
 from framework.base_client import BaseClientSingleton, depends_on_client, get_client
 from framework.context.tool_context import (
     ensure_request_cache,
-    get_agent_id,
     get_auth_principal,
     get_bearer_token,
     get_conversation_id,
@@ -12,15 +11,16 @@ from framework.context.tool_context import (
     get_tenant_id,
     get_user_id,
 )
+from framework.datasets import CACHE_ID_TOKEN
 from framework.decorators import tool
 from framework.exceptions import FrameworkError, ToolError
 from framework.goals import GOAL_STATE_TOOL_NAMES
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.models.approval_models import RequiredApproval
-from framework.tools.clean_validation import AppliesWhen
+from framework.observability.usage_context import get_agent_id
+from framework.tool_arguments import AppliesWhen
 from framework.tools.progress import ToolProgress
 from framework.tools.result_summarizers import (
-    CACHE_ID_TOKEN,
     TTL_COMMS,
     TTL_CRM,
     TTL_METADATA,

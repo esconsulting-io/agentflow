@@ -12,8 +12,8 @@ from app.endpoints.budget import BudgetSubjectResponse
 from app.endpoints.decimal_response import DecimalCompatibilityResponse, ExactDecimal, LegacyDecimal
 from framework.billing.usage_cache_metrics import UsageRange as RangeLiteral
 from framework.budget.diagnostics import diagnostic_user_kind
-from framework.budget.principals import has_individual_budget
 from framework.identity.display import PrincipalDisplay
+from framework.plugins.budget_principals import has_individual_budget
 
 
 class UsageTotals(DecimalCompatibilityResponse):

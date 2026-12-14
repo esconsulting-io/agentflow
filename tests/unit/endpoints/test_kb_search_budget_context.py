@@ -15,11 +15,16 @@ from app.endpoints.knowledge_bases import authorization, search
 from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE
 from app.schemas.knowledge_bases import KBSearchRequest, MultiKBSearchRequest
 from framework.budget import contributions as extensions
-from framework.budget.context import BudgetContext, BudgetSubject, budget_context_scope, get_current_budget_context
 from framework.budget.identity import canonical_budget_subject_key
 from framework.budget.providers import tenant_budget_context
 from framework.knowledge.exceptions import SearchError
 from framework.knowledge.search_contract import build_search_contract_metadata
+from framework.plugins.budget_context import (
+    BudgetContext,
+    BudgetSubject,
+    budget_context_scope,
+    get_current_budget_context,
+)
 from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
 from tests.fixtures.principals import authenticated_principal_fixture
 
@@ -72,7 +77,7 @@ async def test_search_provider_uses_verified_funder_not_generic_authentication(
 
     async def provider_search(**_kwargs):
         # The embedder/LLM usage context captures this same ambient funding snapshot.
-        from framework.observability.usage_context import LLMUsageContext
+        from framework.context.usage import LLMUsageContext
 
         provider_context = LLMUsageContext().budget_context
         assert provider_context is not None

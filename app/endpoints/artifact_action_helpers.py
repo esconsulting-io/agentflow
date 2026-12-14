@@ -16,7 +16,6 @@ from app.endpoints.request_context import set_request_tool_context
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.artifacts.context_writer import ArtifactSystemEventPayload, build_artifact_action_event_payload
 from framework.artifacts.follow_up import ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY, KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY
-from framework.budget.context import BudgetContext
 from framework.context.tool_context import get_knowledge_base_scope
 from framework.database.base import ArtifactData
 from framework.error_codes import ErrorCode
@@ -27,6 +26,7 @@ from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.outbox_contract import HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION
+from framework.plugins.budget_context import BudgetContext
 from framework.services.artifact_service import ArtifactService
 from framework.services.outbox_service import enqueue_outbox
 from framework.utils.json_types import JsonObject

@@ -1,54 +1,13 @@
-"""Request-scoped principal attribution for the LLM usage-tracking pipeline.
-
-Usage normally follows the immutable authenticated principal. Workspace-funded
-Slack turns explicitly capture their bot payer in BudgetContext; the requester
-remains the authenticated principal and actor for permissions and auditing.
-
-Defaults
---------
-
-Without an authenticated principal, usage resolves to the explicit background
-state: no user ID and principal kind ``system``.
-
-This is the shape of any code path that runs outside a request — a
-background job, an eval harness, a worker cron. LLM calls from those
-paths still get a row in ``llm_usage_events``; they're just stamped as
-``principal_type="system"`` with no user attribution.
-
-Population
-----------
-
-Populated inside the Auth0 auth flow (``app.middleware.auth0_middleware``)
-at the same point the tenant contextvar is set. Starlette isolates
-ContextVars per request-task automatically, so the values set during
-dependency resolution are visible for the entire request (including any
-``fire_and_forget`` continuations the endpoint spawns) and are scrubbed
-on task teardown without manual reset.
-
-Principal kind
---------------
-
-Usage rows record the canonical ``PrincipalKind`` (``"human"`` | ``"service"`` |
-``"system"``) of the payer or authenticated principal; no auth resolves to ``"system"``.
-"""
+"""Agent attribution and nested tool metrics for model calls."""
 
 from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
 from typing import Any, Iterator
 
 from config.agent_identity import MAIN_AGENT_NAME
-from framework.budget.context import BudgetContext, get_current_budget_context
-from framework.context.tool_context import (
-    get_agent_id,
-    get_agent_name,
-    get_auth_principal,
-    set_agent_id,
-    set_agent_name,
-)
-from framework.identity import PrincipalKind, parse_canonical_principal_id
+from framework.tenant_scope.context_values import validate_optional_context_value
 
 # Reserved attribution name for platform/background LLM work that is not any
 # agent's job (KB ingestion enrichment, vision captioning, brand autofill,
@@ -68,35 +27,32 @@ def is_reserved_usage_agent_name(name: str) -> bool:
     return any(lookup == reserved.lower() for reserved in RESERVED_USAGE_AGENT_NAMES)
 
 
-def _trusted_runtime_budget_context() -> BudgetContext | None:
-    ambient = get_current_budget_context()
-    if ambient is not None:
-        return ambient
-    principal = get_auth_principal()
-    candidate = principal.runtime_budget_context if principal is not None else None
-    return candidate if isinstance(candidate, BudgetContext) else None
+current_agent_id: ContextVar[str | None] = ContextVar("current_agent_id", default=None)
+current_agent_name: ContextVar[str | None] = ContextVar("current_agent_name", default=None)
 
 
-@dataclass(frozen=True)
-class LLMUsageContext:
-    """Lightweight ``context`` object for LLM calls made outside an Agent.run turn.
+def set_agent_id(agent_id: str | None) -> None:
+    """Set the executing agent's id, which scopes agent-assigned resources such as knowledge bases."""
+    current_agent_id.set(validate_optional_context_value(agent_id, "agent_id"))
 
-    ``record_llm_usage_event`` resolves attribution by reading attributes off
-    the call's ``context`` argument (``agent_id``, ``agent_name``,
-    ``conversation_id``, ``call_id``) before falling back to the request-scoped
-    contextvars. Call sites that are not driven by an ``ExecutionContext`` —
-    utility endpoints, conversation title generation, background compaction —
-    pass this object so their usage rows land attributed instead of as
-    "Unattributed" on the cost dashboard.
+
+def get_agent_id() -> str | None:
+    """Return the executing agent's id, or ``None`` outside an agent run."""
+    return current_agent_id.get()
+
+
+def set_agent_name(agent_name: str | None) -> None:
+    """Set the executing agent's name (for example ``MainAgent``).
+
+    The LLM-usage recorder reads it to attribute cost rows to a specific agent or sub-agent. An agent's ``run``
+    sets it when it enters its turn loop, and a sub-agent's return restores the parent's value.
     """
+    current_agent_name.set(validate_optional_context_value(agent_name, "agent_name"))
 
-    agent_id: str | None = None
-    agent_name: str | None = None
-    conversation_id: str | None = None
-    call_id: str | None = None
-    parent_call_id: str | None = None
-    root_call_id: str | None = None
-    budget_context: BudgetContext | None = field(default_factory=_trusted_runtime_budget_context)
+
+def get_agent_name() -> str | None:
+    """Return the agent name currently bound to the execution context."""
+    return current_agent_name.get()
 
 
 _tool_call_metrics: ContextVar[Any | None] = ContextVar("tool_call_metrics", default=None)
@@ -125,26 +81,6 @@ def llm_metrics_context(context: Any) -> Any | None:
     if tool_call is not None and context is not None and getattr(context, "call_id", None) == tool_call.call_id:
         return tool_call
     return None
-
-
-def get_usage_principal_id(*, budget_context: BudgetContext | None = None) -> str | None:
-    """Return the captured payer, keeping the authenticated requester separate."""
-    context = budget_context if budget_context is not None else _trusted_runtime_budget_context()
-    if context is not None and context.charged_principal_id is not None:
-        return context.charged_principal_id
-    principal = get_auth_principal()
-    if principal is None or principal.principal_kind == "system":
-        return None
-    return principal.user_id
-
-
-def get_usage_principal_type(*, budget_context: BudgetContext | None = None) -> PrincipalKind:
-    """Return usage vocabulary directly from the canonical principal kind."""
-    context = budget_context if budget_context is not None else _trusted_runtime_budget_context()
-    if context is not None and context.charged_principal_id is not None:
-        return parse_canonical_principal_id(context.charged_principal_id).kind
-    principal = get_auth_principal()
-    return principal.principal_kind if principal is not None else "system"
 
 
 @contextmanager
@@ -217,14 +153,15 @@ def system_usage_attribution() -> Iterator[None]:
 
 
 __all__ = [
-    "LLMUsageContext",
+    "get_agent_id",
+    "get_agent_name",
+    "set_agent_id",
+    "set_agent_name",
     "LEGACY_MAINTENANCE_USAGE_AGENT_NAME",
     "RESERVED_USAGE_AGENT_NAMES",
     "SYSTEM_USAGE_AGENT_NAME",
     "agent_usage_attribution",
     "main_agent_usage_attribution",
-    "get_usage_principal_id",
-    "get_usage_principal_type",
     "is_reserved_usage_agent_name",
     "system_usage_attribution",
 ]

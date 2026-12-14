@@ -19,7 +19,7 @@ import pkgutil
 
 from config import environment as envvars
 from config.settings import AGENTFLOW_CONNECTION_PROVIDERS
-from framework.integrations.manifests import IntegrationManifest
+from framework.provider_catalog.integrations import IntegrationManifest
 
 BUNDLED_CONNECTION_PROVIDERS_PACKAGE = "connection_providers"
 

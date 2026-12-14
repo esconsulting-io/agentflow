@@ -11,7 +11,7 @@ from sqlalchemy import and_, cast, func, select, tuple_, update
 from sqlalchemy.dialects.postgresql import JSONB
 
 from framework.artifacts.json_contract import sorted_json_sha256
-from framework.budget.context import budget_context_scope
+from framework.context.usage import LLMUsageContext
 from framework.database.connection import get_database
 from framework.database.migration_models import (
     Conversation,
@@ -30,7 +30,8 @@ from framework.models.agent_lab_comparisons import (
     AgentLabComparisonSide,
     AgentLabComparisonVerdict,
 )
-from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
+from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
+from framework.plugins.budget_context import budget_context_scope
 from framework.security.redaction import redact_text
 from framework.services.agent_lab_recommendations import _response_text
 from framework.services.conversation_service import ConversationService

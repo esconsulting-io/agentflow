@@ -36,13 +36,14 @@ from pydantic import BaseModel, Field
 import tinycss2
 import trafilatura
 
+from framework.context.usage import LLMUsageContext
 from framework.first_party.brand.structured_data import extract_semantic_metadata, registered_domain_parts
 from framework.integrations import web_search_client
 from framework.llm.litellm_service import get_llm_service, get_tenant_id
 from framework.llm.reasoning import background_reasoning_for_model
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
-from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
+from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
 from framework.security.redaction import exception_log_data
 from framework.security.url_safety import (
     URL_MAX_REDIRECTS,

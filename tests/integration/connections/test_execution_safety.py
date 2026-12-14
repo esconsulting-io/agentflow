@@ -17,7 +17,7 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from framework.connections.manifest import ConnectionCapability
+from framework.artifacts.result_preview import MAX_TOOL_EVENT_CONTENT_CHARS
 from framework.connections.requirements import Connection
 from framework.connections.runtime import CONNECTION_EGRESS_DENIED_ERROR_TYPE
 from framework.connections.store import OAuthTokenSecret, save_user_oauth_connection
@@ -25,15 +25,16 @@ from framework.database.connection import get_database
 from framework.decorators.exceptions import InvalidDefinitionError
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
-from framework.integrations.manifests import CONNECTION_PROVIDERS, IntegrationManifest, register_connection_provider
+from framework.integrations.manifests import register_connection_provider
 from framework.models.approval_models import ApprovalStatus
 from framework.models.executable import Event, EventType
+from framework.provider_catalog.connections import ConnectionCapability
+from framework.provider_catalog.integrations import CONNECTION_PROVIDERS, IntegrationManifest
 from framework.services.approval_manager import get_approval_manager
 from framework.services.conversation_service import ConversationService
 from framework.tools.content_trust import UNTRUSTED_WEB
 from framework.tools.execution_safety import record_untrusted_content, require_write_operation
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
-from framework.tools.tool import MAX_TOOL_EVENT_CONTENT_CHARS
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.connections import API_BASE, AUTH_HOST, FakeProvider, provider_manifest
 from tests.fixtures.prerequisites import session_tenant

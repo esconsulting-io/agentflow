@@ -32,8 +32,8 @@ from framework.connections.providers import (
 )
 from framework.connections.store import get_connection
 from framework.database.connection import get_database
-from framework.integrations.manifests import CONNECTION_PROVIDERS
 from framework.models.executable import EventType
+from framework.provider_catalog.integrations import CONNECTION_PROVIDERS
 from framework.tools.connection_providers import load_connection_providers
 from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import build_tool_runtime_context

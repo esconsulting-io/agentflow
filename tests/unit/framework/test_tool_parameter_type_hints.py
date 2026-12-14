@@ -3,7 +3,7 @@ from typing import Any
 
 from typing_extensions import NotRequired, TypedDict
 
-from framework.tools.clean_validation import create_model_from_signature
+from framework.tool_arguments import create_model_from_signature
 from framework.tools.parameter_type_hints import build_parameter_type_hints, format_type_hint
 
 

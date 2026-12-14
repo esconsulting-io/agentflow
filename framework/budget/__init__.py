@@ -1,14 +1,5 @@
 """Provider-neutral budget identity and policy primitives."""
 
-from framework.budget.context import (
-    BudgetContext,
-    BudgetGuardrailIdentity,
-    BudgetGuardrailResolutionStatus,
-    BudgetLineageRef,
-    BudgetSubject,
-    budget_context_scope,
-    get_current_budget_context,
-)
 from framework.budget.identity import (
     MAX_BUDGET_COUNTERS_PER_OPERATION,
     BudgetCounterSpec,
@@ -21,6 +12,15 @@ from framework.budget.policy import (
     registered_counter_rule_types,
 )
 from framework.budget.providers import tenant_budget_context
+from framework.plugins.budget_context import (
+    BudgetContext,
+    BudgetGuardrailIdentity,
+    BudgetGuardrailResolutionStatus,
+    BudgetLineageRef,
+    BudgetSubject,
+    budget_context_scope,
+    get_current_budget_context,
+)
 
 __all__ = [
     "BudgetContext",

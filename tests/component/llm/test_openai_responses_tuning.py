@@ -22,7 +22,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_agent_name, set_conversation_id
+from framework.context.tool_context import clear_context, set_conversation_id
 from framework.llm import service_tier as service_tier_module
 from framework.llm._prompt_cache import (
     _openai_prompt_cache_key,
@@ -41,6 +41,7 @@ from framework.llm.service_tier import (
 )
 from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 from framework.models.executable import ExecutionContext
+from framework.observability.usage_context import set_agent_name
 from tests.fixtures.fake_llm import active_fake_tenant_llm
 from tests.fixtures.process_settings import configure_process_settings, reset_process_settings
 

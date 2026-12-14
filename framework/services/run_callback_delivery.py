@@ -25,6 +25,7 @@ from framework.execution.run_callback_registry import (
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
+from framework.outbox_contract import TerminalOutboxError
 from framework.security.url_safety import (
     PublicNetworkResolver,
     UnsafeUrlError,
@@ -33,7 +34,6 @@ from framework.security.url_safety import (
 )
 from framework.services.outbox_service import (
     OutboxRetryPolicy,
-    TerminalOutboxError,
     enqueue_outbox,
     register_outbox_handler,
     schedule_outbox_apply,

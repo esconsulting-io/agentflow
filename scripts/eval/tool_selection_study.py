@@ -66,7 +66,7 @@ def capture(origin: str) -> dict[str, Any]:
         "uv.lock",
         "framework/tools/tool.py",
         "framework/decorators/tool.py",
-        "framework/tools/clean_validation.py",
+        "framework/tool_arguments.py",
         "framework/llm/providers/responses.py",
     ):
         sources[name] = hashlib.sha256((root / name).read_bytes()).hexdigest()

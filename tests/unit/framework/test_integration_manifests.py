@@ -5,6 +5,11 @@ from typing import Any, cast
 import pytest
 
 from framework.integrations.manifests import (
+    register_integration_manifest,
+    register_integration_manifest_bindings,
+    validate_integration_manifest_agent_bindings,
+)
+from framework.provider_catalog.integrations import (
     EXTERNAL_API_KEY_PROVIDERS,
     INTEGRATION_MANIFESTS,
     INTEGRATION_SPECS,
@@ -15,9 +20,6 @@ from framework.integrations.manifests import (
     IntegrationToolBinding,
     get_integration_manifest,
     integration_location_for_key_id,
-    register_integration_manifest,
-    register_integration_manifest_bindings,
-    validate_integration_manifest_agent_bindings,
 )
 
 

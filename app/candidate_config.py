@@ -28,6 +28,7 @@ from framework.database.migration_models import (
 from framework.database.proposed_assignments import proposed_setup_scope
 from framework.error_codes import ErrorCode
 from framework.evals.question_sets import find_packaged_question_set
+from framework.evals.run_models import EvaluationModelConfig
 from framework.evals.run_requests import EvaluationCandidateCreateRequest, EvaluationRunCreateRequest
 from framework.llm.llm_config import (
     LLM_CONFIG_KEYS,
@@ -51,7 +52,7 @@ from framework.models.candidate_config_overrides import (
 from framework.models.inline_prompt_block import InlinePromptBlock
 from framework.services.agent_lab_resource_reads import get_agent_lab_available_resource_ids
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
-from framework.services.evaluation_run_service import EvaluationModelConfig, EvaluationQuestionInput
+from framework.services.evaluation_run_service import EvaluationQuestionInput
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.services.runtime_resource_catalog import runtime_resource_catalog
 from framework.services.tenant_llm_service import resolve_tenant_model

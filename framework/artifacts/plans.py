@@ -12,7 +12,7 @@ from framework.database.base import ArtifactData
 from framework.exceptions import OptimisticLockError
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import PlanOperation, StepStatus
-from framework.tools.clean_validation import AppliesWhen, ToolArgumentModel
+from framework.tool_arguments import AppliesWhen, ToolArgumentModel
 
 logger = get_logger()
 

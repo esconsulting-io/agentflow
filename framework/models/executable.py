@@ -22,8 +22,6 @@ from framework.agent_chat_error_classifier import (
     classify_agent_chat_error,
     error_part_extra_metadata,
 )
-from framework.agents import trace_phases
-from framework.budget.context import BudgetContext
 from framework.cancellation import OperationCancelled, deregister_call, register_call
 from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.context_usage import DEBUG_CAPTURE_METRIC_KEY, PRIVATE_CONTEXT_USAGE_METRIC_KEYS
@@ -39,7 +37,9 @@ from framework.execution_contract import (
     build_terminal_agent_text_part_id,
     execution_status_for_terminal_outcome,
 )
+from framework.live_content import get_live_stream_content_type, is_live_stream_content_type
 from framework.logging.enhanced_logger import get_logger
+from framework.models import trace_phases
 from framework.models.events import (
     RESULT_SEGMENT_BOUNDARY_KEY,
     RESULT_SEGMENT_DISCARD_KEY,
@@ -60,10 +60,10 @@ from framework.models.executable_run_steps import (
 )
 from framework.models.saved_agent_definition import SavedAgentDefinition
 from framework.outbox_contract import HANDLER_RECORD_AGENT_TEXT_SEGMENT
+from framework.plugins.budget_context import BudgetContext
 from framework.security.redaction import redact_text, redact_value
 from framework.services import outbox_service
 from framework.services.conversation_service import ConversationService
-from framework.tools.progress import get_live_stream_content_type, is_live_stream_content_type
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.decimal_format import canonical_decimal
 from framework.utils.display_name import resolve_tool_display_name
@@ -71,9 +71,9 @@ from framework.utils.icon_resolver import get_icon_metadata
 from framework.utils.serialization import safe_json_loads
 
 if TYPE_CHECKING:
-    from framework.agents.trace_phases import TracePhase
     from framework.citations.egress import CitationInvocation
     from framework.evals.tool_behavior import RecordedToolCall
+    from framework.models.trace_phases import TracePhase
 
 logger = get_logger()
 

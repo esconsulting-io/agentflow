@@ -54,10 +54,11 @@ async def test_terminal_cleanup_retains_balance_replay_and_late_correction(monke
     from framework.billing.usage_adjustments import LlmUsageAdjustment, insert_llm_usage_adjustment_in_session
     from framework.budget import user_redis
     from framework.budget.funder_admission import admit_prepared_attempt
-    from framework.budget.run_budget import RunBudget, RunCounter, RunRedisCounter
+    from framework.budget.run_budget import RunCounter, RunRedisCounter
     from framework.budget.user_reconciliation import reconcile_runs, reconcile_users
     from framework.budget.user_redis import UserCounter, UserRedisCounter
     from framework.llm import litellm_service as llm
+    from framework.plugins.budget_context import RunBudget
     from tests.integration import test_funder_admission as admission_tests
     from tests.integration.test_durable_attempt_evidence import insert_llm_usage_event_in_session
 
@@ -211,10 +212,11 @@ async def test_terminal_cleanup_retains_balance_replay_and_late_correction(monke
 
 async def test_active_old_hold_and_current_period_are_never_retired(monkeypatch):
     from framework.budget.funder_admission import admit_prepared_attempt
-    from framework.budget.run_budget import RunBudget, RunCounter, RunRedisCounter
+    from framework.budget.run_budget import RunCounter, RunRedisCounter
     from framework.budget.user_reconciliation import reconcile_runs, reconcile_users
     from framework.budget.user_redis import UserCounter, UserRedisCounter
     from framework.llm import litellm_service as llm
+    from framework.plugins.budget_context import RunBudget
     from tests.integration import test_funder_admission as admission_tests
 
     async with recovery_stack(monkeypatch, retirement_certificates=False, period_start=OLD.date().replace(day=1)) as (

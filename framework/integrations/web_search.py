@@ -6,7 +6,7 @@ from typing import Literal
 
 from config.settings import WEB_SEARCH_PROVIDER
 from framework.integrations.availability import get_integration_availability
-from framework.integrations.manifests import INTEGRATION_SPECS, integration_providers_for_capability
+from framework.provider_catalog.integrations import INTEGRATION_SPECS, integration_providers_for_capability
 
 WEB_SEARCH_CAPABILITY = "web_search"
 

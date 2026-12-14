@@ -22,7 +22,7 @@ from framework.context.tool_context import get_auth_principal, get_is_tenant_adm
 from framework.decorators.tool import tool
 from framework.evals.context import active_eval_environment
 from framework.exceptions import ToolError
-from framework.extensions.workflow_events import require_workflow_event_provider
+from framework.plugins.workflow_events import require_workflow_event_provider
 from framework.utils.validation import validate_exact_string
 
 WorkflowEventSurface = Literal["automation", "goal_wait"]

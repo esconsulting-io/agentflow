@@ -27,9 +27,10 @@ from framework.billing.provider_rate_cards import (
 )
 from framework.billing.usage_recording import record_llm_usage_event
 from framework.context.tool_context import get_tenant_id
+from framework.context.usage import LLMUsageContext
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
-from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
+from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
 from framework.security.redaction import redact_text
 from framework.services.tenant_llm_service import resolve_tenant_litellm_credentials
 from framework.utils.async_tasks import await_cancellation_safe

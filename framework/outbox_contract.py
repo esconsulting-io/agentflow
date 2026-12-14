@@ -33,6 +33,10 @@ HANDLER_TRIGGER_CHILD_MESSAGE_WAKE = "trigger_child_message_wake"
 HANDLER_CLEANUP_DELETED_CONVERSATIONS = "cleanup_deleted_conversations"
 
 
+class TerminalOutboxError(RuntimeError):
+    """A durable intent is permanently invalid and must remain parked for operators."""
+
+
 class WriterIntentTarget(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 

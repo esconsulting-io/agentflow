@@ -7,10 +7,10 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
+from framework.context.usage import LLMUsageContext
 from framework.decisions import service
 from framework.decisions.models import DecisionItem, DecisionRequest
 from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
-from framework.observability.usage_context import LLMUsageContext
 
 
 @pytest.fixture

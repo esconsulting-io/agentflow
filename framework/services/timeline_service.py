@@ -13,6 +13,7 @@ from typing import Any, cast
 
 from framework.agent_chat_error_classifier import classification_from_error_info, project_public_error_content
 from framework.artifacts.progress import ARTIFACT_RESULT_DELTA_CONTENT_TYPE
+from framework.artifacts.result_preview import bounded_tool_result_to_jsonable
 from framework.batch.job_identity import async_job_id
 from framework.billing.assistant_metadata import build_assistant_metadata
 from framework.conversations.delegation_timeline import project_delegation_timelines
@@ -38,6 +39,7 @@ from framework.database.conversation_part_read_store import ConversationPartRead
 from framework.execution.sub_agent_model_choice import recorded_requested_arguments
 from framework.execution_contract import (
     CACHED_TOOL_RESULT_KEY,
+    FILLED_ARGUMENTS_KEY,
     TERMINAL_OUTCOME_USER_STOPPED,
     is_execution_request_part_type,
     is_execution_response_part_type,
@@ -49,6 +51,7 @@ from framework.guardrails.review import (
     index_runs_by_message_id,
 )
 from framework.knowledge.retrieval_mode import RETRIEVAL_MODES
+from framework.live_content import get_live_stream_content_type
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalStatus, ApprovalTimelineState
 from framework.models.events import Event, is_nonblocking_question_content
@@ -62,11 +65,8 @@ from framework.models.system_events import (
 )
 from framework.security.redaction import exception_log_data
 from framework.services.chat_configuration_events import chat_configuration_event_part_id
+from framework.stored_tool_results import tool_result_from_storage
 from framework.streaming.event_json import error_frame
-from framework.tools.argument_locks import FILLED_ARGUMENTS_KEY
-from framework.tools.progress import get_live_stream_content_type
-from framework.tools.result_storage import tool_result_from_storage
-from framework.tools.tool import bounded_tool_result_to_jsonable
 from framework.utils.display_name import resolve_tool_display_name
 from framework.utils.json_types import JsonObject
 

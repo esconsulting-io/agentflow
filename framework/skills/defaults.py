@@ -32,8 +32,8 @@ from pydantic import JsonValue
 from framework.content_layout import is_bytecode_only_directory, split_order_prefix
 from framework.content_paths import content_sources
 from framework.content_sources import ContentLayer, ContentSource, validate_extension_collision
-from framework.extensions.contributions import extension_contribution_registry
 from framework.logging.enhanced_logger import get_logger
+from framework.plugins.contributed_resources import contributed_resources
 from framework.skills.document import ignored_skill_frontmatter_fields, parse_skill_document
 
 logger = get_logger()
@@ -91,7 +91,7 @@ def load_skill_defaults() -> list[SkillDefault]:
     )
     return [
         replace(skill, default_agents=tuple(policy.default_agents))
-        if (policy := extension_contribution_registry.resource_policy("skill", skill.name)) is not None
+        if (policy := contributed_resources.resource_policy("skill", skill.name)) is not None
         else skill
         for skill in _discover_skill_layers(layers)
     ]

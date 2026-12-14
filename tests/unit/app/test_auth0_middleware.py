@@ -709,7 +709,7 @@ async def test_auth0_user_token_uses_verified_subject_as_canonical_user_id(
     legacy_auth0, monkeypatch, _reset_usage_context
 ):
     from framework.context.tool_context import get_tenant_context
-    from framework.observability.usage_context import get_usage_principal_id
+    from framework.context.usage import get_usage_principal_id
 
     user_claims = {
         "sub": canonical_test_user_id("auth0|subject-user"),
@@ -1500,10 +1500,7 @@ def _reset_service_tier_context():
 @pytest.mark.protected_behavior("security-0222")
 async def test_user_token_sets_usage_context_to_human(legacy_auth0, monkeypatch, _reset_usage_context):
     """A real user Auth0 token populates ContextVars as ``(user_id, "human")``."""
-    from framework.observability.usage_context import (
-        get_usage_principal_id,
-        get_usage_principal_type,
-    )
+    from framework.context.usage import get_usage_principal_id, get_usage_principal_type
 
     user_claims = {
         "sub": canonical_test_user_id("auth0|user-1"),
@@ -1523,7 +1520,7 @@ async def test_user_token_sets_usage_context_to_human(legacy_auth0, monkeypatch,
 @pytest.mark.protected_behavior("security-0150")
 async def test_auth_service_user_exchange_preserves_authenticated_actor_user_id(monkeypatch, _reset_usage_context):
     from framework.context.tool_context import get_tenant_context
-    from framework.observability.usage_context import get_usage_principal_id
+    from framework.context.usage import get_usage_principal_id
 
     _configure_auth_service(monkeypatch)
     token, jwks = _auth_service_token(
@@ -1559,8 +1556,8 @@ async def test_auth_service_user_exchange_preserves_authenticated_actor_user_id(
 
 @pytest.mark.protected_behavior("security-0220")
 async def test_signed_user_exchange_actor_reaches_usage_attribution(monkeypatch, _reset_usage_context):
+    from framework.context.usage import get_usage_principal_id
     from framework.llm import litellm_service
-    from framework.observability.usage_context import get_usage_principal_id
 
     _configure_auth_service(monkeypatch)
     token, jwks = _auth_service_token(
@@ -1716,7 +1713,7 @@ async def test_cancellation_route_accepts_only_the_scoped_signed_automation_owne
 @pytest.mark.protected_behavior("security-0151")
 async def test_auth_service_user_exchange_without_actor_uses_authenticated_subject(monkeypatch, _reset_usage_context):
     from framework.context.tool_context import get_tenant_context
-    from framework.observability.usage_context import get_usage_principal_id
+    from framework.context.usage import get_usage_principal_id
 
     claims = {
         "iss": "https://auth.example.com/",
@@ -1744,7 +1741,7 @@ async def test_auth_service_user_exchange_without_actor_uses_authenticated_subje
 @pytest.mark.protected_behavior("security-0148")
 async def test_auth_service_machine_uses_authenticated_service_subject(monkeypatch, _reset_usage_context):
     from framework.context.tool_context import get_tenant_context
-    from framework.observability.usage_context import get_usage_principal_id
+    from framework.context.usage import get_usage_principal_id
 
     _configure_auth_service(monkeypatch)
     token, jwks = _auth_service_token(
@@ -1795,7 +1792,7 @@ async def test_auth_service_machine_rejects_actor_user_id_claim():
 @pytest.mark.protected_behavior("security-0219")
 async def test_runtime_session_uses_signed_canonical_user_id(runtime_session_signer, monkeypatch, _reset_usage_context):
     from framework.context.tool_context import get_tenant_context
-    from framework.observability.usage_context import get_usage_principal_id
+    from framework.context.usage import get_usage_principal_id
 
     runtime_claims = {
         "sub": "runtime-provider|credential-subject",
@@ -1888,7 +1885,7 @@ async def test_runtime_machine_session_uses_authenticated_service_subject(
     _reset_usage_context,
 ):
     from framework.context.tool_context import get_tenant_context
-    from framework.observability.usage_context import get_usage_principal_id
+    from framework.context.usage import get_usage_principal_id
 
     claims = {
         "iss": "agentflow://runtime",
@@ -2124,10 +2121,7 @@ async def test_runtime_session_rejects_invalid_canonical_user_id(
 @pytest.mark.protected_behavior("security-0199")
 async def test_machine_token_sets_usage_context_to_service(legacy_auth0, monkeypatch, _reset_usage_context):
     """A verified M2M token uses its authenticated subject as the service ID."""
-    from framework.observability.usage_context import (
-        get_usage_principal_id,
-        get_usage_principal_type,
-    )
+    from framework.context.usage import get_usage_principal_id, get_usage_principal_type
 
     machine_claims = {
         "sub": "svc-client@clients",
@@ -2236,10 +2230,7 @@ async def test_machine_principal_sets_tenant_service_tier(legacy_auth0, monkeypa
 @pytest.mark.protected_behavior("security-0154")
 async def test_dev_auth_bypass_sets_usage_context_to_human(dev_auth_bypass, monkeypatch, _reset_usage_context):
     """Dev-mode bypass is still a human user — not a background "system" task."""
-    from framework.observability.usage_context import (
-        get_usage_principal_id,
-        get_usage_principal_type,
-    )
+    from framework.context.usage import get_usage_principal_id, get_usage_principal_type
 
     monkeypatch.setenv("DEV_TENANT_NAME", "dev-tenant")
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)

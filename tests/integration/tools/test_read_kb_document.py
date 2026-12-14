@@ -45,8 +45,8 @@ from framework.line_pages import READ_PAGE_CHARS
 from framework.llm import http_client as provider_http
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
+from framework.stored_tool_results import tool_result_storage_metadata
 from framework.tools.result_serialization import tool_result_to_json_string
-from framework.tools.result_storage import tool_result_storage_metadata
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.pdf_documents import Page, Text, build_pdf
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture

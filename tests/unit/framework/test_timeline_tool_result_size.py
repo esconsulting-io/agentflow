@@ -3,9 +3,9 @@
 from datetime import datetime, timezone
 import json
 
+from framework.artifacts.result_preview import MAX_TOOL_EVENT_CONTENT_CHARS
 from framework.database.base import ConversationPartData
 from framework.services.timeline_service import TimelineBuilder
-from framework.tools.tool import MAX_TOOL_EVENT_CONTENT_CHARS
 
 
 def test_uncached_oversized_tool_output_is_bounded_in_timeline_without_mutating_storage():

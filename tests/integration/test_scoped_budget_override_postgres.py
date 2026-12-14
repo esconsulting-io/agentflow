@@ -10,7 +10,6 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from framework.budget.context import BudgetSubject
 from framework.budget.contributions import (
     ScopedBudgetFundingDefinition,
     register_scoped_budget_definition_validator,
@@ -19,6 +18,7 @@ from framework.budget.contributions import (
     snapshot_budget_contributions,
 )
 from framework.database.connection import tenant_context
+from framework.plugins.budget_context import BudgetSubject
 from framework.services.scoped_config_override_service import (
     ScopedConfigConflictError,
     ScopedConfigOverride,

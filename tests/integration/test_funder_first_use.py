@@ -17,9 +17,9 @@ from framework.budget import funder_runtime
 from framework.budget.funder_authority import AuthorityUnavailable
 from framework.budget.funder_delivery import deliver_funder_events, fence_from_row
 from framework.budget.identity import canonical_budget_subject_key
+from framework.context.usage import LLMUsageContext
 from framework.llm import litellm_service as llm
 from framework.llm.providers import litellm_transport
-from framework.observability.usage_context import LLMUsageContext
 from tests.fixtures.funder_redis_scripts import around_redis_scripts
 from tests.fixtures.provider_prices import captured_chat_price_snapshot
 from tests.integration.test_durable_attempt_evidence import record, scope

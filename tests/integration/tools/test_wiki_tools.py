@@ -18,7 +18,7 @@ from framework.database.migration_models import Conversation, ConversationPart
 from framework.execution import runtime_partition
 from framework.execution.runtime_partition import PERSONAL_SCOPE_REQUIRED_DETAIL
 from framework.models.approval_models import ApprovalStatus
-from framework.tools.result_storage import tool_result_storage_metadata, tool_result_to_storage
+from framework.stored_tool_results import tool_result_storage_metadata, tool_result_to_storage
 from framework.tools.runtime_context import ToolExecutionContext, ToolRuntimeContext
 from framework.wiki import MAX_WIKI_PAGE_CHARS
 from framework.wiki.wiki_service import wiki_version_token

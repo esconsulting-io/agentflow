@@ -49,14 +49,14 @@ from framework.database.connection import (
     tenant_context,
 )
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.integrations.manifests import (
+from framework.logging.enhanced_logger import get_logger
+from framework.provider_catalog.integrations import (
     INTEGRATION_MANIFESTS,
     IntegrationField,
     IntegrationManifest,
     integration_location_for_key_id,
     normalize_external_api_key_provider,
 )
-from framework.logging.enhanced_logger import get_logger
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope
 

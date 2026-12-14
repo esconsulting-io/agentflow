@@ -10,14 +10,11 @@ from framework.artifacts.progress import (
     ARTIFACT_DRAFT_CONTENT_TYPE as _ARTIFACT_DRAFT_CONTENT_TYPE,
     ARTIFACT_PROGRESS_CONTENT_TYPE as _ARTIFACT_PROGRESS_CONTENT_TYPE,
     ARTIFACT_RESULT_DELTA_CONTENT_TYPE as _ARTIFACT_RESULT_DELTA_CONTENT_TYPE,
-    ArtifactProgress as _ArtifactProgress,
-    ArtifactResultDelta as _ArtifactResultDelta,
 )
-from framework.artifacts.view_models import ArtifactViewCommand
 from framework.execution.recording import ExecutionService
 from framework.execution_contract import build_execution_part_id
+from framework.live_content import TOOL_PROGRESS_CONTENT_TYPE, TOOL_RESULT_DELTA_CONTENT_TYPE
 from framework.logging.enhanced_logger import get_logger
-from framework.tools.result_preview import is_private_artifact_read_result
 from framework.utils.async_tasks import every
 
 if TYPE_CHECKING:
@@ -27,19 +24,7 @@ if TYPE_CHECKING:
 
 logger = get_logger()
 
-TOOL_PROGRESS_CONTENT_TYPE = "tool_progress"
 PROGRESS_UPDATE_INTERVAL_SECONDS = 4.0
-TOOL_RESULT_DELTA_CONTENT_TYPE = "tool_result_delta"
-LIVE_STREAM_CONTENT_TYPES = frozenset(
-    {
-        "artifact_view_command",
-        TOOL_PROGRESS_CONTENT_TYPE,
-        TOOL_RESULT_DELTA_CONTENT_TYPE,
-        _ARTIFACT_PROGRESS_CONTENT_TYPE,
-        _ARTIFACT_RESULT_DELTA_CONTENT_TYPE,
-        _ARTIFACT_DRAFT_CONTENT_TYPE,
-    }
-)
 _PERSISTED_LIVE_STREAM_LABELS = {
     TOOL_PROGRESS_CONTENT_TYPE: "progress",
     TOOL_RESULT_DELTA_CONTENT_TYPE: "result delta",
@@ -70,36 +55,6 @@ class ToolResultDelta(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     type: Literal["tool_result_delta"] = TOOL_RESULT_DELTA_CONTENT_TYPE
-
-
-def _payload_type(payload: Any) -> str | None:
-    payload_type = payload.get("type") if isinstance(payload, dict) else getattr(payload, "type", None)
-    return payload_type if isinstance(payload_type, str) else None
-
-
-def get_live_stream_content_type(payload: Any) -> str | None:
-    """Return the exact live stream content type for a supported payload."""
-    if is_private_artifact_read_result(payload):
-        return None
-    payload_type = _payload_type(payload)
-    return payload_type if payload_type in LIVE_STREAM_CONTENT_TYPES else None
-
-
-def validate_live_stream_content_type(payload: Any) -> str | None:
-    """Validate a newly emitted live payload and return its content type."""
-    payload_type = get_live_stream_content_type(payload)
-    if payload_type == "artifact_view_command":
-        ArtifactViewCommand.model_validate(payload)
-    elif payload_type == _ARTIFACT_PROGRESS_CONTENT_TYPE:
-        _ArtifactProgress.model_validate(payload)
-    elif payload_type == _ARTIFACT_RESULT_DELTA_CONTENT_TYPE:
-        _ArtifactResultDelta.model_validate(payload)
-    return payload_type
-
-
-def is_live_stream_content_type(content_type: Any) -> bool:
-    """Return True when ``content_type`` is one of the live stream channels."""
-    return isinstance(content_type, str) and content_type in LIVE_STREAM_CONTENT_TYPES
 
 
 async def persist_live_stream_delta(

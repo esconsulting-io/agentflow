@@ -16,7 +16,6 @@ from typing import Any, Literal, TypeAlias, cast
 
 import yaml
 
-from framework.integrations.directory_metadata import validate_directory_metadata
 from framework.mcp_contract import (
     AuthType,
     McpServerRecord,
@@ -27,6 +26,7 @@ from framework.mcp_contract import (
     validate_oauth_scopes_string,
     validate_streamable_http_endpoint,
 )
+from framework.provider_catalog.directory_metadata import validate_directory_metadata
 from framework.utils.validation import is_exact_str
 
 McpCatalogStatus: TypeAlias = Literal["supported", "beta", "blocked", "unsupported"]

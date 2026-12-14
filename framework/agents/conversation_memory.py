@@ -41,6 +41,7 @@ from framework.artifacts.json_contract import canonical_json_hash
 from framework.citations.egress import expand_citation_arguments, expand_owned_citation_messages
 from framework.context.prompt_text import sanitize_assistant_artifacts
 from framework.context.system_context import escape_context_body, is_system_event_message
+from framework.context.usage import LLMUsageContext
 from framework.database.connection import tenant_session_scope
 from framework.execution.root_turn_authority import current_root_turn
 from framework.llm.memory_config import MemoryConfig
@@ -56,7 +57,6 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.child_notice import CHILD_NOTICE_RESULT_KEY, render_child_notice_message
 from framework.models.enums import INJECTED_CONTINUATION_KEY, MessageRole, normalize_role
 from framework.models.system_events import SystemEventKind
-from framework.observability.usage_context import LLMUsageContext
 from framework.outbox_contract import WriterIntentTarget
 from framework.services import response_write_fences
 from framework.services.child_notice_receipts import pinned_receipt_seqs
@@ -874,8 +874,8 @@ class ConversationMemoryManager:
 
         return pruned_history
 
-    @classmethod
-    def _current_turn_start(cls, body_msgs: list[dict[str, Any]]) -> int:
+    @staticmethod
+    def _current_turn_start(body_msgs: list[dict[str, Any]]) -> int:
         """Index of the message the current turn starts at: the last real user input.
 
         System events (compaction summaries and markers included) replay as

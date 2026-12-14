@@ -430,7 +430,7 @@ class TestSubAgentCapabilityParameters:
 
 def test_fresh_sub_agent_instances_reuse_schema_compilation_with_independent_definitions(monkeypatch):
     from framework.agents.sub_agent import _catalog_input_schema_openai
-    from framework.tools.clean_validation import get_parameter_schema_clean
+    from framework.tool_arguments import get_parameter_schema_clean
 
     _catalog_input_schema_openai.cache_clear()
     compile_schema = Mock(wraps=get_parameter_schema_clean)

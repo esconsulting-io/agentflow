@@ -15,8 +15,7 @@ from typing import Any, Literal, cast, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator, model_validator
 
-from framework.budget.context import BudgetContext
-from framework.budget.run_budget import RunBudget
+from framework.plugins.budget_context import BudgetContext, RunBudget
 from framework.utils.principal_ref import PrincipalKind, PrincipalRef
 
 TokenUse = Literal[

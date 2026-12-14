@@ -9,8 +9,8 @@ from decimal import Decimal
 import re
 
 from framework.artifacts.json_contract import canonical_json_hash
-from framework.budget.context import BudgetContext, BudgetSubject
 from framework.budget.policy import exact_usd
+from framework.plugins.budget_context import BudgetContext, BudgetSubject
 
 MAX_BUDGET_COUNTERS_PER_OPERATION = 16
 _KEY_SCHEMA_VERSION = 1

@@ -102,6 +102,7 @@ from framework.outbox_contract import (
     HANDLER_RECORD_LLM_USAGE,
     HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP,
     HANDLER_TRIGGER_CHILD_MESSAGE_WAKE,
+    TerminalOutboxError,
 )
 from framework.services.access_control_service import conversation_exists
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
@@ -113,12 +114,7 @@ from framework.services.llm_request_snapshot_service import (
     provider_request_blob,
     upsert_request_blobs,
 )
-from framework.services.outbox_service import (
-    OutboxPostCommit,
-    OutboxRetryPolicy,
-    TerminalOutboxError,
-    register_outbox_handler,
-)
+from framework.services.outbox_service import OutboxPostCommit, OutboxRetryPolicy, register_outbox_handler
 from framework.services.run_callback_delivery import RUN_CALLBACK_HANDLER, deliver_run_callback
 from framework.utils.datetime_utils import as_utc_aware
 from framework.utils.validation import require_trimmed_str

@@ -26,7 +26,6 @@ from framework.billing.request_price_ceiling import (
 )
 from framework.budget import funder_first_use
 from framework.budget.funder_authority import (
-    MAX_COUNTER_USD,
     AuthorityConflict,
     AuthorityUnavailable,
     FunderFence,
@@ -43,12 +42,14 @@ from framework.budget.funder_delivery import (
 from framework.budget.funder_runtime import AuthorityInitializing, AuthorityNotEnrolled, load_runtime_fence_in_session
 from framework.budget.identity import TenantShardIdentity
 from framework.budget.member_first_use import open_unused_run_projection, open_unused_user_projection
-from framework.budget.principals import has_individual_budget
-from framework.budget.run_budget import RunBudget, RunCounter, RunRedisCounter
+from framework.budget.run_budget import RunCounter, RunRedisCounter
 from framework.budget.user_admission import lock_user_policy_in_session, user_cap_in_session
 from framework.budget.user_redis import MemberProjectionMissing, UserCounter, UserRedisCounter
 from framework.logging.enhanced_logger import get_logger
+from framework.plugins.budget_context import RunBudget
+from framework.plugins.budget_principals import has_individual_budget
 from framework.utils.async_tasks import await_cancellation_safe
+from framework.utils.usd import MAX_COUNTER_USD
 
 logger = get_logger()
 

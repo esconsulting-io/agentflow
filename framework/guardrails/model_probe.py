@@ -8,6 +8,7 @@ import litellm
 
 from config.settings import DEFAULT_GUARDRAIL_REQUEST_TIMEOUT
 from framework.budget.contributed_context import resolve_budget_primary_context
+from framework.context.usage import LLMUsageContext
 from framework.guardrails.constants import (
     GUARDRAIL_POLICY_NATIVE_MAX_TOKENS,
     GUARDRAIL_POLICY_NATIVE_MODELS,
@@ -27,7 +28,7 @@ from framework.guardrails.parsing import (
 )
 from framework.llm.model_registry import supports_json_schema_response_format
 from framework.logging.enhanced_logger import get_logger
-from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
+from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
 from framework.plugins.contracts import AuthPrincipal
 from framework.plugins.registry import DEFAULT_PROVIDER_ID
 from framework.security.redaction import redact_text

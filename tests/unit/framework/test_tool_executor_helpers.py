@@ -16,6 +16,7 @@ from unittest.mock import ANY, AsyncMock, Mock
 from pydantic import BaseModel
 import pytest
 
+from framework import stored_tool_results
 from framework.agents._models import LLMCallOverrides
 from framework.agents.conversation_memory import ConversationMemoryManager, count_message_tokens
 from framework.agents.history_rebuilder import format_tool_response_content
@@ -43,12 +44,8 @@ from framework.agents.tool_executor import (
 from framework.batch.job_identity import async_job_id
 from framework.context.tool_context import (
     clear_context,
-    get_agent_id,
-    get_agent_name,
     get_personalization,
     get_tools,
-    set_agent_id,
-    set_agent_name,
     set_personalization,
     set_tenant_context,
     set_tools,
@@ -61,6 +58,7 @@ from framework.execution_contract import (
     ExecutionType,
     response_part_type_for_kind,
 )
+from framework.live_content import TOOL_PROGRESS_CONTENT_TYPE
 from framework.llm.memory_config import MemoryConfig
 from framework.llm.message_seq import SEQ_KEY
 from framework.models.enums import MessageRole
@@ -75,15 +73,12 @@ from framework.models.executable import (
     ExecutionContext,
 )
 from framework.models.memory_policy import MemoryPolicy
+from framework.observability.usage_context import get_agent_id, get_agent_name, set_agent_id, set_agent_name
+from framework.stored_tool_results import sub_agent_result_for_parent
 from framework.tools import result_serialization
-from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE
 from framework.tools.result_bounding import STORED_RESULT_MAX_CHARS, retrieval_hint
 from framework.tools.result_cache import CachedResultSource
-from framework.tools.result_serialization import (
-    completed_without_output_tool_result,
-    sub_agent_result_for_parent,
-    tool_result_to_json_string,
-)
+from framework.tools.result_serialization import completed_without_output_tool_result, tool_result_to_json_string
 from framework.tools.runtime_context import build_tool_runtime_context
 
 
@@ -702,7 +697,7 @@ async def test_consume_runner_events_rejects_malformed_artifact_ids_before_forwa
     runner = MalformedResultRunner()
     event_queue = asyncio.Queue()
 
-    with pytest.raises(result_serialization.ToolResultContractError):
+    with pytest.raises(stored_tool_results.ToolResultContractError):
         await _consume_runner_events(
             runner=runner,
             context=ExecutionContext(call_id="agent_root", root_call_id="agent_root", verbose=True),

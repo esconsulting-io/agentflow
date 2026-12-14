@@ -298,8 +298,9 @@ class TestToolDecorator:
             result_summarizers._REGISTRY.pop(tool_name, None)
             _remove_registered_tool(tool_name)
 
-    def test_tool_integration_dependencies_are_registered(self, isolated_service_registry):  # noqa: ARG002
+    def test_tool_integration_dependencies_are_registered(self, isolated_service_registry, isolate_tool_registry):  # noqa: ARG002
         """@tool(integration_dependencies=...) reaches the Tool instance and catalog serializer."""
+        isolate_tool_registry()
 
         @tool(
             name="integration_dependency_tool",

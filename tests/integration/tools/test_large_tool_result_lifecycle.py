@@ -21,6 +21,7 @@ from framework.agents.conversation_memory import ConversationMemoryManager
 from framework.agents.history_rebuilder import build_sub_agent_scoped_history, format_tool_response_content, rebuild
 from framework.agents.standalone_writer import standalone_conversation_writer
 from framework.agents.tool_executor import ToolExecutor
+from framework.artifacts.result_preview import MAX_TOOL_EVENT_CONTENT_CHARS
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
@@ -47,7 +48,6 @@ from framework.tools.result_bounding import (
 from framework.tools.result_serialization import tool_result_to_json_string
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.sandbox.sugarbun_pool import shutdown_sugarbun_worker_pool
-from framework.tools.tool import MAX_TOOL_EVENT_CONTENT_CHARS
 from framework.tools.tool_manager import ToolManager
 from framework.tools.tool_service import ToolService, tool_runtime_from_data
 from framework.utils.async_tasks import drain_background_tasks

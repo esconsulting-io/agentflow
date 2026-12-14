@@ -711,8 +711,8 @@ def admitted_budget_context(monkeypatch):
     provider without a trusted context is a real defect, and admitting
     everywhere would hide exactly the class of bug this gate exists to catch.
     """
-    from framework.budget.context import budget_context_scope
     from framework.budget.providers import tenant_budget_context
+    from framework.plugins.budget_context import budget_context_scope
 
     async def _admit_without_reservation(**_kwargs):
         return None

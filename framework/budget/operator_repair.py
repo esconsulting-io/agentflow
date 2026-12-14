@@ -21,7 +21,6 @@ import sqlalchemy as sa
 from config.settings import settings as config
 from framework.billing.canonical_json import canonical_json_digest
 from framework.budget.active_policy import get_active_budget_policy_in_session
-from framework.budget.context import BudgetContext
 from framework.budget.contributed_context import (
     resolve_budget_primary_context,
     resolve_scoped_budget_funding,
@@ -40,6 +39,7 @@ from framework.budget.policy_initialization import initialize_budget_policies_in
 from framework.budget.recovery_role import require_recovery_role
 from framework.database.bounded_transaction import TimeoutProfile, apply_profile
 from framework.database.connection import get_current_tenant, validate_tenant_name
+from framework.plugins.budget_context import BudgetContext
 from framework.plugins.contracts import AuthPrincipal, ScopeOption, ScopePath, ScopeRef
 from framework.plugins.registry import DEFAULT_PROVIDER_ID
 from framework.utils.async_tasks import bounded_gather

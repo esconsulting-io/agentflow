@@ -8,12 +8,12 @@ from framework.batch.job_store import (
     create_job,
 )
 from framework.batch.payloads import GoalVersionPayload
-from framework.budget.context import BudgetContext
 from framework.database.connection import get_current_tenant
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
 from framework.goals.models import GoalSnapshot
 from framework.logging.enhanced_logger import get_logger
+from framework.plugins.budget_context import BudgetContext
 from framework.services.goal_background_run_guard import ensure_goal_background_run_slot
 from framework.services.goal_progress_follow_up import goal_progress_follow_up_call_id
 

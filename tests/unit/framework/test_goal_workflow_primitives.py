@@ -8,13 +8,13 @@ from pydantic import ValidationError
 import pytest
 
 from framework.exceptions import ToolError
-from framework.extensions.workflow_events import (
+from framework.goals.models import GoalContinuationCreate, GoalContinuationData, GoalRunData, GoalSnapshot
+from framework.plugins.workflow_events import (
     WorkflowEventWaitCancellation,
     WorkflowEventWaitHandle,
     WorkflowEventWaitRequest,
     workflow_event_provider_registry,
 )
-from framework.goals.models import GoalContinuationCreate, GoalContinuationData, GoalRunData, GoalSnapshot
 from framework.services import goal_workflow_primitives
 from framework.services.goal_service import GoalServiceError
 from framework.services.goal_workflow_primitives import (

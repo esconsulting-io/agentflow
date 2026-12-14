@@ -19,9 +19,9 @@ from framework.artifacts.html_chart_export import html_canvas_export_source
 from framework.artifacts.html_sandbox_document import EXPORT_SANDBOX_POLICIES, HtmlSandboxPolicy, build_sandboxed_html
 from framework.attachments import get_attachment_metadata, ingest_bytes
 from framework.attachments.saved_file import SavedFileResult
-from framework.context.tool_context import get_agent_id
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
+from framework.observability.usage_context import get_agent_id
 from framework.services import docx_export
 from framework.services.artifact_service import ArtifactService
 from framework.services.html_pdf_export import html_to_pdf

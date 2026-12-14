@@ -20,7 +20,6 @@ from framework.batch.job_claim import BatchJobOwnership, lock_processing_claim_i
 from framework.batch.job_store import JobMetadata, create_job_in_session, parse_job_metadata
 from framework.batch.subtree_cancellation import require_background_source_not_stopped
 from framework.batch.wake_throttle import interim_wake_slot
-from framework.budget.context import BudgetContext
 from framework.context.system_context import data_provenance_disclosure, named_context_block
 from framework.database.connection import tenant_session_scope, tenant_write_scope
 from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
@@ -31,6 +30,7 @@ from framework.execution.runtime_context import AgentInvocationMode, RuntimeCont
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 from framework.logging.enhanced_logger import get_logger
+from framework.plugins.budget_context import BudgetContext
 from framework.services.child_notice_receipts import child_notice_metadata, persist_child_notice_in_session
 from framework.services.conversation_root_turn_service import fence_current_root_turn
 from framework.services.conversation_service import ConversationService

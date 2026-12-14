@@ -5,12 +5,8 @@ from pydantic import ValidationError
 import pytest
 
 from framework.artifacts.progress import ArtifactProgress, ArtifactResultDelta
-from framework.tools.progress import (
-    ToolProgress,
-    ToolResultDelta,
-    get_live_stream_content_type,
-    validate_live_stream_content_type,
-)
+from framework.live_content import get_live_stream_content_type, validate_live_stream_content_type
+from framework.tools.progress import ToolProgress, ToolResultDelta
 
 ENVIRONMENT_PATH = Path(__file__).resolve().parents[2] / "fixtures" / "live_stream_contract.json"
 

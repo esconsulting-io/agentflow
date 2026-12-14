@@ -37,7 +37,6 @@ from framework.agent_lab.conversations import (
 )
 from framework.agent_lab.tool_behavior import stored_tool_behavior
 from framework.agents.access import agent_is_accessible
-from framework.budget.context import BudgetContext
 from framework.database import conversation_title_store
 from framework.database.agent_lab_rows import list_lab_created_agents
 from framework.database.base import (
@@ -62,6 +61,7 @@ from framework.models.evaluation_lab import EvaluationLabRunReference, Evaluatio
 from framework.models.legacy_paging import DeprecatedOffset
 from framework.models.system_prompt_provenance import SystemPromptUse
 from framework.models.tool_data import ToolData
+from framework.plugins.budget_context import BudgetContext
 from framework.security.redaction import redact_text
 from framework.services.agent_lab_candidate_writes import (
     AgentLabCandidateConflict,

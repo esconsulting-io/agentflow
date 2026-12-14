@@ -10,7 +10,6 @@ from config.settings import settings as config
 from framework.billing.canonical_json import canonical_json_digest
 from framework.budget import funder_rebuild
 from framework.budget.active_policy import get_active_budget_policy_in_session
-from framework.budget.context import BudgetContext, BudgetSubject
 from framework.budget.contributed_context import (
     resolve_budget_primary_context,
     resolve_scoped_budget_funding,
@@ -31,6 +30,7 @@ from framework.budget.policy import require_single_funder_policy
 from framework.budget.recovery_role import require_recovery_role
 from framework.database.connection import get_current_tenant
 from framework.database.scoped_config_lock import lock_scoped_config
+from framework.plugins.budget_context import BudgetContext, BudgetSubject
 from framework.plugins.contracts import AuthPrincipal, ScopeRef
 from framework.plugins.registry import DEFAULT_PROVIDER_ID
 

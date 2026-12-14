@@ -12,8 +12,9 @@ from framework.connections.providers import (
     bundled_connection_provider,
     connection_provider_setting_names,
 )
-from framework.integrations.manifests import CONNECTION_PROVIDERS, IntegrationManifest, register_connection_provider
+from framework.integrations.manifests import register_connection_provider
 from framework.logging.enhanced_logger import get_logger
+from framework.provider_catalog.integrations import CONNECTION_PROVIDERS, IntegrationManifest
 from framework.tools.registry import tool_registry
 
 logger = get_logger()

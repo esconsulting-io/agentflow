@@ -7,12 +7,7 @@ from typing import Iterator, Mapping
 
 from framework.artifacts.child_drafts import ArtifactAuthoringScope, artifact_authoring_scope
 from framework.budget import budget_context_scope
-from framework.context.tool_context import (
-    bind_tool_runtime_scopes,
-    current_agent_id,
-    current_conversation_id,
-    current_interactive_client,
-)
+from framework.context.tool_context import bind_tool_runtime_scopes, current_conversation_id, current_interactive_client
 from framework.evals.context import eval_environment_scope
 from framework.exceptions import ToolError
 from framework.execution.runtime_context import (
@@ -24,6 +19,7 @@ from framework.execution.runtime_context import (
     ToolRuntimeContext,
 )
 from framework.execution.tool_runtime import ToolRuntimeSnapshot, build_tool_runtime_context
+from framework.observability.usage_context import current_agent_id
 
 
 def require_runtime_user_id(runtime: ToolRuntimeContext, tool_name: str) -> str:

@@ -11,4 +11,14 @@ from typing import Any, TypeAlias
 JsonObject: TypeAlias = dict[str, Any]
 """A JSON object with caller- or extension-owned keys."""
 
-__all__ = ["JsonObject"]
+
+def json_object_arg(value: JsonObject | None, field_name: str) -> JsonObject:
+    """Return the JSON-object value for an optional service argument."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError(f"{field_name} must be a JSON object")
+    return value
+
+
+__all__ = ["JsonObject", "json_object_arg"]

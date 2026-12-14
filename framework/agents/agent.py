@@ -62,25 +62,12 @@ from framework.agents.history_rebuilder import (
     resolve_user_turn_started_at,
     stamp_user_message,
 )
-from framework.agents.hydration_retention import (
-    INJECTED_CONTINUATION_KEY,
-    evict_tool_results_at_turn_start,
-    evict_tool_results_for_compaction,
-)
+from framework.agents.hydration_retention import evict_tool_results_at_turn_start, evict_tool_results_for_compaction
 from framework.agents.latency_stages import build_latency_stage_summary_ms
 from framework.agents.memory_checkpoint import SummaryRequest
 from framework.agents.open_stream_diagnostics import _discard_orphaned_open_stream, _stream_live_open_diagnostics
 from framework.agents.sub_agent_intake import close_sub_agent_intake_in_session, sub_agent_intake_closed
 from framework.agents.tool_executor import ToolExecutor, _record_context_error
-from framework.agents.trace_phases import (
-    EnclosingTracePhase,
-    TracePhase,
-    TracePhaseRecorder,
-    completed_phase_events,
-    is_trace_phase_event,
-    queue_trace_phase_persistence,
-    trace_phase_events_from_exception,
-)
 from framework.agents.turn_steps import (
     FinalTranscriptRequest,
     ModelTurnRequest,
@@ -105,8 +92,6 @@ from framework.citations.keys import (
 )
 from framework.context.system_context import system_event_block
 from framework.context.tool_context import (
-    get_agent_id,
-    get_agent_name,
     get_auth_principal,
     get_runtime_resources,
     get_skills,
@@ -114,11 +99,8 @@ from framework.context.tool_context import (
     get_tools,
     get_user_id,
     is_goal_mode_active,
-    set_agent_id,
-    set_agent_name,
     set_runtime_resources,
 )
-from framework.context_usage import attach_context_usage_snapshot, build_context_usage_snapshot
 from framework.database.base import WORKFLOW_CHAT_ORIGIN_TYPE, ArtifactData, ConversationPartData
 from framework.database.child_notice_receipts import is_root_receipt
 from framework.database.connection import get_database, tenant_write_scope
@@ -171,6 +153,8 @@ from framework.knowledge import delegated_retrieval
 from framework.knowledge.catalog import KnowledgeBaseCatalogEntry, list_knowledge_bases
 from framework.knowledge.retrieval_mode import KB_RETRIEVAL_TOOL_NAMES, resolve_retrieval_mode
 from framework.knowledge.runtime_scope import runtime_principal_can_read_knowledge_base
+from framework.live_content import TOOL_PROGRESS_CONTENT_TYPE, get_live_stream_content_type
+from framework.llm.context_snapshot import attach_context_usage_snapshot, build_context_usage_snapshot
 from framework.llm.litellm_service import (
     _TRACE_DIAGNOSTIC_CHANNEL_KEY,
     DiagnosticPhaseChannel,
@@ -211,6 +195,7 @@ from framework.mcp.service import McpService
 from framework.models.agent_models import AgentAccess, AgentConfig
 from framework.models.enums import (
     ACTIVE_TURN_RUNTIME_CONTEXT_KEY,
+    INJECTED_CONTINUATION_KEY,
     PENDING_ARTIFACT_CORRECTION_KEY,
     USER_TURN_STARTED_AT_KEY,
     MessageRole,
@@ -237,6 +222,15 @@ from framework.models.system_events import (
     build_system_event,
     project_system_event_timeline_metadata,
 )
+from framework.models.trace_phases import (
+    EnclosingTracePhase,
+    TracePhase,
+    TracePhaseRecorder,
+    completed_phase_events,
+    is_trace_phase_event,
+    queue_trace_phase_persistence,
+    trace_phase_events_from_exception,
+)
 from framework.observability.llmobs import (
     annotate_llmobs_span,
     mark_llmobs_span_error,
@@ -244,6 +238,7 @@ from framework.observability.llmobs import (
     start_llmobs_span,
 )
 from framework.observability.tracing import start_span as _agent_start_span
+from framework.observability.usage_context import get_agent_id, get_agent_name, set_agent_id, set_agent_name
 from framework.outbox_contract import (
     HANDLER_RECORD_AGENT_REASONING_SEGMENT,
     HANDLER_RECORD_AGENT_TEXT_SEGMENT,
@@ -292,7 +287,7 @@ from framework.skills.runtime import list_runtime_skills
 from framework.streaming.artifact_middleware import ArtifactMiddleware
 from framework.tool_catalog import MCP_RESOURCE_TOOL_NAMES, TOOL_COMPANIONS
 from framework.tools import run_tool_catalog
-from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE, ToolProgress, get_live_stream_content_type
+from framework.tools.progress import ToolProgress
 from framework.tools.registry import tool_registry
 from framework.tools.run_tool_catalog import run_tool_names
 from framework.tools.tool import (

@@ -7,7 +7,6 @@ import uuid
 import sqlalchemy as sa
 
 from config.settings import settings as config
-from framework.budget.context import BudgetContext
 from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority
 from framework.budget.funder_delivery import (
     SessionFactory,
@@ -19,6 +18,7 @@ from framework.budget.funder_delivery import (
 from framework.budget.identity import BudgetPeriod, TenantShardIdentity, canonical_budget_subject_key
 from framework.database.connection import get_current_tenant
 from framework.logging.enhanced_logger import get_logger
+from framework.plugins.budget_context import BudgetContext
 from framework.plugins.registry import DEFAULT_PROVIDER_ID
 
 

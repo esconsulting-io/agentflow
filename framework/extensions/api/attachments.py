@@ -13,8 +13,9 @@ from typing import Any
 
 from framework.attachments import ingestion, parsers
 from framework.attachments.resolve import resolve_file_attachments
-from framework.context.tool_context import get_agent_id, get_tenant_id
+from framework.context.tool_context import get_tenant_id
 from framework.models.enums import FileType
+from framework.observability.usage_context import get_agent_id
 
 __all__ = [
     "FileType",

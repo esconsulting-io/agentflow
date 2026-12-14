@@ -15,12 +15,12 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from framework.budget.contributed_context import resolve_budget_context
 from framework.error_codes import ErrorCode
 from framework.execution.request_lock import RequestLockUnavailable
+from framework.identity.plugin_adapter import to_plugin_auth_principal
 from framework.models.agent_lab_comparisons import (
     AgentLabComparisonList,
     AgentLabComparisonReceipt,
     AgentLabComparisonRequest,
 )
-from framework.plugins.principal_adapter import to_plugin_auth_principal
 from framework.services.agent_lab_comparisons import (
     ComparisonInput,
     compare_answers,

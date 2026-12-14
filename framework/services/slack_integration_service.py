@@ -25,7 +25,6 @@ from sqlalchemy.exc import IntegrityError, ProgrammingError
 from config.agent_identity import MAIN_AGENT_NAME
 from config.settings import settings
 from framework.database._sqlstate import PG_UNDEFINED_TABLE, constraint_name, sqlstate
-from framework.database.base import json_object_arg
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import (
     Agent,
@@ -36,7 +35,6 @@ from framework.database.migration_models import (
     SlackUserLink,
 )
 from framework.integrations.availability_types import IntegrationAvailability
-from framework.integrations.manifests import INTEGRATION_SPECS
 from framework.integrations.shared_grants import (
     SharedIntegrationGrant,
     SharedIntegrationGrantRequirement,
@@ -45,6 +43,7 @@ from framework.integrations.shared_grants import (
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.oauth.flow_states import consume_flow_state, new_flow_state
+from framework.provider_catalog.integrations import INTEGRATION_SPECS
 from framework.security.fingerprints import credential_fingerprint
 from framework.security.redaction import exception_log_data, redact_text, redact_value
 from framework.slack import event_receipts
@@ -55,7 +54,7 @@ from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
 from framework.utils.encryption import get_encryption_service
 from framework.utils.http_client import create_http_client
-from framework.utils.json_types import JsonObject
+from framework.utils.json_types import JsonObject, json_object_arg
 from framework.utils.principal_ref import parse_canonical_principal_id
 
 if TYPE_CHECKING:

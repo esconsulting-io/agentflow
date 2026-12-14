@@ -10,7 +10,6 @@
     "framework.billing.pricing",
     "framework.budget",
     "framework.budget.identity",
-    "framework.budget.providers",
     "framework.decorators",
     "framework.decorators.agent",
     "framework.decorators.sub_agent",

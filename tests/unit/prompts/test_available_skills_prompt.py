@@ -5,9 +5,10 @@ from xml.etree import ElementTree
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_agent_id, set_runtime_resources, set_tools
+from framework.context.tool_context import clear_context, set_runtime_resources, set_tools
 from framework.extensions import register_resource_policy
 from framework.extensions.contributions import extension_contribution_registry
+from framework.observability.usage_context import set_agent_id
 from framework.prompts import catalog_block
 from framework.prompts.builtins.dynamic.available_skills import PROMPT as available_skills_prompt
 from framework.prompts.errors import PromptBlockEmpty, SkipPromptBlockCache

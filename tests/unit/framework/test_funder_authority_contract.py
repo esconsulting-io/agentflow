@@ -6,7 +6,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from redis.exceptions import NoPermissionError
 
-from framework.budget.funder_authority import MAX_UNITS, AuthorityUnavailable, FunderRedisAuthority, usd_units
+from framework.budget.funder_authority import AuthorityUnavailable, FunderRedisAuthority
+from framework.utils.usd import MAX_UNITS, usd_units
 
 
 @pytest.mark.parametrize(

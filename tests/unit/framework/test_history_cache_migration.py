@@ -1436,7 +1436,7 @@ async def test_rebuild_replays_user_cancellation_system_event_as_user_role(monke
     replay path (see ``framework/agents/history_rebuilder.py:486``). The
     cancellation event content is wrapped in the canonical
     ``<system_events><user_cancellation>`` envelope so
-    ``conversation_memory._is_system_event_message`` distinguishes it from a
+    ``system_context.is_system_event_message`` distinguishes it from a
     real user turn during pruning/summarization.
     """
     monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")

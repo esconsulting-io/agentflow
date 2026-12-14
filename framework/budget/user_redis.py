@@ -19,9 +19,10 @@ import uuid
 
 from redis.exceptions import RedisError
 
-from framework.budget.funder_authority import AuthorityConflict, AuthorityUnavailable, ReservationDenied, usd_units
+from framework.budget.funder_authority import AuthorityConflict, AuthorityUnavailable, ReservationDenied
 from framework.budget.identity import TenantShardIdentity, require_sha256_digest
 from framework.utils.redis_scripts import get_redis_script
+from framework.utils.usd import usd_units
 
 
 class MemberProjectionMissing(AuthorityUnavailable):

@@ -33,8 +33,8 @@ import uuid
 from framework.content_layout import is_bytecode_only_directory
 from framework.content_paths import content_sources
 from framework.content_sources import ContentLayer, ContentSource, validate_extension_collision
-from framework.extensions import contributions
 from framework.logging.enhanced_logger import get_logger
+from framework.plugins.contributed_resources import contributed_resources
 
 if TYPE_CHECKING:
     from framework.artifacts.authored_content import AuthoredArtifactContent
@@ -328,8 +328,7 @@ def load_artifact_defaults(root: Path | None = None) -> list[ArtifactDefault]:
     _discovery.roots = roots
     return [
         replace(default, default_agents=list(policy.default_agents))
-        if (policy := contributions.extension_contribution_registry.resource_policy("artifact_type", default.name))
-        is not None
+        if (policy := contributed_resources.resource_policy("artifact_type", default.name)) is not None
         else default
         for default in _DEFAULTS.values()
     ]

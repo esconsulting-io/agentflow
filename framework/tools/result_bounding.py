@@ -28,7 +28,7 @@ from typing import Annotated, Any, Literal
 from pydantic import Field
 
 from framework.agents.message_tokens import _count_message_tokens
-from framework.execution_contract import CACHED_TOOL_RESULT_KEY
+from framework.execution_contract import CACHED_TOOL_RESULT_KEY, TRUNCATED_TOOL_RESULT_TYPE
 from framework.llm.model_registry import get_model_context_window
 from framework.logging.enhanced_logger import get_logger
 from framework.models.child_notice import CHILD_NOTICE_RESULT_KEY, ChildNoticeResult
@@ -50,7 +50,6 @@ SEARCH_MAX_MATCHED_VALUES = 5
 SEARCH_MATCHED_VALUES_CHARS = 500
 ResultPathIndex = Annotated[int, Field(strict=True, ge=0)] | Literal["key"]
 
-TRUNCATED_TOOL_RESULT_TYPE = "tool_result_truncated_preview"
 TRUNCATED_TOOL_RESULT_SCHEMA_VERSION = 2
 _IDENTIFIER_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _PATH_TOKEN = re.compile(r'\.?([A-Za-z_][A-Za-z0-9_]*)|\[(\d+)\]|\[("(?:[^"\\]|\\.)*")\]')

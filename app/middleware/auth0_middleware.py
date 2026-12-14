@@ -53,6 +53,7 @@ from framework.execution.runtime_sessions import (
 )
 from framework.execution.scoped_runtime import runtime_resource_decisions, validate_runtime_effective_config
 from framework.identity.display import extract_standard_profile_name
+from framework.identity.plugin_adapter import to_plugin_auth_principal
 from framework.identity.principal import (
     DEFAULT_LOCAL_DEV_SUBJECT,
     AuthenticatedPrincipal,
@@ -70,7 +71,6 @@ from framework.plugins.contracts import (
     ScopeRef,
     ValidatedScopePathResolver,
 )
-from framework.plugins.principal_adapter import to_plugin_auth_principal
 from framework.plugins.registry import (
     DEFAULT_PROVIDER_ID,
     PluginProviderNotFoundError,

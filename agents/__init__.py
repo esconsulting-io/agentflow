@@ -3,11 +3,8 @@
 from agents.tool_defaults import register_system_agent_tool_defaults
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.discovery import discover_agent_implementations
-from framework.integrations.manifests import (
-    IntegrationAgentBinding,
-    get_integration_manifest,
-    register_integration_manifest_bindings,
-)
+from framework.integrations.manifests import register_integration_manifest_bindings
+from framework.provider_catalog.integrations import IntegrationAgentBinding, get_integration_manifest
 
 
 def register_agent_implementations() -> None:

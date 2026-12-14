@@ -7,16 +7,13 @@ from pydantic import ValidationError
 from app.api_errors import ApiError
 from app.endpoints.shared import AgentRuntimeOverrides
 from framework.error_codes import ErrorCode
+from framework.evals.run_models import EvaluationModelConfig
 from framework.evals.run_requests import EvaluationJudgeCreateRequest, EvaluationRunCreateRequest
 from framework.llm.llm_config import LLMGenerationConfig
 from framework.llm.reasoning import ReasoningConfig
 from framework.models.evaluation_configuration import EvaluationAgentConfiguration
 from framework.models.evaluation_lab import EvaluationLabRunLink
-from framework.services.evaluation_run_service import (
-    EvaluationModelConfig,
-    EvaluationQuestionInput,
-    EvaluationRunService,
-)
+from framework.services.evaluation_run_service import EvaluationQuestionInput, EvaluationRunService
 from framework.utils.json_types import JsonObject
 
 

@@ -38,7 +38,7 @@ from framework.catalog_scope_policy import (
     can_read_catalog_owner,
     catalog_creation_owner,
 )
-from framework.context.tool_context import set_agent_id, set_agent_name, set_memory_policy, set_tools
+from framework.context.tool_context import set_memory_policy, set_tools
 from framework.database.base import PromptBlockData, PromptBlockReferenced, PromptRevisionConflict
 from framework.database.connection import get_database
 from framework.database.errors import ConstraintViolation
@@ -50,6 +50,7 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.execution.scoped_runtime import effective_memory_policy
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
+from framework.observability.usage_context import set_agent_id, set_agent_name
 from framework.prompts.block_registry import (
     PromptBlockRegistration,
     default_prompt_block_message,

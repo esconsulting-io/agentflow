@@ -17,9 +17,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from config.settings import settings as config
 from framework.budget import funder_enrollment_requests
 from framework.budget.active_policy import BudgetPolicyNotProvisionedError, get_active_budget_policy_in_session
-from framework.budget.context import BudgetContext
 from framework.budget.contributed_context import resolve_scoped_budget_funding
-from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority, usd_units
+from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority
 from framework.budget.funder_delivery import SessionFactory, bounded_session, require_tenant
 from framework.budget.funder_runtime import (
     AuthorityInitializing,
@@ -42,7 +41,9 @@ from framework.budget.policy_initialization import (
 from framework.database.connection import get_current_tenant
 from framework.database.scoped_config_lock import lock_scoped_config
 from framework.logging.enhanced_logger import get_logger
+from framework.plugins.budget_context import BudgetContext
 from framework.utils.redis_scripts import get_redis_script
+from framework.utils.usd import usd_units
 
 _OPEN_EMPTY = """
 if redis.call('EXISTS', KEYS[1], KEYS[2]) ~= 0 then return 0 end

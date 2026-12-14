@@ -62,6 +62,7 @@ from framework.database.base import (
 )
 from framework.database.child_notice_receipts import CHILD_NOTICE_RECEIPT_KEY
 from framework.database.conversation_title_store import validate_title_metadata
+from framework.datasets import DatasetColumn
 from framework.error_codes import ErrorCode
 from framework.goals.conversation_markers import goal_attention_marker_id, visible_goal_attention_marker
 from framework.goals.metadata import (
@@ -86,7 +87,6 @@ from framework.services.conversation_service import ConversationService
 from framework.services.goal_service import GoalService
 from framework.services.response_write_fences import public_writer_metadata
 from framework.services.timeline_service import TimelineBuilder
-from framework.tools.datasets import DatasetColumn
 from framework.utils.datetime_utils import as_utc_aware, utc_now_aware
 from framework.utils.json_types import JsonObject
 from framework.utils.validation import is_exact_str

@@ -12,10 +12,16 @@ from typing import Any, Literal
 
 ToolOperation = Literal["read", "write", "egress"]
 
+# ``extra_metadata`` key of a tool call's request row: the argument values the framework filled into that call
+# (applied locks, the label of each bound system value, and resolved model, council-models and reasoning-effort
+# defaults), as they were when it ran.
+FILLED_ARGUMENTS_KEY = "filled_arguments"
+
 # Internal sidecar on tool messages whose content is a compact cached-result
 # summary. Hydration retention must not replace the summary because it carries
 # the durable cache reference; the LLM layer strips this sidecar before dispatch.
 CACHED_TOOL_RESULT_KEY = "cached_tool_result"
+TRUNCATED_TOOL_RESULT_TYPE = "tool_result_truncated_preview"
 
 # === HEADLESS CONVERSATION ORIGINS ===
 

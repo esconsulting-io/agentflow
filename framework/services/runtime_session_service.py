@@ -35,6 +35,7 @@ from framework.execution.runtime_sessions import (
 )
 from framework.execution.scoped_runtime import validate_runtime_effective_config
 from framework.identity.display import ProfileObservation, extract_standard_profile_name, record_profiles
+from framework.identity.plugin_adapter import plugin_principal_type, principal_kind_from_plugin_type
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import (
     AuthPrincipal,
@@ -44,7 +45,6 @@ from framework.plugins.contracts import (
     TenantMapping,
     ValidatedScopePathResolver,
 )
-from framework.plugins.principal_adapter import plugin_principal_type, principal_kind_from_plugin_type
 from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
 from framework.security.redaction import exception_log_data
 from framework.services.scoped_config_effective_service import (

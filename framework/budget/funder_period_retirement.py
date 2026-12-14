@@ -12,13 +12,14 @@ from typing import Any
 import sqlalchemy as sa
 
 from framework.budget import user_reconciliation
-from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority, usd_units
+from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority
 from framework.budget.funder_delivery import SessionFactory, bounded_session, fence_from_row, require_tenant
 from framework.budget.funder_rebuild import _run_script
 from framework.budget.recovery_role import require_recovery_role
 from framework.budget.user_reconciliation import reconcile_users
 from framework.database.connection import get_current_tenant
 from framework.database.queue_claim import skip_locked_claim
+from framework.utils.usd import usd_units
 
 _CLOSE = """
 for i=1,2 do

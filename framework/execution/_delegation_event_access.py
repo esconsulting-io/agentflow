@@ -16,13 +16,7 @@ from framework.batch.job_store import validate_async_job_access
 from framework.batch.subtree_cancellation import (
     require_background_source_not_stopped,
 )
-from framework.context.tool_context import (
-    get_agent_id,
-    get_auth_principal,
-    get_conversation_id,
-    get_tenant_id,
-    get_user_id,
-)
+from framework.context.tool_context import get_auth_principal, get_conversation_id, get_tenant_id, get_user_id
 from framework.database.connection import resolved_tenant_name, tenant_session_scope, tenant_write_scope
 from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.database.migration_models import Agent, AgentSubagents, BatchJob, Conversation, ConversationPart
@@ -40,8 +34,9 @@ from framework.execution.runtime_partition import (
     verified_scope_path,
 )
 from framework.execution_contract import build_execution_part_id
+from framework.identity.plugin_adapter import to_plugin_auth_principal
+from framework.observability.usage_context import get_agent_id
 from framework.plugins.contracts import PluginProviderUnavailableError, ValidatedScopePathResolver
-from framework.plugins.principal_adapter import to_plugin_auth_principal
 from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
 from framework.scoping.scope_tenant_authorization import require_scope_tenant_mapping
 

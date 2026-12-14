@@ -26,7 +26,6 @@ from config import settings as config
 from config.settings import LLM_BUDGET_PER_TENANT, LLM_BUDGET_PER_USER
 from framework.budget import funder_runtime
 from framework.budget.active_policy import get_active_budget_policy_in_session
-from framework.budget.context import BudgetContext, BudgetSubject
 from framework.budget.funder_authority import FunderFence, FunderRedisAuthority
 from framework.budget.funder_enrollment import enroll_funder
 from framework.budget.identity import TenantShardIdentity, canonical_budget_subject_key
@@ -45,6 +44,7 @@ from framework.database.migration_models import (
     UserBudgetConfig,
 )
 from framework.integrations.tenant_web_search import _SINGLETON_ID
+from framework.plugins.budget_context import BudgetContext, BudgetSubject
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.test_durable_attempt_evidence import isolated_attempts
 

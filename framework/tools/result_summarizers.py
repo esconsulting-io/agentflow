@@ -13,18 +13,16 @@ import threading
 from typing import Any, Literal, NamedTuple
 
 from framework.artifacts import defaults
+from framework.artifacts.result_preview import get_full_tool_result
+from framework.datasets import CACHE_ID_TOKEN, DatasetPeriods, parse_dataset, period_coverage
 from framework.logging.enhanced_logger import get_logger
-from framework.tools.datasets import DatasetPeriods, parse_dataset, period_coverage, profile_dataset
+from framework.tools.datasets import profile_dataset
 from framework.tools.registry import tool_registry
 from framework.tools.result_cache import get_result_cache
-from framework.tools.result_preview import get_full_tool_result
 
 logger = get_logger()
 
 CACHE_THRESHOLD = 10000  # chars of serialized JSON
-# Placeholder a summarizer writes into a ``view_tag`` summary field; replaced with the stored cache id.
-CACHE_ID_TOKEN = "{cache_id}"
-
 TTL_REALTIME = 600  # 10 min – real-time extension data
 TTL_CRM = 1800  # 30 min – CRM records, tasks
 TTL_COMMS = 3600  # 1 hour – emails, meetings
@@ -452,7 +450,6 @@ async def cache_large_result(
 
 
 __all__ = [
-    "CACHE_ID_TOKEN",
     "CACHE_THRESHOLD",
     "CACHED_RESULT_DESCRIPTION_HINT",
     "DEFAULT_TTL_SECONDS",

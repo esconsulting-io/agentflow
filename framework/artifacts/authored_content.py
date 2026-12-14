@@ -17,6 +17,7 @@ from framework.artifacts.json_contract import json_values_equal
 from framework.artifacts.markers import ARTIFACT_ID_PATTERN
 from framework.attachments import artifact_export, search_attachment_files
 from framework.context.tool_context import get_tenant_context
+from framework.datasets import DatasetColumn
 from framework.services.artifact_service import ArtifactService
 from framework.services.dataset_service import (
     DatasetSourceMismatchError,
@@ -24,7 +25,6 @@ from framework.services.dataset_service import (
     resolve_dataset,
     resolve_datasets,
 )
-from framework.tools.datasets import DatasetColumn
 from framework.utils.validation import is_unpadded_str
 
 MAX_ARTIFACT_ATTACHMENTS = 100

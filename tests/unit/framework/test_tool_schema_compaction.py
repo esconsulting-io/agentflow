@@ -14,7 +14,7 @@ from __future__ import annotations
 from jsonschema import Draft202012Validator
 import pytest
 
-from framework.tools.clean_validation import compact_tool_schema
+from framework.tool_arguments import compact_tool_schema
 
 
 def test_nullable_union_collapses_to_a_nullable_type():

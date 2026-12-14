@@ -90,7 +90,6 @@ from framework.database.base import (
     ConversationRecallMatch,
     ConversationRunData,
     GoalBackgroundTurnCountsData,
-    json_object_arg,
     validate_conversation_grant_source,
     validate_conversation_grant_values,
     validate_conversation_origin_type_filter,
@@ -111,7 +110,7 @@ from framework.knowledge.search_models import ConversationHistoryMessage
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.datetime_utils import as_utc_aware, utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
-from framework.utils.json_types import JsonObject
+from framework.utils.json_types import JsonObject, json_object_arg
 from framework.utils.validation import is_exact_str
 
 logger = get_logger()

@@ -60,7 +60,7 @@ async def test_experiment_deletion_commits_children_parent_and_cleanup_together(
     parent, child, other, part = [str(uuid4()) for _ in range(4)]
     owner = canonical_test_user_id(str(uuid4()))
     from framework.agents import history_rebuilder
-    from framework.context.tool_context import current_tenant_id
+    from framework.tenant_scope import current_tenant_id
     from framework.tools.result_cache import CACHED_RESULTS_TABLE
 
     cached_id, unrelated_cached_id = ["cr_" + uuid4().hex[:12] for _ in range(2)]

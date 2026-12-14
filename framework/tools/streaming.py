@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 
-from framework.tools.progress import validate_live_stream_content_type
+from framework.live_content import validate_live_stream_content_type
 
 
 class AwaitableToolStream:

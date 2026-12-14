@@ -17,16 +17,17 @@ from sqlalchemy.engine import RowMapping
 
 from framework.billing.canonical_json import canonical_json_digest
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
-from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority, usd_units
+from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority
 from framework.budget.identity import TenantShardIdentity
 from framework.budget.policy import exact_usd
-from framework.budget.principals import has_individual_budget
 from framework.budget.run_budget import RunCounter, RunRedisCounter
 from framework.budget.user_redis import UserCounter, UserRedisCounter
 from framework.database.bounded_transaction import TimeoutProfile, apply_profile
 from framework.database.connection import get_current_tenant
 from framework.database.queue_claim import skip_locked_claim
 from framework.logging.enhanced_logger import get_logger
+from framework.plugins.budget_principals import has_individual_budget
+from framework.utils.usd import usd_units
 
 SessionFactory = Callable[[], AbstractAsyncContextManager[Any]]
 MAX_BATCH = 100

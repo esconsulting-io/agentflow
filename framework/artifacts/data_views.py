@@ -24,7 +24,7 @@ from framework.artifacts.a2mdx_components import (
     validate_table_view,
 )
 from framework.artifacts.forecast_views import FORECAST_COLUMN, GROUP_COLUMN, forecast_view_issue
-from framework.tools.datasets import DatasetColumn, parse_dataset
+from framework.datasets import DatasetColumn, parse_dataset
 
 # A dataset ``chart`` kind draws the data view of the same name: ``bar`` is the ``bar_chart`` view.
 

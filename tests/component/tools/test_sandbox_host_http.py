@@ -4,9 +4,9 @@ import base64
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
-from framework.context.tool_context import current_tenant_id
 from framework.models.executable import EventType
 from framework.models.tool_data import ToolData
+from framework.tenant_scope import current_tenant_id
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
 from framework.tools.tool_service import tool_runtime_from_data

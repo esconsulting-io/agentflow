@@ -173,7 +173,7 @@ async def test_resource_only_oauth_assignment_appears_in_my_connections_without_
 
 async def test_connection_add_assigns_only_declared_provider_tools_to_requested_agent(owned_tenant, monkeypatch):
     from connection_providers.notion.provider import PROVIDER
-    from framework.integrations.manifests import CONNECTION_PROVIDERS
+    from framework.provider_catalog.integrations import CONNECTION_PROVIDERS
 
     monkeypatch.setitem(CONNECTION_PROVIDERS, "notion", PROVIDER)
     __import__("connection_providers.notion.tools")

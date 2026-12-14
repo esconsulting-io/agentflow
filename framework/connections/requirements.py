@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from framework.exceptions import ToolError
-from framework.integrations.manifests import INTEGRATION_MANIFESTS, get_connection_provider
+from framework.provider_catalog.integrations import INTEGRATION_MANIFESTS, get_connection_provider
 
 ConnectionRequirementOwner = Literal["user", "workspace"]
 MissingConnectionOwner = Literal["user"]

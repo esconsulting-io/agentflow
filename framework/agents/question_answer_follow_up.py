@@ -15,7 +15,6 @@ import hashlib
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.batch.job_store import JobMetadata, create_job
-from framework.budget.context import BudgetContext
 from framework.context.tool_context import get_user_id
 from framework.database.connection import get_current_tenant
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
@@ -23,6 +22,7 @@ from framework.execution.request_preparation import load_follow_up_memory_capabi
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.logging.enhanced_logger import get_logger
+from framework.plugins.budget_context import BudgetContext
 from framework.security.redaction import error_payload_from_exception
 from framework.services.agent_chat_runtime import conversation_run_freshness, settle_conversation_run
 from framework.services.conversation_service import ConversationService

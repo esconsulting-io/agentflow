@@ -24,8 +24,8 @@ from framework.execution_contract import CACHED_TOOL_RESULT_KEY
 from framework.llm.message_seq import SEQ_KEY
 from framework.models.enums import MessageRole
 from framework.services.conversation_service import ConversationService
+from framework.stored_tool_results import ToolResultContractError
 from framework.tools.registry import tool_registry
-from framework.tools.result_storage import ToolResultContractError
 
 _RESULT_SEQ = 2
 

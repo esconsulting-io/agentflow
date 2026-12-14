@@ -8,10 +8,10 @@ from pathlib import Path
 import re
 from typing import Any
 
-from framework.agents.hydration_retention import counts_as_user_turn
 from framework.document_parsing.slide_archive import SlideEvidence
+from framework.execution_contract import TRUNCATED_TOOL_RESULT_TYPE
 from framework.knowledge.kb_search_model_view import build_kb_chunk_model_view
-from framework.tools.result_bounding import TRUNCATED_TOOL_RESULT_TYPE
+from framework.models.message_turns import counts_as_user_turn
 from framework.vision.content_parts import extract_text_from_content
 from framework.vision.slide_context import MAX_AUTOMATIC_SOURCES, AutomaticSlideContext
 

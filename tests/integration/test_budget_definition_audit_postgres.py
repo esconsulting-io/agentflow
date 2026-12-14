@@ -13,7 +13,6 @@ import pytest
 import sqlalchemy as sa
 
 from framework.budget.active_policy import BudgetCapOverride, get_active_budget_policy_in_session
-from framework.budget.context import BudgetSubject
 from framework.budget.contributions import (
     ScopedBudgetFundingDefinition,
     register_scoped_budget_definition_validator,
@@ -25,6 +24,7 @@ from framework.budget.policy import BudgetPolicyDocument
 from framework.budget.policy_store import append_budget_policy_version_in_session, ensure_budget_policy_in_session
 from framework.database.connection import tenant_context
 from framework.database.migration_models import BudgetPolicyActive, BudgetPolicyVersion, ScopedConfigOverrideModel
+from framework.plugins.budget_context import BudgetSubject
 from framework.services.scoped_config_override_service import ScopedConfigConflictError, ScopedConfigOverrideService
 from tests.integration.test_durable_attempt_evidence import isolated_attempts
 

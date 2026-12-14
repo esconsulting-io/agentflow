@@ -7,9 +7,9 @@ from unittest.mock import AsyncMock, call
 import pytest
 
 from framework.artifacts import report_charts
+from framework.datasets import Dataset, DatasetColumn
 from framework.services.dataset_service import ResolvedDataset
 from framework.services.markdown_render import chart_fences
-from framework.tools.datasets import Dataset, DatasetColumn
 
 
 @pytest.mark.parametrize("chart_count", [1, 12])

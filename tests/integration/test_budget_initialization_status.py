@@ -141,7 +141,6 @@ async def test_completed_template_cap_edit_uses_transition_fence_not_document_di
 
 @pytest.mark.parametrize("scoped_enrollment", [False, True])
 async def test_tenant_funder_accepts_product_context_for_unscoped_or_scoped_enrollment(monkeypatch, scoped_enrollment):
-    from framework.budget.context import BudgetContext, BudgetSubject
     from framework.budget.contributions import (
         ScopedBudgetFundingDefinition,
         register_scoped_budget_funding_resolver,
@@ -151,6 +150,7 @@ async def test_tenant_funder_accepts_product_context_for_unscoped_or_scoped_enro
     from framework.budget.funder_enrollment import enroll_funder
     from framework.budget.identity import canonical_budget_subject_key
     from framework.database.migration_models import ScopedConfigOverrideModel
+    from framework.plugins.budget_context import BudgetContext, BudgetSubject
     from framework.plugins.contracts import ScopeRef
 
     owner = ScopeRef(provider="fabrikam", scope_type="product", scope_id="qa-product")

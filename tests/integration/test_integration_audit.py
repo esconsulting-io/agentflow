@@ -12,7 +12,6 @@ from framework.connections.workspace_keys import delete_workspace_api_key, save_
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import Agent
 from framework.integrations import manifests
-from framework.integrations.manifests import IntegrationManifest
 from framework.integrations.native_provisioners import (
     NativeIntegrationAvailability,
     NativeIntegrationInstallResult,
@@ -26,6 +25,7 @@ from framework.integrations.native_provisioning import (
     NativeIntegrationInstallUnconfirmed,
     NativeIntegrationProvisioningService,
 )
+from framework.provider_catalog.integrations import IntegrationManifest
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

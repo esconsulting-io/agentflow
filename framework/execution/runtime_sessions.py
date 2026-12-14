@@ -12,8 +12,8 @@ import uuid
 import sqlalchemy as sa
 
 from framework.database.queue_claim import skip_locked_claim
+from framework.identity.plugin_adapter import plugin_principal_type
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.plugins.principal_adapter import plugin_principal_type
 
 
 class RuntimeSessionReplayError(RuntimeError):

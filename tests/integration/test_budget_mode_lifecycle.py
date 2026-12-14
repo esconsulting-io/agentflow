@@ -18,7 +18,6 @@ from app.endpoints import admin_scopes, budget
 from config import settings as config
 from framework.billing.canonical_json import canonical_json_digest
 from framework.budget import funder_runtime
-from framework.budget.context import BudgetContext, BudgetSubject
 from framework.budget.contributions import (
     ScopedBudgetFundingDefinition,
     register_budget_primary_context_provider,
@@ -32,6 +31,7 @@ from framework.budget.funder_delivery import deliver_funder_events
 from framework.budget.funder_first_use import ensure_runtime_fence
 from framework.database.migration_models import ScopedConfigOverrideModel
 from framework.llm.providers import litellm_transport
+from framework.plugins.budget_context import BudgetContext, BudgetSubject
 from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
 from framework.services.scoped_config_override_service import ScopedConfigOverrideService
 from tests.fixtures.principals import authenticated_principal_fixture

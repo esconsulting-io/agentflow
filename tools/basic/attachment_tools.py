@@ -7,9 +7,10 @@ from pydantic import Field
 from framework.artifacts.attachment_formats import WORKSPACE_FILE_SOURCE_TAG
 from framework.attachments import ingest_bytes
 from framework.attachments.reader import TEXT_FILE_CONTENT_TYPES, TEXT_FILE_EXTENSIONS, fetch_text_attachment_bytes
-from framework.context.tool_context import get_agent_id, get_conversation_id, get_user_id
+from framework.context.tool_context import get_conversation_id, get_user_id
 from framework.decorators import tool
 from framework.logging.enhanced_logger import get_logger
+from framework.observability.usage_context import get_agent_id
 from framework.tools.builtins.attachment_reads import (
     AttachmentFileId,
     _authorized_metadata,

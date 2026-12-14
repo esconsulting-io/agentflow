@@ -11,7 +11,6 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.agents.hydration_retention import INJECTED_CONTINUATION_KEY
 from framework.citations.authority import authority_from_metadata, response_source_hint, search_source_hint
 from framework.citations.keys import CITATION_CONTENT_FORMAT_KEY, CITATION_SOURCE_HINT_KEY
 from framework.context.prompt_text import xml_attr
@@ -40,17 +39,16 @@ from framework.llm.model_registry import get_model_spec
 from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp.result_view import mcp_result_images
-from framework.models.enums import MessageRole, normalize_role
+from framework.models.enums import INJECTED_CONTINUATION_KEY, MessageRole, normalize_role
 from framework.models.system_events import SystemEventTriggerType
 from framework.services.child_notice_receipts import attach_child_notice_result
 from framework.services.conversation_service import ConversationService
+from framework.stored_tool_results import sub_agent_result_for_parent, tool_result_from_storage
 from framework.tools.result_serialization import (
     completed_without_output_tool_result,
-    sub_agent_result_for_parent,
     tool_result_to_json_string,
     validate_retrieval_source,
 )
-from framework.tools.result_storage import tool_result_from_storage
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.shared_cache import SharedCache
 

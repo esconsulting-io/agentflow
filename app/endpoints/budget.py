@@ -36,7 +36,6 @@ from framework.budget.active_policy import (
     BudgetPolicyNotProvisionedError,
     get_active_budget_policy_in_session,
 )
-from framework.budget.context import BudgetContext, BudgetSubject
 from framework.budget.contributed_context import (
     resolve_budget_reporting_entitlement,
     resolve_budget_reporting_subject_labels,
@@ -60,14 +59,15 @@ from framework.budget.providers import tenant_budget_context
 from framework.budget.user_settings import list_user_monthly_budgets, set_user_monthly_budget
 from framework.database.connection import get_current_tenant, get_database
 from framework.error_codes import ErrorCode
+from framework.identity.plugin_adapter import to_plugin_auth_principal
 from framework.logging.enhanced_logger import get_logger
+from framework.plugins.budget_context import BudgetContext, BudgetSubject
 from framework.plugins.contracts import (
     PluginProviderUnavailableError,
     ScopeOption,
     ScopePath,
     ScopeRef,
 )
-from framework.plugins.principal_adapter import to_plugin_auth_principal
 from framework.utils.db_session import session_scope, write_scope
 from framework.utils.principal_ref import is_chat_bot_principal
 from framework.utils.validation import is_unpadded_str

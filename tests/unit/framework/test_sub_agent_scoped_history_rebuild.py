@@ -549,7 +549,7 @@ def test_rebuild_marks_injected_parent_continuation_user_message():
     hydration-retention marker so the eviction sweep does not treat it as a
     fresh user turn (matching the live-injected dict)."""
     from framework.agents.history_rebuilder import _HistoryRebuilder
-    from framework.agents.hydration_retention import INJECTED_CONTINUATION_KEY
+    from framework.models.enums import INJECTED_CONTINUATION_KEY
 
     injected = ConversationPartData(
         id="inject_1",

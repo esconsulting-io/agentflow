@@ -100,8 +100,6 @@ from framework.cancellation import (
 from framework.context.tool_context import (
     ensure_request_cache,
     get_auth_principal,
-    set_agent_id,
-    set_agent_name,
     set_artifacts,
     set_is_tenant_admin,
     set_memory_policy,
@@ -149,6 +147,7 @@ from framework.identity.principal import EVALUATION_SERVICE_IDENTITY
 from framework.knowledge.retrieval_mode import resolve_retrieval_mode
 from framework.logging import runtime_events
 from framework.memory.sleep_time import schedule_memory_creation
+from framework.observability.usage_context import set_agent_id, set_agent_name
 from framework.security.redaction import redact_text, redact_value
 from framework.services import agent_chat_runtime
 from framework.services.budget_warning_service import (

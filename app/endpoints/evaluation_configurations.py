@@ -23,6 +23,7 @@ from framework.catalog.agent_catalog_access import AgentResourceNotVisible
 from framework.database.connection import get_database
 from framework.error_codes import ErrorCode
 from framework.evals.environments import EvalEnvironmentError
+from framework.evals.run_models import EvaluationModelConfig
 from framework.evals.run_requests import EvaluationRunCreateRequest, exact_question_set_ids
 from framework.llm.reasoning import ReasoningConfig
 from framework.models.agent_lab_source_change import AgentLabSourceApplyIntent
@@ -39,7 +40,6 @@ from framework.services.evaluation_config_integrity import (
     require_person_editable_configuration,
 )
 from framework.services.evaluation_run_service import (
-    EvaluationModelConfig,
     EvaluationQuestionSetNotFoundError,
     EvaluationRunService,
     latest_candidate_attempts,

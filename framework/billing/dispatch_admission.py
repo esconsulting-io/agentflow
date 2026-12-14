@@ -29,7 +29,6 @@ from framework.billing.usage_recording import (
     require_provider_execution_accounting,
 )
 from framework.budget import funder_admission, funder_runtime
-from framework.budget.context import BudgetContext, get_current_budget_context
 from framework.budget.errors import (
     BudgetEnforcementUnavailable,
     BudgetLimitReached,
@@ -40,6 +39,7 @@ from framework.budget.funder_authority import AuthorityUnavailable, ReservationD
 from framework.budget.run_budget import RunReservationDenied
 from framework.budget.user_redis import UserReservationDenied
 from framework.context.tool_context import get_auth_principal
+from framework.context.usage import get_usage_principal_id, get_usage_principal_type
 from framework.database import connection
 from framework.database.connection import get_async_session
 from framework.evals.attempt import verify_eval_attempt
@@ -48,7 +48,7 @@ from framework.llm.model_registry import get_canonical_model_id, get_model_conte
 from framework.llm.provider_request import provider_request_digest
 from framework.llm.usage_helpers import count_local_tokens
 from framework.logging.enhanced_logger import get_logger
-from framework.observability.usage_context import get_usage_principal_id, get_usage_principal_type
+from framework.plugins.budget_context import BudgetContext, get_current_budget_context
 from framework.utils.decimal_format import canonical_decimal
 
 logger = get_logger()

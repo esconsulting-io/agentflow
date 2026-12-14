@@ -14,7 +14,6 @@ import uuid
 import sqlalchemy as sa
 
 from config.settings import settings as config
-from framework.budget.context import BudgetContext
 from framework.budget.contributed_context import resolve_budget_primary_context
 from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority
 from framework.budget.funder_delivery import SessionFactory, bounded_session, require_tenant
@@ -25,6 +24,7 @@ from framework.budget.recovery_role import require_recovery_role
 from framework.database.connection import get_current_tenant
 from framework.database.queue_claim import skip_locked_claim
 from framework.logging.enhanced_logger import get_logger
+from framework.plugins.budget_context import BudgetContext
 from framework.plugins.contracts import AuthPrincipal, ScopeOption, ScopePath
 from framework.plugins.registry import DEFAULT_PROVIDER_ID
 from framework.security.redaction import redact_text

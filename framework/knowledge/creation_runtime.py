@@ -13,7 +13,7 @@ import uuid
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.batch.job_store import BatchJobAlreadyExists, JobMetadata, create_job_in_session
-from framework.budget.context import BudgetContext
+from framework.context.usage import LLMUsageContext
 from framework.database.connection import get_current_tenant, tenant_write_scope
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
 from framework.knowledge.creation_publication import CREATION_JOB_CONFIG_KEY
@@ -29,7 +29,8 @@ from framework.knowledge.source_jobs import SourceJobSubmission
 from framework.llm.litellm_service import LiteLLMService
 from framework.llm.reasoning import background_reasoning_for_model
 from framework.logging.enhanced_logger import get_logger
-from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
+from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
+from framework.plugins.budget_context import BudgetContext
 from framework.plugins.contracts import ScopeRef
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.services.resource_drafts import ResourceDraftCreation

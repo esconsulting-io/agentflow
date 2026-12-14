@@ -17,11 +17,12 @@ import httpx
 from framework.artifacts.defaults import ArtifactBackendActionRoute
 from framework.artifacts.progress import require_artifact_progress_state
 from framework.attachments import ingest_bytes
-from framework.context.tool_context import get_agent_id, get_tenant_id, get_user_id
+from framework.context.tool_context import get_tenant_id, get_user_id
+from framework.context.usage import LLMUsageContext
 from framework.database.base import ArtifactData
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
-from framework.observability.usage_context import LLMUsageContext
+from framework.observability.usage_context import get_agent_id
 from framework.security.redaction import redact_text
 from framework.services.artifact_service import ArtifactService
 from framework.services.xai_tts_service import (

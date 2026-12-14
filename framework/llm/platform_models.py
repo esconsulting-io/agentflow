@@ -2,13 +2,26 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from framework.extensions.contributions import ExtensionPlatformModelPolicyContribution
     from framework.llm.model_pricing import ExtensionModelPricingProvenance
     from framework.llm.model_registry import ModelSpec
+
+
+@dataclass(frozen=True, slots=True)
+class ExtensionPlatformModelPolicyContribution:
+    """Code-owned model specs and platform-only replacements from one extension."""
+
+    policy_id: str
+    model_specs: Mapping[str, ModelSpec]
+    platform_model_replacements: Mapping[str, str]
+    production_model_pricing: Mapping[str, ExtensionModelPricingProvenance] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
 
 
 class PlatformModelView:

@@ -19,10 +19,11 @@ import uuid
 import pytest
 from sqlalchemy.exc import IntegrityError
 
-from framework.context.tool_context import clear_context, current_tenant_id
+from framework.context.tool_context import clear_context
 from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 from framework.llm.utils import extract_provider
 from framework.services.tenant_llm_service import _TenantModelPolicyState
+from framework.tenant_scope import current_tenant_id
 
 _TEST_CREDENTIALS = ResolvedLiteLLMCredentials(
     billing_scope_id="billing-scope-test",

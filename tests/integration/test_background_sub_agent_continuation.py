@@ -33,7 +33,7 @@ from framework.batch.processor import (
     process_sub_agent_job,
 )
 from framework.cancellation import cancel_call, wait_for_call_inactive
-from framework.context.tool_context import clear_context, get_agent_id, get_user_id, set_tool_approval_policies
+from framework.context.tool_context import clear_context, get_user_id, set_tool_approval_policies
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_async_session, get_current_tenant, get_database
 from framework.database.conversation_part_read_store import ConversationPartReadStore
@@ -45,6 +45,7 @@ from framework.execution.runtime_partition import bound_scope_partition
 from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.models.approval_models import ApprovalConfig, ApprovalStatus
 from framework.models.executable import Event, EventType
+from framework.observability.usage_context import get_agent_id
 from framework.services import executable_approval
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.approval_manager import get_approval_manager

@@ -45,7 +45,7 @@ from framework.mcp_contract import (
 from framework.models.approval_models import ApprovalConfig, validate_approval_timeout_seconds
 from framework.models.executable import ExecutionContext
 from framework.security.redaction import redact_text, redact_value
-from framework.tools.clean_validation import compact_tool_schema
+from framework.tool_arguments import compact_tool_schema
 from framework.tools.content_trust import UNTRUSTED_EXTERNAL
 from framework.tools.progress import PROGRESS_UPDATE_INTERVAL_SECONDS, ToolProgress
 from framework.tools.reserved_parameters import reject_reserved_tool_parameters

@@ -16,9 +16,9 @@ from config import settings as config
 from framework.billing import dispatch_admission
 from framework.budget.errors import BudgetLimitReached
 from framework.budget.funder_policy_changes import deliver_funder_policy_change, prepare_funder_policy_change_in_session
+from framework.context.usage import LLMUsageContext
 from framework.llm import litellm_service as llm
 from framework.llm.providers import litellm_transport
-from framework.observability.usage_context import LLMUsageContext
 from tests.component.llm.test_litellm_service_core import _local_charge_plan
 from tests.fixtures.provider_prices import captured_chat_price_snapshot
 from tests.integration.test_funder_recovery import recovery_stack
@@ -385,9 +385,9 @@ async def test_enabled_dispatch_does_not_fall_back_when_runtime_authority_is_mis
 
 async def test_concurrent_pooled_chats_share_one_cap_without_blocking_independent_account(monkeypatch):
     from framework.budget import funder_runtime
-    from framework.budget.context import BudgetSubject
     from framework.budget.funder_enrollment import enroll_funder
     from framework.budget.identity import canonical_budget_subject_key
+    from framework.plugins.budget_context import BudgetSubject
 
     async with recovery_stack(monkeypatch) as (sessions, _, independent, independent_fence, authority):
         monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)

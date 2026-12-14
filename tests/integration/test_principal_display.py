@@ -13,7 +13,6 @@ import sqlalchemy as sa
 from app import agent_start_service as execution
 from app.endpoints import budget, conversations, usage
 from app.middleware.auth0_middleware import get_current_principal
-from framework.budget.context import BudgetContext, BudgetSubject
 from framework.budget.contributions import BudgetReportingEntitlement
 from framework.context.tool_context import set_auth_principal
 from framework.conversation_visibility import ConversationReadVisibility
@@ -22,6 +21,7 @@ from framework.database.migration_models import Conversation
 from framework.database.principal_display_backfill import backfill_profile_page
 from framework.execution.runtime_scope_keys import canonical_scope_partition
 from framework.identity.display import ProfileObservation, load_principal_displays, record_profiles
+from framework.plugins.budget_context import BudgetContext, BudgetSubject
 from framework.services.runtime_session_service import _persist_runtime_snapshot
 from framework.utils.principal_ref import PrincipalRef
 from tests.fixtures.principals import authenticated_principal_fixture

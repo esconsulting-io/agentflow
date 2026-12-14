@@ -18,7 +18,7 @@ from framework.billing.attempt_price_snapshot import AttemptPriceSnapshot
 from framework.billing.execution_charges import require_exact_string
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.database.connection import get_current_tenant, get_database, tenant_context, validate_tenant_name
-from framework.services.outbox_service import TerminalOutboxError
+from framework.outbox_contract import TerminalOutboxError
 from framework.utils.db_session import session_scope, write_scope
 from framework.utils.validation import require_trimmed_str
 

@@ -24,7 +24,6 @@ from framework.database.base import (
     TRACE_PHASE_RESPONSE_PART_TYPE,
     ConversationPartData,
     ExecutionMetricData,
-    json_object_arg,
 )
 from framework.database.connection import get_database, resolved_tenant_name
 from framework.database.conversation_part_read_store import ConversationPartReadStore
@@ -46,7 +45,7 @@ from framework.services.conversation_part_store import ConversationPartStore
 from framework.services.response_write_fences import cancelled_job_settlement_in_session
 from framework.utils.datetime_utils import as_utc_aware, utc_now_aware
 from framework.utils.db_session import write_scope
-from framework.utils.json_types import JsonObject
+from framework.utils.json_types import JsonObject, json_object_arg
 from framework.utils.loop_local import LoopKeyed
 
 if TYPE_CHECKING:

@@ -30,7 +30,6 @@ from framework.batch.job_store import (
     save_results,
     save_results_in_session,
 )
-from framework.budget.context import BudgetContext
 from framework.context.tool_context import set_tenant_context
 from framework.database.connection import (
     get_current_tenant,
@@ -59,6 +58,7 @@ from framework.knowledge.source_files import (
 )
 from framework.knowledge.source_jobs import admit_reindex_sources_in_session
 from framework.logging.enhanced_logger import get_logger
+from framework.plugins.budget_context import BudgetContext
 from framework.security.redaction import redact_text
 from framework.services.s3_service import get_s3_service
 from framework.utils.db_session import write_scope

@@ -12,9 +12,10 @@ from framework.batch import job_store
 from framework.database.connection import parse_database_url
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.evals.datasets import EvaluationQuestionInput
+from framework.evals.run_models import EvaluationModelConfig
 from framework.llm.reasoning import ReasoningConfig
 from framework.services import evaluation_run_service
-from framework.services.evaluation_run_service import EvaluationModelConfig, EvaluationRunService
+from framework.services.evaluation_run_service import EvaluationRunService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

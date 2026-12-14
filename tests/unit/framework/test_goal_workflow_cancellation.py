@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 
-from framework.extensions.workflow_events import (
+from framework.plugins.workflow_events import (
     WorkflowEventWaitCancellation,
     WorkflowEventWaitHandle,
     WorkflowEventWaitRequest,

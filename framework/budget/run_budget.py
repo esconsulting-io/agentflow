@@ -18,40 +18,14 @@ import hashlib
 import json
 import uuid
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
-
-from framework.budget.funder_authority import ReservationDenied, usd_units
+from framework.budget.funder_authority import ReservationDenied
 from framework.budget.identity import TenantShardIdentity
 from framework.budget.user_redis import MemberRedisCounter
-from framework.utils.validation import is_unpadded_str
+from framework.plugins.budget_context import RunBudget
 
 
 class RunReservationDenied(ReservationDenied):
     """The run's settled spend has reached its cap; the user and funder caps were not the reason."""
-
-
-class RunBudget(BaseModel):
-    """The cap a run's provider calls are admitted against, captured on each attempt."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    run_id: str = Field(min_length=1, strict=True)
-    cap_usd: Decimal
-    enforced: bool = Field(default=True, description="Whether reaching the cap refuses the call or only counts it.")
-
-    @field_validator("run_id")
-    @classmethod
-    def exact_run_id(cls, value: str) -> str:
-        if not is_unpadded_str(value):
-            raise ValueError("run_id must be unpadded")
-        return value
-
-    @field_validator("cap_usd")
-    @classmethod
-    def exact_positive_cap(cls, value: Decimal) -> Decimal:
-        if usd_units(value) == 0:
-            raise ValueError("A run cap must be a positive USD amount")
-        return value
 
 
 @dataclass(frozen=True)

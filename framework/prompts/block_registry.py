@@ -34,7 +34,6 @@ from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast, get_args
 from framework.agents.implementations import AgentImplementations
 from framework.content_sources import ContentSource
 from framework.context.tool_context import (
-    get_agent_id,
     get_conversation_metadata,
     get_personalization,
     get_tenant_id,
@@ -46,6 +45,7 @@ from framework.database.proposed_assignments import proposed_setup_sha256
 from framework.evals.context import active_prompt_eval_environment, evaluation_prompt_active
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_histogram, safe_increment
+from framework.observability.usage_context import get_agent_id
 from framework.prompts.agent_targets import prompt_block_targets_runtime_agent, validate_prompt_block_roles
 from framework.prompts.errors import PromptBlockEmpty, SkipPromptBlockCache
 from framework.prompts.metadata_overrides import (

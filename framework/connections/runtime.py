@@ -28,7 +28,6 @@ from urllib.parse import urlsplit
 import httpx
 
 from framework.connections.availability import unmet_reason
-from framework.connections.manifest import ConnectionProviderSpec, ConnectionRateLimitPolicy, url_is_under_base
 from framework.connections.oauth_broker import (
     ConnectionReauthRequiredError,
     ConnectionRefreshError,
@@ -43,16 +42,17 @@ from framework.connections.workspace_keys import (
 )
 from framework.database.connection import get_current_tenant, get_database
 from framework.exceptions import ToolError
-from framework.integrations.manifests import (
+from framework.integrations.tenant_web_search import get_tenant_web_search_provider
+from framework.integrations.web_search import WebSearchProviderUnresolved, resolve_web_search_provider
+from framework.logging.enhanced_logger import get_logger
+from framework.oauth.protocol import OAUTH_HTTP_TIMEOUT_SECONDS
+from framework.provider_catalog.connections import ConnectionProviderSpec, ConnectionRateLimitPolicy, url_is_under_base
+from framework.provider_catalog.integrations import (
     CONNECTION_PROVIDERS,
     IntegrationManifest,
     connection_provider_display_name,
     integration_error_details,
 )
-from framework.integrations.tenant_web_search import get_tenant_web_search_provider
-from framework.integrations.web_search import WebSearchProviderUnresolved, resolve_web_search_provider
-from framework.logging.enhanced_logger import get_logger
-from framework.oauth.protocol import OAUTH_HTTP_TIMEOUT_SECONDS
 from framework.security.public_http import public_http_transport
 from framework.security.redaction import redact_text
 from framework.utils.datetime_utils import utc_now_aware

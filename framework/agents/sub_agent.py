@@ -47,7 +47,7 @@ from framework.personalization import (
     validate_verbosity,
     validate_voice,
 )
-from framework.tools.clean_validation import compact_tool_schema, get_parameter_schema_clean
+from framework.tool_arguments import compact_tool_schema, get_parameter_schema_clean
 from framework.tools.progress import DeclarativeProgressEmitter
 from framework.utils.async_tasks import queue_items
 from framework.utils.kwargs_utils import build_call_id

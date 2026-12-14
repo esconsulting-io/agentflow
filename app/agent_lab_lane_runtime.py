@@ -34,7 +34,6 @@ from framework.batch.job_store import (
     parse_job_metadata,
     run_with_processing_lease,
 )
-from framework.budget.context import BudgetContext
 from framework.context.tool_context import set_full_context
 from framework.database.connection import get_database, tenant_context
 from framework.database.proposed_assignments import proposed_setup_scope
@@ -46,6 +45,7 @@ from framework.identity.principal import AuthenticatedPrincipal
 from framework.logging.enhanced_logger import get_logger
 from framework.models.candidate_config_overrides import SETUP_KEY
 from framework.models.proposed_setup import ProposedSetup
+from framework.plugins.budget_context import BudgetContext
 from framework.security.redaction import redact_text
 from framework.services.access_control_service import require_conversation_access
 from framework.services.conversation_service import ConversationService

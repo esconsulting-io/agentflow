@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
+from framework.context.usage import LLMUsageContext
 from framework.guardrails.constants import (
     GUARDRAIL_BLOCK_STATE,
     GUARDRAIL_CAUTION_STATE,
@@ -29,7 +30,7 @@ from framework.llm.reasoning import (
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
-from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
+from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
 from framework.security.redaction import redact_text
 from framework.services.tenant_llm_service import get_available_guardrail_model_ids, get_tenant_llm_service
 from framework.tenant_model_policy import TenantModelPolicy, TenantModelPolicyError

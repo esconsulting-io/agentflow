@@ -102,15 +102,7 @@ if TYPE_CHECKING:
         register_workflow_event_provider,
     )
     from framework.integration_subject import SharedIntegrationSubject
-    from framework.integrations.manifests import (
-        IntegrationAgentBinding,
-        IntegrationField,
-        IntegrationManifest,
-        IntegrationProbeBinding,
-        IntegrationToolBinding,
-        register_integration_manifest,
-        register_integration_manifest_bindings,
-    )
+    from framework.integrations.manifests import register_integration_manifest, register_integration_manifest_bindings
     from framework.integrations.native_provisioners import (
         NativeAgentBindingState,
         NativeIntegrationAvailability,
@@ -140,6 +132,13 @@ if TYPE_CHECKING:
         SharedIntegrationProviderUnavailableError,
         parse_shared_integration_grant_result,
         register_shared_integration_provider,
+    )
+    from framework.provider_catalog.integrations import (
+        IntegrationAgentBinding,
+        IntegrationField,
+        IntegrationManifest,
+        IntegrationProbeBinding,
+        IntegrationToolBinding,
     )
     from framework.security.public_fetch_policy import PublicFetchPolicyError, register_public_fetch_policy
     from framework.services.delegation_events import bind_current_delegation_event_target
@@ -399,6 +398,11 @@ _EXPORT_MODULES: dict[str, str] = {
             "IntegrationManifest",
             "IntegrationProbeBinding",
             "IntegrationToolBinding",
+        ],
+        "framework.provider_catalog.integrations",
+    ),
+    **dict.fromkeys(
+        [
             "register_integration_manifest",
             "register_integration_manifest_bindings",
         ],

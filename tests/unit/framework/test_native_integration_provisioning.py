@@ -3,7 +3,6 @@ from __future__ import annotations
 import pytest
 
 from framework.integrations import manifests as manifests_module
-from framework.integrations.manifests import IntegrationManifest
 from framework.integrations.native_provisioners import (
     DuplicateNativeIntegrationProvisionerError,
     NativeIntegrationAvailability,
@@ -15,6 +14,7 @@ from framework.integrations.native_provisioners import (
     NativeProvisioningState,
 )
 from framework.integrations.native_provisioning import NativeIntegrationProvisioningService
+from framework.provider_catalog.integrations import IntegrationManifest
 
 
 @pytest.fixture(autouse=True)

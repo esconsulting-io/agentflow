@@ -43,6 +43,7 @@ from framework.artifacts.follow_up import (
     GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
     KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY,
 )
+from framework.artifacts.result_preview import get_full_tool_result
 from framework.batch import async_job_payloads, internal_wake_jobs, webhooks
 from framework.batch.async_job_payloads import (
     BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
@@ -142,7 +143,6 @@ from framework.billing.dispatch_admission import PROVIDER_BATCH_DISPATCH_OPERATI
 from framework.billing.provider_charge_plan import ProviderChargePlan, capture_provider_charge_plan
 from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt, load_provider_dispatch_attempt
 from framework.billing.usage_recording import record_provider_attempt_failure, require_provider_execution_accounting
-from framework.budget.context import BudgetContext, budget_context_scope
 from framework.cancellation import OperationCancelled, cancelled_outcome, deregister_call, register_call
 from framework.context.tool_context import (
     apply_tool_approval_policy,
@@ -150,7 +150,6 @@ from framework.context.tool_context import (
     clear_context,
     current_auth_principal,
     get_user_id,
-    set_agent_name,
     set_full_context,
     set_tenant_context,
 )
@@ -218,7 +217,9 @@ from framework.models.executable import (
 )
 from framework.observability.llm_stream_diagnostics import summarize_llm_stream_diagnostics
 from framework.observability.metrics import safe_increment
+from framework.observability.usage_context import set_agent_name
 from framework.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
+from framework.plugins.budget_context import BudgetContext, budget_context_scope
 from framework.security.redaction import error_payload_from_exception, redact_text, redact_value
 from framework.services import goal_background_run_guard, goal_progress_follow_up, goal_wake
 from framework.services.access_control_service import verify_conversation_access
@@ -243,12 +244,11 @@ from framework.services.goal_progress_follow_up import goal_progress_follow_up_c
 from framework.services.goal_service import GoalService
 from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
 from framework.services.tenant_llm_service import resolve_tenant_litellm_credentials
-from framework.tools.clean_validation import (
+from framework.stored_tool_results import sub_agent_result_for_parent, tool_result_artifact_ids
+from framework.tool_arguments import (
     parse_tool_input_to_args,
     validate_pydantic_arguments_preserving_explicit_nulls,
 )
-from framework.tools.result_preview import get_full_tool_result
-from framework.tools.result_serialization import sub_agent_result_for_parent, tool_result_artifact_ids
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import write_scope
 from framework.utils.validation import require_trimmed_str

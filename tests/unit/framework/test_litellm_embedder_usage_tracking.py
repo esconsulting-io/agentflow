@@ -7,8 +7,9 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 
-from framework.context.tool_context import clear_context, current_tenant_id, set_auth_principal, set_tenant_context
+from framework.context.tool_context import clear_context, set_auth_principal, set_tenant_context
 from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+from framework.tenant_scope import current_tenant_id
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 

@@ -26,12 +26,34 @@ from framework.database.migration_models import (
 from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn
 from framework.evals.environment_registry import eval_environment_registry
 from framework.evals.question_sets import PackagedEvaluationQuestionSet
-from framework.services.evaluation_config_integrity import fingerprinted_configuration_fields
+from framework.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
+    from framework.evals.run_models import EvaluationModelConfig
     from framework.identity.principal import AuthenticatedPrincipal
-    from framework.services.evaluation_run_service import EvaluationModelConfig
-    from framework.services.skill_preview_acceptance import SkillPreviewRun
+    from framework.models.skill_preview import SkillPreviewRun
+
+
+# The saved-configuration fields an evaluation request's idempotency fingerprint covers.
+_FINGERPRINTED_CONFIGURATION_FIELDS = frozenset(
+    {
+        "agent_id",
+        "fingerprint",
+        "baseline_run_id",
+        "purpose",
+        "source_run_id",
+        "source_candidate_position",
+        "promotion_session_id",
+        "promotion_receipt_id",
+        "promotion_request_id",
+        "promotion_judge_contract_sha256",
+        "skill_preview",
+    }
+)
+
+
+def fingerprinted_configuration_fields(agent_configuration: JsonObject) -> JsonObject:
+    return {key: value for key, value in agent_configuration.items() if key in _FINGERPRINTED_CONFIGURATION_FIELDS}
 
 
 def turn_rows(turns: Sequence[QuestionTurn]) -> list[dict[str, Any]]:

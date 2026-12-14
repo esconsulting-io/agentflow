@@ -40,3 +40,7 @@ def validate_required_artifact_types(value: object, *, owner_label: str) -> list
             raise ValueError(f"{owner_label} has duplicate required artifact {artifact_type!r}")
         validated.append(artifact_type)
     return validated
+
+
+APPROVAL_ARTIFACT_TYPE = "approval_request"
+INTERNAL_ARTIFACT_TYPES = frozenset({APPROVAL_ARTIFACT_TYPE})

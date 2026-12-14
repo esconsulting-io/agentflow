@@ -20,8 +20,9 @@ from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_database
 from framework.database.migration_models import EvaluationRequestReceipt, EvaluationRun
 from framework.evals.datasets import EvaluationQuestionInput
+from framework.evals.run_models import EvaluationModelConfig
 from framework.llm.reasoning import ReasoningConfig
-from framework.services.evaluation_run_service import EvaluationModelConfig, EvaluationRunService
+from framework.services.evaluation_run_service import EvaluationRunService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

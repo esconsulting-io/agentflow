@@ -23,11 +23,11 @@ from framework.artifacts.defaults import get_artifact_default, load_artifact_def
 from framework.bootstrap.resource_catalog import sync_resource_defaults
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_database
+from framework.datasets import Dataset, DatasetColumn
 from framework.exceptions import ToolError
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.services.dataset_service import ResolvedDataset
-from framework.tools.datasets import Dataset, DatasetColumn
 from framework.tools.runtime_context import (
     ToolConversationContext,
     ToolExecutionContext,

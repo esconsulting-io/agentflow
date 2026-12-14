@@ -13,8 +13,8 @@ import pytest
 from config.settings import DEFAULT_GUARDRAIL_REQUEST_TIMEOUT
 from framework.billing import dispatch_admission
 from framework.budget import contributions
-from framework.budget.context import BudgetContext, BudgetSubject, budget_context_scope
 from framework.budget.providers import tenant_budget_context
+from framework.context.usage import LLMUsageContext
 from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.extensions.contributions import ExtensionContributionError
 from framework.guardrails import catalog as guardrail_catalog, llm_evaluator, model_probe
@@ -23,7 +23,7 @@ from framework.guardrails.definitions import load_guardrail_definitions
 from framework.guardrails.parsing import build_policy_native_messages, build_structured_guardrail_messages
 from framework.llm.reasoning import ReasoningConfig
 from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
-from framework.observability.usage_context import LLMUsageContext
+from framework.plugins.budget_context import BudgetContext, BudgetSubject, budget_context_scope
 from framework.services.tenant_llm_service import get_available_guardrail_model_ids
 from framework.tenant_model_policy import TenantModelPolicy
 

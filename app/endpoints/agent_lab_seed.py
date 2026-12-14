@@ -30,7 +30,7 @@ from framework.models.evaluation_lab import EvaluationLabSource
 from framework.models.saved_agent_definition import SavedAgentDefinition
 from framework.security.redaction import redact_text, redact_value
 from framework.services.conversation_service import ConversationService
-from framework.tools.result_serialization import complete_cached_result_value
+from framework.stored_tool_results import complete_cached_result_value
 from framework.utils.invariants import present
 from framework.utils.json_types import JsonObject
 from framework.utils.validation import require_exact_str

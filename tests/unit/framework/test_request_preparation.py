@@ -19,7 +19,7 @@ from framework.extensions import (
     RequestUserProfile,
     register_request_user_profile_provider,
 )
-from framework.extensions.request_profiles import request_user_profile_provider_registry
+from framework.plugins.request_profiles import request_user_profile_provider_registry
 from framework.services.settings_service import SettingsService
 from tests.fixtures.prompt_blocks import prompt_block_row
 from tests.fixtures.settings import user_settings_fixture

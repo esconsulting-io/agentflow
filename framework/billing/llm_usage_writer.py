@@ -9,7 +9,7 @@ import sqlalchemy as sa
 
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.logging.enhanced_logger import get_logger
-from framework.services.outbox_service import TerminalOutboxError
+from framework.outbox_contract import TerminalOutboxError
 from framework.utils.sql_identifiers import require_sql_identifiers
 
 logger = get_logger()

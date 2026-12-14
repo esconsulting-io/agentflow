@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from pydantic import BaseModel, ValidationError
 
 from config.settings import DEFAULT_TOOL_TIMEOUT, SUB_AGENT_MAX_DEPTH, settings
+from framework import stored_tool_results
 from framework.agents._models import LLMCallOverrides, resolve_sub_agent_tool_overrides
 from framework.agents.history_rebuilder import (
     REASONING_ARTIFACT_KEY,
@@ -23,8 +24,8 @@ from framework.agents.history_rebuilder import (
 )
 from framework.agents.hydration_retention import evict_tool_results_for_compaction
 from framework.agents.tool_progress_events import _has_declared_progress, _synthetic_progress_event
-from framework.agents.trace_phases import TracePhase, TracePhaseRecorder, queue_trace_phase_persistence
 from framework.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY
+from framework.artifacts.result_preview import get_full_tool_result, is_private_artifact_read_result
 from framework.batch.job_identity import SUB_AGENT_ASYNC_JOB_ID_PREFIX, TOOL_ASYNC_JOB_ID_PREFIX, async_job_id
 from framework.batch.job_store import JobMetadata, create_job, get_status, public_async_job_status
 from framework.batch.payloads import AsyncJobTarget
@@ -41,19 +42,16 @@ from framework.context.tool_context import (
     bind_resource_scopes_from_request_context,
     bind_tool_approval_policies_from_request_context,
     ensure_request_cache,
-    get_agent_id,
-    get_agent_name,
     get_auth_principal,
     get_runtime_resources,
     get_tenant_id,
     get_tool_approval_policy,
     get_tools,
     get_user_id,
-    set_agent_id,
-    set_agent_name,
     set_runtime_resources,
     set_tools,
 )
+from framework.context.trace_tags import build_llmobs_context_tags
 from framework.database.connection import get_database
 from framework.database.proposed_assignments import proposed_setup_payload
 from framework.evals.dispatcher import require_eval_environment_tool_available
@@ -76,6 +74,7 @@ from framework.execution.scoped_runtime import (
 )
 from framework.execution_contract import (
     CACHED_TOOL_RESULT_KEY,
+    FILLED_ARGUMENTS_KEY,
     TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
     TERMINAL_OUTCOME_INCOMPLETE,
     TERMINAL_OUTCOME_USER_STOPPED,
@@ -87,6 +86,7 @@ from framework.execution_contract import (
     terminal_outcome_from_metadata,
 )
 from framework.extensions.tool_runtime_policy import require_tool_runtime_enabled
+from framework.live_content import LIVE_STREAM_CONTENT_TYPES
 from framework.llm.message_metadata import TOOL_IMAGE_BLOCKS_KEY
 from framework.llm.message_seq import SEQ_KEY, message_seq
 from framework.llm.model_registry import normalize_supported_model_id
@@ -115,14 +115,15 @@ from framework.models.executable import (
     is_reasoning_content_type,
     reserve_owned_seq_block,
 )
+from framework.models.trace_phases import TracePhase, TracePhaseRecorder, queue_trace_phase_persistence
 from framework.observability.llmobs import (
     annotate_llmobs_span,
-    build_llmobs_context_tags,
     mark_llmobs_span_error,
     resolve_ml_app,
     start_llmobs_span,
 )
 from framework.observability.tracing import start_span as _te_start_span
+from framework.observability.usage_context import get_agent_id, get_agent_name, set_agent_id, set_agent_name
 from framework.outbox_contract import HANDLER_COMPLETE_EXECUTION_PART
 from framework.security.redaction import redact_text, redact_value
 from framework.services.agent_relationship_authority_service import (
@@ -144,25 +145,20 @@ from framework.services.foreground_approvals import (
 from framework.services.foreground_continuations import foreground_join_is_eligible
 from framework.services.outbox_latency import record_outbox_enqueue_duration_metric
 from framework.services.outbox_service import enqueue_outbox, enqueue_outbox_and_apply
-from framework.tools.argument_locks import FILLED_ARGUMENTS_KEY, framework_filled_arguments
-from framework.tools.auth import require_tool_runtime_policy
-from framework.tools.clean_validation import (
+from framework.tool_arguments import (
     parse_tool_input_to_args,
     validate_pydantic_arguments_preserving_explicit_nulls,
 )
-from framework.tools.progress import LIVE_STREAM_CONTENT_TYPES
+from framework.tools.argument_locks import framework_filled_arguments
+from framework.tools.auth import require_tool_runtime_policy
 from framework.tools.result_bounding import tool_result_budget_tokens
-from framework.tools.result_preview import get_full_tool_result, is_private_artifact_read_result
 from framework.tools.result_serialization import (
     completed_without_output_tool_result,
     fit_kb_document_result_to_context_window,
     kb_document_context_budget_unavailable,
-    sub_agent_result_for_parent,
-    tool_result_artifact_ids,
     tool_result_to_json_string,
     validate_retrieval_source,
 )
-from framework.tools.result_storage import tool_result_storage_metadata, tool_result_to_storage
 from framework.tools.result_summarizers import cache_large_result, dataset_declaration
 from framework.tools.retired import retired_tool_error
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
@@ -515,7 +511,7 @@ async def _cache_tool_result(
                 event_queue.put_nowait(end_event)
             queue_trace_phase_persistence(context, end_event)
 
-    artifact_ids = tool_result_artifact_ids(result)
+    artifact_ids = stored_tool_results.tool_result_artifact_ids(result)
     if cached_summary is not None and artifact_ids is not None:
         cached_summary = {**cached_summary, "artifact_ids": artifact_ids}
     return cached_summary, int((time.perf_counter() - cache_start) * 1000)
@@ -716,8 +712,8 @@ def _terminal_error_result(content: Any, tool_name: str | None) -> Any:
 
 
 def _tool_persistence_output_data(result: Any, *, is_sub_agent: bool) -> dict[str, Any] | None:
-    persisted_result = sub_agent_result_for_parent(result) if is_sub_agent else result
-    return tool_result_to_storage(persisted_result)
+    persisted_result = stored_tool_results.sub_agent_result_for_parent(result) if is_sub_agent else result
+    return stored_tool_results.tool_result_to_storage(persisted_result)
 
 
 def _normalize_terminal_tool_dispatch_outcome(
@@ -908,7 +904,7 @@ async def _consume_runner_events(
             else:
                 event_with_seq = dataclasses.replace(event, seq=context.next_seq())
             if event_with_seq.type == EventType.END and isinstance(event_with_seq.content, dict):
-                tool_result_artifact_ids(event_with_seq.content.get("result"))
+                stored_tool_results.tool_result_artifact_ids(event_with_seq.content.get("result"))
 
             is_user_interaction_event = event_with_seq.type in USER_INTERACTION_EVENT_TYPES
             if event_with_seq.starts_user_interaction_wait:
@@ -2128,7 +2124,7 @@ class ToolExecutor:
                         # documented retryable ToolResultNotReady error.
                         history_result = cached if cached is not None else llm_result
                         if retrieval_source == _response_part_type_for_dispatch(True):
-                            history_result = sub_agent_result_for_parent(history_result)
+                            history_result = stored_tool_results.sub_agent_result_for_parent(history_result)
                         active_model = batch.params.model or context.active_model
                         is_success = result["success"]
                         is_kb_document_result = tool_name == "read_kb_document" and is_success
@@ -3311,7 +3307,7 @@ class ToolExecutor:
                             cached_meta: dict[str, Any] = {
                                 "tool_timing_ms": tool_timing_ms,
                                 "terminal_event_seq": dispatch_outcome.terminal_part_seq,
-                                **tool_result_storage_metadata(dispatch_outcome.llm_result),
+                                **stored_tool_results.tool_result_storage_metadata(dispatch_outcome.llm_result),
                             }
                             if dispatch_outcome.artifact_private_result:
                                 cached_meta[ARTIFACT_PRIVATE_RESULT_METADATA_KEY] = True

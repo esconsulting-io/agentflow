@@ -9,7 +9,7 @@ from framework.connections.store import WORKSPACE_STORED_ACCOUNT
 from framework.connections.workspace_keys import CUSTOM_API_KEY_FIELD
 from framework.database.connection import get_database
 from framework.database.migration_models import ConnectionModel, CustomApiIntegrationModel
-from framework.integrations.manifests import INTEGRATION_SPECS
+from framework.provider_catalog.integrations import INTEGRATION_SPECS
 
 
 class CustomApiReferenceError(ValueError):

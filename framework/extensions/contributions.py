@@ -9,7 +9,6 @@ from datetime import datetime
 from enum import StrEnum
 import inspect
 import re
-import threading
 from types import MappingProxyType
 from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -35,7 +34,18 @@ from framework.llm.model_registry import (
     is_provider_qualified_catalog_model_id,
     validate_model_specs,
 )
-from framework.llm.platform_models import PlatformModelView, platform_models
+from framework.llm.platform_models import (
+    ExtensionPlatformModelPolicyContribution,
+    PlatformModelView,
+    platform_models,
+)
+from framework.plugins.contributed_resources import (
+    CatalogExposurePolicyContribution,
+    ContributedResources,
+    ExtensionStreamingTagsContribution,
+    ResourcePolicyContribution,
+    contributed_resources,
+)
 from framework.plugins.scoped_config import ScopedConfigSectionHandler
 from framework.security.redaction import redact_text
 from framework.tool_catalog import EXCLUDABLE_BASELINE_TOOL_NAMES, baseline_tool_exclusions_view
@@ -137,51 +147,11 @@ class ExtensionScheduledJobContribution:
 
 
 @dataclass(frozen=True, slots=True)
-class ExtensionPlatformModelPolicyContribution:
-    """Code-owned model specs and platform-only replacements from one extension."""
-
-    policy_id: str
-    model_specs: Mapping[str, ModelSpec]
-    platform_model_replacements: Mapping[str, str]
-    production_model_pricing: Mapping[str, ExtensionModelPricingProvenance] = field(
-        default_factory=lambda: MappingProxyType({})
-    )
-
-
-@dataclass(frozen=True, slots=True)
-class ExtensionStreamingTagsContribution:
-    """UI tags whose stream handling is owned by one extension."""
-
-    owner_id: str
-    buffered_tags: frozenset[str]
-    unbuffered_tags: frozenset[str]
-
-
-@dataclass(frozen=True, slots=True)
-class CatalogExposurePolicyContribution:
-    """Installation policy for resources omitted from client configuration catalogs."""
-
-    policy_id: str
-    hidden_tools: frozenset[str]
-    hidden_artifacts: frozenset[str]
-
-
-@dataclass(frozen=True, slots=True)
 class ToolRuntimePolicyContribution:
     """Installation-wide tools excluded from model selection and execution."""
 
     policy_id: str
     disabled_tools: frozenset[str]
-
-
-@dataclass(frozen=True, slots=True)
-class ResourcePolicyContribution:
-    """Installation-owned default assignments and runtime access for one resource."""
-
-    default_agents: tuple[str, ...]
-    excluded_agents: tuple[str, ...]
-    admin_only: bool
-    default_for_new_agent: bool = False
 
 
 @dataclass(slots=True)
@@ -212,10 +182,13 @@ class ExtensionContributionState:
 class ExtensionContributionRegistry:
     """Process-wide contributions from explicitly configured extensions."""
 
-    def __init__(self, *, models: PlatformModelView | None = None) -> None:
+    def __init__(
+        self, *, models: PlatformModelView | None = None, resources: ContributedResources | None = None
+    ) -> None:
         self._models = models if models is not None else PlatformModelView()
         self._state = ExtensionContributionState()
-        self._lock = threading.RLock()
+        self._resources = resources if resources is not None else ContributedResources()
+        self._lock = self._resources.lock
         self._refresh_read_views()
 
     def register_scoped_config_section(self, handler: ScopedConfigSectionHandler) -> None:
@@ -243,10 +216,8 @@ class ExtensionContributionRegistry:
             self._state.platform_model_policies[policy_id] for policy_id in sorted(self._state.platform_model_policies)
         ]
         self._models.refresh(model_policies)
-        catalog_policies = self._state.catalog_exposure_policies.values()
-        self._hidden_catalog_tools = frozenset(name for policy in catalog_policies for name in policy.hidden_tools)
-        self._hidden_catalog_artifacts = frozenset(
-            name for policy in catalog_policies for name in policy.hidden_artifacts
+        self._resources.bind(
+            self._state.resource_policies, self._state.streaming_tags, self._state.catalog_exposure_policies.values()
         )
         self._disabled_runtime_tools = frozenset(
             name for policy in self._state.tool_runtime_policies.values() for name in policy.disabled_tools
@@ -284,8 +255,7 @@ class ExtensionContributionRegistry:
             self._state.resource_policies[key] = policy
 
     def resource_policy(self, resource_type: str, resource_name: str) -> ResourcePolicyContribution | None:
-        with self._lock:
-            return self._state.resource_policies.get((resource_type, resource_name))
+        return self._resources.resource_policy(resource_type, resource_name)
 
     def resource_policies(self) -> Mapping[tuple[str, str], ResourcePolicyContribution]:
         with self._lock:
@@ -808,8 +778,7 @@ class ExtensionContributionRegistry:
             return dict(self._state.agent_artifact_defaults)
 
     def streaming_tags(self) -> tuple[ExtensionStreamingTagsContribution, ...]:
-        with self._lock:
-            return tuple(self._state.streaming_tags[owner_id] for owner_id in sorted(self._state.streaming_tags))
+        return self._resources.streaming_tags()
 
     def catalog_exposure_policies(self) -> tuple[CatalogExposurePolicyContribution, ...]:
         with self._lock:
@@ -819,10 +788,10 @@ class ExtensionContributionRegistry:
             )
 
     def hidden_catalog_tool_names(self) -> frozenset[str]:
-        return self._hidden_catalog_tools
+        return self._resources.hidden_catalog_tool_names()
 
     def hidden_catalog_artifact_names(self) -> frozenset[str]:
-        return self._hidden_catalog_artifacts
+        return self._resources.hidden_catalog_artifact_names()
 
     def validate_streaming_tags(self, *, reserved_tags: Collection[str]) -> None:
         """Reject extension tags claimed by core or registered artifacts."""
@@ -932,7 +901,7 @@ class ExtensionContributionRegistry:
             self._refresh_read_views()
 
 
-extension_contribution_registry = ExtensionContributionRegistry(models=platform_models)
+extension_contribution_registry = ExtensionContributionRegistry(models=platform_models, resources=contributed_resources)
 
 
 def register_resource_policy(

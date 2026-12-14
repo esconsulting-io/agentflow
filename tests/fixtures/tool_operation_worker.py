@@ -8,8 +8,8 @@ import sys
 import httpx
 
 from framework.batch.processor import process_tool_job
-from framework.context.tool_context import set_agent_id
 from framework.database.connection import tenant_context
+from framework.observability.usage_context import set_agent_id
 from framework.services import outbox_handlers  # noqa: F401 - the tool job enqueues default outbox handlers
 from framework.tools.runtime_context import ToolRuntimeContext, ToolRuntimeSnapshot
 from framework.tools.tool import Tool

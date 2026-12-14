@@ -6,10 +6,10 @@ from pydantic import Field
 
 from framework import ToolRuntimeContext, tool
 from framework.attachments import ingest_bytes
+from framework.context.usage import LLMUsageContext
 from framework.exceptions import ToolError
 from framework.llm.image_generation import ImageGenerationError, ImageModelUnavailableError
 from framework.llm.model_registry import ImageGenerationModelId
-from framework.observability.usage_context import LLMUsageContext
 from framework.services.artifact_service import ArtifactService
 from framework.services.image_generation_service import (
     ImageGenerationOptions,

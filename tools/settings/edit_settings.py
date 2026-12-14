@@ -68,7 +68,7 @@ from framework.services.prompt_config_service import (
     get_prompt_config_service,
 )
 from framework.services.settings_service import SettingsDocument, get_settings_service
-from framework.tools.clean_validation import AppliesWhen
+from framework.tool_arguments import AppliesWhen
 from framework.tools.registry import tool_registry
 from framework.utils.db_session import session_scope, write_scope
 from framework.utils.prompt_validation import validate_prompt_block_ids

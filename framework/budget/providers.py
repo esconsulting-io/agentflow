@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from framework.budget.context import BudgetContext, BudgetSubject
+from framework.plugins.budget_context import BudgetContext, BudgetSubject
 from framework.plugins.registry import DEFAULT_PROVIDER_ID
 
 

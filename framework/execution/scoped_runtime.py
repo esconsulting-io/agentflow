@@ -18,11 +18,11 @@ from framework.execution.model_policy_snapshot import (
     RuntimeModelPolicyOverlay,
     combine_runtime_model_policy_overlays,
 )
-from framework.extensions import contributions
 from framework.identity.authorization import principal_can_administer_agent_resources
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.models.memory_policy import MemoryPolicy
 from framework.models.settings_patch import SETTINGS_SECTION_MODELS, SettingsPatch
+from framework.plugins.contributed_resources import contributed_resources
 from framework.plugins.registry import is_builtin_provider
 from framework.tenant_model_policy import TenantModelPolicy
 from framework.utils.json_merge import merge_json_objects
@@ -523,7 +523,7 @@ def runtime_resource_is_enabled(
     sparse decisions because a valid empty projection has no per-resource row.
     """
     normalized_type = _resource_type(resource_type)
-    policy = contributions.extension_contribution_registry.resource_policy(normalized_type, resource_name)
+    policy = contributed_resources.resource_policy(normalized_type, resource_name)
     if policy is not None and policy.admin_only and not principal_can_administer_agent_resources(principal):
         return False
     decisions = runtime_resource_decisions(principal)

@@ -29,14 +29,6 @@ from framework.integrations import probes
 from framework.integrations.availability_types import IntegrationAvailability
 from framework.integrations.custom_api_catalog import CustomApiIntegrationRecord
 from framework.integrations.custom_api_service import get_custom_api_integration_service
-from framework.integrations.manifests import (
-    INTEGRATION_MANIFESTS,
-    INTEGRATION_SPECS,
-    IntegrationAgentBinding,
-    IntegrationManifest,
-    IntegrationProbeBinding,
-    IntegrationToolBinding,
-)
 from framework.integrations.native_provisioners import (
     NativeAgentBindingState,
     NativeIntegrationAvailability,
@@ -47,6 +39,14 @@ from framework.integrations.native_provisioners import (
     NativeToolBindingState,
 )
 from framework.integrations.probes import ProbeResult
+from framework.provider_catalog.integrations import (
+    INTEGRATION_MANIFESTS,
+    INTEGRATION_SPECS,
+    IntegrationAgentBinding,
+    IntegrationManifest,
+    IntegrationProbeBinding,
+    IntegrationToolBinding,
+)
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 import tools.research.search_web  # noqa: F401 - registers search_web
 import tools.youtube.youtube_tools  # noqa: F401 - registers the YouTube tools

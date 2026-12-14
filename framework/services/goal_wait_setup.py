@@ -26,12 +26,6 @@ from framework.execution.runtime_scope_snapshot import (
     require_runtime_scope_snapshot,
 )
 from framework.execution.scoped_runtime import capture_current_runtime_model_policy_overlay
-from framework.extensions.workflow_events import (
-    GoalWorkflowPrimitiveType,
-    WorkflowEventWaitHandle,
-    WorkflowEventWaitRequest,
-    durable_workflow_event_provider,
-)
 from framework.goals.models import (
     GoalCheckpoint,
     GoalContinuationCreate,
@@ -41,6 +35,12 @@ from framework.goals.models import (
 )
 from framework.goals.store import GoalStore
 from framework.goals.wake_types import WakeReason
+from framework.plugins.workflow_events import (
+    GoalWorkflowPrimitiveType,
+    WorkflowEventWaitHandle,
+    WorkflowEventWaitRequest,
+    durable_workflow_event_provider,
+)
 from framework.services.goal_service import (
     GoalService,
     GoalServiceError,

@@ -767,7 +767,8 @@ async def test_preview_prompt_block_rejects_unknown_agent(fake_db):
 
 
 async def test_preview_dynamic_prompt_block_binds_agent_context(fake_db):
-    from framework.context.tool_context import clear_context, get_agent_id, get_agent_name
+    from framework.context.tool_context import clear_context
+    from framework.observability.usage_context import get_agent_id, get_agent_name
 
     @prompt_block(name="dynamic_context", agents=["MainAgent"])
     async def dynamic_context() -> str:

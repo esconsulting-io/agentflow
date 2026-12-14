@@ -20,14 +20,14 @@ execution safety (``framework.tools.execution_safety``).
 from __future__ import annotations
 
 from config.agent_identity import MAIN_AGENT_NAME
-from framework.connections.manifest import (
+from framework.provider_catalog.connections import (
     ConnectionAccountIdentity,
     ConnectionCapability,
     ConnectionProviderSpec,
     ConnectionRateLimitPolicy,
     OAuthProviderClient,
 )
-from framework.integrations.manifests import IntegrationManifest, IntegrationToolBinding
+from framework.provider_catalog.integrations import IntegrationManifest, IntegrationToolBinding
 
 API_BASE = "https://api.example.com/v1"
 

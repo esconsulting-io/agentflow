@@ -82,10 +82,6 @@ class ArgumentOwner(Protocol):
 
 LOCKED_ARGUMENTS_KEY = "locked_arguments"
 BOUND_ARGUMENTS_KEY = "bound_arguments"
-# ``extra_metadata`` key of a tool call's request row: the argument values the framework filled into that call
-# (applied locks, the label of each bound system value, and resolved model, council-models and reasoning-effort
-# defaults), as they were when it ran.
-FILLED_ARGUMENTS_KEY = "filled_arguments"
 # Framework-owned call fields; a workspace never fixes or binds them.
 UNLOCKABLE_ARGUMENT_NAMES: frozenset[str] = frozenset({"blocking", "runtime"})
 

@@ -15,7 +15,7 @@ from framework.exceptions import ToolError
 from framework.execution.runtime_partition import PersonalScopePartition, PersonalScopePartitionRequired
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text, redact_value
-from framework.tools.clean_validation import AppliesWhen
+from framework.tool_arguments import AppliesWhen
 from framework.tools.runtime_context import ToolRuntimeContext, require_runtime_user_id
 from framework.utils.text_digest import source_text_sha256
 from framework.utils.text_edits import ExactTextAmbiguous, ExactTextNotFound

@@ -13,12 +13,12 @@ from app.endpoints.conversation_principal import resolve_conversation_principal
 from app.endpoints.detached_stream import _DetachedSseRelay
 from app.endpoints.sse_event_shapes import stream_run_started_event
 from config import settings
-from framework.agents.trace_phases import TracePhase
 from framework.database.base import ConversationGrantData
 from framework.database.connection import get_database
 from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.execution.detached_run_state import subscriber_count
 from framework.models.executable import Event, ExecutionContext
+from framework.models.trace_phases import TracePhase
 from framework.services.conversation_service import ConversationService
 from framework.streaming.run_event_journal import RunEventJournal
 from framework.utils.redis_pool import close_shared_redis, get_shared_redis

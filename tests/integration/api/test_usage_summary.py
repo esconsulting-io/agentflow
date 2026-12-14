@@ -171,8 +171,8 @@ async def test_summary_uses_one_read_snapshot_at_any_event_count(authed_client, 
 @pytest.mark.asyncio
 async def test_scoped_breakdown_limit_keeps_total_and_most_expensive_groups(authed_client):
     from framework.billing.scoped_usage_summary import load_scoped_usage_summary
-    from framework.budget.context import BudgetContext, BudgetSubject
     from framework.budget.contributions import BudgetReportingEntitlement
+    from framework.plugins.budget_context import BudgetContext, BudgetSubject
 
     now = datetime.now(timezone.utc)
     subject = BudgetSubject(provider="test-extension", subject_type="account", subject_id="a")
@@ -207,8 +207,8 @@ async def test_cache_report_filters_each_bucket_and_comparison_by_recorded_scope
     from framework.billing.scoped_cache_report import load_scoped_cache_report
     from framework.billing.scoped_usage_summary import ReportingCoverageUnavailable
     from framework.billing.usage_summary import refresh_usage_summary_hour
-    from framework.budget.context import BudgetLineageRef
     from framework.budget.providers import tenant_budget_context
+    from framework.plugins.budget_context import BudgetLineageRef
     from framework.plugins.contracts import ScopeRef
     from tests.fixtures.query_budget import measure_queries
 
@@ -318,8 +318,8 @@ async def test_scoped_daily_hourly_and_live_reporting_preserves_funder_and_attri
 ):
     from framework.billing.scoped_usage_summary import load_scoped_usage_summary
     from framework.billing.usage_summary import refresh_usage_summary_day, refresh_usage_summary_hour
-    from framework.budget.context import BudgetContext, BudgetLineageRef, BudgetSubject
     from framework.budget.contributions import BudgetReportingEntitlement
+    from framework.plugins.budget_context import BudgetContext, BudgetLineageRef, BudgetSubject
 
     now = datetime(2026, 9, 7, 12, 30, tzinfo=timezone.utc)
     _freeze_usage_summary_clock(monkeypatch, now)

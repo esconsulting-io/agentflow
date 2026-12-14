@@ -11,13 +11,14 @@ from framework.batch.wake_throttle import (
     conversation_wake_budget,
     increment_conversation_wake_count_in_session,
 )
-from framework.context.tool_context import get_agent_name, get_auth_principal
+from framework.context.tool_context import get_auth_principal
 from framework.database.connection import tenant_write_scope
 from framework.exceptions import ToolError
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.execution.runtime_budget_snapshot import capture_current_runtime_budget_context_payload
 from framework.execution.runtime_context import ToolRuntimeContext
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
+from framework.observability.usage_context import get_agent_name
 from framework.services.agent_message_service import AgentMessageDelivery, _require_recipient
 from framework.services.response_write_fences import fence_generated_writer_in_session
 from framework.utils.async_tasks import fire_and_forget

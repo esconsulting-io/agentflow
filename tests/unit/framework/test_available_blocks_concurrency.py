@@ -21,7 +21,6 @@ import pytest
 
 from framework.context.tool_context import (
     clear_context,
-    set_agent_id,
     set_artifacts,
     set_is_tenant_admin,
     set_knowledge_bases,
@@ -29,6 +28,7 @@ from framework.context.tool_context import (
     set_tenant_context,
     set_tools,
 )
+from framework.observability.usage_context import set_agent_id
 from tests.fixtures.runtime_resources import bind_runtime_artifact_types_fixture
 
 

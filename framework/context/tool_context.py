@@ -14,7 +14,6 @@ from contextvars import ContextVar
 from threading import RLock
 from typing import TYPE_CHECKING, Any, Literal, get_args
 
-from framework.budget.context import BudgetContext, BudgetSubject
 from framework.budget.providers import tenant_budget_context
 from framework.context.service_tier import clear_tenant_service_tier
 from framework.execution_contract import NON_INTERACTIVE_ORIGIN_TYPES
@@ -23,9 +22,11 @@ from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig
 from framework.models.memory_policy import MemoryPolicy
-from framework.tenant_scope import CURRENT_TENANT
+from framework.observability.usage_context import current_agent_id, current_agent_name
+from framework.plugins.budget_context import BudgetContext, BudgetSubject
+from framework.tenant_scope import CURRENT_TENANT, current_tenant_id
+from framework.tenant_scope.context_values import validate_optional_context_value, validate_required_context_value
 from framework.utils.principal_ref import PrincipalKind, PrincipalRef, parse_canonical_principal_id
-from framework.utils.validation import is_unpadded_str
 
 if TYPE_CHECKING:
     from framework.execution.runtime_context import RuntimeContext
@@ -40,9 +41,6 @@ _TOOL_APPROVAL_POLICIES: frozenset[str] = frozenset(get_args(ToolApprovalPolicy)
 # Context vars for request-scoped data (thread-safe and async-safe)
 current_bearer_token: ContextVar[str | None] = ContextVar("current_bearer_token", default=None)
 current_auth_principal: ContextVar[AuthenticatedPrincipal | None] = ContextVar("current_auth_principal", default=None)
-current_tenant_id: ContextVar[str | None] = ContextVar("current_tenant_id", default=None)
-current_agent_id: ContextVar[str | None] = ContextVar("current_agent_id", default=None)
-current_agent_name: ContextVar[str | None] = ContextVar("current_agent_name", default=None)
 current_conversation_id: ContextVar[str | None] = ContextVar("current_conversation_id", default=None)
 current_conversation_metadata: ContextVar[dict[str, Any] | None] = ContextVar(
     "current_conversation_metadata", default=None
@@ -60,24 +58,6 @@ current_interactive_client: ContextVar[bool] = ContextVar("current_interactive_c
 _REQUEST_CACHE_UPDATE_LOCK = RLock()
 
 
-def _validate_required_context_value(value: object, field_name: str) -> str:
-    """Validate a required context string without repairing it."""
-    if value is None:
-        raise ValueError(f"{field_name} is required")
-    if not isinstance(value, str):
-        raise ValueError(f"{field_name} must be a string when provided")
-    if not value:
-        raise ValueError(f"{field_name} cannot be empty when provided")
-    if not is_unpadded_str(value):
-        raise ValueError(f"{field_name} cannot include leading or trailing whitespace")
-    return value
-
-
-def _validate_optional_context_value(value: object, field_name: str) -> str | None:
-    """Validate an optional context string; ``None`` means unset."""
-    return None if value is None else _validate_required_context_value(value, field_name)
-
-
 def _validate_context_bool(value: object, field_name: str) -> bool:
     if not isinstance(value, bool):
         raise ValueError(f"{field_name} must be a boolean")
@@ -89,19 +69,19 @@ def _validate_context_string_list(values: Any, field_name: str) -> list[str]:
     if not isinstance(values, list):
         raise ValueError(f"{field_name} must be a list of strings")
     for item in values:
-        _validate_required_context_value(item, f"{field_name}[]")
+        validate_required_context_value(item, f"{field_name}[]")
     return list(values)
 
 
 def _validate_context_string_set(values: Any, field_name: str) -> frozenset[str]:
     if not isinstance(values, (frozenset, set, list, tuple)):
         raise ValueError(f"{field_name} must be a collection of strings")
-    return frozenset(_validate_required_context_value(item, f"{field_name}[]") for item in values)
+    return frozenset(validate_required_context_value(item, f"{field_name}[]") for item in values)
 
 
 def set_bearer_token(token: str | None) -> None:
     """Set the caller's access token, which tools forward to authenticated APIs."""
-    current_bearer_token.set(_validate_optional_context_value(token, "bearer_token"))
+    current_bearer_token.set(validate_optional_context_value(token, "bearer_token"))
 
 
 def get_bearer_token() -> str | None:
@@ -179,7 +159,7 @@ def resolve_interactive_client(
 
 def set_tenant_context(tenant_id: str) -> None:
     """Set the tenant name for the current execution context."""
-    current_tenant_id.set(_validate_required_context_value(tenant_id, "tenant_id"))
+    current_tenant_id.set(validate_required_context_value(tenant_id, "tenant_id"))
 
 
 def get_tenant_context() -> tuple[str | None, str | None]:
@@ -216,33 +196,9 @@ def get_is_tenant_admin() -> bool:
     return current_is_tenant_admin.get()
 
 
-def set_agent_id(agent_id: str | None) -> None:
-    """Set the executing agent's id, which scopes agent-assigned resources such as knowledge bases."""
-    current_agent_id.set(_validate_optional_context_value(agent_id, "agent_id"))
-
-
-def get_agent_id() -> str | None:
-    """Return the executing agent's id, or ``None`` outside an agent run."""
-    return current_agent_id.get()
-
-
-def set_agent_name(agent_name: str | None) -> None:
-    """Set the executing agent's name (for example ``MainAgent``).
-
-    The LLM-usage recorder reads it to attribute cost rows to a specific agent or sub-agent. An agent's ``run``
-    sets it when it enters its turn loop, and a sub-agent's return restores the parent's value.
-    """
-    current_agent_name.set(_validate_optional_context_value(agent_name, "agent_name"))
-
-
-def get_agent_name() -> str | None:
-    """Return the agent name currently bound to the execution context."""
-    return current_agent_name.get()
-
-
 def set_conversation_id(conversation_id: str | None) -> None:
     """Set the active conversation id for prompt blocks that cache per conversation."""
-    current_conversation_id.set(_validate_optional_context_value(conversation_id, "conversation_id"))
+    current_conversation_id.set(validate_optional_context_value(conversation_id, "conversation_id"))
 
 
 def get_conversation_id() -> str | None:
@@ -543,7 +499,7 @@ def bind_resource_scopes_from_request_context(request_context: RuntimeContext | 
 
 def get_tool_approval_policy(tool_name: str) -> ToolApprovalPolicy | None:
     """Return the run-scoped approval policy for ``tool_name`` if one exists."""
-    validated_tool_name = _validate_required_context_value(tool_name, "tool_name")
+    validated_tool_name = validate_required_context_value(tool_name, "tool_name")
 
     cache = current_request_cache.get()
     if cache is None:
@@ -722,8 +678,8 @@ def build_internal_proxy_principal(
     runtime_scope_snapshot: RuntimeScopeSnapshot | None = None,
 ) -> AuthenticatedPrincipal:
     """Build the principal used by background workers acting through internal proxy auth."""
-    validated_tenant_id = _validate_required_context_value(tenant_id, "tenant_id")
-    validated_user_id = _validate_required_context_value(user_id, "user_id")
+    validated_tenant_id = validate_required_context_value(tenant_id, "tenant_id")
+    validated_user_id = validate_required_context_value(user_id, "user_id")
     actor_identity = parse_canonical_principal_id(validated_user_id)
     if actor_identity.kind != "human":
         raise ValueError("internal proxy delegated actor must be human")
@@ -760,7 +716,7 @@ def build_service_principal(
     Tenant-wide scheduled jobs act for the whole tenant with an explicit service
     identity, distinct from ``build_internal_proxy_principal``, which delegates a human.
     """
-    validated_tenant_id = _validate_required_context_value(tenant_id, "tenant_id")
+    validated_tenant_id = validate_required_context_value(tenant_id, "tenant_id")
     service_identity = PrincipalRef(
         provider="agentflow",
         issuer="agentflow://scheduled-jobs",
@@ -796,7 +752,7 @@ def service_principal_context(
     inside that block without dropping the session's tenant. Unlike ``clear_context``
     it resets to the prior values rather than clearing everything.
     """
-    validated_tenant_id = _validate_required_context_value(tenant_id, "tenant_id")
+    validated_tenant_id = validate_required_context_value(tenant_id, "tenant_id")
     tenant_token = current_tenant_id.set(validated_tenant_id)
     principal_token = current_auth_principal.set(
         build_service_principal(
@@ -824,9 +780,9 @@ def set_full_context(
     The tenant and user come from ``auth_principal``. ``is_tenant_admin`` says whether the principal may read
     tenant-wide private knowledge bases.
     """
-    validated_tenant_id = _validate_required_context_value(auth_principal.tenant_name, "auth_principal.tenant_name")
-    _validate_required_context_value(auth_principal.user_id, "auth_principal.user_id")
-    validated_agent_id = _validate_optional_context_value(agent_id, "agent_id")
+    validated_tenant_id = validate_required_context_value(auth_principal.tenant_name, "auth_principal.tenant_name")
+    validate_required_context_value(auth_principal.user_id, "auth_principal.user_id")
+    validated_agent_id = validate_optional_context_value(agent_id, "agent_id")
     validated_is_tenant_admin = _validate_context_bool(is_tenant_admin, "is_tenant_admin")
 
     set_bearer_token(bearer_token)

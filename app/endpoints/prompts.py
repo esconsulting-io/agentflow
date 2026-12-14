@@ -79,8 +79,6 @@ from framework.context.attached_document import attached_document
 from framework.context.entity_resolvers import ContextRefResolution, resolve_entities
 from framework.context.system_context import PromptPart
 from framework.context.tool_context import (
-    set_agent_id,
-    set_agent_name,
     set_artifacts,
     set_conversation_id,
     set_knowledge_bases,
@@ -96,7 +94,6 @@ from framework.database.prompt_block_ownership import PromptBlockOwnershipError
 from framework.database.prompt_store import PromptStore
 from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
-from framework.execution.attachments import build_user_content
 from framework.execution.request_preparation import (
     _extract_personalization,
     build_request_context,
@@ -130,6 +127,7 @@ from framework.memory.conversation_records import format_conversation_recall_bes
 from framework.memory.recall import MemoryRecallMatch
 from framework.models.inline_prompt_block import InlinePromptBlock
 from framework.models.kb_retrieval_options import resolve_agent_retrieval_options
+from framework.observability.usage_context import set_agent_id, set_agent_name
 from framework.plugins.contracts import PluginProviderUnavailableError
 from framework.prompts.agent_targets import validate_agent_execution_role
 from framework.prompts.block_registry import prompt_block_registry, wrap_prompt_block
@@ -175,6 +173,7 @@ from framework.utils.prompt_errors import PromptBlockContractError
 from framework.utils.prompt_validation import validate_prompt_block_ids
 from framework.vision.attachment_images import resolve_attachment_images
 from framework.vision.file_status import is_ready_vision_file
+from framework.vision.user_content import build_user_content
 
 router = APIRouter(tags=["prompt-blocks"])
 _RESOURCE_CATALOG_BLOCK_NAMES = ("available_skills", "available_artifacts", "available_knowledge_bases")

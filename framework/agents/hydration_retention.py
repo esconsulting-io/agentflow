@@ -24,18 +24,18 @@ from decimal import Decimal
 import json
 from typing import TYPE_CHECKING, Any, Literal
 
-from framework.context.system_context import is_system_event_message
 from framework.database.connection import get_current_tenant
 from framework.execution_contract import CACHED_TOOL_RESULT_KEY
 from framework.llm._prompt_cache import history_cache_ttl_seconds
 from framework.llm.message_seq import message_seq
 from framework.llm.model_registry import get_canonical_model_id, get_model_spec
 from framework.logging.enhanced_logger import get_logger
-from framework.models.enums import INJECTED_CONTINUATION_KEY, MessageRole, normalize_role
+from framework.models.enums import MessageRole, normalize_role
+from framework.models.message_turns import counts_as_user_turn
 from framework.observability.metrics import safe_histogram, safe_increment
 from framework.services.conversation_service import ConversationService
+from framework.stored_tool_results import tool_result_artifact_ids
 from framework.tools.registry import tool_registry
-from framework.tools.result_serialization import tool_result_artifact_ids
 
 if TYPE_CHECKING:
     from framework.agents.conversation_memory import ConversationMemoryManager
@@ -108,21 +108,6 @@ def is_active_eviction_stub(history: Iterable[Mapping[str, Any]], cache_id: str)
         if isinstance(artifact_ids, list) and cache_id in artifact_ids:
             return True
     return False
-
-
-def counts_as_user_turn(message: dict[str, Any]) -> bool:
-    """A user-role message ages tool hydration only if it is a *real* user turn.
-
-    Durable system-event rows replay as user-role messages (provider
-    compatibility) and parent-agent continuation injections are stamped as
-    such; neither is a fresh user turn, so neither should evict a sub-agent's
-    own in-flight tool results past the TTL.
-    """
-    if normalize_role(message.get("role")) != MessageRole.USER.value:
-        return False
-    if message.get(INJECTED_CONTINUATION_KEY):
-        return False
-    return not is_system_event_message(message)
 
 
 def evictable_tool_results(history: list[dict[str, Any]]) -> list[int]:

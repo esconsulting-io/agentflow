@@ -8,14 +8,11 @@ and for tool messages persisted into conversation history (via JSON strings).
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from dataclasses import dataclass
 import json
 import re
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-from framework.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY, withhold_artifact_drafts
-from framework.artifacts.markers import ARTIFACT_ID_PATTERN, split_artifact_markers
 from framework.citations.handles import CitationHandleContractError
 from framework.citations.web_model_view import build_web_search_model_view
 from framework.knowledge.kb_search_model_view import (
@@ -29,6 +26,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.mcp.result_view import model_facing_mcp_result, model_facing_resource_result
 from framework.models.core_models import ToolResponse
 from framework.security.redaction import exception_log_data, redact_text
+from framework.stored_tool_results import ToolResultContractError, tool_result_artifact_ids
 from framework.tools.result_bounding import (
     STORED_RESULT_MAX_CHARS,
     bound_result,
@@ -36,12 +34,7 @@ from framework.tools.result_bounding import (
     fit_tool_message_content,
     truncated_envelope,
 )
-from framework.tools.result_preview import is_client_bounded_preview
-from framework.tools.result_storage import ToolResultContractError, tool_result_from_storage
 from framework.utils.serialization import safe_json_serialize
-
-if TYPE_CHECKING:
-    from framework.database.base import ConversationPartData
 
 logger = get_logger()
 
@@ -57,58 +50,6 @@ _KB_DOCUMENT_PAGE_HEADER = re.compile(
     r"\*\*Lines:\*\* (?P<start>\d+)-(?P<end>\d+) of (?P<total>\d+)\n\n\*\*Content:\*\*\n"
 )
 _KB_DOCUMENT_PAGE_TRAILER = re.compile(r"\n\n\*\*Next:\*\* start_line=\d+\Z")
-
-
-def unique_active_result_source(parts: Sequence[ConversationPartData]) -> ConversationPartData:
-    """Recorded replacement/ambiguity is unavailable, never an absent cache alias."""
-    active = [part for part in parts if part.replaced_at is None]
-    if len(active) != 1:
-        raise ValueError("has no unique active source")
-    return active[0]
-
-
-def complete_cached_result_value(part: ConversationPartData) -> tuple[Any, str, str]:
-    """Read the natural value only from an active, completed execution response."""
-    if (
-        part.replaced_at is not None
-        or part.status != "completed"
-        or part.output_data is None
-        or not isinstance(part.call_id, str)
-        or not part.call_id
-        or not isinstance(part.tool_name, str)
-        or not part.tool_name
-    ):
-        raise ValueError("has no active complete source")
-    value = tool_result_from_storage(part.output_data, metadata=part.extra_metadata)
-    if is_client_bounded_preview(value):
-        raise ValueError("was stored truncated; its complete data is unavailable")
-    return value, part.tool_name, part.call_id
-
-
-def historical_artifact_result_is_private(value: Any, part: ConversationPartData) -> bool:
-    """Public readers must retain completed output's server-owned privacy provenance."""
-
-    metadata = part.extra_metadata
-    if ARTIFACT_PRIVATE_RESULT_METADATA_KEY in metadata:
-        if type(metadata[ARTIFACT_PRIVATE_RESULT_METADATA_KEY]) is not bool:
-            raise ValueError("Stored artifact-result privacy provenance must be a boolean")
-        if metadata[ARTIFACT_PRIVATE_RESULT_METADATA_KEY] is True:
-            return True
-    return part.part_type in {"sub_agent_request", "sub_agent_response"} and (
-        withhold_artifact_drafts(value, frozenset(), historical_snapshots=True) != value
-    )
-
-
-def tool_result_artifact_ids(result: Any) -> list[str] | None:
-    """Return the exact reserved artifact IDs, rejecting malformed values."""
-    if not isinstance(result, dict) or "artifact_ids" not in result:
-        return None
-    artifact_ids = result["artifact_ids"]
-    if not isinstance(artifact_ids, list) or not all(
-        isinstance(artifact_id, str) and ARTIFACT_ID_PATTERN.fullmatch(artifact_id) for artifact_id in artifact_ids
-    ):
-        raise ToolResultContractError("artifact_ids must be a list of canonical art_ IDs")
-    return artifact_ids
 
 
 def validate_retrieval_source(retrieval_source: str) -> str:
@@ -360,20 +301,6 @@ def fit_kb_document_result_to_context_window(
         "Start a new conversation or use a model with a larger context window.",
         error_type="ContextBudgetExceeded",
     )
-
-
-def sub_agent_result_for_parent(result: Any) -> Any:
-    """Move server-validated child artifact selections onto the parent result."""
-    if not isinstance(result, str):
-        return result
-
-    prose, selected_artifact_ids = split_artifact_markers(result)
-    if not selected_artifact_ids:
-        return result
-    parent_result: dict[str, Any] = {"artifact_ids": selected_artifact_ids}
-    if prose.strip():
-        parent_result["result"] = prose
-    return parent_result
 
 
 def tool_result_to_json_string(

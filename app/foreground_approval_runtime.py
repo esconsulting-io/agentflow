@@ -30,7 +30,7 @@ from framework.cancellation import (
     OperationCancelled,
     await_with_cancellation,
 )
-from framework.context.tool_context import build_internal_proxy_principal, set_agent_name, set_full_context
+from framework.context.tool_context import build_internal_proxy_principal, set_full_context
 from framework.database.approval_dispatch_queries import foreground_successor_query
 from framework.database.connection import get_async_session, get_database, tenant_context, tenant_session_scope
 from framework.database.errors import DatabaseBusyError
@@ -48,6 +48,7 @@ from framework.execution.runtime_budget_snapshot import require_runtime_budget_c
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
 from framework.execution_contract import (
+    FILLED_ARGUMENTS_KEY,
     build_execution_part_id,
     build_execution_response_part_id,
     execution_status_for_terminal_outcome,
@@ -55,6 +56,7 @@ from framework.execution_contract import (
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalRequest
 from framework.models.executable import Event
+from framework.observability.usage_context import set_agent_name
 from framework.services.access_control_service import require_conversation_access
 from framework.services.agent_chat_runtime import consume_agent_chat_stream, settle_conversation_run
 from framework.services.agent_tool_assignment_service import require_active_agent_tools
@@ -65,7 +67,6 @@ from framework.services.execution_guard import execution_guard
 from framework.services.foreground_approvals import ForegroundApprovalCheckpointData, park_foreground_approval
 from framework.services.foreground_steps import advance_foreground_step
 from framework.streaming.run_event_journal import RunEventJournal, RunReplayExpired
-from framework.tools.argument_locks import FILLED_ARGUMENTS_KEY
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
 from framework.tools.tool import Tool
 from framework.utils.json_types import JsonObject

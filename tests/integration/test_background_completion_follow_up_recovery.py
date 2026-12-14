@@ -316,10 +316,10 @@ async def goal_runtime_catalog(processing_tool_catalog):
 
 async def test_goal_enforcement_runs_under_the_root_turn(completion_intent, goal_runtime_catalog, monkeypatch):
     """Fails if the active goal's contract enforcement runs after the root turn is released."""
-    from framework.budget.context import BudgetContext, BudgetSubject
     from framework.execution.root_turn_authority import current_root_turn
     from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
     from framework.goals.models import GoalCreate
+    from framework.plugins.budget_context import BudgetContext, BudgetSubject
     from framework.services import goal_turn_contract
     from framework.services.goal_service import GoalService
 

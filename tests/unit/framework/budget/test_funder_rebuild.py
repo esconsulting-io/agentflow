@@ -11,7 +11,8 @@ import uuid
 import pytest
 
 from framework.budget import funder_rebuild
-from framework.budget.funder_authority import AuthorityUnavailable, usd_units
+from framework.budget.funder_authority import AuthorityUnavailable
+from framework.utils.usd import usd_units
 
 
 def _fence(**overrides: Any) -> SimpleNamespace:

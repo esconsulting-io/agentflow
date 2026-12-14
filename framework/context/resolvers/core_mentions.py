@@ -18,7 +18,6 @@ from framework.context.entity_resolvers import (
     build_unresolved_ref,
     entity_resolver,
 )
-from framework.context.tool_context import get_agent_id
 from framework.knowledge.kb_document_reader import TOOL_NAME as KB_DOCUMENT_READER_TOOL_NAME
 from framework.knowledge.kb_lookup import resolve_knowledge_base_records
 from framework.knowledge.run_access import readable_run_knowledge_bases
@@ -27,6 +26,7 @@ from framework.mentions.core_providers import FileMentionProvider, KnowledgeBase
 from framework.mentions.defaults import get_builtin_mention_definitions
 from framework.mentions.models import MentionHydrationResult
 from framework.mentions.providers import get_provider, require_mention_provider_available
+from framework.observability.usage_context import get_agent_id
 from framework.security.redaction import redact_text
 
 logger = get_logger()

@@ -13,7 +13,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from framework.plugins.contracts import ScopeRef
 from framework.utils.principal_ref import is_chat_bot_principal
-from framework.utils.validation import trimmed_str_or_none
+from framework.utils.usd import usd_units
+from framework.utils.validation import is_unpadded_str, trimmed_str_or_none
 
 _MONEY_QUANTUM = Decimal("0.00000001")
 
@@ -23,6 +24,30 @@ def _non_empty(value: str, *, field_name: str) -> str:
     if trimmed is None:
         raise ValueError(f"{field_name} must be a non-empty string")
     return trimmed
+
+
+class RunBudget(BaseModel):
+    """The cap a run's provider calls are admitted against, captured on each attempt."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    run_id: str = Field(min_length=1, strict=True)
+    cap_usd: Decimal
+    enforced: bool = Field(default=True, description="Whether reaching the cap refuses the call or only counts it.")
+
+    @field_validator("run_id")
+    @classmethod
+    def exact_run_id(cls, value: str) -> str:
+        if not is_unpadded_str(value):
+            raise ValueError("run_id must be unpadded")
+        return value
+
+    @field_validator("cap_usd")
+    @classmethod
+    def exact_positive_cap(cls, value: Decimal) -> Decimal:
+        if usd_units(value) == 0:
+            raise ValueError("A run cap must be a positive USD amount")
+        return value
 
 
 class BudgetSubject(BaseModel):
@@ -321,6 +346,7 @@ def budget_context_scope(context: BudgetContext | None) -> Iterator[None]:
 
 
 __all__ = [
+    "RunBudget",
     "BudgetContext",
     "BudgetGuardrailIdentity",
     "BudgetGuardrailResolutionStatus",

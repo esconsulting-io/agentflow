@@ -52,9 +52,9 @@ from framework.knowledge.multi_kb_search import _format_search_results
 from framework.models.agent_models import RetrievalResult
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
+from framework.stored_tool_results import tool_result_storage_metadata
 from framework.tools.result_bounding import result_page, truncated_envelope
 from framework.tools.result_serialization import tool_result_to_json_string
-from framework.tools.result_storage import tool_result_storage_metadata
 from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 

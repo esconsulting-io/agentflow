@@ -15,6 +15,7 @@ from sqlalchemy import select
 
 from framework.agent_lab.conversations import AGENT_LAB_METADATA_KEY
 from framework.context.system_context import named_context_block
+from framework.context.usage import LLMUsageContext
 from framework.database.base import ConversationData
 from framework.database.connection import get_database
 from framework.database.migration_models import ConversationPart
@@ -53,7 +54,6 @@ from framework.models.agent_lab_recommendations import (
     agent_lab_proposal_title,
 )
 from framework.models.candidate_config_overrides import CandidateConfigOverrides
-from framework.observability.usage_context import LLMUsageContext
 from framework.prompts.block_registry import prompt_block_registry
 from framework.security.redaction import is_sensitive_key, redact_text, redact_value, truncate_text
 from framework.services.conversation_service import ConversationService

@@ -26,13 +26,13 @@ from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import ArtifactInstance, ArtifactModel
 from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
-from framework.extensions.workflow_events import (
+from framework.models.executable import EventType
+from framework.plugins.workflow_events import (
     WorkflowEventWaitCancellation,
     WorkflowEventWaitHandle,
     WorkflowEventWaitRequest,
     workflow_event_provider_registry,
 )
-from framework.models.executable import EventType
 from framework.services.conversation_service import ConversationService
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool

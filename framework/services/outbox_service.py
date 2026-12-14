@@ -32,6 +32,7 @@ from framework.outbox_contract import (
     HANDLER_RECORD_AGENT_REASONING_SEGMENT,
     HANDLER_RECORD_AGENT_TEXT_SEGMENT,
     HANDLER_RECORD_LLM_REQUEST_SNAPSHOT,
+    TerminalOutboxError,
     protected_outbox_target,
 )
 from framework.security.redaction import redact_text
@@ -58,10 +59,6 @@ class OutboxPostCommit:
 
     callback: Callable[[], Coroutine[Any, Any, None]]
     description: str
-
-
-class TerminalOutboxError(RuntimeError):
-    """A durable intent is permanently invalid and must remain parked for operators."""
 
 
 OutboxHandler = Callable[..., Awaitable[OutboxPostCommit | None]]

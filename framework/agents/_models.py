@@ -14,11 +14,11 @@ from framework.llm.reasoning import ReasoningConfig
 
 if TYPE_CHECKING:
     from framework.agents.tool_executor import ToolExecutor
-    from framework.agents.trace_phases import TracePhase
     from framework.citations.egress import CitationInvocation
     from framework.database.base import ArtifactData
     from framework.execution.runtime_context import RuntimeContext
     from framework.models.executable import Event
+    from framework.models.trace_phases import TracePhase
     from framework.observability.llmobs import LLMObsSpanHandle
     from framework.services.tenant_llm_service import ResolvedTenantModel
 

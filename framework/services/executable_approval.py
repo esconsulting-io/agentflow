@@ -19,11 +19,7 @@ from config.settings import settings
 from framework.artifacts.json_contract import json_values_equal
 from framework.batch import job_claim
 from framework.cancellation import OperationCancelled, await_with_cancellation
-from framework.context.tool_context import (
-    approval_can_reach_approver,
-    get_agent_name,
-    get_user_id,
-)
+from framework.context.tool_context import approval_can_reach_approver, get_user_id
 from framework.database.connection import get_current_tenant
 from framework.exceptions import ToolExecutionError
 from framework.execution.approval_dispatch import ApprovalDispatchParked
@@ -48,6 +44,7 @@ from framework.models.approval_models import (
     ToolApprovalEvidence,
 )
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
+from framework.observability.usage_context import get_agent_name
 from framework.security.redaction import exception_log_data, redact_text, redact_value
 from framework.services.approval_dispatch_waits import prepare_dispatch_approval
 from framework.services.approval_manager import DurableDispatchApproval, get_approval_manager

@@ -41,7 +41,6 @@ from config import environment as envvars
 from config.settings import settings
 from framework.connections.audit import record_connection_lifecycle_event
 from framework.connections.key_provider import EncryptedSecret, get_key_provider
-from framework.connections.manifest import ConnectionProviderSpec, url_is_under_base
 from framework.connections.store import (
     ConnectionRecord,
     OAuthTokenSecret,
@@ -56,7 +55,6 @@ from framework.connections.store import (
 from framework.database.connection import get_database, require_current_tenant
 from framework.integrations import action_completion
 from framework.integrations.failure_ledger import record_integration_success
-from framework.integrations.manifests import CONNECTION_PROVIDERS, IntegrationManifest, get_connection_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.oauth.flow_states import discard_flow_state, load_flow_state, new_flow_state, required
 from framework.oauth.protocol import (
@@ -69,6 +67,8 @@ from framework.oauth.protocol import (
     safe_oauth_error_code,
 )
 from framework.oauth.state import base64url_encode, derive_signing_key, sign_state, verify_state
+from framework.provider_catalog.connections import ConnectionProviderSpec, url_is_under_base
+from framework.provider_catalog.integrations import CONNECTION_PROVIDERS, IntegrationManifest, get_connection_provider
 from framework.security.redaction import redact_text
 from framework.utils import redis_pool
 from framework.utils.datetime_utils import utc_now_aware

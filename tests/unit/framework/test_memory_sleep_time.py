@@ -1143,7 +1143,7 @@ async def test_operation_cap_failure_leaves_checkpoint_unchanged(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_create_agent_path_fetches_user_and_agent_memories(monkeypatch):
-    from framework.context.tool_context import get_agent_id, get_agent_name, set_agent_id, set_agent_name
+    from framework.observability.usage_context import get_agent_id, get_agent_name, set_agent_id, set_agent_name
 
     captured = []
     observed_attribution: list[tuple[str, str | None, str | None]] = []
@@ -1252,7 +1252,7 @@ async def test_user_scope_memory_creation_attributes_to_main_agent(monkeypatch):
     work, so the call must run under the MainAgent attribution binding (name =
     MAIN_AGENT_NAME, id cleared so a name-only row merges via the rollup)."""
     from config.agent_identity import MAIN_AGENT_NAME
-    from framework.context.tool_context import get_agent_id, get_agent_name, set_agent_id, set_agent_name
+    from framework.observability.usage_context import get_agent_id, get_agent_name, set_agent_id, set_agent_name
 
     captured = []
     _patch_sleep_time_runtime(monkeypatch, captured_coros=captured)

@@ -9,15 +9,15 @@ import sqlalchemy as sa
 
 from framework.billing.canonical_json import canonical_json_digest
 from framework.budget.active_policy import get_active_budget_policy_in_session
-from framework.budget.context import BudgetContext
 from framework.budget.effective_policy import resolve_effective_budget_policy
 from framework.budget.funder_admission import AdmissionLimit
 from framework.budget.funder_authority import AuthorityUnavailable, FunderState
 from framework.budget.funder_delivery import SessionFactory, bounded_session, require_tenant
 from framework.budget.funder_runtime import load_runtime_fence, runtime_authority
-from framework.budget.principals import BOT_PRINCIPAL_SQL_PATTERNS, has_individual_budget
 from framework.budget.user_admission import user_caps_in_session
 from framework.budget.user_redis import UserCounter, UserRedisCounter
+from framework.plugins.budget_context import BudgetContext
+from framework.plugins.budget_principals import BOT_PRINCIPAL_SQL_PATTERNS, has_individual_budget
 from framework.utils.principal_ref import PrincipalKind, parse_canonical_principal_id
 from framework.utils.validation import is_exact_str
 

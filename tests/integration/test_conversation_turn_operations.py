@@ -63,7 +63,7 @@ async def test_typed_turn_and_repeated_regeneration_keep_attachment_override_int
         reads.append((file_id, tenant))
         return {"metadata": metadata, "content": {"text": "teal otter", "summary": "Evidence"}}
 
-    monkeypatch.setattr("framework.execution.attachments.get_attachment_content", content)
+    monkeypatch.setattr("framework.vision.user_content.get_attachment_content", content)
     captured = []
     start = agent_chat_execution.start_agent_chat
 

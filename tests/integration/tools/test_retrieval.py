@@ -50,6 +50,7 @@ from framework.agents.conversation_memory import ConversationMemoryManager
 from framework.agents.history_rebuilder import format_tool_response_content
 from framework.agents.standalone_writer import standalone_conversation_writer
 from framework.agents.tool_executor import ToolExecutor
+from framework.artifacts.result_preview import MAX_TOOL_EVENT_CONTENT_CHARS
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.budget.funder_runtime import close_funder_runtime, runtime_authority, start_funder_runtime
 from framework.budget.identity import TenantShardIdentity
@@ -87,7 +88,6 @@ from framework.tools.result_bounding import (
     tool_result_budget_tokens,
 )
 from framework.tools.runtime_context import build_tool_runtime_context
-from framework.tools.tool import MAX_TOOL_EVENT_CONTENT_CHARS
 from framework.tools.tool_manager import ToolManager
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.serialization import safe_json_serialize

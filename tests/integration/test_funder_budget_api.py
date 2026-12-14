@@ -19,9 +19,9 @@ from framework.budget import funder_runtime
 from framework.budget.errors import BudgetLimitReached
 from framework.budget.policy import BudgetPolicyDocument
 from framework.budget.policy_store import ensure_budget_policy_in_session
+from framework.context.usage import LLMUsageContext
 from framework.database.migration_models import BudgetPolicyActive, BudgetPolicyVersion
 from framework.llm.providers import litellm_transport
-from framework.observability.usage_context import LLMUsageContext
 from tests.component.llm.test_litellm_service_core import _local_charge_plan
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.fixtures.provider_prices import captured_chat_price_snapshot

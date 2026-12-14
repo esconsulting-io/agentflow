@@ -20,6 +20,11 @@ import sqlalchemy as sa
 from framework import ToolRuntimeContext
 from framework.agents.hydration_retention import is_active_eviction_stub
 from framework.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY
+from framework.artifacts.result_preview import (
+    get_full_tool_result,
+    is_private_artifact_read_result,
+    private_artifact_read_result,
+)
 from framework.batch.job_identity import SUB_AGENT_ASYNC_JOB_ID_PREFIX, TOOL_ASYNC_JOB_ID_PREFIX, async_job_id
 from framework.citations.authority import search_source_hint
 from framework.citations.handles import citation_handle_ordinal
@@ -45,6 +50,13 @@ from framework.observability.metrics import safe_increment
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.services.sub_agent_messaging_service import owned_background_jobs, require_runtime_scope
+from framework.stored_tool_results import (
+    complete_cached_result_value,
+    historical_artifact_result_is_private,
+    sub_agent_result_for_parent,
+    tool_result_from_storage,
+    unique_active_result_source,
+)
 from framework.tools.result_bounding import (
     STORED_RESULT_MAX_CHARS,
     ResultPathIndex,
@@ -55,19 +67,7 @@ from framework.tools.result_bounding import (
     result_search,
 )
 from framework.tools.result_cache import OUTBOX_READY_WAIT_SECONDS, get_result_cache
-from framework.tools.result_preview import (
-    get_full_tool_result,
-    is_private_artifact_read_result,
-    private_artifact_read_result,
-)
-from framework.tools.result_serialization import (
-    complete_cached_result_value,
-    historical_artifact_result_is_private,
-    model_visible_tool_result,
-    sub_agent_result_for_parent,
-    unique_active_result_source,
-)
-from framework.tools.result_storage import tool_result_from_storage
+from framework.tools.result_serialization import model_visible_tool_result
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

@@ -23,7 +23,7 @@ from framework.services.goal_workflow_primitives import (
     GoalWorkflowPrimitiveType,
     request_goal_workflow_primitive,
 )
-from framework.tools.clean_validation import AppliesWhen, ToolArgumentModel
+from framework.tool_arguments import AppliesWhen, ToolArgumentModel
 from framework.utils.validation import validate_exact_string
 from tools.goals._tool_helpers import _active_goal_context, _json_object, _tool_error
 from tools.workflows.events import load_workflow_event_catalog

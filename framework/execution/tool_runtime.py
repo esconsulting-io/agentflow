@@ -10,7 +10,6 @@ from typing import Any, Mapping
 
 from framework.budget import BudgetContext
 from framework.context.tool_context import (
-    get_agent_id,
     get_auth_principal,
     get_knowledge_base_scope,
     get_tenant_id,
@@ -29,6 +28,7 @@ from framework.execution.runtime_context import (
     ToolRuntimeContext,
 )
 from framework.models.memory_policy import MemoryPolicy
+from framework.observability.usage_context import get_agent_id
 from framework.utils.validation import is_exact_str
 
 

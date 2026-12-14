@@ -12,11 +12,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config.settings import settings
 from framework.attachments.ingestion import download_attachment_bytes, get_attachment_metadata_by_ids
 from framework.database.connection import tenant_context, tenant_write_scope
-from framework.services.outbox_service import (
-    TerminalOutboxError,
-    enqueue_outbox_in_session,
-    register_outbox_handler,
-)
+from framework.outbox_contract import TerminalOutboxError
+from framework.services.outbox_service import enqueue_outbox_in_session, register_outbox_handler
 from framework.services.slack_integration_service import get_slack_integration_service
 from framework.slack.block_kit import markdown_text_block
 from framework.slack.citations import render_slack_citations

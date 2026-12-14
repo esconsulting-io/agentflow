@@ -11,7 +11,6 @@ from framework.agents.conversation_memory import (
     checkpoint_extends_incrementally,
 )
 from framework.agents.memory_checkpoint import MemoryCheckpoint, SummaryRequest
-from framework.agents.trace_phases import TracePhaseRecorder
 from framework.context.system_context import conversation_summary_event
 from framework.llm.memory_config import MemoryConfig
 from framework.llm.message_seq import SEQ_KEY
@@ -20,6 +19,7 @@ from framework.llm.reasoning import (
     background_reasoning_for_model,
 )
 from framework.models.executable import ExecutionContext
+from framework.models.trace_phases import TracePhaseRecorder
 from framework.services.conversation_service import ConversationService
 
 

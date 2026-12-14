@@ -28,7 +28,6 @@ from framework.agents._turn_budget_note import (
 )
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
-from framework.agents.trace_phases import TracePhase, is_trace_phase_event
 from framework.cancellation import OperationCancelled
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.llm.litellm_service import StreamIdleTimeout
@@ -38,6 +37,7 @@ from framework.llm.response_formats import strict_json_schema
 from framework.models.enums import USER_TURN_STARTED_AT_KEY, MessageRole
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.models.memory_policy import MemoryPolicy
+from framework.models.trace_phases import TracePhase, is_trace_phase_event
 from framework.services.llm_request_snapshot_service import _sends_a_window_no_root_rebuild_reproduces
 from tests.fixtures.nonpersistent_agent import no_prompt_block_sources, nonpersistent_agent_admission  # noqa: F401
 from tests.fixtures.turn_steps import ScriptedTurnSteps

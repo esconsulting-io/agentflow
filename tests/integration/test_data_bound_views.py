@@ -889,8 +889,8 @@ async def test_dataset_endpoint_and_validation_survive_result_cache_deletion(dat
     # Revoked, ambiguous, private and incomplete owners cannot be resurrected by
     # either dataset reader, even when a contradictory live cache copy survives.
     from framework.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY
+    from framework.artifacts.result_preview import MAX_TOOL_EVENT_CONTENT_CHARS, bounded_tool_result_to_jsonable
     from framework.services.dataset_service import DatasetUnavailableError, resolve_datasets
-    from framework.tools.tool import MAX_TOOL_EVENT_CONTENT_CHARS, bounded_tool_result_to_jsonable
     from tests.fixtures.conversation_history import insert_historical_conversation_parts
 
     parts = await ConversationService.get_conversation_parts(conversation_id, part_type="tool_response")

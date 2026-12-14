@@ -24,10 +24,11 @@ from sqlalchemy import text
 from framework.agents.agent_factory import AgentFactory
 from framework.artifacts.defaults import artifact_id_for
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.context.tool_context import get_runtime_resources, set_agent_id, set_tools
+from framework.context.tool_context import get_runtime_resources, set_tools
 from framework.database.connection import get_database
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.agent_models import AgentConfig
+from framework.observability.usage_context import set_agent_id
 from framework.prompts.errors import PromptBlockEmpty
 from framework.services.agent_catalog_store import AgentCatalogStore, attach_agent_resource_with_required_tools
 from framework.services.content_catalog_store import ContentCatalogStore

@@ -21,6 +21,7 @@ from framework.billing.provider_dispatch_attempt import cancel_provider_dispatch
 from framework.billing.provider_rate_cards import price_provider_rate_card
 from framework.billing.provider_usage_recording import provider_usage_metadata
 from framework.billing.usage_recording import record_llm_usage_event
+from framework.context.usage import LLMUsageContext
 from framework.database.migration_models import LLMConfigurationModel
 from framework.llm.image_generation import ImageGenerationError, ImageGenerationOptions, ImageModelUnavailableError
 from framework.llm.model_registry import (
@@ -29,7 +30,6 @@ from framework.llm.model_registry import (
     get_model_spec,
     validate_image_generation_model_id,
 )
-from framework.observability.usage_context import LLMUsageContext
 from framework.services.tenant_llm_service import (
     TenantProviderConfigurationSnapshot,
     get_tenant_llm_service,

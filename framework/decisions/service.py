@@ -19,6 +19,7 @@ from framework.billing.provider_dispatch_attempt import (
 from framework.billing.provider_receipts import openrouter_receipt_from_json
 from framework.billing.usage_recording import record_llm_usage_event
 from framework.context.tool_context import get_auth_principal
+from framework.context.usage import LLMUsageContext
 from framework.decisions.models import DecisionItem, DecisionRequest, DecisionResult, validate_answers
 from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
 from framework.llm.litellm_service import admit_llm_request
@@ -27,7 +28,6 @@ from framework.llm.providers.errors import provider_rejection_proves_no_spend
 from framework.llm.providers.openrouter import request_decision
 from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 from framework.logging.enhanced_logger import get_logger
-from framework.observability.usage_context import LLMUsageContext
 from framework.security.redaction import redact_text
 from framework.services.tenant_llm_service import TenantProviderConfigurationSnapshot, get_tenant_llm_service
 from framework.utils.async_tasks import await_cancellation_safe

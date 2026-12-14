@@ -7,8 +7,8 @@ import asyncio
 import pytest
 
 from framework.context.tool_context import current_auth_principal
+from framework.context.usage import get_usage_principal_id, get_usage_principal_type
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.observability.usage_context import get_usage_principal_id, get_usage_principal_type
 from framework.utils.principal_ref import PrincipalRef, parse_canonical_principal_id
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -105,9 +105,9 @@ def test_captured_bot_payer_survives_queue_reload_and_cannot_cross_tenants(provi
     from uuid import uuid4
 
     from framework.billing.attempt_funding import AttemptFundingEvidence
-    from framework.budget.context import budget_context_scope
     from framework.budget.providers import tenant_budget_context
     from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
+    from framework.plugins.budget_context import budget_context_scope
     from framework.slack.identity import slack_bot_identity
     from framework.teams.identity import teams_bot_identity
 

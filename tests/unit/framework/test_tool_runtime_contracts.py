@@ -3,13 +3,15 @@ from types import SimpleNamespace
 
 import pytest
 
+from framework.artifacts import result_preview
+from framework.artifacts.result_preview import MAX_TOOL_EVENT_CONTENT_CHARS, bounded_tool_result_to_jsonable
 from framework.exceptions import MalformedSchemaError, ToolValidationError
 from framework.models.executable import EventType
 from framework.models.tool_data import ToolData
 from framework.tools import tool as tool_module
 from framework.tools.integration_dependencies import ToolIntegrationDependency
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
-from framework.tools.tool import MAX_TOOL_EVENT_CONTENT_CHARS, Tool, bounded_tool_result_to_jsonable
+from framework.tools.tool import Tool
 from framework.tools.tool_service import tool_runtime_from_data
 
 
@@ -316,7 +318,7 @@ def test_bounded_jsonable_short_delta_skips_full_json_dumps(monkeypatch, delta):
     def exploding_json_dumps(*_args, **_kwargs):
         raise AssertionError("json.dumps must not be invoked for sub-cap deltas")
 
-    monkeypatch.setattr(tool_module.json, "dumps", exploding_json_dumps)
+    monkeypatch.setattr(result_preview.json, "dumps", exploding_json_dumps)
 
     assert bounded_tool_result_to_jsonable(delta) == delta
 

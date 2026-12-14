@@ -10,11 +10,11 @@ import pytest
 import sqlalchemy as sa
 
 from app.endpoints import budget
-from framework.budget.context import BudgetContext, BudgetSubject
 from framework.budget.identity import canonical_budget_subject_key
 from framework.budget.policy import BudgetPolicyDocument
 from framework.budget.policy_store import ensure_budget_policy_in_session
 from framework.database.connection import get_database
+from framework.plugins.budget_context import BudgetContext, BudgetSubject
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.api.test_usage_summary import _insert_event
 

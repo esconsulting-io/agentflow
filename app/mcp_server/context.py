@@ -8,8 +8,9 @@ from typing import TYPE_CHECKING, Any
 
 from app.endpoints.request_context import set_resolved_request_tool_context
 from framework.agent_mcp.exposure_service import AgentMcpExposure
-from framework.context.tool_context import set_agent_id, set_agent_name, set_tools
+from framework.context.tool_context import set_tools
 from framework.database.connection import set_current_tenant
+from framework.observability.usage_context import set_agent_id, set_agent_name
 
 if TYPE_CHECKING:
     from framework.agents.agent import Agent

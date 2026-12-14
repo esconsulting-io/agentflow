@@ -2,8 +2,9 @@
 
 from typing import Any
 
+from framework.live_content import TOOL_PROGRESS_CONTENT_TYPE
 from framework.models.executable import Event, EventMetadata, ExecutionContext
-from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE, ToolProgress
+from framework.tools.progress import ToolProgress
 
 
 def _has_declared_progress(tool_obj: Any, *, is_sub_agent: bool) -> bool:

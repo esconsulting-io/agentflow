@@ -35,7 +35,7 @@ from framework.goals.models import (
 )
 from framework.goals.outbound_actions import DEFAULT_GOAL_AUTONOMY, GOAL_AUTONOMY_METADATA_KEY
 from framework.services.goal_service import ActiveGoalConflictError, GoalNotFoundError, GoalService, GoalServiceError
-from framework.tools.clean_validation import AppliesWhen
+from framework.tool_arguments import AppliesWhen
 from framework.utils.validation import is_exact_str
 from tools.goals._tool_helpers import _active_goal_context, _json_object, _runtime_id, _tool_error
 

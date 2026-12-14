@@ -28,23 +28,19 @@ from framework.billing.usage_recording import (
     _resolve_usage_agent_id,
     _resolve_usage_agent_name,
 )
-from framework.budget.context import budget_context_scope
 from framework.budget.providers import tenant_budget_context
-from framework.context.tool_context import (
-    clear_context,
-    current_auth_principal,
-    get_agent_id,
-    get_agent_name,
-    set_agent_id,
-    set_agent_name,
-    set_tenant_context,
-)
+from framework.context.tool_context import clear_context, current_auth_principal, set_tenant_context
+from framework.context.usage import LLMUsageContext
 from framework.observability.usage_context import (
     SYSTEM_USAGE_AGENT_NAME,
-    LLMUsageContext,
+    get_agent_id,
+    get_agent_name,
     main_agent_usage_attribution,
+    set_agent_id,
+    set_agent_name,
     system_usage_attribution,
 )
+from framework.plugins.budget_context import budget_context_scope
 from framework.services import conversation_title_service, tenant_llm_service
 from framework.services.conversation_title_service import ConversationTitleService
 from tests.fixtures.principals import authenticated_principal_fixture

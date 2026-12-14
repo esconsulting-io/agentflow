@@ -16,7 +16,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.artifacts.context_writer import ARTIFACT_ACTION_PART_ID_PREFIX
 from framework.batch.job_store import JobMetadata, create_job
-from framework.budget.context import BudgetContext
 from framework.context.tool_context import get_user_id
 from framework.database.connection import get_current_tenant
 from framework.execution.background_errors import BackgroundTurnDeferred
@@ -27,6 +26,7 @@ from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.goals.models import GoalCheckpoint, GoalSnapshot
 from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 from framework.logging.enhanced_logger import get_logger
+from framework.plugins.budget_context import BudgetContext
 from framework.security.redaction import error_payload_from_exception, redact_text, redact_value
 from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
 from framework.services.goal_follow_up_context import load_goal_follow_up_context

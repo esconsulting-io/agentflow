@@ -48,7 +48,6 @@ from framework.billing.execution_charges import BillableLineItem, ExecutionCharg
 from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt, record_provider_dispatch_unknown
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.budget import funder_runtime
-from framework.budget.context import BudgetSubject
 from framework.budget.errors import BudgetLimitReached, UserBudgetLimitReached
 from framework.budget.funder_delivery import deliver_funder_events
 from framework.budget.funder_policy_changes import deliver_funder_policy_change, prepare_funder_policy_change_in_session
@@ -57,6 +56,7 @@ from framework.budget.run_budget import RunCounter, RunRedisCounter
 from framework.budget.user_redis import UserCounter, UserRedisCounter
 from framework.cancellation import OperationCancelled, await_with_cancellation
 from framework.context.tool_context import current_auth_principal, get_tenant_id
+from framework.context.usage import LLMUsageContext
 from framework.database.base import CONVERSATION_ORIGIN_TYPES
 from framework.database.connection import (
     _tenant_database_registry,
@@ -87,17 +87,17 @@ from framework.evals.improvement import auto_launch_spend, launch_idempotency_ke
 from framework.evals.judge_input import JUDGE_INSTRUCTIONS
 from framework.evals.question_set_persistence import EvaluationQuestionSetInput
 from framework.evals.question_sets import packaged_question_set_page
+from framework.evals.run_models import EvaluationModelConfig
 from framework.evals.run_requests import EvaluationCandidateCreateRequest, EvaluationRunCreateRequest
 from framework.identity.principal import EVALUATION_SERVICE_IDENTITY
 from framework.llm import litellm_service as llm
 from framework.llm.providers import litellm_transport
 from framework.llm.reasoning import ReasoningConfig
-from framework.observability.usage_context import LLMUsageContext
+from framework.plugins.budget_context import BudgetSubject
 from framework.services import evaluation_run_service, outbox_service
 from framework.services.evaluation_run_service import (
     EvaluationCandidateAttemptUpdate,
     EvaluationJudgeAttemptUpdate,
-    EvaluationModelConfig,
     EvaluationQuestionInput,
     EvaluationRunService,
 )

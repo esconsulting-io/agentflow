@@ -40,10 +40,10 @@ from framework.billing.execution_charges import BillableLineItem, ExecutionCharg
 from framework.budget import BudgetContext
 from framework.budget.funder_delivery import fence_from_row
 from framework.context.turn_input import TURN_INPUT_ENRICHMENT_KEY, build_turn_input_artifact
-from framework.context_usage import build_context_usage_snapshot
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, set_current_tenant
 from framework.llm import litellm_service as llm
+from framework.llm.context_snapshot import build_context_usage_snapshot
 from framework.llm.message_seq import SEQ_KEY, strip_seq_keys
 from framework.models.enums import MessageRole
 from framework.models.executable import ExecutionContext
@@ -217,7 +217,7 @@ def test_context_usage_snapshot_drops_stubbed_large_tool_payloads(monkeypatch):
         return len(text)
 
     monkeypatch.setattr("framework.llm.usage_helpers.count_local_tokens", one_token_per_character)
-    monkeypatch.setattr("framework.context_usage.get_model_context_window", lambda _model: 200_000)
+    monkeypatch.setattr("framework.llm.context_snapshot.get_model_context_window", lambda _model: 200_000)
 
     tool_names = ("get_url_context", "retrieval", "get_youtube_transcript")
     history = [_user("gather everything")]
@@ -366,7 +366,7 @@ def test_injected_continuation_does_not_age_hydration():
     """A parent-agent continuation injected mid-task is stamped with the
     internal marker; it must not count as a fresh user turn against the
     sub-agent's own working tool results."""
-    from framework.agents.hydration_retention import INJECTED_CONTINUATION_KEY
+    from framework.models.enums import INJECTED_CONTINUATION_KEY
 
     call_id = "call_inject"
     history = [

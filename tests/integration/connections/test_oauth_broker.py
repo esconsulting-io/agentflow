@@ -28,7 +28,7 @@ from framework.connections.key_provider import ConnectionSecretDecryptionError
 from framework.connections.oauth_broker import ConnectionReauthRequiredError, fresh_connection_secret
 from framework.connections.store import decrypt_connection_secret, get_connection
 from framework.database.connection import get_database, set_current_tenant
-from framework.integrations.manifests import IntegrationManifest
+from framework.provider_catalog.integrations import IntegrationManifest
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.connections import AUTH_HOST, CALLBACK_URL, CLIENT_ID, COMPLETION_URL, FakeProvider
 from tests.fixtures.prerequisites import session_tenant

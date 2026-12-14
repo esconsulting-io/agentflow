@@ -14,9 +14,9 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from framework.agents.agent import _trace_diagnostic_phase_events
-from framework.agents.trace_phases import TracePhase
 from framework.llm import litellm_service as llm
 from framework.models.executable import ExecutionContext
+from framework.models.trace_phases import TracePhase
 from tests.fixtures.llm_clock import fake_llm_clock
 
 SECTION = llm._OPEN_PROVIDER_STREAM_DIAGNOSTIC

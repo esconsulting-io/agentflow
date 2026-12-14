@@ -11,10 +11,10 @@ import pytest
 from framework.artifacts import podcast_audio
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
+from framework.context.usage import LLMUsageContext
 from framework.exceptions import ToolError
 from framework.llm.litellm_service import LLMUsageAccountingError
 from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
-from framework.observability.usage_context import LLMUsageContext
 from framework.services import xai_tts_service
 from tests.fixtures.llm_usage_finalization import capture_dispatch_finalization
 

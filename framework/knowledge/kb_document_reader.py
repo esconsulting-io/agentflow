@@ -19,7 +19,7 @@ from config.settings import settings
 from framework.citations.handles import PageCitation
 from framework.citations.read_pages import cited_read_page
 from framework.content_provenance import UNTRUSTED_REFERENCE, content_trust_header
-from framework.context.tool_context import get_agent_id, get_tenant_id
+from framework.context.tool_context import get_tenant_id
 from framework.exceptions import ToolError
 from framework.knowledge.citation_locator import build_kb_document_locator, parse_kb_document_locator
 from framework.knowledge.document_source import WEB_SOURCE_TYPES, resolve_document_source_type
@@ -34,6 +34,7 @@ from framework.knowledge.source_text import SourceTextReference
 from framework.knowledge.sources.file import extract_file_bytes
 from framework.line_pages import READ_PAGE_CHARS, render_line_page, select_line_page, split_page_lines
 from framework.logging.enhanced_logger import get_logger
+from framework.observability.usage_context import get_agent_id
 from framework.services.s3_service import get_s3_service
 from framework.utils.text_digest import source_text_sha256
 

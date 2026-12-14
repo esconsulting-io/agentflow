@@ -8,10 +8,10 @@ from framework.billing.attempt_price_snapshot import AttemptPriceSnapshot
 from framework.billing.dispatch_admission import arm_provider_dispatch_accounting
 from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
-from framework.budget.context import BudgetContext, BudgetSubject
+from framework.context.usage import LLMUsageContext
 from framework.database.connection import get_async_session
 from framework.llm.providers import litellm_transport
-from framework.observability.usage_context import LLMUsageContext
+from framework.plugins.budget_context import BudgetContext, BudgetSubject
 from tests.fixtures.llm_usage_finalization import capture_dispatch_finalization
 from tests.fixtures.provider_prices import captured_chat_price_snapshot
 

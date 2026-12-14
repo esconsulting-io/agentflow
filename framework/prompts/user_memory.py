@@ -6,13 +6,14 @@ from datetime import UTC, datetime
 import uuid
 
 from framework.context.system_context import escape_context_body
-from framework.context.tool_context import get_agent_id, get_memory_policy, get_user_id
+from framework.context.tool_context import get_memory_policy, get_user_id
 from framework.database.base import MemoryData
 from framework.evals.context import active_prompt_eval_environment, evaluation_prompt_active
 from framework.evals.dispatcher import get_eval_environment_initial_state_value
 from framework.execution.runtime_partition import PersonalScopePartitionRequired, current_personal_scope_partition
 from framework.memory import prompt_memory
 from framework.memory.core_budget import core_memories_within_budget
+from framework.observability.usage_context import get_agent_id
 from framework.prompts.errors import PromptBlockEmpty
 
 USER_MEMORY_OVERFLOW_NOTICE = (

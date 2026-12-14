@@ -9,6 +9,7 @@ from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from framework.budget.errors import BudgetLimitReached, RunBudgetReached
+from framework.context.usage import LLMUsageContext
 from framework.conversation_topics import store
 from framework.conversation_topics.models import Classification, classification_format
 from framework.llm.helper_models import AgentFlowLLMHelper
@@ -27,7 +28,6 @@ from framework.llm.reasoning import (
 from framework.llm.usage_helpers import count_local_tokens
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import MetricsClient
-from framework.observability.usage_context import LLMUsageContext
 from framework.security.redaction import redact_text
 from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.utils.async_tasks import await_cancellation_safe

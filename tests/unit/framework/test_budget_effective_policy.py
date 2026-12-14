@@ -1,10 +1,10 @@
 from decimal import Decimal
 
 from framework.budget.active_policy import ActiveBudgetPolicy
-from framework.budget.context import BudgetContext, BudgetSubject
 from framework.budget.effective_policy import resolve_effective_budget_policy
 from framework.budget.policy import BudgetPolicyDocument
 from framework.budget.policy_store import budget_policy_digest
+from framework.plugins.budget_context import BudgetContext, BudgetSubject
 from framework.plugins.contracts import ScopeRef
 
 

@@ -51,10 +51,10 @@ from framework.integrations.action_completion import (
     bind_integration_action_flow,
 )
 from framework.integrations.attention import list_integration_attention
-from framework.integrations.manifests import CONNECTION_PROVIDERS, connection_provider_display_name
 from framework.logging.enhanced_logger import get_logger
 from framework.oauth.handoff import oauth_callback_failure_page, oauth_handoff_page
 from framework.oauth.protocol import OAuthOriginError, validate_url_in_origin_allowlist
+from framework.provider_catalog.integrations import CONNECTION_PROVIDERS, connection_provider_display_name
 from framework.security.redaction import redact_text
 from framework.tools.tool import Tool
 
