@@ -19,15 +19,15 @@ from framework.agent_tool_requirements import (
 from framework.agents.configuration_service import AgentConfigurationService
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_tools import tenant_tools
-from framework.database.agent_assignment_store import AgentAssignmentStore
-from framework.database.connection import close_database, get_database
-from framework.models.agent_models import AgentConfig
-from framework.services.agent_catalog_store import AgentCatalogStore
-from framework.services.agent_tool_assignment_service import (
+from framework.catalog.agent_tool_assignment_service import (
     AgentToolAuthorityError,
     get_active_agent_tool_assignments,
     require_active_agent_tools,
 )
+from framework.database.agent_assignment_store import AgentAssignmentStore
+from framework.database.connection import close_database, get_database
+from framework.models.agent_models import AgentConfig
+from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.content_catalog_store import ContentCatalogStore
 from framework.tool_catalog import KB_CAPABILITY_TOOL_NAMES
 from tests.fixtures.agent_assignments import update_agent_configuration

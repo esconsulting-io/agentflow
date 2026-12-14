@@ -19,6 +19,10 @@ from app.endpoints.agent_assignment_routes import load_configurable_agent_config
 from app.endpoints.execution_principal import get_execution_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.catalog.agent_catalog_access import AgentResourceNotVisible
+from framework.catalog.evaluation_config_integrity import (
+    EvaluationConfigurationConflict,
+    require_person_editable_configuration,
+)
 from framework.database.connection import get_database
 from framework.error_codes import ErrorCode
 from framework.evals.agent_lab_source_change import AgentLabSourceApplyIntent
@@ -35,10 +39,6 @@ from framework.models.candidate_config_overrides import (
     request_settings,
 )
 from framework.services.agent_lab_source_changes import SourceChangeConflict, source_change_replay
-from framework.services.evaluation_config_integrity import (
-    EvaluationConfigurationConflict,
-    require_person_editable_configuration,
-)
 from framework.services.evaluation_run_service import (
     EvaluationQuestionSetNotFoundError,
     EvaluationRunService,

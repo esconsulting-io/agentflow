@@ -1647,7 +1647,7 @@ async def test_worker_does_not_judge_a_failed_persisted_candidate(monkeypatch, i
 @pytest.mark.parametrize("drift_turn", [1, 2])
 @pytest.mark.parametrize("saved_baseline", [False, True])
 async def test_configuration_drift_stops_dispatch_and_resume_before_paid_calls(monkeypatch, drift_turn, saved_baseline):
-    from framework.services import evaluation_config_integrity
+    from framework.catalog import evaluation_config_integrity
 
     attempt = _candidate_attempt()
     question = _run(attempts=[attempt]).questions[0]

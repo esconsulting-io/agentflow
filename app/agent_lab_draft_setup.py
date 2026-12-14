@@ -7,10 +7,10 @@ from typing import Any
 from app.api_errors import ApiError
 from app.candidate_config import resolve_candidate_overrides, resolve_setup
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.catalog.evaluation_config_integrity import capture_configuration
 from framework.database.proposed_assignments import proposed_setup_scope
 from framework.error_codes import ErrorCode
 from framework.models.candidate_config_overrides import CandidateConfigOverrides, RecordedSetup
-from framework.services.evaluation_config_integrity import capture_configuration
 
 
 async def resolve_draft(

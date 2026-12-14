@@ -8,12 +8,12 @@ from sqlalchemy import func, or_, select, text
 from sqlalchemy.orm import aliased
 
 from framework.agent_lab.conversations import agent_lab_lane_job_id
+from framework.catalog.agent_tool_assignment_service import get_active_agent_tool_counts
 from framework.database.base import ConversationRunStatus
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, AgentSubagents, ConversationPart
 from framework.models.agent_models import AgentConfig
 from framework.security.redaction import redact_text, redact_value
-from framework.services.agent_tool_assignment_service import get_active_agent_tool_counts
 from framework.settings.tenant_config_store import get_agent_display_name_overrides
 from framework.utils.db_session import session_scope
 

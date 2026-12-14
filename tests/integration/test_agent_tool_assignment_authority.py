@@ -13,16 +13,16 @@ from sqlalchemy.exc import IntegrityError
 
 from framework.agent_tool_requirements import sync_agent_tool_requirements
 from framework.bootstrap.tenant_tools import create_tenant_tool_state
+from framework.catalog.agent_tool_assignment_service import (
+    get_active_agent_tool_assignments,
+    get_active_agent_tool_counts,
+)
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import Agent, ToolModel
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.extensions.contributions import extension_contribution_registry
 from framework.services.agent_catalog_store import AgentCatalogStore
-from framework.services.agent_tool_assignment_service import (
-    get_active_agent_tool_assignments,
-    get_active_agent_tool_counts,
-)
 from framework.tool_catalog import BASELINE_TOOL_LABELS
 from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE, USER_ASSIGNMENT_SOURCE
 from framework.tools.customer_toolkit_service import _archive_tool, _restore_tool

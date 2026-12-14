@@ -22,6 +22,12 @@ from framework.catalog.agent_resource_tool_requirements import (
     PrivateToolAssignmentError,
     lock_catalog_resource_assignments,
 )
+from framework.catalog.evaluation_config_integrity import (
+    capture_configuration,
+    person_assignment_config,
+    require_configuration_fingerprint,
+    require_person_editable_configuration,
+)
 from framework.catalog.guardrail_assignments import GuardrailAssignmentStore
 from framework.catalog_scope_policy import can_manage_catalog_owner, can_read_catalog_owner
 from framework.database._agent_catalog_mixin import lock_agent_model_policy_in_session
@@ -73,12 +79,6 @@ from framework.models.proposed_setup import AssignmentChange, unsaved_skill_id
 from framework.prompts.catalog import build_agent_prompt_block_catalog, prompt_block_snapshots
 from framework.services.agent_catalog_store import AgentCatalogStore, attach_agent_resource_with_required_tools
 from framework.services.catalog_audit_service import record_catalog_mutation
-from framework.services.evaluation_config_integrity import (
-    capture_configuration,
-    person_assignment_config,
-    require_configuration_fingerprint,
-    require_person_editable_configuration,
-)
 from framework.services.prompt_config_service import get_prompt_config_service, invalidate_prompt_block_caches
 from framework.skills.draft import SkillDraftContent
 from framework.utils.datetime_utils import utc_now_aware

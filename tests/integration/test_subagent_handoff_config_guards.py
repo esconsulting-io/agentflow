@@ -474,7 +474,7 @@ async def test_evaluated_agent_clone_preserves_behavior_without_mutating_source_
             )
             await session.commit()
         source = await db.get_agent(parent_id)
-        from framework.services.evaluation_config_integrity import configuration_fingerprint
+        from framework.catalog.evaluation_config_integrity import configuration_fingerprint
 
         source_fingerprint = await configuration_fingerprint(parent_id, "clone-test")
         stale_name = f"StaleClone{suffix}"

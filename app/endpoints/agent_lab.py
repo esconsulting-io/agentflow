@@ -130,6 +130,7 @@ from framework.agent_lab.conversations import (
 )
 from framework.agent_lab.tool_behavior import stored_tool_behavior
 from framework.artifacts.json_contract import canonical_json_hash
+from framework.catalog.agent_tool_assignment_service import get_active_agent_tool_counts
 from framework.conversations.system_events import SystemEventStore
 from framework.database.agent_lab_rows import (
     read_lab_message_part,
@@ -178,7 +179,6 @@ from framework.services.agent_lab_source_changes import (
     source_change_replay,
     source_changes_for_session,
 )
-from framework.services.agent_tool_assignment_service import get_active_agent_tool_counts
 from framework.services.conversation_service import ConversationService
 from framework.services.evaluation_run_service import EvaluationRunService
 from framework.tools.tool import Tool

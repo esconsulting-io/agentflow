@@ -17,11 +17,11 @@ from sqlalchemy import text
 
 from app.endpoints.conversation_views import _build_timeline_from_parts
 from framework.bootstrap.tenant_tools import tenant_tools
+from framework.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.conversations import history_rebuilder
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, ToolModel
-from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.conversation_service import ConversationService
 from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE, USER_ASSIGNMENT_SOURCE
 from framework.tools.registry import tool_registry

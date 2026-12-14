@@ -28,6 +28,13 @@ from framework.agents.configuration_service import (
 )
 from framework.catalog.agent_catalog_access import AgentCatalogAccessDenied
 from framework.catalog.agent_resource_tool_requirements import InvalidToolAssignmentsError
+from framework.catalog.agent_tool_assignment_service import (
+    get_active_agent_tool_assignments,
+)
+from framework.catalog.evaluation_config_integrity import (
+    EvaluationConfigurationConflict,
+    require_configuration_fingerprint,
+)
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_database
 from framework.error_codes import ErrorCode
@@ -54,13 +61,6 @@ from framework.services.agent_lab_source_changes import (
     SourceChangeConflict,
     apply_source_change,
     load_source_change_evidence,
-)
-from framework.services.agent_tool_assignment_service import (
-    get_active_agent_tool_assignments,
-)
-from framework.services.evaluation_config_integrity import (
-    EvaluationConfigurationConflict,
-    require_configuration_fingerprint,
 )
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.utils.invariants import present

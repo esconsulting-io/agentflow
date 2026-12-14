@@ -20,6 +20,7 @@ from app.endpoints.eval_request_models import EvaluationRerunRequest
 from app.endpoints.shared import AgentRuntimeOverrides, BaseAgentRequest
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.agent_lab.agent_lab_resource_reads import get_agent_lab_available_resource_ids
+from framework.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.database.connection import get_database
 from framework.database.migration_models import (
     EvaluationCandidateAttempt,
@@ -53,7 +54,6 @@ from framework.models.candidate_config_overrides import (
     recorded_setup,
 )
 from framework.runtime_resources.composition import runtime_resource_catalog
-from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.evaluation_run_service import EvaluationQuestionInput
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.tools.tool_service import ToolService

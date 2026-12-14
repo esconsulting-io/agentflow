@@ -20,6 +20,10 @@ from framework.catalog.agent_relationship_authority_service import (
     ActiveSubAgentRelationship,
     require_active_sub_agent_relationships,
 )
+from framework.catalog.agent_tool_assignment_service import (
+    AgentToolAuthorityError,
+    require_active_agent_tools,
+)
 from framework.context.message_roles import MessageRole
 from framework.context.tool_context import clear_context
 from framework.conversations.history_rebuilder import tool_call_from_request_part
@@ -32,10 +36,6 @@ from framework.models.call_overrides import LLMCallOverrides
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.observability.usage_context import get_agent_id
 from framework.resource_catalog import RuntimeResourceCatalog
-from framework.services.agent_tool_assignment_service import (
-    AgentToolAuthorityError,
-    require_active_agent_tools,
-)
 from framework.services.approval_manager import get_approval_manager
 from framework.tools.tool import Tool
 from framework.utils.kwargs_utils import build_call_id
@@ -1085,7 +1085,7 @@ def _use_real_authority(monkeypatch, *, tool_snapshot=None, relationship_snapsho
     )
     if tool_snapshot is not None:
         monkeypatch.setattr(
-            "framework.services.agent_tool_assignment_service.get_active_agent_tool_assignments",
+            "framework.catalog.agent_tool_assignment_service.get_active_agent_tool_assignments",
             tool_snapshot,
         )
     if relationship_snapshot is not None:

@@ -21,6 +21,7 @@ from app.endpoints.meta import tenant_model_payloads
 from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.agent_lab.agent_lab_resource_reads import get_agent_lab_resource_options
+from framework.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.citations.egress import expand_visible_citation_parts
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
@@ -37,7 +38,6 @@ from framework.models.agent_lab_recommendations import (
     AgentLabFeedback,
 )
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
-from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.conversation_service import ConversationService
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.tools.tool_service import ToolService

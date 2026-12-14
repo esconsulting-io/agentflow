@@ -15,6 +15,7 @@ from app.endpoints.agent_assignment_routes import load_configurable_agent_config
 from app.endpoints.agent_lab_evaluations import LabEvaluationRequest
 from app.endpoints.execution_principal import get_execution_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
+from framework.catalog.evaluation_config_integrity import capture_configuration
 from framework.database.base import ConversationData
 from framework.database.connection import get_database
 from framework.error_codes import ErrorCode
@@ -33,7 +34,6 @@ from framework.evals.run_requests import EvaluationJudgeCreateRequest
 from framework.models.agent_models import AgentConfig
 from framework.models.evaluation_configuration import EvaluationAgentConfiguration
 from framework.services.agent_lab_source_changes import get_source_change
-from framework.services.evaluation_config_integrity import capture_configuration
 from framework.services.evaluation_run_service import EvaluationRunService
 
 router = APIRouter(prefix="/agent-lab/sessions", tags=["Agent Lab evaluations"])

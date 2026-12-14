@@ -18,6 +18,7 @@ from framework.agent_configuration_errors import (
 )
 from framework.agent_tool_requirements import sync_agent_tool_requirements
 from framework.agents.agent_factory import AgentFactory
+from framework.catalog import evaluation_config_integrity
 from framework.catalog.agent_catalog_access import (
     require_agent_catalog_read_access,
     require_agent_resource_visibility,
@@ -28,6 +29,7 @@ from framework.catalog.agent_resource_tool_requirements import (
     lock_catalog_resource_assignments,
     validate_tool_assignment_ids,
 )
+from framework.catalog.evaluation_config_integrity import capture_configuration, require_person_editable_configuration
 from framework.catalog.guardrail_assignments import GuardrailAssignmentStore
 from framework.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
 from framework.database._agent_catalog_mixin import lock_agent_model_policy_in_session
@@ -73,11 +75,9 @@ from framework.prompts.catalog import (
     prompt_block_snapshots,
 )
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
-from framework.services import evaluation_config_integrity
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_lab_source_changes import prepare_guardrails, save_changes
 from framework.services.catalog_audit_service import record_catalog_mutation
-from framework.services.evaluation_config_integrity import capture_configuration, require_person_editable_configuration
 from framework.services.execution_locks import relationship_lock_key
 from framework.services.prompt_config_service import (
     get_prompt_config_service,

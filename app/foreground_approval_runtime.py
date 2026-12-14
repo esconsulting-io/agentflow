@@ -31,6 +31,7 @@ from framework.cancellation import (
     OperationCancelled,
     await_with_cancellation,
 )
+from framework.catalog.agent_tool_assignment_service import require_active_agent_tools
 from framework.context.tool_context import build_internal_proxy_principal, set_full_context
 from framework.database.approval_dispatch_queries import foreground_successor_query
 from framework.database.connection import get_async_session, get_database, tenant_context, tenant_session_scope
@@ -61,7 +62,6 @@ from framework.observability.enhanced_logger import get_logger
 from framework.observability.usage_context import set_agent_name
 from framework.services.access_control_service import require_conversation_access
 from framework.services.agent_chat_runtime import consume_agent_chat_stream, settle_conversation_run
-from framework.services.agent_tool_assignment_service import require_active_agent_tools
 from framework.services.approval_dispatch_waits import approval_policy_for_dispatch
 from framework.services.approval_manager import ensure_dispatch_approval_card
 from framework.services.conversation_service import ConversationService

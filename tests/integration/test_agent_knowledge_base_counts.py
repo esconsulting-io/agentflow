@@ -238,9 +238,9 @@ async def test_archived_knowledge_base_link_is_hidden_and_reassigning_restores_t
     """Fails when a knowledge base link removed through the catalog (which sets ``archived_at``) still reaches a
     reader, including the agent's KB search scope, when assigning the knowledge base again does not restore the same
     row, or when the legacy ``is_active`` stops following ``archived_at`` (CQ-093)."""
+    from framework.catalog.evaluation_config_integrity import configuration_fingerprint
     from framework.knowledge.catalog import list_knowledge_bases
     from framework.knowledge.kb_lookup import list_agent_knowledge_base_records
-    from framework.services.evaluation_config_integrity import configuration_fingerprint
 
     owned = owned_count_kb
     db = await get_database()

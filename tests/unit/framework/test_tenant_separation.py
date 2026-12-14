@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 
 from framework.bootstrap.tenant_tools import create_tenant_tool_state
-from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
+from framework.catalog.agent_tool_assignment_service import ActiveAgentToolAssignments
 from framework.tools.tenant_registry import TenantToolRegistry
 
 # ---------------------------------------------------------------------------

@@ -18,6 +18,7 @@ from framework.agents.configuration_service import AgentConfigurationService
 from framework.batch import job_store
 from framework.batch.job_store import mark_completed, mark_processing
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.database.connection import get_database
 from framework.database.migration_models import Conversation, ToolModel
 from framework.evals.context import EvalChatContext
@@ -26,7 +27,6 @@ from framework.evals.question_set_persistence import EvaluationQuestionSetInput
 from framework.llm.tenant_resolution import resolve_tenant_model
 from framework.prompts.block_registry import prompt_block_registry
 from framework.services.agent_lab_source_changes import load_source_change_evidence
-from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.evaluation_run_service import EvaluationQuestionInput, EvaluationRunService
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.tools.tool_service import ToolService

@@ -415,9 +415,9 @@ async def test_card_adds_uncatalogued_oauth_server_before_connecting_without_res
 async def test_initial_import_convergence_and_tool_execution_share_lock_order(owned_tenant, monkeypatch):
     import asyncio
 
+    from framework.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
     import framework.database.catalog_locks as locks_module
     from framework.mcp import service as service_module
-    from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
     import framework.services.execution_guard as guard_module
 
     await _seed_tools()

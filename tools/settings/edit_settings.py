@@ -27,6 +27,7 @@ from framework.catalog.agent_resource_tool_requirements import (
     PrivateToolAssignmentError,
     lock_catalog_resource_assignments,
 )
+from framework.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.chat_background_css import CHAT_BACKGROUND_CSS_FORMAT
 from framework.content_sources.registry import extension_registry
 from framework.context.tool_context import get_auth_principal, get_is_tenant_admin
@@ -62,7 +63,6 @@ from framework.prompts.catalog import project_prompt_block_ids
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
 from framework.security.redaction import redact_text
 from framework.services.agent_catalog_store import AgentCatalogStore
-from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.prompt_config_service import (
     PromptConfigRevisionConflict,
     get_prompt_config_service,

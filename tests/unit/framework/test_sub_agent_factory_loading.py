@@ -15,6 +15,7 @@ from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent
 from framework.bootstrap.tenant_tools import tenant_tools
 from framework.catalog.agent_relationship_authority_service import get_active_sub_agent_relationships
+from framework.catalog.agent_tool_assignment_service import ActiveAgentToolAssignments
 from framework.decorators.sub_agent import sub_agent
 from framework.integrations.availability import (
     clear_integration_availability_resolvers,
@@ -22,7 +23,6 @@ from framework.integrations.availability import (
 )
 from framework.models.agent_models import AgentConfig
 from framework.provider_catalog.availability_types import IntegrationAvailability
-from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
 
 
 @pytest.fixture(autouse=True)

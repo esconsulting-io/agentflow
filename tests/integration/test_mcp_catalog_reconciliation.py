@@ -512,16 +512,16 @@ async def test_background_access_refresh_preserves_authority_without_remote_io_a
     from unittest.mock import ANY, AsyncMock
 
     from framework.agents.agent import Agent as RuntimeAgent
+    from framework.catalog.agent_tool_assignment_service import (
+        AgentToolAuthorityError,
+        get_active_agent_tool_assignments,
+        require_active_agent_tools,
+    )
     from framework.context.tool_context import clear_context
     from framework.database.migration_models import Agent, AgentTools, ToolModel
     from framework.integrations.mcp_projection_refresh import refresh_projection_candidates
     from framework.mcp_contract import parse_mcp_tool_configuration
     from framework.models.executable import ExecutionContext
-    from framework.services.agent_tool_assignment_service import (
-        AgentToolAuthorityError,
-        get_active_agent_tool_assignments,
-        require_active_agent_tools,
-    )
     from framework.tools.mcp_runtime import McpTool
     from framework.tools.runtime_context import build_tool_runtime_context
     from framework.utils.encryption import get_encryption_service

@@ -13,6 +13,12 @@ from framework.catalog.agent_relationship_authority_service import (
     ActiveSubAgentRelationship,
     sub_agent_relationships_from_rows,
 )
+from framework.catalog.agent_tool_assignment_service import (
+    ActiveAgentToolAssignments,
+    ActiveAgentToolCatalog,
+    _load_active_agent_tool_rows,
+    agent_tool_catalog_from_rows,
+)
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.agent_mapping import agent_model_to_config
 from framework.database.connection import get_current_tenant
@@ -20,12 +26,6 @@ from framework.database.migration_models import Agent as AgentRow, AgentSubagent
 from framework.database.proposed_assignments import proposed_setup_sha256
 from framework.models.agent_models import AgentConfig
 from framework.models.tool_data import ToolData
-from framework.services.agent_tool_assignment_service import (
-    ActiveAgentToolAssignments,
-    ActiveAgentToolCatalog,
-    _load_active_agent_tool_rows,
-    agent_tool_catalog_from_rows,
-)
 from framework.utils.db_session import session_scope
 from framework.utils.loop_local import LoopLocal
 from framework.utils.shared_read import SharedRead

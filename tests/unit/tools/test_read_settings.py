@@ -9,11 +9,11 @@ import pytest
 
 from agents.tool_defaults import SYSTEM_AGENT_TOOL_DEFAULTS
 from config.agent_identity import MAIN_AGENT_NAME
+from framework.catalog.agent_tool_assignment_service import ActiveAgentToolAssignments
 from framework.context.tool_context import clear_context, set_auth_principal, set_knowledge_bases
 from framework.exceptions import ToolError, ToolValidationError
 from framework.models.agent_models import AgentConfig
 from framework.models.settings_patch import SETTINGS_SECTION_MODELS
-from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
 from framework.settings.reader import DEFAULT_SETTINGS
 from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id

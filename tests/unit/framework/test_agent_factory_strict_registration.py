@@ -13,9 +13,9 @@ import pytest
 from framework.agents.agent import Agent
 from framework.agents.agent_build_snapshot import AgentBuildSnapshot
 from framework.agents.agent_factory import AgentFactory
+from framework.catalog.agent_tool_assignment_service import ActiveAgentToolAssignments
 from framework.models.agent_models import AgentConfig
 from framework.models.tool_data import ToolData
-from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
 from framework.tools.tool import Tool
 from framework.tools.tool_manager import ToolManager
 from framework.tools.tool_service import tool_runtime_from_data
@@ -24,7 +24,7 @@ from framework.tools.tool_service import tool_runtime_from_data
 @pytest.fixture(autouse=True)
 def _execution_catalog(monkeypatch):
     async def snapshot(db, root_id, **_kwargs):
-        from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
+        from framework.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
 
         config = await db.get_agent(root_id)
         assignments = await get_active_agent_tool_assignments(db, [root_id]) if isinstance(config, AgentConfig) else {}
@@ -224,7 +224,7 @@ async def test_create_from_db_keeps_disabled_capability_out_of_tool_manager(monk
             AsyncMock(return_value=mock_db),
         )
         monkeypatch.setattr(
-            "framework.services.agent_tool_assignment_service.get_active_agent_tool_assignments",
+            "framework.catalog.agent_tool_assignment_service.get_active_agent_tool_assignments",
             AsyncMock(
                 return_value={
                     "agent_123": ActiveAgentToolAssignments(
@@ -429,7 +429,7 @@ async def test_create_from_db_registers_new_customer_tool_from_tenant_registry(m
             AsyncMock(return_value=mock_db),
         )
         monkeypatch.setattr(
-            "framework.services.agent_tool_assignment_service.get_active_agent_tool_assignments",
+            "framework.catalog.agent_tool_assignment_service.get_active_agent_tool_assignments",
             AsyncMock(
                 return_value={
                     "agent_123": ActiveAgentToolAssignments(

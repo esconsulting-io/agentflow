@@ -31,6 +31,11 @@ from framework.catalog.agent_relationship_authority_service import (
     get_active_sub_agent_child_ids,
     get_active_sub_agent_relationships,
 )
+from framework.catalog.agent_tool_assignment_service import (
+    ActiveAgentToolAssignments,
+    active_tool_authority,
+    get_active_agent_tool_assignments,
+)
 from framework.catalog_exposure import exposed_tool_name_count
 from framework.context.tool_context import ensure_request_cache
 from framework.database.connection import get_database, require_resolved_tenant_name
@@ -41,11 +46,6 @@ from framework.observability.enhanced_logger import get_logger
 from framework.observability.tracing import start_span
 from framework.security.redaction import exception_log_data
 from framework.services.agent_catalog_store import AgentCatalogStore
-from framework.services.agent_tool_assignment_service import (
-    ActiveAgentToolAssignments,
-    active_tool_authority,
-    get_active_agent_tool_assignments,
-)
 from framework.utils.async_tasks import bounded_gather
 from framework.utils.db_session import session_scope
 from framework.utils.validation import is_exact_str

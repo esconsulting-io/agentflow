@@ -10,6 +10,7 @@ from app.endpoints import agent_lab_post_promotion, eval_run_responses, evals
 from app.endpoints.eval_run_again import run_again_questions
 from framework.agents.configuration_service import AgentConfigurationService
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.catalog.evaluation_config_integrity import capture_configuration, configuration_fingerprint
 from framework.database.connection import get_database
 from framework.evals.datasets import EvaluationQuestionInput
 from framework.evals.evaluation_lab import AgentLabPromotionEvidence, EvaluationLabRunLink
@@ -18,7 +19,6 @@ from framework.evals.regression import ProductRunReceipt, product_scoring_receip
 from framework.evals.run_models import EvaluationModelConfig
 from framework.evals.trials import trial_summary
 from framework.llm.reasoning import ReasoningConfig
-from framework.services.evaluation_config_integrity import capture_configuration, configuration_fingerprint
 from framework.services.evaluation_run_service import EvaluationRunService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.test_agent_lab_post_promotion import score_run

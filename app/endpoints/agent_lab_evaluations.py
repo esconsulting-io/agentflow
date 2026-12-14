@@ -20,6 +20,7 @@ from app.endpoints.agent_assignment_routes import load_configurable_agent_config
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.shared import AgentRuntimeOverrides
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
+from framework.catalog.evaluation_config_integrity import configuration_fingerprint, require_configuration_fingerprint
 from framework.database.base import AGENT_TEXT_PART_TYPE, is_user_visible_part
 from framework.database.connection import get_database
 from framework.error_codes import ErrorCode
@@ -34,7 +35,6 @@ from framework.models.candidate_config_overrides import (
 )
 from framework.models.evaluation_configuration import EvaluationAgentConfiguration
 from framework.services.conversation_service import ConversationService
-from framework.services.evaluation_config_integrity import configuration_fingerprint, require_configuration_fingerprint
 from framework.services.evaluation_run_service import EvaluationRunService
 from framework.utils.invariants import present
 

@@ -665,7 +665,7 @@ async def test_archived_sub_agent_link_is_hidden_and_reassigning_restores_the_ro
     from framework.agents.agent_build_snapshot import load_agent_build_snapshot
     from framework.agents.configuration_service import AgentConfigurationService
     from framework.catalog.agent_relationship_authority_service import get_active_sub_agent_child_ids
-    from framework.services.evaluation_config_integrity import configuration_fingerprint
+    from framework.catalog.evaluation_config_integrity import configuration_fingerprint
 
     db = await get_database()
     parent, child = str(uuid4()), str(uuid4())

@@ -93,6 +93,7 @@ from framework.budget.provider_dispatch_attempt import (
     observe_provider_dispatch_attempts,
     provider_charge_outstanding,
 )
+from framework.catalog.evaluation_config_integrity import require_configuration_fingerprint
 from framework.context.tool_context import clear_context
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE, is_user_visible_part
 from framework.database.connection import get_async_session
@@ -164,7 +165,6 @@ from framework.services.access_control_service import ConversationAccessDenied
 from framework.services.artifact_service import ArtifactService
 from framework.services.catalog_draft_service import CatalogDraftError
 from framework.services.conversation_service import ConversationService
-from framework.services.evaluation_config_integrity import require_configuration_fingerprint
 from framework.services.evaluation_run_service import (
     EvaluationCandidateAttemptUpdate,
     EvaluationJudgeAttemptUpdate,

@@ -19,6 +19,7 @@ from sqlalchemy import text
 
 from app.asgi import app
 from framework.bootstrap.tenant_tools import create_tenant_tool_state
+from framework.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.integrations import availability as integration_availability
 from framework.llm.model_registry import (
@@ -30,7 +31,6 @@ from framework.llm.reasoning import background_reasoning_for_model
 from framework.llm.tenant_resolution import chat_model_waterfall, resolve_tenant_model
 from framework.models.agent_models import AgentConfig
 from framework.services.agent_catalog_store import AgentCatalogStore
-from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.tenant_llm_service import TenantLLMService, get_tenant_llm_service
 from tests.fixtures.argument_lock_probes import argument_lock_probes  # noqa: F401 - registers the probe tools
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id

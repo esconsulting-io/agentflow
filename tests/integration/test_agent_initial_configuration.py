@@ -5,8 +5,8 @@ from uuid import uuid4
 import pytest
 
 from framework.agents.configuration_service import AgentConfigurationService
+from framework.catalog.evaluation_config_integrity import capture_configuration
 from framework.database.connection import get_database
-from framework.services.evaluation_config_integrity import capture_configuration
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

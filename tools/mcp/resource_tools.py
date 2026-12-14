@@ -6,13 +6,13 @@ from typing import Annotated, Any
 
 from pydantic import Field
 
+from framework.catalog.agent_tool_assignment_service import AgentToolAuthorityError
 from framework.context.tool_context import get_auth_principal
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.mcp.client import McpResourceListKind, McpResourcePage, validate_mcp_resource_uri
 from framework.mcp.server_assignment import load_assigned_mcp_server
-from framework.services.agent_tool_assignment_service import AgentToolAuthorityError
 from framework.services.execution_guard import execution_guard
 from framework.tools.content_trust import UNTRUSTED_EXTERNAL
 from framework.tools.mcp_runtime import (

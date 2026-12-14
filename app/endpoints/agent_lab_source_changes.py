@@ -14,6 +14,7 @@ from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.principal_guards import require_user_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.agent_configuration_errors import AgentConfigurationConflict
+from framework.catalog.evaluation_config_integrity import EvaluationConfigurationConflict, capture_configuration
 from framework.error_codes import ErrorCode
 from framework.evals.agent_lab_source_change import (
     AgentLabSourceChangeReceipt,
@@ -27,7 +28,6 @@ from framework.services.agent_lab_source_changes import (
     rollback_source_change,
     source_change_receipt,
 )
-from framework.services.evaluation_config_integrity import EvaluationConfigurationConflict, capture_configuration
 
 router = APIRouter(prefix="/agents", tags=["Agent Lab source changes"])
 CurrentUser = Annotated[AuthenticatedPrincipal, Depends(get_current_principal)]

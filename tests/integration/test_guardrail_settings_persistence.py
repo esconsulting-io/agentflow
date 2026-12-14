@@ -483,7 +483,7 @@ async def test_archived_guardrail_instance_is_hidden_and_reassigning_restores_th
     """Fails when a guardrail instance removed from an agent (which sets ``archived_at``) still reaches a reader,
     including the runtime instance list the execution plan is built from, when assigning the guardrail again does not
     restore the same row and instance, or when the legacy ``is_active`` stops following ``archived_at`` (CQ-093)."""
-    from framework.services.evaluation_config_integrity import configuration_fingerprint
+    from framework.catalog.evaluation_config_integrity import configuration_fingerprint
 
     async with disposable_guardrail_tenant("instance-archive") as (_tenant, db), legacy_lifecycle_schema(db):
         agent_id = (await db.upsert_agent({"name": f"Guardrail Archive {uuid.uuid4().hex}"})).id

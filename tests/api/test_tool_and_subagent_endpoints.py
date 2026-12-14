@@ -1974,7 +1974,7 @@ async def test_tool_run_aggregated_events_returns_events_key(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("runtime_visibility", ["always", "direct_only"])
 async def test_tool_run_rejects_tool_disabled_after_cached_lookup(test_registry, monkeypatch, runtime_visibility):
-    from framework.services.agent_tool_assignment_service import AgentToolAuthorityError
+    from framework.catalog.agent_tool_assignment_service import AgentToolAuthorityError
     from framework.tools.tool import Tool
 
     ran = False
@@ -2418,7 +2418,7 @@ async def test_tool_run_direct_fails_closed_when_tool_missing_from_fingerprint_s
     always fingerprint every hydrated tool, so a missing entry means the runtime is
     stale relative to its construction snapshot — the policy comparison must run
     against an empty expected map (mismatch -> 409), never be skipped via None."""
-    from framework.services.agent_tool_assignment_service import (
+    from framework.catalog.agent_tool_assignment_service import (
         ActiveAgentToolAssignments,
         require_active_agent_tools,
     )
@@ -2448,7 +2448,7 @@ async def test_tool_run_direct_fails_closed_when_tool_missing_from_fingerprint_s
         )
     }
     monkeypatch.setattr(
-        "framework.services.agent_tool_assignment_service.get_active_agent_tool_assignments",
+        "framework.catalog.agent_tool_assignment_service.get_active_agent_tool_assignments",
         AsyncMock(return_value=live),
     )
 
@@ -3043,9 +3043,9 @@ async def test_tool_run_direct_blocks_tool_disabled_during_approval_wait(test_re
     """A tool disabled mid-approval-wait must not execute after approval: the
     on_approved recheck raises the authority error through the tool-error path."""
     from framework.approval_config import ApprovalConfig
+    from framework.catalog.agent_tool_assignment_service import AgentToolAuthorityError
     from framework.models.approval_models import ApprovalResponse, ApprovalStatus
     from framework.services import executable_approval as approval_module
-    from framework.services.agent_tool_assignment_service import AgentToolAuthorityError
     from framework.tools.tool import Tool
 
     class _FakeApprovalManager:

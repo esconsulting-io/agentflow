@@ -165,7 +165,7 @@ import asyncio
 from framework.agents.agent_factory import AgentFactory
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import close_database, get_database, tenant_context
-from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
+from framework.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.tool_catalog import BASELINE_TOOL_LABELS
 
 async def run():

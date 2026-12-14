@@ -34,6 +34,7 @@ from framework.batch.job_store import (
     find_job_by_idempotency_key,
     mark_failed_in_session,
 )
+from framework.catalog.evaluation_config_integrity import resolve_run_agent_configuration
 from framework.database._sqlstate import constraint_name
 from framework.database.connection import get_database, resolved_tenant_name
 from framework.database.conversation_spend import conversation_spend_select
@@ -99,7 +100,6 @@ from framework.identity.principal import AuthenticatedPrincipal
 from framework.job_admission import JobMetadata
 from framework.llm.reasoning import ReasoningConfig
 from framework.plugins.budget_context import RunBudget
-from framework.services.evaluation_config_integrity import resolve_run_agent_configuration
 from framework.services.evaluation_dataset_sources import (
     DatasetQuestionSource,
     DatasetSourceChanged,

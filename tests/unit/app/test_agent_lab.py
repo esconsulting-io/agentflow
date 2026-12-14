@@ -51,6 +51,7 @@ from framework.agent_lab.conversations import (
     is_agent_lab_candidate_conversation,
     is_agent_lab_session_conversation,
 )
+from framework.catalog.agent_tool_assignment_service import ActiveAgentToolAssignments
 from framework.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
     ConversationData,
@@ -64,7 +65,6 @@ from framework.models.agent_models import AgentConfig
 from framework.models.candidate_config_overrides import CandidateConfigOverrides
 from framework.models.system_prompt_provenance import SystemPromptUse
 from framework.models.tool_data import ToolData
-from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
 from tests.fixtures.agent_lab_session_store import serve_agent_lab_sessions
 from tests.fixtures.principals import authenticated_principal_fixture
 

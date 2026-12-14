@@ -45,6 +45,7 @@ from framework.batch import job_store
 from framework.batch.job_store import mark_completed, mark_processing
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.catalog.evaluation_config_integrity import capture_configuration
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_async_session, get_database, tenant_context
 from framework.database.migration_models import (
@@ -70,7 +71,6 @@ from framework.request_capture import _redacted_canonical_bytes, _sha256
 from framework.services import executable_approval
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.approval_manager import get_approval_manager
-from framework.services.evaluation_config_integrity import capture_configuration
 from framework.services.evaluation_run_service import EvaluationRunService
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.tools.content_trust import UNTRUSTED_WEB

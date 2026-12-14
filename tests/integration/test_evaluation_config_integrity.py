@@ -12,6 +12,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import delete, event, text
 
+from framework.catalog import evaluation_config_integrity as integrity
 from framework.database.connection import get_database, parse_database_url
 from framework.database.migration_models import (
     Agent,
@@ -29,7 +30,6 @@ from framework.database.migration_models import (
     ToolModel,
 )
 from framework.database.postgresql import PostgreSQLDatabase
-from framework.services import evaluation_config_integrity as integrity
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 

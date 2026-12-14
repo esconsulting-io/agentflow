@@ -17,16 +17,16 @@ from framework.agent_lab.conversations import (
 )
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent as SubAgentBase
+from framework.catalog.evaluation_config_integrity import (
+    EvaluationConfigurationConflict,
+    configuration_fingerprint,
+    require_configuration_fingerprint,
+)
 from framework.database.base import AGENT_LAB_ORIGIN_TYPE, ConversationData
 from framework.error_codes import ErrorCode
 from framework.evals.evaluation_lab import EvaluationLabSource
 from framework.models.candidate_config_overrides import CandidateConfigOverrides, RecordedSetup
 from framework.services.conversation_service import ConversationService
-from framework.services.evaluation_config_integrity import (
-    EvaluationConfigurationConflict,
-    configuration_fingerprint,
-    require_configuration_fingerprint,
-)
 from framework.utils.invariants import present
 from framework.utils.json_types import JsonObject
 

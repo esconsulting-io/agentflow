@@ -539,7 +539,7 @@ async def _saved_tool_rows(agent_id: str) -> list[str]:
 async def test_an_edit_cannot_put_another_creators_private_tool_on_the_agent(edit_settings_tenant: Tenant) -> None:
     """Fails when the approved edit saves, or fails with anything but a refusal naming the tool, for a private tool
     whose creator did not create the agent."""
-    from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
+    from framework.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
     from framework.tools.tool_service import ToolService
 
     async with tenant_context(edit_settings_tenant.name):

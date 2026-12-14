@@ -10,6 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from framework import ToolRuntimeContext, tool
 from framework.agent_catalog.access import agent_is_accessible
+from framework.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.context.tool_context import get_auth_principal, get_is_tenant_admin
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_database
@@ -20,7 +21,6 @@ from framework.knowledge.knowledge_base_assignments import (
 )
 from framework.knowledge.knowledge_base_scope_service import runtime_visible_knowledge_base_scope
 from framework.models.settings_patch import SETTINGS_SECTION_MODELS
-from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.services.settings_service import get_settings_service
 from framework.settings.reader import SettingsDocument

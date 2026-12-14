@@ -241,10 +241,10 @@ async def test_lab_promotion_preserves_source_owned_prompts_and_runtime_resource
     """Manual and evaluated promotion retain private prompts and active hidden assignments without reviving others."""
     from sqlalchemy import select, update
 
+    from framework.catalog.evaluation_config_integrity import configuration_fingerprint
     from framework.database.migration_models import PromptBlock, PromptConfig, TenantConfigModel
     from framework.extensions import register_catalog_exposure_policy
     from framework.extensions.contributions import extension_contribution_registry
-    from framework.services.evaluation_config_integrity import configuration_fingerprint
     from framework.services.tenant_llm_service import get_tenant_llm_service
     from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 

@@ -28,8 +28,8 @@ import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
 from framework.bootstrap.tenant_tools import tenant_tools
+from framework.catalog.agent_tool_assignment_service import ActiveAgentToolAssignments
 from framework.models.agent_models import AgentConfig
-from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
 
 
 @pytest.fixture(autouse=True)

@@ -27,6 +27,7 @@ from app.endpoints import (
 )
 from framework.agents.configuration_service import AgentConfigurationService
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.catalog.evaluation_config_integrity import capture_configuration, configuration_fingerprint
 from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.database.connection import get_database
 from framework.database.migration_models import AgentLabSourceChange, Base, ConversationPart
@@ -37,7 +38,6 @@ from framework.evals.run_models import EvaluationModelConfig
 from framework.llm.reasoning import ReasoningConfig
 from framework.models.candidate_config_overrides import CandidateConfigOverrides
 from framework.services import agent_lab_source_changes as source_changes
-from framework.services.evaluation_config_integrity import capture_configuration, configuration_fingerprint
 from framework.services.evaluation_run_service import EvaluationRunService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.test_agent_lab_post_promotion import score_run

@@ -14,9 +14,9 @@ import pytest
 import sqlalchemy as sa
 
 from app.endpoints.shared import AgentRuntimeOverrides
+from framework.catalog import evaluation_config_integrity as integrity
 from framework.database.migration_models import Agent, EvaluationCandidateAttempt, EvaluationQuestion, EvaluationRun
 from framework.models.agent_lab_recommendations import AgentLabStoredProposal
-from framework.services import evaluation_config_integrity as integrity
 from migrations import model_retirement_v2
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
 from tests.fixtures.principals import canonical_test_user_id

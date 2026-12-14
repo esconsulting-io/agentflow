@@ -13,6 +13,7 @@ from app import agent_lab_sessions
 from app.agent_lab.agent_lab_reads import get_agent_lab_run_states, list_available_agent_lab_agent_ids
 from app.endpoints import agent_lab, agent_lab_session_state
 from framework.bootstrap.tenant_tools import tenant_tools
+from framework.catalog.agent_tool_assignment_service import get_active_agent_tool_counts
 from framework.conversations.system_events import SystemEventStore
 from framework.database.connection import get_database
 from framework.database.migration_models import (
@@ -24,7 +25,6 @@ from framework.database.migration_models import (
     ConversationRun,
     ToolModel,
 )
-from framework.services.agent_tool_assignment_service import get_active_agent_tool_counts
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 from tests.fixtures.query_budget import measure_queries
 
