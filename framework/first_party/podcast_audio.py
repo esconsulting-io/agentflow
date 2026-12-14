@@ -21,15 +21,15 @@ from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.context.usage import LLMUsageContext
 from framework.database.base import ArtifactData
 from framework.exceptions import ToolError
-from framework.logging.enhanced_logger import get_logger
-from framework.observability.usage_context import get_agent_id
-from framework.security.redaction import redact_text
-from framework.services.artifact_service import ArtifactService
-from framework.services.xai_tts_service import (
+from framework.first_party.xai_tts_service import (
     XAITTSExecutionPlan,
     resolve_xai_tts_execution_plan,
     synthesize_xai_tts_segment,
 )
+from framework.logging.enhanced_logger import get_logger
+from framework.observability.usage_context import get_agent_id
+from framework.security.redaction import redact_text
+from framework.services.artifact_service import ArtifactService
 from framework.utils.http_client import create_http_client
 
 

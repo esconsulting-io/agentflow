@@ -11,10 +11,9 @@ import pytest
 from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
 from framework.context.usage import LLMUsageContext
 from framework.exceptions import ToolError
-from framework.first_party import podcast_audio
+from framework.first_party import podcast_audio, xai_tts_service
 from framework.llm.litellm_service import LLMUsageAccountingError
 from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
-from framework.services import xai_tts_service
 from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
 from tests.fixtures.llm_usage_finalization import capture_dispatch_finalization
 

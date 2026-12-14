@@ -65,7 +65,7 @@ _PAID_EXITS = (
     ),
     _PaidExit(
         "xAI TTS segment",
-        "framework/services/xai_tts_service.py",
+        "framework/first_party/xai_tts_service.py",
         "synthesize_xai_tts_segment",
         "client.post",
         "arm_provider_dispatch_accounting",
@@ -113,7 +113,7 @@ _RAW_PAID_TRANSPORT_OWNERS = {
         {"_dispatch_embedding": 1}
     ),
     ("framework/knowledge/rerankers/litellm_reranker.py", "send_rerank"): Counter({"rerank": 1}),
-    ("framework/services/xai_tts_service.py", "client.post"): Counter(
+    ("framework/first_party/xai_tts_service.py", "client.post"): Counter(
         {"synthesize_xai_tts_segment/_dispatch_and_settle": 1}
     ),
     ("framework/batch/processor.py", "submit_provider_batch"): Counter({"process_provider_batch_submission": 1}),

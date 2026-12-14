@@ -10,10 +10,9 @@ from app.endpoints._artifact_podcast_episode import _audio_failure_copy, _tool_a
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.error_codes import ErrorCode
 from framework.exceptions import ToolError
-from framework.first_party import podcast_audio
+from framework.first_party import podcast_audio, xai_tts_service
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
-from framework.services import xai_tts_service
 from framework.utils.http_client import create_http_client
 from framework.utils.local_ttl_cache import MISSING
 from framework.utils.lru_cache import LruCache

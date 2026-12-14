@@ -34,13 +34,7 @@ from framework.context.usage import LLMUsageContext
 from framework.database.connection import get_database
 from framework.database.outbox_contract import HANDLER_RECORD_LLM_USAGE
 from framework.exceptions import ToolError
-from framework.llm import litellm_service as litellm_service_module
-from framework.llm.counter_redis import close_llm_counter_redis
-from framework.llm.litellm_service import LiteLLMService
-from framework.llm.providers import litellm_transport
-from framework.outbox_service import drain_outbox, enqueue_outbox
-from framework.services.tenant_llm_service import get_tenant_llm_service
-from framework.services.xai_tts_service import (
+from framework.first_party.xai_tts_service import (
     XAI_TTS_METER,
     XAI_TTS_MODEL,
     XAI_TTS_OPERATION,
@@ -48,6 +42,12 @@ from framework.services.xai_tts_service import (
     XAITTSExecutionPlan,
     synthesize_xai_tts_segment,
 )
+from framework.llm import litellm_service as litellm_service_module
+from framework.llm.counter_redis import close_llm_counter_redis
+from framework.llm.litellm_service import LiteLLMService
+from framework.llm.providers import litellm_transport
+from framework.outbox_service import drain_outbox, enqueue_outbox
+from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.utils.async_tasks import drain_background_tasks
 from framework.workers.outbox_handlers import _record_llm_usage
