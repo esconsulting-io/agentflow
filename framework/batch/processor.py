@@ -25,15 +25,10 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from config.settings import settings
 from framework import conversation_part_store
+from framework.agent_catalog import shared_registry
 from framework.agent_registry_errors import AgentRegistryUnavailable
 from framework.agent_request_options import validate_selected_tools
-from framework.agents import (
-    artifact_follow_up,
-    goal_continuation_runner,
-    goal_progress_follow_up,
-    goal_start_follow_up,
-    shared_registry,
-)
+from framework.agents import artifact_follow_up, goal_continuation_runner, goal_progress_follow_up, goal_start_follow_up
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.background_delivery import process_background_follow_up_job
 from framework.agents.child_message_wake_jobs import CHILD_MESSAGE_WAKE_OPERATION, process_child_message_wake_job
@@ -53,7 +48,7 @@ from framework.artifacts.follow_up import (
     GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
 )
 from framework.artifacts.result_preview import get_full_tool_result
-from framework.batch import async_job_payloads, internal_wake_jobs, webhooks
+from framework.batch import async_job_payloads, internal_wake_jobs, refresh, webhooks
 from framework.batch.async_job_payloads import (
     BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
     _delegated_started_at_from_payload,
@@ -145,11 +140,7 @@ from framework.batch.provider_batches import (
 )
 from framework.batch.subtree_cancellation import schedule_subtree_cancellation
 from framework.batch.subtree_cancellation_job import process_subtree_cancellation_job
-from framework.billing import usage_recording
-from framework.billing.dispatch_admission import PROVIDER_BATCH_DISPATCH_OPERATION, arm_provider_dispatch_accounting
-from framework.billing.provider_charge_plan import ProviderChargePlan, capture_provider_charge_plan
-from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt, load_provider_dispatch_attempt
-from framework.billing.usage_recording import record_provider_attempt_failure, require_provider_execution_accounting
+from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt, load_provider_dispatch_attempt
 from framework.cancellation import OperationCancelled, cancelled_outcome, deregister_call
 from framework.context.call_registration import register_call
 from framework.context.tool_context import (
@@ -214,9 +205,12 @@ from framework.goals.wake_types import WakeReason
 from framework.identity.principal import AuthenticatedPrincipal, current_auth_principal
 from framework.integrations.action_completion import INTEGRATION_CONNECTED_FOLLOW_UP_OPERATION
 from framework.job_control.background_result import background_result_extra_metadata, background_result_output_data
-from framework.knowledge import refresh
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.source_files import SourceProcessingFailure, fail_source_processing
+from framework.llm.billing import usage_recording
+from framework.llm.billing.dispatch_admission import PROVIDER_BATCH_DISPATCH_OPERATION, arm_provider_dispatch_accounting
+from framework.llm.billing.provider_charge_plan import ProviderChargePlan, capture_provider_charge_plan
+from framework.llm.billing.usage_recording import record_provider_attempt_failure, require_provider_execution_accounting
 from framework.llm.providers.errors import ProviderRequestNotSent
 from framework.llm.task_executor import execute_operation
 from framework.llm.tenant_resolution import resolve_tenant_litellm_credentials

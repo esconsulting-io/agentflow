@@ -3,10 +3,11 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 
-from framework.billing import provider_dispatch_attempt as dispatch, usage_recording
-from framework.billing.dispatch_admission import arm_provider_dispatch_accounting
+from framework.budget import provider_dispatch_attempt as dispatch
 from framework.context.usage import LLMUsageContext
 from framework.database.connection import get_async_session
+from framework.llm.billing import usage_recording
+from framework.llm.billing.dispatch_admission import arm_provider_dispatch_accounting
 from framework.llm.providers import litellm_transport
 from framework.plugins.budget_context import BudgetContext, BudgetSubject
 from framework.usage_contracts.attempt_price_snapshot import AttemptPriceSnapshot

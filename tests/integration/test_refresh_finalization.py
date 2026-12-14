@@ -4,9 +4,9 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.exc import DBAPIError
 
-from framework.batch import job_store
+from framework.batch import job_store, refresh
 from framework.database.connection import get_async_session
-from framework.knowledge import refresh
+from framework.job_admission import JobMetadata
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
@@ -20,7 +20,7 @@ async def finalizing_refresh(source_kb, processing_tenant):
         job_id,
         canonical_test_user_id("refresh-owner"),
         [{"kb_id": kb.id}],
-        job_store.JobMetadata(operation="kb_refresh", config={"kb_id": kb.id}),
+        JobMetadata(operation="kb_refresh", config={"kb_id": kb.id}),
     )
     ownership = await job_store.mark_processing(job_id)
     assert ownership is not None

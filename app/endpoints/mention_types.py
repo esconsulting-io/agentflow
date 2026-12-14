@@ -43,7 +43,7 @@ from app.endpoints.request_context import set_request_tool_context
 from app.endpoints.resource_models import CatalogResourceBase, ResourceAgentRef
 from app.endpoints.shared import REQUEST_ID_LIST_MAX_ITEMS, invalidate_agent_resource_runtime_cache
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user, security
-from framework.agents.access import visible_agent_associations
+from framework.agent_catalog.access import visible_agent_associations
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.database.base import AgentRef
 from framework.database.connection import get_database

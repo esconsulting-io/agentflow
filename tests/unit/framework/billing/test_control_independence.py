@@ -3,9 +3,9 @@ from types import SimpleNamespace
 import pytest
 
 from config import settings
-from framework.billing.errors import ProviderBillableUsageMissingError
-from framework.billing.provider_usage_pricing import require_rate_card_provider_usage
-from framework.billing.usage_recording import require_provider_execution_accounting
+from framework.llm.billing.errors import ProviderBillableUsageMissingError
+from framework.llm.billing.provider_usage_pricing import require_rate_card_provider_usage
+from framework.llm.billing.usage_recording import require_provider_execution_accounting
 from framework.llm.litellm_service import LLMUsageAccountingError
 
 

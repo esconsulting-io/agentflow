@@ -37,7 +37,8 @@ from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, validate_tenant_name
 from framework.exceptions import ToolError
 from framework.execution_contract import TRUNCATED_TOOL_RESULT_TYPE, build_execution_part_id
-from framework.llm.message_seq import strip_seq_keys
+from framework.first_party.builtins.cached_result import get_cached_result
+from framework.model_requests.message_seq import strip_seq_keys
 from framework.observability.usage_context import get_agent_id
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
@@ -47,7 +48,6 @@ from framework.tool_results.result_bounding import (
     fit_tool_messages_to_model,
     tool_result_budget_tokens,
 )
-from framework.tools.builtins.cached_result import get_cached_result
 from framework.tools.result_cache import get_result_cache
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.async_tasks import drain_background_tasks
@@ -118,9 +118,9 @@ async def test_cr_prefix_round_trips_cached_result(monkeypatch, disposable_proce
     from framework.database.connection import get_async_session, tenant_context
     from framework.database.migration_models import ConversationPart
     from framework.execution_contract import CACHED_TOOL_RESULT_KEY
+    from framework.first_party.builtins import cached_result as cached_result_module
     from framework.result_cache.sources import CACHED_RESULTS_TABLE
     from framework.tools import result_summarizers
-    from framework.tools.builtins import cached_result as cached_result_module
     from tests.fixtures.principals import authenticated_principal_fixture
     from tools.attachments.save_as_file import _build_from_cache
 

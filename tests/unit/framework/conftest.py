@@ -9,7 +9,7 @@ import pytest
 def isolate_accounting_admission_for_provider_protocol(monkeypatch: pytest.MonkeyPatch) -> None:
     """Skip provider execution accounting so protocol tests need no budget services."""
     monkeypatch.setattr(
-        "framework.billing.usage_recording.require_provider_execution_accounting", lambda **_kwargs: None
+        "framework.llm.billing.usage_recording.require_provider_execution_accounting", lambda **_kwargs: None
     )
 
 

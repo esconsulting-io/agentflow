@@ -7,7 +7,7 @@ import json
 import httpx
 import pytest
 
-from framework.billing.provider_receipts import InvalidProviderCostReceiptError, provider_cost_receipt
+from framework.llm.billing.provider_receipts import InvalidProviderCostReceiptError, provider_cost_receipt
 from framework.llm.litellm_service import provider_rejection_proves_no_spend
 from framework.llm.providers.chat import ChatRequest
 from framework.llm.providers.errors import ProviderRateLimitError, ProviderRequestNotSent, ProviderTransportError

@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any
 
-from framework.billing.provider_rate_cards import (
+from framework.llm.billing.provider_rate_cards import (
     ProviderRateCard,
     ProviderRateEntry,
     canonical_provider_rate_card_model_id,
@@ -82,8 +82,8 @@ def _instrumented_card() -> tuple[ProviderRateCard, _CountingEntries]:
 
 
 def test_pricing_a_large_card_never_scans_its_entries() -> None:
-    from framework.billing.provider_charge_plan import ProviderChargePlan
-    from framework.billing.provider_usage_pricing import captured_rate_card_dimensions
+    from framework.llm.billing.provider_charge_plan import ProviderChargePlan
+    from framework.llm.billing.provider_usage_pricing import captured_rate_card_dimensions
 
     card, counting = _instrumented_card()
     assert len(card.entries) == _CARD_MODEL_COUNT * 4
@@ -129,7 +129,7 @@ def test_pricing_a_large_card_never_scans_its_entries() -> None:
 
 
 def test_dispatch_preflight_never_scans_a_large_card() -> None:
-    from framework.billing.provider_charge_plan import _preflight_provider_rate_card
+    from framework.llm.billing.provider_charge_plan import _preflight_provider_rate_card
 
     card, counting = _instrumented_card()
 

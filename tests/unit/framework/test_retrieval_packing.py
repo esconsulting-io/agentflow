@@ -13,7 +13,7 @@ from framework.context.turn_input import (
     defer_next_attached_document,
     extract_turn_input_content,
 )
-from framework.prompts.context_aggregation import build_llm_input_with_context_tags
+from framework.context_aggregation import build_llm_input_with_context_tags
 
 
 def _attachment(

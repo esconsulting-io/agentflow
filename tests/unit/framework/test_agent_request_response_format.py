@@ -5,7 +5,7 @@ import pytest
 
 from app.endpoints.shared import AgentRuntimeOverrides, BaseAgentRequest
 from framework.llm import model_registry
-from framework.llm.response_formats import strict_json_schema
+from framework.model_requests.response_formats import strict_json_schema
 from framework.utils.kwargs_utils import build_execution_kwargs
 
 

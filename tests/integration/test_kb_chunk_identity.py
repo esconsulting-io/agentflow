@@ -16,6 +16,7 @@ import sqlalchemy as sa
 
 from framework.batch.job_store import get_status
 from framework.batch.processor import process_kb_ingest_job
+from framework.batch.source_jobs import submit_uploaded_source_job
 from framework.budget.providers import tenant_budget_context
 from framework.database.connection import get_async_session
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
@@ -26,7 +27,6 @@ from framework.knowledge.source_files import (
     begin_source_processing,
     register_source_files_in_session,
 )
-from framework.knowledge.source_jobs import submit_uploaded_source_job
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import canonical_test_user_id
 

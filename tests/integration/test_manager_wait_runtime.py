@@ -29,6 +29,7 @@ from framework.execution.root_turn import hold_root_turn
 from framework.execution.root_turn_authority import bind_root_turn
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
+from framework.job_admission import JobMetadata
 from framework.models.agent_models import AgentConfig
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
@@ -133,7 +134,7 @@ async def _create_manager_job(state: CompletionIntent) -> tuple[str, str]:
                             "input": {"message": query, "blocking": False},
                         }
                     ],
-                    job_store.JobMetadata(
+                    JobMetadata(
                         operation="sub_agent_async",
                         budget_context=tenant_budget_context(state.tenant).model_dump(mode="json", by_alias=True),
                         model_policy_overlay=None,

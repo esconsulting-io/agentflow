@@ -37,8 +37,8 @@ from framework.database.base import (
     ConversationRecallMatch,
 )
 from framework.execution_contract import EXECUTION_REQUEST_PART_TYPES, EXECUTION_RESPONSE_PART_TYPES
-from framework.llm.message_seq import message_seq
 from framework.logging.enhanced_logger import get_logger
+from framework.model_requests.message_seq import message_seq
 from framework.security.redaction import redact_text
 
 logger = get_logger()

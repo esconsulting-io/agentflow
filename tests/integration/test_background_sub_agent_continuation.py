@@ -18,7 +18,6 @@ from framework.approval_config import ApprovalConfig
 from framework.batch.job_cancellation import mark_cancelled
 from framework.batch.job_store import (
     ASYNC_JOB_TERMINAL_STATUSES,
-    JobMetadata,
     create_job,
     delete_job,
     get_status,
@@ -45,6 +44,7 @@ from framework.execution.recording import ExecutionService
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
+from framework.job_admission import JobMetadata
 from framework.models.approval_models import ApprovalStatus
 from framework.models.executable import Event, EventType
 from framework.observability.usage_context import get_agent_id

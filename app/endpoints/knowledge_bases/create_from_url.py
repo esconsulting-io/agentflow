@@ -34,7 +34,7 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from app.resource_draft_context import resource_draft_creation
 from config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
 from framework.error_codes import ErrorCode
-from framework.knowledge.creation_runtime import create_kb_instance, submit_website_creation_job
+from framework.knowledge_bases.creation_runtime import create_kb_instance, submit_website_creation_job
 from framework.plugins.catalog_scope import catalog_owner_path
 from framework.security.url_safety import UnsafeUrlError, assert_url_fetch_allowed
 

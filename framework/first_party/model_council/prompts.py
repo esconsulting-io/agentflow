@@ -24,7 +24,7 @@ from framework.first_party.model_council.personas import (
     JUDGMENT_TYPE_LABELS,
     POV_EXAMPLES,
 )
-from framework.llm.response_formats import strict_json_schema
+from framework.model_requests.response_formats import strict_json_schema
 
 # ---------------------------------------------------------------------------
 # Casting

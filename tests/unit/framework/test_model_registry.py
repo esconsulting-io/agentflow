@@ -50,7 +50,7 @@ from framework.llm.reasoning import (
     request_reasoning_efforts,
     resolve_reasoning,
 )
-from framework.llm.response_formats import strict_json_schema
+from framework.model_requests.response_formats import strict_json_schema
 
 
 def _rates(**rates: str | None) -> dict[str, Decimal | None]:

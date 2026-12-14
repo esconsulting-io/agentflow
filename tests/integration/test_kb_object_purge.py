@@ -14,11 +14,11 @@ import sqlalchemy as sa
 
 from framework.batch.job_cancellation import mark_cancelled
 from framework.batch.job_store import BatchJobDeletionConflict, delete_job, recover_stale_batch_jobs
+from framework.batch.kb_object_purge import process_kb_object_purge_job
 from framework.database.connection import get_async_session, get_database
 from framework.database.migration_models import KnowledgeBaseObjectDeletion, KnowledgeBaseStorageWrite
 from framework.domain_errors import SourceGenerationConflict
 from framework.knowledge.base import Document
-from framework.knowledge.kb_object_purge import process_kb_object_purge_job
 from framework.knowledge.kb_purge_recovery import OrphanVerification, inventory_kb_purge, reconcile_kb_purge
 from framework.knowledge.source_files import SourceFileInput, register_source_files_in_session
 from framework.knowledge.vectordb.pgvector_db import DocumentChunkBatch
@@ -88,7 +88,7 @@ async def test_retirement_keeps_retry_receipt_fences_only_pending_keys_and_relea
         )
     )
     monkeypatch.setattr("framework.storage.s3_service.get_s3_service", lambda _tenant: storage)
-    monkeypatch.setattr("framework.knowledge.kb_object_purge.get_s3_service", lambda _tenant: storage)
+    monkeypatch.setattr("framework.batch.kb_object_purge.get_s3_service", lambda _tenant: storage)
     await _run(removal.deletion_id, processing_tenant)
     assert (await _receipt(removal.deletion_id)).completed_at is None
     assert (await _receipt(removal.deletion_id)).last_error_code == "object_purge_unavailable:ClientError"
@@ -158,7 +158,7 @@ async def test_crashed_object_purge_retains_intent_until_exact_operator_reconcil
     script = """
 import asyncio, os, sys
 from framework.database.connection import tenant_context
-import framework.knowledge.kb_object_purge as purge
+import framework.batch.kb_object_purge as purge
 class StoppedStorage:
     async def purge_kb_object_keys(self, *args):
         os._exit(0)
@@ -191,7 +191,7 @@ asyncio.run(run())
     await recover_stale_batch_jobs()
     storage = SimpleNamespace(purge_kb_object_keys=AsyncMock())
     monkeypatch.setattr("framework.storage.s3_service.get_s3_service", lambda _tenant: storage)
-    monkeypatch.setattr("framework.knowledge.kb_object_purge.get_s3_service", lambda _tenant: storage)
+    monkeypatch.setattr("framework.batch.kb_object_purge.get_s3_service", lambda _tenant: storage)
     await _run(receipt.id, processing_tenant)
     storage.purge_kb_object_keys.assert_not_awaited()
     inventory = await inventory_kb_purge(receipt.id, kind="objects")

@@ -28,11 +28,11 @@ from framework.context.tool_context import clear_context
 from framework.database.connection import close_database, get_database, tenant_context
 from framework.database.migration_models import Agent, Attachment, KnowledgeBaseModel
 from framework.database.tenant_provisioning import TenantProvisioner
+from framework.first_party.builtins.mention_context import get_mention_context
 from framework.knowledge.kb_persistence import build_kb_config_dict
 from framework.mentions.store import MentionTypeStore
 from framework.models.executable import Event, EventType
 from framework.services.agent_catalog_store import AgentCatalogStore
-from framework.tools.builtins.mention_context import get_mention_context
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.datetime_utils import iso_or_none
 from framework.utils.serialization import safe_json_serialize
@@ -394,7 +394,7 @@ async def test_mention_id_with_surrounding_whitespace_is_rejected_not_trimmed(se
 async def test_a_provider_failure_does_not_poison_another_type_with_the_same_id(seeded: Seeded) -> None:
     """One failed dynamic source must not mark a healthy same-ID mention unavailable in model context."""
     from framework.context.entity_resolvers import resolve_entities
-    from framework.prompts.context_aggregation import build_llm_input_with_context_tags
+    from framework.context_aggregation import build_llm_input_with_context_tags
 
     broken_key = "broken_ticket"
     async with tenant_context(seeded.tenant):

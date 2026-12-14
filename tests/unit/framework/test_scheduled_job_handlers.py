@@ -99,7 +99,7 @@ async def test_sleep_time_containment_prevents_recovery_work(monkeypatch, reason
 
 @pytest.mark.asyncio
 async def test_system_kb_reindex_enqueues_durable_batch_work(monkeypatch):
-    from framework.knowledge import system_kb_reindex_job
+    from framework.batch import system_kb_reindex_job
 
     enqueue = AsyncMock(
         return_value=system_kb_reindex_job.SystemKBReindexSubmission(
@@ -122,7 +122,7 @@ async def test_system_kb_reindex_enqueues_durable_batch_work(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_system_kb_reindex_reports_active_job_deduplication(monkeypatch):
-    from framework.knowledge import system_kb_reindex_job
+    from framework.batch import system_kb_reindex_job
 
     enqueue = AsyncMock(
         return_value=system_kb_reindex_job.SystemKBReindexSubmission(

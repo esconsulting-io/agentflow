@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Literal, TypedDict
 
-from framework.billing.provider_rate_cards import ProviderPricingAuthorization
+from framework.llm.billing.provider_rate_cards import ProviderPricingAuthorization
 from framework.utils.json_types import JsonObject
 
 

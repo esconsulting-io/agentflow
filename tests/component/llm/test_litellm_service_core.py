@@ -27,10 +27,10 @@ import litellm
 from openai import AsyncOpenAI
 import pytest
 
-from framework.billing import provider_usage_pricing
-from framework.billing.errors import ProviderCostReceiptMissingError
 from framework.context.message_roles import USER_TURN_STARTED_AT_KEY
 from framework.execution_contract import CACHED_TOOL_RESULT_KEY
+from framework.llm.billing import provider_usage_pricing
+from framework.llm.billing.errors import ProviderCostReceiptMissingError
 from framework.llm.capacity import ProviderCapacity
 from framework.llm.litellm_service import (
     REASONING_PROVENANCE_KEY,
@@ -97,8 +97,8 @@ def _successful_usage_accounting(total: str = "0") -> dict[str, object]:
 
 
 def _local_charge_plan(model: str):
-    from framework.billing.provider_charge_plan import ProviderChargePlan, _code_catalog_rate_card
-    from framework.billing.provider_receipts import provider_for_model, requires_exact_provider_cost_receipt
+    from framework.llm.billing.provider_charge_plan import ProviderChargePlan, _code_catalog_rate_card
+    from framework.llm.billing.provider_receipts import provider_for_model, requires_exact_provider_cost_receipt
 
     effective_at = datetime(2026, 8, 22, tzinfo=timezone.utc)
     provider = provider_for_model(model) or model.split("/", 1)[0]
@@ -260,21 +260,21 @@ def recorded_admission(recorded_admission, monkeypatch):
 @pytest.fixture()
 def service(monkeypatch):
     """Protocol tests retain real pricing and substitute only durable usage delivery."""
-    monkeypatch.setattr("framework.billing.usage_recording.record_llm_usage_event", AsyncMock(return_value=True))
+    monkeypatch.setattr("framework.llm.billing.usage_recording.record_llm_usage_event", AsyncMock(return_value=True))
     return _protocol_service()
 
 
 @pytest.fixture()
 def accounted_service(monkeypatch):
     """Accounting tests retain the real recorder with an explicitly enrolled fixture attempt."""
-    from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
+    from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt
 
     async def enrolled_attempt(**kwargs):
         return ProviderDispatchAttempt(
             attempt_id="protocol-dispatch", tenant_id=kwargs["tenant_id"], usage_event_key=kwargs["usage_event_key"]
         )
 
-    monkeypatch.setattr("framework.billing.dispatch_admission.arm_provider_dispatch_accounting", enrolled_attempt)
+    monkeypatch.setattr("framework.llm.billing.dispatch_admission.arm_provider_dispatch_accounting", enrolled_attempt)
     return _protocol_service()
 
 
@@ -328,7 +328,7 @@ async def test_create_chat_completion_handles_disabled_llmobs_payloads(service, 
         patch("framework.observability.llmobs.build_input_data", side_effect=AssertionError("input built")),
         patch("framework.observability.llmobs.start_llm_span", return_value=MagicMock()) as mock_start_llm_span,
         patch("framework.observability.llmobs.annotate_llmobs_span") as annotate,
-        patch("framework.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
+        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
     ):
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)
 
@@ -550,10 +550,10 @@ async def test_unusable_completed_chat_records_receipt_before_protocol_error(ser
     with (
         patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
         patch(
-            "framework.billing.usage_recording.record_llm_usage_event",
+            "framework.llm.billing.usage_recording.record_llm_usage_event",
             new=AsyncMock(return_value=True),
         ) as record_usage,
-        patch("framework.billing.usage_recording.enqueue_outbox", new=AsyncMock()),
+        patch("framework.llm.billing.usage_recording.enqueue_outbox", new=AsyncMock()),
     ):
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)
         with pytest.raises(
@@ -679,7 +679,7 @@ async def test_streaming_tool_call_deltas_join_once_for_llmobs(service):
     )
 
     with (
-        patch("framework.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
+        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
         patch("framework.observability.llmobs.build_output_data", build_output_data),
     ):
         async for _ in wrapped:
@@ -718,7 +718,7 @@ async def test_streaming_unknown_served_model_records_a_ceiling_and_returns(serv
 
     with (
         patch(
-            "framework.billing.usage_recording.record_llm_usage_event",
+            "framework.llm.billing.usage_recording.record_llm_usage_event",
             new_callable=AsyncMock,
         ) as usage_event,
     ):
@@ -776,7 +776,7 @@ async def test_streaming_usage_event_persists_provider_reported_total(service):
     )
 
     with (
-        patch("framework.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as usage_event,
+        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as usage_event,
     ):
         async for _ in wrapped:
             pass
@@ -802,7 +802,7 @@ async def test_streaming_usage_event_persists_provider_reported_total(service):
 @pytest.mark.asyncio
 async def test_terminal_provider_receipt_is_booked_when_consumer_closes_after_final_chunk(service):
     """Provider completion remains billable even if app consumption stops before exhaustion."""
-    from framework.billing.provider_receipts import ProviderCostReceipt
+    from framework.llm.billing.provider_receipts import ProviderCostReceipt
     from framework.llm.usage_helpers import TokenUsage
 
     service._extract_stream_usage_tokens = AsyncMock(
@@ -838,7 +838,7 @@ async def test_terminal_provider_receipt_is_booked_when_consumer_closes_after_fi
     )
 
     with (
-        patch("framework.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as usage_event,
+        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as usage_event,
     ):
         terminal_chunk = await anext(wrapped)
         assert terminal_chunk.choices[0].finish_reason == "stop"
@@ -854,7 +854,7 @@ async def test_terminal_provider_receipt_is_booked_when_consumer_closes_after_fi
 @pytest.mark.asyncio
 async def test_production_rate_card_stream_rejects_locally_counted_tokens(service, monkeypatch):
     """Direct-provider spend requires provider usage, never locally inferred token counts."""
-    from framework.billing.errors import ProviderBillableUsageMissingError
+    from framework.llm.billing.errors import ProviderBillableUsageMissingError
 
     async def _stream_without_usage():
         yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="answer"))])
@@ -870,7 +870,7 @@ async def test_production_rate_card_stream_rejects_locally_counted_tokens(servic
     )
 
     with (
-        patch("framework.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as usage_event,
+        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as usage_event,
         pytest.raises(ProviderBillableUsageMissingError),
     ):
         _ = [chunk async for chunk in wrapped]
@@ -902,7 +902,7 @@ async def test_streaming_fallback_token_counting_failure_surfaces_on_completed_t
 
     with (
         patch("litellm.token_counter", side_effect=_boom),
-        patch("framework.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
+        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
         pytest.raises(StreamTokenCountingError),
     ):
         async for _ in wrapped:
@@ -940,7 +940,7 @@ async def test_stream_wrapper_closes_underlying_iterator_on_early_close(service)
     )
 
     with (
-        patch("framework.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
+        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
     ):
         chunk = await anext(wrapped)
         assert chunk.choices[0].delta.content == "hi"
@@ -979,7 +979,7 @@ async def test_direct_chat_dispatch_removes_transcript_provenance_without_mutati
     with (
         patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
         # This projection test substitutes the accounting persistence boundary, not its provider sanitization.
-        patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
+        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
     ):
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)
         result = await service.create_chat_completion(
@@ -1031,7 +1031,7 @@ async def test_anthropic_history_cache_sees_runtime_context_marker_before_dispat
 
     with (
         patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-        patch("framework.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
+        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
     ):
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)
 
@@ -1248,7 +1248,7 @@ async def test_response_format_reaches_dispatch_and_requires_compatible_openrout
     service, model, format_type, fake_tenant_llm
 ):
 
-    from framework.llm.response_formats import strict_json_schema
+    from framework.model_requests.response_formats import strict_json_schema
 
     response_format = (
         {"type": "json_object"}
@@ -1325,7 +1325,7 @@ async def _chat_completion_request(
 
     request_params.setdefault("tenant_id", "tenant-wire")
     with (
-        patch("framework.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
+        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
         patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
         in_memory_tenant_llm(model=resolved_model, credentials=_resolved_credentials({})),
         patch(
@@ -1363,9 +1363,7 @@ async def _chat_completion_request(
 )
 async def test_openai_reasoning_completion_preserves_native_limits_and_effort(service, model):
     """Helpers must send native reasoning controls even before LiteLLM recognizes a release."""
-    with patch(
-        "framework.services.llm_request_snapshot_service.record_llm_request_snapshot", new_callable=AsyncMock
-    ) as snapshot:
+    with patch("framework.request_capture.record_llm_request_snapshot", new_callable=AsyncMock) as snapshot:
         request, _ = await _chat_completion_request(
             service,
             model,
@@ -1962,7 +1960,7 @@ async def test_non_stream_openrouter_records_provider_reported_actual_cost(
         patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
         patch("framework.database.connection.tenant_context", fake_tenant_context),
         patch(
-            "framework.services.llm_request_snapshot_service.record_llm_request_snapshot",
+            "framework.request_capture.record_llm_request_snapshot",
             new=AsyncMock(return_value=None),
         ),
     ):
@@ -2028,12 +2026,12 @@ async def test_non_stream_paid_call_without_an_exact_price_retains_unknown_dispa
     fake_tenant_llm.credentials = _resolved_credentials({})
 
     with (
-        patch("framework.billing.usage_recording.record_provider_dispatch_unknown", new=AsyncMock()) as unknown,
+        patch("framework.llm.billing.usage_recording.record_provider_dispatch_unknown", new=AsyncMock()) as unknown,
         _authenticated_user("auth0|alice", "tenant-123"),
         patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
         patch("framework.database.connection.tenant_context", fake_tenant_context),
         patch(
-            "framework.services.llm_request_snapshot_service.record_llm_request_snapshot",
+            "framework.request_capture.record_llm_request_snapshot",
             new=AsyncMock(return_value=None),
         ),
     ):
@@ -2134,7 +2132,9 @@ async def test_non_stream_completion_cost_uses_effective_service_tier_for_unsupp
     fake_tenant_llm.model = "anthropic/claude-sonnet-4-6"
     with (
         patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-        patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock(return_value=True)) as record,
+        patch(
+            "framework.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock(return_value=True)
+        ) as record,
     ):
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)
         await accounted_service.create_chat_completion(
@@ -2155,8 +2155,8 @@ async def test_non_stream_completion_cost_uses_effective_service_tier_for_unsupp
 
 
 def test_rate_card_pricing_preserves_mixed_anthropic_cache_write_ttls():
-    from framework.billing.provider_charge_plan import ProviderChargePlan
-    from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
+    from framework.llm.billing.provider_charge_plan import ProviderChargePlan
+    from framework.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
 
     model = "anthropic/claude-sonnet-4-6"
     effective_at = datetime(2026, 8, 22, tzinfo=timezone.utc)
@@ -2250,7 +2250,7 @@ async def test_non_stream_exact_receipt_provider_without_receipt_raises_and_reco
 
     with (
         patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-        patch("framework.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as usage_event,
+        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as usage_event,
     ):
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)
         with pytest.raises(ProviderCostReceiptMissingError):
@@ -2286,21 +2286,21 @@ async def test_create_chat_completion_propagates_credential_resolution_failure(s
 
 def test_usage_agent_name_ignores_generic_event_metadata():
     """Usage attribution should only use explicit agent names, not UI labels."""
-    from framework.billing.usage_recording import _resolve_usage_agent_name
     from framework.models.executable import EventMetadata, ExecutionContext
+    from framework.usage_attribution import resolve_usage_agent_name
 
     generic_context = ExecutionContext(
         call_id="call-1",
         metadata=EventMetadata(display_name="LLM Chat"),
     )
-    assert _resolve_usage_agent_name(generic_context) is None
+    assert resolve_usage_agent_name(generic_context) is None
 
     explicit_context = ExecutionContext(
         call_id="call-2",
         metadata=EventMetadata(additional_data={"agent_name": "MainAgent"}),
     )
-    assert _resolve_usage_agent_name(explicit_context) == "MainAgent"
-    assert _resolve_usage_agent_name(SimpleNamespace(agent_name="RecordsAgent")) == "RecordsAgent"
+    assert resolve_usage_agent_name(explicit_context) == "MainAgent"
+    assert resolve_usage_agent_name(SimpleNamespace(agent_name="RecordsAgent")) == "RecordsAgent"
 
 
 # ---------------------------------------------------------------------------
@@ -2319,10 +2319,10 @@ async def test_admission_consumes_one_rate_limit_slot(recorded_admission):
 
 @pytest.mark.asyncio
 async def test_unenrolled_provider_charge_is_rejected_before_enqueue():
-    from framework.billing.usage_recording import LLMUsageAccountingError, record_llm_usage_event
+    from framework.llm.billing.usage_recording import LLMUsageAccountingError, record_llm_usage_event
 
     with (
-        patch("framework.billing.usage_recording.enqueue_outbox", new=AsyncMock(return_value=True)) as enqueue,
+        patch("framework.llm.billing.usage_recording.enqueue_outbox", new=AsyncMock(return_value=True)) as enqueue,
         pytest.raises(LLMUsageAccountingError, match="enrolled provider dispatch attempt"),
     ):
         await record_llm_usage_event(
@@ -2341,10 +2341,10 @@ async def test_unenrolled_provider_charge_is_rejected_before_enqueue():
 
 @pytest.mark.asyncio
 async def test_record_llm_usage_event_rejects_chargeless_success_before_enqueue():
-    from framework.billing.usage_recording import LLMUsageAccountingError, record_llm_usage_event
+    from framework.llm.billing.usage_recording import LLMUsageAccountingError, record_llm_usage_event
 
     with (
-        patch("framework.billing.usage_recording.enqueue_outbox", new=AsyncMock(return_value=True)) as enqueue,
+        patch("framework.llm.billing.usage_recording.enqueue_outbox", new=AsyncMock(return_value=True)) as enqueue,
         pytest.raises(LLMUsageAccountingError, match="ExecutionCharge"),
     ):
         await record_llm_usage_event(
@@ -2368,8 +2368,8 @@ async def test_record_llm_usage_event_rejects_chargeless_success_before_enqueue(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("usage_event_key", [None, "usage-different"])
 async def test_record_llm_usage_event_rejects_a_dispatch_attempt_for_another_event(usage_event_key):
-    from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
-    from framework.billing.usage_recording import LLMUsageAccountingError, record_llm_usage_event
+    from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt
+    from framework.llm.billing.usage_recording import LLMUsageAccountingError, record_llm_usage_event
 
     attempt = ProviderDispatchAttempt(
         attempt_id="dispatch-1",
@@ -2394,8 +2394,8 @@ async def test_record_llm_usage_event_rejects_a_dispatch_attempt_for_another_eve
 
 @pytest.mark.asyncio
 async def test_record_llm_usage_event_emits_exact_charge_and_provider_billing_identity(monkeypatch):
-    from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
-    from framework.billing.usage_recording import record_llm_usage_event
+    from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt
+    from framework.llm.billing.usage_recording import record_llm_usage_event
     from framework.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
 
     finalized = capture_dispatch_finalization(monkeypatch)
@@ -2450,8 +2450,8 @@ async def test_record_llm_usage_event_emits_exact_charge_and_provider_billing_id
 
 @pytest.mark.asyncio
 async def test_record_llm_usage_event_canonicalizes_lookup_alias_for_model_grouping(monkeypatch):
-    from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
-    from framework.billing.usage_recording import record_llm_usage_event
+    from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt
+    from framework.llm.billing.usage_recording import record_llm_usage_event
 
     finalized = capture_dispatch_finalization(monkeypatch)
     attempt = ProviderDispatchAttempt(attempt_id="dispatch-1", tenant_id="tenant-a", usage_event_key="usage-alias")
@@ -2478,7 +2478,7 @@ async def test_record_llm_usage_event_canonicalizes_lookup_alias_for_model_group
 
 @pytest.mark.asyncio
 async def test_record_llm_usage_event_rejects_malformed_accounting_payloads():
-    from framework.billing.usage_recording import record_llm_usage_event
+    from framework.llm.billing.usage_recording import record_llm_usage_event
 
     common = {
         "tenant_id": "tenant-a",
@@ -2508,8 +2508,8 @@ async def test_record_llm_usage_event_rejects_malformed_accounting_payloads():
 
 @pytest.mark.asyncio
 async def test_enrolled_provider_charge_surfaces_database_failure():
-    from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
-    from framework.billing.usage_recording import LLMUsageAccountingError, record_llm_usage_event
+    from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt
+    from framework.llm.billing.usage_recording import LLMUsageAccountingError, record_llm_usage_event
 
     attempt = ProviderDispatchAttempt(attempt_id="attempt-1", tenant_id="tenant-a", usage_event_key="usage-a")
     with (
@@ -2665,7 +2665,7 @@ async def test_streaming_slot_released_when_open_cancelled(service, fake_tenant_
     fake_tenant_llm.model = resolved_model
     with (
         patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-        patch("framework.billing.dispatch_admission.arm_provider_dispatch_accounting", new=arm_dispatch),
+        patch("framework.llm.billing.dispatch_admission.arm_provider_dispatch_accounting", new=arm_dispatch),
     ):
         mock_litellm.acompletion = AsyncMock(side_effect=_cancelled_open)
         with pytest.raises(asyncio.CancelledError):
@@ -2720,8 +2720,8 @@ async def test_inherited_root_cannot_dispatch_after_waiting_for_provider_admissi
     with (
         patch("framework.llm.providers.litellm_transport.litellm") as chat_provider,
         patch("framework.llm.providers.litellm_transport.litellm") as responses_provider,
-        patch("framework.billing.dispatch_admission.arm_provider_dispatch_accounting", new=arm_dispatch),
-        patch("framework.billing.usage_recording.record_provider_attempt_failure", new=failed_attempt),
+        patch("framework.llm.billing.dispatch_admission.arm_provider_dispatch_accounting", new=arm_dispatch),
+        patch("framework.llm.billing.usage_recording.record_provider_attempt_failure", new=failed_attempt),
     ):
         chat_provider.acompletion = AsyncMock(side_effect=AssertionError("stale root reached provider"))
         responses_provider.aresponses = AsyncMock(side_effect=AssertionError("stale root reached provider"))
@@ -3264,12 +3264,10 @@ async def test_transient_rate_limit_retried_by_jittered_layer_and_litellm_retrie
         patch("config.settings.LLM_STREAM_RETRY_BASE_DELAY", 0.001),
         patch("config.settings.LLM_STREAM_RETRY_MAX_DELAY", 0.01),
         patch("config.settings.LLM_STREAM_IDLE_TIMEOUT", 0.25),
-        patch("framework.billing.dispatch_admission.arm_provider_dispatch_accounting", new=arm_dispatch),
+        patch("framework.llm.billing.dispatch_admission.arm_provider_dispatch_accounting", new=arm_dispatch),
         patch("framework.llm.providers.litellm_transport.shared_request_client", side_effect=handlers),
         _optb_boundary(_side_effect) as mock_litellm,
-        patch(
-            "framework.services.llm_request_snapshot_service.record_llm_request_snapshot", new_callable=AsyncMock
-        ) as snapshots,
+        patch("framework.request_capture.record_llm_request_snapshot", new_callable=AsyncMock) as snapshots,
     ):
         response_metadata: dict[str, object] = {}
         stream = await service.create_chat_completion(
@@ -3340,7 +3338,7 @@ async def test_create_chat_completion_stream_records_response_diagnostics(servic
 
     with (
         _optb_boundary(_side_effect) as mock_litellm,
-        patch("framework.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
+        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
     ):
         response_metadata: dict[str, object] = {}
         stream = await service.create_chat_completion(
@@ -3571,9 +3569,9 @@ async def test_interrupted_terminal_drain_still_records_accounting(service, drai
     )
 
     with (
-        patch("framework.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as usage_event,
+        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as usage_event,
         patch(
-            "framework.billing.provider_dispatch_attempt.record_provider_dispatch_unknown", new_callable=AsyncMock
+            "framework.budget.provider_dispatch_attempt.record_provider_dispatch_unknown", new_callable=AsyncMock
         ) as unknown,
     ):
         await anext(wrapped)
@@ -3637,7 +3635,7 @@ async def test_exhausted_slot_stream_is_not_read_again_by_terminal_billing(servi
         charge_plan=_local_charge_plan("openai/gpt-5.4"),
         provider_dispatch_attempt=SimpleNamespace(attempt_id="dispatch-1", tenant_id="tenant-123"),
     )
-    with patch("framework.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as usage_event:
+    with patch("framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as usage_event:
         assert len([chunk async for chunk in wrapped]) == 1
     assert not [
         record
@@ -3683,10 +3681,8 @@ async def test_chat_snapshot_provider_request_records_the_wire_payload(service):
 
     with (
         _optb_boundary(_side_effect) as mock_litellm,
-        patch("framework.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
-        patch(
-            "framework.services.llm_request_snapshot_service.record_llm_request_snapshot", new=AsyncMock()
-        ) as snapshot,
+        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
+        patch("framework.request_capture.record_llm_request_snapshot", new=AsyncMock()) as snapshot,
     ):
         stream = await service.create_chat_completion(
             messages=messages,
@@ -3755,7 +3751,7 @@ async def test_unstarted_cancelled_stream_closes_without_error_and_retains_provi
             pytest.fail("Cancelled stream exposed rejected model content")
 
     wrapped = _ManagedStream(metrics_stream, cleanup=slot, on_unstarted_close=close_unstarted)
-    with patch("framework.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as usage_event:
+    with patch("framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as usage_event:
         await wrapped.aclose()
         await drain_background_tasks(timeout=1)
         await wrapped.aclose()

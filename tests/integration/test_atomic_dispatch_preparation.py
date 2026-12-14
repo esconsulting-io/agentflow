@@ -7,10 +7,10 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from framework.billing.attempt_funding import AttemptFundingEvidence
-from framework.billing.provider_dispatch_attempt import observe_provider_dispatch_attempts
 from framework.budget import funder_admission
+from framework.budget.attempt_funding import AttemptFundingEvidence
 from framework.budget.funder_authority import AuthorityUnavailable
+from framework.budget.provider_dispatch_attempt import observe_provider_dispatch_attempts
 from tests.fixtures.provider_prices import captured_chat_price_snapshot
 from tests.integration.test_funder_recovery import recovery_stack
 

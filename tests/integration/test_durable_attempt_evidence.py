@@ -15,14 +15,9 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from framework.billing import (
-    provider_dispatch_attempt as dispatch,
-    provider_dispatch_attempt as dispatch_attempts,
-    usage_recording,
-)
-from framework.billing.attempt_evidence import transition_attempt_in_session
-from framework.billing.attempt_funding import AttemptFundingEvidence
-from framework.billing.llm_usage_writer import insert_llm_usage_event_in_session
+from framework.budget import provider_dispatch_attempt as dispatch, provider_dispatch_attempt as dispatch_attempts
+from framework.budget.attempt_evidence import transition_attempt_in_session
+from framework.budget.attempt_funding import AttemptFundingEvidence
 from framework.context.usage import LLMUsageContext
 from framework.database import connection
 from framework.database.migration_models import (
@@ -32,6 +27,8 @@ from framework.database.migration_models import (
     PersistenceOutboxLlmUsage,
 )
 from framework.llm import litellm_service as llm
+from framework.llm.billing import usage_recording
+from framework.llm.billing.llm_usage_writer import insert_llm_usage_event_in_session
 from framework.outbox_service import enqueue_outbox_in_session
 from framework.plugins.budget_context import BudgetContext, BudgetLineageRef, BudgetSubject, budget_context_scope
 from framework.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge, request_ceiling_charge
@@ -431,7 +428,7 @@ async def test_attempt_link_upgrade_preserves_history_and_legacy_delivery(monkey
 
 @pytest.mark.parametrize("independent", [True, False])
 async def test_bedrock_stream_settles_scoped_usage_exactly_once(monkeypatch, independent, deferred_projection):
-    from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
+    from framework.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
 
     model = "bedrock/us.anthropic.claude-sonnet-4-6"
     base = "bedrock/anthropic.claude-sonnet-4-6"

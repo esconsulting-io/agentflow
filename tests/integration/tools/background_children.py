@@ -32,9 +32,9 @@ import httpx
 import pytest
 import sqlalchemy as sa
 
-from framework.agents import shared_registry
+from framework.agent_catalog import shared_registry
 from framework.agents.root_agent_follow_up_service import trigger_agent_follow_up
-from framework.batch.job_store import JobMetadata, create_job, get_results, get_status, is_terminal_async_job_status
+from framework.batch.job_store import create_job, get_results, get_status, is_terminal_async_job_status
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.budget import funder_runtime
@@ -45,6 +45,7 @@ from framework.database.errors import DatabaseBusyError
 from framework.database.job_control.job_identity import sub_agent_async_job_id
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from framework.job_admission import JobMetadata
 from framework.models.executable import EventType
 from framework.security.redaction import redact_value
 from framework.services.agent_catalog_store import AgentCatalogStore

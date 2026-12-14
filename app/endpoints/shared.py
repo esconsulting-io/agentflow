@@ -29,6 +29,8 @@ from app.endpoints.principal_guards import (
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework import conversation_part_store
+from framework.agent_catalog import shared_registry as agent_registry_provider
+from framework.agent_catalog.access import agent_is_accessible
 from framework.agent_chat_error_classifier import (
     classification_from_error_info,
     enrich_error_info,
@@ -45,8 +47,6 @@ from framework.agent_request_options import (
     validate_tool_approval_policy_selection as _validate_tool_approval_policy_selection,
     validate_tool_approval_policy_size as _validate_tool_approval_policy_size,
 )
-from framework.agents import shared_registry as agent_registry_provider
-from framework.agents.access import agent_is_accessible
 from framework.agents.agent import Agent
 from framework.agents.runtime_cache_invalidation import invalidate_runtime_caches_after_commit
 from framework.agents.sub_agent import SubAgent

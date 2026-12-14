@@ -28,6 +28,7 @@ from framework.catalog.agent_resource_tool_requirements import (
     lock_catalog_resource_assignments,
     validate_tool_assignment_ids,
 )
+from framework.catalog.guardrail_assignments import GuardrailAssignmentStore
 from framework.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
 from framework.database._agent_catalog_mixin import lock_agent_model_policy_in_session
 from framework.database._sqlstate import constraint_name
@@ -842,10 +843,10 @@ class AgentConfigurationService:
                 agent_config.sub_agent_count = len(sub_agent_ids)
             # The selected guardrail instances commit with the agent row (the flush above satisfies the
             # agent_guardrails.agent_id FK), so a failure never leaves an agent without its selected guardrails.
-            await AgentCatalogStore(db).validate_guardrail_assignments_in_session(
+            await GuardrailAssignmentStore(db).validate_guardrail_assignments_in_session(
                 session, agent_id, validated_guardrail_ids
             )
-            await AgentCatalogStore(db).assign_guardrails_in_session(
+            await GuardrailAssignmentStore(db).assign_guardrails_in_session(
                 session, agent_id, validated_guardrail_ids, assigned_by=user_id
             )
             if prompt_snapshot is not None:

@@ -19,16 +19,11 @@ from openai import AsyncOpenAI
 import pytest
 import sqlalchemy as sa
 
-from framework.billing import dispatch_admission, usage_recording
-from framework.billing.pricing import apply_provider_reported_total_cost
-from framework.billing.provider_charge_plan import ProviderChargePlan
-from framework.billing.provider_dispatch_attempt import (
+from framework.budget.identity import canonical_budget_subject_key
+from framework.budget.provider_dispatch_attempt import (
     arm_provider_dispatch_attempt,
     cancel_provider_dispatch_attempt,
 )
-from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
-from framework.billing.provider_usage_recording import record_raw_chat_completion_usage
-from framework.budget.identity import canonical_budget_subject_key
 from framework.budget.providers import tenant_budget_context
 from framework.context.usage import LLMUsageContext
 from framework.database.connection import get_database
@@ -43,6 +38,11 @@ from framework.first_party.xai_tts_service import (
     synthesize_xai_tts_segment,
 )
 from framework.llm import litellm_service as litellm_service_module
+from framework.llm.billing import dispatch_admission, usage_recording
+from framework.llm.billing.pricing import apply_provider_reported_total_cost
+from framework.llm.billing.provider_charge_plan import ProviderChargePlan
+from framework.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
+from framework.llm.billing.provider_usage_recording import record_raw_chat_completion_usage
 from framework.llm.counter_redis import close_llm_counter_redis
 from framework.llm.litellm_service import LiteLLMService
 from framework.llm.providers import litellm_transport

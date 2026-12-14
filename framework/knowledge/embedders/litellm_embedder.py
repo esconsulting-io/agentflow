@@ -12,18 +12,18 @@ import time
 from typing import Any
 import uuid
 
-from framework.billing.dispatch_admission import arm_provider_dispatch_accounting
-from framework.billing.errors import LLMUsageAccountingError, ModelPricingMissingError
-from framework.billing.provider_charge_plan import ProviderChargePlan, capture_provider_charge_plan
-from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
-from framework.billing.provider_receipts import requires_exact_provider_cost_receipt
-from framework.billing.provider_usage_recording import record_raw_embedding_usage
-from framework.billing.usage_recording import (
+from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt
+from framework.context.tool_context import get_tenant_id
+from framework.llm.billing.dispatch_admission import arm_provider_dispatch_accounting
+from framework.llm.billing.errors import LLMUsageAccountingError, ModelPricingMissingError
+from framework.llm.billing.provider_charge_plan import ProviderChargePlan, capture_provider_charge_plan
+from framework.llm.billing.provider_receipts import requires_exact_provider_cost_receipt
+from framework.llm.billing.provider_usage_recording import record_raw_embedding_usage
+from framework.llm.billing.usage_recording import (
     record_llm_usage_event,
     record_provider_attempt_failure,
     require_provider_execution_accounting,
 )
-from framework.context.tool_context import get_tenant_id
 from framework.llm.embedding_dimensions import (
     embedding_model_accepts_dimensions,
     embedding_model_capabilities,

@@ -23,12 +23,13 @@ from framework.agents.nonblocking_questions import (
     render_question_answer_body,
 )
 from framework.agents.root_agent_follow_up_service import AgentFollowUpResult, trigger_agent_follow_up
-from framework.batch.job_store import JobMetadata, create_job
+from framework.batch.job_store import create_job
 from framework.context.tool_context import get_user_id
 from framework.database.connection import get_current_tenant
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+from framework.job_admission import JobMetadata
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.budget_context import BudgetContext
 from framework.security.redaction import error_payload_from_exception

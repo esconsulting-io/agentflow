@@ -18,7 +18,7 @@ from framework.agents.root_agent_follow_up_service import trigger_agent_follow_u
 from framework.batch.background_follow_up import owned_background_source
 from framework.batch.child_notice_receipts import child_notice_metadata, persist_child_notice_in_session
 from framework.batch.internal_wake_jobs import run_internal_wake_job
-from framework.batch.job_store import JobMetadata, create_job_in_session, parse_job_metadata
+from framework.batch.job_store import create_job_in_session, parse_job_metadata
 from framework.batch.subtree_cancellation import require_background_source_not_stopped
 from framework.batch.wake_throttle import interim_wake_slot
 from framework.context.system_context import data_provenance_disclosure, named_context_block
@@ -30,6 +30,7 @@ from framework.database.response_write_fences import fence_current_root_turn
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+from framework.job_admission import JobMetadata
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.budget_context import BudgetContext
 from framework.plugins.knowledge_scope import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection

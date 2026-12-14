@@ -10,11 +10,11 @@ from aiohttp import web
 import pytest
 import sqlalchemy as sa
 
-from framework.billing import dispatch_admission, usage_recording
 from framework.budget.policy import exact_usd
 from framework.context.tool_context import current_auth_principal
 from framework.database.connection import get_database
 from framework.llm import litellm_service as llm
+from framework.llm.billing import dispatch_admission, usage_recording
 from framework.outbox_service import drain_outbox
 from framework.utils.async_tasks import drain_background_tasks
 from tests.fixtures.principals import authenticated_principal_fixture

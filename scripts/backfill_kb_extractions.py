@@ -9,14 +9,14 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from framework.database.connection import tenant_context
-from framework.knowledge.legacy_extraction_backfill import (
+from framework.batch.legacy_extraction_backfill import (
     enqueue_legacy_extraction,
     enqueue_legacy_extraction_page,
     inventory_legacy_extractions,
     legacy_extraction_status,
     request_legacy_extraction_cancel,
 )
+from framework.database.connection import tenant_context
 
 
 async def run(args):

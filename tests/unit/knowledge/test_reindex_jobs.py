@@ -10,7 +10,7 @@ import pytest
 
 from app.api_errors import ApiError
 from app.endpoints.knowledge_bases import refresh as refresh_endpoint
-from framework.knowledge import refresh
+from framework.batch import refresh
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id

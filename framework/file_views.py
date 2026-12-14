@@ -54,9 +54,9 @@ from framework.execution_contract import TRUNCATED_TOOL_RESULT_TYPE
 from framework.image_formats import MAX_IMAGE_SIZE, PROVIDER_IMAGE_BUDGETS, VISION_FILE_TYPES, ProviderImageBudget
 from framework.knowledge.run_access import require_readable_kb_document
 from framework.knowledge.sources.slide_deck import MAX_VIEW_PAGES, asset_key, load_slide_deck, prepare_slide_deck
-from framework.llm.message_metadata import TOOL_IMAGE_BLOCKS_KEY
 from framework.llm.model_registry import get_model_provider, supports_vision
 from framework.logging.enhanced_logger import get_logger
+from framework.model_requests.message_metadata import TOOL_IMAGE_BLOCKS_KEY
 from framework.models.message_turns import counts_as_user_turn
 from framework.observability.usage_context import get_agent_id
 from framework.storage.s3_service import get_s3_service

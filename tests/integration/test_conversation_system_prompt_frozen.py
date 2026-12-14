@@ -28,7 +28,7 @@ from app import agent_chat_execution, agent_lab_promotion
 from app.endpoints import shared as shared_endpoints
 from app.endpoints.shared import BaseAgentRequest
 from framework import conversation_part_store
-from framework.agents import shared_registry
+from framework.agent_catalog import shared_registry
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.conversation_system_prompts import (
     SystemPromptScope,
@@ -439,8 +439,8 @@ async def test_company_refresh_uses_winning_authenticated_scope_snapshot_not_cac
 
     from framework.first_party.brand.brand_profile_service import update_brand_profile
     from framework.plugins.contracts import ScopeRef
+    from framework.scoping.resource_binding_writes import ScopedResourceBinding
     from framework.services.scoped_config_effective_service import compute_effective_resource_decisions
-    from framework.services.scoped_resource_binding_service import ScopedResourceBinding
 
     conversation = _Conversation(monkeypatch)
     await conversation.start()

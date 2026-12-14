@@ -20,8 +20,8 @@ from framework.llm.reasoning import (
     ReasoningConfig,
     resolve_reasoning,
 )
-from framework.llm.response_formats import validate_response_format
 from framework.llm.thinking_history import ThinkingHistory, validate_thinking_history
+from framework.model_requests.response_formats import validate_response_format
 
 LLM_CONFIG_KEYS: frozenset[str] = frozenset(
     {

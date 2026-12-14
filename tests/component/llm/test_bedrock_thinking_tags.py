@@ -30,7 +30,7 @@ async def _collect_wrapped_chunks(
     visible_text = ""
     reasoning_text = ""
     with (
-        patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
+        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
     ):
         async for chunk in service._wrap_stream_with_metrics(
             fake_stream(),
@@ -110,7 +110,7 @@ async def _run_non_stream_completion_message(message: SimpleNamespace):
                     params={"aws_region_name": "us-east-1", "api_key": "fictional-test-bearer"}
                 ),
             ),
-            patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
+            patch("framework.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
         ):
             result = await service.create_chat_completion(
                 messages=[{"role": "user", "content": "What classes can I book?"}],
@@ -215,7 +215,7 @@ async def test_bedrock_streaming_reasoning_tags_are_annotated_to_llmobs() -> Non
     service = LiteLLMService()
 
     with (
-        patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
+        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
         patch("framework.observability.llmobs.annotate_llmobs_span", side_effect=capture_llmobs_output),
         patch("framework.observability.llmobs.llmobs_capture_content_enabled", return_value=True),
     ):
@@ -363,7 +363,7 @@ async def test_bedrock_partial_tag_buffering_does_not_emit_empty_chunks() -> Non
 
     visible_text = ""
     with (
-        patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
+        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
     ):
         async for chunk in service._wrap_stream_with_metrics(
             fake_stream(),

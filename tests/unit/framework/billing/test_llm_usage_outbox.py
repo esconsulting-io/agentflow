@@ -17,8 +17,8 @@ import uuid
 import pytest
 
 from framework import outbox_service
-from framework.billing.llm_usage_writer import LlmUsageEventConflict
 from framework.database import outbox_contract
+from framework.llm.billing.llm_usage_writer import LlmUsageEventConflict
 from framework.usage_contracts.attempt_price_snapshot import AttemptPriceRate, AttemptPriceSnapshot
 from framework.usage_contracts.execution_charges import (
     BillableLineItem,

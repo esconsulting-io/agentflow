@@ -6,9 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from framework.billing import dispatch_admission
-from framework.billing.errors import LLMUsageAccountingError
 from framework.budget.funder_authority import AuthorityUnavailable
+from framework.llm.billing import dispatch_admission
+from framework.llm.billing.errors import LLMUsageAccountingError
 from tests.fixtures.provider_prices import captured_chat_price_snapshot
 
 MODEL = "openai/gpt-5.4-mini"

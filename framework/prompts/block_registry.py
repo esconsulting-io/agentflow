@@ -31,7 +31,7 @@ import inspect
 import time
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast, get_args
 
-from framework.agents.implementations import AgentImplementations
+from framework.agent_catalog.definitions import agent_definitions
 from framework.content_sources import ContentSource
 from framework.context.tool_context import (
     get_conversation_metadata,
@@ -511,7 +511,7 @@ class PromptBlockRegistry:
         # blocks, so register them first: the snapshot below is then complete
         # and ``self._blocks`` is not mutated mid-iteration. Idempotent.
 
-        AgentImplementations.ensure_implementations_registered()
+        agent_definitions.get().ensure_implementations_registered()
         results = []
         for reg in list(self._blocks.values()):
             if block_type is not None and reg.block_type != block_type:

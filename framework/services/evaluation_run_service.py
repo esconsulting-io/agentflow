@@ -29,7 +29,6 @@ from sqlalchemy.orm import selectinload
 
 from framework.batch.job_cancellation import mark_cancelled_in_session
 from framework.batch.job_store import (
-    JobMetadata,
     create_job_in_session,
     fail_queued_job_if_generation_in_session,
     find_job_by_idempotency_key,
@@ -97,6 +96,7 @@ from framework.evals.run_status import stored_run_status
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
 from framework.identity.principal import AuthenticatedPrincipal
+from framework.job_admission import JobMetadata
 from framework.llm.reasoning import ReasoningConfig
 from framework.plugins.budget_context import RunBudget
 from framework.services.evaluation_config_integrity import resolve_run_agent_configuration

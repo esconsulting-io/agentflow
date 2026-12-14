@@ -28,6 +28,7 @@ from framework.context.tool_context import clear_context
 from framework.database.base import MemoryMutationData
 from framework.database.connection import get_database, resolved_tenant_name, set_current_tenant
 from framework.execution.runtime_context import RuntimeContext
+from framework.first_party.builtins.cached_result import get_cached_result
 from framework.memory.store import MemoryStore
 from framework.memory_policy import MemoryPolicy
 from framework.models.executable import EventType, ExecutionContext
@@ -42,7 +43,6 @@ from framework.tool_results.result_bounding import (
     fit_tool_messages_to_model,
     tool_result_budget_tokens,
 )
-from framework.tools.builtins.cached_result import get_cached_result
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool
 from framework.tools.tool_manager import ToolManager

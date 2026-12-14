@@ -7,7 +7,7 @@ from decimal import Decimal, localcontext
 
 import pytest
 
-from framework.billing.provider_rate_cards import (
+from framework.llm.billing.provider_rate_cards import (
     ProviderRateCard,
     ProviderRateCardAmbiguityError,
     ProviderRateCardMissingEntryError,

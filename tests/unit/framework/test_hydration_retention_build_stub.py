@@ -22,7 +22,7 @@ from framework.context.message_roles import MessageRole
 from framework.conversations.eviction_stubs import _build_stub, is_active_eviction_stub
 from framework.domain_errors import ToolResultContractError
 from framework.execution_contract import CACHED_TOOL_RESULT_KEY
-from framework.llm.message_seq import SEQ_KEY
+from framework.model_requests.message_seq import SEQ_KEY
 from framework.services.conversation_service import ConversationService
 from framework.tools.registry import tool_registry
 

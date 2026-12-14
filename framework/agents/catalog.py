@@ -9,9 +9,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.agent_identity import MAIN_AGENT_NAME
 from config.settings import AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED
+from framework.agent_catalog.access import agent_is_accessible
 from framework.agent_registry_errors import DATABASE_UNAVAILABLE_ERRORS, AgentRegistryUnavailable
 from framework.agent_request_options import validate_exact_non_empty_string
-from framework.agents.access import agent_is_accessible
 from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent, sub_agent_tool_definition

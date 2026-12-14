@@ -4,7 +4,7 @@ from zoneinfo import ZoneInfoNotFoundError
 
 import pytest
 
-clock = import_module("framework.tools.builtins.current_time")
+clock = import_module("framework.first_party.builtins.current_time")
 
 
 async def test_clock_reads_again_after_time_advances_and_preserves_timezone(monkeypatch):

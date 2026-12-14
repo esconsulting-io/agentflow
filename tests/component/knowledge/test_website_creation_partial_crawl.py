@@ -10,9 +10,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from framework.batch.refresh import _refresh_website
 from framework.knowledge.kb_persistence import build_kb_cache_fingerprint, build_kb_config_dict
 from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.refresh import _refresh_website
 from framework.knowledge.sources.website import WebsiteIngestionError
 from framework.security.url_safety import UnsafeUrlError
 from tests.fixtures.knowledge_bases import make_knowledge_base

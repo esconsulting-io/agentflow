@@ -4,10 +4,10 @@ import json
 
 import pytest
 
-from framework.batch.job_store import JobMetadata
 from framework.context.tool_context import build_internal_proxy_principal
 from framework.execution.runtime_partition import bind_request_selected_scope, clear_request_selected_scope_for_testing
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, require_runtime_scope_snapshot
+from framework.job_admission import JobMetadata
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 

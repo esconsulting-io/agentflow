@@ -9,7 +9,7 @@ additions so each tool name appears once: ``_DEFAULT_AGENT_TOOLS`` is the base a
 Internal execution agents with narrower contracts declare their exact tools instead.
 
 Capability-required tools are not listed here: the resource dependency graph
-(``framework/services/agent_tool_requirements.py``) grants baseline conversation,
+(``framework/agent_tool_requirements.py``) grants baseline conversation,
 attachment and mention tools to every agent except those
 ``SYSTEM_AGENT_BASELINE_TOOL_EXCLUSIONS`` withholds, sub-agent controls to parents,
 ``message_agent`` to collaborating agents, KB/skill/artifact loaders to their consumers,

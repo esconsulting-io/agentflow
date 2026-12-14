@@ -1,9 +1,9 @@
 """Public agent authoring contracts."""
 
 from config.agent_identity import MAIN_AGENT_NAME
+from framework.agent_catalog.shared_registry import get_agent_registry
 from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory
-from framework.agents.shared_registry import get_agent_registry
 from framework.agents.sub_agent import SubAgent
 from framework.agents.turn_steps import (
     ChatTurnResult,

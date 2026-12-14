@@ -448,11 +448,11 @@ async def test_create_chat_completion_tags_last_tool_for_anthropic(monkeypatch, 
     tools = [_openai_tool("alpha"), _openai_tool("beta"), _openai_tool("gamma")]
     context = ExecutionContext(call_id="call_int_test", conversation_id="conv_int_test")
     model = "anthropic/claude-sonnet-4-5-20250929"
-    monkeypatch.setattr("framework.services.llm_request_snapshot_service.record_llm_request_snapshot", AsyncMock())
+    monkeypatch.setattr("framework.request_capture.record_llm_request_snapshot", AsyncMock())
     fake_tenant_llm.model = model
     fake_tenant_llm.credentials = ResolvedLiteLLMCredentials(params={"api_key": "test-key"})
     usage_recorder = AsyncMock(return_value=True)
-    monkeypatch.setattr("framework.billing.usage_recording.record_llm_usage_event", usage_recorder)
+    monkeypatch.setattr("framework.llm.billing.usage_recording.record_llm_usage_event", usage_recorder)
     legacy = AsyncMock(side_effect=AssertionError("Anthropic cache request reached LiteLLM"))
     monkeypatch.setattr("framework.llm.providers.litellm_transport.litellm.acompletion", legacy)
     async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
@@ -514,7 +514,7 @@ async def test_create_chat_completion_zero_cache_tokens_for_openai_no_hit(fake_t
 
     with (
         patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-        patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock(return_value=True)),
+        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock(return_value=True)),
     ):
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)
         await svc.create_chat_completion(

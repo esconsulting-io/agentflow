@@ -66,6 +66,7 @@ from framework.database.connection import (
 from framework.database.migration_models import Agent, ConversationCitationHandle, KnowledgeBaseModel
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.execution.runtime_context import RuntimeContext
+from framework.first_party.builtins.cached_result import get_cached_result
 from framework.knowledge import kb_registry
 from framework.knowledge.internals.timeout_utils import TimeoutConfig
 from framework.knowledge.kb_persistence import kb_cache_fingerprint
@@ -85,7 +86,6 @@ from framework.tool_results.result_bounding import (
     fit_tool_messages_to_model,
     tool_result_budget_tokens,
 )
-from framework.tools.builtins.cached_result import get_cached_result
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool_manager import ToolManager
 from framework.utils.async_tasks import drain_background_tasks

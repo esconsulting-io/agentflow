@@ -22,7 +22,7 @@ from framework.agents.agent_factory import AgentFactory
 from framework.agents.tool_executor import _apply_delegated_agent_memory
 from framework.artifacts import specs as artifact_specs
 from framework.artifacts.action_specs import ArtifactToolActionConfig
-from framework.artifacts.tool_action_execution import ArtifactToolUnavailableError, execute_artifact_tool
+from framework.artifacts.tool_action_execution import ArtifactToolUnavailableError
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.context.tool_context import clear_context, memory_policy_scope, set_auth_principal, set_tools
 from framework.database.artifact_read_store import ArtifactReadStore
@@ -35,6 +35,7 @@ from framework.models.settings_patch import SettingsPatch
 from framework.prompts.block_registry import prompt_block_registry
 import framework.prompts.blocks  # noqa: F401 - discovers prompts/dynamic, including memory_guidance and user_memory
 from framework.services.settings_service import SettingsService
+from framework.tools.artifact_actions import execute_artifact_tool
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 from tests.integration.tools.memory_wiki_harness import Tenant
 
@@ -126,7 +127,7 @@ async def test_user_memory_block_fails_without_a_resolved_policy(tenant: Tenant)
 @pytest.fixture
 def preview_registry(monkeypatch):
     """Install the ordinary startup registry for direct HTTP-handler calls."""
-    from framework.agents import shared_registry
+    from framework.agent_catalog import shared_registry
 
     monkeypatch.setattr(shared_registry.agent_registry_slot, "value", DatabaseBackedRegistry())
 

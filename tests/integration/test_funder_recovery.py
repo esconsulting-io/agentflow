@@ -10,7 +10,7 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from framework.billing import provider_dispatch_attempt
+from framework.budget import provider_dispatch_attempt
 from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority
 from framework.budget.funder_delivery import deliver_funder_events, enroll_funder_attempt_in_session
 from framework.budget.funder_enrollment import enroll_funder
@@ -689,7 +689,7 @@ async def test_99_stale_dispatches_retain_exposure_without_99_fake_charges(monke
 
 
 async def test_known_no_spend_transition_and_delivery_intent_roll_back_together(monkeypatch):
-    from framework.billing.attempt_evidence import transition_attempt_in_session
+    from framework.budget.attempt_evidence import transition_attempt_in_session
 
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
         attempt = await enroll(sessions, authority, fence, context)

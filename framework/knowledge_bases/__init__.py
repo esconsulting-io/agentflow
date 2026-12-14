@@ -1,4 +1,4 @@
-"""Compatibility imports for extensions pinned before the catalog moved into framework.knowledge."""
+"""Knowledge base creation and cleanup, with catalog imports for existing extensions."""
 
 from framework.knowledge.catalog import (
     KnowledgeBaseCatalogEntry as KnowledgeBase,

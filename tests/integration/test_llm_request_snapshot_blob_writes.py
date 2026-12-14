@@ -28,18 +28,18 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.util import await_only
 
+from framework import request_capture as snapshot_service
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.nested_leases import allow_nested_lease
 from framework.database.outbox_contract import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
 from framework.outbox_service import drain_outbox, enqueue_outbox
-from framework.services import llm_request_snapshot_service as snapshot_service
-from framework.services.llm_request_snapshot_service import (
+from framework.request_capture import (
     BLOB_REAP_SLACK,
     SNAPSHOT_FORMAT_MANIFEST,
-    get_request_snapshots_by_usage_event_keys,
     record_llm_request_snapshot,
     upsert_request_blobs,
 )
+from framework.services.llm_request_snapshot_service import get_request_snapshots_by_usage_event_keys
 from framework.workers.outbox_handlers import _record_llm_request_snapshot
 from framework.workers.scheduled_job_handlers import _ORPHAN_LLM_REQUEST_BLOBS
 from tests.integration import test_llm_request_snapshot_storage as storage

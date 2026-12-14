@@ -11,23 +11,23 @@ import uuid
 
 import httpx
 
-from framework.billing.code_pricing import code_catalog_rate_card
-from framework.billing.dispatch_admission import arm_provider_dispatch_accounting
-from framework.billing.errors import LLMUsageAccountingError
-from framework.billing.provider_charge_plan import ProviderChargePlan
-from framework.billing.provider_dispatch_attempt import (
+from framework.budget.provider_dispatch_attempt import (
     cancel_provider_dispatch_attempt,
     record_provider_dispatch_unknown,
 )
-from framework.billing.provider_rate_cards import (
+from framework.context.tool_context import get_tenant_id
+from framework.context.usage import LLMUsageContext
+from framework.exceptions import ToolError
+from framework.llm.billing.code_pricing import code_catalog_rate_card
+from framework.llm.billing.dispatch_admission import arm_provider_dispatch_accounting
+from framework.llm.billing.errors import LLMUsageAccountingError
+from framework.llm.billing.provider_charge_plan import ProviderChargePlan
+from framework.llm.billing.provider_rate_cards import (
     ProviderRateCard,
     ProviderRateCardStoreError,
     price_provider_rate_card,
 )
-from framework.billing.usage_recording import record_llm_usage_event
-from framework.context.tool_context import get_tenant_id
-from framework.context.usage import LLMUsageContext
-from framework.exceptions import ToolError
+from framework.llm.billing.usage_recording import record_llm_usage_event
 from framework.llm.tenant_resolution import resolve_tenant_litellm_credentials
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME

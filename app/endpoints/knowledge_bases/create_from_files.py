@@ -43,14 +43,6 @@ from framework.budget.errors import BudgetEnforcementUnavailable, BudgetLimitRea
 from framework.database._sqlstate import constraint_name
 from framework.database.errors import ConstraintViolation
 from framework.error_codes import ErrorCode
-from framework.knowledge.creation_runtime import (
-    create_kb_instance,
-    generate_and_persist_kb_description,
-    insert_file_creation_row,
-    prepare_creation_source,
-    submit_file_creation_job,
-)
-from framework.knowledge.kb_lifecycle import delete_kb_resources_by_identity
 from framework.knowledge.sources.image_text import default_file_image_text_config
 from framework.knowledge.upload_staging import (
     ARCHIVE_ENTRY_INVALID_DETAIL,
@@ -66,6 +58,14 @@ from framework.knowledge.upload_staging import (
     save_uploaded_files,
     validate_uploaded_files,
 )
+from framework.knowledge_bases.creation_runtime import (
+    create_kb_instance,
+    generate_and_persist_kb_description,
+    insert_file_creation_row,
+    prepare_creation_source,
+    submit_file_creation_job,
+)
+from framework.knowledge_bases.kb_lifecycle import delete_kb_resources_by_identity
 from framework.knowledge_errors import ZipExtractionError
 from framework.llm.litellm_service import LLMRateLimitExceeded
 from framework.llm.tenant_model_policy import TenantModelPolicyError

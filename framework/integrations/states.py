@@ -10,7 +10,7 @@ import sqlalchemy as sa
 from sqlalchemy import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.agents.access import agent_is_accessible
+from framework.agent_catalog.access import agent_is_accessible
 from framework.connections.availability import unmet_reason
 from framework.connections.store import ConnectionRecord, default_user_connections
 from framework.database.proposed_assignments import assignment_text

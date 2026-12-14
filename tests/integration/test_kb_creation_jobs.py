@@ -19,14 +19,15 @@ import sqlalchemy as sa
 
 from app.asgi import app
 from app.middleware.auth0_middleware import get_current_user
+from framework.batch import refresh
 from framework.batch.job_store import get_status, recover_stale_batch_jobs
 from framework.database.connection import get_async_session, tenant_asyncpg_connection
 from framework.database.migration_models import Agent, AgentKnowledgeBases
-from framework.knowledge import creation_runtime, refresh
-from framework.knowledge.creation_runtime import create_kb_instance, submit_website_creation_job
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.source_files import read_source_file_page
 from framework.knowledge.sources import website
+from framework.knowledge_bases import creation_runtime
+from framework.knowledge_bases.creation_runtime import create_kb_instance, submit_website_creation_job
 from framework.plugins.contracts import ScopeRef
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id

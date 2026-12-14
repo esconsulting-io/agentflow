@@ -7,10 +7,8 @@ from uuid import uuid4
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.batch.job_store import (
-    JobMetadata,
-    create_job_in_session,
-)
+from framework.batch.job_store import create_job_in_session
+from framework.job_admission import JobMetadata
 
 MEMORY_REEMBED_OPERATION = "memory_reembed"
 

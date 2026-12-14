@@ -54,6 +54,7 @@ from app.endpoints.shared import (
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.agent_execution import DEFAULT_MAX_TURNS
 from config.agent_identity import is_main_agent
+from framework.agent_catalog.access import agent_is_accessible
 from framework.agent_configuration_errors import (
     AgentConfigurationConflict,
     AgentConfigurationTargetMissing,
@@ -67,7 +68,6 @@ from framework.agent_request_options import (
     validate_optional_id_list,
 )
 from framework.agent_tool_requirements import RequiredToolError
-from framework.agents.access import agent_is_accessible
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.catalog import list_agent_catalog
 from framework.agents.configuration_service import (

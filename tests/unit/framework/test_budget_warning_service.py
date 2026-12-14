@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 
-from framework.billing.attempt_funding import AttemptFundingEvidence
+from framework.budget.attempt_funding import AttemptFundingEvidence
 from framework.services import budget_warning_service
 
 

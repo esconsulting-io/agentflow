@@ -20,7 +20,7 @@ from app.endpoints import (
     tools,
 )
 from app.middleware.auth0_middleware import get_current_principal
-from framework.agents.shared_registry import set_agent_registry
+from framework.agent_catalog.shared_registry import set_agent_registry
 from framework.artifacts.defaults import artifact_id_for
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant

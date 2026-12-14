@@ -10,11 +10,6 @@ import pytest
 
 from framework.context.tool_context import build_internal_proxy_principal
 from framework.database.base import ConversationPartData, ConversationPartType, MemoryData
-from framework.llm.response_formats import (
-    JsonSchemaResponseValidationError,
-    validate_json_schema_response,
-    validate_strict_json_schema_response_format,
-)
 from framework.maintenance_progress import PendingMaintenance
 from framework.memory import sleep_time
 from framework.memory.memory_service import MAX_MEMORY_OPERATIONS, MemoryOperation
@@ -30,6 +25,11 @@ from framework.memory.sleep_time import (
     _schedule_counter,
     _scope_tag,
     schedule_memory_creation,
+)
+from framework.model_requests.response_formats import (
+    JsonSchemaResponseValidationError,
+    validate_json_schema_response,
+    validate_strict_json_schema_response_format,
 )
 from framework.utils.principal_ref import PrincipalRef
 from tests.fixtures.settings import user_settings_fixture

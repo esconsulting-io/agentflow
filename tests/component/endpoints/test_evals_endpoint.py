@@ -19,7 +19,7 @@ from app.endpoints import eval_question_set_listing, eval_run_responses, evals
 from app.endpoints.eval_question_sets import EvaluationQuestionCreateRequest
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.batch.job_store import PendingJobItem
-from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
+from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE, ConversationPartData
 from framework.evals import run_requests
 from framework.evals.context import active_eval_attempt

@@ -14,6 +14,7 @@ from framework.exceptions import ToolError
 from framework.models.tool_data import ToolData
 from framework.plugins.contracts import ScopeRef
 from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
+from framework.tools import artifact_actions
 
 
 def _artifact(*, content: dict | None = None, state: dict | None = None) -> ArtifactData:
@@ -77,18 +78,18 @@ async def test_artifact_review_executes_approval_gated_tool_without_second_promp
         runtime=True,
     )
     captured_request_context = None
-    build_tool_runtime_context = action_execution.build_tool_runtime_context
+    build_tool_runtime_context = artifact_actions.build_tool_runtime_context
 
     def _capture_runtime_context(**kwargs):
         nonlocal captured_request_context
         captured_request_context = kwargs["request_context"]
         return build_tool_runtime_context(**kwargs)
 
-    monkeypatch.setattr(action_execution, "get_artifact_tool_action_config", lambda *_args: _config())
-    monkeypatch.setattr(action_execution, "get_knowledge_base_scope", lambda: projection)
-    monkeypatch.setattr(action_execution, "build_tool_runtime_context", _capture_runtime_context)
+    monkeypatch.setattr(artifact_actions, "get_artifact_tool_action_config", lambda *_args: _config())
+    monkeypatch.setattr(artifact_actions, "get_knowledge_base_scope", lambda: projection)
+    monkeypatch.setattr(artifact_actions, "build_tool_runtime_context", _capture_runtime_context)
     monkeypatch.setattr(
-        action_execution.ToolService,
+        artifact_actions.ToolService,
         "get_tool_by_name",
         AsyncMock(
             return_value=ToolData(
@@ -102,18 +103,18 @@ async def test_artifact_review_executes_approval_gated_tool_without_second_promp
         ),
     )
     monkeypatch.setattr(
-        action_execution,
+        artifact_actions,
         "renew_artifact_tool_action_lease",
         AsyncMock(side_effect=lambda artifact, **_kwargs: artifact),
     )
     monkeypatch.setattr(
-        action_execution,
+        artifact_actions,
         "load_run_memory_capabilities",
         AsyncMock(return_value={"memory_enabled": True, "chat_search_enabled": True}),
     )
 
     assert _approval_gated_tool.get().requires_approval() is True
-    result = await action_execution.execute_artifact_tool(
+    result = await artifact_actions.execute_artifact_tool(
         artifact=_artifact(),
         action_name="execute",
         tool_name="artifact_review_requires_approval",
@@ -152,16 +153,16 @@ async def test_artifact_review_closes_tool_stream_before_return(
             nonlocal stream_closed
             try:
                 yield SimpleNamespace(
-                    type=action_execution.EventType.END,
+                    type=artifact_actions.EventType.END,
                     call_id=runtime.execution.call_id,
                     content={"result": {"value": 4}},
                 )
             finally:
                 stream_closed = True
 
-    monkeypatch.setattr(action_execution, "get_artifact_tool_action_config", lambda *_args: _config())
+    monkeypatch.setattr(artifact_actions, "get_artifact_tool_action_config", lambda *_args: _config())
     monkeypatch.setattr(
-        action_execution.ToolService,
+        artifact_actions.ToolService,
         "get_tool_by_name",
         AsyncMock(
             return_value=ToolData(
@@ -174,20 +175,20 @@ async def test_artifact_review_closes_tool_stream_before_return(
             )
         ),
     )
-    monkeypatch.setattr(action_execution.tool_registry, "get_tool", lambda _name: ClosingTool())
-    monkeypatch.setattr(action_execution, "require_tool_runtime_policy", lambda **_kwargs: None)
+    monkeypatch.setattr(artifact_actions.tool_registry, "get_tool", lambda _name: ClosingTool())
+    monkeypatch.setattr(artifact_actions, "require_tool_runtime_policy", lambda **_kwargs: None)
     monkeypatch.setattr(
-        action_execution,
+        artifact_actions,
         "renew_artifact_tool_action_lease",
         AsyncMock(side_effect=lambda artifact, **_kwargs: artifact),
     )
     monkeypatch.setattr(
-        action_execution,
+        artifact_actions,
         "load_run_memory_capabilities",
         AsyncMock(return_value={"memory_enabled": True, "chat_search_enabled": True}),
     )
 
-    result = await action_execution.execute_artifact_tool(
+    result = await artifact_actions.execute_artifact_tool(
         artifact=_artifact(),
         action_name="execute",
         tool_name="artifact_review_requires_approval",
@@ -234,14 +235,14 @@ async def test_artifact_review_rejects_malformed_error_events(
         @staticmethod
         async def run(*, runtime, **_kwargs):
             yield SimpleNamespace(
-                type=action_execution.EventType.ERROR,
+                type=artifact_actions.EventType.ERROR,
                 call_id=runtime.execution.call_id,
                 content=content,
             )
 
-    monkeypatch.setattr(action_execution, "get_artifact_tool_action_config", lambda *_args: _config())
+    monkeypatch.setattr(artifact_actions, "get_artifact_tool_action_config", lambda *_args: _config())
     monkeypatch.setattr(
-        action_execution.ToolService,
+        artifact_actions.ToolService,
         "get_tool_by_name",
         AsyncMock(
             return_value=ToolData(
@@ -254,21 +255,21 @@ async def test_artifact_review_rejects_malformed_error_events(
             )
         ),
     )
-    monkeypatch.setattr(action_execution.tool_registry, "get_tool", lambda _name: MalformedErrorTool())
-    monkeypatch.setattr(action_execution, "require_tool_runtime_policy", lambda **_kwargs: None)
+    monkeypatch.setattr(artifact_actions.tool_registry, "get_tool", lambda _name: MalformedErrorTool())
+    monkeypatch.setattr(artifact_actions, "require_tool_runtime_policy", lambda **_kwargs: None)
     monkeypatch.setattr(
-        action_execution,
+        artifact_actions,
         "renew_artifact_tool_action_lease",
         AsyncMock(side_effect=lambda artifact, **_kwargs: artifact),
     )
     monkeypatch.setattr(
-        action_execution,
+        artifact_actions,
         "load_run_memory_capabilities",
         AsyncMock(return_value={"memory_enabled": True, "chat_search_enabled": True}),
     )
 
     with pytest.raises(action_execution.ArtifactToolExecutionError, match=message) as exc_info:
-        await action_execution.execute_artifact_tool(
+        await artifact_actions.execute_artifact_tool(
             artifact=_artifact(),
             action_name="execute",
             tool_name="artifact_review_requires_approval",
@@ -282,12 +283,12 @@ async def test_artifact_review_rejects_malformed_error_events(
 
 async def test_artifact_review_preserves_tool_error_type(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        action_execution,
+        artifact_actions,
         "get_artifact_tool_action_config",
         lambda *_args: _config("artifact_review_validation_error"),
     )
     monkeypatch.setattr(
-        action_execution.ToolService,
+        artifact_actions.ToolService,
         "get_tool_by_name",
         AsyncMock(
             return_value=ToolData(
@@ -301,18 +302,18 @@ async def test_artifact_review_preserves_tool_error_type(monkeypatch: pytest.Mon
         ),
     )
     monkeypatch.setattr(
-        action_execution,
+        artifact_actions,
         "renew_artifact_tool_action_lease",
         AsyncMock(side_effect=lambda artifact, **_kwargs: artifact),
     )
     monkeypatch.setattr(
-        action_execution,
+        artifact_actions,
         "load_run_memory_capabilities",
         AsyncMock(return_value={"memory_enabled": True, "chat_search_enabled": True}),
     )
 
     with pytest.raises(action_execution.ArtifactToolExecutionError, match="value 3 is invalid") as exc_info:
-        await action_execution.execute_artifact_tool(
+        await artifact_actions.execute_artifact_tool(
             artifact=_artifact(),
             action_name="execute",
             tool_name="artifact_review_validation_error",
@@ -325,10 +326,10 @@ async def test_artifact_review_preserves_tool_error_type(monkeypatch: pytest.Mon
 
 
 async def test_artifact_review_requires_declared_tool_attachment(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(action_execution, "get_artifact_tool_action_config", lambda *_args: None)
+    monkeypatch.setattr(artifact_actions, "get_artifact_tool_action_config", lambda *_args: None)
 
     with pytest.raises(action_execution.ArtifactToolActionConfigurationError, match="not declared"):
-        await action_execution.execute_artifact_tool(
+        await artifact_actions.execute_artifact_tool(
             artifact=_artifact(),
             action_name="execute",
             tool_name="artifact_review_requires_approval",
@@ -339,15 +340,15 @@ async def test_artifact_review_requires_declared_tool_attachment(monkeypatch: py
 
 
 async def test_artifact_review_respects_tenant_global_tool_deactivation(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(action_execution, "get_artifact_tool_action_config", lambda *_args: _config())
+    monkeypatch.setattr(artifact_actions, "get_artifact_tool_action_config", lambda *_args: _config())
     monkeypatch.setattr(
-        action_execution.ToolService,
+        artifact_actions.ToolService,
         "get_tool_by_name",
         AsyncMock(return_value=None),
     )
 
     with pytest.raises(action_execution.ArtifactToolUnavailableError, match="not active"):
-        await action_execution.execute_artifact_tool(
+        await artifact_actions.execute_artifact_tool(
             artifact=_artifact(),
             action_name="execute",
             tool_name="artifact_review_requires_approval",
@@ -361,12 +362,12 @@ async def test_artifact_review_rejects_lease_shorter_than_tool_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        action_execution,
+        artifact_actions,
         "get_artifact_tool_action_config",
         lambda *_args: _config(lease_timeout_seconds=300),
     )
     monkeypatch.setattr(
-        action_execution.ToolService,
+        artifact_actions.ToolService,
         "get_tool_by_name",
         AsyncMock(
             return_value=ToolData(
@@ -381,7 +382,7 @@ async def test_artifact_review_rejects_lease_shorter_than_tool_budget(
     )
 
     with pytest.raises(action_execution.ArtifactToolActionConfigurationError, match="lease_timeout_seconds"):
-        await action_execution.execute_artifact_tool(
+        await artifact_actions.execute_artifact_tool(
             artifact=_artifact(),
             action_name="execute",
             tool_name="artifact_review_requires_approval",

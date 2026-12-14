@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Literal
 
 import sqlalchemy as sa
 
-from framework.agents.access import agent_is_accessible
+from framework.agent_catalog.access import agent_is_accessible
 from framework.agents.agent_factory import AgentFactory
 from framework.database.connection import tenant_session_scope
 from framework.database.mcp_assignment import _EFFECTIVE_SERVER_ASSIGNMENT

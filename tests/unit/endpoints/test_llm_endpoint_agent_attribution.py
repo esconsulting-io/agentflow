@@ -23,10 +23,10 @@ import pytest
 from app.api_errors import ApiError, api_error_handler
 import app.endpoints.llm as llm_endpoint
 from app.middleware.auth0_middleware import get_current_principal, get_current_user
-from framework.billing.usage_recording import _resolve_usage_agent_id
 from framework.context.tool_context import clear_context
 from framework.llm.model_registry import ResponsesAPIRequiredError
 from framework.llm.reasoning import ReasoningNotSupportedError
+from framework.usage_attribution import resolve_usage_agent_id
 from framework.utils.service_registry import ServiceRegistry
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -162,7 +162,7 @@ async def test_agent_id_reaches_usage_context(
     assert len(llm_service.calls) == 1
     ctx = llm_service.calls[0]["context"]
     # The usage recorder resolves agent_id from this exact context object.
-    assert _resolve_usage_agent_id(ctx) == agent_id
+    assert resolve_usage_agent_id(ctx) == agent_id
 
 
 @pytest.mark.parametrize(
@@ -178,7 +178,7 @@ async def test_agent_id_accepts_any_canonical_uuid_version(
 
     assert response.status_code == 200
     assert len(llm_service.calls) == 1
-    assert _resolve_usage_agent_id(llm_service.calls[0]["context"]) == agent_id
+    assert resolve_usage_agent_id(llm_service.calls[0]["context"]) == agent_id
 
 
 @pytest.mark.parametrize(("path", "payload"), ENDPOINT_PAYLOADS)
@@ -237,7 +237,7 @@ async def test_agent_id_is_optional(
     assert response.status_code == 200
     assert len(llm_service.calls) == 1
     ctx = llm_service.calls[0]["context"]
-    assert _resolve_usage_agent_id(ctx) is None
+    assert resolve_usage_agent_id(ctx) is None
 
 
 async def test_chat_rejects_a_model_without_a_catalog_output_limit(
@@ -442,7 +442,7 @@ async def test_llm_failures_include_agent_id_in_error_detail(
         expected_detail["provider"] = "openai"
     assert response.json()["detail"] == expected_detail
     assert len(failing_llm_service.calls) == 1
-    assert _resolve_usage_agent_id(failing_llm_service.calls[0]["context"]) == AGENT_ID
+    assert resolve_usage_agent_id(failing_llm_service.calls[0]["context"]) == AGENT_ID
     assert warnings == [
         (
             message,
@@ -486,7 +486,7 @@ async def test_streaming_setup_failure_logs_before_sse_generator(
     }
     assert len(failing_llm_service.calls) == 1
     assert failing_llm_service.calls[0]["stream"] is True
-    assert _resolve_usage_agent_id(failing_llm_service.calls[0]["context"]) == AGENT_ID
+    assert resolve_usage_agent_id(failing_llm_service.calls[0]["context"]) == AGENT_ID
     assert warnings == [
         (
             "LLM chat stream setup failed",
@@ -589,5 +589,5 @@ async def test_streaming_chat_consumes_async_provider_stream(llm_service: _Recor
     assert "stop" in body
     assert len(llm_service.calls) == 1
     assert llm_service.calls[0]["stream"] is True
-    assert _resolve_usage_agent_id(llm_service.calls[0]["context"]) == AGENT_ID
+    assert resolve_usage_agent_id(llm_service.calls[0]["context"]) == AGENT_ID
     assert llm_service.stream_closed is True

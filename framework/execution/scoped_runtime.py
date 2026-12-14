@@ -12,7 +12,7 @@ import copy
 from dataclasses import dataclass
 from typing import Any, TypeGuard
 
-from framework.agents.access import agent_is_accessible
+from framework.agent_catalog.access import agent_is_accessible
 from framework.content_sources.registry import extension_registry
 from framework.context import tool_context
 from framework.execution.model_policy_snapshot import (

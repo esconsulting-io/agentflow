@@ -33,12 +33,12 @@ from framework.database.connection import _tenant_database_registry, get_databas
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.execution.recording import ExecutionService
 from framework.execution_contract import build_execution_part_id
+from framework.first_party.builtins.cached_result import get_cached_result
 from framework.models.executable import Event, EventType
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.tool_results.result_bounding import tool_result_budget_tokens
-from framework.tools.builtins.cached_result import get_cached_result
 from framework.tools.result_summarizers import CACHE_THRESHOLD, cache_large_result
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.async_tasks import drain_background_tasks

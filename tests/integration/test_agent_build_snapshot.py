@@ -7,7 +7,8 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import event, text
 
-from framework.agents import agent_build_snapshot, shared_registry
+from framework.agent_catalog import shared_registry
+from framework.agents import agent_build_snapshot
 from framework.agents.agent_factory import AgentFactory
 from framework.catalog.agent_relationship_authority_service import (
     InactiveSubAgentRelationshipError,

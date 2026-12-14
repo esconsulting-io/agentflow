@@ -17,7 +17,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 @pytest.fixture
 async def author(processing_tenant, monkeypatch):
-    from framework.agents import shared_registry
+    from framework.agent_catalog import shared_registry
     from framework.bootstrap.database_registry import DatabaseBackedRegistry
     from scripts.sync_system_catalog import register_runtime_catalog_modules
 

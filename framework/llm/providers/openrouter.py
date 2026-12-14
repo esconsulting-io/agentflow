@@ -15,7 +15,7 @@ from typing import Any
 import httpx
 from httpx_sse import EventSource, SSEError
 
-from framework.billing.provider_receipts import (
+from framework.llm.billing.provider_receipts import (
     ProviderBillingEvidence,
     openrouter_embedding_receipt_from_response,
     openrouter_receipt_from_json,

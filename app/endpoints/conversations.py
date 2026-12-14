@@ -135,6 +135,7 @@ from framework.execution.request_lock import (
 from framework.execution.root_turn import RootTurnBusy
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.execution_contract import RootTurnAuthorityLost
+from framework.first_party.builtins.cached_result import read_visible_cached_tool_result
 from framework.guardrails.review import index_runs_by_message_id
 from framework.identity.display import load_principal_displays
 from framework.llm.llm_parameter_receipts import get_final_saved_agent_definition
@@ -150,7 +151,6 @@ from framework.streaming.artifact_draft_projection import (
     load_artifact_privacy_context,
     withhold_drafts_from_parts,
 )
-from framework.tools.builtins.cached_result import read_visible_cached_tool_result
 from framework.tools.result_summarizers import cached_result_items
 from framework.utils.async_tasks import bounded_gather
 from framework.utils.datetime_utils import utc_now_aware

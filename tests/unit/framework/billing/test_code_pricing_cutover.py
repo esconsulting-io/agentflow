@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 import config.settings as config_settings
-from framework.billing import provider_charge_plan as charge_plans
+from framework.llm.billing import provider_charge_plan as charge_plans
 
 
 @pytest.mark.parametrize("authorization", ["scope_bound", "standard_list", "unconfigured", None])
@@ -39,9 +39,9 @@ async def test_capture_code_prices_without_pricing_database(monkeypatch, authori
 def test_old_capture_remains_exact_after_catalog_changes(monkeypatch):
     from dataclasses import replace
 
-    from framework.billing import code_pricing
-    from framework.billing.code_pricing import code_catalog_rate_card
-    from framework.billing.provider_rate_cards import price_provider_rate_card
+    from framework.llm.billing import code_pricing
+    from framework.llm.billing.code_pricing import code_catalog_rate_card
+    from framework.llm.billing.provider_rate_cards import price_provider_rate_card
 
     old = code_catalog_rate_card(model="openai/gpt-5.4", provider="openai", operation="chat_completion")
     original = code_pricing.get_code_model_spec("openai/gpt-5.4")
@@ -87,8 +87,8 @@ async def test_listing_pricing_has_zero_database_or_credential_io(monkeypatch, c
     ],
 )
 def test_missing_reviewed_prices_fail_closed(model, operation):
-    from framework.billing.code_pricing import code_catalog_rate_card
-    from framework.billing.provider_rate_cards import ProviderRateCardMissingEntryError
+    from framework.llm.billing.code_pricing import code_catalog_rate_card
+    from framework.llm.billing.provider_rate_cards import ProviderRateCardMissingEntryError
 
     with pytest.raises(ProviderRateCardMissingEntryError):
         code_catalog_rate_card(model=model, provider=model.split("/")[0], operation=operation)
@@ -103,8 +103,8 @@ def test_missing_reviewed_prices_fail_closed(model, operation):
     ],
 )
 def test_operation_schedule_settles_exact_units(operation, model, meter, quantity, expected):
-    from framework.billing.code_pricing import code_catalog_rate_card
-    from framework.billing.provider_rate_cards import price_provider_rate_card
+    from framework.llm.billing.code_pricing import code_catalog_rate_card
+    from framework.llm.billing.provider_rate_cards import price_provider_rate_card
 
     card = code_catalog_rate_card(model=model, provider=model.split("/")[0], operation=operation)
     charge = price_provider_rate_card(
@@ -156,7 +156,7 @@ def test_configuration_api_cannot_select_custom_prices():
 @pytest.mark.parametrize("model", ["openrouter/openai/gpt-5.4", "xai/grok-4"])
 async def test_receipt_authority_is_not_replaced_by_catalog_rates(monkeypatch, model):
     monkeypatch.setattr(
-        "framework.billing.provider_charge_plan.code_catalog_rate_card",
+        "framework.llm.billing.provider_charge_plan.code_catalog_rate_card",
         lambda **_kwargs: pytest.fail("Receipt replaced by rates"),
     )
     plan = await charge_plans.capture_provider_charge_plan(

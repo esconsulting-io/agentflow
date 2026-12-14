@@ -33,13 +33,13 @@ from framework.llm._prompt_cache import (
 from framework.llm.capacity import ProviderCapacity
 from framework.llm.litellm_service import LiteLLMService
 from framework.llm.reasoning import ReasoningConfig
-from framework.llm.response_formats import strict_json_schema
 from framework.llm.service_tier import (
     get_background_service_tier,
     get_chat_service_tier,
     service_tier_for_model,
 )
 from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+from framework.model_requests.response_formats import strict_json_schema
 from framework.models.executable import ExecutionContext
 from framework.observability.usage_context import set_agent_name
 from tests.fixtures.fake_llm import active_fake_tenant_llm
@@ -303,7 +303,7 @@ def _patched_chat_completion(
                 LiteLLMChatAdapter() if model.startswith("xai/") else chat_adapter_for_model(model)
             ),
         ),
-        patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
+        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
         patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
     ):
         mock_litellm.acompletion = AsyncMock(side_effect=_fake_acompletion)
@@ -327,8 +327,8 @@ def _patched_service_dependencies(handler, *, model: str):
             "framework.llm.providers.litellm_transport.shared_request_client",
             return_value=handler,
         ),
-        patch("framework.services.llm_request_snapshot_service.record_llm_request_snapshot", new=AsyncMock()),
-        patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()) as usage_recorder,
+        patch("framework.request_capture.record_llm_request_snapshot", new=AsyncMock()),
+        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock()) as usage_recorder,
     ):
         yield usage_recorder
 
@@ -460,7 +460,7 @@ def _captured_request_snapshot(captured: dict) -> Iterator[None]:
         captured.update(kwargs.get("params") or {})
 
     with patch(
-        "framework.services.llm_request_snapshot_service.record_llm_request_snapshot",
+        "framework.request_capture.record_llm_request_snapshot",
         new=AsyncMock(side_effect=_record),
     ):
         yield

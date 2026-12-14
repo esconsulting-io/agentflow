@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from framework.billing import usage_recording
+from framework.llm.billing import usage_recording
 
 
 @pytest.fixture(autouse=True)

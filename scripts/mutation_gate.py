@@ -291,7 +291,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M71-refresh-completion-and-projection-commit-together",
-        "framework/knowledge/refresh.py",
+        "framework/batch/refresh.py",
         "        written_changes = await _write_website_status(\n"
         '            scoped, kb, status="ready", clear_refresh_flags=True, searchable_index=validated\n',
         "        await scoped.commit()\n"
@@ -990,7 +990,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     # that would ship silently: no exception, no log, just a different total.
     Mutation(
         "M25-estimated-charge-settled-as-known",
-        "framework/billing/usage_recording.py",
+        "framework/llm/billing/usage_recording.py",
         "provider_dispatch_attempt is not None and isinstance(execution_charge, ExecutionCharge) "
         'and execution_charge.source == "estimated_ceiling"',
         "False",
@@ -1004,7 +1004,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M27-charge-digest-not-fenced",
-        "framework/billing/llm_usage_writer.py",
+        "framework/llm/billing/llm_usage_writer.py",
         'existing["charge_digest"] != expected_charge_digest',
         "False",
         "A usage_event_key already bound to one priced charge silently accepts a retry carrying a "

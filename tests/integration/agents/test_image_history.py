@@ -33,7 +33,7 @@ from app.endpoints.agent_lab_session_state import AgentLabCandidate, _create_age
 from app.endpoints.attachment_access import gather_authorized_attachment_contents
 from app.endpoints.shared import BaseAgentRequest
 from app.middleware.auth0_middleware import get_current_user
-from framework import file_views
+from framework import file_views, request_capture
 from framework.agents._models import RuntimeContextInvariants
 from framework.agents.agent import Agent
 from framework.agents.conversation_memory import ConversationMemoryManager
@@ -43,6 +43,7 @@ from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.context.attached_document import attached_document
 from framework.context.tool_context import clear_context
 from framework.context.turn_input import build_turn_input_artifact
+from framework.context_aggregation import build_llm_input_with_context_tags
 from framework.conversations import history_rebuilder
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.database.migration_models import ConversationPart
@@ -58,7 +59,6 @@ from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
 from framework.knowledge.kb_retrieval_options import KBRetrievalOptions, resolve_agent_retrieval_options
 from framework.llm._prompt_cache import _apply_anthropic_history_cache, resolve_anthropic_cache_ttls
 from framework.llm.memory_config import MemoryConfig
-from framework.llm.message_seq import strip_seq_keys
 from framework.llm.model_registry import (
     get_model_provider,
     get_model_spec,
@@ -67,13 +67,13 @@ from framework.llm.model_registry import (
     validate_model_specs,
 )
 from framework.llm.tenant_resolution import resolve_vision_model
+from framework.model_requests.message_seq import strip_seq_keys
 from framework.models.agent_models import AgentConfig
 from framework.models.executable import ExecutionContext
-from framework.prompts.context_aggregation import build_llm_input_with_context_tags
-from framework.services import llm_request_snapshot_service
+from framework.request_capture import record_llm_request_snapshot
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService
-from framework.services.llm_request_snapshot_service import get_request_snapshot, record_llm_request_snapshot
+from framework.services.llm_request_snapshot_service import get_request_snapshot
 from framework.storage.s3_service import get_s3_service
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.service_registry import ServiceRegistry
@@ -560,7 +560,7 @@ async def test_request_snapshot_names_the_attachment_and_verifies_the_image_turn
     image_history_client: AsyncClient, image_chat: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a snapshot stores pixels, or an image turn's first dispatch is flagged as drift."""
-    monkeypatch.setattr(llm_request_snapshot_service, "LLM_REQUEST_SNAPSHOT_ENABLED", True)
+    monkeypatch.setattr(request_capture, "LLM_REQUEST_SNAPSHOT_ENABLED", True)
     image = _png()
     file_id = await _upload(image_history_client, image_chat, image)
     live_text = await _user_turn(image_chat, 1, "What is in this chart?", [file_id])

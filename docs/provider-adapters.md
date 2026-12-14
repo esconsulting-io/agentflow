@@ -238,15 +238,15 @@ Local counting and code-owned price lookups require no network setup.
 
 ## Receipt settlement ownership
 
-Provider transports return native receipts. `framework.billing.provider_usage_recording`
+Provider transports return native receipts. `framework.llm.billing.provider_usage_recording`
 settles raw chat/Responses and embedding receipts through the same captured charge
 plan, exact pricing and durable ledger writer used by streamed completions. The
 module also owns the redacted usage and observed response identity metadata shared
 by stream and completed-response paths. It does not import the transport service.
 
-`framework.billing.dispatch_admission` owns request admission and funding before
-send. `framework.billing.provider_dispatch_attempt` owns durable dispatch phases
-and unknown outcomes. `framework.billing.usage_recording` owns the canonical usage
+`framework.llm.billing.dispatch_admission` owns request admission and funding before
+send. `framework.budget.provider_dispatch_attempt` owns durable dispatch phases
+and unknown outcomes. `framework.llm.billing.usage_recording` owns the canonical usage
 writer and transactional outbox handoff. The transport service calls these owners;
 there is no second accounting facade or independent balance in the transport.
 

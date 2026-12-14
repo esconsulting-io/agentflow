@@ -28,7 +28,7 @@ from framework.context.turn_input import TURN_INPUT_ENRICHMENT_KEY, build_turn_i
 from framework.conversations.history_rebuilder import resolve_user_turn_started_at, stamp_user_message
 from framework.database.base import ConversationPartData
 from framework.execution.runtime_context import RuntimeContext
-from framework.llm.message_seq import SEQ_KEY
+from framework.model_requests.message_seq import SEQ_KEY
 
 
 class _MixinHost(PromptMixin):

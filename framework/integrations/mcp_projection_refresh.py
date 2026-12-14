@@ -10,7 +10,7 @@ from datetime import timedelta
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.agents.shared_registry import get_agent_registry
+from framework.agent_catalog.shared_registry import get_agent_registry
 from framework.database.connection import get_database
 from framework.integrations import action_completion
 from framework.integrations.failure_ledger import record_integration_success

@@ -40,6 +40,7 @@ from framework.plugins.registry import (
     plugin_registry,
 )
 from framework.scoping._scoped_storage_common import validate_key, validate_required_string
+from framework.scoping.resource_binding_writes import ScopedResourceBinding
 from framework.scoping.scoped_config_override_service import (
     ScopedConfigConflictError,
     ScopedConfigOverride,
@@ -52,7 +53,7 @@ from framework.services.scoped_config_effective_service import (
     EffectiveScopedConfig,
     ScopedConfigEffectiveService,
 )
-from framework.services.scoped_resource_binding_service import ScopedResourceBinding, ScopedResourceBindingService
+from framework.services.scoped_resource_binding_service import ScopedResourceBindingService
 
 logger = get_logger()
 router = APIRouter(prefix="/admin/scopes", tags=["admin-scopes"])

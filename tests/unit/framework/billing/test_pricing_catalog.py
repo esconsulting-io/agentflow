@@ -1,6 +1,6 @@
 """Pricing behavior for model specs carrying tier and service-tier rate tables.
 
-Pure-function tests: each test serves :mod:`framework.billing.pricing` a spec
+Pure-function tests: each test serves :mod:`framework.llm.billing.pricing` a spec
 derived from the code registry, so the math stays verifiable against known
 numbers.
 """
@@ -10,7 +10,7 @@ from decimal import Decimal
 
 import pytest
 
-from framework.billing.pricing import PRICING_VERSION, compute_cost
+from framework.llm.billing.pricing import PRICING_VERSION, compute_cost
 from framework.llm.model_registry import get_code_model_spec
 from tests.utils.known_usage_costs import (
     KNOWN_EXPECTED_QUERY_COSTS,

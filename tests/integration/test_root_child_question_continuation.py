@@ -25,6 +25,7 @@ from framework.execution.recording import ExecutionService
 from framework.execution.root_turn_authority import detached_root_turn
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
+from framework.job_admission import JobMetadata
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.response_write_fences import standalone_conversation_writer
@@ -87,7 +88,7 @@ async def running_child(state: CompletionIntent) -> tuple[str, job_claim.BatchJo
                 job_id,
                 state.owner,
                 [{"message": "Ask the parent which fiscal year to use."}],
-                job_store.JobMetadata(
+                JobMetadata(
                     operation="sub_agent_async",
                     config={
                         "agent_id": state.agent_id,

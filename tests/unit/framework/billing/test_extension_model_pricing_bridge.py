@@ -7,13 +7,13 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.billing import provider_usage_pricing
-from framework.billing.dispatch_admission import arm_provider_dispatch_accounting
-from framework.billing.errors import ModelPricingMissingError
-from framework.billing.provider_charge_plan import capture_provider_charge_plan
-from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
+from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt
 from framework.extensions import ExtensionModelPricingSource, register_platform_model_policy
 from framework.extensions.contributions import extension_contribution_registry
+from framework.llm.billing import provider_usage_pricing
+from framework.llm.billing.dispatch_admission import arm_provider_dispatch_accounting
+from framework.llm.billing.errors import ModelPricingMissingError
+from framework.llm.billing.provider_charge_plan import capture_provider_charge_plan
 from framework.llm.model_registry import ModelSpec, get_model_spec
 from framework.llm.providers import litellm_transport
 from framework.usage_contracts.attempt_price_snapshot import AttemptPriceSnapshot
@@ -76,7 +76,7 @@ async def test_extension_pricing_is_primary_and_requires_exact_positive_access(m
     _register_priced_model()
     discovery = AsyncMock(return_value=frozenset({_MODEL}))
     monkeypatch.setattr(
-        "framework.billing.provider_charge_plan.get_tenant_llm_service",
+        "framework.llm.billing.provider_charge_plan.get_tenant_llm_service",
         lambda: SimpleNamespace(get_bedrock_accessible_model_ids=discovery),
     )
 
@@ -111,7 +111,7 @@ async def test_extension_pricing_fails_closed_when_exact_access_is_unknown(monke
 
     _register_priced_model()
     monkeypatch.setattr(
-        "framework.billing.provider_charge_plan.get_tenant_llm_service",
+        "framework.llm.billing.provider_charge_plan.get_tenant_llm_service",
         lambda: SimpleNamespace(get_bedrock_accessible_model_ids=AsyncMock(return_value=frozenset())),
     )
 
@@ -130,7 +130,7 @@ async def test_extension_pricing_accepts_legacy_scope_bound_credentials(monkeypa
 
     _register_priced_model()
     monkeypatch.setattr(
-        "framework.billing.provider_charge_plan.get_tenant_llm_service",
+        "framework.llm.billing.provider_charge_plan.get_tenant_llm_service",
         lambda: SimpleNamespace(get_bedrock_accessible_model_ids=AsyncMock(return_value=frozenset({_MODEL}))),
     )
     credentials = _credentials()
@@ -152,7 +152,7 @@ async def test_registered_pricing_digest_rejects_later_schedule_mutation(monkeyp
 
     _register_priced_model()
     monkeypatch.setattr(
-        "framework.billing.provider_charge_plan.get_tenant_llm_service",
+        "framework.llm.billing.provider_charge_plan.get_tenant_llm_service",
         lambda: SimpleNamespace(get_bedrock_accessible_model_ids=AsyncMock(return_value=frozenset({_MODEL}))),
     )
     spec = model_registry.get_code_model_spec(_MODEL)
@@ -216,7 +216,7 @@ async def test_extension_priced_dispatch_builds_matching_snapshot_before_dispatc
 
     _register_priced_model()
     monkeypatch.setattr(
-        "framework.billing.provider_charge_plan.get_tenant_llm_service",
+        "framework.llm.billing.provider_charge_plan.get_tenant_llm_service",
         lambda: SimpleNamespace(get_bedrock_accessible_model_ids=AsyncMock(return_value=frozenset({_MODEL}))),
     )
     plan = await capture_provider_charge_plan(
@@ -273,7 +273,7 @@ async def test_success_pricing_uses_captured_schedule_after_registry_becomes_una
     before_registration = extension_contribution_registry.snapshot()
     _register_priced_model()
     monkeypatch.setattr(
-        "framework.billing.provider_charge_plan.get_tenant_llm_service",
+        "framework.llm.billing.provider_charge_plan.get_tenant_llm_service",
         lambda: SimpleNamespace(get_bedrock_accessible_model_ids=AsyncMock(return_value=frozenset({_MODEL}))),
     )
     plan = await capture_provider_charge_plan(
@@ -308,7 +308,7 @@ async def test_success_pricing_uses_captured_schedule_after_registry_becomes_una
 async def test_future_extension_schedule_is_unavailable_in_listing_and_dispatch(monkeypatch) -> None:
     from dataclasses import replace
 
-    from framework.billing import extension_model_pricing_authority as authority
+    from framework.llm.billing import extension_model_pricing_authority as authority
     from framework.services.tenant_llm_service import TenantLLMService
 
     _register_priced_model()

@@ -13,7 +13,7 @@ from framework import conversation_part_store
 from framework.agents import root_agent_follow_up_service
 from framework.agents.root_agent_follow_up_service import trigger_agent_follow_up
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION
-from framework.llm.message_seq import SEQ_KEY
+from framework.model_requests.message_seq import SEQ_KEY
 from framework.models.agent_models import AgentConfig
 from framework.models.executable import Event, EventType
 from framework.services.conversation_service import is_duplicate_conversation_part_error

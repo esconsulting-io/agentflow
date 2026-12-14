@@ -42,7 +42,7 @@ def _reset_agent_registry():
     Resetting to None ensures each test starts with a clean slate.
     """
     yield
-    registry = sys.modules.get("framework.agents.shared_registry")
+    registry = sys.modules.get("framework.agent_catalog.shared_registry")
     if registry is not None:
         registry.set_agent_registry(None)
 

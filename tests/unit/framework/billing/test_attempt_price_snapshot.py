@@ -3,8 +3,8 @@ from decimal import Decimal
 
 import pytest
 
-from framework.billing.attempt_price_snapshot import snapshot_provider_rate_card
-from framework.billing.provider_rate_cards import (
+from framework.llm.billing.attempt_price_snapshot import snapshot_provider_rate_card
+from framework.llm.billing.provider_rate_cards import (
     ProviderRateCard,
     ProviderRateEntry,
 )

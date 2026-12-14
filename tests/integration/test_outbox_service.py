@@ -530,7 +530,7 @@ def protected_writer():
 
 
 async def _queue_protected_intent(writer, kind, monkeypatch, *, seq=1):
-    from framework import outbox_service
+    from framework import outbox_service, request_capture
     from framework.database.outbox_contract import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
     from framework.execution.recording import ExecutionService
     from framework.execution_contract import (
@@ -538,16 +538,15 @@ async def _queue_protected_intent(writer, kind, monkeypatch, *, seq=1):
         HANDLER_RECORD_AGENT_REASONING_SEGMENT,
         HANDLER_RECORD_AGENT_TEXT_SEGMENT,
     )
-    from framework.services import llm_request_snapshot_service
 
     def retain_durable_row(coro, **_kwargs):
         coro.close()
 
     monkeypatch.setattr(outbox_service, "fire_and_forget", retain_durable_row)
     if kind == "snapshot":
-        monkeypatch.setattr(llm_request_snapshot_service, "LLM_REQUEST_SNAPSHOT_ENABLED", True)
+        monkeypatch.setattr(request_capture, "LLM_REQUEST_SNAPSHOT_ENABLED", True)
         key = f"snapshot_outbox_{uuid4().hex}"
-        captured = await llm_request_snapshot_service.record_llm_request_snapshot(
+        captured = await request_capture.record_llm_request_snapshot(
             tenant_id=get_current_tenant(),
             context=writer,
             usage_event_key=key,
@@ -644,7 +643,7 @@ async def test_protected_intent_survives_its_real_normal_settlement(
             row_id, target = await _queue_protected_intent(writer, kind, monkeypatch)
             await ConversationService.finalize_run(writer.run_id, status=outcome)
     else:
-        from framework.batch.job_store import BatchJobDeletionConflict, JobMetadata, create_job, delete_job, get_job
+        from framework.batch.job_store import BatchJobDeletionConflict, create_job, delete_job, get_job
         from framework.batch.processor import _execute_background_job
         from framework.cancellation import wait_for_call_inactive
         from framework.context.call_registration import register_call
@@ -652,6 +651,7 @@ async def test_protected_intent_survives_its_real_normal_settlement(
         from framework.database.job_control.job_identity import sub_agent_async_job_id
         from framework.database.job_control.root_turn_authority import current_root_turn
         from framework.execution.recording import ExecutionService
+        from framework.job_admission import JobMetadata
         from framework.models.executable import Event, EventType
         from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 
@@ -1085,17 +1085,16 @@ async def test_unproven_protected_rows_park_without_invoking_their_writer(handle
 
 @pytest.mark.asyncio
 async def test_explicit_standalone_snapshot_keeps_its_independent_diagnostic_path(monkeypatch):
-    from framework import outbox_service
-    from framework.services import llm_request_snapshot_service
+    from framework import outbox_service, request_capture
 
-    monkeypatch.setattr(llm_request_snapshot_service, "LLM_REQUEST_SNAPSHOT_ENABLED", True)
+    monkeypatch.setattr(request_capture, "LLM_REQUEST_SNAPSHOT_ENABLED", True)
 
     def defer(coro, **_kwargs):
         coro.close()
 
     monkeypatch.setattr(outbox_service, "fire_and_forget", defer)
     key = f"standalone_{uuid4().hex}"
-    assert await llm_request_snapshot_service.record_llm_request_snapshot(
+    assert await request_capture.record_llm_request_snapshot(
         tenant_id=get_current_tenant(),
         context=None,
         usage_event_key=key,

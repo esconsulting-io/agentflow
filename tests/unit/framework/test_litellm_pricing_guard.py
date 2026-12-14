@@ -8,8 +8,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from framework.billing import provider_usage_pricing
-from framework.billing.errors import ModelPricingMissingError
+from framework.llm.billing import provider_usage_pricing
+from framework.llm.billing.errors import ModelPricingMissingError
 from framework.llm.capacity import ProviderCapacity
 from tests.fixtures.redis_scripts import RegisteredScriptRedis
 
@@ -218,7 +218,7 @@ def _resolved_credentials():
 def isolate_provider_dispatch_intent(fake_tenant_llm):
     """Resolve tenant models and credentials in memory and admit dispatch attempts without a ledger."""
     with patch(
-        "framework.billing.dispatch_admission.arm_provider_dispatch_accounting",
+        "framework.llm.billing.dispatch_admission.arm_provider_dispatch_accounting",
         new=AsyncMock(return_value=None),
     ):
         yield fake_tenant_llm
@@ -266,7 +266,7 @@ def test_extract_reasoning_tokens_rejects_malformed_present_values(field):
 
 
 async def test_create_chat_completion_blocks_unpriced_models_before_provider_call():
-    from framework.billing.errors import ModelPricingMissingError
+    from framework.llm.billing.errors import ModelPricingMissingError
     from framework.llm.litellm_service import LiteLLMService
 
     svc = LiteLLMService.__new__(LiteLLMService)
@@ -298,7 +298,7 @@ async def test_create_chat_completion_blocks_unpriced_models_before_provider_cal
 
 
 async def test_create_chat_completion_blocks_unpriced_service_tier_before_provider_call():
-    from framework.billing.errors import ModelPricingMissingError
+    from framework.llm.billing.errors import ModelPricingMissingError
     from framework.llm.litellm_service import LiteLLMService
 
     svc = LiteLLMService.__new__(LiteLLMService)
@@ -310,7 +310,7 @@ async def test_create_chat_completion_blocks_unpriced_service_tier_before_provid
 
     with (
         patch(
-            "framework.billing.provider_charge_plan.capture_provider_charge_plan",
+            "framework.llm.billing.provider_charge_plan.capture_provider_charge_plan",
             new=AsyncMock(side_effect=ModelPricingMissingError("gemini/gemini-3.1-pro-preview")),
         ) as capture_charge_plan,
         patch("litellm.acompletion", new_callable=AsyncMock) as acompletion,
@@ -331,7 +331,7 @@ async def test_create_chat_completion_blocks_unpriced_service_tier_before_provid
 
 
 async def test_create_response_blocks_unpriced_service_tier_before_provider_call():
-    from framework.billing.errors import ModelPricingMissingError
+    from framework.llm.billing.errors import ModelPricingMissingError
     from framework.llm.litellm_service import LiteLLMService
 
     svc = LiteLLMService.__new__(LiteLLMService)
@@ -344,7 +344,7 @@ async def test_create_response_blocks_unpriced_service_tier_before_provider_call
 
     with (
         patch(
-            "framework.billing.provider_charge_plan.capture_provider_charge_plan",
+            "framework.llm.billing.provider_charge_plan.capture_provider_charge_plan",
             new=AsyncMock(side_effect=ModelPricingMissingError("openai/gpt-5.5")),
         ) as capture_charge_plan,
         patch("framework.llm.providers.litellm_transport.litellm.aresponses", new_callable=AsyncMock) as aresponses,
@@ -391,7 +391,9 @@ async def test_non_stream_provider_failure_exits_tracing_span_with_redacted_exce
         patch("framework.llm.providers.litellm_transport.install_shared_http_client"),
         patch("framework.llm.providers.litellm_transport.install_shared_responses_client"),
         patch("framework.observability.tracing.start_span", return_value=span_context),
-        patch("framework.billing.usage_recording.record_provider_attempt_failure", new=AsyncMock()) as failed_attempt,
+        patch(
+            "framework.llm.billing.usage_recording.record_provider_attempt_failure", new=AsyncMock()
+        ) as failed_attempt,
         patch(
             "framework.llm.providers.litellm_transport.litellm.acompletion",
             new=AsyncMock(side_effect=RuntimeError(f"provider failed api_key={secret}")),
@@ -495,7 +497,9 @@ async def test_stream_open_requests_usage_and_unstarted_close_parks_uncertain_sp
     finish_span = MagicMock()
 
     with (
-        patch("framework.billing.usage_recording.record_provider_attempt_failure", new=AsyncMock()) as failed_attempt,
+        patch(
+            "framework.llm.billing.usage_recording.record_provider_attempt_failure", new=AsyncMock()
+        ) as failed_attempt,
         patch("framework.llm.providers.litellm_transport.install_shared_http_client"),
         patch("framework.llm.providers.litellm_transport.install_shared_responses_client"),
         patch("framework.observability.llmobs.finish_llm_span", finish_span),
@@ -562,7 +566,7 @@ async def test_chat_stream_unstarted_close_finishes_spans_when_settlement_fails(
 
     with (
         patch(
-            "framework.billing.usage_recording.record_provider_attempt_failure",
+            "framework.llm.billing.usage_recording.record_provider_attempt_failure",
             new=AsyncMock(side_effect=RuntimeError("settlement failed")),
         ),
         patch("framework.llm.providers.litellm_transport.install_shared_http_client"),
@@ -624,7 +628,9 @@ async def test_responses_stream_unstarted_close_parks_uncertain_spend_and_finish
     finish_span = MagicMock()
 
     with (
-        patch("framework.billing.usage_recording.record_provider_attempt_failure", new=AsyncMock()) as failed_attempt,
+        patch(
+            "framework.llm.billing.usage_recording.record_provider_attempt_failure", new=AsyncMock()
+        ) as failed_attempt,
         patch("framework.llm.providers.litellm_transport.install_shared_http_client"),
         patch("framework.llm.providers.litellm_transport.install_shared_responses_client"),
         patch("framework.observability.llmobs.finish_llm_span", finish_span),
@@ -696,7 +702,7 @@ async def test_create_chat_completion_blocks_byo_remap_to_unpriced_model(fake_te
     """BYO tenant policy can rewrite the requested model. The pricing guard
     must check the *resolved* model so a remap to an unpriced target is
     rejected at preflight, not after the provider call already spent money."""
-    from framework.billing.errors import ModelPricingMissingError
+    from framework.llm.billing.errors import ModelPricingMissingError
     from framework.llm.litellm_service import LiteLLMService
 
     svc = LiteLLMService.__new__(LiteLLMService)
@@ -724,7 +730,7 @@ async def test_create_chat_completion_blocks_byo_remap_to_unpriced_model(fake_te
 
 async def test_create_chat_completion_checks_pricing_for_pre_resolved_model(fake_tenant_llm):
     """Pre-resolved model policy skips the DB lookup, not the pricing guard."""
-    from framework.billing.errors import ModelPricingMissingError
+    from framework.llm.billing.errors import ModelPricingMissingError
     from framework.llm.litellm_service import LiteLLMService
     from framework.llm.tenant_model_policy import TenantModelPolicy
     from framework.llm.tenant_resolution import ResolvedTenantModel
@@ -757,7 +763,7 @@ async def test_create_chat_completion_checks_pricing_for_pre_resolved_model(fake
 
 async def test_create_response_checks_pricing_for_pre_resolved_model(fake_tenant_llm):
     """Agent-level model pre-resolution must not bypass Responses pricing."""
-    from framework.billing.errors import ModelPricingMissingError
+    from framework.llm.billing.errors import ModelPricingMissingError
     from framework.llm.litellm_service import LiteLLMService
     from framework.llm.tenant_model_policy import TenantModelPolicy
     from framework.llm.tenant_resolution import ResolvedTenantModel
@@ -791,7 +797,7 @@ async def test_create_response_checks_pricing_for_pre_resolved_model(fake_tenant
 
 
 async def test_create_chat_completion_blocks_tenant_allowed_unpriced_bedrock_model(fake_tenant_llm):
-    from framework.billing.errors import ModelPricingMissingError
+    from framework.llm.billing.errors import ModelPricingMissingError
     from framework.llm.litellm_service import LiteLLMService
     from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 
@@ -835,7 +841,7 @@ async def test_create_chat_completion_rejects_missing_bedrock_region_before_netw
     capture_plan = AsyncMock()
 
     with (
-        patch("framework.billing.provider_charge_plan.capture_provider_charge_plan", new=capture_plan),
+        patch("framework.llm.billing.provider_charge_plan.capture_provider_charge_plan", new=capture_plan),
         patch("framework.llm.providers.litellm_transport.litellm.acompletion", new=AsyncMock()) as acompletion,
         pytest.raises(LLMUsageAccountingError, match="source_region"),
     ):
@@ -1015,7 +1021,7 @@ async def test_stream_usage_diagnostic_includes_prompt_cache_tokens(stream_prici
     }
 
     with (
-        patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
+        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
     ):
         await svc._record_stream_usage_accounting(
             response_metadata=response_metadata,

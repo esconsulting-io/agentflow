@@ -69,7 +69,7 @@ from framework.execution_contract import (
     build_execution_part_id,
     terminal_outcome_from_metadata,
 )
-from framework.extensions.tool_runtime_policy import require_tool_runtime_enabled
+from framework.installation.tool_runtime_policy import require_tool_runtime_enabled
 from framework.memory_policy import MEMORY_TOOL_NAMES, MemoryPolicy
 from framework.models.executable import Event, EventType
 from framework.observability.usage_context import set_agent_id, set_agent_name

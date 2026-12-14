@@ -7,7 +7,6 @@ from typing import Any, Literal, Self, TypeAlias
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from framework.artifacts.json_contract import canonical_json_hash
-from framework.llm.message_metadata import NATIVE_COMPACTION_KEY, REASONING_PROVENANCE_KEY
 from framework.llm.model_registry import (
     REASONING_EFFORT_ORDER,
     REASONING_EFFORT_RANK,
@@ -19,6 +18,7 @@ from framework.llm.model_registry import (
     is_reasoning_effort,
 )
 from framework.logging.enhanced_logger import get_logger
+from framework.model_requests.message_metadata import NATIVE_COMPACTION_KEY, REASONING_PROVENANCE_KEY
 from framework.provider_catalog.provider_ids import OPENROUTER_PROVIDER_ID
 
 logger = get_logger()

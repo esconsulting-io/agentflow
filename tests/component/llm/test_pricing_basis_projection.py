@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 from uuid import uuid4
 
-from framework.billing import provider_usage_pricing
+from framework.llm.billing import provider_usage_pricing
 from framework.llm.litellm_service import LiteLLMService
 from framework.models.executable import Event, EventMetadata, ExecutionMetrics
 from framework.services.timeline_service import build_assistant_metadata

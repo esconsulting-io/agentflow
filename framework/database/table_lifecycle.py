@@ -254,7 +254,7 @@ TABLE_LIFECYCLE: dict[str, Lifecycle] = {
     ),
     # framework/storage/kb_storage_writes.py:151
     "knowledge_base_storage_writes": Bounded(by="in-flight KB object write intents; deleted when the write settles"),
-    # framework/knowledge/kb_lifecycle.py:118
+    # framework/knowledge_bases/kb_lifecycle.py:118
     "knowledge_bases": Keep(reason="User/system knowledge bases; deleted explicitly, chunks and sources cascade."),
     "legacy_estimate_conflict_archive": Keep(
         reason="One-time archive from migration 0235; retained financial evidence.",
@@ -306,11 +306,11 @@ TABLE_LIFECYCLE: dict[str, Lifecycle] = {
     "prompt_block_definition_versions": Cascade(parent="prompt_blocks"),
     "prompt_blocks": Bounded(by="prompt block catalog (shared + agent-owned; agent-owned cascade from agents)"),
     "prompt_configs": Cascade(parent="agents"),  # assignment/config rows per agent
-    # framework/billing/attempt_evidence.py:58; docs/funder-redis-authority.md:70
+    # framework/budget/attempt_evidence.py:58; docs/funder-redis-authority.md:70
     "provider_attempt_evidence": Keep(
         reason="Provider dispatch evidence: one row per provider attempt; financial ledger.",
     ),
-    # framework/billing/attempt_evidence.py:100
+    # framework/budget/attempt_evidence.py:100
     "provider_attempt_transitions": Keep(
         reason="Phase transitions of each provider attempt; immutable financial evidence.",
     ),

@@ -110,7 +110,7 @@ from framework.llm._prompt_cache import (
 )
 from framework.llm.litellm_service import _strip_internal_message_keys, _strip_runtime_context_marker
 from framework.llm.memory_config import MemoryConfig
-from framework.llm.message_seq import SEQ_KEY, strip_seq_keys
+from framework.model_requests.message_seq import SEQ_KEY, strip_seq_keys
 from framework.models.system_events import SystemEventKind, build_system_event
 from framework.models.turn_budget import TurnBudget
 from framework.prompts.runtime_block_names import GOAL_MODE_PROMPT_BLOCK_NAME

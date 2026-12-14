@@ -24,8 +24,8 @@ from pydantic import AfterValidator, BaseModel
 
 from app.api_errors import ApiError, api_error_responses
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.agent_catalog.access import agent_is_accessible
 from framework.agent_request_options import validate_exact_non_empty_string
-from framework.agents.access import agent_is_accessible
 from framework.catalog.agent_catalog_service import agent_metadata_read_session
 from framework.database.base import AgentRef
 from framework.database.connection import get_database

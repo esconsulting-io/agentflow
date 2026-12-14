@@ -36,7 +36,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 @pytest.fixture
 def preview_registry():
-    from framework.agents.shared_registry import get_agent_registry, set_agent_registry
+    from framework.agent_catalog.shared_registry import get_agent_registry, set_agent_registry
 
     try:
         previous = get_agent_registry()

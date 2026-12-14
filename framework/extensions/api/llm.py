@@ -6,12 +6,12 @@ from framework.llm import tenant_resolution
 from framework.llm.llm_config import LLMGenerationConfig, apply_llm_config_update
 from framework.llm.model_registry import ModelSpec, get_model_spec, supports_json_schema_response_format
 from framework.llm.reasoning import ReasoningConfig, background_reasoning_for_model
-from framework.llm.response_formats import (
+from framework.llm.usage_helpers import count_local_tokens
+from framework.model_requests.response_formats import (
     JsonSchemaResponseValidationError,
     strict_json_schema,
     validate_json_schema_response,
 )
-from framework.llm.usage_helpers import count_local_tokens
 from framework.services.tenant_llm_service import install_model_resolution
 
 install_model_resolution()

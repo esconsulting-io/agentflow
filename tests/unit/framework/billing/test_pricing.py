@@ -8,8 +8,8 @@ from decimal import Decimal
 
 import pytest
 
-import framework.billing.pricing as pricing
-from framework.billing.pricing import PRICING_VERSION, compute_cost
+import framework.llm.billing.pricing as pricing
+from framework.llm.billing.pricing import PRICING_VERSION, compute_cost
 from framework.llm.model_registry import get_model_spec
 
 

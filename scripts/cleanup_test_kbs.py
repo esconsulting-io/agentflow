@@ -12,7 +12,7 @@ Run ``--list`` first to inspect what's there. To delete, pass ``--delete
 flagged. Either deletion path requires ``--yes`` to skip the interactive
 confirmation.
 
-Delegates the actual cleanup to ``framework.knowledge.kb_lifecycle.delete_kb_resources``
+Delegates the actual cleanup to ``framework.knowledge_bases.kb_lifecycle.delete_kb_resources``
 — the same helper the API endpoint uses, so this script can never drift
 from production behaviour.
 
@@ -39,7 +39,7 @@ sys.path.insert(0, str(project_root))
 
 # These imports require sys.path to be set above.
 from framework.database.connection import get_database, set_current_tenant  # noqa: E402
-from framework.knowledge.kb_lifecycle import delete_kb_resources_by_identity  # noqa: E402
+from framework.knowledge_bases.kb_lifecycle import delete_kb_resources_by_identity  # noqa: E402
 
 _TEST_NAME_KEYWORDS = {"test", "fixture", "sample", "demo", "e2e", "scratch"}
 _TEST_KB_SHAPE_RE = re.compile(r"^[a-z]+kb[_-].*[0-9a-f]{6,}$", re.IGNORECASE)

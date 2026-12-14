@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-from framework.llm.response_formats import strict_json_schema
+from framework.model_requests.response_formats import strict_json_schema
 
 OTHER_ID = "other"
 TopicText = Annotated[str, StringConstraints(strict=True, min_length=1, max_length=80, pattern=r"^\S(?:[\s\S]*\S)?$")]

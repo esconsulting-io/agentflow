@@ -207,13 +207,11 @@ async def test_receipt_guard_clear_is_bounded_and_never_mutates(processing_tenan
     from sqlalchemy import event
 
     from framework.database.connection import get_database
+    from framework.scoping.resource_binding_writes import upsert_scoped_resource_binding_in_session
     from framework.services.catalog_ownership_activation import (
         change_catalog_ownership_activation,
     )
-    from framework.services.scoped_resource_binding_service import (
-        ScopedResourceBindingService,
-        upsert_scoped_resource_binding_in_session,
-    )
+    from framework.services.scoped_resource_binding_service import ScopedResourceBindingService
 
     db = await get_database()
     leaf = uuid4().hex

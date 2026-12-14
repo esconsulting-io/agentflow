@@ -39,7 +39,7 @@ from app.eval_improvement import (
 )
 from app.middleware.auth0_middleware import get_current_principal, get_current_user
 from config.agent_identity import MAIN_AGENT_NAME
-from framework.agents import shared_registry
+from framework.agent_catalog import shared_registry
 from framework.agents.configuration_service import AgentConfigurationService
 from framework.batch import job_store
 from framework.batch.job_store import mark_completed, mark_processing
@@ -66,12 +66,12 @@ from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.model_registry import get_model_spec
 from framework.llm.reasoning import ReasoningConfig
 from framework.models.approval_models import ApprovalStatus
+from framework.request_capture import _redacted_canonical_bytes, _sha256
 from framework.services import executable_approval
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.approval_manager import get_approval_manager
 from framework.services.evaluation_config_integrity import capture_configuration
 from framework.services.evaluation_run_service import EvaluationRunService
-from framework.services.llm_request_snapshot_service import _redacted_canonical_bytes, _sha256
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.tools.content_trust import UNTRUSTED_WEB
 from framework.tools.execution_safety import record_untrusted_content

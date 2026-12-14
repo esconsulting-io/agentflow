@@ -25,7 +25,7 @@ from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDetail, K
 from app.endpoints.principal_guards import is_tenant_admin_user_principal
 from app.endpoints.resource_models import ResourceAgentRef
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
-from framework.agents.access import visible_agent_associations
+from framework.agent_catalog.access import visible_agent_associations
 from framework.agents.new_agent_template import NEW_AGENT_DEFAULT_KNOWLEDGE_BASE_IDS
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.base import AgentRef

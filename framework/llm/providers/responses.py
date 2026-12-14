@@ -6,10 +6,10 @@ import json
 from typing import Any
 
 from framework.context.message_roles import ACTIVE_TURN_RUNTIME_CONTEXT_KEY, SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY
-from framework.llm.message_metadata import NATIVE_COMPACTION_KEY
 from framework.llm.providers.chat import FunctionCall, ToolCall
 from framework.llm.providers.errors import LLMProtocolError
 from framework.logging.enhanced_logger import get_logger
+from framework.model_requests.message_metadata import NATIVE_COMPACTION_KEY
 
 logger = get_logger()
 

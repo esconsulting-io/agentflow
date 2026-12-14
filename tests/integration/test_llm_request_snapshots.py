@@ -32,14 +32,16 @@ import sqlalchemy as sa
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.outbox_contract import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
 from framework.outbox_service import enqueue_outbox
-from framework.services.llm_request_snapshot_service import (
+from framework.request_capture import (
     _redacted_canonical_bytes,
     _sha256,
     _system_prefix_messages,
+    record_llm_request_snapshot,
+)
+from framework.services.llm_request_snapshot_service import (
     get_request_snapshot,
     get_request_snapshots,
     get_request_snapshots_by_usage_event_keys,
-    record_llm_request_snapshot,
 )
 from framework.workers.outbox_handlers import _record_llm_request_snapshot
 from framework.workers.scheduled_job_handlers import handle_llm_request_snapshot_reaper

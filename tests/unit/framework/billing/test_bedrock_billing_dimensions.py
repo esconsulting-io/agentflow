@@ -1,6 +1,6 @@
 import pytest
 
-from framework.billing.bedrock_billing_dimensions import (
+from framework.llm.billing.bedrock_billing_dimensions import (
     BedrockBillingDimensionError,
     bedrock_billing_dimensions,
     bedrock_pricing_model_id,

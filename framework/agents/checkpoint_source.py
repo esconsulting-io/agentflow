@@ -40,7 +40,7 @@ from framework.database.conversation_stream_notifications import notify_conversa
 from framework.database.response_write_fences import guard_root_memory_checkpoint_source_in_session
 from framework.execution_contract import RootTurnAuthorityLost
 from framework.llm.memory_config import MemoryConfig
-from framework.llm.message_seq import strip_seq_keys
+from framework.model_requests.message_seq import strip_seq_keys
 from framework.models.system_events import SystemEventKind, build_system_event
 from framework.services.conversation_service import ConversationService
 from framework.utils.db_session import session_scope

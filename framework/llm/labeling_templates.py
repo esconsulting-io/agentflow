@@ -8,7 +8,7 @@ model's output shape is enforced, not just suggested.
 
 from typing import Any
 
-from framework.llm.response_formats import strict_json_schema
+from framework.model_requests.response_formats import strict_json_schema
 
 LABELING_TEMPLATES: dict[str, dict[str, Any]] = {
     "sentiment": {

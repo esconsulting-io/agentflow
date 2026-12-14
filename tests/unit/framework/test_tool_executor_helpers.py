@@ -21,7 +21,6 @@ from framework.agents.conversation_memory import ConversationMemoryManager, coun
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import (
     ToolExecutor,
-    _background_display_config,
     _build_non_blocking_result,
     _consume_runner_events,
     _emit_non_blocking_start,
@@ -57,11 +56,12 @@ from framework.execution_contract import (
     ExecutionType,
     response_part_type_for_kind,
 )
+from framework.job_admission import background_display_config
 from framework.live_content import TOOL_PROGRESS_CONTENT_TYPE
 from framework.llm.memory_config import MemoryConfig
-from framework.llm.message_seq import SEQ_KEY
 from framework.llm.model_registry import get_model_context_window
 from framework.memory_policy import MemoryPolicy
+from framework.model_requests.message_seq import SEQ_KEY
 from framework.models.call_overrides import LLMCallOverrides
 from framework.models.events import (
     USER_INTERACTION_WAIT_START_EVENTS,
@@ -200,7 +200,7 @@ def test_get_call_display_metadata_falls_back_to_static_metadata_without_hook():
 
 
 def test_background_display_config_projects_supported_display_fields():
-    config = _background_display_config(
+    config = background_display_config(
         {
             "display_name": "Implementation reviewer",
             "icon": "magnifying_glass",
@@ -217,7 +217,7 @@ def test_background_display_config_projects_supported_display_fields():
 
 
 def test_background_display_config_ignores_missing_empty_and_non_string_fields():
-    config = _background_display_config(
+    config = background_display_config(
         {
             "display_name": "",
             "icon": None,
@@ -2552,18 +2552,18 @@ def _owned_retrieval_fixture(monkeypatch, *, call_id, tool_name, payload, part_t
         yield SimpleNamespace(scalar=_scalar)
 
     monkeypatch.setattr(
-        "framework.tools.builtins.cached_result.ConversationService.get_execution_response_by_call_id", _response
+        "framework.first_party.builtins.cached_result.ConversationService.get_execution_response_by_call_id", _response
     )
     monkeypatch.setattr(
-        "framework.tools.builtins.cached_result.ConversationService.get_execution_response_including_replaced",
+        "framework.first_party.builtins.cached_result.ConversationService.get_execution_response_including_replaced",
         _response,
     )
     monkeypatch.setattr(
-        "framework.tools.builtins.cached_result.ConversationService.get_execution_responses_by_cache_id",
+        "framework.first_party.builtins.cached_result.ConversationService.get_execution_responses_by_cache_id",
         _responses_by_cache_id,
     )
-    monkeypatch.setattr("framework.tools.builtins.cached_result.tenant_session_scope", _session)
-    monkeypatch.setattr("framework.tools.builtins.cached_result.resolved_tenant_name", lambda: "cache-tenant")
+    monkeypatch.setattr("framework.first_party.builtins.cached_result.tenant_session_scope", _session)
+    monkeypatch.setattr("framework.first_party.builtins.cached_result.resolved_tenant_name", lambda: "cache-tenant")
 
 
 @pytest.mark.asyncio
@@ -2585,11 +2585,11 @@ async def test_get_cached_result_fitting_payload_reaches_live_tool_history_compl
     async def _skip_cache_large_result(**_kwargs):
         return None
 
-    monkeypatch.setattr("framework.tools.builtins.cached_result.get_result_cache", lambda: _Cache())
+    monkeypatch.setattr("framework.first_party.builtins.cached_result.get_result_cache", lambda: _Cache())
     monkeypatch.setattr("framework.agents.tool_executor.cache_large_result", _skip_cache_large_result)
     monkeypatch.setattr("framework.agents.tool_executor.ExecutionService.start_execution_part", AsyncMock())
     monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", AsyncMock(return_value="outbox_1"))
-    from framework.tools.builtins.cached_result import get_cached_result
+    from framework.first_party.builtins.cached_result import get_cached_result
 
     executor = _CapturingToolExecutor(
         tool_manager=_SingleToolManager(get_cached_result.get()),  # type: ignore[arg-type]
@@ -2697,10 +2697,10 @@ async def test_live_sub_agent_oversized_string_is_retrievable_as_root_text(monke
             raise AssertionError("request lookup should not run when the response row exists")
 
         budget_patch.setattr(
-            "framework.tools.builtins.cached_result.ConversationService.get_execution_request_by_call_id",
+            "framework.first_party.builtins.cached_result.ConversationService.get_execution_request_by_call_id",
             _unexpected_request_lookup,
         )
-        from framework.tools.builtins.cached_result import get_cached_result
+        from framework.first_party.builtins.cached_result import get_cached_result
 
         runtime = build_tool_runtime_context(
             call_id="hydrate_test",

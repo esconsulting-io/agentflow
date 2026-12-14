@@ -9,7 +9,6 @@ import uuid
 
 from framework.agent_lab.conversations import is_agent_lab_session_conversation
 from framework.batch.job_store import (
-    JobMetadata,
     create_job,
     fail_unfinished_job_if_stale,
     get_status,
@@ -26,6 +25,7 @@ from framework.execution.model_policy_snapshot import (
     runtime_model_policy_overlay_scope,
 )
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
+from framework.job_admission import JobMetadata
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_lab_recommendations import (
     AgentLabEvidenceSnapshot,

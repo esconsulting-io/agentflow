@@ -8,9 +8,9 @@ import httpx
 import pytest
 import sqlalchemy as sa
 
-from framework.billing import dispatch_admission
-from framework.billing.provider_dispatch_attempt import load_provider_dispatch_attempt
+from framework.budget.provider_dispatch_attempt import load_provider_dispatch_attempt
 from framework.database.connection import get_current_tenant, get_database
+from framework.llm.billing import dispatch_admission
 from framework.models.executable import EventMetadata
 from framework.outbox_service import drain_outbox
 from framework.services.agent_catalog_store import AgentCatalogStore
@@ -36,7 +36,7 @@ async def test_native_dispatch_captures_agent_before_later_context_changes(chat,
         dispatches.append((attempt, kwargs["context"]))
         return attempt
 
-    monkeypatch.setattr("framework.billing.dispatch_admission.arm_provider_dispatch_accounting", arm)
+    monkeypatch.setattr("framework.llm.billing.dispatch_admission.arm_provider_dispatch_accounting", arm)
 
     async def transport(request):
         assert request.url.host == "openrouter.ai"

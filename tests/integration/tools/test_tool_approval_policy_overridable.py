@@ -166,7 +166,7 @@ async def test_always_policy_requires_approval(approval_config: ApprovalConfig |
 
 @pytest.mark.asyncio
 async def test_artifact_reviewed_execution_of_a_mandatory_tool_does_not_prompt_again() -> None:
-    """Mirrors ``framework/artifacts/tool_action_execution.py``: the human approved the artifact already."""
+    """Mirrors ``framework/tools/artifact_actions.py``: the human approved the artifact already."""
     executed: list[str] = []
     tool = _delete_tool(_MANDATORY, executed)
 

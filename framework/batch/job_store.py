@@ -18,7 +18,6 @@ from typing import TYPE_CHECKING, Any, Literal, TypeVar
 from uuid import UUID, uuid4
 
 import sqlalchemy as sa
-from sqlalchemy.dialects.postgresql.asyncpg import dialect as asyncpg_dialect
 from sqlalchemy.exc import IntegrityError
 
 from framework.database.connection import get_database
@@ -46,8 +45,7 @@ from framework.database.response_write_fences import (
     seal_job_writer_in_session,
 )
 from framework.execution.completion_callback import enqueue_batch_completion
-from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
-from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+from framework.job_admission import _INSERT_JOB_HEADER, _UNSET_MODEL_POLICY_OVERLAY, JobMetadata
 from framework.job_control.job_metadata import parse_metadata_dict
 from framework.knowledge.source_job_failure import fail_source_job_in_session
 from framework.logging.enhanced_logger import get_logger
@@ -104,73 +102,9 @@ _ASYNC_RECOVERY_OPERATIONS = frozenset(ASYNC_JOB_OPERATIONS) | _INTERNAL_WAKE_OP
 _ASYNC_RECOVERY_OPERATIONS_SQL = _sql_string_set(_ASYNC_RECOVERY_OPERATIONS)
 
 
-class _UnsetModelPolicyOverlay:
-    __slots__ = ()
-
-
-_UNSET_MODEL_POLICY_OVERLAY = _UnsetModelPolicyOverlay()
-
-
-class _UnsetRuntimeScopeSnapshot:
-    __slots__ = ()
-
-
-_UNSET_RUNTIME_SCOPE_SNAPSHOT = _UnsetRuntimeScopeSnapshot()
-
-
 def _chunked(items: list[Any], size: int) -> Iterable[list[Any]]:
     for index in range(0, len(items), size):
         yield items[index : index + size]
-
-
-@dataclass(frozen=True)
-class JobMetadata:
-    """Lightweight wrapper for metadata stored with each job."""
-
-    operation: str | None = None
-    config: dict[str, Any] | None = None
-    idempotency_key: str | None = None
-    retry_of_job_id: str | None = None
-    retry_item_indexes: list[int] | None = None
-    budget_context: dict[str, Any] | None = None
-    model_policy_overlay: RuntimeModelPolicyOverlay | None | _UnsetModelPolicyOverlay = field(
-        default=_UNSET_MODEL_POLICY_OVERLAY,
-        repr=False,
-    )
-    runtime_scope_snapshot: RuntimeScopeSnapshot | None | _UnsetRuntimeScopeSnapshot = field(
-        default=_UNSET_RUNTIME_SCOPE_SNAPSHOT,
-        repr=False,
-    )
-
-    def to_json(self) -> str:
-        payload = {
-            "operation": self.operation,
-            "config": self.config or {},
-            "idempotency_key": self.idempotency_key,
-        }
-        if not isinstance(self.model_policy_overlay, _UnsetModelPolicyOverlay):
-            if self.model_policy_overlay is not None and not isinstance(
-                self.model_policy_overlay, RuntimeModelPolicyOverlay
-            ):
-                raise TypeError("model_policy_overlay must be RuntimeModelPolicyOverlay or None")
-            payload["model_policy_overlay"] = (
-                self.model_policy_overlay.to_payload() if self.model_policy_overlay is not None else None
-            )
-        if not isinstance(self.runtime_scope_snapshot, _UnsetRuntimeScopeSnapshot):
-            if self.runtime_scope_snapshot is not None and not isinstance(
-                self.runtime_scope_snapshot, RuntimeScopeSnapshot
-            ):
-                raise TypeError("runtime_scope_snapshot must be RuntimeScopeSnapshot or None")
-            payload["runtime_scope_snapshot"] = (
-                self.runtime_scope_snapshot.to_payload() if self.runtime_scope_snapshot is not None else None
-            )
-        if self.retry_of_job_id is not None:
-            payload["retry_of_job_id"] = self.retry_of_job_id
-        if self.retry_item_indexes is not None:
-            payload["retry_item_indexes"] = self.retry_item_indexes
-        if self.budget_context is not None:
-            payload["budget_context"] = self.budget_context
-        return json.dumps(payload)
 
 
 @dataclass(frozen=True)
@@ -493,36 +427,6 @@ async def create_job(
             run_after=run_after,
             retry_failed=retry_failed,
         )
-
-
-_INSERT_JOB_HEADER = sa.text("""
-    INSERT INTO batch_jobs (
-        id, created_by_user_id, status, total_items, processed_items, metadata, created_at, run_after, started_at
-    ) VALUES (
-        :job_id, :user_id, :status, :total, 0, :metadata, statement_timestamp(), :run_after, NULL
-    )
-    ON CONFLICT (id) DO NOTHING
-    RETURNING id
-""")
-
-
-async def create_maintenance_job_on_connection(connection: Any, *, job_id: str, metadata: JobMetadata) -> None:
-    """Create a fresh empty cleanup job inside an owned asyncpg mutation transaction."""
-    if metadata.operation != "kb_object_purge":
-        raise ValueError("This transaction seam only supports code-owned KB object cleanup")
-    values = {
-        "job_id": job_id,
-        "user_id": None,
-        "status": "queued",
-        "total": 0,
-        "metadata": metadata.to_json(),
-        "run_after": None,
-    }
-    compiled = _INSERT_JOB_HEADER.compile(dialect=asyncpg_dialect())
-    assert compiled.positiontup is not None
-    inserted = await connection.fetchval(str(compiled), *(values[name] for name in compiled.positiontup))
-    if inserted is None:
-        raise ValueError("Maintenance job identity is already in use")
 
 
 async def _require_owned_conversation_input_in_session(

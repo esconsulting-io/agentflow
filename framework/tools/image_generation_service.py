@@ -13,16 +13,16 @@ from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field
 
 from framework.attachment_policy import MAX_ATTACHMENT_FILE_SIZE_BYTES
-from framework.billing.code_pricing import code_catalog_rate_card
-from framework.billing.dispatch_admission import arm_provider_dispatch_accounting
-from framework.billing.errors import LLMUsageAccountingError
-from framework.billing.provider_charge_plan import ProviderChargePlan
-from framework.billing.provider_dispatch_attempt import cancel_provider_dispatch_attempt
-from framework.billing.provider_rate_cards import price_provider_rate_card
-from framework.billing.provider_usage_recording import provider_usage_metadata
-from framework.billing.usage_recording import record_llm_usage_event
+from framework.budget.provider_dispatch_attempt import cancel_provider_dispatch_attempt
 from framework.context.usage import LLMUsageContext
 from framework.database.migration_models import LLMConfigurationModel
+from framework.llm.billing.code_pricing import code_catalog_rate_card
+from framework.llm.billing.dispatch_admission import arm_provider_dispatch_accounting
+from framework.llm.billing.errors import LLMUsageAccountingError
+from framework.llm.billing.provider_charge_plan import ProviderChargePlan
+from framework.llm.billing.provider_rate_cards import price_provider_rate_card
+from framework.llm.billing.provider_usage_recording import provider_usage_metadata
+from framework.llm.billing.usage_recording import record_llm_usage_event
 from framework.llm.image_generation import ImageGenerationError, ImageGenerationOptions, ImageModelUnavailableError
 from framework.llm.model_registry import (
     ModelSpec,

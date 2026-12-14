@@ -28,8 +28,8 @@ from framework.llm.litellm_service import (
     ReasoningReplayScope,
 )
 from framework.llm.memory_config import MemoryConfig
-from framework.llm.message_seq import SEQ_KEY
 from framework.llm.model_registry import get_model_spec
+from framework.model_requests.message_seq import SEQ_KEY
 from framework.models.call_overrides import LLMCallOverrides
 from framework.models.executable import ExecutionContext
 from framework.services.conversation_service import ConversationService

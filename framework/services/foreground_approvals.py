@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import settings
 from framework.artifacts.json_contract import canonical_json_hash, json_values_equal
-from framework.batch.job_store import JobMetadata, create_job_in_session
+from framework.batch.job_store import create_job_in_session
 from framework.context.saved_agent_definition import SavedAgentDefinition
 from framework.context.tool_context import get_auth_principal
 from framework.conversations.chat_event_fields import event_call_ids, event_metadata, event_type_value
@@ -44,6 +44,7 @@ from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import capture_current_runtime_model_policy_overlay
 from framework.execution.tool_runtime import ToolRuntimeSnapshot
 from framework.execution.writer_handoffs import park_root_writer_for_approval_in_session
+from framework.job_admission import JobMetadata
 from framework.models.approval_models import ApprovalRequest
 from framework.models.call_overrides import LLM_CALL_OVERRIDES_ADAPTER
 from framework.models.executable import Event, ExecutionContext

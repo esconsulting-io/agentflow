@@ -134,13 +134,13 @@ from framework.llm.reasoning import (
     reasoning_capability_payload,
     supported_reasoning_efforts_payload,
 )
-from framework.llm.response_formats import strict_json_schema
 from framework.llm.tenant_model_access import resolve_scope_provider_access
 from framework.llm.tenant_model_policy import TenantModelPolicyError
 from framework.llm.tenant_resolution import ResolvedTenantModel, resolve_chat_model_from_policy
 from framework.llm.usage_helpers import usage_field
 from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
+from framework.model_requests.response_formats import strict_json_schema
 from framework.models.executable import Event, EventMetadata, ExecutionContext
 from framework.observability.metrics import safe_histogram, safe_increment
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME

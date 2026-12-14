@@ -22,7 +22,6 @@ from framework.batch.job_store import (
     FAIL_ON_STALE_RECOVERY_POLICY,
     SELF_MANAGED_JOB_MARKER,
     BatchJobAlreadyExists,
-    JobMetadata,
     RetryProcessingOutcome,
     checkpoint_provider_batch_submission_intent,
     claim_submitted_provider_jobs,
@@ -50,6 +49,7 @@ from framework.database.connection import get_database
 from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.database.job_control import job_identity
 from framework.database.job_control.job_claim import BatchJobClaimLost, BatchJobOwnership
+from framework.job_admission import JobMetadata
 from framework.services.agent_catalog_store import AgentCatalogStore
 from tests.utils.real_data_factory import RealTestDataFactory
 

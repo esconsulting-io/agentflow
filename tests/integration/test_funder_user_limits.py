@@ -72,9 +72,9 @@ async def test_user_admission_counts_multiple_adjustments_once_and_excludes_othe
 
 
 async def test_accepted_opening_attempt_preserves_user_cap_and_late_receipt(monkeypatch):
-    from framework.billing.llm_usage_writer import insert_llm_usage_event_in_session
     from framework.budget.funder_delivery import fence_from_row
     from framework.budget.funder_reconciliation import reconcile_due_funders
+    from framework.llm.billing.llm_usage_writer import insert_llm_usage_event_in_session
     from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
     from tests.integration.test_durable_attempt_evidence import record
 

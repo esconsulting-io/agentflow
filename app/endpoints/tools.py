@@ -57,8 +57,8 @@ from app.endpoints.shared import (
 from app.endpoints.tool_permissions import has_tool_scope_for_machine
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import DEFAULT_TOOL_TIMEOUT
+from framework.agent_catalog.access import visible_agent_associations
 from framework.agent_tool_requirements import RequiredToolError, read_skill_dependency_graph
-from framework.agents.access import visible_agent_associations
 from framework.approval_config import ApprovalTimeoutSeconds, validate_approval_timeout_seconds
 from framework.approvals.approval_statistics import ApprovalStatisticsUnavailable
 from framework.bootstrap.tenant_tools import tenant_tools

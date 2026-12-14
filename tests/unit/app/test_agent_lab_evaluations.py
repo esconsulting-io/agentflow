@@ -18,8 +18,8 @@ from framework.agent_lab.conversations import AGENT_LAB_METADATA_KEY
 from framework.database.base import AGENT_LAB_ORIGIN_TYPE, ConversationData
 from framework.evals.evaluation_lab import EvaluationLabRunReference, EvaluationLabSource
 from framework.evals.judge_contract import capture_judge_contract
-from framework.llm.llm_parameter_receipts import LLMRequestParameters
 from framework.llm.reasoning import ReasoningConfig
+from framework.model_requests.parameters import LLMRequestParameters
 from framework.models.agent_models import AgentConfig
 from framework.models.candidate_config_overrides import CandidateConfigOverrides
 from framework.services.evaluation_config_integrity import EvaluationConfigurationConflict
@@ -515,7 +515,7 @@ async def test_legacy_snapshot_is_exact_and_missing_or_ambiguous_successful_call
 
 @pytest.mark.parametrize("selection", ["matching", "missing", "changed", "wrong_model"])
 async def test_retained_parameters_require_the_exact_saved_schema_and_provider_model(monkeypatch, selection):
-    from framework.llm.llm_parameter_receipts import parameters_from_request
+    from framework.model_requests.parameters import parameters_from_request
 
     response_format = {
         "type": "json_schema",

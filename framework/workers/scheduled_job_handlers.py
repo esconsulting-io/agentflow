@@ -38,6 +38,7 @@ from config.settings import (
     settings as config_settings,
 )
 from framework import maintenance_progress
+from framework.batch import system_kb_reindex_job
 from framework.billing.usage_summary import handle_usage_summary_daily
 from framework.conversation_topics import SCHEDULED_JOB_TYPE as CONVERSATION_TOPICS_JOB_TYPE
 from framework.conversation_topics.runner import run as run_conversation_topics
@@ -46,15 +47,14 @@ from framework.database.connection import get_database, tenant_write_scope
 from framework.database.dml_result import affected_rows
 from framework.database.queue_claim import skip_locked_claim
 from framework.database.wiki_store import WIKI_PAGE_VERSION_RETENTION_DAYS, WikiStore
-from framework.knowledge import system_kb_reindex_job
 from framework.logging.enhanced_logger import get_logger
 from framework.maintenance_progress import MaintenanceReconciliation
 from framework.memory import sleep_time
 from framework.memory.sleep_time import sleep_time_enabled
 from framework.oauth import flow_states as oauth_flow_states
+from framework.request_capture import BLOB_REAP_SLACK
 from framework.scoping.runtime_scope_policy_snapshot_service import RuntimeScopePolicySnapshotService
 from framework.services.goal_service import GoalService
-from framework.services.llm_request_snapshot_service import BLOB_REAP_SLACK
 from framework.workers import goal_continuation_reconciliation
 from framework.workers.funder_recovery_worker import register_funder_handlers
 from framework.workers.prompt_composition_service import handle_prompt_composition

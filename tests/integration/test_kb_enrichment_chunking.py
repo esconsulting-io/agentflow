@@ -18,10 +18,11 @@ from reportlab.pdfgen import canvas
 import sqlalchemy as sa
 
 from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.batch.job_store import JobMetadata, create_job_in_session, get_results, get_status
+from framework.batch.job_store import create_job_in_session, get_results, get_status
 from framework.batch.processor import process_kb_ingest_job
 from framework.budget.providers import tenant_budget_context
 from framework.database.connection import get_async_session
+from framework.job_admission import JobMetadata
 from framework.knowledge import kb_registry
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 from framework.knowledge.knowledge_base import KnowledgeBase

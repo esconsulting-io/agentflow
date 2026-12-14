@@ -456,7 +456,7 @@ not whether an agent needs it. New-agent recommendations are optional selections
 `save_as_file` is recommended for user-created agents and included in the shared
 bundled-agent defaults; restricted authoring agents retain their explicit manifests.
 
-`framework/services/agent_tool_requirements.py` reconciles required assignments:
+`framework/agent_tool_requirements.py` reconciles required assignments:
 the conversation tools (`get_cached_result`, `search_current_conversation`,
 `search_past_conversations`, `read_conversation`), attachment tools (`search_attachments`,
 `search_attachment_text`, `read_attachment`), mention refresh (`get_mention_context`), resource loaders and skill dependencies,
@@ -1558,7 +1558,7 @@ leaf, foundation packages never reach the database, endpoints never import SQLAl
 
 `AGENTFLOW_TOOL_PACKAGES` selects optional installation tool modules/packages (comma-separated, default `tools`).
 The eight required conversation, cached-result, attachment and mention tools are engine-owned under
-`framework/tools/builtins` and always load through the existing tool discovery pipeline. An explicitly empty
+`framework/first_party/builtins` and always load through the existing tool discovery pipeline. An explicitly empty
 value selects descriptor-contributed tools plus those required primitives. Missing configured modules fail startup.
 
 `AGENTFLOW_DEFAULT_CONTENT_ENABLED=false` disables optional shipped filesystem content and default first-party

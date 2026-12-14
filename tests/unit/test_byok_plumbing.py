@@ -1810,8 +1810,8 @@ class TestSingleton:
 def reviewed_rerank_test_price(monkeypatch):
     from decimal import Decimal
 
-    from framework.billing import code_pricing
     from framework.llm import operation_catalog
+    from framework.llm.billing import code_pricing
     from framework.llm.operation_catalog import OperationPrice
 
     prices = {

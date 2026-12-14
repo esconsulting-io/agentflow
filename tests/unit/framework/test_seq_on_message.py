@@ -1,7 +1,7 @@
 """Contract tests for the seq-on-message design.
 
 Each conversation-history message dict carries its source DB part seq under the
-reserved ``_seq`` key (``framework.llm.message_seq.SEQ_KEY``) instead of
+reserved ``_seq`` key (``framework.model_requests.message_seq.SEQ_KEY``) instead of
 a parallel ``seq_map`` list. These tests pin the two invariants that make that
 design safe:
 
@@ -19,7 +19,7 @@ from framework.agents.agent import Agent
 from framework.agents.conversation_memory import ConversationMemoryManager
 from framework.agents.memory_checkpoint import SummaryRequest
 from framework.llm.memory_config import MemoryConfig
-from framework.llm.message_seq import SEQ_KEY, message_seq, strip_seq_keys
+from framework.model_requests.message_seq import SEQ_KEY, message_seq, strip_seq_keys
 from framework.models.call_overrides import LLMCallOverrides
 from framework.models.executable import ExecutionContext
 from framework.utils.kwargs_utils import build_call_id

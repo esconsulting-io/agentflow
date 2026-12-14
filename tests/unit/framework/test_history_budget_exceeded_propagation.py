@@ -15,7 +15,7 @@ from framework.agents.agent import Agent
 from framework.agents.conversation_memory import HistoryBudgetExceeded
 from framework.context.message_roles import MessageRole
 from framework.database.connection import tenant_context
-from framework.llm.message_seq import SEQ_KEY
+from framework.model_requests.message_seq import SEQ_KEY
 from framework.models.call_overrides import LLMCallOverrides
 from framework.models.executable import EventType, ExecutionContext
 from framework.services.conversation_service import ConversationService

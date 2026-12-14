@@ -19,7 +19,7 @@ from framework.context.turn_input import (
 )
 from framework.conversations import history_rebuilder
 from framework.database.base import ConversationPartData
-from framework.llm.message_seq import message_seq
+from framework.model_requests.message_seq import message_seq
 
 
 @pytest.fixture(autouse=True)

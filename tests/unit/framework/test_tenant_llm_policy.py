@@ -9,8 +9,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
 from framework.identity.principal import AuthenticatedPrincipal
+from framework.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.model_registry import (
     ModelSpec,

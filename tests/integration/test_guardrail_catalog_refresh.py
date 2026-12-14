@@ -7,10 +7,10 @@ import uuid
 import pytest
 from sqlalchemy import event, text
 
+from framework.catalog.guardrail_assignments import GuardrailAssignmentStore
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.guardrails.catalog_store import GuardrailCatalogStore
 from framework.guardrails.definition import GuardrailCadence, GuardrailDefinition
-from framework.services.agent_catalog_store import AgentCatalogStore
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
 
 pytestmark = [
@@ -52,7 +52,7 @@ async def test_catalog_refresh_updates_defaults_without_overwriting_tenant_state
         edited = await db.upsert_agent({"name": f"Guardrail Edited {uuid.uuid4().hex}"})
         async with db.async_session_factory() as session:
             for agent in (untouched, edited):
-                await AgentCatalogStore(db).assign_guardrails_in_session(
+                await GuardrailAssignmentStore(db).assign_guardrails_in_session(
                     session, agent.id, [plain_id], assigned_by="catalog-test"
                 )
             await session.execute(

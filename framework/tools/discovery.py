@@ -101,7 +101,7 @@ def import_tool_modules(package: str | None = None, *, raise_on_failure: bool = 
     _load_tool_registration_hooks()
     result = ToolDiscoveryResult()
     if package is None:
-        _scan_package("framework.tools.builtins", result)
+        _scan_package("framework.first_party.builtins", result)
     for package_name in AGENTFLOW_TOOL_PACKAGES if package is None else (package,):
         _scan_package(package_name, result)
 

@@ -17,11 +17,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from framework.conversations.history_rebuilder import (
-    _INTERRUPTED_TOOL_PLACEHOLDER,
-    _HistoryRebuilder,
-    format_tool_response_content,
-)
+from framework.conversations.history_rebuilder import _INTERRUPTED_TOOL_PLACEHOLDER, _HistoryRebuilder
+from framework.tool_results.response_content import format_tool_response_content
 
 
 def _tool_request_part(call_id: str = "call_1", *, status: str = "completed") -> SimpleNamespace:

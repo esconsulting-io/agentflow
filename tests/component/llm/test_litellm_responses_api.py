@@ -13,9 +13,9 @@ from litellm.exceptions import BadRequestError, ContextWindowExceededError, Rate
 import pytest
 
 from framework.agents.agent import Agent
-from framework.billing.errors import ProviderCostReceiptMissingError
 from framework.context.message_roles import MessageRole
 from framework.execution_contract import CACHED_TOOL_RESULT_KEY
+from framework.llm.billing.errors import ProviderCostReceiptMissingError
 from framework.llm.litellm_service import LiteLLMService, LLMProtocolError, RedactedProviderDiagnosticError
 from framework.llm.model_registry import ModelSpec
 from framework.llm.providers import responses
@@ -39,7 +39,7 @@ def _assembled_tool_calls(chunks):
 @pytest.fixture(autouse=True)
 def protocol_usage_delivery(monkeypatch):
     # Protocol tests exercise real metering/pricing but no database delivery.
-    monkeypatch.setattr("framework.billing.usage_recording.record_llm_usage_event", AsyncMock(return_value=True))
+    monkeypatch.setattr("framework.llm.billing.usage_recording.record_llm_usage_event", AsyncMock(return_value=True))
 
 
 def previous_response_not_found_error(message: str, *, body: dict | None = None) -> BadRequestError:
@@ -101,7 +101,7 @@ def mocked_non_stream_responses(
                 pricing_authorization="standard_list",
             ),
         ),
-        patch("framework.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
+        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
     ):
         mock_litellm.aresponses = AsyncMock(return_value=fake_result)
         mock_litellm.num_retries = 3
@@ -1570,7 +1570,7 @@ class TestCreateResponse:
         with (
             patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
             patch("framework.llm.providers.litellm_transport.install_shared_http_client"),
-            patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
+            patch("framework.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
         ):
             mock_litellm.acompletion = AsyncMock(return_value=fake_stream())
             mock_litellm.aresponses = AsyncMock()
@@ -1629,7 +1629,7 @@ class TestCreateResponse:
         with (
             patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
             patch("framework.llm.providers.litellm_transport.install_shared_http_client"),
-            patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
+            patch("framework.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
         ):
             mock_litellm.acompletion = AsyncMock(return_value=fake_stream())
             mock_litellm.aresponses = AsyncMock()
@@ -2130,7 +2130,9 @@ class TestCreateResponse:
 
         with (
             patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-            patch("framework.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as usage_event,
+            patch(
+                "framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock
+            ) as usage_event,
             patch("config.settings.LLM_STREAM_RETRY_MAX_DELAY", 0.001),
             patch("config.settings.LLM_STREAM_RETRY_BASE_DELAY", 0.001),
             patch(
@@ -2231,9 +2233,7 @@ class TestCreateResponse:
 
         with (
             patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-            patch(
-                "framework.services.llm_request_snapshot_service.record_llm_request_snapshot", new=AsyncMock()
-            ) as snapshot,
+            patch("framework.request_capture.record_llm_request_snapshot", new=AsyncMock()) as snapshot,
         ):
             mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
             mock_litellm.num_retries = 3
@@ -2416,7 +2416,9 @@ class TestCreateResponse:
         fake_tenant_llm.credentials = _resolved_credentials()
         with (
             patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-            patch("framework.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as usage_event,
+            patch(
+                "framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock
+            ) as usage_event,
         ):
             mock_litellm.aresponses = AsyncMock(return_value=fake_result)
             mock_litellm.num_retries = 3
@@ -2524,7 +2526,9 @@ class TestCreateResponse:
 
         with (
             patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-            patch("framework.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as usage_event,
+            patch(
+                "framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock
+            ) as usage_event,
         ):
             mock_litellm.aresponses = AsyncMock(return_value=fake_result)
             mock_litellm.num_retries = 3
@@ -3510,7 +3514,7 @@ class TestCreateResponseLLMObs:
                 "framework.observability.llmobs.start_llm_span", return_value=fake_llmobs_span
             ) as mock_start_llm_span,
             patch("framework.observability.tracing.start_span", side_effect=fake_resp_span),
-            patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
+            patch("framework.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
         ):
             mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
             mock_litellm.num_retries = 3
@@ -3653,10 +3657,10 @@ class TestCreateResponseLLMObs:
             patch("framework.observability.llmobs.annotate_llmobs_span") as mock_llmobs_annotate,
             patch("framework.observability.llmobs.finish_llm_span") as mock_finish_llmobs_span,
             patch(
-                "framework.billing.provider_usage_pricing.cost_breakdown_for_exact_model",
+                "framework.llm.billing.provider_usage_pricing.cost_breakdown_for_exact_model",
                 return_value=(exact_breakdown, False),
             ),
-            patch("framework.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
+            patch("framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
             patch("framework.observability.tracing.start_span", side_effect=fake_resp_span),
             patch("framework.observability.metrics.MetricsClient.get", return_value=DummyMetrics()),
         ):
@@ -3784,7 +3788,7 @@ class TestCreateResponseLLMObs:
 
         with (
             patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-            patch("framework.billing.dispatch_admission.arm_provider_dispatch_accounting", new=arm_dispatch),
+            patch("framework.llm.billing.dispatch_admission.arm_provider_dispatch_accounting", new=arm_dispatch),
             patch(
                 "framework.observability.llmobs.annotation_context",
                 side_effect=fake_annotation_context,
@@ -3858,7 +3862,7 @@ class TestCreateResponseLLMObs:
             ),
             patch("framework.observability.llmobs.start_llm_span", return_value=fake_llmobs_span),
             patch("framework.observability.tracing.start_span", return_value=span_context),
-            patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
+            patch("framework.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
         ):
             mock_litellm.aresponses = AsyncMock(side_effect=RuntimeError(f"provider failed api_key={secret}"))
 

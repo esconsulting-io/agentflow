@@ -6,7 +6,6 @@ import json
 
 import httpx
 
-from framework.llm.provider_request import NativeRequestObserver, NativeRequestSnapshot
 from framework.llm.providers.errors import (
     ProviderConnectionError,
     ProviderRequestError,
@@ -14,6 +13,7 @@ from framework.llm.providers.errors import (
     ProviderTimeoutError,
     raise_for_provider_status,
 )
+from framework.model_requests.provider_request import NativeRequestObserver, NativeRequestSnapshot
 
 
 def provider_auth_headers(extra_headers: Mapping[str, str], *, name: str, value: str) -> dict[str, str]:

@@ -20,9 +20,9 @@ from framework.execution.runtime_context import AgentInvocationMode, RuntimeCont
 from framework.execution_contract import ExecutionType, build_execution_part_id
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.knowledge.kb_retrieval_options import KBRetrievalOptions
-from framework.llm.message_seq import SEQ_KEY
 from framework.memory.auto_recall import AutoRecallOutcome
 from framework.memory_policy import MemoryPolicy
+from framework.model_requests.message_seq import SEQ_KEY
 from framework.models.agent_models import AgentConfig
 from framework.models.executable import Event, EventType
 from framework.resource_catalog import RuntimeResourceCatalog

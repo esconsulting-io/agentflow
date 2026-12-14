@@ -8,8 +8,8 @@ import pytest
 
 from framework.plugins import ScopeRef
 from framework.plugins.registry import SCOPED_RESOURCE_STRATEGIES
+from framework.scoping.resource_binding_writes import ScopedResourceBinding
 from framework.services.scoped_config_effective_service import compute_effective_resource_decisions
-from framework.services.scoped_resource_binding_service import ScopedResourceBinding
 
 _FIXTURE = Path("tests/fixtures/scoped_policy_scenarios.v1.json")
 _EXPECTED_SHA256 = "8d681baef785ca49850f0c82fb60bbd320cfd75b46558a40a3d8491b78967e4b"

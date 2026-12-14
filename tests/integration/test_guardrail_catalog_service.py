@@ -15,6 +15,7 @@ import pytest
 from sqlalchemy import text
 
 from framework.bootstrap.tenant_bootstrap import _sync_guardrail_catalog
+from framework.catalog.guardrail_assignments import GuardrailAssignmentStore
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.guardrails import catalog as guardrail_catalog, llm_evaluator
 from framework.guardrails.catalog import (
@@ -39,7 +40,6 @@ from framework.guardrails.constants import (
 )
 from framework.guardrails.execution import evaluate_guardrails, resolve_guardrail_execution_plan
 from framework.guardrails.llm_evaluator import GuardrailModelResponse
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.tenant_llm_service import get_tenant_llm_service
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
 from tests.fixtures.legacy_lifecycle import legacy_lifecycle_schema
@@ -280,7 +280,7 @@ async def test_assignment_and_its_settings_commit_together(monkeypatch: pytest.M
         async def fail(*_args: object, **_kwargs: object) -> None:
             raise RuntimeError("instance settings write failed")
 
-        monkeypatch.setattr(AgentCatalogStore, "update_agent_guardrail_instance_in_session", fail)
+        monkeypatch.setattr(GuardrailAssignmentStore, "update_agent_guardrail_instance_in_session", fail)
         with pytest.raises(RuntimeError, match="instance settings write failed"):
             await assign_agent_guardrail(agent.id, PII_GUARDRAIL_ID, settings=settings, updated_by="t")
         assert await AgentAssignmentStore(db).get_agent_guardrail_instance(agent.id, PII_GUARDRAIL_ID) is None

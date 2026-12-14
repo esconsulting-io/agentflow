@@ -19,7 +19,7 @@ from framework.artifacts.defaults import load_artifact_defaults
 from framework.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
 from framework.database.migration_models import Agent as AgentModel, ArtifactModel, SkillModel, ToolModel
 from framework.execution_contract import ExecutionType
-from framework.extensions.contributions import extension_contribution_registry
+from framework.installation.contributions import extension_contribution_registry
 from framework.mentions.catalog import list_mention_types
 from framework.prompts.catalog import PromptBlockCatalogItem, default_prompt_block_ids
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog

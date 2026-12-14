@@ -10,7 +10,7 @@ import contextlib
 import re
 from typing import Any
 
-from framework.llm.response_formats import strict_json_schema
+from framework.model_requests.response_formats import strict_json_schema
 from framework.models.core_models import LLMParams
 
 # ---------------------------------------------------------------------------

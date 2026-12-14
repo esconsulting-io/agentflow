@@ -13,7 +13,7 @@ from framework.context.system_context import system_event_block
 from framework.conversations.system_events import SystemEventStore
 from framework.database.base import ConversationPartData
 from framework.llm.memory_config import MemoryConfig
-from framework.llm.message_seq import SEQ_KEY
+from framework.model_requests.message_seq import SEQ_KEY
 from framework.services.conversation_service import ConversationService
 from framework.services.timeline_service import TimelineBuilder
 

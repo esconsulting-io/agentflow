@@ -20,25 +20,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config import environment as envvars
 from config.settings import DEFAULT_EMBEDDING_MODEL, local_development_features_enabled
 from framework.agent_configuration_errors import AgentConfigurationConflict
-from framework.billing.bedrock_billing_dimensions import (
-    BedrockBillingDimensionError,
-    bedrock_pricing_model_id,
-)
-from framework.billing.code_pricing import code_catalog_rate_card
-from framework.billing.model_spec_pricing import published_catalog_rate_card
 from framework.billing.provider_billing_identity import (
     ProviderBillingIdentity,
     byo_billing_identity,
     platform_billing_identity,
 )
-from framework.billing.provider_rate_cards import (
-    ProviderPricingAuthorization,
-    ProviderRateCard,
-    ProviderRateCardPricingError,
-    ProviderRateEntry,
-    canonical_provider_rate_card_model_id,
-)
-from framework.billing.provider_receipts import requires_exact_provider_cost_receipt
 from framework.context.tool_context import get_auth_principal
 from framework.credential_binding import secret_associated_data
 from framework.database._sqlstate import PG_UNDEFINED_TABLE, sqlstate
@@ -53,6 +39,20 @@ from framework.execution.scoped_runtime import merge_runtime_effective_model_pol
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.knowledge.index_state import mark_active_knowledge_bases_need_reindex
 from framework.llm import tenant_resolution
+from framework.llm.billing.bedrock_billing_dimensions import (
+    BedrockBillingDimensionError,
+    bedrock_pricing_model_id,
+)
+from framework.llm.billing.code_pricing import code_catalog_rate_card
+from framework.llm.billing.model_spec_pricing import published_catalog_rate_card
+from framework.llm.billing.provider_rate_cards import (
+    ProviderPricingAuthorization,
+    ProviderRateCard,
+    ProviderRateCardPricingError,
+    ProviderRateEntry,
+    canonical_provider_rate_card_model_id,
+)
+from framework.llm.billing.provider_receipts import requires_exact_provider_cost_receipt
 from framework.llm.council_models import validate_council_models
 from framework.llm.embedding_dimensions import EmbeddingDimensionError, storage_dimension_for_model
 from framework.llm.helper_models import AgentFlowLLMHelper

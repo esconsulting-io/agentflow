@@ -41,6 +41,7 @@ from framework.execution.root_turn_authority import detached_root_turn
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.extensions import bind_current_delegation_event_target
 from framework.identity.plugin_adapter import to_plugin_auth_principal
+from framework.job_admission import JobMetadata
 from framework.models.agent_models import AgentConfig
 from framework.observability.usage_context import get_agent_id
 from framework.plugins.contracts import (
@@ -442,11 +443,10 @@ async def test_actual_native_wait_is_inert_then_resumes_the_same_job_without_res
 ):
     scenario = NativeScenario()
     if session_mode is None:
-        from framework import outbox_service
+        from framework import outbox_service, request_capture
         from framework.database.outbox_contract import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
-        from framework.services import llm_request_snapshot_service
 
-        monkeypatch.setattr(llm_request_snapshot_service, "LLM_REQUEST_SNAPSHOT_ENABLED", True)
+        monkeypatch.setattr(request_capture, "LLM_REQUEST_SNAPSHOT_ENABLED", True)
         apply_snapshot = outbox_service._handlers[HANDLER_RECORD_LLM_REQUEST_SNAPSHOT]
 
         async def retain_actual_snapshot(payload, *, session):
@@ -779,7 +779,7 @@ async def test_retained_stop_drains_the_actual_producer_and_its_descendants_with
                             job_id=old_job,
                             user_id=harness.user_id,
                             items=[],
-                            metadata=job_store.JobMetadata(operation="sub_agent_async", config=old_config),
+                            metadata=JobMetadata(operation="sub_agent_async", config=old_config),
                         )
                         is None
                     )

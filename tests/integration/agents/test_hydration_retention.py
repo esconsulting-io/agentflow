@@ -28,36 +28,31 @@ from framework.agents.hydration_retention import (
     evict_tool_results_at_turn_start,
     stale_tool_results,
 )
-from framework.billing import (
-    dispatch_admission,
-    provider_dispatch_attempt,
-    provider_dispatch_attempt as dispatch_attempts,
-    usage_recording,
-)
-from framework.billing.attempt_funding import AttemptFundingEvidence
 from framework.bootstrap.tenant_tools import create_tenant_tool_state
-from framework.budget import BudgetContext
+from framework.budget import BudgetContext, provider_dispatch_attempt, provider_dispatch_attempt as dispatch_attempts
+from framework.budget.attempt_funding import AttemptFundingEvidence
 from framework.budget.funder_delivery import fence_from_row
 from framework.context.message_roles import MessageRole
 from framework.context.turn_input import TURN_INPUT_ENRICHMENT_KEY, build_turn_input_artifact
 from framework.conversations import history_rebuilder
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, set_current_tenant
+
+# These framework tools must be importable so their @tool registrations run
+# before parametrized cases below execute the eviction sweep.
+import framework.first_party.builtins.attachment_reads  # noqa: F401
+import framework.first_party.builtins.cached_result  # noqa: F401
+import framework.first_party.builtins.read_conversation  # noqa: F401
+import framework.first_party.builtins.search_current_conversation  # noqa: F401
+import framework.first_party.builtins.search_past_conversations  # noqa: F401
 from framework.llm import litellm_service as llm
+from framework.llm.billing import dispatch_admission, usage_recording
 from framework.llm.context_snapshot import build_context_usage_snapshot
-from framework.llm.message_seq import SEQ_KEY, strip_seq_keys
+from framework.model_requests.message_seq import SEQ_KEY, strip_seq_keys
 from framework.models.executable import ExecutionContext
 from framework.outbox_service import drain_outbox
 from framework.services.conversation_service import ConversationService
 from framework.tool_results.result_bounding import tool_result_budget_tokens
-
-# These framework tools must be importable so their @tool registrations run
-# before parametrized cases below execute the eviction sweep.
-import framework.tools.builtins.attachment_reads  # noqa: F401
-import framework.tools.builtins.cached_result  # noqa: F401
-import framework.tools.builtins.read_conversation  # noqa: F401
-import framework.tools.builtins.search_current_conversation  # noqa: F401
-import framework.tools.builtins.search_past_conversations  # noqa: F401
 from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool
@@ -406,7 +401,7 @@ async def _turn_start(history: list[dict], conversation_id: str, *, model: str =
 @pytest.mark.asyncio
 async def test_persisted_eviction_replays_as_a_retrievable_stub_and_preserves_audit(owned_agent_runtime):
     """Fails when a result under the scope's watermark replays in full, cannot be re-fetched, or is mutated."""
-    from framework.tools.builtins.cached_result import get_cached_result
+    from framework.first_party.builtins.cached_result import get_cached_result
 
     base_ts = utc_now_aware()
     full_output = {

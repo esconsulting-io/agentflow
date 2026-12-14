@@ -13,6 +13,7 @@ from app import agent_lab_sessions
 from app.agent_lab.agent_lab_reads import get_agent_lab_run_states, list_available_agent_lab_agent_ids
 from app.endpoints import agent_lab, agent_lab_session_state
 from framework.bootstrap.tenant_tools import tenant_tools
+from framework.conversations.system_events import SystemEventStore
 from framework.database.connection import get_database
 from framework.database.migration_models import (
     Agent,
@@ -324,7 +325,7 @@ async def test_lab_session_list_pages_owned_parents_and_preserves_titles_and_del
         (records[1], "Do not replace manual title"),
         (records[2], "  Compare renewal risk\nfor accounts. "),
     ]:
-        await service.add_system_event_part(
+        await SystemEventStore.add_system_event_part(
             record.id,
             prompt,
             part_id=f"lab_prompt_{uuid4().hex}",

@@ -38,20 +38,22 @@ from app.endpoints import (
     conversations as conversation_endpoints,
 )
 from config.settings import settings
+from framework import request_capture as snapshot_service
 from framework.artifacts.json_contract import canonical_json_bytes
 from framework.database.connection import get_current_tenant, get_database
 from framework.outbox_service import drain_outbox
-from framework.services import llm_request_snapshot_service as snapshot_service
-from framework.services.conversation_service import ConversationService
-from framework.services.conversation_trace_service import get_conversation_trace
-from framework.services.llm_request_snapshot_service import (
+from framework.request_capture import (
     SNAPSHOT_FORMAT_MANIFEST,
     SNAPSHOT_FORMAT_WHOLE_BLOBS,
     _redacted_canonical_bytes,
     _sha256,
+    record_llm_request_snapshot,
+)
+from framework.services.conversation_service import ConversationService
+from framework.services.conversation_trace_service import get_conversation_trace
+from framework.services.llm_request_snapshot_service import (
     get_request_snapshot_metadata,
     get_request_snapshots_by_usage_event_keys,
-    record_llm_request_snapshot,
 )
 from framework.workers.outbox_handlers import _record_llm_request_snapshot
 from tests.fixtures.principals import authenticated_principal_fixture

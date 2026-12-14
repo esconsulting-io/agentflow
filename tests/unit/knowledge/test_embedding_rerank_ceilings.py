@@ -21,13 +21,13 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.billing import usage_recording
-from framework.billing.errors import ProviderChargeUnknownError
-from framework.billing.provider_charge_plan import ProviderChargePlan
-from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
-from framework.billing.provider_usage_recording import record_raw_embedding_usage
 from framework.knowledge.rerankers import litellm_reranker as reranker_module
 from framework.knowledge.rerankers.litellm_reranker import LiteLLMReranker
+from framework.llm.billing import usage_recording
+from framework.llm.billing.errors import ProviderChargeUnknownError
+from framework.llm.billing.provider_charge_plan import ProviderChargePlan
+from framework.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
+from framework.llm.billing.provider_usage_recording import record_raw_embedding_usage
 
 _EFFECTIVE_AT = datetime(2026, 8, 23, tzinfo=timezone.utc)
 

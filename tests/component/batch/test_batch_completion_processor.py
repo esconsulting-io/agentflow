@@ -894,7 +894,7 @@ async def test_kb_worker_rejects_invalid_funding_before_index_mutation(monkeypat
     monkeypatch.setattr(processor_module, "mark_failed", mark_failed)
     monkeypatch.setattr("framework.knowledge.knowledge_base.KnowledgeBase.load_from_database", load_kb)
     if operation != "kb_ingest":
-        monkeypatch.setattr(f"framework.knowledge.refresh.process_{operation}_job", runner)
+        monkeypatch.setattr(f"framework.batch.refresh.process_{operation}_job", runner)
     with pytest.raises(ValueError, match="no valid trusted funding context"):
         if operation == "kb_ingest":
             await process_kb_ingest_job(ownership.job_id, {"kb_id": "kb_1"}, "tenant_a")
@@ -945,7 +945,7 @@ async def test_kb_worker_restores_persisted_funding_and_resets_ambient_context(m
         AsyncMock(return_value=SimpleNamespace(_initialized=True, add_content=funded_work)),
     )
     if operation != "kb_ingest":
-        monkeypatch.setattr(f"framework.knowledge.refresh.process_{operation}_job", funded_work)
+        monkeypatch.setattr(f"framework.batch.refresh.process_{operation}_job", funded_work)
     with budget_context_scope(ambient):
         if operation == "kb_ingest":
             await process_kb_ingest_job(ownership.job_id, {"kb_id": "kb_1"}, "tenant_a")

@@ -15,7 +15,7 @@ from framework.agents._models import (
     _RunState,
 )
 from framework.agents.agent import Agent
-from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
+from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt
 from framework.cancellation import OperationCancelled
 from framework.context.message_roles import USER_TURN_STARTED_AT_KEY, MessageRole
 from framework.execution.runtime_context import RuntimeContext

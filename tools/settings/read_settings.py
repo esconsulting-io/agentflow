@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from sqlalchemy.exc import SQLAlchemyError
 
 from framework import ToolRuntimeContext, tool
-from framework.agents.access import agent_is_accessible
+from framework.agent_catalog.access import agent_is_accessible
 from framework.context.tool_context import get_auth_principal, get_is_tenant_admin
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_database

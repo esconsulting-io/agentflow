@@ -90,6 +90,7 @@ from framework.context.tool_context import (
     set_skills,
     set_tools,
 )
+from framework.context_aggregation import build_llm_input_with_context_tags
 from framework.conversations.conversation_records import format_conversation_recall_best_effort
 from framework.database.base import ConversationRecallMatch, PromptBlockData, PromptBlockDefinition, PromptConfigData
 from framework.database.connection import get_database
@@ -131,7 +132,6 @@ from framework.prompts.block_registry import prompt_block_registry, wrap_prompt_
 from framework.prompts.block_selection import registered_prompt_block_overrides
 from framework.prompts.catalog import project_prompt_block_ids, prompt_catalog_revision
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
-from framework.prompts.context_aggregation import build_llm_input_with_context_tags
 from framework.prompts.context_snapshots import build_context_snapshot_map
 from framework.prompts.db_blocks import build_registered_prompt_blocks, runtime_db_prompt_blocks
 from framework.prompts.errors import PromptBlockEmpty

@@ -546,8 +546,8 @@ async def test_uncertain_embedding_settlement_failure_is_fail_closed():
 
 
 async def test_embed_query_blocks_unpriced_model_before_provider_dispatch():
-    from framework.billing.errors import ModelPricingMissingError
     from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+    from framework.llm.billing.errors import ModelPricingMissingError
 
     current_tenant_id.set("usage-tenant")
     embedder = LiteLLMEmbedder(model="custom/unpriced-embedder")
@@ -577,13 +577,13 @@ async def test_embed_query_blocks_unpriced_model_before_provider_dispatch():
 
 
 async def test_embedding_usage_recorder_rejects_positive_usage_without_captured_charge_plan():
-    from framework.billing.errors import LLMUsageAccountingError
-    from framework.billing.provider_usage_recording import record_raw_embedding_usage
+    from framework.llm.billing.errors import LLMUsageAccountingError
+    from framework.llm.billing.provider_usage_recording import record_raw_embedding_usage
 
     response = SimpleNamespace(usage={"prompt_tokens": 25})
 
     with (
-        patch("framework.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as usage_event,
+        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as usage_event,
         pytest.raises(LLMUsageAccountingError, match="captured provider charge plan"),
     ):
         await record_raw_embedding_usage(
@@ -868,7 +868,9 @@ async def test_openrouter_embedding_settles_the_raw_decimal_charge(request_timeo
             "framework.knowledge.embedders.litellm_embedder.resolve_tenant_litellm_credentials",
             new=AsyncMock(return_value=ResolvedLiteLLMCredentials(params={"api_key": "embedding-test"})),
         ),
-        patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock(return_value=True)) as usage,
+        patch(
+            "framework.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock(return_value=True)
+        ) as usage,
     ):
         embedder = LiteLLMEmbedder(
             model="openrouter/openai/text-embedding-3-small",

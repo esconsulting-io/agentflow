@@ -45,7 +45,7 @@ from framework.document_parsing import slide_archive
 from framework.execution.runtime_context import RuntimeContext
 from framework.knowledge import kb_registry
 from framework.knowledge.sources import slide_deck
-from framework.llm.message_seq import SEQ_KEY
+from framework.model_requests.message_seq import SEQ_KEY
 from framework.plugins.contracts import ScopeRef
 from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.services.agent_catalog_store import AgentCatalogStore

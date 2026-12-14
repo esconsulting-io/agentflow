@@ -130,7 +130,7 @@ async def _fresh_db_with_kb_tools(requires_database):
     await close_database()
     for module in (
         "tools.internal.retrieval",
-        "framework.tools.builtins.attachment_reads",
+        "framework.first_party.builtins.attachment_reads",
         "tools.knowledge.read_kb_document",
         "tools.attachments.view_file",
     ):
@@ -238,7 +238,7 @@ async def test_kb_deletion_revokes_implicit_tools_and_only_its_binding_snapshots
     from unittest.mock import AsyncMock
 
     from framework.execution.runtime_sessions import issue_runtime_snapshot_in_session
-    from framework.knowledge.kb_lifecycle import delete_kb_resources_by_identity
+    from framework.knowledge_bases.kb_lifecycle import delete_kb_resources_by_identity
 
     db, state = lifecycle_state
     if independent_search:
@@ -291,14 +291,14 @@ async def test_kb_deletion_revokes_implicit_tools_and_only_its_binding_snapshots
             lambda _tenant: SimpleNamespace(purge_kb_files=AsyncMock()),
         )
         monkeypatch.setattr(
-            "framework.knowledge.kb_purge.get_s3_service",
+            "framework.batch.kb_purge.get_s3_service",
             lambda _tenant: SimpleNamespace(purge_kb_files=AsyncMock()),
         )
         monkeypatch.setattr(
-            "framework.knowledge.kb_object_purge.get_s3_service",
+            "framework.batch.kb_object_purge.get_s3_service",
             lambda _tenant: SimpleNamespace(purge_kb_files=AsyncMock()),
         )
-        monkeypatch.setattr("framework.knowledge.kb_purge.cleanup_kb_data", AsyncMock())
+        monkeypatch.setattr("framework.batch.kb_purge.cleanup_kb_data", AsyncMock())
         if inactive:
             await AgentCatalogStore(db).update_agent(state.agent_id, {"is_active": False})
         result = await delete_kb_resources_by_identity(
@@ -346,7 +346,7 @@ async def test_kb_removal_waits_for_new_assignment_before_revoking_tools(lifecyc
 
     from sqlalchemy import event
 
-    from framework.knowledge.kb_lifecycle import _delete_kb_database_state
+    from framework.knowledge_bases.kb_lifecycle import _delete_kb_database_state
 
     db, state = lifecycle_state
     requested = asyncio.Event()
@@ -396,7 +396,7 @@ async def test_kb_delete_locks_owner_before_junction_writes_during_unassignment(
 
     from sqlalchemy import event
 
-    from framework.knowledge.kb_lifecycle import _delete_kb_database_state
+    from framework.knowledge_bases.kb_lifecycle import _delete_kb_database_state
     import framework.services.agent_catalog_store as assignments
 
     db, state = lifecycle_state

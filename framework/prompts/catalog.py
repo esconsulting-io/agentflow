@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from framework.agents.implementations import AgentImplementations
+from framework.agent_catalog.definitions import agent_definitions
 from framework.catalog_scope_policy import can_manage_catalog_owner
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.block_registry import (
@@ -461,8 +461,9 @@ def default_prompt_block_ids(items: list[PromptBlockCatalogItem], *, agent_name:
             )
         default_ids.insert(insert_at, item.id)
 
-    AgentImplementations.ensure_implementations_registered()
-    implementation = AgentImplementations.list_implementations().get(agent_name)
+    definitions = agent_definitions.get()
+    definitions.ensure_implementations_registered()
+    implementation = definitions.list_implementations().get(agent_name)
     if implementation is None:
         return default_ids
     agent_config = getattr(implementation, "_agent_config", None)

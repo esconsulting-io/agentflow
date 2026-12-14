@@ -12,7 +12,7 @@ import httpx
 import pytest
 
 from app.endpoints import evals
-from framework.agents import shared_registry
+from framework.agent_catalog import shared_registry
 from framework.batch.job_store import get_status
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.database.connection import get_database, set_current_tenant

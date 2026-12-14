@@ -18,6 +18,7 @@ from framework.artifacts.follow_up import (
     GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
 )
 from framework.attachments.slide_deck_jobs import process_slide_deck_job
+from framework.batch import system_kb_reindex_job
 from framework.batch.async_job_recovery import recover_stale_async_jobs
 from framework.batch.job_store import (
     ASYNC_JOB_OPERATIONS,
@@ -29,6 +30,9 @@ from framework.batch.job_store import (
     get_pending_jobs,
     recover_stale_batch_jobs,
 )
+from framework.batch.kb_object_purge import process_kb_object_purge_job
+from framework.batch.kb_purge import process_kb_purge_job
+from framework.batch.legacy_extraction_backfill import process_legacy_extraction_job
 from framework.batch.processor import (
     poll_submitted_provider_batch_job,
     process_artifact_goal_follow_up_job,
@@ -43,10 +47,6 @@ from framework.database.errors import DatabaseBusyError
 from framework.decisions.jobs import process_decision_job
 from framework.evals.run_job import evaluation_run_job_processor
 from framework.integrations.action_completion import INTEGRATION_CONNECTED_FOLLOW_UP_OPERATION
-from framework.knowledge import system_kb_reindex_job
-from framework.knowledge.kb_object_purge import process_kb_object_purge_job
-from framework.knowledge.kb_purge import process_kb_purge_job
-from framework.knowledge.legacy_extraction_backfill import process_legacy_extraction_job
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.reembed_job import process_memory_reembed_job
 from framework.observability.metrics import MetricsClient

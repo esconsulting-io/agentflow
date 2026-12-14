@@ -16,7 +16,7 @@ import sqlalchemy as sa
 from app.endpoints import conversations, runs
 from app.endpoints.conversation_principal import resolve_conversation_principal
 from config import settings
-from framework.batch.job_store import JobMetadata, create_job_in_session, mark_processing
+from framework.batch.job_store import create_job_in_session, mark_processing
 from framework.database.connection import get_async_session, get_database
 from framework.database.conversation_store import ConversationStore
 from framework.database.job_control.job_claim import job_claim_scope
@@ -29,6 +29,7 @@ from framework.execution.root_turn_authority import bind_root_turn
 from framework.execution.root_turn_leases import acquire_root_turn, release_root_turn
 from framework.execution.writer_handoffs import park_root_writer_for_approval_in_session
 from framework.execution_contract import HANDLER_RECORD_AGENT_TEXT_SEGMENT, RootTurnAuthorityLost
+from framework.job_admission import JobMetadata
 from framework.models.agent_models import AgentConfig
 from framework.models.approval_models import ApprovalPermissionError, ApprovalRequest, ApprovalStatus
 from framework.models.executable import Event

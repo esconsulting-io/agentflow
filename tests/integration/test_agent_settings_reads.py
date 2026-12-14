@@ -21,6 +21,7 @@ from framework.agents.agent_factory import AgentFactory
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import _sync_guardrail_catalog
 from framework.catalog.agent_catalog_service import agent_metadata_read_session
+from framework.catalog.guardrail_assignments import GuardrailAssignmentStore
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import (
@@ -144,7 +145,7 @@ async def test_settings_reads_are_independent_of_execution_graph(settings_rows, 
 
     definition = load_guardrail_definitions()[0]
     async with db.async_session_factory() as session:
-        await AgentCatalogStore(db).assign_guardrails_in_session(
+        await GuardrailAssignmentStore(db).assign_guardrails_in_session(
             session, ids[0], [definition.id], assigned_by="settings-read-test"
         )
         await session.commit()

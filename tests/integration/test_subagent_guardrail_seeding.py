@@ -10,6 +10,7 @@ from sqlalchemy import text
 from framework.agents import configuration_service as agent_configuration_service
 from framework.agents.configuration_service import AgentConfigurationService
 from framework.bootstrap import tenant_bootstrap
+from framework.catalog.guardrail_assignments import GuardrailAssignmentStore
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.guardrails.catalog_store import GuardrailCatalogStore
 from framework.guardrails.constants import (
@@ -18,7 +19,6 @@ from framework.guardrails.constants import (
     ROOST_OPEN_SAFETY_GUARDRAIL_ID,
 )
 from framework.guardrails.execution import resolve_guardrail_execution_plan
-from framework.services.agent_catalog_store import AgentCatalogStore
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
 
 pytestmark = [
@@ -111,8 +111,8 @@ async def test_new_agents_hold_only_listed_guardrails_and_bootstrap_binds_none()
         )
         assert _prompt_slugs(await resolve_guardrail_execution_plan(empty_agent.id)) == {adherence["slug"]}
 
-        assert await AgentCatalogStore(db).unassign_guardrail(subset_agent.id, PII_GUARDRAIL_ID) is True
-        assert await AgentCatalogStore(db).unassign_guardrail(subset_agent.id, PII_GUARDRAIL_ID) is False
+        assert await GuardrailAssignmentStore(db).unassign_guardrail(subset_agent.id, PII_GUARDRAIL_ID) is True
+        assert await GuardrailAssignmentStore(db).unassign_guardrail(subset_agent.id, PII_GUARDRAIL_ID) is False
         assert _prompt_slugs(await resolve_guardrail_execution_plan(subset_agent.id)) == set()
 
 
@@ -197,7 +197,7 @@ async def test_guardrail_seeding_failure_rolls_back_agent(
         async def _fail_seeding(*_args: object, **_kwargs: object) -> None:
             raise RuntimeError("simulated guardrail seeding failure")
 
-        monkeypatch.setattr(AgentCatalogStore, "assign_guardrails_in_session", _fail_seeding)
+        monkeypatch.setattr(GuardrailAssignmentStore, "assign_guardrails_in_session", _fail_seeding)
         with pytest.raises(RuntimeError, match="simulated guardrail seeding failure"):
             await AgentConfigurationService.create_agent(
                 user_id="guardrail-disposable-test",

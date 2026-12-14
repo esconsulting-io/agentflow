@@ -7,8 +7,8 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 from pydantic.json_schema import SkipJsonSchema
 
-from framework.llm.response_formats import ResponseFormat, validate_response_format
 from framework.memory_policy import MemoryPolicy
+from framework.model_requests.response_formats import ResponseFormat, validate_response_format
 from framework.utils.retrieval_mode import RetrievalMode
 
 

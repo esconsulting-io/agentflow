@@ -21,7 +21,7 @@ from framework.conversations.history_rebuilder import (
 )
 from framework.database.base import ConversationPartData
 from framework.execution_contract import CACHED_TOOL_RESULT_KEY
-from framework.llm.message_seq import SEQ_KEY, message_seq, strip_seq_keys
+from framework.model_requests.message_seq import SEQ_KEY, message_seq, strip_seq_keys
 from framework.models.system_events import SystemEventKind, build_system_event
 from framework.tools.registry import tool_registry
 

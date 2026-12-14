@@ -11,13 +11,13 @@ import pytest
 import sqlalchemy as sa
 
 from config.settings import DEFAULT_EMBEDDING_MODEL
+from framework.batch import legacy_extraction_backfill as backfill
 from framework.batch.job_cancellation import mark_cancelled
 from framework.batch.job_store import BatchJobDeletionConflict, delete_job
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_async_session, tenant_context
 from framework.database.migration_models import Agent, AgentKnowledgeBases, KBDocumentModel, KnowledgeBaseObjectDeletion
 from framework.exceptions import ToolError
-from framework.knowledge import legacy_extraction_backfill as backfill
 from framework.knowledge.kb_document_reader import read_kb_document_page
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.integration.tools.kb_files_world import in_memory_s3
@@ -92,7 +92,7 @@ import asyncio, os, sys
 from pathlib import Path
 import sqlalchemy as sa
 from framework.database.connection import tenant_context, get_async_session
-from framework.knowledge import legacy_extraction_backfill as backfill
+from framework.batch import legacy_extraction_backfill as backfill
 from tests.integration.tools.kb_files_world import in_memory_s3
 async def run():
     async with tenant_context(sys.argv[1]):

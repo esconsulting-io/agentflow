@@ -302,7 +302,7 @@ async def test_availability_reset_or_sibling_grant_cannot_transfer_creation_owne
 ):
     from framework.context.tool_context import set_auth_principal
     from framework.extensions.api.artifacts import get_artifact, list_artifacts
-    from framework.services.scoped_resource_binding_service import upsert_scoped_resource_binding_in_session
+    from framework.scoping.resource_binding_writes import upsert_scoped_resource_binding_in_session
     from framework.skills import get_skill_by_id
     from tests.fixtures.principals import authenticated_principal_fixture
 

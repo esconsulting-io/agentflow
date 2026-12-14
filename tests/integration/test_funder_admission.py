@@ -9,14 +9,14 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from framework.billing import dispatch_admission
-from framework.billing.attempt_funding import AttemptFundingEvidence
-from framework.billing.provider_dispatch_attempt import arm_provider_dispatch_attempt
+from framework.budget.attempt_funding import AttemptFundingEvidence
 from framework.budget.errors import BudgetLimitReached, RunBudgetReached
 from framework.budget.funder_authority import AuthorityUnavailable, ReservationDenied
 from framework.budget.funder_delivery import deliver_funder_events
+from framework.budget.provider_dispatch_attempt import arm_provider_dispatch_attempt
 from framework.budget.run_budget import RunCounter, RunRedisCounter, RunReservationDenied
 from framework.budget.user_redis import UserCounter, UserRedisCounter
+from framework.llm.billing import dispatch_admission
 from framework.llm.providers import litellm_transport
 from framework.plugins.budget_context import RunBudget
 from framework.usage_contracts.attempt_price_snapshot import AttemptPriceRate, AttemptPriceSnapshot

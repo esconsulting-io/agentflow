@@ -16,7 +16,7 @@ import framework.agents.configuration_service as agent_configuration_service
 from framework.agents.configuration_service import AgentConfigurationService, InvalidToolAssignmentsError
 from framework.agents.sub_agent import SubAgent
 from framework.database.connection import get_current_tenant, set_current_tenant
-from framework.llm.response_formats import strict_json_schema
+from framework.model_requests.response_formats import strict_json_schema
 from framework.models.agent_models import AgentConfig
 
 _EMPTY_CREATE_RESOURCES = {
@@ -627,6 +627,7 @@ def fake_database(monkeypatch):
         if configured.is_system_agent:
             monkeypatch.setitem(AgentFactory._implementations, configured.name, SubAgent)
     monkeypatch.setattr("framework.agents.configuration_service.get_database", _get_database)
+    monkeypatch.setattr(agent_configuration_service, "GuardrailAssignmentStore", lambda owner: owner)
     monkeypatch.setattr(agent_configuration_service, "AgentCatalogStore", lambda owner: owner)
     monkeypatch.setattr(
         agent_configuration_service, "lock_agent_model_policy_in_session", db.lock_agent_model_policy_in_session

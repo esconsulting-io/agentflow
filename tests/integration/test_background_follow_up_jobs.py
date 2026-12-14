@@ -22,13 +22,14 @@ from app.middleware.auth0_middleware import get_current_principal, get_current_u
 from framework import conversation_part_store, outbox_service
 from framework.agents.agent import Agent
 from framework.batch.async_job_recovery import recover_stale_async_jobs
-from framework.batch.job_store import JobMetadata, create_job, get_pending_jobs, get_status
+from framework.batch.job_store import create_job, get_pending_jobs, get_status
 from framework.budget.providers import tenant_budget_context
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import Agent as AgentRow, Conversation, ToolModel
 from framework.database.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
+from framework.job_admission import JobMetadata
 from framework.outbox_service import drain_outbox, enqueue_outbox
 from framework.tools.tool import Tool
 from framework.utils.datetime_utils import utc_now_aware

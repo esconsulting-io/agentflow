@@ -9,27 +9,27 @@ import time
 from typing import Any
 import uuid
 
-from framework.billing.dispatch_admission import arm_provider_dispatch_accounting
-from framework.billing.errors import LLMUsageAccountingError, ModelPricingMissingError
-from framework.billing.pricing import CostBreakdown
-from framework.billing.provider_charge_plan import ProviderChargePlan, capture_provider_charge_plan
-from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
-from framework.billing.provider_rate_cards import price_provider_rate_card
-from framework.billing.provider_usage_pricing import (
+from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt
+from framework.context.tool_context import get_tenant_id
+from framework.knowledge.base import Document
+from framework.knowledge_errors import VectorDBError
+from framework.llm.billing.dispatch_admission import arm_provider_dispatch_accounting
+from framework.llm.billing.errors import LLMUsageAccountingError, ModelPricingMissingError
+from framework.llm.billing.pricing import CostBreakdown
+from framework.llm.billing.provider_charge_plan import ProviderChargePlan, capture_provider_charge_plan
+from framework.llm.billing.provider_rate_cards import price_provider_rate_card
+from framework.llm.billing.provider_usage_pricing import (
     apply_estimated_ceiling,
     captured_rate_card_dimensions,
     estimated_ceiling_breakdown,
     rate_card_accounting_model_name,
     response_model_name,
 )
-from framework.billing.usage_recording import (
+from framework.llm.billing.usage_recording import (
     record_llm_usage_event,
     record_provider_attempt_failure,
     require_provider_execution_accounting,
 )
-from framework.context.tool_context import get_tenant_id
-from framework.knowledge.base import Document
-from framework.knowledge_errors import VectorDBError
 from framework.llm.litellm_service import (
     admit_llm_request,
     attach_provider_request_correlation,

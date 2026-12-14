@@ -29,7 +29,7 @@ from framework.context.system_context import system_event_block
 from framework.conversations import history_rebuilder
 from framework.database.base import ConversationPartData, ConversationPartStatus, ConversationPartType
 from framework.execution_contract import CACHED_TOOL_RESULT_KEY
-from framework.llm.message_seq import SEQ_KEY, message_seq, strip_seq_keys
+from framework.model_requests.message_seq import SEQ_KEY, message_seq, strip_seq_keys
 from framework.tool_results import response_content, result_serialization
 from framework.tools.registry import tool_registry
 from framework.utils import shared_cache

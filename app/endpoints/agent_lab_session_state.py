@@ -38,6 +38,7 @@ from app.endpoints.agent_lab_seed import (
 from app.endpoints.attachments import AttachmentFileMetadataResponse
 from app.endpoints.shared import AgentRuntimeOverrides, _validate_attachment_id_list
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.agent_catalog.access import agent_is_accessible
 from framework.agent_lab.conversations import (
     AGENT_LAB_CANDIDATE_ID_KEY,
     AGENT_LAB_CANDIDATES_KEY,
@@ -46,7 +47,6 @@ from framework.agent_lab.conversations import (
     is_agent_lab_session_conversation,
 )
 from framework.agent_lab.tool_behavior import stored_tool_behavior
-from framework.agents.access import agent_is_accessible
 from framework.agents.conversation_system_prompts import get_system_prompt_uses
 from framework.conversations.system_events import SystemEventStore
 from framework.database import conversation_title_store

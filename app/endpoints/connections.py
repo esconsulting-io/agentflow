@@ -22,7 +22,7 @@ from app.authorization import CALLER_OWNED, authorize
 from app.endpoints.shared import get_agent_registry
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import local_development_features_enabled, settings
-from framework.agents.access import agent_is_accessible
+from framework.agent_catalog.access import agent_is_accessible
 from framework.connections.availability import ConnectionAvailability, agent_connection_availability
 from framework.connections.oauth_broker import (
     ConnectionFlowError,

@@ -12,8 +12,8 @@ Everything else is imported from its specific submodule:
     framework.prompts.block_registry — block registration, @prompt_block
     framework.prompts.blocks — filesystem discovery bootstrap
     framework.utils.prompt_validation — input validation
-    framework.prompts.context_aggregation — LLM input building with context tags and attachment rendering
-    framework.prompts.templates — query-rewrite template
+    framework.context_aggregation — LLM input building with context tags and attachment rendering
+    framework.knowledge.query_prompts — query rewriting and expansion
     framework.context.prompt_text — text utilities
 """
 

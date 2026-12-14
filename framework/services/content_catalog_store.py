@@ -22,8 +22,8 @@ from framework.artifacts.history import (
 from framework.database.agent_assignment_store import lock_active_agents_in_session
 from framework.database.base import ArtifactReviewMarkerProjection
 from framework.database.migration_models import ArtifactInstance, ConversationMarker
+from framework.scoping.resource_binding_writes import upsert_scoped_resource_binding_in_session
 from framework.services.agent_catalog_store import AgentCatalogStore
-from framework.services.scoped_resource_binding_service import upsert_scoped_resource_binding_in_session
 from framework.utils.json_types import JsonObject
 
 if TYPE_CHECKING:

@@ -17,7 +17,7 @@ from framework.database import connection
 from framework.database.catalog_locks import acquire_locks, agent_lock_key, tool_lock_key
 from framework.database.connection import require_resolved_tenant_name
 from framework.database.proposed_assignments import proposed_setup_scope
-from framework.extensions import contributions
+from framework.installation import contributions
 from framework.integrations.availability import filter_required_integration_tools
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import exception_log_data

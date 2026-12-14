@@ -11,7 +11,6 @@ import litellm
 import pytest
 
 from config.settings import DEFAULT_GUARDRAIL_REQUEST_TIMEOUT
-from framework.billing import dispatch_admission
 from framework.budget import contributions
 from framework.budget.providers import tenant_budget_context
 from framework.context.usage import LLMUsageContext
@@ -21,6 +20,7 @@ from framework.guardrails import catalog as guardrail_catalog, llm_evaluator, mo
 from framework.guardrails.constants import GPT_OSS_SAFEGUARD_MODEL, GUARDRAIL_POLICY_NATIVE_MODELS
 from framework.guardrails.definitions import load_guardrail_definitions
 from framework.guardrails.parsing import build_policy_native_messages, build_structured_guardrail_messages
+from framework.llm.billing import dispatch_admission
 from framework.llm.reasoning import ReasoningConfig
 from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 from framework.llm.tenant_model_policy import TenantModelPolicy
@@ -260,7 +260,7 @@ async def test_settings_save_only_resolves_probe_funding_for_changed_model_or_po
     )
     monkeypatch.setattr(guardrail_catalog, "GuardrailCatalogStore", lambda owner: owner)
     monkeypatch.setattr(guardrail_catalog, "AgentAssignmentStore", lambda owner: owner)
-    monkeypatch.setattr(guardrail_catalog, "AgentCatalogStore", lambda owner: owner)
+    monkeypatch.setattr(guardrail_catalog, "GuardrailAssignmentStore", lambda owner: owner)
     monkeypatch.setattr(guardrail_catalog, "get_database", AsyncMock(return_value=db))
     platform_policy = TenantModelPolicy(
         mode="platform",

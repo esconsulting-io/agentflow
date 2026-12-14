@@ -55,6 +55,7 @@ from framework.context.tool_context import (
     set_tools,
 )
 from framework.context.turn_input import build_turn_input_artifact
+from framework.context_aggregation import build_llm_input_with_context_tags
 from framework.conversations.conversation_records import format_conversation_recall_best_effort
 from framework.database.base import (
     EXPERIMENT_ORIGIN_TYPE,
@@ -85,7 +86,6 @@ from framework.knowledge.automatic_search import automatic_knowledge_search
 from framework.knowledge.kb_retrieval_options import RetrievalOptions, resolve_agent_retrieval_options
 from framework.knowledge.query_media import build_retrieval_query_text
 from framework.knowledge.search_models import ConversationHistoryMessage
-from framework.llm.message_seq import without_input_seq
 from framework.llm.tenant_resolution import resolve_vision_model
 from framework.logging import runtime_events
 from framework.memory.auto_recall import (
@@ -95,12 +95,12 @@ from framework.memory.auto_recall import (
 )
 from framework.memory.recall import build_archival_recall_items
 from framework.memory_policy import MemoryPolicy
+from framework.model_requests.message_seq import without_input_seq
 from framework.observability.metrics import safe_histogram, safe_increment
 from framework.observability.usage_context import set_agent_id, set_agent_name
 from framework.personalization import response_preferences_override_block
 from framework.prompts.block_registry import CONTEXT_BLOCKS_TIMEOUT_SECONDS, prompt_block_registry
 from framework.prompts.block_selection import filter_db_prompt_blocks_for_agent, registered_prompt_block_overrides
-from framework.prompts.context_aggregation import build_llm_input_with_context_tags
 from framework.prompts.context_snapshots import build_context_snapshot_map
 from framework.prompts.db_blocks import (
     PromptBlockRowsLoadError,

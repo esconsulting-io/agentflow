@@ -13,10 +13,11 @@ from framework.artifacts.follow_up import (
     artifact_action_follow_up_job_id,
     goal_progress_after_artifact_action_job_id,
 )
-from framework.batch.job_store import JobMetadata, create_job
+from framework.batch.job_store import create_job
 from framework.database.connection import get_current_tenant
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+from framework.job_admission import JobMetadata
 from framework.plugins.budget_context import BudgetContext
 from framework.plugins.knowledge_scope import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 

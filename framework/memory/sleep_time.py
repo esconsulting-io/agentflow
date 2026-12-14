@@ -12,7 +12,6 @@ from typing import Any
 import redis.exceptions
 
 from config.settings import settings
-from framework.billing.errors import ModelPricingMissingError
 from framework.citations.egress import expand_citation_arguments, expand_visible_citation_parts
 from framework.context.tool_context import (
     build_internal_proxy_principal,
@@ -34,8 +33,8 @@ from framework.database.connection import get_database, set_current_tenant
 from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, capture_current_runtime_scope_snapshot
 from framework.execution.scoped_runtime import merge_runtime_effective_settings
+from framework.llm.billing.errors import ModelPricingMissingError
 from framework.llm.reasoning import background_reasoning_for_model
-from framework.llm.response_formats import strict_json_schema
 from framework.llm.tenant_resolution import resolve_task_model
 from framework.llm.usage_helpers import count_local_tokens
 from framework.logging.enhanced_logger import get_logger
@@ -71,6 +70,7 @@ from framework.memory.memory_service import (
     validate_memory_expiry,
 )
 from framework.memory.prompt_memory import MemoryScopePartition
+from framework.model_requests.response_formats import strict_json_schema
 from framework.observability.metrics import safe_increment
 from framework.observability.usage_context import agent_usage_attribution, main_agent_usage_attribution
 from framework.security.redaction import exception_log_data

@@ -29,11 +29,11 @@ from framework.execution.request_lock import RequestLockUnavailable
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
-from framework.llm.message_seq import SEQ_KEY
 from framework.llm.reasoning import ReasoningConfig
 from framework.memory.auto_recall import AutoRecallOutcome
 from framework.memory.recall import MemoryRecallMatch
 from framework.memory_policy import MemoryPolicy
+from framework.model_requests.message_seq import SEQ_KEY
 from framework.models.executable import Event, ExecutionContext, ExecutionMetrics
 from framework.resource_catalog import RuntimeResourceCatalog
 from framework.services.prompt_config_service import PromptConfigReadTimeout

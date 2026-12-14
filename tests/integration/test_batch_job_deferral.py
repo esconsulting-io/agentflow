@@ -7,7 +7,6 @@ import pytest
 import sqlalchemy as sa
 
 from framework.batch.job_store import (
-    JobMetadata,
     create_job,
     defer_processing_job,
     get_pending_jobs,
@@ -17,6 +16,7 @@ from framework.batch.job_store import (
     recover_stale_batch_jobs,
 )
 from framework.database.connection import get_database
+from framework.job_admission import JobMetadata
 from framework.workers import batch_worker
 from framework.workers.batch_capacity import BatchJobBackgroundCapacity
 from tests.fixtures.principals import canonical_test_user_id

@@ -21,6 +21,7 @@ from framework.database.conversation_store import ConversationStore
 from framework.database.job_control import job_identity
 from framework.database.tenant_registry import TenantDatabaseRegistrySettings
 from framework.execution.run_writes import conversation_run_store
+from framework.job_admission import JobMetadata
 from framework.models.executable import Event, EventType
 from framework.services import agent_chat_runtime, retained_run_cancellation
 from framework.services.agent_chat_runtime import record_conversation_run_event_markers
@@ -258,7 +259,7 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
     from app import sub_agent_start_service
     from app.endpoints import direct_runs
     from app.endpoints.shared import SubAgentCallRequest
-    from framework.agents import shared_registry
+    from framework.agent_catalog import shared_registry
     from framework.bootstrap.database_registry import DatabaseBackedRegistry
     from framework.cancellation import wait_for_call_inactive
     from framework.context.tool_context import get_auth_principal, set_auth_principal
@@ -448,7 +449,7 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
                                     job_id,
                                     state.owner,
                                     [],
-                                    job_store.JobMetadata(
+                                    JobMetadata(
                                         operation="sub_agent_async",
                                         config={
                                             "agent_id": state.agent_id,
@@ -494,7 +495,7 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
                                         old_job,
                                         state.owner,
                                         [],
-                                        job_store.JobMetadata(
+                                        JobMetadata(
                                             operation="sub_agent_async",
                                             config={
                                                 "agent_id": state.agent_id,

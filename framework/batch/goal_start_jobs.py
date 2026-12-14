@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from framework.batch.job_store import JobMetadata, create_job
+from framework.batch.job_store import create_job
 from framework.database.connection import get_current_tenant
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
+from framework.job_admission import JobMetadata
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.budget_context import BudgetContext
 

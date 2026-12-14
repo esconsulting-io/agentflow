@@ -57,7 +57,7 @@ def test_external_element_text_preserves_ampersands_and_literal_entities():
 
 def test_resolved_mention_budget_counts_serialized_markup_without_splitting_entities():
     from framework.context.entity_resolvers import ResolvedMention
-    from framework.prompts.context_aggregation import build_llm_input_with_context_tags
+    from framework.context_aggregation import build_llm_input_with_context_tags
 
     mention = ResolvedMention("crm", "record", "id", "id", "R&D", "<&" * 120 + "tail >")
     result = build_llm_input_with_context_tags(message="read", entities=[mention], max_entity_total_chars=150)

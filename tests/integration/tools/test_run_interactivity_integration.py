@@ -15,7 +15,7 @@ import pytest
 import sqlalchemy as sa
 
 from framework import conversation_part_store
-from framework.batch.job_store import JobMetadata, create_job, get_results, get_status
+from framework.batch.job_store import create_job, get_results, get_status
 from framework.batch.processor import process_tool_job
 from framework.context.tool_context import (
     build_internal_proxy_principal,
@@ -31,6 +31,7 @@ from framework.database.connection import get_async_session
 from framework.database.job_control.job_identity import TOOL_ASYNC_JOB_ID_PREFIX, async_job_id
 from framework.execution.recording import ExecutionService
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from framework.job_admission import JobMetadata
 from framework.models.approval_models import ApprovalStatus
 from framework.models.executable import Event, EventType
 from framework.services.agent_chat_runtime import settle_conversation_run

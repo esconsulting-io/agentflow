@@ -6,7 +6,7 @@ from typing import Any, Literal, Self, cast
 
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, model_validator
 
-from framework.llm.response_formats import ResponseFormat, strict_json_schema
+from framework.model_requests.response_formats import ResponseFormat, strict_json_schema
 
 EVALUATION_JUDGE_AGENT_NAME = "EvaluationJudgeAgent"
 EVALUATION_JUDGE_AGENT_ID = "e1a1f5f0-7f30-4d2b-8fc6-2b8c8e0d1b2a"

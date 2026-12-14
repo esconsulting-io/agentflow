@@ -25,7 +25,7 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
-from framework.billing.provider_dispatch_attempt import (
+from framework.budget.provider_dispatch_attempt import (
     HANDLER_PROVIDER_DISPATCH_ATTEMPT,
 )
 from framework.database.connection import get_database

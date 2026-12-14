@@ -8,10 +8,10 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
 from framework.context.usage import LLMUsageContext
 from framework.exceptions import ToolError
 from framework.first_party import podcast_audio, xai_tts_service
+from framework.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
 from framework.llm.litellm_service import LLMUsageAccountingError
 from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
@@ -64,7 +64,7 @@ def _tts_response(*, audio: bytes, graph_chars: list[str], status_code: int = 20
 
 @pytest.fixture(autouse=True)
 def _stub_tts_provider_dispatch_accounting(monkeypatch):
-    from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
+    from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt
 
     async def arm(*, tenant_id, usage_event_key, **_):
         return ProviderDispatchAttempt("test-attempt", tenant_id, usage_event_key)
@@ -90,7 +90,7 @@ async def test_xai_tts_capture_rejects_missing_billing_identity_before_rate_card
 
 
 async def test_xai_tts_capture_rejects_unreadable_rate_card_before_provider_request(monkeypatch):
-    from framework.billing.provider_rate_cards import ProviderRateCardStoreError
+    from framework.llm.billing.provider_rate_cards import ProviderRateCardStoreError
 
     get_rate_card = MagicMock(side_effect=ProviderRateCardStoreError("xAI rate card could not be loaded"))
     monkeypatch.setattr(

@@ -9,6 +9,7 @@ from sqlalchemy import text
 
 from framework.agents.configuration_service import AgentConfigurationService
 from framework.bootstrap import tenant_bootstrap
+from framework.catalog.guardrail_assignments import GuardrailAssignmentStore
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_current_tenant
 from framework.guardrails import catalog as guardrail_catalog
@@ -418,7 +419,7 @@ async def test_agent_instances_are_isolated_and_reassignment_takes_current_setti
             ),
             updated_by="agent-b-test",
         )
-        await AgentCatalogStore(db).unassign_guardrail(agent_b.id, PII_GUARDRAIL_ID)
+        await GuardrailAssignmentStore(db).unassign_guardrail(agent_b.id, PII_GUARDRAIL_ID)
         assert PII_GUARDRAIL_ID not in {
             row["slug"] for row in await AgentAssignmentStore(db).list_agent_guardrail_instances(agent_b.id)
         }
@@ -438,7 +439,7 @@ async def test_agent_instances_are_isolated_and_reassignment_takes_current_setti
             "every_turn",
         )
 
-        assert await AgentCatalogStore(db).unassign_guardrail(agent_a, PII_GUARDRAIL_ID) is True
+        assert await GuardrailAssignmentStore(db).unassign_guardrail(agent_a, PII_GUARDRAIL_ID) is True
         await assign_agent_guardrail(agent_a, PII_GUARDRAIL_ID, settings=None, updated_by="guardrail-test")
         reassigned = await runtime(agent_a)
         assert (reassigned.policy, reassigned.replacement_message, reassigned.cadence) == (
@@ -520,11 +521,11 @@ async def test_archived_guardrail_instance_is_hidden_and_reassigning_restores_th
         assert await readers() == live
         fingerprint = await configuration_fingerprint(agent_id, "guardrail-link-reader")
 
-        assert await AgentCatalogStore(db).unassign_guardrail(agent_id, PII_GUARDRAIL_ID) is True
+        assert await GuardrailAssignmentStore(db).unassign_guardrail(agent_id, PII_GUARDRAIL_ID) is True
         assert await readers() == [[], [], None, [], False]
         assert await stored() == (False, False, instance_id, created_at)
         assert await configuration_fingerprint(agent_id, "guardrail-link-reader") != fingerprint
-        assert await AgentCatalogStore(db).unassign_guardrail(agent_id, PII_GUARDRAIL_ID) is False
+        assert await GuardrailAssignmentStore(db).unassign_guardrail(agent_id, PII_GUARDRAIL_ID) is False
 
         await assign_agent_guardrail(agent_id, PII_GUARDRAIL_ID, settings=None, updated_by="guardrail-test")
         assert await readers() == live

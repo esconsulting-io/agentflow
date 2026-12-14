@@ -164,8 +164,8 @@ async def test_rerank_usage_charges_token_priced_models_by_input_tokens(monkeypa
 async def test_rerank_usage_prices_served_model_and_preserves_remap_identity(monkeypatch):
     from datetime import datetime, timezone
 
-    from framework.billing.provider_charge_plan import ProviderChargePlan
-    from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
+    from framework.llm.billing.provider_charge_plan import ProviderChargePlan
+    from framework.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
 
     requested_model = "cohere/rerank-latest"
     resolved_model = "cohere/rerank-v3.5"
@@ -605,8 +605,8 @@ operation_prices = {}
 
 @pytest.fixture(autouse=True)
 def reviewed_operation_prices(monkeypatch):
-    from framework.billing import code_pricing
     from framework.llm import operation_catalog
+    from framework.llm.billing import code_pricing
 
     monkeypatch.setattr(operation_catalog, "OPERATION_PRICES", operation_prices)
     monkeypatch.setattr(code_pricing, "OPERATION_PRICES", operation_prices)

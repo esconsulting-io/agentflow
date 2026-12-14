@@ -277,7 +277,7 @@ class ModelSpec:
     provider: str
     description: str = ""
     # Cost per 1k tokens. Canonical source for both the /models UI endpoint
-    # and billing (framework.billing.pricing.compute_cost). Keys:
+    # and billing (framework.llm.billing.pricing.compute_cost). Keys:
     #   input          — non-cached input tokens
     #   output         — generated output tokens (reasoning billed as output)
     #   cached         — cached-read input tokens (discounted)

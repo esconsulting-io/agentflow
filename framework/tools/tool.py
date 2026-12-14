@@ -75,8 +75,8 @@ from framework.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
     ExecutionType,
 )
-from framework.extensions.tool_runtime_policy import require_tool_runtime_enabled
 from framework.goals.outbound_actions import enforce_unattended_goal_outbound_policy
+from framework.installation.tool_runtime_policy import require_tool_runtime_enabled
 from framework.integrations.failure_actions import best_effort_integration_action, clear_integration_transport_failures
 from framework.integrations.tool_dependencies import IntegrationToolDependency
 from framework.live_content import validate_live_stream_content_type

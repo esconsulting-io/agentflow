@@ -7,7 +7,7 @@ import litellm
 from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
 from openai import AsyncOpenAI
 
-from framework.billing.provider_receipts import provider_for_model
+from framework.llm.billing.provider_receipts import provider_for_model
 from framework.llm.providers.litellm_transport import configure_transport
 from framework.llm.providers.openrouter import request_embeddings
 

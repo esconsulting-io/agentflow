@@ -67,7 +67,7 @@ async def test_preparation_rejection_closes_lease_before_candidate_entry(owned_e
 
 
 async def test_provider_rejection_prevents_accounting_or_provider_dispatch(owned_environment):
-    from framework.billing.dispatch_admission import arm_provider_dispatch_accounting
+    from framework.llm.billing.dispatch_admission import arm_provider_dispatch_accounting
 
     request, state = owned_environment
     async with prepare_eval_attempt(request):

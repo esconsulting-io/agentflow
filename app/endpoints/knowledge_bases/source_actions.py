@@ -12,6 +12,7 @@ from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.knowledge_bases import router
 from app.endpoints.knowledge_bases.authorization import KnowledgeBaseIdPath, get_authorized_kb_from_database
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.batch.source_jobs import submit_failed_source_retry_job
 from framework.domain_errors import SourceGenerationConflict
 from framework.error_codes import ErrorCode
 from framework.execution.scoped_runtime import (
@@ -19,7 +20,6 @@ from framework.execution.scoped_runtime import (
     runtime_denied_managed_file_names,
 )
 from framework.knowledge.source_files import SourceVersion
-from framework.knowledge.source_jobs import submit_failed_source_retry_job
 from framework.utils.validation import is_unpadded_str
 
 

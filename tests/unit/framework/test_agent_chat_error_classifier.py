@@ -170,7 +170,7 @@ def test_classifies_agentflow_budget_rate_limit_model_policy_and_history_budget(
 
 
 def _runtime_error_types(base: type) -> list[str]:
-    from framework.billing import errors as billing_errors
+    from framework.llm.billing import errors as billing_errors
 
     return sorted(
         value.__name__
@@ -186,7 +186,7 @@ def test_pre_dispatch_pricing_refusals_and_post_dispatch_unknown_charges_stay_di
     ``model_policy``: evaluations treat that category as "nothing was sent", so
     real provider spend was reported as a failed attempt with $0 known cost.
     """
-    from framework.billing import errors as billing_errors
+    from framework.llm.billing import errors as billing_errors
 
     refusal_types = _runtime_error_types(billing_errors.ModelPricingMissingError)
     unknown_charge_types = _runtime_error_types(billing_errors.ProviderChargeUnknownError)

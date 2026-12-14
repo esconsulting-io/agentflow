@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.catalog.guardrail_assignments import GuardrailAssignmentStore
 from framework.database.agent_assignment_store import AgentAssignmentStore, GuardrailInstanceRow
 from framework.database.connection import get_database, require_current_tenant
 from framework.guardrails.catalog_store import GuardrailCatalogStore
@@ -45,8 +46,7 @@ from framework.llm.tenant_model_policy import TenantModelPolicy
 from framework.llm.tenant_resolution import chat_model_waterfall, get_available_guardrail_model_ids
 from framework.llm.tenant_resolver import tenant_model_resolver as get_tenant_llm_service
 from framework.logging.enhanced_logger import get_logger
-from framework.services.agent_catalog_store import AgentCatalogStore
-from framework.services.resource_drafts import ResourceDraftCreation
+from framework.resource_draft_creation import DraftCreation
 from framework.utils.db_session import write_scope
 from framework.utils.json_types import JsonObject
 
@@ -384,7 +384,7 @@ async def create_guardrail(
     check_every_n_messages: int,
     on_violation: GuardrailViolationAction,
     created_by: str,
-    draft_creation: ResourceDraftCreation | None = None,
+    draft_creation: DraftCreation | None = None,
     session: AsyncSession | None = None,
 ) -> GuardrailEditorSetting:
     """Create a workspace LLM guardrail; its initial settings are its shipped defaults.
@@ -600,13 +600,13 @@ async def write_agent_guardrail(
     instance; later catalog edits never rewrite it.
     """
     db = await get_database()
-    if not await AgentCatalogStore(db).assign_guardrail_in_session(
+    if not await GuardrailAssignmentStore(db).assign_guardrail_in_session(
         session, agent_id, prepared.catalog_id, assigned_by=updated_by
     ):
         raise GuardrailUnavailableError(f"Guardrail '{prepared.slug}' is unavailable and cannot be assigned.")
     cleaned = prepared.settings
     if cleaned is not None:
-        updated = await AgentCatalogStore(db).update_agent_guardrail_instance_in_session(
+        updated = await GuardrailAssignmentStore(db).update_agent_guardrail_instance_in_session(
             session,
             agent_id,
             prepared.slug,

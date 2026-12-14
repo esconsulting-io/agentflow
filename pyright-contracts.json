@@ -6,7 +6,7 @@
     "framework/artifacts/magazine_charts.py",
     "framework/artifacts/markers.py",
     "framework/first_party/podcast_audio.py",
-    "framework/billing/provider_usage_recording.py",
+    "framework/llm/billing/provider_usage_recording.py",
     "framework/channels",
     "framework/content_paths.py",
     "framework/database/_grants_mixin.py",
@@ -21,7 +21,7 @@
     "framework/observability",
     "framework/prompts",
     "framework/streaming",
-    "framework/tools/builtins",
+    "framework/first_party/builtins",
     "framework/tools/discovery.py",
     "tools"
   ],

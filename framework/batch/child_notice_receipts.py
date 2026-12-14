@@ -33,7 +33,7 @@ from framework.database.conversation_part_read_store import ConversationPartRead
 from framework.database.job_control.root_turn_authority import current_root_turn
 from framework.database.migration_models import BatchJob, Conversation, ConversationPart, ConversationRun
 from framework.execution.runtime_partition import current_runtime_scope_partition
-from framework.llm.message_seq import message_seq
+from framework.model_requests.message_seq import message_seq
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.json_types import JsonObject
 

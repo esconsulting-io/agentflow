@@ -19,8 +19,8 @@ import pytest
 import sqlalchemy as sa
 
 from app.endpoints.llm import _model_option_from_id
-from framework.billing.code_pricing import code_catalog_rate_card
 from framework.database.connection import get_database
+from framework.llm.billing.code_pricing import code_catalog_rate_card
 from framework.llm.litellm_service import LiteLLMService
 from framework.llm.model_registry import ModelSpec
 from framework.llm.providers import litellm_transport

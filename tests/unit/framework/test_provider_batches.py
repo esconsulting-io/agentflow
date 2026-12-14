@@ -27,14 +27,14 @@ from framework.batch.provider_batches import (
     ProviderBatchPollResult,
     ProviderBatchSubmission,
 )
-from framework.billing import usage_recording
-from framework.billing.provider_charge_plan import ProviderChargePlan
-from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
-from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
+from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt
 from framework.budget.providers import tenant_budget_context
 from framework.context.tool_context import current_auth_principal
 from framework.database.connection import tenant_context
 from framework.database.job_control import job_claim, job_recovery
+from framework.llm.billing import usage_recording
+from framework.llm.billing.provider_charge_plan import ProviderChargePlan
+from framework.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
 from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 from framework.utils.principal_ref import PrincipalRef
 from tests.fixtures.batch_jobs import make_batch_job_ownership, make_provider_poll_ownership
@@ -2385,8 +2385,8 @@ async def test_xai_provider_batch_rejects_malformed_aggregate_receipt(monkeypatc
 async def test_provider_batch_producer_emits_the_canonical_durable_usage_payload(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.billing.attempt_funding import AttemptFundingEvidence
-    from framework.billing.attempt_price_snapshot import snapshot_provider_rate_card
+    from framework.budget.attempt_funding import AttemptFundingEvidence
+    from framework.llm.billing.attempt_price_snapshot import snapshot_provider_rate_card
     from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
 
     outcomes = capture_dispatch_finalization(monkeypatch)
@@ -2530,7 +2530,7 @@ async def test_provider_batch_usage_fails_when_durable_usage_enqueue_fails(
 
 
 async def test_xai_cost_tick_parser_rejects_non_numeric_shapes() -> None:
-    from framework.billing.provider_receipts import usd_from_xai_ticks
+    from framework.llm.billing.provider_receipts import usd_from_xai_ticks
 
     assert usd_from_xai_ticks(42_000_000) == Decimal("0.0042")
     assert usd_from_xai_ticks("42000000") is None

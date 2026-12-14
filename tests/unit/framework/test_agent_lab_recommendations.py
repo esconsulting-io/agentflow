@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from pydantic import ValidationError
 import pytest
 
-from framework.llm.response_formats import validate_response_format
+from framework.model_requests.response_formats import validate_response_format
 from framework.models.agent_lab_recommendations import (
     AgentLabAutoState,
     AgentLabFeedback,

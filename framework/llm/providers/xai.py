@@ -10,7 +10,7 @@ import httpx
 from httpx_sse import EventSource, SSEError
 
 from config import environment as envvars
-from framework.billing.provider_receipts import ProviderBillingEvidence
+from framework.llm.billing.provider_receipts import ProviderBillingEvidence
 from framework.llm.providers.chat import ChatOutput, ChatRequest, ChatStream, NativeChatTransport, project_chat_output
 from framework.llm.providers.errors import ProviderRequestNotSent, ProviderTransportError
 from framework.llm.providers.http import ProviderHTTPResponse, open_provider_response, provider_auth_headers

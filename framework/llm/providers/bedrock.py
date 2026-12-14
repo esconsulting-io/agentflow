@@ -22,7 +22,7 @@ from botocore.credentials import Credentials
 from botocore.eventstream import ChecksumMismatch, EventStreamBuffer, InvalidHeadersLength, InvalidPayloadLength
 import httpx
 
-from framework.billing.provider_receipts import ProviderBillingEvidence
+from framework.llm.billing.provider_receipts import ProviderBillingEvidence
 from framework.llm.model_registry import get_model_spec
 from framework.llm.providers.bedrock_identity import create_aws_client
 from framework.llm.providers.chat import (

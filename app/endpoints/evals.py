@@ -83,15 +83,15 @@ from framework.batch.job_store import (
     run_with_processing_lease,
     save_results,
 )
-from framework.billing.attempt_funding import AttemptFundingEvidence
-from framework.billing.provider_dispatch_attempt import (
+from framework.budget.attempt_funding import AttemptFundingEvidence
+from framework.budget.funder_admission import read_admission_headroom, read_run_headroom
+from framework.budget.funder_authority import AuthorityUnavailable
+from framework.budget.funder_runtime import runtime_authority
+from framework.budget.provider_dispatch_attempt import (
     ProviderDispatchAttempt,
     observe_provider_dispatch_attempts,
     provider_charge_outstanding,
 )
-from framework.budget.funder_admission import read_admission_headroom, read_run_headroom
-from framework.budget.funder_authority import AuthorityUnavailable
-from framework.budget.funder_runtime import runtime_authority
 from framework.context.tool_context import clear_context
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE, is_user_visible_part
 from framework.database.connection import get_async_session

@@ -71,8 +71,7 @@ from framework.artifacts.follow_up import ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY
 from framework.batch import artifact_follow_up as follow_up, processor
 from framework.batch.background_follow_up_jobs import enqueue_background_follow_up_job
 from framework.batch.subtree_cancellation import enqueue_subtree_cancellation_job_in_session
-from framework.billing.llm_usage_writer import insert_llm_usage_event_in_session
-from framework.billing.provider_dispatch_attempt import (
+from framework.budget.provider_dispatch_attempt import (
     HANDLER_PROVIDER_DISPATCH_ATTEMPT,
     drain_stale_provider_dispatch_attempt,
 )
@@ -105,17 +104,18 @@ from framework.execution_contract import (
     HANDLER_RECORD_AGENT_REASONING_SEGMENT,
     HANDLER_RECORD_AGENT_TEXT_SEGMENT,
 )
+from framework.llm.billing.llm_usage_writer import insert_llm_usage_event_in_session
 from framework.logging.enhanced_logger import get_logger
 from framework.outbox_service import OutboxPostCommit, OutboxRetryPolicy, register_outbox_handler
 from framework.plugins.knowledge_scope import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
-from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
-from framework.services.llm_request_snapshot_service import (
+from framework.request_capture import (
     SNAPSHOT_FORMAT_MANIFEST,
     RequestBlobValues,
-    parse_request_manifest,
     provider_request_blob,
     upsert_request_blobs,
 )
+from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
+from framework.services.llm_request_snapshot_service import parse_request_manifest
 from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload, UnsupportedUsageContract
 from framework.utils.datetime_utils import as_utc_aware
 from framework.utils.validation import require_trimmed_str
@@ -607,7 +607,7 @@ async def _manifest_snapshot_write(payload: dict[str, Any]) -> Callable[[Any], A
 async def _record_llm_request_snapshot(payload: dict[str, Any], *, session: Any | None = None) -> None:
     """Write one ``llm_request_snapshots`` row from a capture's outbox payload.
 
-    Two payload formats are applied, both enqueued by ``framework.services.llm_request_snapshot_service``, which
+    Two payload formats are applied, both enqueued by ``framework.request_capture``, which
     selects one per capture by ``LLM_REQUEST_SNAPSHOT_MANIFEST_WRITES_ENABLED``. A manifest payload
     (``snapshot_format`` 2) references blobs its capture already committed; this handler share-locks them, checks
     they are all stored and inserts the row. A payload without ``snapshot_format`` carries whole compressed blobs,

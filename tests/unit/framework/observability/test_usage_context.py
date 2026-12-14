@@ -104,7 +104,7 @@ def test_captured_bot_payer_survives_queue_reload_and_cannot_cross_tenants(provi
     from datetime import datetime, timezone
     from uuid import uuid4
 
-    from framework.billing.attempt_funding import AttemptFundingEvidence
+    from framework.budget.attempt_funding import AttemptFundingEvidence
     from framework.budget.providers import tenant_budget_context
     from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
     from framework.plugins.budget_context import budget_context_scope

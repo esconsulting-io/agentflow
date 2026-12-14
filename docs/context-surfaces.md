@@ -96,7 +96,7 @@ current-turn reminder.
 - `app/endpoints/chat_preparation.py` owns the hidden persisted-turn boundary.
   It persists only the explicit replay-safe turn-context subset and drops the
   reminder lane.
-- `framework/services/system_events.py` owns registered event names,
+- `framework/conversations/system_events.py` owns registered event names,
   visibility, timeline position, and allowed internal actions. Producers use
   that registry rather than constructing durable event metadata independently.
 - `framework/context_usage.py` attributes each canonical wrapper directly to

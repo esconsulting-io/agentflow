@@ -7,15 +7,15 @@ from dataclasses import asdict, dataclass, field
 from decimal import Decimal
 from typing import Any, Protocol, runtime_checkable
 
-from framework.billing.provider_receipts import (
+from framework.llm.billing.provider_receipts import (
     PROVIDER_COST_RECEIPT_HIDDEN_KEY,
     ProviderBillingEvidence,
     ProviderCostReceipt,
 )
 from framework.llm.http_client import get_shared_http_client
-from framework.llm.provider_request import NativeRequestObserver
 from framework.llm.providers.errors import ProviderRequestNotSent
 from framework.llm.usage_helpers import usage_field
+from framework.model_requests.provider_request import NativeRequestObserver
 
 JSON_OBJECT_INSTRUCTION = "Return exactly one JSON object."
 

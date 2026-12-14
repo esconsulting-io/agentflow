@@ -79,11 +79,11 @@ async def test_agent_chat_omits_top_p_when_unavailable_choice_falls_back_to_unsu
                 )
             ),
             patch(
-                "framework.billing.dispatch_admission.arm_provider_dispatch_accounting",
+                "framework.llm.billing.dispatch_admission.arm_provider_dispatch_accounting",
                 new=AsyncMock(return_value=None),
             ),
-            patch("framework.services.llm_request_snapshot_service.record_llm_request_snapshot", new=AsyncMock()),
-            patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock(return_value=True)),
+            patch("framework.request_capture.record_llm_request_snapshot", new=AsyncMock()),
+            patch("framework.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock(return_value=True)),
         ):
             async for _event, _payload in agent.chat(
                 **model_turn_inputs(

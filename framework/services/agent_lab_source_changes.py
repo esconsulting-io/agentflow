@@ -22,6 +22,7 @@ from framework.catalog.agent_resource_tool_requirements import (
     PrivateToolAssignmentError,
     lock_catalog_resource_assignments,
 )
+from framework.catalog.guardrail_assignments import GuardrailAssignmentStore
 from framework.catalog_scope_policy import can_manage_catalog_owner, can_read_catalog_owner
 from framework.database._agent_catalog_mixin import lock_agent_model_policy_in_session
 from framework.database.agent_definition_history import agent_definition_document
@@ -523,13 +524,13 @@ async def _restore_guardrails(
         if instance == applied.get(slug):
             continue
         if instance is None:
-            await AgentCatalogStore(db).unassign_guardrail(agent_id, slug, session=session)
+            await GuardrailAssignmentStore(db).unassign_guardrail(agent_id, slug, session=session)
             continue
-        if not await AgentCatalogStore(db).assign_guardrail_in_session(
+        if not await GuardrailAssignmentStore(db).assign_guardrail_in_session(
             session, agent_id, instance.guardrail_id, assigned_by=actor_user_id
         ):
             raise SourceChangeConflict(f"Guardrail '{slug}' can no longer be restored")
-        await AgentCatalogStore(db).update_agent_guardrail_instance_in_session(
+        await GuardrailAssignmentStore(db).update_agent_guardrail_instance_in_session(
             session,
             agent_id,
             slug,
@@ -1073,7 +1074,7 @@ async def _save_guardrails(
     updated_by: str,
 ) -> None:
     for slug in requested.guardrails.remove:
-        if not await AgentCatalogStore(db).unassign_guardrail(agent_id, slug, session=session):
+        if not await GuardrailAssignmentStore(db).unassign_guardrail(agent_id, slug, session=session):
             raise ValueError(f"Cannot remove guardrails the agent does not have: ['{slug}']")
     for prepared in guardrails:
         try:

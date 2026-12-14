@@ -13,6 +13,7 @@ from framework.database.connection import get_database
 from framework.database.job_control import job_claim, job_identity
 from framework.database.migration_models import Agent as AgentRow, Conversation, ConversationPart
 from framework.execution_contract import build_execution_part_id
+from framework.job_admission import JobMetadata
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -57,7 +58,7 @@ async def test_processing_child_claim_and_request_are_settled_before_runtime_sig
         task_id,
         user_id,
         [],
-        job_store.JobMetadata(
+        JobMetadata(
             operation="sub_agent_async",
             config={
                 "agent_id": agent_id,

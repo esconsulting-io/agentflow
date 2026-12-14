@@ -32,7 +32,7 @@
   model keeps only what it emitted. Never add a decorator option or a per-tool branch for this: expose the
   choice as a typed optional argument and let `framework/tools/argument_locks.py` handle the lock.
 - **Tool result size**: tools return their natural output; never cap, chunk, or cache a result only to fit the
-  context window. `framework/conversations/result_bounding.py` fits every tool and sub-agent result (native, custom, MCP)
+  context window. `framework/tool_results/result_bounding.py` fits every tool and sub-agent result (native, custom, MCP)
   to the active model's budget (10% of its context window, measured with the existing local token estimator)
   right before each LLM request. History compaction measures these same previews
   while retaining the original messages and saved tool results. A trimmed result becomes a `tool_result_truncated_preview` envelope listing each cut by path plus a `get_cached_result` retrieval
@@ -84,7 +84,7 @@ tools include the artifact types they produce and the skills that teach them (`@
 required_skills=...)`), skills include their `required_tools`, `required_artifacts:` and `required_skills:` frontmatter,
 and artifacts include their `@artifact(required_tools=...,
 required_skills=...)`. The same graph drives assignment convergence, runtime tool/skill/artifact catalogs, loaders,
-Prompt Builder and Agent Lab (see `docs/agent-resource-dependencies.md`). `framework/services/agent_tool_requirements.py`
+Prompt Builder and Agent Lab (see `docs/agent-resource-dependencies.md`). `framework/agent_tool_requirements.py`
 also manages baseline conversation/attachment/mention tools for every agent, parent controls for agents with active
 children, and `message_parent` for agents with active parents. Required grants carry `_managed_by_tool_requirement`
 and `_required_by` in assignment config; derived skills/artifacts are never persisted. Removing the final requirement

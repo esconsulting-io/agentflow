@@ -28,7 +28,7 @@ import framework.agents.tool_executor as tool_executor_module
 from framework.agents.tool_executor import ToolExecutor
 from framework.execution_contract import ExecutionType
 from framework.llm.memory_config import MemoryConfig
-from framework.llm.message_seq import SEQ_KEY
+from framework.model_requests.message_seq import SEQ_KEY
 from framework.models.call_overrides import LLMCallOverrides
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.utils.kwargs_utils import build_call_id

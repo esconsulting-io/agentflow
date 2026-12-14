@@ -10,7 +10,6 @@ from sqlalchemy.dialects.postgresql import insert
 
 from framework.batch.job_store import (
     FAIL_ON_STALE_RECOVERY_POLICY,
-    JobMetadata,
     create_job_in_session,
     defer_processing_job,
     mark_completed,
@@ -20,6 +19,7 @@ from framework.batch.job_store import (
 )
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import BatchJob, TeamsThread
+from framework.job_admission import JobMetadata
 from framework.security.redaction import redact_text
 from framework.teams.client import TeamsConnector
 from framework.teams.conversations import resolve_teams_conversation, teams_origin_id

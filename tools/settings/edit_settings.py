@@ -14,12 +14,12 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from config.agent_identity import is_main_agent
 from framework import ToolRuntimeContext, tool
+from framework.agent_catalog import shared_registry
+from framework.agent_catalog.access import agent_is_accessible
 from framework.agent_request_options import (
     AGENT_REQUEST_ID_LIST_MAX_ITEMS,
     AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS,
 )
-from framework.agents import shared_registry
-from framework.agents.access import agent_is_accessible
 from framework.agents.configuration_service import validate_artifact_ids, validate_skill_ids, validate_tool_ids
 from framework.agents.runtime_cache_invalidation import invalidate_runtime_caches_after_commit
 from framework.catalog.agent_catalog_access import AgentResourceNotVisible, require_agent_resource_visibility

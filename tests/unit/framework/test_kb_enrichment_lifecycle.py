@@ -1052,7 +1052,7 @@ async def test_completed_empty_extraction_survives_persisted_runtime_reload(monk
 
 async def test_background_description_updates_in_memory_kb(monkeypatch: pytest.MonkeyPatch) -> None:
     """The detached description task must update both DB and the registry-cached KB."""
-    from framework.knowledge import creation_runtime
+    from framework.knowledge_bases import creation_runtime
 
     kb = SimpleNamespace(id="kb-1", description="")
     fake_llm = SimpleNamespace(
@@ -1071,9 +1071,9 @@ async def test_background_description_updates_in_memory_kb(monkeypatch: pytest.M
     )
     update_description = AsyncMock()
     invalidations: list[str] = []
-    monkeypatch.setattr("framework.knowledge.creation_runtime.update_kb_description", update_description)
+    monkeypatch.setattr("framework.knowledge_bases.creation_runtime.update_kb_description", update_description)
     monkeypatch.setattr(
-        "framework.knowledge.creation_runtime.invalidate_tenant_prompt_block_cache",
+        "framework.knowledge_bases.creation_runtime.invalidate_tenant_prompt_block_cache",
         lambda tenant_name: invalidations.append(tenant_name),
     )
 

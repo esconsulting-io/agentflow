@@ -20,7 +20,7 @@ from sqlalchemy import select
 
 from app.endpoints import conversations, evals
 from app.endpoints.conversation_principal import resolve_conversation_principal
-from framework.agents import shared_registry
+from framework.agent_catalog import shared_registry
 from framework.batch.job_store import get_status
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant

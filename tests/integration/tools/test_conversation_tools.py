@@ -29,15 +29,15 @@ from framework.database.connection import _tenant_database_registry, get_databas
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution_contract import SYSTEM_CHAT_ORIGIN_TYPE
+from framework.first_party.builtins.read_conversation import read_conversation
+from framework.first_party.builtins.search_current_conversation import search_current_conversation
+from framework.first_party.builtins.search_past_conversations import search_past_conversations
 from framework.memory.auto_recall import auto_recall_conversations
 from framework.memory_policy import MemoryPolicy
 from framework.models.executable import Event, EventType
 from framework.models.settings_patch import SettingsPatch
 from framework.services.conversation_service import ConversationService
 from framework.services.settings_service import SettingsService
-from framework.tools.builtins.read_conversation import read_conversation
-from framework.tools.builtins.search_current_conversation import search_current_conversation
-from framework.tools.builtins.search_past_conversations import search_past_conversations
 from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import canonical_test_user_id

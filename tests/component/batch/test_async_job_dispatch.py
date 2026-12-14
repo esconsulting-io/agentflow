@@ -8,9 +8,9 @@ from unittest.mock import ANY, AsyncMock, patch
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
+from framework.agent_catalog import shared_registry
+from framework.agent_catalog.shared_registry import set_agent_registry
 from framework.agent_registry_errors import AgentRegistryUnavailable
-from framework.agents import shared_registry
-from framework.agents.shared_registry import set_agent_registry
 from framework.approval_config import ApprovalConfig
 import framework.batch.processor as processor_module
 from framework.batch.processor import (

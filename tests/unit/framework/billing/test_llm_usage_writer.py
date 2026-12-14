@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-from framework.billing.llm_usage_writer import LlmUsageEventConflict, insert_llm_usage_event_in_session
+from framework.llm.billing.llm_usage_writer import LlmUsageEventConflict, insert_llm_usage_event_in_session
 from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
 
 

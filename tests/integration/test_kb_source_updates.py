@@ -62,8 +62,8 @@ def update_world(processing_tenant, monkeypatch, tmp_path):
         "app.endpoints.knowledge_bases.documents",
         "framework.storage.s3_service",
         "framework.knowledge.knowledge_base",
-        "framework.knowledge.refresh",
-        "framework.knowledge.kb_object_purge",
+        "framework.batch.refresh",
+        "framework.batch.kb_object_purge",
     ):
         monkeypatch.setattr(module + ".get_s3_service", lambda _tenant: store)
 
@@ -239,8 +239,8 @@ async def test_remove_empty_source_invalidates_exact_generation_and_does_not_rem
         params={"generation": str(candidate.generation)},
     )
     assert response.status_code == 204, response.text
+    from framework.batch.kb_object_purge import process_kb_object_purge_job
     from framework.database.migration_models import KnowledgeBaseObjectDeletion
-    from framework.knowledge.kb_object_purge import process_kb_object_purge_job
 
     deletion_id = UUID(response.headers["X-KB-Object-Deletion-Id"])
     async with get_async_session() as session:

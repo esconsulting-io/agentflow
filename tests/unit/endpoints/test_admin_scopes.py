@@ -23,12 +23,12 @@ from framework.plugins.contracts import (
     TenantMapping as PluginTenantMapping,
 )
 from framework.plugins.registry import ProviderKind, plugin_registry
+from framework.scoping.resource_binding_writes import ScopedResourceBinding
 from framework.scoping.scoped_config_override_service import (
     ScopedConfigConflictError,
     ScopedConfigOverride,
 )
 from framework.scoping.tenant_mapping_service import TenantMapping
-from framework.services.scoped_resource_binding_service import ScopedResourceBinding
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 

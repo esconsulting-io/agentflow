@@ -54,8 +54,8 @@ from app.endpoints.shared import (
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from app.scope_headers import selected_scope_headers_present
+from framework.agent_catalog.access import visible_agent_associations
 from framework.agent_tool_requirements import RequiredResourceError, read_skill_dependency_graph
-from framework.agents.access import visible_agent_associations
 from framework.agents.new_agent_template import new_agent_default_artifact_type_ids
 from framework.artifacts import Artifact, get_artifact, get_event_actions, list_artifacts
 from framework.artifacts.action_metadata import resolve_artifact_action_surface

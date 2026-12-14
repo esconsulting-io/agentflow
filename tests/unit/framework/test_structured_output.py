@@ -162,7 +162,7 @@ class TestLabelingTemplatesStrict:
 class TestLLMRecommendSchema:
     def test_schema_uses_candidate_bounds(self):
         # Recreate the schema inline the same way the endpoint does.
-        from framework.llm.response_formats import strict_json_schema
+        from framework.model_requests.response_formats import strict_json_schema
 
         candidates = ["a", "b", "c", "d"]
         schema = strict_json_schema(

@@ -6,7 +6,7 @@ from dataclasses import replace
 
 import pytest
 
-from framework.billing import pricing
+from framework.llm.billing import pricing
 from framework.llm.model_registry import (
     ModelSpec,
     get_canonical_model_id,
@@ -54,7 +54,7 @@ KNOWN_TOTAL_COST_USD = 0.125
 
 
 def override_pricing_spec(monkeypatch: pytest.MonkeyPatch, model_id: str, spec: ModelSpec) -> None:
-    """Serve ``spec`` to :mod:`framework.billing.pricing` for ``model_id`` and its aliases."""
+    """Serve ``spec`` to :mod:`framework.llm.billing.pricing` for ``model_id`` and its aliases."""
     code_lookup = pricing.get_model_spec
     monkeypatch.setattr(
         pricing,

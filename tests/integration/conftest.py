@@ -27,6 +27,7 @@ from framework.database.connection import (
 )
 from framework.database.job_control import job_identity
 from framework.database.tenant_provisioning import TenantProvisioner
+from framework.job_admission import JobMetadata
 from framework.llm.counter_redis import close_llm_counter_redis
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.tenant_discovery import build_tenant_database_url
@@ -346,7 +347,7 @@ async def create_completed_sub_agent_source(
     Compatibility scenarios deliberately predate persisted writer issuers. Modern
     producer/claim/terminal-seal behavior belongs to the actual outbox lifecycle flow.
     """
-    from framework.batch import background_follow_up, job_store
+    from framework.batch import background_follow_up
     from framework.budget.providers import tenant_budget_context
     from framework.database.migration_models import BatchJob, Conversation, ConversationPart
     from framework.execution.runtime_context import RuntimeContext
@@ -356,7 +357,7 @@ async def create_completed_sub_agent_source(
     call_id = f"completion_child_{uuid.uuid4().hex}"
     source_id = job_identity.sub_agent_async_job_id(state.cid, call_id)
     request_id = build_execution_part_id(state.cid, call_id)
-    metadata = job_store.JobMetadata(
+    metadata = JobMetadata(
         operation="sub_agent_async",
         config={
             "agent_id": state.agent_id if agent_id is None else agent_id,

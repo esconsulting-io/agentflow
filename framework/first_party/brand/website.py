@@ -42,8 +42,8 @@ from framework.integrations import web_search_client
 from framework.llm import tenant_resolution
 from framework.llm.litellm_service import get_llm_service, get_tenant_id
 from framework.llm.reasoning import background_reasoning_for_model
-from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
+from framework.model_requests.response_formats import strict_json_schema
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
 from framework.security.redaction import exception_log_data
 from framework.security.url_safety import (

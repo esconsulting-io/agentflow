@@ -6,13 +6,10 @@ import uuid
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.batch.job_store import (
-    FAIL_ON_STALE_RECOVERY_POLICY,
-    JobMetadata,
-    create_job,
-)
+from framework.batch.job_store import FAIL_ON_STALE_RECOVERY_POLICY, create_job
 from framework.database.connection import tenant_context
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
+from framework.job_admission import JobMetadata
 from framework.services.slack_integration_service import get_slack_integration_service
 from framework.slack.actions import SlackMessageAction, normalize_registered_action
 from framework.slack.commands import SlackCommand

@@ -54,7 +54,7 @@ def capture(origin: str) -> dict[str, Any]:
     import_tool_modules().raise_for_failures()
     tools, sources = {}, {}
     for tool in tool_registry.list_all_tools():
-        if tool.func is None or not tool.func.__module__.startswith(("tools.", "framework.tools.builtins.")):
+        if tool.func is None or not tool.func.__module__.startswith(("tools.", "framework.first_party.builtins.")):
             continue
         tools[tool.name] = tool.get_tool_definition()
         file = Path(inspect.getfile(tool.func)).resolve()

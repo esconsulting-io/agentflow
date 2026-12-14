@@ -8,7 +8,7 @@ import pytest
 
 from framework.batch.provider_batch_pricing import _provider_receipt_breakdown, _provider_zero_charge_breakdown
 from framework.batch.provider_batches import ProviderBatchError
-from framework.billing.provider_receipts import ProviderCostReceipt
+from framework.llm.billing.provider_receipts import ProviderCostReceipt
 
 
 def test_provider_receipt_breakdown_bills_the_reported_total_as_one_batch_line() -> None:

@@ -14,9 +14,9 @@ from app.api_errors import ApiError
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware import auth0_middleware
 import config.settings as config_settings
-from framework.billing import usage_recording
 from framework.budget.providers import tenant_budget_context
 from framework.identity.principal import AuthenticatedPrincipal, local_dev_principal_ref
+from framework.llm.billing import usage_recording
 from framework.plugins import AuthPrincipal, ScopeRef, TenantMapping
 from framework.plugins.contracts import ScopeOption, ScopePath
 from framework.plugins.registry import ProviderKind, plugin_registry

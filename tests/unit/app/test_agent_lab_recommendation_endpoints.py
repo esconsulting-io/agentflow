@@ -809,7 +809,7 @@ async def test_model_recommendation_override_preserves_inherited_format_when_ten
         "app.endpoints.prompts.runtime_resource_catalog",
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
     )
-    from framework.llm.response_formats import strict_json_schema
+    from framework.model_requests.response_formats import strict_json_schema
 
     response_format = (
         {"type": "json_object"}

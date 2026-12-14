@@ -24,7 +24,8 @@ from app.endpoints.agent_assignment_routes import AgentAssignmentSpec, agent_ass
 from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.endpoints.resource_models import CatalogResourceBase, ResourceAgentRef
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
-from framework.agents.access import visible_agent_associations
+from framework.agent_catalog.access import visible_agent_associations
+from framework.catalog.guardrail_assignments import GuardrailAssignmentStore
 from framework.database.agent_assignment_store import AgentAssignmentStore, GuardrailInstanceRow
 from framework.database.base import AgentRef
 from framework.database.connection import get_database
@@ -58,7 +59,6 @@ from framework.guardrails.validation import (
     GuardrailPolicy,
     GuardrailReplacementMessage,
 )
-from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.resource_drafts import ResourceDraftCreation
 
 router = APIRouter(tags=["guardrails"])
@@ -517,7 +517,7 @@ async def _unassign_guardrail(agent: AgentRef, guardrail_id: str, _current_user:
         raise _guardrail_not_found(guardrail_id) from None
     except GuardrailUnavailableError as exc:
         raise ApiError(status.HTTP_409_CONFLICT, ErrorCode.GUARDRAIL_UNAVAILABLE, str(exc)) from None
-    await AgentCatalogStore(await get_database()).unassign_guardrail(agent.id, guardrail_id)
+    await GuardrailAssignmentStore(await get_database()).unassign_guardrail(agent.id, guardrail_id)
 
 
 router.include_router(

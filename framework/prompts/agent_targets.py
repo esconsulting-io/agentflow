@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from framework.agents.implementations import AgentImplementations
+from framework.agent_catalog.definitions import agent_definitions
 from framework.execution_contract import ExecutionType
 from framework.utils.prompt_errors import PromptBlockContractError
 from framework.utils.validation import validate_unique_string_list
@@ -60,8 +60,9 @@ def prompt_block_targets_runtime_agent(
         if not getattr(reg, "configurable", False):
             return False
 
-        AgentImplementations.ensure_implementations_registered()
-        return not AgentImplementations.is_registered(agent_name)
+        definitions = agent_definitions.get()
+        definitions.ensure_implementations_registered()
+        return not definitions.is_registered(agent_name)
 
     if not roles:
         return False

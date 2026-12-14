@@ -16,12 +16,12 @@ from sqlalchemy.exc import DBAPIError
 
 from framework.batch.job_cancellation import mark_cancelled
 from framework.batch.job_store import BatchJobDeletionConflict, delete_job, get_status
+from framework.batch.kb_purge import process_kb_purge_job
 from framework.database.connection import get_async_session, get_database
 from framework.database.migration_models import KnowledgeBaseDeletion, KnowledgeBaseModel, KnowledgeBaseStorageWrite
 from framework.domain_errors import SourceGenerationConflict
-from framework.knowledge.kb_lifecycle import _delete_kb_database_state, delete_kb_resources_by_identity
-from framework.knowledge.kb_purge import process_kb_purge_job
 from framework.knowledge.kb_purge_recovery import OrphanVerification, inventory_kb_purge, reconcile_kb_purge
+from framework.knowledge_bases.kb_lifecycle import _delete_kb_database_state, delete_kb_resources_by_identity
 from framework.storage.kb_storage_writes import begin_kb_storage_write, settle_kb_storage_write
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
@@ -31,10 +31,10 @@ pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio
 def physical_store(monkeypatch):
     store = SimpleNamespace(purge_kb_files=AsyncMock())
     monkeypatch.setattr("framework.storage.s3_service.get_s3_service", lambda _tenant: store)
-    monkeypatch.setattr("framework.knowledge.kb_purge.get_s3_service", lambda _tenant: store)
-    monkeypatch.setattr("framework.knowledge.kb_object_purge.get_s3_service", lambda _tenant: store)
-    monkeypatch.setattr("framework.knowledge.kb_purge.cleanup_kb_data", AsyncMock())
-    monkeypatch.setattr("framework.knowledge.kb_purge.cleanup_legacy_kb_source_paths", lambda **_kwargs: True)
+    monkeypatch.setattr("framework.batch.kb_purge.get_s3_service", lambda _tenant: store)
+    monkeypatch.setattr("framework.batch.kb_object_purge.get_s3_service", lambda _tenant: store)
+    monkeypatch.setattr("framework.batch.kb_purge.cleanup_kb_data", AsyncMock())
+    monkeypatch.setattr("framework.batch.kb_purge.cleanup_legacy_kb_source_paths", lambda **_kwargs: True)
     return store
 
 
@@ -108,7 +108,7 @@ async def test_logical_delete_waits_for_write_then_purges_without_holding_a_conn
 async def test_logical_delete_rolls_back_receipt_and_job_when_access_cleanup_fails(source_kb, monkeypatch):
     kb, _ = source_kb
     monkeypatch.setattr(
-        "framework.knowledge.kb_lifecycle.sync_agent_tool_requirements",
+        "framework.knowledge_bases.kb_lifecycle.sync_agent_tool_requirements",
         AsyncMock(side_effect=RuntimeError("capability write failed")),
     )
     with pytest.raises(RuntimeError, match="capability write failed"):

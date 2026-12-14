@@ -42,6 +42,7 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.execution_contract import TERMINAL_OUTCOME_USER_STOPPED, RootTurnAuthorityLost, build_execution_part_id
 from framework.identity.principal import AuthenticatedPrincipal, DelegatedActor
+from framework.job_admission import JobMetadata
 from framework.services import retained_run_cancellation
 from framework.services.conversation_service import ConversationService
 from framework.utils.async_tasks import drain_background_tasks
@@ -87,7 +88,7 @@ async def background_child(
     """
     call_id = f"stop_child_{uuid.uuid4().hex}"
     job_id = job_identity.sub_agent_async_job_id(state.cid, call_id)
-    metadata = job_store.JobMetadata(
+    metadata = JobMetadata(
         operation="sub_agent_async",
         config={
             "agent_id": state.agent_id,

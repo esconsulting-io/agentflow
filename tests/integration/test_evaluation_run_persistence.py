@@ -36,19 +36,17 @@ from app.endpoints import (
 from app.eval_improvement import ApplicationEvalImprovement
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
 from framework import outbox_service
-from framework.agents import shared_registry
+from framework.agent_catalog import shared_registry
 from framework.batch import job_store
 from framework.batch.async_job_recovery import recover_stale_async_jobs
 from framework.batch.job_store import get_status, mark_completed, mark_processing, save_results
-from framework.billing import dispatch_admission, provider_dispatch_attempt as dispatch_attempts, usage_recording
-from framework.billing.dispatch_admission import _budget_context_for_provider_attempt
-from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt, record_provider_dispatch_unknown
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.budget import funder_runtime
+from framework.budget import funder_runtime, provider_dispatch_attempt as dispatch_attempts
 from framework.budget.errors import BudgetLimitReached, UserBudgetLimitReached
 from framework.budget.funder_delivery import deliver_funder_events
 from framework.budget.funder_policy_changes import deliver_funder_policy_change, prepare_funder_policy_change_in_session
+from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt, record_provider_dispatch_unknown
 from framework.budget.providers import tenant_budget_context
 from framework.budget.run_budget import RunCounter, RunRedisCounter
 from framework.budget.user_redis import UserCounter, UserRedisCounter
@@ -91,6 +89,8 @@ from framework.evals.run_requests import EvaluationCandidateCreateRequest, Evalu
 from framework.identity.principal import EVALUATION_SERVICE_IDENTITY
 from framework.job_control.job_metadata import parse_metadata_dict
 from framework.llm import litellm_service as llm
+from framework.llm.billing import dispatch_admission, usage_recording
+from framework.llm.billing.dispatch_admission import _budget_context_for_provider_attempt
 from framework.llm.providers import litellm_transport
 from framework.llm.reasoning import ReasoningConfig
 from framework.outbox_service import drain_outbox

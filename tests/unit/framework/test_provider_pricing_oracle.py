@@ -9,11 +9,11 @@ from pathlib import Path
 
 import pytest
 
-from framework.billing.code_pricing import code_catalog_rate_card
-from framework.billing.model_spec_pricing import model_spec_rate_card_entries
-from framework.billing.pricing import CostBreakdown, apply_provider_reported_total_cost
-from framework.billing.provider_charge_plan import ProviderChargePlan
-from framework.billing.provider_usage_pricing import cost_breakdown_for_exact_model
+from framework.llm.billing.code_pricing import code_catalog_rate_card
+from framework.llm.billing.model_spec_pricing import model_spec_rate_card_entries
+from framework.llm.billing.pricing import CostBreakdown, apply_provider_reported_total_cost
+from framework.llm.billing.provider_charge_plan import ProviderChargePlan
+from framework.llm.billing.provider_usage_pricing import cost_breakdown_for_exact_model
 from framework.llm.model_registry import get_code_model_spec
 from tests.utils.provider_pricing_oracle import (
     PricingCase,

@@ -9,6 +9,7 @@ import sqlalchemy as sa
 from framework.batch import async_job_recovery, job_store
 from framework.database.connection import get_async_session
 from framework.database.job_control import job_recovery
+from framework.job_admission import JobMetadata
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -28,7 +29,7 @@ async def test_short_lease_root_wakes_cannot_escape_the_failed_attempt_cap(proce
             job_id,
             canonical_test_user_id("wake-recovery-owner"),
             [],
-            job_store.JobMetadata(operation=operation, config={}),
+            JobMetadata(operation=operation, config={}),
         )
 
     async def rows():

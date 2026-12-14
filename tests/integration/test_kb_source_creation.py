@@ -167,8 +167,8 @@ def pipeline(monkeypatch):
         download_kb_file=download_kb_file,
     )
     monkeypatch.setattr("framework.storage.s3_service.get_s3_service", lambda _tenant: storage)
-    monkeypatch.setattr("framework.knowledge.refresh.get_s3_service", lambda _tenant: storage)
-    monkeypatch.setattr("framework.knowledge.kb_purge.get_s3_service", lambda _tenant: storage)
+    monkeypatch.setattr("framework.batch.refresh.get_s3_service", lambda _tenant: storage)
+    monkeypatch.setattr("framework.batch.kb_purge.get_s3_service", lambda _tenant: storage)
     monkeypatch.setattr("framework.knowledge.knowledge_base.get_s3_service", lambda _tenant: storage)
     monkeypatch.setattr("app.endpoints.knowledge_bases.create_from_files.get_s3_service", lambda _tenant: storage)
     monkeypatch.setattr("framework.knowledge.source_text.get_s3_service", lambda _tenant: storage)
@@ -217,7 +217,7 @@ async def run_creation_job(job_id: str) -> None:
 async def create_from_staged(kb, sources, storage, tenant: str) -> str:
     """Store staged originals, then insert ``kb`` with its creation job and run it; returns the job id."""
     from framework.budget.providers import tenant_budget_context
-    from framework.knowledge.creation_runtime import insert_file_creation_row, submit_file_creation_job
+    from framework.knowledge_bases.creation_runtime import insert_file_creation_row, submit_file_creation_job
     from tests.fixtures.principals import canonical_test_user_id
 
     await insert_file_creation_row(kb=kb, creation_scope=None)

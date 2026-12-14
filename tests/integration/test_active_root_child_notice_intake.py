@@ -27,11 +27,11 @@ from framework.execution.root_turn import hold_root_turn
 from framework.execution.root_turn_authority import bind_root_turn, detached_root_turn
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
+from framework.first_party.builtins.cached_result import get_cached_result
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.tool_results.result_bounding import tool_result_budget_tokens
-from framework.tools.builtins.cached_result import get_cached_result
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.principals import canonical_test_user_id

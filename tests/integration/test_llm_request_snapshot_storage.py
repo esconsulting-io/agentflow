@@ -28,13 +28,13 @@ import pytest
 import sqlalchemy as sa
 
 from config.settings import settings
+from framework import request_capture as snapshot_service
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.outbox_contract import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
 from framework.file_inputs.attachment_images import image_parts_as_references
-from framework.llm.provider_request import provider_request_snapshot
+from framework.model_requests.provider_request import provider_request_snapshot
 from framework.outbox_service import drain_outbox, enqueue_outbox, get_outbox_retry_policy
-from framework.services import llm_request_snapshot_service as snapshot_service
-from framework.services.llm_request_snapshot_service import (
+from framework.request_capture import (
     BLOB_REAP_SLACK,
     BLOB_TOUCH_INTERVAL,
     PROVIDER_ELEMENT_FIELDS,
@@ -46,9 +46,9 @@ from framework.services.llm_request_snapshot_service import (
     _redacted_canonical_bytes,
     _sha256,
     _system_prefix_messages,
-    get_request_snapshots_by_usage_event_keys,
     record_llm_request_snapshot,
 )
+from framework.services.llm_request_snapshot_service import get_request_snapshots_by_usage_event_keys
 from framework.workers.outbox_handlers import _record_llm_request_snapshot
 from framework.workers.scheduled_job_handlers import _ORPHAN_LLM_REQUEST_BLOBS, handle_llm_request_snapshot_reaper
 from tests.fixtures.request_snapshot_payloads import compress_b64

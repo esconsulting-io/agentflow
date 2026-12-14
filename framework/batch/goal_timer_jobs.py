@@ -6,11 +6,12 @@ from datetime import datetime
 import hashlib
 from typing import Any
 
-from framework.batch.job_store import JobMetadata, create_job
+from framework.batch.job_store import create_job
 from framework.execution.runtime_budget_snapshot import capture_current_runtime_budget_context_payload
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
 from framework.execution.scoped_runtime import capture_current_runtime_model_policy_overlay
 from framework.goals.models import GoalContinuationData
+from framework.job_admission import JobMetadata
 from framework.utils.datetime_utils import as_utc_aware
 from framework.utils.json_types import JsonObject
 

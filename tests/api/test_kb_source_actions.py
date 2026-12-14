@@ -12,10 +12,10 @@ from app.endpoints import scope_selection
 from app.endpoints.knowledge_bases import authorization, documents, refresh as refresh_endpoints, source_actions
 from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE
 from framework.batch.job_store import BatchJobAlreadyExists
+from framework.batch.refresh import RefreshJobSubmission
+from framework.batch.source_jobs import SourceJobSubmission
 from framework.domain_errors import SourceGenerationConflict
-from framework.knowledge.refresh import RefreshJobSubmission
 from framework.knowledge.source_files import SourceVersion
-from framework.knowledge.source_jobs import SourceJobSubmission
 from framework.plugins import ScopeOption, ScopePath, ScopeRef
 from framework.plugins.budget_context import BudgetContext, BudgetSubject
 from framework.plugins.contracts import PluginProviderUnavailableError

@@ -8,7 +8,7 @@ from typing import Any, cast
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.agents.access import agent_is_accessible
+from framework.agent_catalog.access import agent_is_accessible
 from framework.conversation_access import get_accessible_conversation_ids
 from framework.database.connection import get_database
 from framework.execution.scoped_runtime import runtime_resource_is_enabled

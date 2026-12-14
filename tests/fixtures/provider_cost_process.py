@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import sqlalchemy as sa
 
-from framework.billing.provider_dispatch_attempt import (
+from framework.budget.provider_dispatch_attempt import (
     HANDLER_PROVIDER_DISPATCH_ATTEMPT,
     PROVIDER_DISPATCH_ATTEMPT_SCHEMA,
 )
@@ -115,7 +115,7 @@ async def _run(action: str, tenant: str, payload_path: Path | None) -> None:
                 ),
                 patch("config.settings.LLM_RATE_LIMIT_RPM_PER_TENANT", None),
                 patch("config.settings.LLM_RATE_LIMIT_RPM_PER_USER", None),
-                patch("framework.services.llm_request_snapshot_service.record_llm_request_snapshot", new=AsyncMock()),
+                patch("framework.request_capture.record_llm_request_snapshot", new=AsyncMock()),
                 patch("framework.observability.llmobs.start_llm_span", return_value=MagicMock()),
                 patch("framework.observability.llmobs.annotate_llmobs_span"),
                 patch("framework.observability.llmobs.finish_llm_span"),

@@ -11,11 +11,11 @@ import sqlalchemy as sa
 from config import settings as config
 from framework.batch import processor, provider_batch_pricing
 from framework.batch.models import CompletionRequest
-from framework.billing import provider_charge_plan as charge_plans
 from framework.budget.errors import BudgetLimitReached
 from framework.budget.funder_policy_changes import deliver_funder_policy_change, prepare_funder_policy_change_in_session
 from framework.database.job_control.job_claim import BatchJobOwnership
 from framework.llm import litellm_service as llm
+from framework.llm.billing import provider_charge_plan as charge_plans
 from framework.usage_contracts.attempt_price_snapshot import AttemptPriceSnapshot
 from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.utils.principal_ref import PrincipalRef
@@ -230,8 +230,8 @@ async def test_provider_rejected_batch_releases_its_admitted_hold(monkeypatch):
 async def test_unknown_provider_batch_keeps_its_hold_until_the_completion_window_plus_margin(monkeypatch):
     """A batch still in flight after the generic 24 h unknown window can still be billed by the provider."""
     from framework.batch.provider_batches import PROVIDER_BATCH_COMPLETION_WINDOW_HOURS
-    from framework.billing.provider_dispatch_attempt import record_provider_dispatch_unknown
     from framework.budget import funder_runtime
+    from framework.budget.provider_dispatch_attempt import record_provider_dispatch_unknown
     from framework.workers import funder_recovery_worker as worker
     from tests.integration.test_budget_hold_release import admitted
 

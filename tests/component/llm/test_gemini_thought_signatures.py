@@ -194,7 +194,7 @@ async def _run_chat_completion(service: LiteLLMService, messages: list[dict], mo
     )
     with (
         patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-        patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
+        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
     ):
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)
         output = await service.create_chat_completion(

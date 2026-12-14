@@ -58,54 +58,12 @@ from config.settings import (
     DEFAULT_LLM_CONCURRENCY_LIMIT,
     LITELLM_TIMEOUT,
 )
-from framework.billing import (
-    dispatch_admission,
-    provider_charge_plan as charge_plans,
-    provider_dispatch_attempt as dispatch_attempts,
-    provider_usage_pricing,
-    usage_recording,
-)
-from framework.billing.bedrock_billing_dimensions import (
-    BedrockBillingDimensionError,
-    bedrock_billing_dimensions,
-)
-from framework.billing.errors import (
-    LLMUsageAccountingError,
-    ProviderChargeUnknownError,
-    StreamTokenCountingError,
-)
-from framework.billing.pricing import get_pricing_version
-from framework.billing.provider_charge_plan import ProviderChargePlan
-from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
-from framework.billing.provider_receipts import (
-    ProviderCostReceipt,
-    openrouter_generation_id,
-    openrouter_request_id,
-    provider_for_model,
-)
-from framework.billing.provider_usage_pricing import (
-    charge_rate_card_id,
-    provider_cost_receipt_or_none,
-    read_provider_service_tier,
-    response_model_name,
-    response_service_tier,
-    sum_costs,
-)
-from framework.billing.provider_usage_recording import (
-    provider_usage_metadata,
-    record_raw_chat_completion_usage,
-    redacted_provider_usage,
-    response_identity_metadata,
-)
-from framework.billing.usage_recording import (
-    CostAmount,
-    _decimal_cost,
-    _resolve_usage_conversation_id,
-    resolve_usage_event_key,
-)
+from framework import request_capture
+from framework.budget import provider_dispatch_attempt as dispatch_attempts
 from framework.budget.errors import (
     BudgetEnforcementUnavailable,
 )
+from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt
 from framework.cancellation import OperationCancelled, await_with_cancellation
 from framework.context.child_notice import render_child_notice_message
 from framework.context.message_roles import (
@@ -133,14 +91,55 @@ from framework.llm._prompt_cache import (
     emitted_cache_write_ttl,
     resolve_anthropic_cache_ttls,
 )
+from framework.llm.billing import (
+    dispatch_admission,
+    provider_charge_plan as charge_plans,
+    provider_usage_pricing,
+    usage_recording,
+)
+from framework.llm.billing.bedrock_billing_dimensions import (
+    BedrockBillingDimensionError,
+    bedrock_billing_dimensions,
+)
+from framework.llm.billing.errors import (
+    LLMUsageAccountingError,
+    ProviderChargeUnknownError,
+    StreamTokenCountingError,
+)
+from framework.llm.billing.pricing import get_pricing_version
+from framework.llm.billing.provider_charge_plan import ProviderChargePlan
+from framework.llm.billing.provider_receipts import (
+    ProviderCostReceipt,
+    openrouter_generation_id,
+    openrouter_request_id,
+    provider_for_model,
+)
+from framework.llm.billing.provider_usage_pricing import (
+    charge_rate_card_id,
+    provider_cost_receipt_or_none,
+    read_provider_service_tier,
+    response_model_name,
+    response_service_tier,
+    sum_costs,
+)
+from framework.llm.billing.provider_usage_recording import (
+    provider_usage_metadata,
+    record_raw_chat_completion_usage,
+    redacted_provider_usage,
+    response_identity_metadata,
+)
+from framework.llm.billing.usage_recording import (
+    CostAmount,
+    _decimal_cost,
+    _resolve_usage_conversation_id,
+    resolve_usage_event_key,
+)
 from framework.llm.capacity import ProviderCapacity, bulk_provider_work
 from framework.llm.generation_params import _optional_generation_params
 from framework.llm.http_client import capture_request_timing
 from framework.llm.llm_clock import llm_clock
 from framework.llm.llm_config import validate_top_p_value
-from framework.llm.llm_parameter_receipts import dispatched_generation_parameters
 from framework.llm.message_content import prepare_message_content
-from framework.llm.message_metadata import MESSAGE_PROVENANCE_KEYS, NATIVE_COMPACTION_KEY, REASONING_PROVENANCE_KEY
 from framework.llm.model_registry import (
     SAMPLING_PARAMETER_NAMES,
     ModelSpec,
@@ -155,7 +154,6 @@ from framework.llm.model_registry import (
     temperature_range_error,
     validate_model_response_format,
 )
-from framework.llm.provider_request import NativeRequestSnapshot
 from framework.llm.provider_request_ledger import (
     NonStreamUsage,
     ProviderRequestLedger,
@@ -199,7 +197,6 @@ from framework.llm.reasoning import (
     reasoning_tools_digest,
     resolve_reasoning,
 )
-from framework.llm.response_formats import to_responses_text_format
 from framework.llm.retry_manager import log_provider_retry_exhausted, provider_retry_after_seconds
 from framework.llm.service_tier import service_tier_for_model
 from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
@@ -220,13 +217,20 @@ from framework.llm.usage_helpers import (
 from framework.llm.utils import extract_provider
 from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
+from framework.model_requests.message_metadata import (
+    MESSAGE_PROVENANCE_KEYS,
+    NATIVE_COMPACTION_KEY,
+    REASONING_PROVENANCE_KEY,
+)
+from framework.model_requests.parameters import dispatched_generation_parameters
+from framework.model_requests.provider_request import NativeRequestSnapshot, provider_reasoning_effort
+from framework.model_requests.response_formats import to_responses_text_format
 from framework.observability import llmobs, metrics, tracing
 from framework.observability.llmobs import LLMObsSpanHandle
 from framework.observability.metrics import MetricsClient as _MC
 from framework.observability.usage_context import get_agent_name, llm_metrics_context
 from framework.provider_catalog.provider_ids import BEDROCK_PROVIDER_ID, OPENROUTER_PROVIDER_ID
 from framework.security.redaction import exception_log_data, redact_text
-from framework.services import llm_request_snapshot_service
 from framework.usage_contracts.execution_charges import (
     ExecutionCharge,
 )
@@ -484,19 +488,6 @@ _OMITTED_REASONING_FIELDS: Mapping[str, Any] = MappingProxyType(_reasoning_inten
 
 def _reasoning_span_tags(reasoning_fields: Mapping[str, Any]) -> dict[str, str]:
     return {f"llm.{key}": str(value) for key, value in reasoning_fields.items() if value is not None}
-
-
-def _sent_reasoning_effort(params: Mapping[str, Any]) -> str | None:
-    """The effort actually carried by a provider request.
-
-    Direct Chat Completions providers carry it as top-level ``reasoning_effort``;
-    Responses and OpenRouter carry it inside the ``reasoning`` object, so reading
-    only the top-level field reports ``None`` for every such request that did reason.
-    """
-    effort = params.get("reasoning_effort")
-    if effort is None and isinstance(params.get("reasoning"), Mapping):
-        effort = params["reasoning"].get("effort")
-    return effort if isinstance(effort, str) else None
 
 
 class DiagnosticPhaseChannel:
@@ -1581,7 +1572,7 @@ def _provider_request_rate_dimensions(
     dimensions = {
         "service_tier": ("default" if normalized_tier in {"auto", "default", "standard"} else normalized_tier)
     }
-    reasoning_effort = _sent_reasoning_effort(params)
+    reasoning_effort = provider_reasoning_effort(params)
     if isinstance(reasoning_effort, str) and reasoning_effort:
         dimensions["reasoning_effort"] = reasoning_effort
     if get_model_provider(model, default=None) != BEDROCK_PROVIDER_ID:
@@ -4055,7 +4046,7 @@ class LiteLLMService:
         operation_type = "stream" if stream else "completion"
         request_start = llm_clock().perf_counter()
 
-        sent_reasoning_effort = _sent_reasoning_effort(litellm_params)
+        sent_reasoning_effort = provider_reasoning_effort(litellm_params)
         native_thinking = litellm_params.get("thinking") or {}
         if native_thinking.get("type") == "disabled":
             sent_reasoning_effort = "none"
@@ -4123,7 +4114,7 @@ class LiteLLMService:
                 "record_llm_request_snapshot",
                 "Record LLM request snapshot",
             ):
-                await llm_request_snapshot_service.record_llm_request_snapshot(
+                await request_capture.record_llm_request_snapshot(
                     tenant_id=tenant_id,
                     context=context,
                     usage_event_key=event_key,
@@ -4394,7 +4385,7 @@ class LiteLLMService:
                         metadata={
                             "operation": "chat_completion",
                             "stream": True,
-                            "reasoning_effort": _sent_reasoning_effort(litellm_params),
+                            "reasoning_effort": provider_reasoning_effort(litellm_params),
                         },
                     )
                 e.add_note(f"LiteLLM {operation_type} failed with model '{target_model}'")
@@ -4472,7 +4463,7 @@ class LiteLLMService:
                         usage=usage,
                         cost=cost,
                         total_cost_usd=_decimal_cost(cost),
-                        reasoning_effort=_sent_reasoning_effort(litellm_params),
+                        reasoning_effort=provider_reasoning_effort(litellm_params),
                         label="non-stream",
                     )
 
@@ -4558,7 +4549,7 @@ class LiteLLMService:
                         provider_started=provider_started,
                         usage_event_key=usage_event_key,
                         provider_dispatch_attempt=provider_dispatch_attempt,
-                        reasoning_effort=_sent_reasoning_effort(litellm_params),
+                        reasoning_effort=provider_reasoning_effort(litellm_params),
                     )
                     e.add_note(f"LiteLLM {operation_type} failed with model '{target_model}'")
                     raise
@@ -5426,7 +5417,7 @@ class LiteLLMService:
             # agent stores and replays verbatim on later full-history requests
             # (``_messages_to_responses_input``). No reasoning is requested from
             # a model that does not reason or whose reasoning is turned off.
-            if target_spec.reasoning_artifact == "encrypted_item" and _sent_reasoning_effort(params) != "none":
+            if target_spec.reasoning_artifact == "encrypted_item" and provider_reasoning_effort(params) != "none":
                 params["include"] = ["reasoning.encrypted_content"]
             if conversion_span is not None:
                 conversion_span["result"] = {
@@ -5436,7 +5427,7 @@ class LiteLLMService:
                     "has_response_format": response_format is not None,
                     "reasoning_mode": reasoning_config.mode,
                     "reasoning_decision": reasoning_decision.reason,
-                    "reasoning_effort": _sent_reasoning_effort(params),
+                    "reasoning_effort": provider_reasoning_effort(params),
                 }
 
         if compact:
@@ -5470,7 +5461,7 @@ class LiteLLMService:
 
         request_start = llm_clock().perf_counter()
         reasoning_param = params.get("reasoning")
-        sent_reasoning_effort = _sent_reasoning_effort(params)
+        sent_reasoning_effort = provider_reasoning_effort(params)
         reasoning_fields = _reasoning_intent_fields(reasoning_config, sent_reasoning_effort)
         ledger = _request_ledger(
             tenant_id=tenant_id,
@@ -5527,7 +5518,7 @@ class LiteLLMService:
                 "record_llm_request_snapshot",
                 "Record LLM request snapshot",
             ):
-                await llm_request_snapshot_service.record_llm_request_snapshot(
+                await request_capture.record_llm_request_snapshot(
                     tenant_id=tenant_id,
                     context=context,
                     usage_event_key=event_key,

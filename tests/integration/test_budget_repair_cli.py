@@ -423,9 +423,9 @@ async def test_scope_drift_between_inspection_and_enrollment_refuses(monkeypatch
 
 
 async def test_checkpoint_resume_preserves_ownership_generation_and_charge(monkeypatch):
-    from framework.billing.llm_usage_writer import insert_llm_usage_event_in_session
     from framework.budget.funder_admission import admit_prepared_attempt
     from framework.budget.funder_delivery import deliver_funder_events
+    from framework.llm.billing.llm_usage_writer import insert_llm_usage_event_in_session
     from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
     from tests.integration.test_durable_attempt_evidence import record
     from tests.integration.test_funder_recovery import expire_operator_lease
@@ -574,7 +574,7 @@ async def test_pending_accounting_is_not_drained_or_bypassed(monkeypatch):
         attempt = await prepared(context)
         await admit_prepared_attempt(sessions, authority, attempt, current)
         assert await record(attempt)
-        from framework.billing.llm_usage_writer import insert_llm_usage_event_in_session
+        from framework.llm.billing.llm_usage_writer import insert_llm_usage_event_in_session
         from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
 
         async with sessions() as session:

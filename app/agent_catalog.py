@@ -7,8 +7,8 @@ from typing import TYPE_CHECKING
 from app.api_errors import ApiError
 from app.domain_errors import http_domain_boundary
 from config.agent_identity import MAIN_AGENT_NAME
+from framework.agent_catalog.shared_registry import get_agent_registry
 from framework.agents import catalog as agent_catalog_service
-from framework.agents.shared_registry import get_agent_registry
 from framework.error_codes import ErrorCode
 
 if TYPE_CHECKING:

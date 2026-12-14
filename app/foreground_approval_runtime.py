@@ -23,7 +23,7 @@ from framework.agents.agent_factory import AgentFactory
 from framework.agents.foreground_steps import advance_foreground_step
 from framework.batch.internal_wake_jobs import run_internal_wake_job
 from framework.batch.job_store import mark_failed
-from framework.billing.attempt_funding import AttemptFundingEvidence
+from framework.budget.attempt_funding import AttemptFundingEvidence
 from framework.budget.funder_admission import read_admission_headroom
 from framework.budget.funder_authority import AuthorityConflict, AuthorityUnavailable
 from framework.budget.funder_runtime import runtime_authority

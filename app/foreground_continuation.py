@@ -19,7 +19,7 @@ from framework.database.connection import get_database, tenant_session_scope
 from framework.database.job_control.root_turn_authority import current_root_turn
 from framework.database.migration_models import ConversationPart
 from framework.execution.runtime_context import RuntimeContext
-from framework.llm.message_seq import SEQ_KEY
+from framework.model_requests.message_seq import SEQ_KEY
 from framework.models.call_overrides import LLM_CALL_OVERRIDES_ADAPTER
 from framework.models.executable import Event
 from framework.services.foreground_approvals import (

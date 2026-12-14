@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.billing import usage_recording
+from framework.llm.billing import usage_recording
 
 
 @pytest.mark.parametrize("error_type", ["BudgetLimitReached", "BudgetEnforcementUnavailable"])

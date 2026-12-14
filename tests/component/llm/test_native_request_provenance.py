@@ -7,10 +7,10 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
-from framework.billing import dispatch_admission, usage_recording
 from framework.file_inputs.attachment_images import image_parts_as_references
+from framework.llm.billing import dispatch_admission, usage_recording
 from framework.llm.litellm_service import LiteLLMService, reasoning_provenance
-from framework.llm.provider_request import provider_request_snapshot
+from framework.model_requests.provider_request import provider_request_snapshot
 from framework.services import tenant_llm_service
 from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS
 from tests.fixtures.bedrock_events import bedrock_event_frame
@@ -168,7 +168,7 @@ async def exercise_native_request_provenance(model, monkeypatch, *, persist=None
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
         monkeypatch.setattr("framework.llm.providers.chat.get_shared_http_client", lambda: client)
-        monkeypatch.setattr("framework.services.llm_request_snapshot_service.record_llm_request_snapshot", record)
+        monkeypatch.setattr("framework.request_capture.record_llm_request_snapshot", record)
         # This fixture owns wire/provenance behavior, not execution-charge settlement.
         monkeypatch.setattr(usage_recording, "record_llm_usage_event", AsyncMock())
         tenant_llm = FakeTenantLLMService(

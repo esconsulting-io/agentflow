@@ -9,15 +9,15 @@ from framework.attachments import ingest_bytes
 from framework.attachments.reader import TEXT_FILE_CONTENT_TYPES, TEXT_FILE_EXTENSIONS, fetch_text_attachment_bytes
 from framework.context.tool_context import get_conversation_id, get_user_id
 from framework.decorators import tool
-from framework.logging.enhanced_logger import get_logger
-from framework.observability.usage_context import get_agent_id
-from framework.tools.builtins.attachment_reads import (
+from framework.first_party.builtins.attachment_reads import (
     AttachmentFileId,
     _authorized_metadata,
     _error,
     _execution_error,
     _require_tenant,
 )
+from framework.logging.enhanced_logger import get_logger
+from framework.observability.usage_context import get_agent_id
 from framework.utils.text_edits import ExactTextAmbiguous, ExactTextNotFound, replace_exact_text
 
 logger = get_logger()

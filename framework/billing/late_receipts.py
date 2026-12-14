@@ -2,10 +2,10 @@
 
 from typing import Any
 
-from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
-from framework.billing.provider_receipts import ProviderCostReceipt
-from framework.billing.provider_usage_pricing import cost_breakdown_for_exact_model
-from framework.billing.usage_recording import record_llm_usage_event
+from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt
+from framework.llm.billing.provider_receipts import ProviderCostReceipt
+from framework.llm.billing.provider_usage_pricing import cost_breakdown_for_exact_model
+from framework.llm.billing.usage_recording import record_llm_usage_event
 
 
 async def settle_unknown_attempt_from_receipt(

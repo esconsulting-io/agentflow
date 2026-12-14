@@ -27,8 +27,8 @@ def _raw_embedding_charge_plan(
     unit_price: Decimal = Decimal("0.000001"),
     receipt_authoritative: bool = False,
 ):
-    from framework.billing.provider_charge_plan import ProviderChargePlan
-    from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
+    from framework.llm.billing.provider_charge_plan import ProviderChargePlan
+    from framework.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
 
     effective_at = datetime(2026, 8, 22, tzinfo=timezone.utc)
     provider = model.split("/", 1)[0]
@@ -67,11 +67,11 @@ def _raw_embedding_charge_plan(
 
 
 async def test_raw_embedding_usage_multiplies_decimal_rate_without_float_round_trip():
-    from framework.billing.provider_usage_recording import record_raw_embedding_usage
+    from framework.llm.billing.provider_usage_recording import record_raw_embedding_usage
 
     response = SimpleNamespace(usage=SimpleNamespace(prompt_tokens=7, total_tokens=7))
 
-    with patch("framework.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as usage_event:
+    with patch("framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as usage_event:
         await record_raw_embedding_usage(
             tenant_id="usage-tenant",
             context=None,
@@ -92,7 +92,7 @@ async def test_raw_embedding_usage_multiplies_decimal_rate_without_float_round_t
 
 
 async def test_raw_embedding_usage_prices_served_model_and_preserves_remap_identity():
-    from framework.billing.provider_usage_recording import record_raw_embedding_usage
+    from framework.llm.billing.provider_usage_recording import record_raw_embedding_usage
 
     requested_model = "openai/embedding-latest"
     resolved_model = "openai/text-embedding-3-small"
@@ -103,7 +103,7 @@ async def test_raw_embedding_usage_prices_served_model_and_preserves_remap_ident
         usage=SimpleNamespace(prompt_tokens=7, total_tokens=7),
     )
 
-    with patch("framework.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as usage_event:
+    with patch("framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as usage_event:
         await record_raw_embedding_usage(
             tenant_id="usage-tenant",
             context=None,
@@ -131,13 +131,13 @@ async def test_raw_embedding_usage_prices_served_model_and_preserves_remap_ident
 
 
 async def test_raw_embedding_usage_fails_when_success_response_omits_billable_usage():
-    from framework.billing.errors import LLMUsageAccountingError
-    from framework.billing.provider_usage_recording import record_raw_embedding_usage
+    from framework.llm.billing.errors import LLMUsageAccountingError
+    from framework.llm.billing.provider_usage_recording import record_raw_embedding_usage
 
     response = SimpleNamespace(usage=None)
 
     with (
-        patch("framework.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as usage_event,
+        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as usage_event,
         pytest.raises(LLMUsageAccountingError, match="omitted billable token usage"),
     ):
         await record_raw_embedding_usage(
@@ -153,14 +153,14 @@ async def test_raw_embedding_usage_fails_when_success_response_omits_billable_us
 
 
 async def test_raw_embedding_usage_requires_durable_enqueue():
-    from framework.billing.errors import LLMUsageAccountingError
-    from framework.billing.provider_usage_recording import record_raw_embedding_usage
+    from framework.llm.billing.errors import LLMUsageAccountingError
+    from framework.llm.billing.provider_usage_recording import record_raw_embedding_usage
 
     response = SimpleNamespace(usage=SimpleNamespace(prompt_tokens=7, total_tokens=7))
 
     with (
         patch(
-            "framework.billing.usage_recording.record_llm_usage_event",
+            "framework.llm.billing.usage_recording.record_llm_usage_event",
             new=AsyncMock(return_value=False),
         ),
         pytest.raises(LLMUsageAccountingError, match="could not be durably recorded"),
@@ -176,8 +176,8 @@ async def test_raw_embedding_usage_requires_durable_enqueue():
 
 
 async def test_openrouter_embedding_without_lossless_receipt_fails_without_usage():
-    from framework.billing.errors import ProviderCostReceiptMissingError
-    from framework.billing.provider_usage_recording import record_raw_embedding_usage
+    from framework.llm.billing.errors import ProviderCostReceiptMissingError
+    from framework.llm.billing.provider_usage_recording import record_raw_embedding_usage
 
     response = SimpleNamespace(
         id="gen-embedding-1",
@@ -186,7 +186,7 @@ async def test_openrouter_embedding_without_lossless_receipt_fails_without_usage
     )
 
     with (
-        patch("framework.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as usage_event,
+        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as usage_event,
         pytest.raises(ProviderCostReceiptMissingError),
     ):
         await record_raw_embedding_usage(
@@ -206,8 +206,8 @@ async def test_openrouter_embedding_without_lossless_receipt_fails_without_usage
 
 
 async def test_openrouter_embedding_persists_exact_provider_receipt_total(monkeypatch):
-    from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
-    from framework.billing.provider_usage_recording import record_raw_embedding_usage
+    from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt
+    from framework.llm.billing.provider_usage_recording import record_raw_embedding_usage
     from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
 
     response = SimpleNamespace(

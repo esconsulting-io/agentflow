@@ -424,7 +424,7 @@ async def test_receipt_freshness_is_checked_after_lock_wait(processing_tenant, m
 
 @pytest.mark.parametrize("failure", ["conflicting-owner", "digest-mismatch", "postparse-payload"])
 async def test_classifier_rejects_all_owners_atomically_before_activation(processing_tenant, failure):
-    from framework.services.scoped_resource_binding_service import upsert_scoped_resource_binding_in_session
+    from framework.scoping.resource_binding_writes import upsert_scoped_resource_binding_in_session
 
     db = await get_database()
     async with db.async_session_factory() as session:

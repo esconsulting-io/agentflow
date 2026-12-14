@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.engine import CursorResult
 
-from framework.billing.attempt_funding import AttemptFundingEvidence
+from framework.budget.attempt_funding import AttemptFundingEvidence
 from framework.budget.funder_admission import AdmissionLimit, read_admission_headroom
 from framework.budget.funder_runtime import runtime_authority
 from framework.budget.partitions import next_month_reset_utc

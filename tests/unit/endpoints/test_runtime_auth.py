@@ -38,6 +38,7 @@ from framework.plugins.contracts import (
     TenantMapping,
 )
 from framework.plugins.registry import ProviderKind, plugin_registry
+from framework.scoping.resource_binding_writes import ScopedResourceBinding
 from framework.services.scoped_config_effective_service import (
     EffectiveConfigSource,
     EffectiveResourceBinding,
@@ -45,7 +46,6 @@ from framework.services.scoped_config_effective_service import (
     EffectiveResourceDecision,
     EffectiveScopedConfig,
 )
-from framework.services.scoped_resource_binding_service import ScopedResourceBinding
 from framework.utils.principal_ref import PrincipalRef
 from tests.fixtures.settings import user_settings_fixture
 

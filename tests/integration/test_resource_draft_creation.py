@@ -84,7 +84,7 @@ async def test_reviewed_creation_is_atomic_and_concurrent_retries_share_a_receip
         },
     }
     db = await get_database()
-    from framework.agents import shared_registry
+    from framework.agent_catalog import shared_registry
     from framework.bootstrap.database_registry import DatabaseBackedRegistry
     from framework.tools.discovery import import_tool_modules
 

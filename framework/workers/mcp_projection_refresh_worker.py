@@ -17,7 +17,7 @@ from config.settings import (
     MCP_TOOL_PROJECTION_REFRESH_CONCURRENCY,
     MCP_TOOL_PROJECTION_TTL_SECONDS,
 )
-from framework.agents.shared_registry import get_agent_registry
+from framework.agent_catalog.shared_registry import get_agent_registry
 from framework.database.connection import tenant_context
 from framework.integrations.mcp_projection_refresh import refresh_projection_candidates
 from framework.logging.enhanced_logger import get_logger

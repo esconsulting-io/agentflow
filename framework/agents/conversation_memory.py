@@ -50,7 +50,6 @@ from framework.file_inputs.attachment_images import (
     image_placeholder_text,
 )
 from framework.llm.memory_config import MemoryConfig
-from framework.llm.message_seq import message_seq, strip_seq_keys
 from framework.llm.model_registry import get_model_spec
 from framework.llm.reasoning import (
     ReasoningReplayScope,
@@ -64,6 +63,7 @@ from framework.message_tokens import (
     _encrypted_reasoning_billed_tokens,
     _message_for_token_count,
 )
+from framework.model_requests.message_seq import message_seq, strip_seq_keys
 from framework.models.system_events import SystemEventKind
 from framework.services.conversation_service import ConversationService
 from framework.tool_results.result_bounding import fit_tool_messages_to_model

@@ -12,8 +12,8 @@ import pytest
 from app.api_errors import ApiError
 from app.endpoints.knowledge_bases import refresh as refresh_endpoint
 from config.settings import DEFAULT_EMBEDDING_MODEL
+from framework.batch import refresh
 from framework.budget.providers import tenant_budget_context
-from framework.knowledge import refresh
 from framework.knowledge.kb_config import KnowledgeBaseSettings
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id

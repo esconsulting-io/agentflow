@@ -19,7 +19,6 @@ import sqlalchemy as sa
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from framework.billing.llm_usage_writer import LlmUsageEventConflict, insert_llm_usage_event_in_session
 from framework.billing.usage_adjustments import (
     LlmUsageAdjustment,
     LlmUsageAdjustmentConflict,
@@ -30,6 +29,7 @@ from framework.budget.identity import canonical_budget_subject_key
 from framework.budget.providers import tenant_budget_context
 from framework.database.connection import parse_database_url, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
+from framework.llm.billing.llm_usage_writer import LlmUsageEventConflict, insert_llm_usage_event_in_session
 from framework.services import conversation_trace_service
 from framework.usage_contracts.attempt_price_snapshot import AttemptPriceRate, AttemptPriceSnapshot
 from framework.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge

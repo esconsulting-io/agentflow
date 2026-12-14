@@ -26,7 +26,8 @@ from framework.evals.datasets import EvaluationQuestionInput
 from framework.evals.evaluation_lab import EvaluationLabRunLink, EvaluationLabSource
 from framework.evals.run_models import EvaluationModelConfig
 from framework.evals.run_requests import EvaluationJudgeCreateRequest
-from framework.llm.llm_parameter_receipts import get_parameters, response_format_digest
+from framework.llm.llm_parameter_receipts import get_parameters
+from framework.model_requests.parameters import response_format_digest
 from framework.models.candidate_config_overrides import (
     request_settings,
 )

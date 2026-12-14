@@ -38,14 +38,11 @@ from framework.execution.runtime_context import AgentInvocationMode, RuntimeCont
 from framework.execution_contract import CACHED_TOOL_RESULT_KEY, build_execution_part_id
 from framework.models.approval_models import ApprovalRequest
 from framework.models.executable import Event, EventType
+from framework.request_capture import _redacted_canonical_bytes, _sha256
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
-from framework.services.llm_request_snapshot_service import (
-    _redacted_canonical_bytes,
-    _sha256,
-    get_request_snapshot,
-)
+from framework.services.llm_request_snapshot_service import get_request_snapshot
 from framework.streaming.artifact_draft_projection import (
     LiveDraftWithholder,
     load_artifact_privacy_context,
@@ -881,8 +878,8 @@ async def test_private_child_snapshot_pages_keep_their_source_but_published_arti
     from framework.agents.tool_executor import ToolExecutor
     from framework.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY
     from framework.context.tool_context import get_tools, set_tools
+    from framework.first_party.builtins.cached_result import _wait_for_execution_response
     from framework.models.executable import ExecutionContext, reserve_owned_seq_block
-    from framework.tools.builtins.cached_result import _wait_for_execution_response
     from framework.tools.result_cache import get_result_cache
     from tests.fixtures.principals import set_full_context_fixture
 

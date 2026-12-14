@@ -20,8 +20,8 @@ from framework.agents.agent import (
     _STREAM_MODEL_RESPONSE_DIAGNOSTIC,
     Agent,
 )
-from framework.billing import usage_recording
 from framework.llm import litellm_service
+from framework.llm.billing import usage_recording
 from framework.llm.litellm_service import LiteLLMService
 from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 from framework.models.call_overrides import LLMCallOverrides
@@ -303,7 +303,7 @@ def trace_provider_credentials(monkeypatch, fake_tenant_llm):
         billing_scope_id="trace-provider", credential_version_id="trace-version"
     )
     monkeypatch.setattr(
-        "framework.billing.dispatch_admission.arm_provider_dispatch_accounting", AsyncMock(return_value=None)
+        "framework.llm.billing.dispatch_admission.arm_provider_dispatch_accounting", AsyncMock(return_value=None)
     )
     monkeypatch.setattr(usage_recording, "record_llm_usage_event", AsyncMock())
 

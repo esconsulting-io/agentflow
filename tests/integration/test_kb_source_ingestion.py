@@ -14,17 +14,18 @@ import sqlalchemy as sa
 from framework.batch.job_cancellation import mark_cancelled
 from framework.batch.job_store import (
     BatchJobAlreadyExists,
-    JobMetadata,
     create_job_in_session,
     get_results,
     get_status,
     mark_processing,
 )
 from framework.batch.processor import process_kb_ingest_job
+from framework.batch.source_jobs import SourceJobSubmission, submit_failed_source_retry_job
 from framework.budget.providers import tenant_budget_context
 from framework.database.connection import get_async_session, get_database
 from framework.database.job_control.job_claim import BatchJobClaimLost
 from framework.domain_errors import SourceGenerationConflict
+from framework.job_admission import JobMetadata
 from framework.knowledge.base import Document
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
@@ -38,7 +39,6 @@ from framework.knowledge.source_files import (
     read_source_file_page,
     register_source_files_in_session,
 )
-from framework.knowledge.source_jobs import SourceJobSubmission, submit_failed_source_retry_job
 from tests.fixtures.knowledge_base_rows import write_kb_row
 from tests.fixtures.principals import canonical_test_user_id
 
@@ -183,7 +183,7 @@ async def test_retry_job_collision_rolls_back_source_generations(source_kb, proc
             ),
         )
         await session.commit()
-    monkeypatch.setattr("framework.knowledge.source_jobs.uuid4", lambda: UUID(job_id))
+    monkeypatch.setattr("framework.batch.source_jobs.uuid4", lambda: UUID(job_id))
     try:
         with pytest.raises(BatchJobAlreadyExists, match="identity is already in use"):
             await _retry(kb.id, versions, processing_tenant)

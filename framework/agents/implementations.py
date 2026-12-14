@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from config.settings import AGENTFLOW_AGENT_PACKAGES
+from framework.agent_catalog.definitions import agent_definitions
 import framework.agents as agent_types
 from framework.agents.discovery import register_agent_package
-from framework.extensions import loader
+from framework.installation import loader
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentAccess
 
@@ -123,3 +124,7 @@ class AgentImplementations:
         cls._implementations.clear()
         AgentImplementations._implementation_packages_loaded = False
         logger.debug("Cleared all agent implementations")
+
+
+# Install the lookup only. Extension discovery stays lazy until a consumer asks for metadata.
+agent_definitions.set(AgentImplementations)

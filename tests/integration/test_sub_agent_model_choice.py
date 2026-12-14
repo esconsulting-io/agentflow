@@ -21,7 +21,7 @@ import pytest
 from app import agent_chat_execution
 from app.endpoints.detached_stream import agent_turn_http_response
 from app.endpoints.shared import BaseAgentRequest
-from framework.agents import shared_registry
+from framework.agent_catalog import shared_registry
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor

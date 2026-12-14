@@ -23,7 +23,7 @@ from framework.agents.sub_agent import SubAgent
 from framework.context.message_roles import INJECTED_CONTINUATION_KEY
 from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.execution.runtime_context import RuntimeContext
-from framework.llm.message_seq import SEQ_KEY, message_seq
+from framework.model_requests.message_seq import SEQ_KEY, message_seq
 from framework.models.call_overrides import LLMCallOverrides
 from framework.models.executable import EventType, ExecutionContext
 from tests.fixtures.turn_steps import ScriptedTurnSteps, answering

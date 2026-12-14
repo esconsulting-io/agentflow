@@ -251,8 +251,8 @@ async def test_parameter_receipts_exclude_content_are_immutable_and_refuse_uncon
     from fastapi import HTTPException
     from sqlalchemy.exc import DBAPIError
 
-    from framework.llm.llm_parameter_receipts import record_parameters, response_format_digest
-    from framework.services import llm_request_snapshot_service as snapshots
+    from framework import request_capture as snapshots
+    from framework.model_requests.parameters import record_parameters, response_format_digest
 
     principal = authenticated_principal_fixture(user_id="receipt-owner", tenant_name=processing_tenant)
     conversation = await ConversationService.create_conversation(owner_user_id=principal.user_id)

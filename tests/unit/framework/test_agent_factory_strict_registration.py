@@ -131,7 +131,10 @@ if mode == 'extension-only':
             if fullname.split('.')[0] in {'agents', 'tools', 'artifacts', 'prompts', 'migrations'}:
                 raise AssertionError(f'Forbidden bundled content import: {fullname}')
     sys.meta_path.insert(0, NoBundledContent())
+from framework.agent_catalog.definitions import agent_definitions
 from framework.agents.agent_factory import AgentFactory
+definitions = agent_definitions.get()
+assert not definitions.is_registered('WorkerExtensionAgent')
 if mode == 'missing':
     try:
         AgentFactory.ensure_implementations_registered()
@@ -140,13 +143,16 @@ if mode == 'missing':
     else:
         raise AssertionError('Missing configured agent package was silently ignored')
 else:
+    definitions.ensure_implementations_registered()
     AgentFactory.ensure_implementations_registered()
     AgentFactory.ensure_implementations_registered()
+    assert definitions.is_registered('WorkerExtensionAgent')
 import worker_extension
 assert worker_extension.events == [()]
 assert AgentFactory.list_implementations()['WorkerExtensionAgent'] is worker_extension.WorkerExtensionAgent
 if mode == 'default':
     assert AgentFactory.agent_access('ResourceAuthorAgent') == 'agent_authors'
+    assert definitions.agent_access('ResourceAuthorAgent') == 'agent_authors'
     assert AgentFactory.is_registered('MainAgent')
 elif mode == 'extension-only':
     assert list(AgentFactory.list_implementations()) == ['WorkerExtensionAgent']

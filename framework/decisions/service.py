@@ -7,20 +7,20 @@ import json
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from framework.billing.code_pricing import code_catalog_rate_card
-from framework.billing.dispatch_admission import arm_provider_dispatch_accounting
-from framework.billing.errors import LLMUsageAccountingError
-from framework.billing.provider_charge_plan import ProviderChargePlan
-from framework.billing.provider_dispatch_attempt import (
+from framework.budget.provider_dispatch_attempt import (
     cancel_provider_dispatch_attempt,
     record_provider_dispatch_unknown,
 )
-from framework.billing.provider_receipts import openrouter_receipt_from_json
-from framework.billing.usage_recording import record_llm_usage_event
 from framework.context.tool_context import get_auth_principal
 from framework.context.usage import LLMUsageContext
 from framework.decisions.models import DecisionItem, DecisionRequest, DecisionResult, validate_answers
 from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
+from framework.llm.billing.code_pricing import code_catalog_rate_card
+from framework.llm.billing.dispatch_admission import arm_provider_dispatch_accounting
+from framework.llm.billing.errors import LLMUsageAccountingError
+from framework.llm.billing.provider_charge_plan import ProviderChargePlan
+from framework.llm.billing.provider_receipts import openrouter_receipt_from_json
+from framework.llm.billing.usage_recording import record_llm_usage_event
 from framework.llm.litellm_service import admit_llm_request
 from framework.llm.model_registry import get_code_model_spec, validate_decision_model_id
 from framework.llm.providers.errors import provider_rejection_proves_no_spend

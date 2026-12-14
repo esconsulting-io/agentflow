@@ -18,6 +18,7 @@ from framework.database.connection import get_async_session
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.execution_contract import TERMINAL_OUTCOME_USER_STOPPED, build_execution_part_id
+from framework.job_admission import JobMetadata
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.redis_pool import get_shared_redis
@@ -116,7 +117,7 @@ async def test_nonchat_background_cancellation_queues_no_subtree_stop(completion
         job_id,
         state.owner,
         [],
-        job_store.JobMetadata(
+        JobMetadata(
             operation="sub_agent_async",
             config={"conversation_id": None, "tool_call_id": job_id, "tool_name": state.child_name},
         ),

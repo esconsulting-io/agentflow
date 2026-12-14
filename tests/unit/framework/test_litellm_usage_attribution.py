@@ -24,10 +24,6 @@ import types
 import pytest
 
 from config.agent_identity import MAIN_AGENT_NAME
-from framework.billing.usage_recording import (
-    _resolve_usage_agent_id,
-    _resolve_usage_agent_name,
-)
 from framework.budget.providers import tenant_budget_context
 from framework.context.tool_context import clear_context, current_auth_principal, set_tenant_context
 from framework.context.usage import LLMUsageContext
@@ -43,6 +39,7 @@ from framework.observability.usage_context import (
 from framework.plugins.budget_context import budget_context_scope
 from framework.services import conversation_title_service, tenant_llm_service
 from framework.services.conversation_title_service import ConversationTitleService
+from framework.usage_attribution import resolve_usage_agent_id, resolve_usage_agent_name
 from tests.fixtures.principals import authenticated_principal_fixture
 
 AGENT_ID = "8f9e0d1c-2b3a-4c5d-9e6f-7a8b9c0d1e2f"
@@ -74,7 +71,7 @@ def test_resolves_from_direct_context_attribute():
     """When the LLM call's context object carries ``agent_name`` directly
     (e.g. a custom call-site wrapper), that wins over everything else."""
     set_agent_name("RecordsTable")
-    resolved = _resolve_usage_agent_name(_Ctx(agent_name="ExplicitName"))
+    resolved = resolve_usage_agent_name(_Ctx(agent_name="ExplicitName"))
     assert resolved == "ExplicitName"
 
 
@@ -83,7 +80,7 @@ def test_resolves_from_metadata_additional_data():
     the recorder should pick that up before falling through."""
     set_agent_name("RecordsTable")
     metadata = _Metadata({"agent_name": "FromMetadata"})
-    resolved = _resolve_usage_agent_name(_Ctx(metadata=metadata))
+    resolved = resolve_usage_agent_name(_Ctx(metadata=metadata))
     assert resolved == "FromMetadata"
 
 
@@ -92,7 +89,7 @@ def test_agent_id_resolves_from_metadata_additional_data():
     agent id in ``EventMetadata.additional_data`` rather than a direct attr."""
     set_agent_id("11111111-2222-4333-8444-555555555555")
     metadata = _Metadata({"agent_id": AGENT_ID})
-    resolved = _resolve_usage_agent_id(_Ctx(metadata=metadata))
+    resolved = resolve_usage_agent_id(_Ctx(metadata=metadata))
     assert resolved == AGENT_ID
 
 
@@ -105,8 +102,8 @@ def test_explicit_agent_name_suppresses_inherited_agent_id():
 
     ctx = LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME)
 
-    assert _resolve_usage_agent_id(ctx) is None
-    assert _resolve_usage_agent_name(ctx) == SYSTEM_USAGE_AGENT_NAME
+    assert resolve_usage_agent_id(ctx) is None
+    assert resolve_usage_agent_name(ctx) == SYSTEM_USAGE_AGENT_NAME
 
 
 def test_metadata_agent_name_suppresses_inherited_agent_id():
@@ -115,8 +112,8 @@ def test_metadata_agent_name_suppresses_inherited_agent_id():
     set_agent_id(AGENT_ID)
     metadata = _Metadata({"agent_name": SYSTEM_USAGE_AGENT_NAME})
 
-    assert _resolve_usage_agent_id(_Ctx(metadata=metadata)) is None
-    assert _resolve_usage_agent_name(_Ctx(metadata=metadata)) == SYSTEM_USAGE_AGENT_NAME
+    assert resolve_usage_agent_id(_Ctx(metadata=metadata)) is None
+    assert resolve_usage_agent_name(_Ctx(metadata=metadata)) == SYSTEM_USAGE_AGENT_NAME
 
 
 def test_falls_back_to_contextvar_when_context_silent():
@@ -125,7 +122,7 @@ def test_falls_back_to_contextvar_when_context_silent():
     only signal available — without this fallback every sub-agent LLM call
     is mis-attributed as ``Unattributed`` on the cost dashboard."""
     set_agent_name("WarehouseAgent")
-    resolved = _resolve_usage_agent_name(_Ctx())
+    resolved = resolve_usage_agent_name(_Ctx())
     assert resolved == "WarehouseAgent"
 
 
@@ -133,7 +130,7 @@ def test_returns_none_when_nothing_is_set():
     """No context, no metadata, no contextvar — the recorder reports None
     (the dashboard renders ``Unattributed``). This is the genuine
     "unknown" state and shouldn't be papered over."""
-    resolved = _resolve_usage_agent_name(_Ctx())
+    resolved = resolve_usage_agent_name(_Ctx())
     assert resolved is None
 
 
@@ -143,7 +140,7 @@ def test_metadata_blank_string_does_not_block_contextvar_fallback():
     contextvar instead of returning the blank value."""
     set_agent_name("RecordsTable")
     metadata = _Metadata({"agent_name": "   "})
-    resolved = _resolve_usage_agent_name(_Ctx(metadata=metadata))
+    resolved = resolve_usage_agent_name(_Ctx(metadata=metadata))
     assert resolved == "RecordsTable"
 
 
@@ -152,8 +149,8 @@ def test_llm_usage_context_resolves_through_recorder_chain():
     calls made outside an Agent.run turn. Its attributes must satisfy the
     exact ``getattr`` reads the usage recorder performs."""
     ctx = LLMUsageContext(agent_id=AGENT_ID, agent_name="MainAgent", conversation_id="conv-1")
-    assert _resolve_usage_agent_id(ctx) == AGENT_ID
-    assert _resolve_usage_agent_name(ctx) == "MainAgent"
+    assert resolve_usage_agent_id(ctx) == AGENT_ID
+    assert resolve_usage_agent_name(ctx) == "MainAgent"
     assert getattr(ctx, "conversation_id", None) == "conv-1"
 
 
@@ -190,9 +187,9 @@ def test_main_agent_attribution_resolves_to_main_agent_and_resets():
     set_agent_name("WarehouseAgent")
     with main_agent_usage_attribution():
         # context-arg-less call, the common ExecutionContext path
-        assert _resolve_usage_agent_name(_Ctx()) == MAIN_AGENT_NAME
+        assert resolve_usage_agent_name(_Ctx()) == MAIN_AGENT_NAME
         # id is cleared so a name-only row merges into MainAgent via the rollup
-        assert _resolve_usage_agent_id(_Ctx()) is None
+        assert resolve_usage_agent_id(_Ctx()) is None
     assert get_agent_id() == "inherited-id"
     assert get_agent_name() == "WarehouseAgent"
 
@@ -203,8 +200,8 @@ def test_system_attribution_resolves_to_system_bucket_and_resets():
     set_agent_id("inherited-id")
     set_agent_name("RecordsTable")
     with system_usage_attribution():
-        assert _resolve_usage_agent_name(_Ctx()) == SYSTEM_USAGE_AGENT_NAME
-        assert _resolve_usage_agent_id(_Ctx()) is None
+        assert resolve_usage_agent_name(_Ctx()) == SYSTEM_USAGE_AGENT_NAME
+        assert resolve_usage_agent_id(_Ctx()) is None
     assert get_agent_id() == "inherited-id"
     assert get_agent_name() == "RecordsTable"
 
@@ -215,8 +212,8 @@ def test_system_attribution_nests_under_main_agent_and_restores():
     leaking the inner attribution."""
     with main_agent_usage_attribution():
         with system_usage_attribution():
-            assert _resolve_usage_agent_name(_Ctx()) == SYSTEM_USAGE_AGENT_NAME
-        assert _resolve_usage_agent_name(_Ctx()) == MAIN_AGENT_NAME
+            assert resolve_usage_agent_name(_Ctx()) == SYSTEM_USAGE_AGENT_NAME
+        assert resolve_usage_agent_name(_Ctx()) == MAIN_AGENT_NAME
 
 
 def test_utility_usage_context_falls_back_to_system_without_agent_id():
@@ -227,13 +224,13 @@ def test_utility_usage_context_falls_back_to_system_without_agent_id():
 
     budget_context = tenant_budget_context("tenant-a")
     with_agent = _utility_usage_context(AGENT_ID, budget_context=budget_context)
-    assert _resolve_usage_agent_id(with_agent) == AGENT_ID
-    assert _resolve_usage_agent_name(with_agent) is None
+    assert resolve_usage_agent_id(with_agent) == AGENT_ID
+    assert resolve_usage_agent_name(with_agent) is None
     assert with_agent.budget_context == budget_context
 
     without_agent = _utility_usage_context(None, budget_context=budget_context)
-    assert _resolve_usage_agent_id(without_agent) is None
-    assert _resolve_usage_agent_name(without_agent) == SYSTEM_USAGE_AGENT_NAME
+    assert resolve_usage_agent_id(without_agent) is None
+    assert resolve_usage_agent_name(without_agent) == SYSTEM_USAGE_AGENT_NAME
     assert without_agent.budget_context == budget_context
 
 
@@ -301,8 +298,8 @@ async def test_title_generation_carries_conversation_id_and_call_id_into_usage_c
     expected_digest = hashlib.sha256(message.encode()).hexdigest()[:12]
     assert getattr(ctx, "call_id", None) == f"title_conv-title-1_{expected_digest}"
     # Conversation linkage is audit context, not evidence of agent ownership.
-    assert _resolve_usage_agent_id(ctx) is None
-    assert _resolve_usage_agent_name(ctx) is None
+    assert resolve_usage_agent_id(ctx) is None
+    assert resolve_usage_agent_name(ctx) is None
 
 
 @pytest.mark.parametrize("user_seqs", [None, (0, 10, 0)])

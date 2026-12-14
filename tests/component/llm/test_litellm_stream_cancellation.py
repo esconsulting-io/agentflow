@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
+from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt
 from framework.cancellation import OperationCancelled
 from framework.llm.litellm_service import LiteLLMService
 from framework.models.executable import ExecutionContext

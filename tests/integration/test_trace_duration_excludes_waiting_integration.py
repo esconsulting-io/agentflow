@@ -37,7 +37,7 @@ import sqlalchemy as sa
 
 from framework.approval_config import ApprovalConfig
 from framework.batch.async_job_recovery import recover_stale_async_jobs
-from framework.batch.job_store import JobMetadata, create_job, mark_processing, save_results
+from framework.batch.job_store import create_job, mark_processing, save_results
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_current_tenant, get_database, set_current_tenant
 from framework.database.conversation_part_read_store import ConversationPartReadStore
@@ -48,6 +48,7 @@ from framework.execution_contract import (
     build_execution_part_id,
     build_execution_response_part_id,
 )
+from framework.job_admission import JobMetadata
 from framework.models.approval_models import ApprovalStatus
 from framework.models.executable import EventType
 from framework.services import executable_approval

@@ -29,8 +29,8 @@ from framework.context.tool_context import clear_context
 from framework.conversations.history_rebuilder import build_sub_agent_scoped_history
 from framework.database.base import ConversationPartData
 from framework.execution.runtime_context import RuntimeContext
-from framework.llm.message_seq import SEQ_KEY, strip_seq_keys
 from framework.llm.reasoning import ReasoningConfig
+from framework.model_requests.message_seq import SEQ_KEY, strip_seq_keys
 from framework.models.call_overrides import LLMCallOverrides
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.utils.kwargs_utils import build_call_id

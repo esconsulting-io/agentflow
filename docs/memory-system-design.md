@@ -75,7 +75,7 @@ The runtime rule should therefore be:
 This gives the desired split: old calls remain traceable, while future calls do
 not inherit a stale conversation-pinned memory block.
 
-`framework/services/llm_request_snapshot_service.py` captures every tenant-scoped
+`framework/request_capture.py` captures every tenant-scoped
 chat-completion and Responses API dispatch made inside a root turn or claimed job
 (or with no conversation), including delegated calls; conversation-bound calls made
 outside any turn (title generation, topic labelling) record only their usage event.

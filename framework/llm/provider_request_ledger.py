@@ -10,9 +10,9 @@ from collections.abc import Callable, Coroutine, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from framework.billing.provider_charge_plan import ProviderChargePlan
-from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
-from framework.billing.provider_usage_pricing import sum_costs
+from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt
+from framework.llm.billing.provider_charge_plan import ProviderChargePlan
+from framework.llm.billing.provider_usage_pricing import sum_costs
 from framework.llm.providers.errors import provider_rejection_proves_no_spend
 from framework.utils.async_tasks import await_cancellation_safe
 

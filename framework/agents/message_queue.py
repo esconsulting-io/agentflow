@@ -6,7 +6,7 @@ import hashlib
 from typing import TYPE_CHECKING, Literal, TypedDict
 
 from framework.agents.message_delivery import AgentMessageDelivery, _require_recipient
-from framework.batch.job_store import JobMetadata, create_job_in_session, parse_job_metadata
+from framework.batch.job_store import create_job_in_session, parse_job_metadata
 from framework.batch.processor import process_async_job
 from framework.batch.wake_throttle import (
     conversation_wake_budget,
@@ -20,6 +20,7 @@ from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.execution.runtime_budget_snapshot import capture_current_runtime_budget_context_payload
 from framework.execution.runtime_context import ToolRuntimeContext
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
+from framework.job_admission import JobMetadata
 from framework.observability.usage_context import get_agent_name
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.validation import require_trimmed_str

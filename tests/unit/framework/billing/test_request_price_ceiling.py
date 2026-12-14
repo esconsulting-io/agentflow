@@ -33,7 +33,7 @@ def _tts_snapshot():
     "text,expected", [("Hello.", "0.00009"), ("Café — 東京 👩‍💻", "0.00042"), ("e\u0301", "0.000045")]
 )
 def test_xai_tts_admission_bounds_unicode_input_using_captured_character_price(text, expected):
-    from framework.billing.request_price_ceiling import price_request_reservation
+    from framework.llm.billing.request_price_ceiling import price_request_reservation
 
     snapshot = _tts_snapshot()
     reservation = price_request_reservation(snapshot, context_window=None, request_params={"text": text})
@@ -44,16 +44,16 @@ def test_xai_tts_admission_bounds_unicode_input_using_captured_character_price(t
 
 @pytest.mark.parametrize("text", [None, "", ["hello"], "\ud800"])
 def test_xai_tts_admission_rejects_missing_or_invalid_text(text):
-    from framework.billing.request_price_ceiling import price_request_reservation
     from framework.budget.funder_authority import AuthorityUnavailable
+    from framework.llm.billing.request_price_ceiling import price_request_reservation
 
     with pytest.raises(AuthorityUnavailable, match="TTS admission requires"):
         price_request_reservation(_tts_snapshot(), context_window=None, request_params={"text": text})
 
 
 def test_xai_tts_admission_rejects_unsupported_providers_and_billable_meters():
-    from framework.billing.request_price_ceiling import price_request_reservation
     from framework.budget.funder_authority import AuthorityUnavailable
+    from framework.llm.billing.request_price_ceiling import price_request_reservation
 
     snapshot = _tts_snapshot()
     with pytest.raises(AuthorityUnavailable, match="no certified admission bound"):
@@ -78,9 +78,9 @@ def test_xai_tts_admission_rejects_unsupported_providers_and_billable_meters():
     ],
 )
 def test_rerank_admission_bounds_automatic_chunks_and_repeated_query(query, documents, expected):
-    from framework.billing.attempt_price_snapshot import snapshot_provider_rate_card
-    from framework.billing.code_pricing import code_catalog_rate_card
-    from framework.billing.request_price_ceiling import price_request_reservation
+    from framework.llm.billing.attempt_price_snapshot import snapshot_provider_rate_card
+    from framework.llm.billing.code_pricing import code_catalog_rate_card
+    from framework.llm.billing.request_price_ceiling import price_request_reservation
 
     model = "cohere/rerank-v4.0-fast"
     snapshot = snapshot_provider_rate_card(
@@ -101,8 +101,8 @@ def test_rerank_admission_bounds_automatic_chunks_and_repeated_query(query, docu
 
 @pytest.mark.parametrize("documents", [[], [""], [{"text": "unbounded format"}], ["d"] * 1001])
 def test_rerank_admission_rejects_unbounded_document_shapes(documents):
-    from framework.billing.request_price_ceiling import price_request_reservation
     from framework.budget.funder_authority import AuthorityUnavailable
+    from framework.llm.billing.request_price_ceiling import price_request_reservation
 
     snapshot = replace(captured_chat_price_snapshot(), provider="cohere", operation="rerank")
     with pytest.raises(AuthorityUnavailable, match="Rerank admission"):
@@ -111,7 +111,7 @@ def test_rerank_admission_rejects_unbounded_document_shapes(documents):
 
 @pytest.mark.parametrize("input_tokens,expected", [(1000, "0.00225"), (200000, "0.052"), (200001, "0.602003")])
 def test_chat_estimate_uses_request_input_tier_and_explicit_wire_output_limit(input_tokens, expected):
-    from framework.billing.request_price_ceiling import estimate_chat_reservation
+    from framework.budget.request_price_ceiling import estimate_chat_reservation
 
     snapshot = captured_chat_price_snapshot()
     long_input = AttemptPriceRate(
@@ -136,9 +136,9 @@ def test_chat_estimate_uses_request_input_tier_and_explicit_wire_output_limit(in
 @pytest.mark.parametrize("model,provider", [("gemini/gemini-3.5-flash", "google"), ("xai/grok-4", "xai")])
 def test_chat_estimate_covers_every_catalog_priced_provider(model, provider):
     """An unestimated chat dispatches unbound and forces the funder authority into rebuild."""
-    from framework.billing.attempt_price_snapshot import snapshot_provider_rate_card
-    from framework.billing.code_pricing import code_catalog_rate_card
-    from framework.billing.request_price_ceiling import estimate_chat_reservation
+    from framework.budget.request_price_ceiling import estimate_chat_reservation
+    from framework.llm.billing.attempt_price_snapshot import snapshot_provider_rate_card
+    from framework.llm.billing.code_pricing import code_catalog_rate_card
 
     snapshot = snapshot_provider_rate_card(
         rate_card=code_catalog_rate_card(model=model, provider=provider),
@@ -166,9 +166,9 @@ def test_openrouter_receipt_priced_hold_reserves_at_openrouter_published_rates()
     Settlement uses OpenRouter's receipt, so only this admission estimate bounds what a call may take from the
     per-run and monthly caps. The expected prices come from OpenRouter's published 2026-09-27 pricing fixture.
     """
-    from framework.billing.attempt_price_snapshot import snapshot_provider_rate_card
-    from framework.billing.code_pricing import code_catalog_rate_card
-    from framework.billing.request_price_ceiling import estimate_chat_reservation
+    from framework.budget.request_price_ceiling import estimate_chat_reservation
+    from framework.llm.billing.attempt_price_snapshot import snapshot_provider_rate_card
+    from framework.llm.billing.code_pricing import code_catalog_rate_card
 
     fixture = Path(__file__).parents[3] / "fixtures" / "openrouter_catalog_models_20260927.json"
     published = next(
@@ -203,16 +203,16 @@ def test_openrouter_receipt_priced_hold_reserves_at_openrouter_published_rates()
     ],
 )
 def test_chat_ceiling_refuses_unbounded_or_separately_billed_requests(params):
-    from framework.billing.request_price_ceiling import estimate_chat_reservation
     from framework.budget.funder_authority import AuthorityUnavailable
+    from framework.budget.request_price_ceiling import estimate_chat_reservation
 
     with pytest.raises(AuthorityUnavailable):
         estimate_chat_reservation(captured_chat_price_snapshot(), input_tokens=1000, request_params=params)
 
 
 def test_chat_ceiling_rounds_up_not_down_and_refuses_unknown_meters():
-    from framework.billing.request_price_ceiling import estimate_chat_reservation
     from framework.budget.funder_authority import AuthorityUnavailable
+    from framework.budget.request_price_ceiling import estimate_chat_reservation
 
     snapshot = captured_chat_price_snapshot()
     snapshot = replace(
@@ -235,8 +235,8 @@ def test_chat_ceiling_rounds_up_not_down_and_refuses_unknown_meters():
 
 @pytest.mark.parametrize("input_tokens", [None, 0, -1, True, 1.5, "100"])
 def test_chat_estimate_rejects_missing_or_invalid_token_counts(input_tokens):
-    from framework.billing.request_price_ceiling import estimate_chat_reservation
     from framework.budget.funder_authority import AuthorityUnavailable
+    from framework.budget.request_price_ceiling import estimate_chat_reservation
 
     with pytest.raises(AuthorityUnavailable, match="positive input token estimate"):
         estimate_chat_reservation(
@@ -246,7 +246,7 @@ def test_chat_estimate_rejects_missing_or_invalid_token_counts(input_tokens):
 
 @pytest.mark.parametrize("inputs,count", [("hello", 1), (["hello", "world"], 2), ([1, 2, 3], 1), ([[1, 2], [3]], 2)])
 def test_embedding_bound_covers_each_input_at_model_context_capacity(inputs, count):
-    from framework.billing.request_price_ceiling import price_request_reservation
+    from framework.llm.billing.request_price_ceiling import price_request_reservation
 
     snapshot = replace(
         captured_chat_price_snapshot(),
@@ -260,7 +260,7 @@ def test_embedding_bound_covers_each_input_at_model_context_capacity(inputs, cou
 
 
 def test_provider_batch_estimate_sums_each_item_at_its_own_input_tier():
-    from framework.billing.request_price_ceiling import estimate_chat_reservation, estimate_provider_batch_reservation
+    from framework.budget.request_price_ceiling import estimate_chat_reservation, estimate_provider_batch_reservation
 
     long_input = AttemptPriceRate(
         meter="input_tokens",
@@ -288,8 +288,8 @@ def test_provider_batch_estimate_sums_each_item_at_its_own_input_tier():
 
 @pytest.mark.parametrize("item_input_tokens", [[], "1000", [1000, 0], [1000, None]])
 def test_provider_batch_estimate_refuses_uncounted_items(item_input_tokens):
-    from framework.billing.request_price_ceiling import estimate_provider_batch_reservation
     from framework.budget.funder_authority import AuthorityUnavailable
+    from framework.budget.request_price_ceiling import estimate_provider_batch_reservation
 
     with pytest.raises(AuthorityUnavailable):
         estimate_provider_batch_reservation(
@@ -299,10 +299,10 @@ def test_provider_batch_estimate_refuses_uncounted_items(item_input_tokens):
 
 def test_decision_admission_reserves_each_question_and_rejects_missing_prices():
     """A multi-question decision cannot enter the provider with a zero or single-head hold."""
-    from framework.billing.attempt_price_snapshot import snapshot_provider_rate_card
-    from framework.billing.code_pricing import code_catalog_rate_card
-    from framework.billing.request_price_ceiling import price_request_reservation
     from framework.budget.funder_authority import AuthorityUnavailable
+    from framework.llm.billing.attempt_price_snapshot import snapshot_provider_rate_card
+    from framework.llm.billing.code_pricing import code_catalog_rate_card
+    from framework.llm.billing.request_price_ceiling import price_request_reservation
 
     model = "openrouter/typesafe/jev-1.14"
     snapshot = snapshot_provider_rate_card(

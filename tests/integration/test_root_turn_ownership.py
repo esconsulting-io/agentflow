@@ -321,10 +321,11 @@ async def test_released_or_lost_producer_cannot_insert_late_generated_parts(conv
 @pytest.mark.parametrize("operation", ["tool_async", "sub_agent_async"])
 async def test_async_job_admission_requires_its_live_root_in_the_insertion_transaction(conversation, operation):
     """A stale root cannot queue paid child work, while independent and exact live-root dispatch still work."""
-    from framework.batch.job_store import JobMetadata, create_job, get_status, mark_processing
+    from framework.batch.job_store import create_job, get_status, mark_processing
     from framework.database.base import ConversationPartData
     from framework.database.job_control.job_claim import job_claim_scope
     from framework.execution_contract import build_execution_part_id
+    from framework.job_admission import JobMetadata
 
     run_id = await _start_run(conversation, "async-dispatch")
     grant = await acquire_root_turn(conversation.id, "async-dispatch", run_id=run_id)

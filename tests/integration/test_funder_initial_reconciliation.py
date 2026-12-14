@@ -204,8 +204,8 @@ async def test_existing_enrollment_still_rejects_real_identity_mismatch(monkeypa
 @pytest.mark.parametrize("interrupted", [False, True])
 @pytest.mark.parametrize("legacy_phase", ["dispatchable", "unknown", "settled"])
 async def test_worker_initializes_existing_spend_then_recovers_without_reset(monkeypatch, interrupted, legacy_phase):
-    from framework.billing.provider_dispatch_attempt import record_provider_dispatch_unknown
     from framework.budget import funder_rebuild
+    from framework.budget.provider_dispatch_attempt import record_provider_dispatch_unknown
     from tests.integration.test_durable_attempt_evidence import record
     from tests.integration.test_funder_admission import prepared
 

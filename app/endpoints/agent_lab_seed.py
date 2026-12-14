@@ -26,7 +26,8 @@ from framework.error_codes import ErrorCode
 from framework.evals.evaluation_lab import EvaluationLabSource
 from framework.evals.tool_behavior import ToolBehavior
 from framework.identity.authorization import principal_can_author_agent_resources
-from framework.llm.llm_parameter_receipts import get_final_request_receipt, response_format_digest
+from framework.llm.llm_parameter_receipts import get_final_request_receipt
+from framework.model_requests.parameters import response_format_digest
 from framework.models.agent_models import AgentConfig
 from framework.models.recorded_tool_call import RecordedToolCall
 from framework.security.redaction import redact_text, redact_value

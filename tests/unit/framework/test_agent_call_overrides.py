@@ -13,9 +13,9 @@ from framework.agents.sub_agent import SubAgent
 from framework.agents.turn_steps import ModelTurnRequest
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.llm.reasoning import ReasoningConfig
-from framework.llm.response_formats import strict_json_schema
 from framework.llm.tenant_model_policy import TenantModelPolicy
 from framework.llm.tenant_resolution import ResolvedTenantModel
+from framework.model_requests.response_formats import strict_json_schema
 from framework.models.call_overrides import LLMCallOverrides
 from framework.models.executable import ExecutionContext
 from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS

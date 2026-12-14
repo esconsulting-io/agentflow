@@ -16,10 +16,10 @@ from framework.execution_contract import ExecutionType
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.knowledge import kb_registry
 from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
-from framework.knowledge.kb_lifecycle import delete_kb_resources
 from framework.knowledge.knowledge_base import (
     KnowledgeBase as _RealKB,  # noqa: F401
 )
+from framework.knowledge_bases.kb_lifecycle import delete_kb_resources
 from framework.llm.embedding_dimensions import EMBEDDING_STORAGE_DIMENSION
 from framework.memory_policy import MemoryPolicy
 from framework.models.agent_models import AgentConfig

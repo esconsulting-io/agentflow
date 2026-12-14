@@ -152,12 +152,12 @@ def funded_payload(funded_processing_tenant):
     """An outbox delivery can land only after its funded terminal outcome is durable."""
     from dataclasses import replace
 
-    from framework.billing.attempt_funding import AttemptFundingEvidence
-    from framework.billing.provider_dispatch_attempt import (
+    from framework.budget.attempt_funding import AttemptFundingEvidence
+    from framework.budget.funder_admission import admit_prepared_attempt
+    from framework.budget.provider_dispatch_attempt import (
         arm_provider_dispatch_attempt,
         prepare_provider_dispatch_finalization_in_session,
     )
-    from framework.budget.funder_admission import admit_prepared_attempt
     from framework.usage_contracts.attempt_price_snapshot import AttemptPriceRate
     from tests.fixtures.provider_prices import captured_chat_price_snapshot
 

@@ -13,7 +13,7 @@ from time import perf_counter
 import pytest
 import sqlalchemy as sa
 
-from framework.billing.llm_usage_writer import insert_llm_usage_event_in_session
+from framework.llm.billing.llm_usage_writer import insert_llm_usage_event_in_session
 from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
 from tests.integration.test_durable_attempt_evidence import arm, isolated_attempts, record, scope
 

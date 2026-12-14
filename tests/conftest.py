@@ -242,8 +242,8 @@ async def cleanup_created_knowledge_bases(monkeypatch):
     """
     from framework.database.connection import get_current_tenant, set_current_tenant
     from framework.knowledge import kb_registry
-    from framework.knowledge.kb_lifecycle import delete_kb_resources
     from framework.knowledge.knowledge_base import KnowledgeBase
+    from framework.knowledge_bases.kb_lifecycle import delete_kb_resources
 
     created_kbs: dict[str, str | None] = {}
     original_save_to_database = KnowledgeBase.save_to_database
@@ -718,9 +718,9 @@ def admitted_budget_context(monkeypatch):
         return None
 
     # The chat service reaches both through their billing modules; the embedder imports them by name.
-    for module in ("framework.billing.dispatch_admission", "framework.knowledge.embedders.litellm_embedder"):
+    for module in ("framework.llm.billing.dispatch_admission", "framework.knowledge.embedders.litellm_embedder"):
         monkeypatch.setattr(f"{module}.arm_provider_dispatch_accounting", _admit_without_reservation)
-    for module in ("framework.billing.usage_recording", "framework.knowledge.embedders.litellm_embedder"):
+    for module in ("framework.llm.billing.usage_recording", "framework.knowledge.embedders.litellm_embedder"):
         monkeypatch.setattr(f"{module}.require_provider_execution_accounting", lambda **_kwargs: None)
 
     with budget_context_scope(tenant_budget_context("test-tenant")):
@@ -748,8 +748,8 @@ def stream_pricing_stub(monkeypatch):
             None,
         )
 
-    monkeypatch.setattr("framework.billing.provider_usage_pricing.priced_execution_breakdown", price)
-    from framework.billing import usage_recording
+    monkeypatch.setattr("framework.llm.billing.provider_usage_pricing.priced_execution_breakdown", price)
+    from framework.llm.billing import usage_recording
 
     monkeypatch.setattr(usage_recording, "record_llm_usage_event", AsyncMock(return_value=True))
 

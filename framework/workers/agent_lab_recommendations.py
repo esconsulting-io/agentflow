@@ -36,10 +36,10 @@ from framework.llm.reasoning import (
     background_reasoning_for_model,
     supported_reasoning_efforts_payload,
 )
-from framework.llm.response_formats import strict_json_schema
 from framework.llm.service_tier import get_background_service_tier
 from framework.llm.tenant_resolution import resolve_tenant_model
 from framework.logging.enhanced_logger import get_logger
+from framework.model_requests.response_formats import strict_json_schema
 from framework.models.agent_lab_recommendations import (
     AGENT_LAB_CHANGE_PATHS,
     AgentLabAutoState,

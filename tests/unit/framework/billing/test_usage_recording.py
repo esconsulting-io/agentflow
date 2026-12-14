@@ -2,8 +2,9 @@
 
 import pytest
 
-from framework.billing import usage_recording
+from framework.llm.billing import usage_recording
 from framework.models.executable import ExecutionContext
+from framework.usage_attribution import usage_event_metadata
 
 
 async def test_pre_dispatch_admission_rejection_records_nothing():
@@ -62,13 +63,13 @@ def test_canonical_optional_model_name(monkeypatch):
 
 def test_usage_event_metadata_rejects_non_dict():
     with pytest.raises(ValueError, match="must be a dict"):
-        usage_recording._usage_event_metadata(metadata=[("a", 1)], context=None, success=True)  # type: ignore[arg-type]
+        usage_event_metadata(metadata=[("a", 1)], context=None, success=True)  # type: ignore[arg-type]
 
 
 def test_usage_event_metadata_copies_without_execution_context():
     metadata = {"a": 1}
 
-    event_metadata = usage_recording._usage_event_metadata(metadata=metadata, context=object(), success=True)
+    event_metadata = usage_event_metadata(metadata=metadata, context=object(), success=True)
 
     assert event_metadata == {"a": 1}
     assert event_metadata is not metadata
@@ -78,7 +79,7 @@ def test_usage_event_metadata_takes_history_rewrite_on_success():
     context = ExecutionContext(call_id="call-1")
     context.note_history_rewrite("compaction", 12)
 
-    event_metadata = usage_recording._usage_event_metadata(metadata=None, context=context, success=True)
+    event_metadata = usage_event_metadata(metadata=None, context=context, success=True)
 
     assert event_metadata == {"history_rewrite": {"kind": "compaction", "removed_tokens": 12}}
     assert context.history_rewrite is None
@@ -88,15 +89,13 @@ def test_usage_event_metadata_leaves_history_rewrite_on_failure():
     context = ExecutionContext(call_id="call-1")
     context.note_history_rewrite("eviction", 5)
 
-    event_metadata = usage_recording._usage_event_metadata(metadata={}, context=context, success=False)
+    event_metadata = usage_event_metadata(metadata={}, context=context, success=False)
 
     assert event_metadata == {"history_rewrite": {"kind": "eviction", "removed_tokens": 5}}
     assert context.history_rewrite is not None
 
 
 def test_usage_event_metadata_without_rewrite_records_none():
-    event_metadata = usage_recording._usage_event_metadata(
-        metadata=None, context=ExecutionContext(call_id="call-1"), success=True
-    )
+    event_metadata = usage_event_metadata(metadata=None, context=ExecutionContext(call_id="call-1"), success=True)
 
     assert event_metadata == {"history_rewrite": {"kind": "none", "removed_tokens": 0}}

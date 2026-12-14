@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from framework.artifacts.json_contract import json_values_equal
 from framework.batch.goal_timer_jobs import enqueue_goal_timer, timed_branch_configs
 from framework.batch.internal_wake_jobs import run_internal_wake_job
-from framework.batch.job_store import JobMetadata, create_job_in_session, get_status
+from framework.batch.job_store import create_job_in_session, get_status
 from framework.context.tool_context import build_internal_proxy_principal, build_service_principal, set_full_context
 from framework.database.connection import get_database, tenant_context, tenant_write_scope
 from framework.database.job_control.job_claim import BatchJobOwnership, lock_processing_claim_in_session
@@ -35,6 +35,7 @@ from framework.goals.models import (
 )
 from framework.goals.store import GoalStore
 from framework.goals.wake_types import WakeReason
+from framework.job_admission import JobMetadata
 from framework.plugins.workflow_events import (
     GoalWorkflowPrimitiveType,
     WorkflowEventWaitHandle,

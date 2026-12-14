@@ -25,10 +25,7 @@ from sqlalchemy.engine import RowMapping
 
 from config.settings import settings as config_settings
 from framework.artifacts.json_contract import json_values_equal
-from framework.batch.job_store import (
-    JobMetadata,
-    create_job_in_session,
-)
+from framework.batch.job_store import create_job_in_session
 from framework.cancellation import OperationCancelled, deliver_call_cancellation, wait_for_call_inactive
 from framework.database.connection import get_database
 from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
@@ -50,6 +47,7 @@ from framework.execution_contract import (
     TERMINAL_OUTCOME_INCOMPLETE,
     TERMINAL_OUTCOME_USER_STOPPED,
 )
+from framework.job_admission import JobMetadata
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.db_session import session_scope, write_scope

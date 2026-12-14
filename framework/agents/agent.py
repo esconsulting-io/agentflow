@@ -26,6 +26,7 @@ from config.settings import (
     LLM_STREAM_RETRY_MAX_TOTAL,
     SUB_AGENT_MAX_DEPTH,
 )
+from framework.agent_catalog.access import can_access_agent
 from framework.agent_chat_error_classifier import GENERATED_CONTENT_FAILURE_USER_MESSAGE
 from framework.agent_request_options import validate_selected_tools
 from framework.agents import foreground_continuations as continuations
@@ -41,7 +42,6 @@ from framework.agents._prompt_mixin import PromptMixin
 from framework.agents._streamed_tool_calls_mixin import StreamedToolCallsMixin
 from framework.agents._turn_budget_note import append_turn_budget_note, remove_turn_budget_note
 from framework.agents._turn_tools_mixin import TurnToolsMixin
-from framework.agents.access import can_access_agent
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.approval_selection import require_selected_foreground_approval_tools
 from framework.agents.context_window import fit_attachment_context
@@ -156,7 +156,6 @@ from framework.execution_contract import (
     is_execution_request_part_type,
     terminal_outcome_from_metadata,
 )
-from framework.extensions import contributions
 from framework.file_inputs.attachment_images import resolve_attachment_images
 from framework.file_views import append_view_images
 from framework.guardrails.constants import GuardrailEvaluationStatus
@@ -177,6 +176,7 @@ from framework.guardrails.response_remediation import (
     remediate_published_response,
 )
 from framework.guardrails.review import guardrail_replacement_metadata
+from framework.installation import contributions
 from framework.knowledge import delegated_retrieval
 from framework.knowledge.catalog import KnowledgeBaseCatalogEntry, list_knowledge_bases
 from framework.knowledge.runtime_scope import runtime_principal_can_read_knowledge_base
@@ -194,18 +194,10 @@ from framework.llm.litellm_service import (
     reasoning_replay_scope,
 )
 from framework.llm.memory_config import MemoryConfig
-from framework.llm.message_metadata import NATIVE_COMPACTION_KEY, REASONING_PROVENANCE_KEY
-from framework.llm.message_seq import SEQ_KEY, message_seq, strip_seq_keys
 from framework.llm.model_registry import normalize_supported_model_id, supports_vision, temperature_range_error
 from framework.llm.providers.errors import interactive_retryable_errors, sdk_refuses_retry
 from framework.llm.providers.reasoning import fold_thinking_delta
 from framework.llm.reasoning import ReasoningConfig, agent_turn_reasoning
-from framework.llm.response_formats import (
-    ResponseFormat,
-    ResponseFormatValidationError,
-    validate_response,
-    validate_response_format,
-)
 from framework.llm.retry_manager import log_provider_retry_exhausted, provider_retry_after_seconds
 from framework.llm.service_tier import get_chat_service_tier
 from framework.llm.tenant_resolution import ResolvedTenantModel, resolve_tenant_model, resolve_vision_model
@@ -213,6 +205,14 @@ from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp.service import McpService
 from framework.memory_policy import MEMORY_TOOL_NAMES
+from framework.model_requests.message_metadata import NATIVE_COMPACTION_KEY, REASONING_PROVENANCE_KEY
+from framework.model_requests.message_seq import SEQ_KEY, message_seq, strip_seq_keys
+from framework.model_requests.response_formats import (
+    ResponseFormat,
+    ResponseFormatValidationError,
+    validate_response,
+    validate_response_format,
+)
 from framework.models.agent_models import AgentAccess, AgentConfig
 from framework.models.call_overrides import LLM_CALL_OVERRIDES_ADAPTER, LLMCallOverrides
 from framework.models.executable import (

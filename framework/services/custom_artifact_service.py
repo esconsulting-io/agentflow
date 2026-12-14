@@ -36,9 +36,9 @@ from framework.identity.principal import AuthenticatedPrincipal
 from framework.identity.scope_partition import canonical_scope_partition
 from framework.plugins.catalog_scope import catalog_owner_path
 from framework.plugins.contracts import ScopeRef
+from framework.scoping.resource_binding_writes import upsert_scoped_resource_binding_in_session
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.catalog_audit_service import record_catalog_mutation
-from framework.services.scoped_resource_binding_service import upsert_scoped_resource_binding_in_session
 from framework.utils.datetime_utils import utc_now_aware
 
 _AUTHORING_SURFACE = "artifacts_settings"

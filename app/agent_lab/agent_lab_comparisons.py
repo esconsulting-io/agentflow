@@ -23,9 +23,9 @@ from framework.execution.request_lock import try_acquire_request_lock
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.litellm_service import get_llm_service
 from framework.llm.reasoning import background_reasoning_for_model
-from framework.llm.response_formats import strict_json_schema
 from framework.llm.tenant_resolution import resolve_tenant_model
 from framework.logging.enhanced_logger import get_logger
+from framework.model_requests.response_formats import strict_json_schema
 from framework.models.agent_lab_comparisons import (
     AgentLabComparisonReceipt,
     AgentLabComparisonSide,

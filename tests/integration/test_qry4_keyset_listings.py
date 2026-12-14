@@ -8,9 +8,10 @@ import pytest
 import sqlalchemy as sa
 
 from framework.batch.job_listing import JobListPosition, list_jobs
-from framework.batch.job_store import JobMetadata, create_job, get_results
+from framework.batch.job_store import create_job, get_results
 from framework.database.admin_audit_store import list_audit_events, record_audit_event_in_session
 from framework.database.connection import get_database
+from framework.job_admission import JobMetadata
 from tests.fixtures.principals import canonical_test_user_id
 from tests.utils.real_data_factory import RealTestDataFactory
 

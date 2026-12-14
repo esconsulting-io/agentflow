@@ -11,7 +11,7 @@ import httpx
 from httpx_sse import EventSource
 
 from config import environment as envvars
-from framework.billing.provider_receipts import ProviderBillingEvidence
+from framework.llm.billing.provider_receipts import ProviderBillingEvidence
 from framework.llm.model_registry import get_model_spec
 from framework.llm.providers.chat import (
     ChatChoice,

@@ -13,11 +13,11 @@ import pytest
 import sqlalchemy as sa
 
 from config import settings as config
-from framework.billing import dispatch_admission
 from framework.budget.errors import BudgetLimitReached
 from framework.budget.funder_policy_changes import deliver_funder_policy_change, prepare_funder_policy_change_in_session
 from framework.context.usage import LLMUsageContext
 from framework.llm import litellm_service as llm
+from framework.llm.billing import dispatch_admission
 from framework.llm.providers import litellm_transport
 from tests.component.llm.test_litellm_service_core import _local_charge_plan
 from tests.fixtures.provider_prices import captured_chat_price_snapshot
@@ -122,9 +122,9 @@ async def test_chat_service_checks_real_admission_before_provider_sdk(
                 )
             return replace(_local_charge_plan(model), request_dimensions=kwargs["request_dimensions"])
 
-        monkeypatch.setattr("framework.billing.provider_charge_plan.capture_provider_charge_plan", capture_plan)
+        monkeypatch.setattr("framework.llm.billing.provider_charge_plan.capture_provider_charge_plan", capture_plan)
         # Optional request-blob observability is not part of financial admission.
-        monkeypatch.setattr("framework.services.llm_request_snapshot_service.record_llm_request_snapshot", AsyncMock())
+        monkeypatch.setattr("framework.request_capture.record_llm_request_snapshot", AsyncMock())
         provider = AsyncMock(side_effect=ProviderBoundaryReached("disposable provider boundary"))
         if model.startswith("bedrock/"):
             monkeypatch.setattr(httpx.AsyncClient, "send", provider)
@@ -252,8 +252,8 @@ async def test_budget_enforced_anthropic_prewarm_is_admitted_to_the_provider(mon
         async def capture_plan(**kwargs):
             return replace(_local_charge_plan(model), request_dimensions=kwargs["request_dimensions"])
 
-        monkeypatch.setattr("framework.billing.provider_charge_plan.capture_provider_charge_plan", capture_plan)
-        monkeypatch.setattr("framework.services.llm_request_snapshot_service.record_llm_request_snapshot", AsyncMock())
+        monkeypatch.setattr("framework.llm.billing.provider_charge_plan.capture_provider_charge_plan", capture_plan)
+        monkeypatch.setattr("framework.request_capture.record_llm_request_snapshot", AsyncMock())
         provider = AsyncMock(side_effect=RuntimeError("disposable provider boundary"))
         monkeypatch.setattr(httpx.AsyncClient, "send", provider)
         agent = _FakeAgent(model)

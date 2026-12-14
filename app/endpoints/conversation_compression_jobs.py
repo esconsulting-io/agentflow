@@ -14,7 +14,6 @@ from framework.batch.job_store import (
     SELF_MANAGED_JOB_MARKER,
     BatchJobAlreadyExists,
     BatchJobDeletionConflict,
-    JobMetadata,
     create_claimed_job,
     delete_job,
     find_job_by_idempotency_key,
@@ -25,6 +24,7 @@ from framework.batch.job_store import (
 from framework.database.job_control.job_claim import BatchJobOwnership
 from framework.error_codes import ErrorCode
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
+from framework.job_admission import JobMetadata
 from framework.utils.json_types import JsonObject
 
 MANUAL_COMPRESSION_JOB_OPERATION = "conversation_compression"

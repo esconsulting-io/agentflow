@@ -200,7 +200,7 @@ async def test_failed_concurrent_index_build_is_repaired_on_retry(monkeypatch):
 
 
 async def test_user_admission_scales_with_settled_history(monkeypatch):
-    from framework.billing.attempt_funding import AttemptFundingEvidence
+    from framework.budget.attempt_funding import AttemptFundingEvidence
     from framework.budget.user_admission import user_cap_in_session
     from framework.database.migration_models import UserBudgetConfig
     from tests.integration.test_funder_enrollment import enrollment_stack

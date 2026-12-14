@@ -43,12 +43,12 @@ from app.endpoints.shared import (
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from app.scope_headers import selected_scope_headers_present
+from framework.agent_catalog.access import visible_agent_associations
 from framework.agent_tool_requirements import (
     RequiredResourceError,
     ToolGrantChanges,
     preview_skill_tool_grants,
 )
-from framework.agents.access import visible_agent_associations
 from framework.agents.new_agent_template import new_agent_default_skill_ids
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.catalog_scope_policy import can_manage_catalog_owner, can_read_catalog_owner

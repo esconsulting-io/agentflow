@@ -8,8 +8,9 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from framework.batch.job_store import JobMetadata, count_kb_ingest_outcomes, create_job
+from framework.batch.job_store import count_kb_ingest_outcomes, create_job
 from framework.database.connection import get_async_session, get_database
+from framework.job_admission import JobMetadata
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
 

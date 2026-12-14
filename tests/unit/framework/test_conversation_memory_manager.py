@@ -15,11 +15,11 @@ from framework.context.system_context import conversation_summary_event
 from framework.conversations.system_events import SystemEventStore
 from framework.execution.trace_phases import TracePhaseRecorder
 from framework.llm.memory_config import MemoryConfig
-from framework.llm.message_seq import SEQ_KEY
 from framework.llm.reasoning import (
     ReasoningConfig,
     background_reasoning_for_model,
 )
+from framework.model_requests.message_seq import SEQ_KEY
 from framework.models.executable import ExecutionContext
 from framework.services.conversation_service import ConversationService
 

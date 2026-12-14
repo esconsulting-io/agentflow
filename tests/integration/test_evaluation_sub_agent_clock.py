@@ -17,7 +17,7 @@ import pytest
 
 from app import agent_chat_execution
 from app.endpoints.shared import BaseAgentRequest
-from framework.agents import shared_registry
+from framework.agent_catalog import shared_registry
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_database

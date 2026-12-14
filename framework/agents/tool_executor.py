@@ -19,7 +19,7 @@ from framework.agents.hydration_retention import evict_tool_results_for_compacti
 from framework.agents.tool_progress_events import _has_declared_progress, _synthetic_progress_event
 from framework.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY
 from framework.artifacts.result_preview import get_full_tool_result, is_private_artifact_read_result
-from framework.batch.job_store import JobMetadata, create_job, get_status, public_async_job_status
+from framework.batch.job_store import create_job, get_status, public_async_job_status
 from framework.batch.payloads import AsyncJobTarget
 from framework.cancellation import OperationCancelled, await_with_cancellation, cancelled_outcome
 from framework.catalog.agent_relationship_authority_service import (
@@ -93,10 +93,9 @@ from framework.execution_contract import (
     response_part_type_for_kind,
     terminal_outcome_from_metadata,
 )
-from framework.extensions.tool_runtime_policy import require_tool_runtime_enabled
+from framework.installation.tool_runtime_policy import require_tool_runtime_enabled
+from framework.job_admission import JobMetadata, background_display_config
 from framework.live_content import LIVE_STREAM_CONTENT_TYPES
-from framework.llm.message_metadata import TOOL_IMAGE_BLOCKS_KEY
-from framework.llm.message_seq import SEQ_KEY, message_seq
 from framework.llm.model_registry import normalize_supported_model_id
 from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
@@ -109,6 +108,8 @@ from framework.memory.recall import (
     build_archival_recall_items,
     build_archival_recall_metadata,
 )
+from framework.model_requests.message_metadata import TOOL_IMAGE_BLOCKS_KEY
+from framework.model_requests.message_seq import SEQ_KEY, message_seq
 from framework.models.call_overrides import LLMCallOverrides, resolve_sub_agent_tool_overrides
 from framework.models.events import USER_INTERACTION_EVENT_TYPES, USER_INTERACTION_WAIT_TERMINAL_EVENTS
 from framework.models.executable import (
@@ -301,23 +302,6 @@ def _get_call_display_metadata(
         dict[str, Any] | None,
         get_call_display_metadata(tool_args=tool_args, display_metadata=display_metadata),
     )
-
-
-def _background_display_config(display_metadata: dict[str, Any] | None) -> dict[str, str]:
-    if not display_metadata:
-        return {}
-
-    display_config: dict[str, str] = {}
-    fields = (
-        ("display_name", "display_name"),
-        ("icon", "display_icon"),
-        ("icon_color", "display_icon_color"),
-    )
-    for source_key, output_key in fields:
-        value = display_metadata.get(source_key)
-        if isinstance(value, str) and value:
-            display_config[output_key] = value
-    return display_config
 
 
 @contextlib.contextmanager
@@ -1049,7 +1033,7 @@ def _record_background_task(
         "status": result_payload.get("status"),
         "mode": result_payload.get("mode"),
     }
-    task.update(_background_display_config(display_metadata))
+    task.update(background_display_config(display_metadata))
     tasks.append(task)
     context.add_custom_metric("background_tasks", tasks)
 
@@ -2305,7 +2289,7 @@ class ToolExecutor:
             config_payload["tool_runtime"] = runtime_snapshot.to_payload()
         if extra_config:
             config_payload.update(extra_config)
-        config_payload.update(_background_display_config(display_metadata))
+        config_payload.update(background_display_config(display_metadata))
 
         current_principal = get_auth_principal()
         model_policy_overlay = capture_runtime_model_policy_overlay(current_principal)

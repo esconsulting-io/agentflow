@@ -11,9 +11,9 @@ from datetime import datetime, timezone
 from functools import lru_cache
 
 from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.billing.provider_charge_plan import capture_provider_charge_plan
 from framework.database.connection import get_current_tenant
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+from framework.llm.billing.provider_charge_plan import capture_provider_charge_plan
 from framework.llm.embedding_dimensions import (
     EMBEDDING_STORAGE_DIMENSION,
     pad_to_storage_dimension,

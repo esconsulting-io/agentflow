@@ -8,9 +8,9 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from framework.billing import dispatch_admission
 from framework.budget.funder_delivery import deliver_funder_events
 from framework.llm import litellm_service as llm
+from framework.llm.billing import dispatch_admission
 from framework.llm.providers import litellm_transport
 from tests.integration.test_durable_attempt_evidence import record
 from tests.integration.test_funder_recovery import recovery_stack
@@ -20,9 +20,9 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 @pytest.mark.parametrize("operation", ["chat_completion", "responses_api", "embedding"])
 async def test_missing_authority_never_dispatches(monkeypatch, operation):
-    from framework.billing import dispatch_admission
     from framework.budget import funder_admission, funder_runtime
     from framework.context.usage import LLMUsageContext
+    from framework.llm.billing import dispatch_admission
     from tests.component.llm.test_litellm_service_core import _local_charge_plan
     from tests.fixtures.provider_prices import captured_chat_price_snapshot
 

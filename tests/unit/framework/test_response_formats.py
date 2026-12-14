@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from framework.llm.response_formats import (
+from framework.model_requests.response_formats import (
     JsonObjectResponseValidationError,
     JsonSchemaResponseValidationError,
     strict_json_schema,

@@ -20,17 +20,17 @@ import litellm
 import pytest
 import sqlalchemy as sa
 
-from framework.billing import usage_recording
-from framework.billing.attempt_funding import AttemptFundingEvidence
-from framework.billing.provider_dispatch_attempt import arm_provider_dispatch_attempt, record_provider_dispatch_unknown
 from framework.budget import funder_runtime
+from framework.budget.attempt_funding import AttemptFundingEvidence
 from framework.budget.funder_admission import admit_prepared_attempt
 from framework.budget.funder_authority import AuthorityUnavailable
 from framework.budget.funder_delivery import deliver_funder_events, expire_unknown_holds
 from framework.budget.funder_rebuild import rebuild_funder
 from framework.budget.funder_reconciliation import reconcile_funder
+from framework.budget.provider_dispatch_attempt import arm_provider_dispatch_attempt, record_provider_dispatch_unknown
 from framework.budget.user_redis import UserCounter, UserRedisCounter
 from framework.llm import litellm_service as llm
+from framework.llm.billing import usage_recording
 from framework.llm.http_client import close_shared_http_client
 from framework.llm.providers import litellm_transport
 from framework.usage_contracts.attempt_price_snapshot import AttemptPriceRate, AttemptPriceSnapshot
@@ -447,7 +447,7 @@ async def test_unknown_openrouter_charge_settles_from_its_recorded_generation(mo
 
             if provider_total == 0:
                 # If the ledger write fails, the operator sees zero settlements and the estimate survives.
-                from framework.billing import usage_recording
+                from framework.llm.billing import usage_recording
 
                 async def unavailable_outbox(*args, **kwargs):
                     raise RuntimeError("simulated outbox failure")
@@ -487,7 +487,7 @@ async def test_unknown_openrouter_charge_settles_from_its_recorded_generation(mo
                 "provider_receipt",
                 generation_id,
             )
-            from framework.billing.llm_usage_writer import insert_llm_usage_event_in_session
+            from framework.llm.billing.llm_usage_writer import insert_llm_usage_event_in_session
 
             async with sessions() as session:
                 # Apply the real usage writer twice, as a replayed durable outbox delivery does.

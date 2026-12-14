@@ -73,7 +73,7 @@ async def _native_service_io(*, stream_frames=None):
                     credential_version_id="protocol-credential",
                 )
             ),
-            patch("framework.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
+            patch("framework.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
         ):
             yield captured
 

@@ -8,7 +8,7 @@ from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor, _background_child_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-import framework.tools.builtins.attachment_reads  # noqa: F401
+import framework.first_party.builtins.attachment_reads  # noqa: F401
 from framework.tools.registry import tool_registry
 import tools.attachments.view_file  # noqa: F401
 import tools.conversations.message_agent  # noqa: F401

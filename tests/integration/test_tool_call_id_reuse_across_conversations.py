@@ -22,7 +22,7 @@ from app import agent_chat_execution
 from app.endpoints import conversations
 from app.endpoints.conversation_principal import resolve_conversation_principal
 from app.endpoints.shared import BaseAgentRequest
-from framework.agents import shared_registry
+from framework.agent_catalog import shared_registry
 from framework.agents.agent import Agent
 from framework.agents.tool_executor import ToolExecutor
 from framework.batch.job_store import get_status, parse_job_metadata

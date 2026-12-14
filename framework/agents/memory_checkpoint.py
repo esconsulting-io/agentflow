@@ -14,8 +14,8 @@ from framework.context.system_context import conversation_summary_event, named_c
 from framework.file_inputs.attachment_images import (
     render_summarized_images,
 )
-from framework.llm.message_metadata import NATIVE_COMPACTION_KEY
-from framework.llm.message_seq import strip_seq_keys
+from framework.model_requests.message_metadata import NATIVE_COMPACTION_KEY
+from framework.model_requests.message_seq import strip_seq_keys
 
 
 def checkpoint_source_json(messages: list[dict[str, Any]]) -> str:

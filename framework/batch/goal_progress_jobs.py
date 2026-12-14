@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
-from framework.batch.job_store import JobMetadata, create_job
+from framework.batch.job_store import create_job
 from framework.batch.payloads import GoalProgressPayload
 from framework.database.connection import get_current_tenant
 from framework.evals.context import active_eval_environment
@@ -13,6 +13,7 @@ from framework.execution.runtime_budget_snapshot import capture_current_runtime_
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
 from framework.execution.scoped_runtime import capture_current_runtime_model_policy_overlay
 from framework.goals.models import GoalSnapshot
+from framework.job_admission import JobMetadata
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.json_types import JsonObject
 
