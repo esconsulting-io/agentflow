@@ -57,13 +57,7 @@ from framework.database.connection import get_database
 from framework.database.errors import ConstraintViolation
 from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
-from framework.integrations.directory import record_catalog_install
 from framework.logging.enhanced_logger import get_logger
-from framework.mcp.catalog import (
-    McpCatalogManifest,
-    get_mcp_catalog_manifest,
-    list_mcp_catalog_manifests,
-)
 from framework.mcp.client import McpClientError, McpDiscoveryResult
 from framework.mcp.credentials import McpCredentialRecord, McpCredentialSummaryRecord
 from framework.mcp.notifications import McpServiceError
@@ -81,6 +75,12 @@ from framework.mcp_contract import (
     build_agentflow_tool_name,
     credential_scope_for_auth_type,
     index_imported_mcp_tools,
+)
+from framework.provider_catalog.directory import record_catalog_install
+from framework.provider_catalog.mcp_catalog import (
+    McpCatalogManifest,
+    get_mcp_catalog_manifest,
+    list_mcp_catalog_manifests,
 )
 from framework.security.redaction import redact_text
 from framework.services.execution_locks import acquire_locks

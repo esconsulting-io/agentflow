@@ -54,7 +54,7 @@ def _set_memory_learning(monkeypatch, *enabled: bool) -> None:
     """The user's stored ``memoryLearningEnabled``; several values answer successive reads."""
     documents = [user_settings_fixture({"capabilities": {"memoryLearningEnabled": value}}) for value in enabled]
     reads = AsyncMock(side_effect=documents) if len(documents) > 1 else AsyncMock(return_value=documents[0])
-    monkeypatch.setattr(sleep_time.SettingsService, "get_settings", lambda _self, _user_id: reads())
+    monkeypatch.setattr(sleep_time.SettingsReader, "get_settings", lambda _self, _user_id: reads())
 
 
 @contextlib.contextmanager

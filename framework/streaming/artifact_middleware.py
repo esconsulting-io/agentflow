@@ -31,13 +31,10 @@ from typing import Any
 
 from sqlalchemy.exc import SQLAlchemyError
 
+from framework.artifact_authoring import ArtifactAuthoringScope, artifact_authoring_scope
 from framework.artifacts import is_llm_authored_artifact_type
 from framework.artifacts.authored_content import AuthoredArtifactContent, AuthoredArtifactValidationError
-from framework.artifacts.child_drafts import (
-    ArtifactAuthoringScope,
-    artifact_authoring_scope,
-    child_scope_live_payload,
-)
+from framework.artifacts.child_drafts import child_scope_live_payload
 from framework.artifacts.data_views import (
     VIEW_COMPONENTS,
     parse_view_attributes,
@@ -64,6 +61,7 @@ from framework.artifacts.progress import (
     terminal_artifact_state,
 )
 from framework.artifacts.specs import ArtifactContentValidationError, get_content_schema
+from framework.artifacts.writer import ArtifactContentPermissionError, ArtifactPresentationContractError, ArtifactWriter
 from framework.cancellation import OperationCancelled
 from framework.citations.egress import CitationInvocation, expand_citation_arguments
 from framework.citations.handles import CitationHandleContractError
@@ -82,11 +80,6 @@ from framework.domain_errors import ToolDraftGenerationError
 from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
-from framework.services.artifact_service import (
-    ArtifactContentPermissionError,
-    ArtifactPresentationContractError,
-    ArtifactService,
-)
 from framework.streaming.artifact_parsers import (
     INLINE_VISUAL_ARTIFACT_TYPES,
     SELF_CLOSING_TAGS,
@@ -889,19 +882,19 @@ class ArtifactMiddleware:
             presented_ids = list(ids_to_fetch)
             if self.authoring_scope is not None and self.authoring_scope.defer_publication:
                 selected = [
-                    await ArtifactService.select_artifact_for_presentation(art_id, presenter=self.authoring_scope)
+                    await ArtifactWriter.select_artifact_for_presentation(art_id, presenter=self.authoring_scope)
                     for art_id in ids_to_fetch
                 ]
                 results = []
                 for artifact in selected:
-                    if artifact is not None and ArtifactService.is_internal_artifact_type(artifact.artifact_type):
+                    if artifact is not None and ArtifactWriter.is_internal_artifact_type(artifact.artifact_type):
                         artifact = None
                     if artifact is not None:
                         self._select_artifact_publication(artifact)
                     results.append((artifact, False))
             elif self.authoring_scope is not None:
                 presented_ids = [
-                    await ArtifactService.present_artifact(art_id, presenter=self.authoring_scope)
+                    await ArtifactWriter.present_artifact(art_id, presenter=self.authoring_scope)
                     for art_id in ids_to_fetch
                 ]
                 results = await bounded_gather(*(self._get_reusable_artifact(art_id) for art_id in presented_ids))
@@ -1971,7 +1964,7 @@ class ArtifactMiddleware:
         if not self.artifact_execution_marked:
             try:
                 self._assert_stream_status_transition("executing")
-                await ArtifactService.update_artifact_state(
+                await ArtifactWriter.update_artifact_state(
                     artifact_id=self.active_artifact_id,
                     state={"stream_status": "executing"},
                 )
@@ -2084,7 +2077,7 @@ class ArtifactMiddleware:
         content: dict[str, Any],
     ) -> None:
         try:
-            await ArtifactService.update_artifact_content(
+            await ArtifactWriter.update_artifact_content(
                 artifact_id=artifact_id,
                 content=content,
                 updated_by_part_id=self.message_id,
@@ -2182,7 +2175,7 @@ class ArtifactMiddleware:
             if not self.artifact_execution_marked:
                 self._assert_stream_status_transition("executing")
                 self.artifact_execution_marked = True
-            await ArtifactService.update_artifact_state(
+            await ArtifactWriter.update_artifact_state(
                 artifact_id=self.active_artifact_id,
                 state=state_update,
             )
@@ -2251,7 +2244,7 @@ class ArtifactMiddleware:
             state_update.update(extra_state)
 
         try:
-            await ArtifactService.update_artifact_state(
+            await ArtifactWriter.update_artifact_state(
                 artifact_id=artifact_id,
                 state=state_update,
             )
@@ -2317,7 +2310,7 @@ class ArtifactMiddleware:
         if not partial_content:
             return
         try:
-            await ArtifactService.update_artifact_content(
+            await ArtifactWriter.update_artifact_content(
                 artifact_id=artifact_id,
                 content=partial_content,
                 updated_by_part_id=self.message_id,
@@ -2347,7 +2340,7 @@ class ArtifactMiddleware:
 
         terminal_stream_status = self._validate_stream_status_transition("complete")
         terminal_state = self._terminal_artifact_state(artifact_type, "complete")
-        artifact = await ArtifactService.update_artifact_content_state_with_context(
+        artifact = await ArtifactWriter.update_artifact_content_state_with_context(
             artifact_id=artifact_id,
             content=content,
             state=terminal_state,
@@ -2442,7 +2435,7 @@ class ArtifactMiddleware:
         boundaries. A presented reference must stay scoped to the conversation
         whose assistant response is currently being persisted.
         """
-        artifact = await ArtifactService.get_artifact(artifact_id)
+        artifact = await ArtifactWriter.get_artifact(artifact_id)
         if artifact is None:
             return None, True
         if artifact.conversation_id != self.conversation_id:
@@ -2452,7 +2445,7 @@ class ArtifactMiddleware:
                 data={"artifact_id": artifact_id, "conversation_id": self.conversation_id},
             )
             return None, False
-        if ArtifactService.is_internal_artifact_type(artifact.artifact_type):
+        if ArtifactWriter.is_internal_artifact_type(artifact.artifact_type):
             logger.warning(
                 f"Artifact {artifact_id} is internal and cannot be reused from stream output",
                 event="artifact.reuse.internal_type",
@@ -2507,7 +2500,7 @@ class ArtifactMiddleware:
             initial_state.update(self._artifact_progress_state(artifact_default, 0))
 
         try:
-            artifact = await ArtifactService.create_artifact(
+            artifact = await ArtifactWriter.create_artifact(
                 conversation_id=self.conversation_id,
                 artifact_type=artifact_type,
                 content={},
@@ -2573,7 +2566,7 @@ class ArtifactMiddleware:
             terminal_state = self._terminal_artifact_state(artifact_type, "complete")
             if isinstance(cache_id, str) and cache_id:
                 terminal_state["source_cache_id"] = cache_id
-            artifact = await ArtifactService.update_artifact_content_state_with_context(
+            artifact = await ArtifactWriter.update_artifact_content_state_with_context(
                 artifact_id=artifact_id,
                 content=content,
                 state=terminal_state,
@@ -2638,7 +2631,7 @@ class ArtifactMiddleware:
         write_context = not (isinstance(cache_id, str) and cache_id)
 
         # Create new artifact
-        artifact = await ArtifactService.create_artifact_with_context(
+        artifact = await ArtifactWriter.create_artifact_with_context(
             conversation_id=self.conversation_id,
             artifact_type=self.tag_type,
             content=content,

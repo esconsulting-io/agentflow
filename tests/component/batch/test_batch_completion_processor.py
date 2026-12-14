@@ -11,7 +11,7 @@ from framework.batch import job_store, processor as processor_module
 from framework.batch.processor import process_batch_job, process_kb_ingest_job, process_tool_job
 from framework.budget.providers import tenant_budget_context
 from framework.context.tool_context import get_auth_principal
-from framework.job_control.job_claim import BatchJobClaimLost, BatchJobOwnership
+from framework.database.job_control.job_claim import BatchJobClaimLost, BatchJobOwnership
 from framework.llm.task_executor import OperationConfig
 from framework.models.executable import Event, EventType
 from framework.plugins.budget_context import budget_context_scope, get_current_budget_context

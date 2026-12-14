@@ -13,16 +13,16 @@ from framework.artifacts.action_metadata import (
 from framework.artifacts.action_specs import ArtifactToolActionConfig
 from framework.artifacts.json_contract import canonical_json_hash, json_values_equal
 from framework.artifacts.specs import get_artifact_tool_action_config
+from framework.artifacts.writer import ArtifactWriter
 from framework.context.tool_context import get_auth_principal, get_knowledge_base_scope
 from framework.database.base import ArtifactData, ConversationMarkerData
 from framework.exceptions import ToolError
-from framework.execution.request_preparation import load_run_memory_capabilities
 from framework.execution.runtime_context import RuntimeContext, ToolRuntimeContext
 from framework.execution.tool_runtime import build_tool_runtime_context
 from framework.memory_policy import MEMORY_TOOL_NAMES
 from framework.models.executable import USER_INTERACTION_EVENT_TYPES, EventMetadata, EventType
 from framework.security.redaction import redact_text
-from framework.services.artifact_service import ArtifactService
+from framework.settings.run_preferences import load_run_memory_capabilities
 from framework.tool_auth import require_tool_runtime_policy
 from framework.tools.argument_locks import apply_locked_arguments, configured_locked_arguments
 from framework.tools.registry import tool_registry
@@ -202,7 +202,7 @@ async def claim_artifact_tool_action(
             lease_timeout_seconds=config.lease_timeout_seconds,
         ):
             raise ArtifactToolActionConflictError("This artifact action is already in progress.")
-        stale_artifact, _previous, updated = await ArtifactService.update_artifact_state_if_matches(
+        stale_artifact, _previous, updated = await ArtifactWriter.update_artifact_state_if_matches(
             artifact.id,
             {
                 config.in_progress_state: False,
@@ -228,7 +228,7 @@ async def claim_artifact_tool_action(
         _raise_for_terminal_action_state(latest_state, config)
         raise ArtifactToolActionConflictError("The artifact action lease changed while its stale claim was resolved.")
 
-    claimed_artifact, _previous, claimed = await ArtifactService.update_artifact_state_if_matches(
+    claimed_artifact, _previous, claimed = await ArtifactWriter.update_artifact_state_if_matches(
         artifact.id,
         {
             **_claimed_action_lifecycle_state(config),
@@ -258,7 +258,7 @@ async def release_artifact_tool_action_claim(
     expected_content: dict[str, Any],
 ) -> None:
     """Release a claim after a failure known to precede the tool callable."""
-    updated, _previous, matched = await ArtifactService.update_artifact_state_if_matches(
+    updated, _previous, matched = await ArtifactWriter.update_artifact_state_if_matches(
         artifact_id,
         {
             config.in_progress_state: False,
@@ -284,7 +284,7 @@ async def renew_artifact_tool_action_lease(
 ) -> ArtifactData:
     """Renew the durable lease immediately before one declared tool invocation."""
     expected_state = _claimed_expected_state(config)
-    updated, _previous, matched = await ArtifactService.update_artifact_state_if_matches(
+    updated, _previous, matched = await ArtifactWriter.update_artifact_state_if_matches(
         artifact.id,
         {config.in_progress_at_state: datetime.now(timezone.utc).isoformat()},
         expected_state,
@@ -310,7 +310,7 @@ async def mark_artifact_tool_action_outcome_unknown(
         result_state = {}
     _validate_result_state(config, result_state)
     expected_state = _claimed_expected_state(config)
-    updated, _previous, matched = await ArtifactService.update_artifact_state_if_matches(
+    updated, _previous, matched = await ArtifactWriter.update_artifact_state_if_matches(
         artifact_id,
         {
             config.in_progress_state: False,
@@ -361,7 +361,7 @@ async def complete_artifact_tool_action(
         matched,
         action_events,
         review_marker,
-    ) = await ArtifactService.update_artifact_state_and_record_action_events_if_matches_with_events(
+    ) = await ArtifactWriter.update_artifact_state_and_record_action_events_if_matches_with_events(
         artifact_id,
         state,
         expected_state,
@@ -407,7 +407,7 @@ async def discard_artifact_tool_action(
         matched,
         action_events,
         review_marker,
-    ) = await ArtifactService.update_artifact_state_and_record_action_events_if_matches_with_events(
+    ) = await ArtifactWriter.update_artifact_state_and_record_action_events_if_matches_with_events(
         artifact.id,
         {
             config.discarded_state: True,

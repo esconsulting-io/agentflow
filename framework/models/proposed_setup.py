@@ -7,8 +7,8 @@ from uuid import NAMESPACE_URL, uuid5
 
 from pydantic import BaseModel, ConfigDict, Field, StrictStr
 
-from framework.artifacts.json_contract import sorted_json_sha256
 from framework.skills.draft import SkillDraftContent
+from framework.utils.canonical_json import sorted_json_sha256
 from framework.utils.json_types import JsonObject
 
 

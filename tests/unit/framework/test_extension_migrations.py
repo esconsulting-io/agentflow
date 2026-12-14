@@ -7,6 +7,7 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
+from framework.bootstrap import readiness
 from framework.database import connection as connection_module
 from framework.database.migration_plan import _build_migration_plan
 from framework.extensions import AgentFlowExtension, ExtensionMigrationSet
@@ -296,14 +297,14 @@ async def test_readiness_checks_all_lineages_in_one_query(
         rows.append(SimpleNamespace(target_index=1, version_num="customer_0001"))
     session = _ReadinessSession(rows)
     database = SimpleNamespace(async_session_factory=lambda: session)
-    monkeypatch.setattr(connection_module, "build_migration_plan", lambda: plan)
+    monkeypatch.setattr(readiness, "build_migration_plan", lambda: plan)
 
     async def get_database():
         return database
 
     monkeypatch.setattr(connection_module, "get_database", get_database)
 
-    assert await connection_module.check_migrations_current() is expected
+    assert await readiness.check_migrations_current() is expected
     assert len(session.statements) == 1
     assert f'"{schema}"."alembic_version"' in session.statements[0]
 
@@ -328,11 +329,11 @@ async def test_readiness_accepts_newer_unknown_head_but_rejects_known_old_head(
     )
     session = _ReadinessSession([SimpleNamespace(target_index=0, version_num=applied_head)])
     database = SimpleNamespace(async_session_factory=lambda: session)
-    monkeypatch.setattr(connection_module, "build_migration_plan", lambda: plan)
+    monkeypatch.setattr(readiness, "build_migration_plan", lambda: plan)
 
     async def get_database():
         return database
 
     monkeypatch.setattr(connection_module, "get_database", get_database)
 
-    assert await connection_module.check_migrations_current() is expected
+    assert await readiness.check_migrations_current() is expected

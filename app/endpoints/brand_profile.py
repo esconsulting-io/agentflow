@@ -21,15 +21,15 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from framework.content_sources.first_party import BRAND_MODULE, first_party_enabled
 from framework.error_codes import ErrorCode
 from framework.first_party.brand import BrandUnavailableError
-from framework.logging.enhanced_logger import get_logger
-from framework.security.redaction import exception_log_data
-from framework.security.url_safety import UnsafeUrlError
-from framework.services.brand_profile_service import (
+from framework.first_party.brand.brand_profile_service import (
     get_brand_profile,
     regenerate_brand_profile_from_website,
     reset_brand_profile,
     update_brand_profile,
 )
+from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import exception_log_data
+from framework.security.url_safety import UnsafeUrlError
 
 logger = get_logger()
 

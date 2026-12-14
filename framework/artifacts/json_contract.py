@@ -30,7 +30,6 @@ modes.
 from __future__ import annotations
 
 import hashlib
-import json
 from typing import Any
 
 from framework.utils import canonical_json
@@ -56,18 +55,8 @@ def canonical_json_hash(value: Any, *, coerce_unserializable: bool = False) -> s
     return hashlib.sha256(canonical_json_bytes(value, coerce_unserializable=coerce_unserializable)).hexdigest()
 
 
-def sorted_json_sha256(value: Any) -> str:
-    """SHA-256 hex digest of ``json.dumps(value, sort_keys=True, separators=(",", ":"))``.
-
-    Unlike ``canonical_json_hash`` it escapes non-ASCII text and accepts NaN, so it is not interchangeable with it:
-    digests already stored (evaluation fingerprints, lab comparison receipts) were computed this way.
-    """
-    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
-
 __all__ = [
     "canonical_json_bytes",
     "canonical_json_hash",
     "json_values_equal",
-    "sorted_json_sha256",
 ]

@@ -852,7 +852,7 @@ def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]
     monkeypatch.setattr("app.agent_chat_execution.init_authenticated_request", init_authenticated_request)
     monkeypatch.setattr(execution_endpoints, "resolve_or_create_conversation", resolve_or_create_conversation)
     monkeypatch.setattr(chat_preparation_endpoints, "fetch_user_profile", _fake_fetch_user_profile)
-    monkeypatch.setattr("framework.execution.request_preparation.load_prompt_configs", _fake_load_prompt_configs)
+    monkeypatch.setattr("framework.agents.prompt_composition.load_prompt_configs", _fake_load_prompt_configs)
     monkeypatch.setattr(
         chat_preparation_endpoints, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks
     )

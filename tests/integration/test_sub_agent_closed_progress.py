@@ -11,6 +11,7 @@ import sqlalchemy as sa
 
 from framework.batch.job_store import get_status
 from framework.database.connection import get_async_session, get_database
+from framework.database.job_control.job_identity import sub_agent_async_job_id
 from framework.database.migration_models import (
     Agent,
     AgentSubagents,
@@ -21,7 +22,6 @@ from framework.database.migration_models import (
 )
 from framework.exceptions import ToolError
 from framework.execution.runtime_partition import bound_scope_partition
-from framework.job_control.job_identity import sub_agent_async_job_id
 from framework.models.agent_models import AgentConfig
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService

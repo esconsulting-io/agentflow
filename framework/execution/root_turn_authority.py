@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import Iterator
 from contextlib import contextmanager
 
-from framework.job_control.root_turn_authority import RootTurnLease, _current_root_turn, current_root_turn
+from framework.database.job_control.root_turn_authority import RootTurnLease, _current_root_turn, current_root_turn
 
 
 @contextmanager

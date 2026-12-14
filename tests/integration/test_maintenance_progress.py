@@ -1198,7 +1198,7 @@ async def test_failure_after_prepare_but_before_provider_dispatch_releases_claim
     captured = []
     _runtime(monkeypatch, captured)
     monkeypatch.setattr(
-        sleep_time.SettingsService, "get_settings", AsyncMock(side_effect=RuntimeError("settings unavailable"))
+        sleep_time.SettingsReader, "get_settings", AsyncMock(side_effect=RuntimeError("settings unavailable"))
     )
 
     sleep_time.schedule_memory_creation(identity, user, processing_tenant)
@@ -1505,7 +1505,7 @@ async def test_rejected_model_response_is_retried_after_backoff_and_then_complet
     _no_archival_candidates(monkeypatch)
     if rejected_outcome == "skipped_oversize":
         # Fill the user core scope close to its token budget, so the review's one extra core row exceeds it.
-        from framework.memory.core_budget import CORE_MEMORY_SCOPE_MAX_TOKENS, core_memory_scope_tokens
+        from framework.core_memory_budget import CORE_MEMORY_SCOPE_MAX_TOKENS, core_memory_scope_tokens
 
         filler = [f"{index}" + " cat" * 990 for index in range(5)]
         review_row = json.loads(first_response)["operations"][0]["content"]

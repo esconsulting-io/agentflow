@@ -1,6 +1,5 @@
 """Migration evidence for single databases and installations with a tenant fleet."""
 
-import asyncio
 from collections.abc import Mapping
 from typing import Any
 
@@ -10,12 +9,10 @@ from sqlalchemy.exc import ProgrammingError
 from config import environment as envvars
 from config.settings import production_like_environment
 from framework.database.errors import TenantSchemaNotReady
+from framework.database.lineage import lineage_query
 from framework.database.migration_plan import MigrationPlan, build_migration_plan
 from framework.database.tenant_catalog import CATALOG_QUERY, TenantCatalogError, read_catalog
-from framework.extensions.lineage import lineage_query
-from framework.extensions.tenant_discovery import TENANT_DISCOVERY_PROVIDER_ENV
 from framework.logging.enhanced_logger import get_logger
-from framework.tenant_discovery import TENANT_LIST_ENV_VARS, excluded_tenant_database_names, resolve_business_tenants
 from framework.utils.db_session import session_scope
 
 logger = get_logger()
@@ -26,7 +23,12 @@ def uses_fleet_readiness() -> bool:
     return not envvars.TENANT.get("").strip() and (
         any(
             envvars.read_env(key)
-            for key in (*TENANT_LIST_ENV_VARS, "DB_HEALTHCHECK_DATABASE", TENANT_DISCOVERY_PROVIDER_ENV)
+            for key in (
+                envvars.TENANT_NAMES.name,
+                envvars.TENANT_DATABASES.name,
+                envvars.DB_HEALTHCHECK_DATABASE.name,
+                envvars.AGENTFLOW_TENANT_DISCOVERY_PROVIDER.name,
+            )
         )
         or production_like_environment()
     )
@@ -56,28 +58,26 @@ async def database_migrations_current(session: Any, plan: MigrationPlan) -> bool
     return current_lineages(plan, applied)
 
 
-async def fleet_migrations_current(session: Any, plan: MigrationPlan, env: dict[str, str]) -> bool:
-    """One cluster-catalog read, including missing databases named by an explicit roster."""
-    explicit = any(env.get(key, "").strip() for key in (*TENANT_LIST_ENV_VARS, TENANT_DISCOVERY_PROVIDER_ENV))
-    roster = await asyncio.to_thread(resolve_business_tenants, env) if explicit else []
+async def fleet_lineages_current(
+    session: Any, plan: MigrationPlan, roster: list[str] | None, excluded: set[str]
+) -> bool:
+    """Check membership and migration heads in one catalog read. None selects the whole fleet."""
+    explicit = roster is not None
     rows = (
         await session.execute(
             # allow[QRY-5/formatted-sql:module-constant]: literal CATALOG_QUERY constant; datname binds
             sa.text(CATALOG_QUERY + " AND (NOT :explicit OR d.datname=ANY(CAST(:roster AS text[])))"),
-            {"explicit": explicit, "roster": roster},
+            {"explicit": explicit, "roster": roster or []},
         )
     ).all()
     if not explicit:
-        # Reuse exactly the workload discovery exclusions, including the readiness database.
-
-        excluded = excluded_tenant_database_names(env) | {env.get("DB_HEALTHCHECK_DATABASE", "").strip().lower()}
         rows = [(name, config, comment) for name, config, comment in rows if name not in excluded]
     try:
         members = [read_catalog(name, settings, comment).membership for name, settings, comment in rows]
     except TenantCatalogError:
         return False
     present = {member.tenant for member in members if member is not None}
-    if not present or (explicit and set(roster) != present):
+    if not present or (roster is not None and set(roster) != present):
         return False
     return all(current_lineages(plan, member.heads) for member in members if member is not None)
 

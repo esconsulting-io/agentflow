@@ -26,12 +26,6 @@ from config.settings import settings
 import framework.database as database
 from framework.database.admission_retry import acquire_with_retry
 from framework.database.base import DatabaseConfig, db_pgbouncer_mode_enabled
-from framework.database.migration_plan import ExtensionMigrationError, build_migration_plan
-from framework.database.schema_readiness import (
-    database_migrations_current,
-    fleet_migrations_current,
-    uses_fleet_readiness,
-)
 from framework.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
 from framework.database_endpoint import DatabaseEndpoint, validate_tenant_name
 from framework.identity.principal import current_auth_principal
@@ -500,7 +494,7 @@ async def health_check_database() -> bool:
         return False
 
 
-async def _readiness_database() -> database.PostgreSQLDatabase:
+async def get_readiness_database() -> database.PostgreSQLDatabase:
     try:
         return await get_database()
     except RuntimeError as exc:
@@ -514,40 +508,6 @@ async def _readiness_database() -> database.PostgreSQLDatabase:
         return await _healthcheck_database()
 
 
-async def check_migrations_current() -> bool:
-    """Return whether the database satisfies every migration required by this code.
-
-    A revision known to this checkout but different from its head is behind or
-    divergent and is not ready. An unknown applied revision is a newer head
-    produced by a later deployment; accepting it keeps the previous task
-    revision available for ECS rolling-deployment rollback. Compatible
-    migrations must therefore remain backward-compatible with the immediately
-    previous application revision.
-    """
-    try:
-        plan = build_migration_plan()
-
-        db = await _readiness_database()
-        async with db.async_session_factory() as session:
-            if uses_fleet_readiness():
-                return await fleet_migrations_current(session, plan, dict(envvars.process_environment()))
-            return await database_migrations_current(session, plan)
-    except ExtensionMigrationError as exc:
-        logger.error(
-            "Migration readiness configuration is invalid",
-            event="database.migration_readiness.config_invalid",
-            data=exception_log_data(exc),
-        )
-        return False
-    except DATABASE_CONNECTIVITY_ERRORS as exc:
-        logger.warning(
-            "Migration readiness check failed",
-            event="database.migration_readiness.failed",
-            data=exception_log_data(exc),
-        )
-        return False
-
-
 # Export the main functions
 __all__ = [
     "DATABASE_CONNECTIVITY_ERRORS",
@@ -555,7 +515,7 @@ __all__ = [
     "get_async_session",
     "close_database",
     "health_check_database",
-    "check_migrations_current",
+    "get_readiness_database",
     "parse_database_url",
     "create_database_instance",
     "set_current_tenant",

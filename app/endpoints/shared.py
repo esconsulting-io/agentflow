@@ -48,6 +48,7 @@ from framework.agent_request_options import (
 from framework.agents import shared_registry as agent_registry_provider
 from framework.agents.access import agent_is_accessible
 from framework.agents.agent import Agent
+from framework.agents.conversation_records import count_rendered_conversations
 from framework.agents.runtime_cache_invalidation import invalidate_runtime_caches_after_commit
 from framework.agents.sub_agent import SubAgent
 from framework.artifacts.custom_renderer import CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY, CustomArtifactAuthoringContext
@@ -79,7 +80,6 @@ from framework.llm.reasoning import (
 )
 from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger
-from framework.memory.conversation_records import count_rendered_conversations
 from framework.memory.recall import (
     MemoryRecallMatch,
     build_archival_memory_block,

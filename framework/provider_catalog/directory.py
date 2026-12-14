@@ -8,9 +8,9 @@ from typing import Literal, cast
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.mcp.catalog import list_mcp_catalog_manifests
 from framework.mcp_contract import McpServerRecord
 from framework.provider_catalog.integrations import CONNECTION_PROVIDERS
+from framework.provider_catalog.mcp_catalog import list_mcp_catalog_manifests
 from framework.ui_icon_contract import UI_ICON_KEYS
 
 IntegrationFamily = Literal["connection", "mcp"]

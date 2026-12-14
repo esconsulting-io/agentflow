@@ -34,7 +34,7 @@ from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRate
 from framework.budget.providers import tenant_budget_context
 from framework.context.tool_context import current_auth_principal
 from framework.database.connection import tenant_context
-from framework.job_control import job_claim, job_recovery
+from framework.database.job_control import job_claim, job_recovery
 from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 from framework.utils.principal_ref import PrincipalRef
 from tests.fixtures.batch_jobs import make_batch_job_ownership, make_provider_poll_ownership

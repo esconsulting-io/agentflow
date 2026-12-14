@@ -120,7 +120,7 @@ def test_runtime_brand_assets_are_noop_without_authenticated_scope_path():
 
 
 async def test_render_and_persist_brand_skill_marks_catalog_row_as_system(monkeypatch):
-    from framework.services import brand_profile_service
+    from framework.first_party.brand import brand_profile_service
 
     class _FakeDb:
         def __init__(self) -> None:
@@ -150,7 +150,7 @@ async def test_render_and_persist_brand_skill_marks_catalog_row_as_system(monkey
         brand_profile_service, "get_persisted_brand_profile", AsyncMock(return_value={"company_name": "Acme"})
     )
     monkeypatch.setattr(
-        "framework.services.brand_profile_service.get_persisted_brand_assets",
+        "framework.first_party.brand.brand_profile_service.get_persisted_brand_assets",
         AsyncMock(return_value={"logo_url": "https://example.com/logo.png"}),
     )
     monkeypatch.setattr(
@@ -161,7 +161,7 @@ async def test_render_and_persist_brand_skill_marks_catalog_row_as_system(monkey
     monkeypatch.setattr(brand_profile_service, "get_database", AsyncMock(return_value=fake_db))
     monkeypatch.setattr(brand_profile_service, "get_current_tenant", lambda: "tenant-a")
     monkeypatch.setattr(
-        "framework.services.brand_profile_service.invalidate_tenant_prompt_block_cache", invalidate_cache
+        "framework.first_party.brand.brand_profile_service.invalidate_tenant_prompt_block_cache", invalidate_cache
     )
 
     await brand_profile_service.render_and_persist_brand_skill()
@@ -185,7 +185,7 @@ async def test_render_and_persist_brand_skill_marks_catalog_row_as_system(monkey
 
 
 async def test_render_and_persist_brand_skill_invalidates_cache_when_render_fails(monkeypatch):
-    from framework.services import brand_profile_service
+    from framework.first_party.brand import brand_profile_service
 
     brand_default = SimpleNamespace(name="brand", is_templated=True)
     invalidate_cache = Mock()
@@ -195,7 +195,7 @@ async def test_render_and_persist_brand_skill_invalidates_cache_when_render_fail
     monkeypatch.setattr(brand_profile_service, "get_persisted_brand_profile", AsyncMock(side_effect=render_error))
     monkeypatch.setattr(brand_profile_service, "get_current_tenant", lambda: "tenant-a")
     monkeypatch.setattr(
-        "framework.services.brand_profile_service.invalidate_tenant_prompt_block_cache", invalidate_cache
+        "framework.first_party.brand.brand_profile_service.invalidate_tenant_prompt_block_cache", invalidate_cache
     )
 
     with pytest.raises(RuntimeError, match="render failed"):
@@ -206,7 +206,7 @@ async def test_render_and_persist_brand_skill_invalidates_cache_when_render_fail
 
 async def test_disabled_brand_skips_managed_guidance_and_queued_autofill(monkeypatch):
     from config import settings
-    from framework.services import brand_profile_service as profile, tenant_config_service as assets
+    from framework.first_party.brand import assets, brand_profile_service as profile
 
     monkeypatch.setattr(settings.settings, "AGENTFLOW_FIRST_PARTY_MODULES", ())
     monkeypatch.setattr(settings.settings, "AGENTFLOW_EXTENSION_MODULES", ())
@@ -219,7 +219,7 @@ async def test_disabled_brand_skips_managed_guidance_and_queued_autofill(monkeyp
 
 async def test_enabled_missing_brand_extra_refuses_manual_write_before_database(monkeypatch):
     from framework.first_party import brand
-    from framework.services import brand_profile_service as profile, tenant_config_service as assets
+    from framework.first_party.brand import assets, brand_profile_service as profile
 
     monkeypatch.setattr(brand, "find_spec", lambda _name: None)
     with patch.object(profile, "get_database", new_callable=AsyncMock) as database:
@@ -234,8 +234,7 @@ def test_static_brand_override_is_not_managed_but_template_requires_brand(monkey
     from dataclasses import replace
 
     from config import settings
-    from framework.first_party.brand import BrandUnavailableError
-    from framework.services import brand_profile_service as profile
+    from framework.first_party.brand import BrandUnavailableError, brand_profile_service as profile
 
     template = next(default for default in profile.load_skill_defaults() if default.name == "brand")
     monkeypatch.setattr(settings.settings, "AGENTFLOW_FIRST_PARTY_MODULES", ())

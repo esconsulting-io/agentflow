@@ -18,12 +18,12 @@ from app.endpoints import (
 from app.endpoints.shared import set_agent_registry
 from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE, get_current_principal, get_current_user
 from framework import conversation_part_store
+from framework.agents import prompt_composition
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.context.entity_resolvers import ContextRefResolution, ResolvedMention
 from framework.database.base import ConversationData, ConversationOriginType, ConversationPartData
-from framework.execution import request_preparation as request_preparation_module
 from framework.execution.recording import ExecutionService
 from framework.execution.request_lock import RequestLockUnavailable
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
@@ -37,6 +37,7 @@ from framework.memory_policy import MemoryPolicy
 from framework.models.executable import Event, ExecutionContext, ExecutionMetrics
 from framework.resource_catalog import RuntimeResourceCatalog
 from framework.services.prompt_config_service import PromptConfigReadTimeout
+from framework.settings import run_preferences
 from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.nonpersistent_agent import nonpersistent_agent_admission
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -186,9 +187,6 @@ def test_registry(app_dependency_overrides, monkeypatch):
         async def get_settings(self, user_id: str):  # noqa: ARG002
             return user_settings_fixture()
 
-    async def _mock_get_settings_service():
-        return _MockSettingsService()
-
     async def _mock_reserve_conversation_part_seq_block(_conversation_id: str, block_size: int | None = None):
         _ = block_size
         return 0
@@ -232,10 +230,9 @@ def test_registry(app_dependency_overrides, monkeypatch):
     async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
         return None
 
-    monkeypatch.setattr(request_preparation_module, "get_settings_service", _mock_get_settings_service)
+    monkeypatch.setattr(run_preferences, "SettingsReader", _MockSettingsService)
     monkeypatch.setattr("framework.tools.run_tool_catalog.ToolService.list_tools_by_names", AsyncMock(return_value=[]))
-    monkeypatch.setattr(request_preparation_module, "load_prompt_configs", _mock_load_prompt_configs)
-    monkeypatch.setattr("framework.execution.request_preparation.load_prompt_configs", _mock_load_prompt_configs)
+    monkeypatch.setattr(prompt_composition, "load_prompt_configs", _mock_load_prompt_configs)
     monkeypatch.setattr(chat_preparation_endpoints, "fetch_user_profile", _mock_fetch_user_profile)
     monkeypatch.setattr(
         chat_preparation_endpoints, "build_registered_prompt_blocks", _mock_build_registered_prompt_blocks
@@ -1703,10 +1700,7 @@ async def test_subagent_run_direct_skips_main_reasoning_default_and_forwards_ove
         async def get_settings(self, user_id: str):  # noqa: ARG002
             return user_settings_fixture()
 
-    async def _mock_get_settings_service():
-        return _MockSettingsService()
-
-    monkeypatch.setattr(request_preparation_module, "get_settings_service", _mock_get_settings_service)
+    monkeypatch.setattr(run_preferences, "SettingsReader", _MockSettingsService)
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
     monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)

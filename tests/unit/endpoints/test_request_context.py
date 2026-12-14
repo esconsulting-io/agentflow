@@ -12,7 +12,7 @@ from app.endpoints.request_context import set_request_tool_context
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.context.tool_context import clear_context, get_auth_principal, get_bearer_token, get_is_tenant_admin
 from framework.database import connection
-from framework.services import settings_service, tenant_config_service
+from framework.settings import reader, tenant_config_store
 from framework.utils.principal_ref import PrincipalRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -161,10 +161,10 @@ async def test_chat_reuses_settings_checkout_for_verified_profile(
 
     get_db = AsyncMock(return_value=Database())
     monkeypatch.setattr(connection, "get_database", get_db)
-    monkeypatch.setattr(settings_service, "get_database", get_db)
-    monkeypatch.setattr(tenant_config_service, "get_database", get_db)
+    monkeypatch.setattr(reader, "get_database", get_db)
+    monkeypatch.setattr(tenant_config_store, "get_database", get_db)
     monkeypatch.setattr(connection, "get_current_tenant", lambda: principal.tenant_name)
-    monkeypatch.setattr(settings_service.extension_registry, "uses_tenant_chat_settings", lambda: shared_settings)
+    monkeypatch.setattr(reader.extension_registry, "uses_tenant_chat_settings", lambda: shared_settings)
     agent = SimpleNamespace(config=SimpleNamespace(available=True), name="MainAgent")
     agent.with_runtime_tool_catalog = AsyncMock(return_value=agent)
     monkeypatch.setattr(execution, "get_agent_by_id", AsyncMock(return_value=agent))
@@ -174,7 +174,7 @@ async def test_chat_reuses_settings_checkout_for_verified_profile(
         current_user=principal, credentials=None, agent_id="main-agent-id"
     )
 
-    assert settings == settings_service.DEFAULT_SETTINGS
+    assert settings == reader.DEFAULT_SETTINGS
     expected_statement_fragments = (
         ("FROM tenant_config", "FROM user_settings", "INSERT INTO principal_display_profiles")
         if shared_settings

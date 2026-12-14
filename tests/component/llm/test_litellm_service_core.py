@@ -2689,8 +2689,9 @@ async def test_inherited_root_cannot_dispatch_after_waiting_for_provider_admissi
     service, api, stream, authority_end, fake_tenant_llm
 ):
     """A copied producer cannot start paid work after its original owner ends while admission waits."""
+    from framework.database.job_control.root_turn_authority import RootTurnAuthority, RootTurnLease
     from framework.execution.root_turn_authority import bind_root_turn
-    from framework.job_control.root_turn_authority import RootTurnAuthority, RootTurnAuthorityLost, RootTurnLease
+    from framework.execution_contract import RootTurnAuthorityLost
 
     admitted, release = asyncio.Event(), asyncio.Event()
     lease = RootTurnLease(RootTurnAuthority("conv-owner", uuid4(), 1, "owner-attempt", "tenant"), time.monotonic() + 60)

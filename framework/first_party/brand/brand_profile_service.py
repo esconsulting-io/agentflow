@@ -59,7 +59,7 @@ BRAND_SKILL_NAME = "brand"
 
 # All managed fields on brand_profile. Used by update + reset to enumerate
 # columns, by GET to project a stable shape regardless of NULL columns, and
-# by tenant_config_service to decide whether website autofill still has
+# by framework.first_party.brand.assets to decide whether website autofill still has
 # anything useful to fill.
 
 _JSONB_DEFAULTS: dict[str, Any] = {
@@ -237,7 +237,7 @@ async def reset_brand_profile(*, updated_by: str | None) -> JsonObject:
 
     Restores the placeholder body and the template-default reference
     files. Tenant-level brand-asset URLs in ``tenant_config`` are NOT
-    touched — they're a separate concern owned by ``tenant_config_service``.
+    touched — they're a separate concern owned by ``framework.first_party.brand.assets``.
     """
     validate_brand_rendering()
     set_clauses: list[str] = []

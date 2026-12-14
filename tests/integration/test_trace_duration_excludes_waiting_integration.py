@@ -41,10 +41,13 @@ from framework.batch.job_store import JobMetadata, create_job, mark_processing, 
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_current_tenant, get_database, set_current_tenant
 from framework.database.conversation_part_read_store import ConversationPartReadStore
+from framework.database.job_control.job_identity import TOOL_ASYNC_JOB_ID_PREFIX, async_job_id
 from framework.execution.recording import ExecutionService
-from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
-from framework.job_control.job_identity import TOOL_ASYNC_JOB_ID_PREFIX, async_job_id
-from framework.job_control.root_turn_authority import RootTurnAuthorityLost
+from framework.execution_contract import (
+    RootTurnAuthorityLost,
+    build_execution_part_id,
+    build_execution_response_part_id,
+)
 from framework.models.approval_models import ApprovalStatus
 from framework.models.executable import EventType
 from framework.services import executable_approval

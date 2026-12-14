@@ -3,15 +3,16 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from framework.artifacts.type_names import APPROVAL_ARTIFACT_TYPE
+from framework.artifacts.writer import ArtifactPresentationContractError
 from framework.database.base import ArtifactData
-from framework.services.artifact_service import ArtifactPresentationContractError, ArtifactService
+from framework.services.artifact_service import ArtifactService
 
 pytestmark = [pytest.mark.asyncio]
 
 
 @pytest.fixture(autouse=True)
 def use_artifact_read_double(monkeypatch):
-    monkeypatch.setattr("framework.services.artifact_service.ArtifactReadStore", lambda db: db)
+    monkeypatch.setattr("framework.artifacts.writer.ArtifactReadStore", lambda db: db)
 
 
 def _artifact(artifact_id: str, artifact_type: str) -> ArtifactData:
@@ -32,7 +33,7 @@ async def test_describes_exact_conversation_artifacts_in_marker_order():
     db.get_artifacts_by_ids = AsyncMock(return_value=list(artifacts.values()))
 
     with patch(
-        "framework.services.artifact_service.get_database",
+        "framework.artifacts.writer.get_database",
         new=AsyncMock(return_value=db),
     ):
         result = await ArtifactService.presented_artifact_descriptors(
@@ -63,8 +64,8 @@ async def test_custom_descriptors_bulk_labels_only_for_untitled_types_preserving
     db.get_artifacts_by_ids.return_value = rows
     batch = AsyncMock(return_value=labels)
     with (
-        patch("framework.services.artifact_service.get_database", new=AsyncMock(return_value=db)),
-        patch("framework.services.artifact_service.get_artifact_labels", new=batch),
+        patch("framework.artifacts.writer.get_database", new=AsyncMock(return_value=db)),
+        patch("framework.artifacts.writer.get_artifact_labels", new=batch),
     ):
         result = await ArtifactService.presented_artifact_descriptors("conv_1", [row.id for row in rows])
         assert [descriptor["title"] for descriptor in result] == [
@@ -82,7 +83,7 @@ async def test_omits_deleted_presented_artifact():
     db.get_artifacts_by_ids = AsyncMock(return_value=[])
 
     with patch(
-        "framework.services.artifact_service.get_database",
+        "framework.artifacts.writer.get_database",
         new=AsyncMock(return_value=db),
     ):
         result = await ArtifactService.presented_artifact_descriptors("conv_1", ["art_deleted"])
@@ -96,7 +97,7 @@ async def test_rejects_internal_presented_artifact():
 
     with (
         patch(
-            "framework.services.artifact_service.get_database",
+            "framework.artifacts.writer.get_database",
             new=AsyncMock(return_value=db),
         ),
         pytest.raises(ArtifactPresentationContractError, match="cannot be presented"),
@@ -106,7 +107,7 @@ async def test_rejects_internal_presented_artifact():
 
 async def test_empty_artifact_ids_skip_database_lookup():
     get_database = AsyncMock()
-    with patch("framework.services.artifact_service.get_database", new=get_database):
+    with patch("framework.artifacts.writer.get_database", new=get_database):
         result = await ArtifactService.presented_artifact_descriptors("conv_1", [])
 
     assert result == []

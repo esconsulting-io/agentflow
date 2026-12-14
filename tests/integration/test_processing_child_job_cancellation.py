@@ -10,9 +10,9 @@ import sqlalchemy as sa
 from app.endpoints import cancellation
 from framework.batch import job_cancellation, job_store
 from framework.database.connection import get_database
+from framework.database.job_control import job_claim, job_identity
 from framework.database.migration_models import Agent as AgentRow, Conversation, ConversationPart
 from framework.execution_contract import build_execution_part_id
-from framework.job_control import job_claim, job_identity
 from framework.utils.datetime_utils import utc_now_aware
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 

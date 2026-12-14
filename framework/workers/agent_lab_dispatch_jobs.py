@@ -15,11 +15,11 @@ from framework.database.connection import get_database, require_resolved_tenant_
 from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.database.conversation_store import ConversationStore
 from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
+from framework.database.job_control.job_claim import BatchJobOwnership
 from framework.domain_errors import DomainOperationError
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.job_control.job_claim import BatchJobOwnership
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import write_scope
 from framework.utils.json_types import JsonObject

@@ -23,12 +23,12 @@ from framework.agents.tool_executor import _background_child_context
 from framework.batch import async_job_recovery, job_store
 from framework.budget.providers import tenant_budget_context
 from framework.database.connection import get_async_session, get_database, set_current_tenant
+from framework.database.job_control import job_identity
 from framework.execution.recording import ExecutionService
 from framework.execution.root_turn import hold_root_turn
 from framework.execution.root_turn_authority import bind_root_turn
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
-from framework.job_control import job_identity
 from framework.models.agent_models import AgentConfig
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService

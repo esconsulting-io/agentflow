@@ -109,6 +109,7 @@ from framework.database.base import (
     conversation_access_satisfies,
 )
 from framework.database.connection import tenant_write_scope
+from framework.database.job_control.root_turn_authority import RootTurnLease, check_current_root_turn, current_root_turn
 from framework.error_codes import ErrorCode
 from framework.evals.reference import eval_environment_now
 from framework.exceptions import FrameworkError
@@ -117,10 +118,7 @@ from framework.execution.request_lock import (
     RequestLockLease,
     try_acquire_request_lock,
 )
-from framework.execution.request_preparation import (
-    _extract_personalization,
-    load_user_settings,
-)
+from framework.execution.request_preparation import _extract_personalization
 from framework.execution.root_turn import RootTurnBusy, hold_root_turn
 from framework.execution.root_turn_authority import bind_root_turn, detached_root_turn
 from framework.execution.runtime_context import RuntimeContext
@@ -133,7 +131,6 @@ from framework.execution.scoped_runtime import (
 from framework.execution_contract import TERMINAL_OUTCOME_INCOMPLETE
 from framework.identity.display import authenticated_profile_observation, record_profiles
 from framework.identity.principal import EVALUATION_SERVICE_IDENTITY
-from framework.job_control.root_turn_authority import RootTurnLease, check_current_root_turn, current_root_turn
 from framework.logging import runtime_events
 from framework.memory.sleep_time import schedule_memory_creation
 from framework.observability.usage_context import set_agent_id, set_agent_name
@@ -156,6 +153,7 @@ from framework.services.conversation_title_generation import (
     refresh_title_background,
 )
 from framework.services.failed_turn_retry import FailedTurnRetryRefused, accept_chat_turn
+from framework.settings.run_preferences import load_user_settings
 from framework.streaming.agent_events import AgentDelivery, AgentEventStream
 from framework.streaming.capacity import SseSlotLease
 from framework.streaming.event_collection import collect_events_to_json

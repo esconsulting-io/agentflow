@@ -135,6 +135,11 @@ from framework.database.connection import get_database
 from framework.database.conversation_pages import ConversationPageFilters, ConversationPagePosition
 from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.error_codes import ErrorCode
+from framework.evals.agent_lab_source_change import AgentLabSourceApplyIntent
+from framework.evals.evaluation_lab import (
+    AgentLabPromotionEvidence,
+    EvaluationLabSource,
+)
 from framework.evals.regression import ProductRunReceipt, product_scoring_receipt
 from framework.evals.tool_behavior import (
     ToolBehavior,
@@ -154,16 +159,11 @@ from framework.models.agent_lab_recommendations import (
     AgentLabRecommendationHistory,
     AgentLabStoredProposal,
 )
-from framework.models.agent_lab_source_change import AgentLabSourceApplyIntent
 from framework.models.candidate_config_overrides import (
     CandidateConfigOverrides,
     candidate_resource_overrides,
     recorded_setup,
     request_settings,
-)
-from framework.models.evaluation_lab import (
-    AgentLabPromotionEvidence,
-    EvaluationLabSource,
 )
 from framework.services.agent_lab_candidate_writes import (
     AgentLabCandidateConflict,

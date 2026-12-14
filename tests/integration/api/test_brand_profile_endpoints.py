@@ -34,8 +34,8 @@ from framework.first_party.brand.website import (
     WebsiteSuggestion,
 )
 from framework.integrations import web_search as web_search_selection
-from framework.integrations.tenant_web_search import _SINGLETON_ID as CONFIG_SINGLETON
 from framework.services.tenant_config_service import invalidate_tenant_cache
+from framework.settings.tenant_web_search import _SINGLETON_ID as CONFIG_SINGLETON
 from tests.fixtures.workspace_keys import converge_platform_keys
 from tests.utils.principal_fakes import principal_namespace
 
@@ -165,7 +165,7 @@ async def test_put_partial_update_persists_and_renders(admin_client):
 
 async def test_scoped_brand_is_visible_to_the_session_and_excluded_from_the_saved_skill(admin_client, monkeypatch):
 
-    from framework.services import brand_profile_service
+    from framework.first_party.brand import brand_profile_service
 
     scope = principal_namespace(
         runtime_provider="external",
@@ -429,7 +429,7 @@ async def test_regenerate_overwrites_profile(admin_client):
             json={"website_url": "https://example.com/"},
         )
         with patch(
-            "framework.services.brand_profile_service.suggest_brand_profile_from_url",
+            "framework.first_party.brand.brand_profile_service.suggest_brand_profile_from_url",
             new=AsyncMock(return_value=suggestion),
         ):
             resp = await client.post("/api/v1/brand-profile/regenerate")
@@ -575,7 +575,7 @@ async def test_independent_static_brand_survives_disabled_pack_and_template_refu
     from framework.content_sources import registry
     from framework.content_sources.first_party import default_content_roots
     from framework.first_party.brand import BrandUnavailableError
-    from framework.services.brand_profile_service import is_managed_brand_skill
+    from framework.first_party.brand.brand_profile_service import is_managed_brand_skill
     from framework.skills.defaults import clear_skill_defaults_cache
 
     root = tmp_path / "skills" / "brand"

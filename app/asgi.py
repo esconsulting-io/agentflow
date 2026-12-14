@@ -49,6 +49,7 @@ from framework.agent_chat_error_classifier import (
     REASONING_BUDGET_TOO_LARGE_MESSAGE,
 )
 from framework.agent_registry_errors import AgentRegistryUnavailable
+from framework.bootstrap.readiness import check_migrations_current
 from framework.bootstrap.startup import database_configured
 from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred
 from framework.budget.errors import (
@@ -59,7 +60,7 @@ from framework.budget.errors import (
 )
 from framework.catalog.agent_resource_tool_requirements import PrivateToolAssignmentError
 from framework.database._sqlstate import constraint_name
-from framework.database.connection import DATABASE_CONNECTIVITY_ERRORS, check_migrations_current, health_check_database
+from framework.database.connection import DATABASE_CONNECTIVITY_ERRORS, health_check_database
 from framework.database.errors import DatabaseBusyError, TenantSchemaNotReady
 from framework.domain_errors import DomainOperationError
 from framework.error_codes import ErrorCode

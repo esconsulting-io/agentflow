@@ -14,13 +14,14 @@ from sqlalchemy import text
 
 from framework.agents.agent_factory import AgentFactory
 from framework.artifacts.json_contract import canonical_json_hash
+from framework.artifacts.writer import ArtifactContentLockedError
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.base import ConversationGrantData
 from framework.database.connection import get_async_session, get_database
 from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import EventType
-from framework.services.artifact_service import ArtifactContentLockedError, ArtifactService
+from framework.services.artifact_service import ArtifactService
 from framework.tools.registry import tool_registry
 from framework.tools.runtime_context import build_tool_runtime_context
 from scripts.sync_system_catalog import register_runtime_catalog_modules

@@ -30,7 +30,7 @@ from sqlalchemy.util import await_only
 
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.nested_leases import allow_nested_lease
-from framework.outbox_contract import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
+from framework.database.outbox_contract import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
 from framework.outbox_service import drain_outbox, enqueue_outbox
 from framework.services import llm_request_snapshot_service as snapshot_service
 from framework.services.llm_request_snapshot_service import (

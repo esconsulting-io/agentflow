@@ -20,6 +20,12 @@ from framework.conversations.chat_event_fields import event_call_ids, event_meta
 from framework.database.approval_dispatch_queries import foreground_successor_query
 from framework.database.connection import tenant_session_scope, tenant_write_scope
 from framework.database.conversation_stream_notifications import notify_conversation_streams_changed
+from framework.database.job_control.job_claim import (
+    BatchJobOwnership,
+    current_job_claim,
+    lock_processing_claim_in_session,
+)
+from framework.database.job_control.root_turn_authority import RootTurnLease, current_root_turn
 from framework.database.migration_models import (
     ApprovalDispatchWait,
     BatchJob,
@@ -27,7 +33,9 @@ from framework.database.migration_models import (
     ForegroundApprovalCheckpoint,
     ForegroundContinuation,
 )
+from framework.database.outbox_contract import WriterIntentTarget
 from framework.database.queue_claim import skip_locked_select
+from framework.database.response_write_fences import RUN_WRITER_KEY, WriterIssuer, capture_current_writer_in_session
 from framework.execution.approval_dispatch import ApprovalDispatchParked
 from framework.execution.foreground_step_recovery import ForegroundStepRecovery
 from framework.execution.runtime_context import RuntimeContext, ToolRuntimeContext
@@ -35,15 +43,11 @@ from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import capture_current_runtime_model_policy_overlay
 from framework.execution.tool_runtime import ToolRuntimeSnapshot
 from framework.execution.writer_handoffs import park_root_writer_for_approval_in_session
-from framework.job_control.job_claim import BatchJobOwnership, current_job_claim, lock_processing_claim_in_session
-from framework.job_control.root_turn_authority import RootTurnLease, current_root_turn
 from framework.models.approval_models import ApprovalRequest
 from framework.models.call_overrides import LLM_CALL_OVERRIDES_ADAPTER
 from framework.models.executable import Event, ExecutionContext
 from framework.models.saved_agent_definition import SavedAgentDefinition
 from framework.models.turn_budget import parse_turn_budget_checkpoint
-from framework.outbox_contract import WriterIntentTarget
-from framework.response_write_fences import RUN_WRITER_KEY, WriterIssuer, capture_current_writer_in_session
 from framework.services.approval_manager import (
     DurableDispatchApproval,
     dispatch_request_payload,

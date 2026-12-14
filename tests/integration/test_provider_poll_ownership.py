@@ -36,7 +36,7 @@ from framework.billing.provider_charge_plan import ProviderChargePlan
 from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
 from framework.budget.providers import tenant_budget_context
 from framework.database.connection import get_database
-from framework.job_control.job_claim import BatchJobClaimLost
+from framework.database.job_control.job_claim import BatchJobClaimLost
 from framework.utils.principal_ref import PrincipalRef
 from tests.utils.real_data_factory import RealTestDataFactory
 

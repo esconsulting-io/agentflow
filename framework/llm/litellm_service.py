@@ -110,8 +110,8 @@ from framework.cancellation import OperationCancelled, await_with_cancellation
 from framework.context.tool_context import get_auth_principal, get_tenant_id
 from framework.context.usage import get_usage_principal_id
 from framework.database.connection import require_matching_tenant_identity
+from framework.database.job_control import root_turn_authority
 from framework.execution_contract import CACHED_TOOL_RESULT_KEY
-from framework.job_control import root_turn_authority
 from framework.llm import counter_redis
 from framework.llm._prompt_cache import (
     _apply_anthropic_history_cache,

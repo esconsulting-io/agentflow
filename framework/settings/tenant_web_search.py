@@ -10,7 +10,7 @@ from framework.database.connection import (
     get_database,
     require_matching_tenant_identity,
 )
-from framework.integrations.web_search import validate_web_search_provider
+from framework.provider_catalog.web_search import validate_web_search_provider
 from framework.settings.tenant_config_store import TENANT_CONFIG_ID
 from framework.utils.db_session import session_scope
 from framework.utils.local_ttl_cache import MISSING, TtlLruCache

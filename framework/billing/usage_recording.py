@@ -23,11 +23,11 @@ from framework.context.tool_context import get_conversation_id
 from framework.context.usage import get_usage_principal_id, get_usage_principal_type
 from framework.database import connection
 from framework.database.connection import get_async_session, validate_tenant_name
+from framework.database.outbox_contract import HANDLER_RECORD_LLM_USAGE
 from framework.llm.model_registry import get_canonical_model_id, get_model_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import ExecutionContext
 from framework.observability.usage_context import get_agent_id, get_agent_name
-from framework.outbox_contract import HANDLER_RECORD_LLM_USAGE
 from framework.outbox_service import enqueue_outbox, enqueue_outbox_in_session, schedule_outbox_apply
 from framework.provider_catalog.provider_ids import BEDROCK_PROVIDER_ID
 from framework.usage_contracts.execution_charges import ExecutionCharge, require_exact_string

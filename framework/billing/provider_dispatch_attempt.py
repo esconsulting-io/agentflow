@@ -15,7 +15,7 @@ import sqlalchemy as sa
 from framework.billing.attempt_evidence import prepare_attempt_in_session, transition_attempt_in_session
 from framework.billing.attempt_funding import AttemptFundingEvidence
 from framework.database.connection import get_current_tenant, get_database, tenant_context, validate_tenant_name
-from framework.outbox_contract import TerminalOutboxError
+from framework.database.outbox_contract import TerminalOutboxError
 from framework.usage_contracts.attempt_price_snapshot import AttemptPriceSnapshot
 from framework.usage_contracts.execution_charges import require_exact_string
 from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload

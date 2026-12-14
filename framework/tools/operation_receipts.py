@@ -11,10 +11,10 @@ import sqlalchemy as sa
 from config.settings import production_like_environment
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.database.connection import require_resolved_tenant_name, tenant_write_scope
+from framework.database.job_control import job_claim
+from framework.database.response_write_fences import fence_current_root_turn
 from framework.exceptions import ToolError
-from framework.job_control import job_claim
 from framework.models.executable import ExecutionContext
-from framework.services.conversation_root_turn_service import fence_current_root_turn
 from framework.tools.runtime_context import ToolRuntimeContext
 
 ToolSideEffects = Literal["unclassified", "none", "idempotent", "once"]

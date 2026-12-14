@@ -32,13 +32,11 @@ from framework.database.base import (
     compare_variant_group,
 )
 from framework.database.connection import tenant_write_scope
+from framework.database.job_control.root_turn_authority import current_root_turn
+from framework.database.response_write_fences import register_response_roots_in_session
 from framework.execution.runtime_context import RuntimeContext
-from framework.job_control.root_turn_authority import (
-    RootTurnAuthorityLost,
-    current_root_turn,
-)
+from framework.execution_contract import RootTurnAuthorityLost
 from framework.models.executable import Event, EventMetadata
-from framework.response_write_fences import register_response_roots_in_session
 from framework.security.redaction import error_payload_from_exception, redact_text
 from framework.services import agent_chat_runtime
 from framework.utils.kwargs_utils import (

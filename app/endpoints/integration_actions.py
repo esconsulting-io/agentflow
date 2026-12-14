@@ -18,9 +18,9 @@ from framework.error_codes import ErrorCode
 from framework.integrations.action_requests import dismiss_integration_action
 from framework.integrations.request_status import load_integration_request_snapshots
 from framework.integrations.states import IntegrationActionKind, IntegrationState, resolve_integration_states
-from framework.mcp.catalog import get_mcp_catalog_manifest
 from framework.mcp.directory_store import set_mcp_directory_topic
 from framework.prompts.block_registry import invalidate_prompt_block_cache
+from framework.provider_catalog.mcp_catalog import get_mcp_catalog_manifest
 
 router = APIRouter(tags=["integration-actions"])
 CurrentUser = Annotated[AuthenticatedPrincipal, Depends(get_current_user)]

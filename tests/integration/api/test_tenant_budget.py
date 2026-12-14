@@ -43,8 +43,8 @@ from framework.database.migration_models import (
     TenantConfigModel,
     UserBudgetConfig,
 )
-from framework.integrations.tenant_web_search import _SINGLETON_ID
 from framework.plugins.budget_context import BudgetContext, BudgetSubject
+from framework.settings.tenant_web_search import _SINGLETON_ID
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.test_durable_attempt_evidence import isolated_attempts
 

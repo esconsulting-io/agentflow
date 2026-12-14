@@ -12,12 +12,12 @@ from typing import Any
 
 import pytest
 
-from framework.artifacts.child_drafts import ArtifactAuthoringScope
+from framework.artifact_authoring import ArtifactAuthoringScope
 from framework.database.base import ConversationPartData
 from framework.dataset_store import PublicCachedSource
 from framework.streaming.artifact_middleware import (
     ArtifactMiddleware,
-    ArtifactService,
+    ArtifactWriter,
 )
 from framework.streaming.artifact_parsers import get_artifact_types
 
@@ -103,7 +103,7 @@ def make_middleware(monkeypatch):
             return type("Artifact", (), {"id": artifact_id, "state": state})()
 
         async def fake_create_artifact_with_context(**kwargs):
-            return await ArtifactService.create_artifact(**kwargs)
+            return await ArtifactWriter.create_artifact(**kwargs)
 
         async def fake_update_artifact_content_state_with_context(
             *,
@@ -114,7 +114,7 @@ def make_middleware(monkeypatch):
             validate_content: bool = True,
             write_context: bool = True,  # noqa: ARG001
         ):
-            artifact = await ArtifactService.update_artifact_content(
+            artifact = await ArtifactWriter.update_artifact_content(
                 artifact_id=artifact_id,
                 content=content,
                 updated_by_part_id=updated_by_part_id,
@@ -123,28 +123,28 @@ def make_middleware(monkeypatch):
             if artifact is None:
                 return None
             if state:
-                await ArtifactService.update_artifact_state(artifact_id, state)
+                await ArtifactWriter.update_artifact_state(artifact_id, state)
                 artifact.state = {**(getattr(artifact, "state", {}) or {}), **state}
             return artifact
 
         monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+            "framework.streaming.artifact_middleware.ArtifactWriter.create_artifact",
             fake_create_artifact,
         )
         monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.create_artifact_with_context",
+            "framework.streaming.artifact_middleware.ArtifactWriter.create_artifact_with_context",
             fake_create_artifact_with_context,
         )
         monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content",
+            "framework.streaming.artifact_middleware.ArtifactWriter.update_artifact_content",
             fake_update_artifact_content,
         )
         monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content_state_with_context",
+            "framework.streaming.artifact_middleware.ArtifactWriter.update_artifact_content_state_with_context",
             fake_update_artifact_content_state_with_context,
         )
         monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.update_artifact_state",
+            "framework.streaming.artifact_middleware.ArtifactWriter.update_artifact_state",
             fake_update_artifact_state,
         )
         return mw, cache

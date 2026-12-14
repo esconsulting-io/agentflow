@@ -11,8 +11,7 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework import response_write_fences
-from framework.database._conversation_parts_mixin import _fence_root_turn
+from framework.database import response_write_fences
 from framework.database._execution_completion import new_execution_response_row, stamp_completion_timing
 from framework.database._postgresql_helpers import _attachment_link_conflicts, _escape_like_pattern
 from framework.database.base import (
@@ -26,6 +25,7 @@ from framework.database.conversation_stream_notifications import (
     notify_conversation_stream_changed,
     notify_conversation_streams_changed,
 )
+from framework.database.job_control.root_turn_authority import current_root_turn, fence_root_turn_transaction
 from framework.database.migration_models import (
     Attachment,
     ConversationPart,
@@ -34,7 +34,7 @@ from framework.execution_contract import (
     is_execution_request_part_type,
     is_terminal_status,
 )
-from framework.job_control.root_turn_authority import current_root_turn, fence_root_turn_transaction
+from framework.job_control import settlements
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.trace_payloads import (
     TracePhasePayloadWrite,
@@ -226,7 +226,7 @@ class ConversationPartStore:
         """
         try:
             async with write_scope(self.db, session) as scoped:
-                await _fence_root_turn(scoped, part.conversation_id)
+                await response_write_fences.fence_current_root_turn(scoped, part.conversation_id)
                 result = await scoped.execute(
                     select(Attachment).where(Attachment.id.in_(attachment_ids)).with_for_update()
                 )
@@ -435,7 +435,7 @@ class ConversationPartStore:
                 return None
             request_conversation_id = request_hint.conversation_id
 
-            await response_write_fences.fence_execution_completion_in_session(
+            await settlements.fence_execution_completion_in_session(
                 active_session, request_hint, response_part_id, request_updates, response_updates
             )
             await active_session.execute(
@@ -727,7 +727,7 @@ class ConversationPartStore:
         """Soft-remove one internal part from the active conversation view."""
         try:
             async with write_scope(self.db, session) as scoped:
-                await _fence_root_turn(scoped, conversation_id)
+                await response_write_fences.fence_current_root_turn(scoped, conversation_id)
                 result = await scoped.execute(
                     text(
                         """

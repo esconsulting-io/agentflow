@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Literal, cast
 
-from framework.artifacts.child_drafts import current_artifact_authoring_scope
+from framework.artifact_authoring import current_artifact_authoring_scope
 from framework.execution_contract import (
     ExecutionType,
     validate_terminal_outcome,

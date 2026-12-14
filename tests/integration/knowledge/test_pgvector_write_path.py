@@ -20,7 +20,7 @@ from sqlalchemy import event
 
 from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.database.connection import get_database
-from framework.job_control.job_claim import BatchJobOwnership
+from framework.database.job_control.job_claim import BatchJobOwnership
 from framework.knowledge.base import Document
 from framework.knowledge.exceptions import VectorDBError
 from framework.knowledge.index_state import publish_rebuilt_index_state

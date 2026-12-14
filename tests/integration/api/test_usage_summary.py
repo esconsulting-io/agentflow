@@ -42,9 +42,9 @@ from config.settings import LLM_BUDGET_PER_TENANT
 from framework.billing.pricing import compute_cost
 from framework.billing.usage_adjustments import LlmUsageAdjustment, insert_llm_usage_adjustment_in_session
 from framework.database.connection import get_database, tenant_context
+from framework.database.outbox_contract import HANDLER_RECORD_LLM_USAGE
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.llm import counter_redis
-from framework.outbox_contract import HANDLER_RECORD_LLM_USAGE
 from framework.tenant_discovery import build_tenant_database_url
 from framework.workers.outbox_handlers import _record_llm_usage
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id

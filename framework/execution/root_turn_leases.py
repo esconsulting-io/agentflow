@@ -18,23 +18,23 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from framework.database.bounded_transaction import TimeoutProfile, apply_profile
 from framework.database.child_notice_receipts import unconsumed_receipt_seqs
 from framework.database.connection import resolved_tenant_name, tenant_write_scope
-from framework.database.migration_models import ConversationRootTurnLease
-from framework.execution.writer_handoffs import (
-    resume_root_writer_for_approval_in_session,
-    resume_root_writer_for_continuation_in_session,
-)
-from framework.job_control import job_claim
-from framework.job_control.job_claim_fence import fence_active_job_claim_in_session
-from framework.job_control.root_turn_authority import (
+from framework.database.job_control import job_claim
+from framework.database.job_control.job_claim_fence import fence_active_job_claim_in_session
+from framework.database.job_control.root_turn_authority import (
     RootTurnAuthority,
-    RootTurnAuthorityLost,
     require_root_turn_authority,
     require_root_turn_identity,
     root_turn_authority_errors,
 )
-from framework.response_write_fences import (
+from framework.database.migration_models import ConversationRootTurnLease
+from framework.database.response_write_fences import (
     register_root_writer_in_session,
 )
+from framework.execution.writer_handoffs import (
+    resume_root_writer_for_approval_in_session,
+    resume_root_writer_for_continuation_in_session,
+)
+from framework.execution_contract import RootTurnAuthorityLost
 
 ROOT_TURN_LEASE_SECONDS = 60
 ROOT_TURN_RENEWAL_SECONDS = 20

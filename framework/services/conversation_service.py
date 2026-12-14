@@ -37,18 +37,18 @@ from framework.database.conversation_title_store import (
     validate_title_metadata,
 )
 from framework.database.migration_models import Conversation, ConversationPart, visible_root_message_part_filter
+from framework.database.outbox_contract import HANDLER_CLEANUP_DELETED_CONVERSATIONS
+from framework.database.response_write_fences import PRIVATE_WRITER_METADATA_KEYS
 from framework.execution import run_recovery
 from framework.execution.run_recovery import ORPHANED_RUN_ERROR_INFO, STALE_CONVERSATION_RUN_AFTER
 from framework.execution.run_writes import conversation_run_store
-from framework.outbox_contract import HANDLER_CLEANUP_DELETED_CONVERSATIONS
 from framework.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
-from framework.response_write_fences import PRIVATE_WRITER_METADATA_KEYS
 from framework.services.artifact_service import ArtifactService, artifact_creator_part_id
 from framework.services.compare_selection import select_conversation_compare_variant
 from framework.services.conversation_root_turn_service import memory_checkpoint_store
 
 if TYPE_CHECKING:
-    from framework.response_write_fences import SelectedResponseWriter
+    from framework.database.response_write_fences import SelectedResponseWriter
 
 from sqlalchemy import delete, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError

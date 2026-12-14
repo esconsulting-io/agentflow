@@ -5,7 +5,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from typing import Iterator, Mapping
 
-from framework.artifacts.child_drafts import ArtifactAuthoringScope, artifact_authoring_scope
+from framework.artifact_authoring import ArtifactAuthoringScope, artifact_authoring_scope
 from framework.budget import budget_context_scope
 from framework.context.tool_context import bind_tool_runtime_scopes, current_conversation_id, current_interactive_client
 from framework.evals.context import eval_environment_scope

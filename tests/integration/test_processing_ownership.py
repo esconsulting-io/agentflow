@@ -48,8 +48,8 @@ from framework.batch.provider_batch_recovery import (
 from framework.conversation_part_store import ConversationPartStore
 from framework.database.connection import get_database
 from framework.database.conversation_part_read_store import ConversationPartReadStore
-from framework.job_control import job_identity
-from framework.job_control.job_claim import BatchJobClaimLost, BatchJobOwnership
+from framework.database.job_control import job_identity
+from framework.database.job_control.job_claim import BatchJobClaimLost, BatchJobOwnership
 from framework.services.agent_catalog_store import AgentCatalogStore
 from tests.utils.real_data_factory import RealTestDataFactory
 
@@ -865,17 +865,16 @@ async def test_reclaimed_sub_agent_settles_only_unowned_nested_requests(processi
     from uuid import uuid4
 
     from framework.database.base import ConversationPartData
-    from framework.execution.recording import ExecutionService
-    from framework.execution.root_turn import hold_root_turn
-    from framework.execution.root_turn_authority import bind_root_turn
-    from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
-    from framework.execution_contract import build_execution_response_part_id
-    from framework.job_control.job_identity import (
+    from framework.database.job_control.job_identity import (
         TOOL_ASYNC_JOB_ID_PREFIX,
         async_job_id as build_async_job_id,
         sub_agent_async_job_id,
     )
-    from framework.outbox_contract import HANDLER_COMPLETE_EXECUTION_PART
+    from framework.execution.recording import ExecutionService
+    from framework.execution.root_turn import hold_root_turn
+    from framework.execution.root_turn_authority import bind_root_turn
+    from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+    from framework.execution_contract import HANDLER_COMPLETE_EXECUTION_PART, build_execution_response_part_id
     from framework.outbox_service import _apply_with_claim, enqueue_outbox
     from framework.services.conversation_service import ConversationService
     from framework.workers.outbox_handlers import register_default_outbox_handlers

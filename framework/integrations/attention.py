@@ -14,9 +14,9 @@ from framework.database.connection import get_database
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.identity.authorization import principal_is_tenant_admin
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.integrations.directory import get_integration_directory
 from framework.integrations.failure_ledger import record_integration_failure
 from framework.integrations.states import IntegrationState, integration_actions, resolve_integration_states
+from framework.provider_catalog.directory import get_integration_directory
 from framework.settings.tenant_config_store import get_agent_display_name_overrides
 from framework.tools.runtime_context import ToolRuntimeContext
 from framework.utils.db_session import write_scope

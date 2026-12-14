@@ -49,7 +49,6 @@ from framework.context.system_context import PromptPart
 from framework.context.tool_context import get_runtime_resources
 from framework.database.connection import get_database
 from framework.database.session import DbRow
-from framework.execution.request_preparation import load_user_settings
 from framework.execution.scoped_runtime import merge_runtime_effective_settings
 from framework.execution_contract import ExecutionType
 from framework.identity.authorization import principal_can_author_agent_resources
@@ -59,6 +58,7 @@ from framework.models.agent_models import AgentConfig
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.catalog import PromptBlockCatalogItem
 from framework.services.tenant_llm_service import get_available_chat_model_ids, resolved_agent_llm_config
+from framework.settings.run_preferences import load_user_settings
 from framework.tenant_model_policy import TenantModelPolicy
 from framework.utils.json_types import JsonObject
 

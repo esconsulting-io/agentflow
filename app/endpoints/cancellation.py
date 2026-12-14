@@ -47,6 +47,11 @@ from framework.database.conversation_part_read_store import ConversationPartRead
 from framework.database.conversation_part_statuses import read_part_statuses
 from framework.database.conversation_store import ConversationStore
 from framework.database.errors import DATABASE_UNREACHABLE_ERRORS, DatabaseError
+from framework.database.job_control.job_identity import (
+    SUB_AGENT_ASYNC_JOB_ID_PREFIX,
+    TOOL_ASYNC_JOB_ID_PREFIX,
+    async_job_id,
+)
 from framework.error_codes import ErrorCode
 from framework.execution.recording import ExecutionService
 from framework.execution.runtime_partition import current_runtime_scope_partition
@@ -54,7 +59,6 @@ from framework.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
     is_execution_request_part_type,
 )
-from framework.job_control.job_identity import SUB_AGENT_ASYNC_JOB_ID_PREFIX, TOOL_ASYNC_JOB_ID_PREFIX, async_job_id
 from framework.logging.enhanced_logger import get_logger, request_id_var
 from framework.models.approval_models import ApprovalRequest
 from framework.models.client_request_cancellation import ClientRequestCancellationReceipt, PreparedClientRequestScope

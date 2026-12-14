@@ -19,11 +19,11 @@ from framework.agents.configuration_service import AgentConfigurationService
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_database
 from framework.evals.datasets import EvaluationQuestionInput
+from framework.evals.evaluation_lab import AgentLabPromotionEvidence
 from framework.evals.judge_contract import capture_judge_contract
 from framework.evals.regression import ProductRunReceipt, product_scoring_receipt
 from framework.evals.run_models import EvaluationModelConfig
 from framework.llm.reasoning import ReasoningConfig
-from framework.models.evaluation_lab import AgentLabPromotionEvidence
 from framework.services.agent_lab_promotions import retain_promotion_evidence
 from framework.services.evaluation_config_integrity import capture_configuration
 from framework.services.evaluation_run_service import EvaluationRunService

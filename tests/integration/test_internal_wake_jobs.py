@@ -21,12 +21,12 @@ from framework.batch.wake_throttle import (
 from framework.cancellation import _cancel_key, queue_call_cancellation
 from framework.database.connection import get_async_session, get_database
 from framework.database.conversation_call_store import ConversationCallStore
+from framework.database.job_control import job_claim
 from framework.execution.root_turn import hold_root_turn
 from framework.execution.root_turn_authority import bind_root_turn
 from framework.execution.root_turn_leases import acquire_root_turn, release_root_turn
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.execution_contract import TERMINAL_OUTCOME_INCOMPLETE
-from framework.job_control import job_claim
 from framework.services import background_follow_up_jobs
 from framework.services.conversation_service import ConversationService
 from framework.utils.async_tasks import drain_background_tasks

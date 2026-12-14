@@ -55,7 +55,6 @@ from framework.error_codes import ErrorCode
 from framework.exceptions import ToolExecutionError
 from framework.execution.recording import ExecutionService
 from framework.execution.request_lock import RequestLockUnavailable
-from framework.execution.request_preparation import load_run_memory_capabilities
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.scoped_runtime import (
     effective_memory_policy,
@@ -65,6 +64,7 @@ from framework.execution.scoped_runtime import (
 )
 from framework.execution_contract import (
     FILLED_ARGUMENTS_KEY,
+    HANDLER_COMPLETE_EXECUTION_PART,
     TERMINAL_OUTCOME_USER_STOPPED,
     build_execution_part_id,
     terminal_outcome_from_metadata,
@@ -73,7 +73,6 @@ from framework.extensions.tool_runtime_policy import require_tool_runtime_enable
 from framework.memory_policy import MEMORY_TOOL_NAMES, MemoryPolicy
 from framework.models.executable import Event, EventType
 from framework.observability.usage_context import set_agent_id, set_agent_name
-from framework.outbox_contract import HANDLER_COMPLETE_EXECUTION_PART
 from framework.outbox_service import enqueue_outbox, enqueue_outbox_and_apply
 from framework.security.redaction import exception_log_data
 from framework.services import agent_chat_runtime
@@ -83,6 +82,7 @@ from framework.services.agent_tool_assignment_service import (
 )
 from framework.services.execution_guard import execution_guard
 from framework.services.foreground_approvals import foreground_tool_approval_events, foreground_tool_approval_scope
+from framework.settings.run_preferences import load_run_memory_capabilities
 from framework.stored_tool_results import sub_agent_result_for_parent, tool_result_to_storage
 from framework.streaming.response import DEFAULT_SSE_CONNECTION_TIMEOUT
 from framework.streaming.run_contract import RUN_SSE_MEDIA, DirectRunReceipt

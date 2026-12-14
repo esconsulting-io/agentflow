@@ -19,8 +19,8 @@ from framework.agent_lab.tool_behavior import agent_lab_tool_behavior_scope, sto
 from framework.agents import history_rebuilder
 from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.database.connection import get_database
+from framework.database.job_control.job_claim import BatchJobOwnership, job_claim_scope
 from framework.database.migration_models import Agent, ConversationPart
-from framework.job_control.job_claim import BatchJobOwnership, job_claim_scope
 from framework.models.agent_models import AgentConfig
 from framework.models.executable import EventType
 from framework.services.conversation_service import ConversationService

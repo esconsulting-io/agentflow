@@ -35,7 +35,7 @@ from framework.streaming.artifact_middleware import (
     SELF_CLOSING_PATTERN,
     UNASSIGNED_ARTIFACT_NOTE,
     ArtifactMiddleware,
-    ArtifactService,
+    ArtifactWriter,
     _get_tag_open_pattern,
 )
 from framework.streaming.artifact_parsers import (
@@ -77,7 +77,7 @@ def _bridge_atomic_artifact_service(monkeypatch):
 
     async def _create_artifact_with_context(**kwargs):
         kwargs.pop("write_context", None)
-        return await ArtifactService.create_artifact(**kwargs)
+        return await ArtifactWriter.create_artifact(**kwargs)
 
     async def _update_artifact_content_state_with_context(
         *,
@@ -88,7 +88,7 @@ def _bridge_atomic_artifact_service(monkeypatch):
         validate_content: bool = True,
         write_context: bool = True,  # noqa: ARG001
     ):
-        artifact = await ArtifactService.update_artifact_content(
+        artifact = await ArtifactWriter.update_artifact_content(
             artifact_id=artifact_id,
             content=content,
             updated_by_part_id=updated_by_part_id,
@@ -97,17 +97,17 @@ def _bridge_atomic_artifact_service(monkeypatch):
         if artifact is None:
             return None
         if state:
-            await ArtifactService.update_artifact_state(artifact_id, state)
+            await ArtifactWriter.update_artifact_state(artifact_id, state)
             existing_state = getattr(artifact, "state", {}) or {}
             artifact.state = {**existing_state, **state}
         return artifact
 
     monkeypatch.setattr(
-        "framework.streaming.artifact_middleware.ArtifactService.create_artifact_with_context",
+        "framework.streaming.artifact_middleware.ArtifactWriter.create_artifact_with_context",
         _create_artifact_with_context,
     )
     monkeypatch.setattr(
-        "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content_state_with_context",
+        "framework.streaming.artifact_middleware.ArtifactWriter.update_artifact_content_state_with_context",
         _update_artifact_content_state_with_context,
     )
 
@@ -254,15 +254,15 @@ class TestMiddlewareBasics:
                 raise AssertionError("create_artifact should not be called for disallowed artifacts")
 
             monkeypatch.setattr(
-                "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+                "framework.streaming.artifact_middleware.ArtifactWriter.create_artifact",
                 fail_create_artifact,
             )
             monkeypatch.setattr(
-                "framework.streaming.artifact_middleware.ArtifactService.get_artifact",
+                "framework.streaming.artifact_middleware.ArtifactWriter.get_artifact",
                 fail_create_artifact,
             )
             monkeypatch.setattr(
-                "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content_state_with_context",
+                "framework.streaming.artifact_middleware.ArtifactWriter.update_artifact_content_state_with_context",
                 fail_create_artifact,
             )
             middleware = ArtifactMiddleware(
@@ -308,7 +308,7 @@ class TestMiddlewareBasics:
                 return SimpleNamespace(id="art_allowed_123", content=kwargs["content"], state=kwargs.get("state") or {})
 
             monkeypatch.setattr(
-                "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+                "framework.streaming.artifact_middleware.ArtifactWriter.create_artifact",
                 fake_create_artifact,
             )
             middleware = ArtifactMiddleware(
@@ -339,7 +339,7 @@ class TestMiddlewareBasics:
                 )
 
             monkeypatch.setattr(
-                "framework.streaming.artifact_middleware.ArtifactService.get_artifact",
+                "framework.streaming.artifact_middleware.ArtifactWriter.get_artifact",
                 fake_get_artifact,
             )
             middleware = ArtifactMiddleware(
@@ -391,7 +391,7 @@ class TestMiddlewareBasics:
                 raise AssertionError("create_artifact should not be called for model-authored non-LLM types")
 
             monkeypatch.setattr(
-                "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+                "framework.streaming.artifact_middleware.ArtifactWriter.create_artifact",
                 fail_create_artifact,
             )
             middleware = ArtifactMiddleware(
@@ -432,15 +432,15 @@ class TestMiddlewareBasics:
                 return SimpleNamespace(id=artifact_id, content={}, state=state)
 
             monkeypatch.setattr(
-                "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+                "framework.streaming.artifact_middleware.ArtifactWriter.create_artifact",
                 fake_create_artifact,
             )
             monkeypatch.setattr(
-                "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content",
+                "framework.streaming.artifact_middleware.ArtifactWriter.update_artifact_content",
                 fake_update_artifact_content,
             )
             monkeypatch.setattr(
-                "framework.streaming.artifact_middleware.ArtifactService.update_artifact_state",
+                "framework.streaming.artifact_middleware.ArtifactWriter.update_artifact_state",
                 fake_update_artifact_state,
             )
             middleware = ArtifactMiddleware(
@@ -470,7 +470,7 @@ class TestMiddlewareBasics:
             raise AssertionError("create_artifact should not be called for inline code literals")
 
         monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+            "framework.streaming.artifact_middleware.ArtifactWriter.create_artifact",
             fail_create_artifact,
         )
 
@@ -492,7 +492,7 @@ class TestMiddlewareBasics:
             raise AssertionError("create_artifact should not be called for inline code literals")
 
         monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+            "framework.streaming.artifact_middleware.ArtifactWriter.create_artifact",
             fail_create_artifact,
         )
 
@@ -516,7 +516,7 @@ class TestMiddlewareBasics:
             raise AssertionError("create_artifact should not be called for fenced code literals")
 
         monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+            "framework.streaming.artifact_middleware.ArtifactWriter.create_artifact",
             fail_create_artifact,
         )
 
@@ -646,7 +646,7 @@ class TestUIComponentBuffering:
             return SimpleNamespace(id="art_magazine_123", content=kwargs["content"], state=kwargs.get("state") or {})
 
         monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+            "framework.streaming.artifact_middleware.ArtifactWriter.create_artifact",
             fake_create_artifact,
         )
 
@@ -688,11 +688,11 @@ class TestUIComponentBuffering:
             return SimpleNamespace(id=artifact_id, state=state)
 
         monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+            "framework.streaming.artifact_middleware.ArtifactWriter.create_artifact",
             fake_create_artifact,
         )
         monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.update_artifact_state",
+            "framework.streaming.artifact_middleware.ArtifactWriter.update_artifact_state",
             fake_update_artifact_state,
         )
 
@@ -715,7 +715,7 @@ class TestUIComponentBuffering:
             return SimpleNamespace(id="art_magazine_123", content=kwargs["content"], state=kwargs.get("state") or {})
 
         monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+            "framework.streaming.artifact_middleware.ArtifactWriter.create_artifact",
             fake_create_artifact,
         )
 
@@ -916,7 +916,7 @@ class TestBufferSafeguards:
             return SimpleNamespace(id="art_large_blob_123", content=kwargs["content"], state=kwargs.get("state") or {})
 
         monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+            "framework.streaming.artifact_middleware.ArtifactWriter.create_artifact",
             fake_create_artifact,
         )
 
@@ -1001,7 +1001,7 @@ Line 3
             created.append(kwargs)
             return SimpleNamespace(id="art_mixed_sparkline", content=kwargs["content"], state=kwargs.get("state", {}))
 
-        monkeypatch.setattr(ArtifactService, "create_artifact", create_artifact)
+        monkeypatch.setattr(ArtifactWriter, "create_artifact", create_artifact)
         content = """# Header
 
 Here's important info:
@@ -1067,7 +1067,7 @@ class TestStreamingArtifacts:
         def _record_warning(message, **kwargs):
             warnings.append((message, kwargs))
 
-        monkeypatch.setattr(ArtifactService, "update_artifact_content", _raise_unexpected_error)
+        monkeypatch.setattr(ArtifactWriter, "update_artifact_content", _raise_unexpected_error)
         monkeypatch.setattr("framework.streaming.artifact_middleware.logger.warning", _record_warning)
 
         task = middleware._schedule_partial_artifact_write(
@@ -1094,7 +1094,7 @@ class TestStreamingArtifacts:
 
         warnings: list[str] = []
 
-        monkeypatch.setattr(ArtifactService, "update_artifact_content", _raise_cancelled)
+        monkeypatch.setattr(ArtifactWriter, "update_artifact_content", _raise_cancelled)
         monkeypatch.setattr(
             "framework.streaming.artifact_middleware.logger.warning",
             lambda message, **_kwargs: warnings.append(message),
@@ -1116,7 +1116,7 @@ class TestStreamingArtifacts:
             started.set()
             await asyncio.Event().wait()
 
-        monkeypatch.setattr(ArtifactService, "update_artifact_content", _block)
+        monkeypatch.setattr(ArtifactWriter, "update_artifact_content", _block)
         task = asyncio.create_task(
             middleware._persist_partial_artifact_update(
                 artifact_id="art_task_cancelled_123",
@@ -1226,7 +1226,7 @@ class TestStreamingArtifacts:
             raise AssertionError("create_artifact should not be called")
 
         monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+            "framework.streaming.artifact_middleware.ArtifactWriter.create_artifact",
             fail_create_artifact,
         )
 
@@ -1297,15 +1297,15 @@ class TestStreamingArtifacts:
             return SimpleNamespace(id=artifact_id, content=content, state={})
 
         monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+            "framework.streaming.artifact_middleware.ArtifactWriter.create_artifact",
             fake_create_artifact,
         )
         monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.update_artifact_state",
+            "framework.streaming.artifact_middleware.ArtifactWriter.update_artifact_state",
             fake_update_artifact_state,
         )
         monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content",
+            "framework.streaming.artifact_middleware.ArtifactWriter.update_artifact_content",
             fake_update_artifact_content,
         )
 
@@ -1384,15 +1384,15 @@ class TestStreamingArtifacts:
             return SimpleNamespace(id=artifact_id, content=content, state={})
 
         monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+            "framework.streaming.artifact_middleware.ArtifactWriter.create_artifact",
             fake_create_artifact,
         )
         monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.update_artifact_state",
+            "framework.streaming.artifact_middleware.ArtifactWriter.update_artifact_state",
             fake_update_artifact_state,
         )
         monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content",
+            "framework.streaming.artifact_middleware.ArtifactWriter.update_artifact_content",
             fake_update_artifact_content,
         )
 
@@ -1443,11 +1443,11 @@ class TestStreamingArtifacts:
             return SimpleNamespace(id=artifact_id)
 
         monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+            "framework.streaming.artifact_middleware.ArtifactWriter.create_artifact",
             fake_create_artifact,
         )
         monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.update_artifact_state",
+            "framework.streaming.artifact_middleware.ArtifactWriter.update_artifact_state",
             fake_update_artifact_state,
         )
 
@@ -1505,11 +1505,11 @@ class TestStreamingArtifacts:
             return SimpleNamespace(id=artifact_id)
 
         monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+            "framework.streaming.artifact_middleware.ArtifactWriter.create_artifact",
             fake_create_artifact,
         )
         monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.update_artifact_state",
+            "framework.streaming.artifact_middleware.ArtifactWriter.update_artifact_state",
             fake_update_artifact_state,
         )
         monkeypatch.setattr(
@@ -1568,7 +1568,7 @@ class TestStreamingArtifacts:
             return SimpleNamespace(id=artifact_id or "art_fallback_123", content=content, state=state or {})
 
         monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+            "framework.streaming.artifact_middleware.ArtifactWriter.create_artifact",
             flaky_create_artifact,
         )
 
@@ -1623,15 +1623,15 @@ class TestStreamingArtifacts:
             return SimpleNamespace(id=artifact_id, content=content, state={})
 
         monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+            "framework.streaming.artifact_middleware.ArtifactWriter.create_artifact",
             fake_create_artifact,
         )
         monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.update_artifact_state",
+            "framework.streaming.artifact_middleware.ArtifactWriter.update_artifact_state",
             fake_update_artifact_state,
         )
         monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content",
+            "framework.streaming.artifact_middleware.ArtifactWriter.update_artifact_content",
             fake_update_artifact_content,
         )
 
@@ -1747,7 +1747,7 @@ class TestUnbufferedStreamingTags:
             return SimpleNamespace(id="art_timeline_123", content=content, state=state or {})
 
         monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+            "framework.streaming.artifact_middleware.ArtifactWriter.create_artifact",
             fake_create_artifact,
         )
 
@@ -1829,15 +1829,15 @@ class TestChunkBoundaryInvariants:
                 return SimpleNamespace(id=artifact_id, content=content, state={})
 
             monkeypatch.setattr(
-                "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+                "framework.streaming.artifact_middleware.ArtifactWriter.create_artifact",
                 fake_create_artifact,
             )
             monkeypatch.setattr(
-                "framework.streaming.artifact_middleware.ArtifactService.update_artifact_state",
+                "framework.streaming.artifact_middleware.ArtifactWriter.update_artifact_state",
                 fake_update_artifact_state,
             )
             monkeypatch.setattr(
-                "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content",
+                "framework.streaming.artifact_middleware.ArtifactWriter.update_artifact_content",
                 fake_update_artifact_content,
             )
 
@@ -1924,7 +1924,7 @@ class TestAllUIComponentTags:
 
 
 def _streaming_artifact_fakes(monkeypatch, *, artifact_id: str) -> dict:
-    """Install in-memory ``ArtifactService`` fakes for a streaming artifact.
+    """Install in-memory ``ArtifactWriter`` fakes for a streaming artifact.
 
     Returns a capture dict with the persisted content and every state update
     so tests can assert the artifact reaches a terminal state.
@@ -1961,15 +1961,15 @@ def _streaming_artifact_fakes(monkeypatch, *, artifact_id: str) -> dict:
 
     captured["artifact_id"] = artifact_id
     monkeypatch.setattr(
-        "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+        "framework.streaming.artifact_middleware.ArtifactWriter.create_artifact",
         fake_create_artifact,
     )
     monkeypatch.setattr(
-        "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content",
+        "framework.streaming.artifact_middleware.ArtifactWriter.update_artifact_content",
         fake_update_artifact_content,
     )
     monkeypatch.setattr(
-        "framework.streaming.artifact_middleware.ArtifactService.update_artifact_state",
+        "framework.streaming.artifact_middleware.ArtifactWriter.update_artifact_state",
         fake_update_artifact_state,
     )
     return captured
@@ -2504,7 +2504,7 @@ class TestArtifactWorkflowHardeningRegression:
 async def test_nonstreaming_persistence_value_error_is_not_model_repair_feedback(monkeypatch, closed):
     failure = ValueError("private storage policy failure")
     save = AsyncMock(side_effect=failure)
-    monkeypatch.setattr(ArtifactService, "create_artifact_with_context", save)
+    monkeypatch.setattr(ArtifactWriter, "create_artifact_with_context", save)
     middleware = ArtifactMiddleware("conv_failure", "msg_failure", allowed_artifact_types={"draft_artifact_renderer"})
     source = '@surface draft catalog=basic\n@root\n<Text id="title">Example</Text>'
     content = {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": {}}

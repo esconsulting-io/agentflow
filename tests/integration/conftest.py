@@ -24,8 +24,8 @@ from framework.database.connection import (
     set_current_tenant,
     tenant_context,
 )
+from framework.database.job_control import job_identity
 from framework.database.tenant_provisioning import TenantProvisioner
-from framework.job_control import job_identity
 from framework.llm.counter_redis import close_llm_counter_redis
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.tenant_discovery import build_tenant_database_url

@@ -30,18 +30,18 @@ from framework.batch.job_store import (
 )
 from framework.context.tool_context import set_full_context
 from framework.database.connection import get_database, tenant_context
+from framework.database.job_control.job_claim import (
+    BatchJobClaimLost,
+    BatchJobOwnership,
+    job_claim_scope,
+    lock_processing_claim_in_session,
+)
 from framework.database.proposed_assignments import proposed_setup_scope
 from framework.evals.context import EvalChatContext
 from framework.execution.model_policy_snapshot import require_runtime_model_policy_overlay
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.job_control.job_claim import (
-    BatchJobClaimLost,
-    BatchJobOwnership,
-    job_claim_scope,
-    lock_processing_claim_in_session,
-)
 from framework.logging.enhanced_logger import get_logger
 from framework.models.candidate_config_overrides import SETUP_KEY
 from framework.models.proposed_setup import ProposedSetup

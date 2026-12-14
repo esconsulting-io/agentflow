@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
+from dataclasses import dataclass
 from html import escape
 from typing import Any, Protocol, TypedDict, runtime_checkable
 
-from framework.integrations.availability import get_integration_availability
 from framework.mentions.core_providers import FileMentionProvider, KnowledgeBaseMentionProvider
 from framework.mentions.http_provider import HttpMentionProvider
 from framework.mentions.models import (
@@ -16,6 +16,7 @@ from framework.mentions.models import (
 )
 from framework.mentions.provider_contract import MentionProviderError, MentionSearchProvider
 from framework.mentions.templates import render_mention_template
+from framework.provider_catalog.availability_types import IntegrationAvailability
 from framework.provider_catalog.integrations import get_integration_manifest, is_integration_provider_id
 
 
@@ -182,16 +183,25 @@ class PlaceholderMentionProvider(MentionSearchProvider):
         )
 
 
+_AvailabilityReader = Callable[[str], Awaitable[IntegrationAvailability]]
+
+
+@dataclass(frozen=True, slots=True)
+class _Registration:
+    provider: MentionSearchProvider
+    availability: _AvailabilityReader | None = None
+
+
 # allow[ASYNC-3/module-global-state:import-time-registry]: filled by core and extension provider registration at startup
-_PROVIDERS: dict[str, MentionSearchProvider] = {"static": StaticOptionsMentionProvider()}
+_PROVIDERS: dict[str, _Registration] = {"static": _Registration(StaticOptionsMentionProvider())}
 
 
-def snapshot_mention_providers() -> dict[str, MentionSearchProvider]:
+def snapshot_mention_providers() -> dict[str, _Registration]:
     """A copy of the provider registry, to hand back to ``restore_mention_providers``."""
     return dict(_PROVIDERS)
 
 
-def restore_mention_providers(snapshot: Mapping[str, MentionSearchProvider]) -> None:
+def restore_mention_providers(snapshot: Mapping[str, _Registration]) -> None:
     """Replace the provider registry with ``snapshot`` (undoes a failed extension import; isolates tests)."""
     _PROVIDERS.clear()
     _PROVIDERS.update(snapshot)
@@ -201,16 +211,26 @@ def is_mention_provider_registered(provider_key: str) -> bool:
     return provider_key in _PROVIDERS
 
 
+def registered_provider(provider_key: str) -> MentionSearchProvider | None:
+    """The provider registered under ``provider_key``, or ``None`` when a stored type names one no longer shipped."""
+    registration = _PROVIDERS.get(provider_key)
+    return registration.provider if registration is not None else None
+
+
 def register_placeholder_mention_provider(key: str, label: str, description: str) -> None:
     register_mention_provider(PlaceholderMentionProvider(key=key, label=label, description=description))
 
 
-def register_mention_provider(provider: MentionSearchProvider) -> None:
+def register_mention_provider(
+    provider: MentionSearchProvider, *, availability: _AvailabilityReader | None = None
+) -> None:
     if provider.integration_id is not None and not is_integration_provider_id(provider.integration_id):
         raise ValueError(
             f"Mention provider '{provider.key}' references unknown integration id '{provider.integration_id}'."
         )
-    existing = _PROVIDERS.get(provider.key)
+    if provider.integration_id is not None and availability is None:
+        raise ValueError("Integration-backed mention providers require an availability reader")
+    existing = registered_provider(provider.key)
     if existing is provider:
         return
     if isinstance(existing, PlaceholderMentionProvider):
@@ -221,7 +241,7 @@ def register_mention_provider(provider: MentionSearchProvider) -> None:
         # A concrete adapter may deliberately complete a previously declared placeholder.
     elif existing is not None:
         raise ValueError(f"Mention provider {provider.key!r} already has a concrete registered adapter")
-    _PROVIDERS[provider.key] = provider
+    _PROVIDERS[provider.key] = _Registration(provider, availability)
 
 
 def _register_core_mention_providers() -> None:
@@ -244,17 +264,12 @@ def list_provider_metadata() -> list[dict[str, Any]]:
             "config_schema": provider.config_schema,
             "integration_id": provider.integration_id,
         }
-        for provider in sorted(_PROVIDERS.values(), key=lambda item: item.label.lower())
+        for provider in sorted((entry.provider for entry in _PROVIDERS.values()), key=lambda item: item.label.lower())
     ]
 
 
-def registered_provider(provider_key: str) -> MentionSearchProvider | None:
-    """The provider registered under ``provider_key``, or ``None`` when a stored type names one no longer shipped."""
-    return _PROVIDERS.get(provider_key)
-
-
 def get_provider(provider_key: str) -> MentionSearchProvider:
-    provider = _PROVIDERS.get(provider_key)
+    provider = registered_provider(provider_key)
     if provider is None:
         raise MentionProviderError(f"Mention provider '{provider_key}' is not registered.")
     return provider
@@ -262,7 +277,9 @@ def get_provider(provider_key: str) -> MentionSearchProvider:
 
 def get_data_object_catalog_provider() -> MentionDataObjectCatalogProvider:
     """Return the one configured data-object catalog provider."""
-    providers = [provider for provider in _PROVIDERS.values() if isinstance(provider, MentionDataObjectCatalogProvider)]
+    providers = [
+        entry.provider for entry in _PROVIDERS.values() if isinstance(entry.provider, MentionDataObjectCatalogProvider)
+    ]
     if not providers:
         raise MentionProviderError("No data-object mention catalog provider is registered.")
     if len(providers) > 1:
@@ -275,7 +292,10 @@ async def _mention_provider_unavailable_reason(provider: MentionSearchProvider) 
     if provider.integration_id is None:
         return None
 
-    availability = await get_integration_availability(provider.integration_id)
+    registration = _PROVIDERS.get(provider.key)
+    if registration is None or registration.provider is not provider or registration.availability is None:
+        raise MentionProviderError(f"Mention provider '{provider.key}' has no registered availability reader.")
+    availability = await registration.availability(provider.integration_id)
     if availability.configured:
         return None
     if availability.reason is not None:

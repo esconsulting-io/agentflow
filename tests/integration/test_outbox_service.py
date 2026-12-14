@@ -33,8 +33,12 @@ from framework.database.base import ConversationPartData
 from framework.database.connection import get_current_tenant, get_database, set_current_tenant, tenant_context
 from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.database.migration_models import Agent, Conversation
+from framework.database.outbox_contract import (
+    HANDLER_RECORD_LLM_USAGE,
+    HANDLER_TRIGGER_CHILD_MESSAGE_WAKE,
+    TerminalOutboxError,
+)
 from framework.execution.runtime_partition import current_personal_scope_partition, current_runtime_scope_partition
-from framework.outbox_contract import HANDLER_RECORD_LLM_USAGE, HANDLER_TRIGGER_CHILD_MESSAGE_WAKE, TerminalOutboxError
 from framework.outbox_service import (
     _handlers,
     drain_outbox,
@@ -527,12 +531,12 @@ def protected_writer():
 
 async def _queue_protected_intent(writer, kind, monkeypatch, *, seq=1):
     from framework import outbox_service
+    from framework.database.outbox_contract import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
     from framework.execution.recording import ExecutionService
-    from framework.outbox_contract import (
+    from framework.execution_contract import (
         HANDLER_COMPLETE_EXECUTION_PART,
         HANDLER_RECORD_AGENT_REASONING_SEGMENT,
         HANDLER_RECORD_AGENT_TEXT_SEGMENT,
-        HANDLER_RECORD_LLM_REQUEST_SNAPSHOT,
     )
     from framework.services import llm_request_snapshot_service
 
@@ -644,10 +648,10 @@ async def test_protected_intent_survives_its_real_normal_settlement(
         from framework.batch.processor import _execute_background_job
         from framework.cancellation import wait_for_call_inactive
         from framework.context.call_registration import register_call
+        from framework.database.job_control.job_claim import BatchJobOwnership, current_job_claim, job_claim_scope
+        from framework.database.job_control.job_identity import sub_agent_async_job_id
+        from framework.database.job_control.root_turn_authority import current_root_turn
         from framework.execution.recording import ExecutionService
-        from framework.job_control.job_claim import BatchJobOwnership, current_job_claim, job_claim_scope
-        from framework.job_control.job_identity import sub_agent_async_job_id
-        from framework.job_control.root_turn_authority import current_root_turn
         from framework.models.executable import Event, EventType
         from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 
@@ -996,7 +1000,7 @@ async def test_sealed_intent_cannot_restore_a_discarded_response(protected_write
 
 @pytest.mark.asyncio
 async def test_released_unsealed_writer_cannot_enqueue_or_be_regranted_by_successor(protected_writer, monkeypatch):
-    from framework.job_control.root_turn_authority import RootTurnAuthorityLost
+    from framework.execution_contract import RootTurnAuthorityLost
 
     async with protected_writer() as writer:
         row_id, target = await _queue_protected_intent(writer, "text", monkeypatch)
@@ -1113,7 +1117,7 @@ async def test_explicit_standalone_snapshot_keeps_its_independent_diagnostic_pat
 @pytest.mark.asyncio
 async def test_unsealed_replay_hint_can_observe_actual_normal_seal_and_release(protected_writer, monkeypatch):
     """The unlocked hint cannot turn genuine normal completion into lost authority."""
-    from framework import response_write_fences
+    from framework.database import response_write_fences
     from framework.services.conversation_service import ConversationService
 
     hint_read = asyncio.Event()

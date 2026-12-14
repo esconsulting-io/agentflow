@@ -29,6 +29,15 @@ from framework.catalog.agent_resource_tool_requirements import InvalidToolAssign
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_database
 from framework.error_codes import ErrorCode
+from framework.evals.agent_lab_source_change import (
+    AgentLabSourceApplyIntent,
+    AgentLabSourceChangeReceipt,
+    RetainedSourceSettings,
+)
+from framework.evals.evaluation_lab import (
+    AgentLabPromotionEvidence,
+    source_change_validation,
+)
 from framework.execution_contract import ExecutionType
 from framework.knowledge.knowledge_base_scope_service import runtime_knowledge_base_assignment_authorizer
 from framework.llm.llm_config import (
@@ -36,17 +45,8 @@ from framework.llm.llm_config import (
     merge_inherited_llm_config,
 )
 from framework.memory_policy import MemoryPolicy
-from framework.models.agent_lab_source_change import (
-    AgentLabSourceApplyIntent,
-    AgentLabSourceChangeReceipt,
-    RetainedSourceSettings,
-)
 from framework.models.agent_models import AgentConfig
 from framework.models.candidate_config_overrides import CandidateConfigOverrides, RecordedSetup, ResourceChanges
-from framework.models.evaluation_lab import (
-    AgentLabPromotionEvidence,
-    source_change_validation,
-)
 from framework.prompts.catalog import append_prompt_block_ids, build_prompt_block_catalog
 from framework.services.agent_lab_promotions import retain_promotion_evidence
 from framework.services.agent_lab_source_changes import (

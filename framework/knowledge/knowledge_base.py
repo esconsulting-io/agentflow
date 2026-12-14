@@ -98,7 +98,7 @@ from framework.utils.db_session import session_scope, write_scope
 from framework.utils.file_digest import file_sha256
 
 if TYPE_CHECKING:
-    from framework.job_control.job_claim import BatchJobOwnership
+    from framework.database.job_control.job_claim import BatchJobOwnership
 from framework.knowledge.chunking import ChunkingOverrides
 from framework.knowledge.sources.image_text import file_image_text_config
 from framework.storage.s3_service import get_s3_service, get_tenant_s3_bucket_name

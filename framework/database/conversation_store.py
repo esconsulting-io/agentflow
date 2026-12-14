@@ -17,7 +17,7 @@ from sqlalchemy import (
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database._conversation_parts_mixin import _fence_root_turn
+from framework.database import response_write_fences
 from framework.database.base import (
     CONVERSATION_GRANT_ACCESS_ORDER,
     CONVERSATION_OWNER_GRANT_SOURCE,
@@ -293,7 +293,7 @@ class ConversationStore:
         """Merge metadata_delta into conversation metadata in one atomic JSONB ``||`` UPDATE, without a prior read."""
         try:
             async with write_scope(self.db, session) as scoped:
-                await _fence_root_turn(scoped, conversation_id)
+                await response_write_fences.fence_current_root_turn(scoped, conversation_id)
                 current = "COALESCE(extra_metadata::jsonb, '{}'::jsonb)"
                 delta = "CAST(:delta AS jsonb)"
                 merged = f"{delta} || {current}" if preserve_existing else f"{current} || {delta}"
@@ -350,7 +350,7 @@ class ConversationStore:
 
         try:
             async with write_scope(self.db, session) as session:
-                await _fence_root_turn(session, conversation_id)
+                await response_write_fences.fence_current_root_turn(session, conversation_id)
                 result = await session.execute(
                     select(ConversationContextRef).where(ConversationContextRef.conversation_id == conversation_id)
                 )

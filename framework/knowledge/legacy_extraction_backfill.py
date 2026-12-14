@@ -21,8 +21,8 @@ from framework.batch.job_store import (
     save_results_in_session,
 )
 from framework.database.connection import require_resolved_tenant_name, tenant_session_scope, tenant_write_scope
-from framework.job_control.job_claim import BatchJobClaimLost, job_claim_scope
-from framework.job_control.job_claim_fence import fence_active_job_claim_in_session
+from framework.database.job_control.job_claim import BatchJobClaimLost, job_claim_scope
+from framework.database.job_control.job_claim_fence import fence_active_job_claim_in_session
 from framework.knowledge.kb_object_purge import request_object_purge_on_connection
 from framework.knowledge.kb_purge import KBPurgePending, lock_kb_identity
 from framework.knowledge.kb_source_objects import KBSourceObjectIntegrityError, read_kb_source_object

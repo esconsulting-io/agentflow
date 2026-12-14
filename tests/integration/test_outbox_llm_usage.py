@@ -26,7 +26,7 @@ import sqlalchemy as sa
 
 from framework.conversations.conversation_info_service import get_conversation_info
 from framework.database.connection import get_current_tenant, get_database
-from framework.outbox_contract import HANDLER_RECORD_LLM_USAGE
+from framework.database.outbox_contract import HANDLER_RECORD_LLM_USAGE
 from framework.outbox_service import drain_outbox, enqueue_outbox
 from framework.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
 from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
@@ -554,7 +554,7 @@ async def test_financial_only_workers_project_paid_receipts_without_running_fore
     from unittest.mock import AsyncMock
 
     from framework import outbox_service
-    from framework.outbox_contract import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
+    from framework.database.outbox_contract import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
     from framework.workers import funder_recovery_worker as worker
     from tests.integration.test_llm_request_snapshots import _payload as snapshot_payload
 

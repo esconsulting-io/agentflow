@@ -14,7 +14,7 @@ from framework.batch.models import CompletionRequest
 from framework.billing import provider_charge_plan as charge_plans
 from framework.budget.errors import BudgetLimitReached
 from framework.budget.funder_policy_changes import deliver_funder_policy_change, prepare_funder_policy_change_in_session
-from framework.job_control.job_claim import BatchJobOwnership
+from framework.database.job_control.job_claim import BatchJobOwnership
 from framework.llm import litellm_service as llm
 from framework.usage_contracts.attempt_price_snapshot import AttemptPriceSnapshot
 from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload

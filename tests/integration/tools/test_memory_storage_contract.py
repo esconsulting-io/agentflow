@@ -11,10 +11,10 @@ import pytest
 
 from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.context.tool_context import clear_context, set_memory_policy
+from framework.core_memory_budget import CORE_MEMORY_SCOPE_MAX_TOKENS, core_memory_scope_tokens
 from framework.database.connection import tenant_context
-from framework.memory import memory_service
+from framework.memory import memory_service, prompt_memory
 from framework.memory.auto_recall import auto_recall_archival_memory
-from framework.memory.core_budget import CORE_MEMORY_SCOPE_MAX_TOKENS, core_memory_scope_tokens
 from framework.memory.memory_service import format_memory_timestamp
 from framework.memory.reembed_job import queue_memory_reembed_if_needed
 from framework.memory.reembed_queue import MEMORY_REEMBED_OPERATION
@@ -45,7 +45,7 @@ async def _render(tenant: Tenant, *, agent_id: str | None = None) -> str:
         set_full_context_fixture(bearer_token=None, tenant_id=tenant.name, user_id=tenant.user_id, agent_id=agent_id)
         set_memory_policy(MemoryPolicy(), memory_enabled=True)
         try:
-            return await render_user_memory()
+            return await render_user_memory(prompt_memory.list_prompt_core_memories)
         finally:
             clear_context()
 

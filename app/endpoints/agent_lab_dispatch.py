@@ -21,10 +21,10 @@ from framework.agent_lab.conversations import (
 from framework.agent_lab.tool_behavior import lab_tool_needs_live_credentials
 from framework.database.base import AGENT_LAB_ORIGIN_TYPE, ConversationData
 from framework.database.connection import get_database
+from framework.database.job_control.job_claim import current_job_claim, lock_processing_claim_in_session
 from framework.error_codes import ErrorCode
 from framework.evals.tool_behavior import ToolBehavior
 from framework.execution_contract import ExecutionType
-from framework.job_control.job_claim import current_job_claim, lock_processing_claim_in_session
 from framework.services.conversation_service import ConversationService
 from framework.tools.tool import Tool
 from framework.utils.db_session import session_scope

@@ -22,10 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.bounded_transaction import TimeoutProfile, statement_lock_wait
 from framework.database.connection import get_database, resolved_tenant_name
-
-
-class RootTurnAuthorityLost(RuntimeError):
-    """The supplied owner no longer has authority for this root turn."""
+from framework.execution_contract import RootTurnAuthorityLost
 
 
 class JobClaimStopped(RootTurnAuthorityLost):

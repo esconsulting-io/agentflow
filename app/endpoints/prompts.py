@@ -71,7 +71,9 @@ from framework.agents.catalog import (
     AgentCatalogEntry,
     agent_catalog_entry,
 )
+from framework.agents.conversation_records import format_conversation_recall_best_effort
 from framework.agents.new_agent_template import new_agent_prompt_catalog
+from framework.agents.prompt_composition import load_prompt_configs
 from framework.agents.sub_agent import SubAgent
 from framework.artifacts import list_artifacts
 from framework.catalog.agent_catalog_service import agent_metadata_read_session
@@ -95,13 +97,7 @@ from framework.database.prompt_block_ownership import PromptBlockOwnershipError
 from framework.database.prompt_store import PromptStore
 from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
-from framework.execution.request_preparation import (
-    _extract_personalization,
-    build_request_context,
-    fetch_user_profile,
-    load_prompt_configs,
-    load_user_settings,
-)
+from framework.execution.request_preparation import _extract_personalization, build_request_context, fetch_user_profile
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.scoped_runtime import (
     effective_memory_policy,
@@ -125,7 +121,6 @@ from framework.memory.auto_recall import (
     auto_recall_archival_memory,
     auto_recall_conversations,
 )
-from framework.memory.conversation_records import format_conversation_recall_best_effort
 from framework.memory.recall import MemoryRecallMatch
 from framework.observability.usage_context import set_agent_id, set_agent_name
 from framework.plugins.contracts import PluginProviderUnavailableError
@@ -164,6 +159,7 @@ from framework.services.prompt_config_service import (
 )
 from framework.services.settings_service import get_settings_service
 from framework.services.tenant_llm_service import resolve_tenant_model, resolve_vision_model
+from framework.settings.run_preferences import load_user_settings
 from framework.skills import filter_skills_for_runtime, list_skills
 from framework.tenant_model_policy import TenantModelPolicyError
 from framework.tools.assigned_catalog import resolve_assigned_tools

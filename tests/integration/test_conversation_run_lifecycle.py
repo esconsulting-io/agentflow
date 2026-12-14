@@ -18,9 +18,9 @@ from framework import conversation_part_store
 from framework.agents import message_queue
 from framework.database.connection import get_database, tenant_context
 from framework.database.conversation_store import ConversationStore
+from framework.database.job_control import job_identity
 from framework.database.tenant_registry import TenantDatabaseRegistrySettings
 from framework.execution.run_writes import conversation_run_store
-from framework.job_control import job_identity
 from framework.models.executable import Event, EventType
 from framework.services import agent_chat_runtime, retained_run_cancellation
 from framework.services.agent_chat_runtime import record_conversation_run_event_markers
@@ -262,10 +262,11 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
     from framework.agents.database_registry import DatabaseBackedRegistry
     from framework.cancellation import wait_for_call_inactive
     from framework.context.tool_context import get_auth_principal, set_auth_principal
+    from framework.database.job_control.root_turn_authority import current_root_turn
     from framework.execution.root_turn_leases import release_root_turn
     from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
     from framework.execution.runtime_partition import bound_scope_partition
-    from framework.job_control.root_turn_authority import RootTurnAuthorityLost, current_root_turn
+    from framework.execution_contract import RootTurnAuthorityLost
     from framework.services.client_request_cancellation import prepare_client_request_scope
     from framework.utils.async_tasks import drain_background_tasks
     from tests.fixtures.principals import authenticated_principal_fixture

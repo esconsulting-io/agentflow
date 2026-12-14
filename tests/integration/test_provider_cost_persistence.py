@@ -32,12 +32,12 @@ from framework.budget.identity import canonical_budget_subject_key
 from framework.budget.providers import tenant_budget_context
 from framework.context.usage import LLMUsageContext
 from framework.database.connection import get_database
+from framework.database.outbox_contract import HANDLER_RECORD_LLM_USAGE
 from framework.exceptions import ToolError
 from framework.llm import litellm_service as litellm_service_module
 from framework.llm.counter_redis import close_llm_counter_redis
 from framework.llm.litellm_service import LiteLLMService
 from framework.llm.providers import litellm_transport
-from framework.outbox_contract import HANDLER_RECORD_LLM_USAGE
 from framework.outbox_service import drain_outbox, enqueue_outbox
 from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.services.xai_tts_service import (

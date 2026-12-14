@@ -556,7 +556,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M94-private-candidate-writes-public-artifacts",
-        "framework/services/artifact_service.py",
+        "framework/artifacts/writer.py",
         "    if scope is None or not scope.writes_drafts:\n",
         "    if scope is None or not scope.delegated:\n",
         "A root candidate becomes public before its response check accepts it, reproducing the historical authoring "
@@ -581,7 +581,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M91-rejected-artifact-aborts-remaining-cleanup",
-        "framework/services/artifact_service.py",
+        "framework/artifacts/writer.py",
         "(OSError, DBAPIError, SQLAlchemyTimeoutError)",
         "(DBAPIError, SQLAlchemyTimeoutError)",
         "A database I/O failure leaves later rejected artifacts actionable because cleanup stops at the failed row.",
@@ -590,11 +590,11 @@ MUTATIONS: tuple[Mutation, ...] = (
             "test_rejected_artifact_cleanup_continues_after_database_io_failure[OSError-UPDATE]",
         ),
         requires_database=True,
-        function="ArtifactService.supersede_streamed_artifacts",
+        function="ArtifactWriter.supersede_streamed_artifacts",
     ),
     Mutation(
         "M92-rejected-artifact-swallows-cancellation",
-        "framework/services/artifact_service.py",
+        "framework/artifacts/writer.py",
         "(OSError, DBAPIError, SQLAlchemyTimeoutError)",
         "(BaseException,)",
         "Rejected artifact cleanup ignores an operation cancellation and continues changing later rows.",
@@ -603,7 +603,7 @@ MUTATIONS: tuple[Mutation, ...] = (
             "test_rejected_artifact_cleanup_propagates_cancellation[operation]",
         ),
         requires_database=True,
-        function="ArtifactService.supersede_streamed_artifacts",
+        function="ArtifactWriter.supersede_streamed_artifacts",
     ),
     Mutation(
         "M103-oauth-refresh-ownership-through-commit",

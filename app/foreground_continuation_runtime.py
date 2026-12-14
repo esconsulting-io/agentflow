@@ -16,6 +16,7 @@ from framework.batch.internal_wake_jobs import run_internal_wake_job
 from framework.cancellation import OperationCancelled, await_with_cancellation
 from framework.context.tool_context import build_internal_proxy_principal, set_full_context
 from framework.database.connection import tenant_context, tenant_session_scope
+from framework.database.job_control.job_claim import BatchJobOwnership, lock_processing_claim_in_session
 from framework.database.migration_models import ForegroundContinuation
 from framework.execution.background_errors import BackgroundTurnDeferred
 from framework.execution.model_policy_snapshot import (
@@ -28,7 +29,6 @@ from framework.execution.runtime_budget_snapshot import require_runtime_budget_c
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
 from framework.execution_contract import execution_status_for_terminal_outcome
-from framework.job_control.job_claim import BatchJobOwnership, lock_processing_claim_in_session
 from framework.services.access_control_service import require_conversation_access
 from framework.services.agent_chat_runtime import consume_agent_chat_stream, settle_conversation_run
 from framework.services.conversation_service import ConversationService

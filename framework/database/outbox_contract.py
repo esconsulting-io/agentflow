@@ -11,17 +11,15 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
-from framework.execution_contract import build_execution_response_part_id
+from framework.execution_contract import (
+    HANDLER_COMPLETE_EXECUTION_PART,
+    HANDLER_RECORD_AGENT_REASONING_SEGMENT,
+    HANDLER_RECORD_AGENT_TEXT_SEGMENT,
+    build_execution_response_part_id,
+)
 from framework.utils.json_types import JsonObject
 
-# Handler names are stored in the DB as strings; changing them is a
-# rolling-deploy hazard (rows enqueued under the old name would become
-# "unknown handler" on the new code). The Python helpers were renamed to
-# reflect agent_text/agent_reasoning, but these persisted handler names
-# intentionally keep their original values so queued rows continue to drain.
-HANDLER_COMPLETE_EXECUTION_PART = "complete_execution_part"
-HANDLER_RECORD_AGENT_TEXT_SEGMENT = "record_text_segment"
-HANDLER_RECORD_AGENT_REASONING_SEGMENT = "record_reasoning_segment"
+# These handler names persist across deployments in queued rows.
 HANDLER_RECORD_LLM_USAGE = "record_llm_usage"
 HANDLER_RECORD_LLM_REQUEST_SNAPSHOT = "record_llm_request_snapshot"
 HANDLER_ARTIFACT_ACTION_FOLLOW_UP = "artifact_action_follow_up"
@@ -90,12 +88,9 @@ def protected_outbox_target(handler_name: str, payload: JsonObject) -> WriterInt
 __all__ = [
     "HANDLER_ARTIFACT_ACTION_FOLLOW_UP",
     "HANDLER_CLEANUP_DELETED_CONVERSATIONS",
-    "HANDLER_COMPLETE_EXECUTION_PART",
     "HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION",
     "HANDLER_INTEGRATION_CONNECTED_FOLLOW_UP",
     "HANDLER_QUESTION_ANSWER_FOLLOW_UP",
-    "HANDLER_RECORD_AGENT_REASONING_SEGMENT",
-    "HANDLER_RECORD_AGENT_TEXT_SEGMENT",
     "HANDLER_RECORD_LLM_REQUEST_SNAPSHOT",
     "HANDLER_RECORD_LLM_USAGE",
     "HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP",

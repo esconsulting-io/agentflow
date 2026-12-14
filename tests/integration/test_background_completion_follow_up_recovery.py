@@ -19,8 +19,8 @@ from framework.database.base import ConversationPartData
 from framework.database.child_notice_receipts import unconsumed_receipt_seqs
 from framework.database.connection import get_current_tenant, get_database, set_current_tenant
 from framework.database.conversation_call_store import ConversationCallStore
+from framework.database.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.execution.runtime_partition import bound_scope_partition
-from framework.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.outbox_service import OutboxQueue, enqueue_outbox
 from framework.services import background_follow_up_jobs
 from framework.services.conversation_service import ConversationService
@@ -317,9 +317,9 @@ async def goal_runtime_catalog(processing_tool_catalog):
 
 async def test_goal_enforcement_runs_under_the_root_turn(completion_intent, goal_runtime_catalog, monkeypatch):
     """Fails if the active goal's contract enforcement runs after the root turn is released."""
+    from framework.database.job_control.root_turn_authority import current_root_turn
     from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
     from framework.goals.models import GoalCreate
-    from framework.job_control.root_turn_authority import current_root_turn
     from framework.plugins.budget_context import BudgetContext, BudgetSubject
     from framework.services import goal_turn_contract
     from framework.services.goal_service import GoalService

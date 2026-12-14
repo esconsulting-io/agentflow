@@ -7,6 +7,7 @@ from framework.agent_chat_error_classifier import (
     error_part_extra_metadata,
     project_public_error_content,
 )
+from framework.artifacts.writer import ArtifactPresentationContractError
 from framework.exceptions import ToolError, ToolExecutionError, ToolNotFoundError
 from framework.llm.litellm_service import LLMProtocolError
 from framework.llm.providers.errors import (
@@ -17,7 +18,6 @@ from framework.llm.providers.errors import (
     ProviderTransportError,
     raise_for_provider_status,
 )
-from framework.services.artifact_service import ArtifactPresentationContractError
 
 
 def _exception_named(name: str, message: str) -> BaseException:

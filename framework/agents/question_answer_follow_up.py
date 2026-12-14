@@ -18,7 +18,6 @@ from framework.batch.job_store import JobMetadata, create_job
 from framework.context.tool_context import get_user_id
 from framework.database.connection import get_current_tenant
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
-from framework.execution.request_preparation import load_follow_up_memory_capabilities
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.logging.enhanced_logger import get_logger
@@ -39,6 +38,7 @@ from framework.services.nonblocking_questions import (
     render_question_answer_body,
 )
 from framework.services.root_agent_follow_up_service import AgentFollowUpResult, trigger_agent_follow_up
+from framework.settings.run_preferences import load_follow_up_memory_capabilities
 
 logger = get_logger()
 

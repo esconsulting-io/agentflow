@@ -21,6 +21,7 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import event, text
 
+from framework.agents.conversation_records import RECALL_RECORDS_PREFACE, format_conversation_recall
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.context.tool_context import clear_context
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
@@ -29,7 +30,6 @@ from framework.database.tenant_provisioning import TenantProvisioner
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution_contract import SYSTEM_CHAT_ORIGIN_TYPE
 from framework.memory.auto_recall import auto_recall_conversations
-from framework.memory.conversation_records import RECALL_RECORDS_PREFACE, format_conversation_recall
 from framework.memory_policy import MemoryPolicy
 from framework.models.executable import Event, EventType
 from framework.models.settings_patch import SettingsPatch

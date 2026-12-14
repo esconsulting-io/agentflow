@@ -20,14 +20,14 @@ from framework.agents.agent import (
     _finish_reason_value,
     _segment_part_id,
 )
+from framework.artifacts.writer import ArtifactPresentationContractError
 from framework.cancellation import OperationCancelled
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from framework.execution_contract import HANDLER_RECORD_AGENT_TEXT_SEGMENT
 from framework.llm.litellm_service import LiteLLMService, StreamIdleTimeout
 from framework.memory_policy import MemoryPolicy
 from framework.models.call_overrides import LLMCallOverrides
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
-from framework.outbox_contract import HANDLER_RECORD_AGENT_TEXT_SEGMENT
-from framework.services.artifact_service import ArtifactPresentationContractError
 from framework.streaming.artifact_middleware import ArtifactFinalizationError, ArtifactMiddleware
 from framework.streaming.event_collection import collect_events_to_json
 from tests.fixtures.agent_chat import model_turn_inputs
@@ -2043,15 +2043,15 @@ def _install_agent_artifact_fakes(monkeypatch, *, artifact_id: str) -> dict:
 
     captured["artifact_id"] = artifact_id
     monkeypatch.setattr(
-        "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+        "framework.streaming.artifact_middleware.ArtifactWriter.create_artifact",
         fake_create_artifact,
     )
     monkeypatch.setattr(
-        "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content",
+        "framework.streaming.artifact_middleware.ArtifactWriter.update_artifact_content",
         fake_update_artifact_content,
     )
     monkeypatch.setattr(
-        "framework.streaming.artifact_middleware.ArtifactService.update_artifact_state",
+        "framework.streaming.artifact_middleware.ArtifactWriter.update_artifact_state",
         fake_update_artifact_state,
     )
     return captured
@@ -2080,11 +2080,11 @@ async def test_streaming_artifact_finalization_failure_continues_with_trailing_p
     create_artifact_with_context = AsyncMock()
 
     monkeypatch.setattr(
-        "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content_state_with_context",
+        "framework.streaming.artifact_middleware.ArtifactWriter.update_artifact_content_state_with_context",
         update_artifact_content_state_with_context,
     )
     monkeypatch.setattr(
-        "framework.streaming.artifact_middleware.ArtifactService.create_artifact_with_context",
+        "framework.streaming.artifact_middleware.ArtifactWriter.create_artifact_with_context",
         create_artifact_with_context,
     )
 
@@ -2136,11 +2136,11 @@ async def test_streaming_artifact_missing_active_row_does_not_fall_back_to_creat
     update_artifact_content_state_with_context = AsyncMock(return_value=None)
     create_artifact = AsyncMock()
     monkeypatch.setattr(
-        "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content_state_with_context",
+        "framework.streaming.artifact_middleware.ArtifactWriter.update_artifact_content_state_with_context",
         update_artifact_content_state_with_context,
     )
     monkeypatch.setattr(
-        "framework.streaming.artifact_middleware.ArtifactService.create_artifact_with_context",
+        "framework.streaming.artifact_middleware.ArtifactWriter.create_artifact_with_context",
         create_artifact,
     )
 
@@ -2158,7 +2158,7 @@ async def test_streaming_progress_skips_full_partial_parse_between_byte_interval
         return SimpleNamespace(id="art_partial_parse", content={"subject": "Hi"}, state={})
 
     monkeypatch.setattr(
-        "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content",
+        "framework.streaming.artifact_middleware.ArtifactWriter.update_artifact_content",
         fake_update_artifact_content,
     )
 
@@ -2481,7 +2481,7 @@ async def test_streaming_validation_failure_ends_partial_state_and_feeds_back_on
             yield chunk
 
     monkeypatch.setattr(
-        "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content_state_with_context",
+        "framework.streaming.artifact_middleware.ArtifactWriter.update_artifact_content_state_with_context",
         AsyncMock(side_effect=invalid.value),
     )
     agent = Agent(

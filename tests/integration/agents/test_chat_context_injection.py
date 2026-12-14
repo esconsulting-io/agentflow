@@ -229,7 +229,7 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent, *, persisted_
         "app.agent_chat_execution.resolve_requested_agent_knowledge_base_scope",
         _fake_resolve_requested_agent_knowledge_base_scope,
     )
-    monkeypatch.setattr("framework.execution.request_preparation.load_prompt_configs", _fake_load_prompt_configs)
+    monkeypatch.setattr("framework.agents.prompt_composition.load_prompt_configs", _fake_load_prompt_configs)
     if persisted_conversation:
         return
     # Stub-only callers have no persisted conversation or root-turn authority.
@@ -382,7 +382,7 @@ async def test_new_chat_uses_prompt_override_owned_by_the_requested_agent(monkey
     _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
 
     monkeypatch.setattr(
-        "framework.execution.request_preparation.load_prompt_configs",
+        "framework.agents.prompt_composition.load_prompt_configs",
         AsyncMock(return_value={"agent-db-id": {"block_ids": ["communication"]}}),
     )
     monkeypatch.setattr(
@@ -494,7 +494,7 @@ async def test_evaluation_retains_native_owner_without_personal_context(
     monkeypatch.setattr(prep_mod, "fetch_user_profile", profile)
     monkeypatch.setattr(prep_mod, "auto_recall_archival_memory", archival)
     monkeypatch.setattr(prep_mod, "auto_recall_conversations", past_conversations)
-    monkeypatch.setattr("framework.execution.request_preparation.load_prompt_configs", prompt_configs)
+    monkeypatch.setattr("framework.agents.prompt_composition.load_prompt_configs", prompt_configs)
     monkeypatch.setattr(exec_mod.agent_chat_runtime, "start_conversation_run", AsyncMock(return_value="eval-test-run"))
     monkeypatch.setattr(exec_mod.ConversationService, "find_conversation_by_origin", AsyncMock(return_value=None))
     origin_resolution = AsyncMock(
@@ -602,7 +602,7 @@ async def test_direct_custom_agent_chat_uses_own_instructions_and_injects_disclo
     ]
     monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", AsyncMock(return_value=rows))
     monkeypatch.setattr(
-        "framework.execution.request_preparation.load_prompt_configs",
+        "framework.agents.prompt_composition.load_prompt_configs",
         AsyncMock(
             return_value={agent._db_agent_id: {"block_ids": ["instructions", "qa_disclosure", "timezone_context"]}}
         ),
@@ -1107,7 +1107,7 @@ async def test_llm_receives_combined_context(monkeypatch, tmp_path):
     from framework.attachments import ingestion
     from framework.database.base import AttachmentData
     from framework.database.connection import get_database
-    from framework.job_control.root_turn_authority import current_root_turn
+    from framework.database.job_control.root_turn_authority import current_root_turn
     from framework.services.conversation_service import ConversationService
     from framework.utils.datetime_utils import utc_now_aware
     from tests.utils.unified_test_utils import TestServiceFactory

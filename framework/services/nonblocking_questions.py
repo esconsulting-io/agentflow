@@ -30,6 +30,7 @@ from framework.database.base import (
 )
 from framework.database.connection import get_database
 from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
+from framework.database.outbox_contract import HANDLER_QUESTION_ANSWER_FOLLOW_UP
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import runtime_model_policy_overlay
 from framework.identity.principal import AuthenticatedPrincipal
@@ -41,7 +42,6 @@ from framework.models.system_events import (
     SystemEventKind,
     build_system_event,
 )
-from framework.outbox_contract import HANDLER_QUESTION_ANSWER_FOLLOW_UP
 from framework.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
 from framework.services.agent_chat_runtime import start_conversation_run
 from framework.services.question_manager import validate_question_answers

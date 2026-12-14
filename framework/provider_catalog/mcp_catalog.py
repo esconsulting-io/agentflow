@@ -166,7 +166,7 @@ class McpCatalogManifest:
         return "discover"
 
 
-MCP_CATALOG_MANIFESTS_DIR = Path(__file__).with_name("catalog_manifests")
+MCP_CATALOG_MANIFESTS_DIR = Path(__file__).parents[1] / "mcp" / "catalog_manifests"
 _REQUIRED_MANIFEST_FIELDS: frozenset[str] = frozenset(
     {
         "catalog_id",

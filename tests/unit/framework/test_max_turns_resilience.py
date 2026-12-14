@@ -1999,7 +1999,7 @@ async def test_closing_forced_final_closes_provider_stream_before_return(monkeyp
 @pytest.mark.asyncio
 @pytest.mark.parametrize("repeated_violation", [False, True])
 async def test_forced_final_repairs_unresolvable_artifact_once(monkeypatch, turn_steps, repeated_violation):
-    from framework.services.artifact_service import ArtifactPresentationContractError
+    from framework.artifacts.writer import ArtifactPresentationContractError
 
     agent = Agent(name="ResilientAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"}, turn_steps=turn_steps)
     context = _context()

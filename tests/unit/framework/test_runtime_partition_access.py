@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework import conversation_access
+from framework.artifacts import writer as artifact_service
 from framework.artifacts.artifact_store import ArtifactStore
 from framework.conversations import recall
 from framework.database.conversation_read_store import ConversationReadStore
@@ -13,7 +14,7 @@ from framework.database.conversation_store import ConversationStore
 from framework.database.migration_models import Conversation
 from framework.execution import runtime_partition
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.services import artifact_service, conversation_service
+from framework.services import conversation_service
 from framework.utils.principal_ref import PrincipalRef
 from tests.utils.postgresql_helpers import make_postgresql_db
 from tests.utils.principal_fakes import principal_namespace
@@ -130,7 +131,7 @@ async def test_artifact_catalog_reads_pass_runtime_partition_with_constant_io(
     monkeypatch.setattr(artifact_service, "ArtifactStore", lambda owner: owner)
     monkeypatch.setattr(artifact_service, "current_runtime_scope_partition", lambda: partition)
 
-    assert await artifact_service.ArtifactService.list_artifacts_for_user("auth0|alice") == (
+    assert await artifact_service.ArtifactWriter.list_artifacts_for_user("auth0|alice") == (
         expected_artifacts,
         artifact_count,
     )

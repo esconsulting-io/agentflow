@@ -14,12 +14,12 @@ from framework.conversation_part_store import ConversationPartStore
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database
 from framework.database.conversation_part_read_store import ConversationPartReadStore
+from framework.database.job_control.job_identity import sub_agent_async_job_id
 from framework.execution.runtime_budget_snapshot import capture_current_runtime_budget_context_payload
 from framework.execution.runtime_context import RuntimeContext, ToolRuntimeContext
 from framework.execution_contract import (
     build_execution_part_id,
 )
-from framework.job_control.job_identity import sub_agent_async_job_id
 from framework.services.sub_agent_messaging_service import SubAgentJob
 from framework.utils.datetime_utils import as_utc_aware, utc_now_aware
 

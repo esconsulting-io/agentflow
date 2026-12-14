@@ -2,7 +2,6 @@
   "_comment": "Shrink-only rule baseline (scripts/af_rules.py). Per rule, per key (usually a file): today's count. Counts only go down: run `make rules-update` after fixing violations. Never raise a count by hand.",
   "rules": {
     "LAYER-1/framework-layers": {
-      "framework.artifacts -> framework.services": 2,
       "framework.artifacts -> framework.tools": 1,
       "framework.batch -> framework.agents": 1,
       "framework.batch -> framework.integrations": 1,
@@ -12,30 +11,24 @@
       "framework.connections -> framework.integrations": 2,
       "framework.conversation_topics -> framework.services": 1,
       "framework.database -> framework.bootstrap": 1,
-      "framework.database -> framework.extensions": 2,
+      "framework.database -> framework.extensions": 1,
       "framework.database -> framework.llm": 1,
       "framework.database -> framework.models": 4,
-      "framework.database -> framework.services": 3,
-      "framework.database -> framework.tenant_discovery": 3,
+      "framework.database -> framework.services": 2,
+      "framework.database -> framework.tenant_discovery": 1,
       "framework.decisions -> framework.services": 1,
       "framework.execution -> framework.agents": 1,
       "framework.execution -> framework.integrations": 1,
       "framework.execution -> framework.mcp": 1,
-      "framework.execution -> framework.services": 1,
       "framework.guardrails -> framework.services": 4,
       "framework.knowledge -> framework.services": 9,
       "framework.llm -> framework.services": 3,
-      "framework.memory -> framework.agents": 1,
       "framework.memory -> framework.services": 2,
-      "framework.mentions -> framework.integrations": 1,
       "framework.prompts -> framework.agents": 3,
-      "framework.prompts -> framework.integrations": 1,
       "framework.services -> framework.agents": 4,
-      "framework.services -> framework.first_party": 2,
-      "framework.services -> framework.integrations": 2,
+      "framework.services -> framework.integrations": 1,
       "framework.services -> framework.slack": 1,
       "framework.services -> framework.tools": 3,
-      "framework.streaming -> framework.services": 1,
       "framework.vision -> framework.services": 1,
       "framework.wiki -> framework.services": 1
     },
@@ -46,13 +39,10 @@
       "framework.agents <-> framework.extensions": 1,
       "framework.agents <-> framework.integrations": 1,
       "framework.agents <-> framework.mcp": 1,
-      "framework.agents <-> framework.memory": 1,
       "framework.agents <-> framework.prompts": 1,
       "framework.agents <-> framework.services": 1,
       "framework.agents <-> framework.tools": 1,
       "framework.artifacts <-> framework.attachments": 1,
-      "framework.artifacts <-> framework.models": 1,
-      "framework.artifacts <-> framework.services": 1,
       "framework.artifacts <-> framework.tools": 1,
       "framework.batch <-> framework.knowledge": 1,
       "framework.batch <-> framework.services": 1,
@@ -68,13 +58,9 @@
       "framework.database <-> framework.tenant_discovery": 1,
       "framework.decorators <-> framework.tools": 1,
       "framework.document_parsing <-> framework.knowledge": 1,
-      "framework.evals <-> framework.models": 1,
       "framework.execution <-> framework.integrations": 1,
       "framework.execution <-> framework.models": 1,
-      "framework.execution <-> framework.prompts": 1,
-      "framework.execution <-> framework.services": 1,
       "framework.extensions <-> framework.tools": 1,
-      "framework.first_party <-> framework.services": 1,
       "framework.guardrails <-> framework.services": 1,
       "framework.integrations <-> framework.mcp": 1,
       "framework.integrations <-> framework.services": 1,
@@ -85,10 +71,8 @@
       "framework.llm <-> framework.services": 1,
       "framework.logging <-> framework.observability": 1,
       "framework.mcp <-> framework.tools": 1,
-      "framework.memory <-> framework.prompts": 1,
       "framework.memory <-> framework.services": 1,
       "framework.services <-> framework.slack": 1,
-      "framework.services <-> framework.streaming": 1,
       "framework.services <-> framework.tools": 1
     },
     "LAYER-2/postgresql-database-methods": {
@@ -159,7 +143,7 @@
     },
     "ORG-1/function-length-waived": {},
     "ORG-1/module-size": {
-      "framework/agents/agent.py": 6806,
+      "framework/agents/agent.py": 6801,
       "framework/agents/history_rebuilder.py": 2001,
       "framework/agents/tool_executor.py": 3899,
       "framework/batch/job_store.py": 2789,
@@ -170,11 +154,11 @@
       "framework/services/evaluation_run_service.py": 2726,
       "framework/services/goal_service.py": 2416,
       "framework/services/tenant_llm_service.py": 3383,
-      "framework/streaming/artifact_middleware.py": 2709,
-      "framework/tools/tool.py": 2516
+      "framework/streaming/artifact_middleware.py": 2702,
+      "framework/tools/tool.py": 2512
     },
     "ORG-2/services-files": {
-      "framework/services/__init__.py": 89
+      "framework/services/__init__.py": 88
     }
   }
 }

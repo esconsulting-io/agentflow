@@ -52,7 +52,7 @@ def _install_artifact_fakes(
     *,
     artifact_id: str,
 ) -> dict:
-    """Replace ArtifactService with in-memory fakes and return the capture dict."""
+    """Replace ArtifactWriter with in-memory fakes and return the capture dict."""
     captured: dict = {"created": [], "content_updates": [], "state_updates": []}
 
     async def fake_create_artifact(
@@ -114,19 +114,19 @@ def _install_artifact_fakes(
     captured["artifact_id"] = artifact_id
 
     monkeypatch.setattr(
-        "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+        "framework.streaming.artifact_middleware.ArtifactWriter.create_artifact",
         fake_create_artifact,
     )
     monkeypatch.setattr(
-        "framework.streaming.artifact_middleware.ArtifactService.update_artifact_state",
+        "framework.streaming.artifact_middleware.ArtifactWriter.update_artifact_state",
         fake_update_artifact_state,
     )
     monkeypatch.setattr(
-        "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content",
+        "framework.streaming.artifact_middleware.ArtifactWriter.update_artifact_content",
         fake_update_artifact_content,
     )
     monkeypatch.setattr(
-        "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content_state_with_context",
+        "framework.streaming.artifact_middleware.ArtifactWriter.update_artifact_content_state_with_context",
         fake_update_artifact_content_state_with_context,
     )
     return captured

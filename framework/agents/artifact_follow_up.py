@@ -14,7 +14,6 @@ from framework.artifacts.follow_up import (
 )
 from framework.context.tool_context import get_user_id
 from framework.execution.background_errors import BackgroundTurnDeferred
-from framework.execution.request_preparation import load_follow_up_memory_capabilities
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.goals.models import GoalCheckpoint, GoalSnapshot
 from framework.logging.enhanced_logger import get_logger
@@ -26,6 +25,7 @@ from framework.services.goal_progress_follow_up import record_goal_progress_busy
 from framework.services.goal_service import GoalService
 from framework.services.goal_turn_contract import enforce_goal_turn_contract
 from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
+from framework.settings.run_preferences import load_follow_up_memory_capabilities
 
 logger = get_logger()
 _FAILURE_ACTOR_ID = "artifact_action_follow_up"

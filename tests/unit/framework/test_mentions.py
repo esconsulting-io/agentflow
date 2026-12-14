@@ -21,6 +21,7 @@ from app.endpoints.mention_types import (
     list_mention_data_objects,
     preview_mention_data_object,
 )
+from framework.extensions.api import mentions as mention_api
 from framework.mention_resolvers.dynamic_mentions import resolve_dynamic_mention_entities
 from framework.mentions import defaults as mention_defaults
 from framework.mentions.catalog import (
@@ -69,6 +70,38 @@ def isolated_mention_providers():
     registry_before = snapshot_mention_providers()
     yield
     restore_mention_providers(registry_before)
+
+
+@pytest.mark.usefixtures("isolated_mention_providers")
+async def test_mention_registration_restores_live_availability_with_provider(monkeypatch):
+    from framework.mentions import providers
+    from framework.provider_catalog.availability_types import IntegrationAvailability
+
+    class SearchProvider(MentionSearchProvider):
+        key = "tenant_search"
+        label = "Search"
+        integration_id = "perplexity"
+
+    calls = []
+
+    async def availability(integration_id):
+        calls.append(integration_id)
+        connected = len(calls) > 1
+        return IntegrationAvailability(integration_id, connected, "fixture", "unknown", reason="Connect search")
+
+    monkeypatch.setattr(mention_api, "get_integration_availability", availability)
+    provider = SearchProvider()
+    mention_api.register_mention_provider(provider)
+    snapshot = snapshot_mention_providers()
+    restore_mention_providers({})
+    assert not providers.is_mention_provider_registered(provider.key)
+    restore_mention_providers(snapshot)
+    assert get_provider(provider.key) is provider
+    assert calls == []
+    with pytest.raises(providers.MentionSourceUnavailableError, match="Connect search"):
+        await providers.require_mention_provider_available(provider)
+    assert await providers.connected_mention_providers([provider.key, provider.key]) == {provider.key}
+    assert calls == ["perplexity", "perplexity"]
 
 
 @pytest.mark.usefixtures("isolated_mention_providers")
@@ -1363,11 +1396,12 @@ def test_data_object_catalog_provider_selection_requires_one_explicit_capability
             return []
 
     first = _CatalogProvider("first")
-    restore_mention_providers({"first": first})
+    restore_mention_providers({})
+    mention_api.register_mention_provider(first)
 
     assert get_data_object_catalog_provider() is first
 
-    restore_mention_providers({"second": _CatalogProvider("second"), "first": first})
+    mention_api.register_mention_provider(_CatalogProvider("second"))
     with pytest.raises(
         MentionProviderError,
         match="Multiple data-object mention catalog providers are registered: first, second",

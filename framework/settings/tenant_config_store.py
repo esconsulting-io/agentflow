@@ -1,8 +1,6 @@
 """Tenant display name and brand asset reads from the ``tenant_config`` singleton.
 
-``tenant_config_service`` owns every write to ``tenant_config``. These reads live here so
-``brand_profile_service`` can use them without importing the config service, which in turn
-renders the brand skill through ``brand_profile_service``.
+Brand rendering and settings share these reads without loading the asset writer.
 """
 
 from __future__ import annotations
@@ -17,6 +15,7 @@ from framework.database.connection import get_database
 from framework.execution.scoped_runtime import has_runtime_scope_context, runtime_configuration_document
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.utils.db_session import session_scope
+from framework.utils.json_types import JsonObject
 
 # Fixed UUID for the singleton ``tenant_config`` row — seeded in migration
 # 0030_tenant_config so every tenant DB starts with exactly one row.
@@ -110,3 +109,15 @@ async def get_brand_assets(*, session: AsyncSession | None = None) -> dict[str, 
     back into tenant-owned state.
     """
     return apply_runtime_brand_assets(await get_persisted_brand_assets(session=session), get_auth_principal())
+
+
+async def get_tenant_chat_settings(*, session: AsyncSession | None = None) -> JsonObject:
+    """Read shared preferences without creating state or caching across workers."""
+    db = await get_database()
+    async with session_scope(db, session) as scoped:
+        return (
+            await scoped.execute(
+                sa_text("SELECT chat_settings FROM tenant_config WHERE id = CAST(:id AS UUID)"),
+                {"id": TENANT_CONFIG_ID},
+            )
+        ).scalar_one()

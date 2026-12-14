@@ -7,13 +7,13 @@ import pytest
 
 from framework.agents.durable_text_outcome import early_exit_terminal_state
 from framework.cancellation import OperationCancelled
-from framework.job_control.job_claim_fence import require_claim_row
-from framework.job_control.root_turn_authority import (
+from framework.database.job_control.job_claim_fence import require_claim_row
+from framework.database.job_control.root_turn_authority import (
     JobClaimStopped,
-    RootTurnAuthorityLost,
     recording_own_cancellation,
     stopped_by_claim_cancellation,
 )
+from framework.execution_contract import RootTurnAuthorityLost
 
 CLAIM = SimpleNamespace(token=uuid4(), generation=3, owner_id="worker-a")
 

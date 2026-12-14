@@ -53,8 +53,8 @@ pytestmark = pytest.mark.usefixtures("tenant_a_environment")
 def _mock_owned_writer_boundary(monkeypatch: pytest.MonkeyPatch) -> None:
     # These sessions record SQL shape, not writer admission. Actual PG ownership
     # and parent timestamp behavior have their own integration flows.
-    monkeypatch.setattr("framework.response_write_fences.fence_part_writer_in_session", AsyncMock())
-    monkeypatch.setattr("framework.response_write_fences.fence_execution_completion_in_session", AsyncMock())
+    monkeypatch.setattr("framework.database.response_write_fences.fence_part_writer_in_session", AsyncMock())
+    monkeypatch.setattr("framework.job_control.settlements.fence_execution_completion_in_session", AsyncMock())
 
 
 class _FakePartRow:

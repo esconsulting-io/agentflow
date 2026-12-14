@@ -4,9 +4,9 @@ from xml.sax.saxutils import escape
 
 from framework.context.tool_context import get_tools
 from framework.database.connection import get_database
-from framework.integrations.directory import get_integration_directory
 from framework.prompts.block_registry import PromptContext, prompt_block
 from framework.prompts.errors import PromptBlockEmpty
+from framework.provider_catalog.directory import get_integration_directory
 from framework.utils.db_session import session_scope
 
 

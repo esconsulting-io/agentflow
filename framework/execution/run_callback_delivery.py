@@ -16,6 +16,7 @@ import json
 
 import aiohttp
 
+from framework.database.outbox_contract import TerminalOutboxError
 from framework.execution.run_callback_registry import (
     CallbackSecretUndecryptableError,
     clear_legacy_run_callback,
@@ -25,7 +26,6 @@ from framework.execution.run_callback_registry import (
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
-from framework.outbox_contract import TerminalOutboxError
 from framework.outbox_service import (
     OutboxRetryPolicy,
     enqueue_outbox,

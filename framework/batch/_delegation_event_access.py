@@ -17,6 +17,9 @@ from framework.batch.subtree_cancellation import (
 from framework.context.tool_context import get_auth_principal, get_conversation_id, get_tenant_id, get_user_id
 from framework.database.connection import resolved_tenant_name, tenant_session_scope, tenant_write_scope
 from framework.database.conversation_grant_store import ConversationGrantStore
+from framework.database.job_control.job_claim import BatchJobOwnership, current_job_claim
+from framework.database.job_control.job_identity import sub_agent_async_job_id
+from framework.database.job_control.root_turn_authority import check_current_root_turn
 from framework.database.migration_models import Agent, AgentSubagents, BatchJob, Conversation, ConversationPart
 from framework.execution.admitted_runtime_identity import AdmittedRuntimeIdentity
 from framework.execution.delegation_event_contract import (
@@ -32,9 +35,6 @@ from framework.execution.runtime_partition import (
 )
 from framework.execution_contract import build_execution_part_id
 from framework.identity.plugin_adapter import to_plugin_auth_principal
-from framework.job_control.job_claim import BatchJobOwnership, current_job_claim
-from framework.job_control.job_identity import sub_agent_async_job_id
-from framework.job_control.root_turn_authority import check_current_root_turn
 from framework.observability.usage_context import get_agent_id
 from framework.plugins.contracts import PluginProviderUnavailableError, ValidatedScopePathResolver
 from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry

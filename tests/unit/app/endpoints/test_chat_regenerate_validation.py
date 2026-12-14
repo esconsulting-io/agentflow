@@ -320,7 +320,7 @@ def regenerate_client(app_dependency_overrides, monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(prep_mod, "auto_recall_archival_memory", _stub_recall_archival)
     monkeypatch.setattr(prep_mod, "auto_recall_conversations", _stub_recall_conversations)
     monkeypatch.setattr(prep_mod, "fetch_user_profile", _stub_fetch_user_profile)
-    monkeypatch.setattr("framework.execution.request_preparation.load_prompt_configs", _stub_load_prompt_configs)
+    monkeypatch.setattr("framework.agents.prompt_composition.load_prompt_configs", _stub_load_prompt_configs)
     monkeypatch.setattr(
         prep_mod,
         "gather_authorized_attachment_contents",

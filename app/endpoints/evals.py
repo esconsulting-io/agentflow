@@ -95,6 +95,7 @@ from framework.budget.funder_runtime import runtime_authority
 from framework.context.tool_context import clear_context
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE, is_user_visible_part
 from framework.database.connection import get_async_session
+from framework.database.job_control.job_claim import BatchJobClaimLost, BatchJobOwnership
 from framework.error_codes import ErrorCode
 from framework.evals.attempt import prepare_eval_attempt, verify_eval_attempt
 from framework.evals.calibration import JudgeReview
@@ -144,7 +145,6 @@ from framework.execution.model_policy_snapshot import (
 )
 from framework.execution.request_lock import RequestLockUnavailable
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
-from framework.job_control.job_claim import BatchJobClaimLost, BatchJobOwnership
 from framework.listing_cursor import decode_timestamptz_cursor, encode_timestamp_cursor
 from framework.llm.model_registry import (
     is_supported_model,

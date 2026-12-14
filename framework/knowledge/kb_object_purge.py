@@ -18,9 +18,9 @@ from framework.batch.job_store import (
     run_with_processing_lease,
 )
 from framework.database.connection import get_database, require_resolved_tenant_name
+from framework.database.job_control.job_claim import BatchJobClaimLost
+from framework.database.job_control.job_claim_fence import fence_active_job_claim_in_session
 from framework.database.migration_models import KnowledgeBaseObjectDeletion, KnowledgeBaseStorageWrite
-from framework.job_control.job_claim import BatchJobClaimLost
-from framework.job_control.job_claim_fence import fence_active_job_claim_in_session
 from framework.knowledge.kb_purge import KBPurgePending, lock_kb_identity
 from framework.logging.enhanced_logger import get_logger
 from framework.storage.kb_storage_writes import KBStorageWrite, _process_identity, execute_purge_with_intent

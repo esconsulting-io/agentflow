@@ -6,9 +6,9 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
-from framework import outbox_contract, outbox_service
+from framework import outbox_service
 from framework.agents.configuration_service import AgentConfigurationService
-from framework.database import connection
+from framework.database import connection, outbox_contract
 from framework.database.connection import get_database
 from framework.database.migration_models import (
     Agent,

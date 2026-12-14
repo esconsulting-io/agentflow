@@ -700,7 +700,7 @@ async def test_chat_endpoint_preserves_agent_owned_prompt_blocks(monkeypatch):
     # The completed turn persisted no root text for the response payload.
     monkeypatch.setattr(ConversationService, "get_conversation_parts", AsyncMock(return_value=[]))
     monkeypatch.setattr(prep_mod, "fetch_user_profile", _fake_fetch_user_profile)
-    monkeypatch.setattr("framework.execution.request_preparation.load_prompt_configs", _fake_load_prompt_configs)
+    monkeypatch.setattr("framework.agents.prompt_composition.load_prompt_configs", _fake_load_prompt_configs)
     monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", _fake_load_db_prompt_blocks)
     monkeypatch.setattr(prep_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
     monkeypatch.setattr(prep_mod.prompt_block_registry, "build_blocks", _fake_build_blocks)
@@ -885,7 +885,7 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     monkeypatch.setattr(ConversationService, "get_conversation_part", AsyncMock(return_value=None))
     monkeypatch.setattr(ConversationService, "list_runs", AsyncMock(return_value=[]))
     monkeypatch.setattr(prep_mod, "fetch_user_profile", _fake_fetch_user_profile)
-    monkeypatch.setattr("framework.execution.request_preparation.load_prompt_configs", _fake_load_prompt_configs)
+    monkeypatch.setattr("framework.agents.prompt_composition.load_prompt_configs", _fake_load_prompt_configs)
     monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", _fake_load_db_prompt_blocks)
     monkeypatch.setattr(prep_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
     monkeypatch.setattr(prep_mod.prompt_block_registry, "build_blocks", _fake_build_blocks)
@@ -998,8 +998,8 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
 
 
 async def test_direct_tool_persisting_stream_marks_end_error_result_failed(monkeypatch):
+    from framework.execution_contract import HANDLER_COMPLETE_EXECUTION_PART
     from framework.models.executable import Event
-    from framework.outbox_contract import HANDLER_COMPLETE_EXECUTION_PART
 
     payloads: list[tuple[str, dict]] = []
 
@@ -1042,8 +1042,8 @@ async def test_direct_tool_persisting_stream_marks_end_error_result_failed(monke
 
 
 async def test_direct_tool_persisting_stream_preserves_error_message_success_payload(monkeypatch):
+    from framework.execution_contract import HANDLER_COMPLETE_EXECUTION_PART
     from framework.models.executable import Event
-    from framework.outbox_contract import HANDLER_COMPLETE_EXECUTION_PART
 
     payloads: list[tuple[str, dict]] = []
     result = {"data": [1], "error_message": "2 of 10 fetches failed", "error_type": "PartialFetchWarning"}
@@ -1087,8 +1087,8 @@ async def test_direct_tool_persisting_stream_preserves_error_message_success_pay
 
 
 async def test_direct_tool_persisting_stream_completes_failed_row_for_invalid_terminal_metadata(monkeypatch):
+    from framework.execution_contract import HANDLER_COMPLETE_EXECUTION_PART
     from framework.models.executable import Event, EventMetadata
-    from framework.outbox_contract import HANDLER_COMPLETE_EXECUTION_PART
 
     payloads: list[tuple[str, dict]] = []
 
@@ -1137,8 +1137,7 @@ async def test_direct_tool_persisting_stream_completes_failed_row_for_invalid_te
 
 
 async def test_direct_tool_persisting_stream_records_cancellation_terminal_metadata(monkeypatch):
-    from framework.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
-    from framework.outbox_contract import HANDLER_COMPLETE_EXECUTION_PART
+    from framework.execution_contract import HANDLER_COMPLETE_EXECUTION_PART, TERMINAL_OUTCOME_USER_STOPPED
 
     payloads: list[tuple[str, dict]] = []
 

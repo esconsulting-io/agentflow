@@ -61,6 +61,7 @@ from framework.database.errors import AgentsNotFoundError, ConstraintViolation
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
+from framework.first_party.brand.brand_profile_service import is_managed_brand_skill
 from framework.identity.authorization import principal_can_administer_agent_resources
 from framework.plugins.contracts import ScopeRef
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
@@ -70,7 +71,6 @@ from framework.services.agent_tool_requirements import (
     ToolGrantChanges,
     preview_skill_tool_grants,
 )
-from framework.services.brand_profile_service import is_managed_brand_skill
 from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.services.catalog_draft_service import (
     CatalogDraftAlreadyFinalized,

@@ -8,7 +8,7 @@ import pytest
 from framework.artifacts import Artifact
 from framework.artifacts.custom_renderer import CustomArtifactDefinition
 from framework.artifacts.specs import ArtifactContentValidationError
-from framework.services.artifact_service import _validate_custom_content
+from framework.artifacts.writer import _validate_custom_content
 
 SOURCE = '@surface process catalog=basic\n@root\n<Diagram id="flow" label="Release flow" graph="{{/flow}}" />'
 GRAPH = {

@@ -36,9 +36,13 @@ from framework.database.connection import (
     set_current_tenant,
     tenant_write_scope,
 )
+from framework.database.job_control.job_claim import (
+    BatchJobClaimLost,
+    BatchJobOwnership,
+    lock_processing_claim_in_session,
+)
 from framework.domain_errors import SourceGenerationConflict
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
-from framework.job_control.job_claim import BatchJobClaimLost, BatchJobOwnership, lock_processing_claim_in_session
 from framework.knowledge.creation_publication import is_creation_job, publish_created_knowledge_base_in_session
 from framework.knowledge.kb_persistence import (
     REMOVED_CONFIG_KEY,

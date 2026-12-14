@@ -10,6 +10,16 @@ from enum import Enum
 import hashlib
 from typing import Any, Literal
 
+
+class RootTurnAuthorityLost(RuntimeError):
+    """The supplied owner no longer has authority for this root turn."""
+
+
+# Persisted execution intents must retain their wire names across rolling deployments.
+HANDLER_COMPLETE_EXECUTION_PART = "complete_execution_part"
+HANDLER_RECORD_AGENT_TEXT_SEGMENT = "record_text_segment"
+HANDLER_RECORD_AGENT_REASONING_SEGMENT = "record_reasoning_segment"
+
 ToolOperation = Literal["read", "write", "egress"]
 
 # ``extra_metadata`` key of a tool call's request row: the argument values the framework filled into that call
@@ -270,6 +280,10 @@ def validate_request_response_pair(request_part_type: str, response_part_type: s
 
 
 __all__ = [
+    "RootTurnAuthorityLost",
+    "HANDLER_COMPLETE_EXECUTION_PART",
+    "HANDLER_RECORD_AGENT_REASONING_SEGMENT",
+    "HANDLER_RECORD_AGENT_TEXT_SEGMENT",
     "EXECUTION_KIND_BY_REQUEST_PART_TYPE",
     "EXECUTION_KIND_BY_RESPONSE_PART_TYPE",
     "EXECUTION_KINDS",

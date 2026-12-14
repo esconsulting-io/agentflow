@@ -45,7 +45,6 @@ from framework.database.errors import ConstraintViolation
 from framework.database.prompt_store import PromptStore
 from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
-from framework.execution.request_preparation import load_run_memory_capabilities
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.scoped_runtime import effective_memory_policy
 from framework.logging.enhanced_logger import get_logger
@@ -63,6 +62,7 @@ from framework.prompts.metadata_overrides import UNORDERED_PROMPT_BLOCK_ORDER
 from framework.prompts.user_templates import validate_user_prompt_template
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.catalog_audit_service import record_catalog_mutation
+from framework.settings.run_preferences import load_run_memory_capabilities
 from framework.utils.db_session import write_scope
 from framework.utils.prompt_errors import PromptBlockContractError
 from framework.utils.prompt_validation import (

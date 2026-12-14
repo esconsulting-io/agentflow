@@ -10,16 +10,20 @@ from config.settings import settings
 from framework.approval_config import ApprovalConfig
 from framework.artifacts.json_contract import json_values_equal
 from framework.database.connection import tenant_session_scope, tenant_write_scope
+from framework.database.job_control.job_claim import (
+    BatchJobOwnership,
+    current_job_claim,
+    lock_processing_claim_in_session,
+)
+from framework.database.job_control.root_turn_authority import current_root_turn
 from framework.database.migration_models import (
     ApprovalDispatchWait,
     BatchJob,
     ForegroundApprovalCheckpoint,
 )
-from framework.job_control.job_claim import BatchJobOwnership, current_job_claim, lock_processing_claim_in_session
-from framework.job_control.root_turn_authority import current_root_turn
+from framework.database.response_write_fences import seal_job_writer_in_session
 from framework.models.approval_models import ApprovalRequest
 from framework.models.executable import ExecutionContext
-from framework.response_write_fences import seal_job_writer_in_session
 from framework.services.approval_manager import (
     DurableDispatchApproval,
     dispatch_request_payload,

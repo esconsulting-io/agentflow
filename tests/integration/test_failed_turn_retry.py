@@ -510,7 +510,7 @@ async def test_retry_answers_the_original_question_after_its_completed_tool(chil
 
 async def test_retry_recovers_a_completed_read_whose_result_was_not_durable(children, agent_registry, monkeypatch):
     from framework.agents import tool_executor
-    from framework.outbox_contract import HANDLER_COMPLETE_EXECUTION_PART
+    from framework.execution_contract import HANDLER_COMPLETE_EXECUTION_PART
 
     phase = {"retry": False, "calls": 0}
 
@@ -789,7 +789,7 @@ async def test_retry_admits_current_execution_configuration_changes(chat, monkey
                     {"body": "Use the newly approved policy.", "id": block.id},
                 )
         else:
-            from framework.execution.request_preparation import load_user_settings
+            from framework.settings.run_preferences import load_user_settings
 
             settings = await load_user_settings(OWNER)
             settings["personalization"]["aboutUser"] = "A changed execution persona"

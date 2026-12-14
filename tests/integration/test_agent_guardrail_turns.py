@@ -19,7 +19,7 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 
 from app.endpoints import cancellation as cancellation_endpoints
-from framework.artifacts.child_drafts import ArtifactAuthoringScope, artifact_authoring_scope
+from framework.artifact_authoring import ArtifactAuthoringScope, artifact_authoring_scope
 from framework.artifacts.defaults import artifact_id_for
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.database.connection import get_database

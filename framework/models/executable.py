@@ -34,11 +34,12 @@ from framework.execution.background_errors import BackgroundTurnDeferred
 from framework.execution.delegation_events import DelegationParked
 from framework.execution.interrupted_join import preserve_interrupted_foreground_join
 from framework.execution_contract import (
+    HANDLER_RECORD_AGENT_TEXT_SEGMENT,
     ExecutionType,
+    RootTurnAuthorityLost,
     build_terminal_agent_text_part_id,
     execution_status_for_terminal_outcome,
 )
-from framework.job_control.root_turn_authority import RootTurnAuthorityLost
 from framework.live_content import get_live_stream_content_type, is_live_stream_content_type
 from framework.logging.enhanced_logger import get_logger
 from framework.models import trace_phases
@@ -61,7 +62,6 @@ from framework.models.executable_run_steps import (
     record_execution_metrics,
 )
 from framework.models.saved_agent_definition import SavedAgentDefinition
-from framework.outbox_contract import HANDLER_RECORD_AGENT_TEXT_SEGMENT
 from framework.plugins.budget_context import BudgetContext
 from framework.security.redaction import redact_text, redact_value
 from framework.utils.async_tasks import fire_and_forget
@@ -72,7 +72,7 @@ from framework.utils.serialization import safe_json_loads
 
 if TYPE_CHECKING:
     from framework.citations.egress import CitationInvocation
-    from framework.evals.tool_behavior import RecordedToolCall
+    from framework.models.recorded_tool_call import RecordedToolCall
     from framework.models.trace_phases import TracePhase
 
 logger = get_logger()

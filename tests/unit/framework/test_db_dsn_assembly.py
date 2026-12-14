@@ -24,6 +24,7 @@ import pytest
 from sqlalchemy.engine.url import make_url
 from sqlalchemy.exc import SQLAlchemyError
 
+from framework.bootstrap import readiness
 from framework.database import base as database_base, connection as connection_module
 from framework.database.connection import (
     _build_healthcheck_database_url,
@@ -492,7 +493,7 @@ async def test_check_migrations_current_propagates_misconfiguration_runtimeerror
     monkeypatch.setattr(connection_module, "get_database", misconfigured_database)
 
     with pytest.raises(RuntimeError, match="DATABASE_URL"):
-        await connection_module.check_migrations_current()
+        await readiness.check_migrations_current()
 
 
 # ---------------------------------------------------------------------------

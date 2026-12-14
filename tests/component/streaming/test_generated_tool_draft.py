@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from framework.streaming.artifact_middleware import ArtifactMiddleware, ArtifactService
+from framework.streaming.artifact_middleware import ArtifactMiddleware, ArtifactWriter
 from framework.tools.draft import ToolDraftValidationUnavailableError
 from framework.tools.sandbox.registration import resolve_sandbox_tool_registration
 from framework.tools.sandbox.sugarbun_sdk import agentflow_sandbox_virtual_modules, import_sugarbun
@@ -70,9 +70,9 @@ def draft_artifact_storage(monkeypatch):
 
     created = AsyncMock(side_effect=create)
     updated = AsyncMock(side_effect=update)
-    monkeypatch.setattr(ArtifactService, "create_artifact_with_context", created)
-    monkeypatch.setattr(ArtifactService, "update_artifact_content_state_with_context", updated)
-    monkeypatch.setattr(ArtifactService, "get_artifact", AsyncMock(side_effect=rows.get))
+    monkeypatch.setattr(ArtifactWriter, "create_artifact_with_context", created)
+    monkeypatch.setattr(ArtifactWriter, "update_artifact_content_state_with_context", updated)
+    monkeypatch.setattr(ArtifactWriter, "get_artifact", AsyncMock(side_effect=rows.get))
 
     return rows, created, updated
 

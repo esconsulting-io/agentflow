@@ -189,7 +189,7 @@ def _patch_prewarm_dependencies(monkeypatch: pytest.MonkeyPatch, agent: _FakeAge
     monkeypatch.setattr(agent_prewarm, "load_db_prompt_blocks", _load_db_prompt_blocks)
     monkeypatch.setattr(agent_prewarm, "resolve_tenant_model", _resolve)
     monkeypatch.setattr(
-        "framework.execution.request_preparation.load_user_settings",
+        "framework.settings.run_preferences.load_user_settings",
         AsyncMock(return_value=user_settings_fixture()),
     )
 
@@ -284,7 +284,7 @@ async def test_prewarm_returns_without_awaiting_the_warm_completion(
     agent = _FakeAgent("anthropic/claude-opus-4-8", gate=gate)
     _patch_prewarm_dependencies(monkeypatch, agent)
     monkeypatch.setattr(
-        "framework.execution.request_preparation.load_user_settings",
+        "framework.settings.run_preferences.load_user_settings",
         AsyncMock(return_value=user_settings_fixture({"capabilities": {"memoryEnabled": memory_enabled}})),
     )
     filter_host = Agent(name=agent.name, llm_service=agent.llm_service)

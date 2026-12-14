@@ -5,9 +5,9 @@ from datetime import datetime, timezone
 import pytest
 
 from framework.agents import history_rebuilder
+from framework.agents.conversation_records import RECALL_RECORDS_PREFACE, render_conversation_recall
 from framework.database.base import ConversationData, ConversationRecallMatch
 from framework.llm.message_seq import SEQ_KEY
-from framework.memory.conversation_records import RECALL_RECORDS_PREFACE, render_conversation_recall
 
 
 @pytest.mark.parametrize("title", ["Renewal", "Long title " * 40])

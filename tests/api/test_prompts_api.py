@@ -52,7 +52,7 @@ import framework.prompts.catalog_projection as catalog_projection
 from framework.prompts.runtime_blocks import RuntimePromptBlockGroups, compose_user_content_with_runtime_context
 from framework.resource_catalog import RuntimeResourceCatalog
 from framework.services.prompt_config_service import PromptConfigReadTimeout, PromptConfigRevisionConflict
-from framework.services.settings_service import DEFAULT_SETTINGS
+from framework.settings.reader import DEFAULT_SETTINGS
 from framework.utils.prompt_validation import (
     validate_prompt_block_ids,
 )

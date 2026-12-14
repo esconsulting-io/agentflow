@@ -26,11 +26,17 @@ from framework.context.tool_context import build_internal_proxy_principal, clear
 from framework.database.connection import get_database, tenant_write_scope
 from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
+from framework.database.job_control.job_claim import (
+    BatchJobOwnership,
+    job_claim_scope,
+    lock_processing_claim_in_session,
+)
+from framework.database.job_control.job_identity import BACKGROUND_FOLLOW_UP_OPERATION
+from framework.database.response_write_fences import fence_current_root_turn
 from framework.execution.model_policy_snapshot import (
     require_runtime_model_policy_overlay,
     runtime_model_policy_overlay_scope,
 )
-from framework.execution.request_preparation import load_follow_up_memory_capabilities
 from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
@@ -40,15 +46,13 @@ from framework.execution_contract import (
     build_execution_part_id,
     build_execution_response_part_id,
 )
-from framework.job_control.job_claim import BatchJobOwnership, job_claim_scope, lock_processing_claim_in_session
-from framework.job_control.job_identity import BACKGROUND_FOLLOW_UP_OPERATION
 from framework.logging.enhanced_logger import get_logger
 from framework.models.child_notice import CHILD_NOTICE_RESULT_KEY, ChildNoticeResult
 from framework.services.child_notice_receipts import child_notice_metadata, persist_child_notice_in_session
-from framework.services.conversation_root_turn_service import fence_current_root_turn
 from framework.services.goal_follow_up_context import GoalFollowUpContext, load_goal_follow_up_context
 from framework.services.goal_turn_contract import enforce_goal_turn_contract
 from framework.services.root_agent_follow_up_service import AgentFollowUpResult, trigger_agent_follow_up
+from framework.settings.run_preferences import load_follow_up_memory_capabilities
 from framework.utils.json_types import JsonObject
 from framework.utils.validation import require_trimmed_str
 

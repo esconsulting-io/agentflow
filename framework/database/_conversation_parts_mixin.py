@@ -9,6 +9,7 @@ from sqlalchemy import Select, bindparam, or_, select, text
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.database import response_write_fences
 from framework.database._mixin_contract import ConversationPartsHost
 from framework.database.base import (
     TRACE_PHASE_PART_TYPES,
@@ -31,15 +32,10 @@ from framework.observability.trace_payloads import (
     decode_trace_phase_payload,
     encode_trace_phase_payload,
 )
-from framework.services import conversation_root_turn_service
 from framework.utils.datetime_utils import utc_now_aware
 from framework.workflow_output import WORKFLOW_OUTPUT_METADATA_KEY
 
 logger = get_logger()
-
-
-async def _fence_root_turn(session: AsyncSession, conversation_id: str) -> None:
-    await conversation_root_turn_service.fence_current_root_turn(session, conversation_id)
 
 
 class _ConversationPartsMixin(ConversationPartsHost):
@@ -404,7 +400,7 @@ class _ConversationPartsMixin(ConversationPartsHost):
     ) -> int:
         """Reserve seqs after clamping the counter to persisted parts."""
         self._validate_conversation_part_seq_block_size(block_size)
-        await _fence_root_turn(session, conversation_id)
+        await response_write_fences.fence_current_root_turn(session, conversation_id)
 
         result = await session.execute(
             text(

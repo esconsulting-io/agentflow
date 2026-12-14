@@ -145,9 +145,9 @@ def render_brand_skill(
     """Render a templated brand skill's body and files.
 
     Both inputs are plain dicts: ``profile`` is the singleton ``brand_profile``
-    row from :func:`framework.services.brand_profile_service.get_brand_profile`
+    row from :func:`framework.first_party.brand.brand_profile_service.get_brand_profile`
     and ``assets`` is the tenant_config brand-asset URLs from
-    :func:`framework.services.tenant_config_service.get_brand_assets`. Jinja
+    :func:`framework.settings.tenant_config_store.get_brand_assets`. Jinja
     resolves ``profile.field`` against dict keys, so no coercion is needed.
 
     Returns ``(rendered_body, {path: rendered_content, ...})`` ready for

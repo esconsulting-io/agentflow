@@ -27,10 +27,13 @@ from framework.database.connection import get_database
 from framework.database.migration_models import ArtifactModel, Conversation, ConversationPart
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.execution.recording import ExecutionService
-from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
+from framework.execution_contract import (
+    HANDLER_COMPLETE_EXECUTION_PART,
+    build_execution_part_id,
+    build_execution_response_part_id,
+)
 from framework.guardrails.response_remediation import PublishedAnswer, replace_published_answer
 from framework.observability.usage_context import get_agent_id
-from framework.outbox_contract import HANDLER_COMPLETE_EXECUTION_PART
 from framework.outbox_service import enqueue_outbox_and_apply
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService

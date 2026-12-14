@@ -72,8 +72,8 @@ async def main() -> None:
     park = foreground_approvals.park_foreground_approval
 
     async def crash_after_park(job_id):
-        from framework.job_control.root_turn_authority import current_root_turn
-        from framework.outbox_contract import HANDLER_RECORD_AGENT_REASONING_SEGMENT
+        from framework.database.job_control.root_turn_authority import current_root_turn
+        from framework.execution_contract import HANDLER_RECORD_AGENT_REASONING_SEGMENT
         from framework.services.response_write_fences import bind_response_root
 
         lease = current_root_turn()

@@ -17,7 +17,7 @@ from framework.database.proposed_assignments import assignment_text
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.identity.authorization import principal_is_tenant_admin
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.integrations.directory import DirectoryEntry, get_integration_directory
+from framework.provider_catalog.directory import DirectoryEntry, get_integration_directory
 from framework.provider_catalog.integrations import CONNECTION_PROVIDERS
 from framework.tools.registry import tool_registry
 

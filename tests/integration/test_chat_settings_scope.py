@@ -19,7 +19,9 @@ from framework.database.user_settings_store import UserSettingsStore
 from framework.extensions import AgentFlowExtension
 from framework.models.settings_patch import SettingsPatch
 from framework.services import settings_service, tenant_config_service
-from framework.services.settings_service import DEFAULT_SETTINGS, SettingsService
+from framework.services.settings_service import SettingsService
+from framework.settings import reader, tenant_config_store
+from framework.settings.reader import DEFAULT_SETTINGS
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
 
@@ -51,6 +53,7 @@ async def test_settings_ownership_atomic_patch_reset_and_isolation(monkeypatch, 
         )
     )
     monkeypatch.setattr(settings_service, "extension_registry", registry)
+    monkeypatch.setattr(reader, "extension_registry", registry)
     invalidated = []
     monkeypatch.setattr(settings_service, "invalidate_tenant_prompt_block_cache", invalidated.append)
     monkeypatch.setattr(settings_service, "invalidate_user_prompt_block_cache", lambda **_: None)
@@ -58,7 +61,8 @@ async def test_settings_ownership_atomic_patch_reset_and_isolation(monkeypatch, 
     async def get_database():
         return databases[get_current_tenant()]
 
-    monkeypatch.setattr(settings_service, "get_database", get_database)
+    monkeypatch.setattr(reader, "get_database", get_database)
+    monkeypatch.setattr(tenant_config_store, "get_database", get_database)
     monkeypatch.setattr(tenant_config_service, "get_database", get_database)
     try:
         for schema in schemas:

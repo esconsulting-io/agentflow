@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from framework.integrations import states
-from framework.integrations.directory import DirectoryEntry
+from framework.provider_catalog.directory import DirectoryEntry
 
 _SERVER = DirectoryEntry(
     entry_id="mcp:server-1",

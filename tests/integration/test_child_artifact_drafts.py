@@ -23,13 +23,11 @@ from app.api_errors import ApiError, api_error_handler
 from app.endpoints import conversations as conversation_endpoints
 from app.endpoints.conversation_stream_projection import snapshot_or_update_event
 from app.endpoints.conversation_streams import _build_conversation_stream_snapshot
+from framework.artifact_authoring import ArtifactAuthoringScope, artifact_authoring_scope
 from framework.artifacts.artifact_store import ArtifactStore
-from framework.artifacts.child_drafts import (
-    ArtifactAuthoringScope,
-    artifact_authoring_scope,
-    artifact_draft_placeholder,
-)
+from framework.artifacts.child_drafts import artifact_draft_placeholder
 from framework.artifacts.json_contract import canonical_json_hash
+from framework.artifacts.writer import ArtifactDraftConflictError, ArtifactPresentationContractError
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.connection import get_async_session, get_database
@@ -41,11 +39,7 @@ from framework.execution_contract import CACHED_TOOL_RESULT_KEY, build_execution
 from framework.models.approval_models import ApprovalRequest
 from framework.models.executable import Event, EventType
 from framework.services.agent_catalog_store import AgentCatalogStore
-from framework.services.artifact_service import (
-    ArtifactDraftConflictError,
-    ArtifactPresentationContractError,
-    ArtifactService,
-)
+from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.services.llm_request_snapshot_service import (
     _redacted_canonical_bytes,

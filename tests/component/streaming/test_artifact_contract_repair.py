@@ -23,8 +23,8 @@ import pytest
 from framework.agents.agent import Agent
 from framework.database.base import ConversationPartData
 from framework.database.connection import tenant_context
+from framework.execution_contract import HANDLER_RECORD_AGENT_TEXT_SEGMENT
 from framework.models.executable import Event, EventType
-from framework.outbox_contract import HANDLER_RECORD_AGENT_TEXT_SEGMENT
 from framework.services.timeline_service import TimelineBuilder
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.service_registry import ServiceRegistry
@@ -203,11 +203,11 @@ async def _run(llm: MockLLMService) -> list[Event]:
             p3,
             p4,
             patch(
-                "framework.streaming.artifact_middleware.ArtifactService.present_artifact",
+                "framework.streaming.artifact_middleware.ArtifactWriter.present_artifact",
                 new=AsyncMock(side_effect=lambda artifact_id, **_kwargs: artifact_id),
             ),
             patch(
-                "framework.streaming.artifact_middleware.ArtifactService.get_artifact",
+                "framework.streaming.artifact_middleware.ArtifactWriter.get_artifact",
                 new=AsyncMock(return_value=None),
             ),
         ):

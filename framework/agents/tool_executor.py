@@ -14,6 +14,7 @@ from pydantic import BaseModel, ValidationError
 
 from config.settings import DEFAULT_TOOL_TIMEOUT, SUB_AGENT_MAX_DEPTH, settings
 from framework import conversation_part_store, stored_tool_results
+from framework.agents.conversation_records import format_conversation_recall_best_effort
 from framework.agents.history_rebuilder import (
     REASONING_ARTIFACT_KEY,
     REASONING_PROVENANCE_KEY,
@@ -55,6 +56,8 @@ from framework.context.tool_context import (
 )
 from framework.context.trace_tags import build_llmobs_context_tags
 from framework.database.connection import get_database
+from framework.database.job_control import job_identity
+from framework.database.job_control.root_turn_authority import check_current_root_turn
 from framework.database.proposed_assignments import proposed_setup_payload
 from framework.evals.dispatcher import require_eval_environment_tool_available
 from framework.evals.reference import eval_environment_now
@@ -76,6 +79,7 @@ from framework.execution.scoped_runtime import (
 from framework.execution_contract import (
     CACHED_TOOL_RESULT_KEY,
     FILLED_ARGUMENTS_KEY,
+    HANDLER_COMPLETE_EXECUTION_PART,
     TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
     TERMINAL_OUTCOME_INCOMPLETE,
     TERMINAL_OUTCOME_USER_STOPPED,
@@ -87,8 +91,6 @@ from framework.execution_contract import (
     terminal_outcome_from_metadata,
 )
 from framework.extensions.tool_runtime_policy import require_tool_runtime_enabled
-from framework.job_control.job_identity import SUB_AGENT_ASYNC_JOB_ID_PREFIX, TOOL_ASYNC_JOB_ID_PREFIX, async_job_id
-from framework.job_control.root_turn_authority import check_current_root_turn
 from framework.live_content import LIVE_STREAM_CONTENT_TYPES
 from framework.llm.message_metadata import TOOL_IMAGE_BLOCKS_KEY
 from framework.llm.message_seq import SEQ_KEY, message_seq
@@ -100,7 +102,6 @@ from framework.memory.auto_recall import (
     auto_recall_archival_memory,
     auto_recall_conversations,
 )
-from framework.memory.conversation_records import format_conversation_recall_best_effort
 from framework.memory.recall import (
     build_archival_recall_items,
     build_archival_recall_metadata,
@@ -129,7 +130,6 @@ from framework.observability.llmobs import (
 from framework.observability.tracing import start_span as _te_start_span
 from framework.observability.usage_context import get_agent_id, get_agent_name, set_agent_id, set_agent_name
 from framework.outbox.outbox_latency import record_outbox_enqueue_duration_metric
-from framework.outbox_contract import HANDLER_COMPLETE_EXECUTION_PART
 from framework.outbox_service import enqueue_outbox, enqueue_outbox_and_apply
 from framework.security.redaction import redact_text, redact_value
 from framework.services.agent_tool_assignment_service import require_active_agent_tools
@@ -670,13 +670,6 @@ def _require_tool_auth_policy(*, tool_obj: Any, tool_name: str, tool_blocking: b
         supports_async=tool_obj.supports_async,
         blocking=tool_blocking,
     )
-
-
-def _background_job_id(context: ExecutionContext, job_id_prefix: str, tool_call_id: str) -> str:
-    """A background job and its execution rows belong to one conversation, so dispatch without one fails."""
-    if not context.conversation_id:
-        raise ValueError(f"Non-blocking dispatch of tool call {tool_call_id!r} requires a conversation.")
-    return async_job_id(job_id_prefix, context.conversation_id, tool_call_id)
 
 
 def _build_non_blocking_result(*, status: str, job_id: str, tool_call_id: str) -> dict[str, str]:
@@ -1323,7 +1316,9 @@ async def _emit_non_blocking_start(
     additional: dict[str, Any] = {
         "non_blocking": True,
         "execution_status": execution_status,
-        "task_id": _background_job_id(context, "sub_agent" if role == "sub_agent" else "tool", tool_call_id),
+        "task_id": job_identity.background_job_id(
+            context.conversation_id, "sub_agent" if role == "sub_agent" else "tool", tool_call_id
+        ),
     }
     if extra_additional_data:
         additional.update(extra_additional_data)
@@ -2275,7 +2270,7 @@ class ToolExecutor:
     ) -> dict[str, str]:
         """Shared non-blocking dispatch for tools and sub-agents."""
         context = batch.context
-        job_id = _background_job_id(context, job_id_prefix, tool_call_id)
+        job_id = job_identity.background_job_id(context.conversation_id, job_id_prefix, tool_call_id)
         target = AsyncJobTarget(agent_id=self.agent_id, conversation_id=context.conversation_id)
         config_payload = {
             "background_auth_mode": _require_background_internal_auth(operation=operation, tool_name=tool_name),
@@ -2394,7 +2389,7 @@ class ToolExecutor:
     ) -> dict[str, str] | None:
         """Return an existing non-blocking job handle without inserting execution rows."""
         context = batch.context
-        job_id = _background_job_id(context, job_id_prefix, tool_call_id)
+        job_id = job_identity.background_job_id(context.conversation_id, job_id_prefix, tool_call_id)
         existing_job = await get_status(job_id)
         if not existing_job:
             return None
@@ -2868,7 +2863,10 @@ class ToolExecutor:
         # conversation never dispatches, so it carries no background task id.
         dispatch_request_context = (
             _background_child_context(
-                child_context, task_id=_background_job_id(context, SUB_AGENT_ASYNC_JOB_ID_PREFIX, tool_call_id)
+                child_context,
+                task_id=job_identity.background_job_id(
+                    context.conversation_id, job_identity.SUB_AGENT_ASYNC_JOB_ID_PREFIX, tool_call_id
+                ),
             )
             if context.conversation_id
             else child_context
@@ -3546,7 +3544,9 @@ class ToolExecutor:
                 dispatch_extra_additional_data = {"require_approval": True}
             dispatch = _DispatchDescriptor(
                 role="sub_agent" if is_sub_agent else "tool",
-                job_id_prefix=SUB_AGENT_ASYNC_JOB_ID_PREFIX if is_sub_agent else TOOL_ASYNC_JOB_ID_PREFIX,
+                job_id_prefix=job_identity.SUB_AGENT_ASYNC_JOB_ID_PREFIX
+                if is_sub_agent
+                else job_identity.TOOL_ASYNC_JOB_ID_PREFIX,
                 operation="sub_agent_async" if is_sub_agent else "tool_async",
                 extra_additional_data=dispatch_extra_additional_data,
             )

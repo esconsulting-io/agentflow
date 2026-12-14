@@ -26,7 +26,6 @@ from config.settings import (
     LLM_STREAM_RETRY_MAX_TOTAL,
     SUB_AGENT_MAX_DEPTH,
 )
-from framework import response_write_fences
 from framework.agent_chat_error_classifier import GENERATED_CONTENT_FAILURE_USER_MESSAGE
 from framework.agent_request_options import validate_selected_tools
 from framework.agents import history_rebuilder
@@ -74,9 +73,10 @@ from framework.agents.turn_steps import (
     ToolCallsRequest,
     TurnSteps,
 )
+from framework.artifact_authoring import ArtifactAuthoringScope, artifact_authoring_scope
 from framework.artifacts import Artifact, is_llm_authored_artifact_type
-from framework.artifacts.child_drafts import ArtifactAuthoringScope, artifact_authoring_scope
 from framework.artifacts.markers import ARTIFACT_MARKER_TAG_PATTERN, project_artifact_history
+from framework.artifacts.writer import ArtifactPresentationContractError
 from framework.cancellation import OperationCancelled, await_with_cancellation
 from framework.citations.authority import CitationAuthority, admitted_citation_authority, response_source_hint
 from framework.citations.egress import CitationInvocation, expand_citation_arguments, prepare_citation_invocation
@@ -97,9 +97,17 @@ from framework.context.tool_context import (
     is_goal_mode_active,
     set_runtime_resources,
 )
+from framework.database import response_write_fences
 from framework.database.base import WORKFLOW_CHAT_ORIGIN_TYPE, ArtifactData, ConversationPartData
 from framework.database.child_notice_receipts import is_root_receipt
 from framework.database.connection import get_database, tenant_write_scope
+from framework.database.job_control.job_claim import current_job_claim, lock_processing_claim_in_session
+from framework.database.job_control.job_identity import sub_agent_async_job_id
+from framework.database.job_control.root_turn_authority import (
+    RootTurnAuthorityUnavailable,
+    check_current_root_turn,
+    recording_own_cancellation,
+)
 from framework.evals.reference import eval_environment_now
 from framework.execution.approval_dispatch import ApprovalDispatchParked
 from framework.execution.background_errors import BackgroundTurnDeferred
@@ -115,8 +123,11 @@ from framework.execution.scoped_runtime import (
     runtime_resource_is_enabled,
 )
 from framework.execution_contract import (
+    HANDLER_RECORD_AGENT_REASONING_SEGMENT,
+    HANDLER_RECORD_AGENT_TEXT_SEGMENT,
     TERMINAL_OUTCOME_BLOCKED,
     ExecutionType,
+    RootTurnAuthorityLost,
     is_execution_request_part_type,
     terminal_outcome_from_metadata,
 )
@@ -141,14 +152,6 @@ from framework.guardrails.response_remediation import (
     remediate_published_response,
 )
 from framework.guardrails.review import guardrail_replacement_metadata
-from framework.job_control.job_claim import current_job_claim, lock_processing_claim_in_session
-from framework.job_control.job_identity import sub_agent_async_job_id
-from framework.job_control.root_turn_authority import (
-    RootTurnAuthorityLost,
-    RootTurnAuthorityUnavailable,
-    check_current_root_turn,
-    recording_own_cancellation,
-)
 from framework.knowledge import delegated_retrieval
 from framework.knowledge.catalog import KnowledgeBaseCatalogEntry, list_knowledge_bases
 from framework.knowledge.runtime_scope import runtime_principal_can_read_knowledge_base
@@ -234,10 +237,6 @@ from framework.observability.llmobs import (
 from framework.observability.tracing import start_span as _agent_start_span
 from framework.observability.usage_context import get_agent_id, get_agent_name, set_agent_id, set_agent_name
 from framework.outbox.outbox_latency import record_outbox_enqueue_duration_metric
-from framework.outbox_contract import (
-    HANDLER_RECORD_AGENT_REASONING_SEGMENT,
-    HANDLER_RECORD_AGENT_TEXT_SEGMENT,
-)
 from framework.outbox_service import enqueue_outbox, enqueue_outbox_and_apply
 from framework.resource_catalog import RuntimeResourceCatalog
 from framework.runtime_resources import composition as resource_composition
@@ -253,11 +252,7 @@ from framework.services import (
 )
 from framework.services.agent_chat_runtime import derive_run_status_from_events
 from framework.services.agent_tool_assignment_service import run_tool_fingerprint
-from framework.services.artifact_service import (
-    ArtifactPresentationContractError,
-    ArtifactService,
-    artifact_creator_part_id,
-)
+from framework.services.artifact_service import ArtifactService, artifact_creator_part_id
 from framework.services.child_notice_receipts import (
     attach_child_notice_result,
     pending_root_child_notices,

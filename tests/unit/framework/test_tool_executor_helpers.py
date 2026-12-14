@@ -48,6 +48,7 @@ from framework.context.tool_context import (
     set_tenant_context,
     set_tools,
 )
+from framework.database.job_control.job_identity import async_job_id
 from framework.exceptions import ToolExecutionError
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution_contract import (
@@ -56,7 +57,6 @@ from framework.execution_contract import (
     ExecutionType,
     response_part_type_for_kind,
 )
-from framework.job_control.job_identity import async_job_id
 from framework.live_content import TOOL_PROGRESS_CONTENT_TYPE
 from framework.llm.memory_config import MemoryConfig
 from framework.llm.message_seq import SEQ_KEY

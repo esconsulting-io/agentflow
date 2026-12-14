@@ -8,7 +8,7 @@ import pytest
 
 from framework.artifacts.defaults import get_artifact_default
 from framework.artifacts.html_safety import HTML_SANDBOX_CONTRACT
-from framework.services.artifact_service import ArtifactService, _normalize_content_for_persistence
+from framework.artifacts.writer import ArtifactWriter, _normalize_content_for_persistence
 from framework.streaming.artifact_middleware import ArtifactMiddleware
 
 _SVG = (
@@ -35,9 +35,9 @@ def canvas_artifact_store(monkeypatch):
         row.state.update(state)
         return row
 
-    monkeypatch.setattr(ArtifactService, "create_artifact_with_context", create)
-    monkeypatch.setattr(ArtifactService, "update_artifact_content_state_with_context", update)
-    monkeypatch.setattr(ArtifactService, "get_artifact", AsyncMock(side_effect=rows.get))
+    monkeypatch.setattr(ArtifactWriter, "create_artifact_with_context", create)
+    monkeypatch.setattr(ArtifactWriter, "update_artifact_content_state_with_context", update)
+    monkeypatch.setattr(ArtifactWriter, "get_artifact", AsyncMock(side_effect=rows.get))
 
     return rows
 

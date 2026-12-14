@@ -21,8 +21,8 @@ from framework.agents.history_rebuilder import rebuild
 from framework.agents.memory_checkpoint import SummaryRequest
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_async_session, tenant_context
+from framework.database.job_control.root_turn_authority import current_root_turn
 from framework.database.migration_models import Agent, Conversation, ConversationPart
-from framework.job_control.root_turn_authority import current_root_turn
 from framework.llm.http_client import close_shared_http_client
 from framework.llm.memory_config import MemoryConfig
 from framework.llm.model_registry import get_model_spec

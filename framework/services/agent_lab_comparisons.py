@@ -11,7 +11,6 @@ from sqlalchemy import and_, cast, func, select, tuple_, update
 from sqlalchemy.dialects.postgresql import JSONB
 
 from framework import conversation_part_store
-from framework.artifacts.json_contract import sorted_json_sha256
 from framework.context.usage import LLMUsageContext
 from framework.database.connection import get_database
 from framework.database.migration_models import (
@@ -37,6 +36,7 @@ from framework.security.redaction import redact_text
 from framework.services.agent_lab_recommendations import _response_text
 from framework.services.conversation_service import ConversationService
 from framework.services.tenant_llm_service import resolve_tenant_model
+from framework.utils.canonical_json import sorted_json_sha256
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
 

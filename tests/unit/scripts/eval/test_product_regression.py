@@ -328,8 +328,8 @@ def test_deterministic_multiturn_score_retains_only_failed_turns_and_cannot_hide
 def test_repeating_questions_does_not_shrink_population_uncertainty(verdict):
     from math import log, sqrt
 
+    from framework.evals.evaluation_lab import EvaluationLabRunLink
     from framework.evals.trials import trial_summary
-    from framework.models.evaluation_lab import EvaluationLabRunLink
 
     intervals = []
     for repeats in (1, 5):

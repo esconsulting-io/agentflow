@@ -18,9 +18,9 @@ from framework.context.system_context import conversation_summary_event
 from framework.context.tool_context import clear_context
 from framework.conversation_part_store import ConversationPartStore
 from framework.database.connection import get_async_session, get_database
+from framework.database.job_control.root_turn_authority import current_root_turn
 from framework.database.migration_models import Agent, Conversation, ConversationPart
 from framework.execution.recording import ExecutionService
-from framework.job_control.root_turn_authority import current_root_turn
 from framework.llm.memory_config import MemoryConfig
 from framework.models.system_events import SystemEventKind, build_system_event
 from framework.services.agent_chat_runtime import settle_conversation_run

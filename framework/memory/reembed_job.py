@@ -26,7 +26,7 @@ from framework.batch.job_store import (
 from framework.context.tool_context import service_principal_context
 from framework.database.base import MemoryEmbeddingModelChanged
 from framework.database.connection import get_database
-from framework.job_control.job_claim import BatchJobClaimLost
+from framework.database.job_control.job_claim import BatchJobClaimLost
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.embedding import embed_memory_contents, resolve_memory_embedding_model
 from framework.memory.reembed_queue import enqueue_memory_reembed_in_session

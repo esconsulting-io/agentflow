@@ -82,27 +82,29 @@ from framework.database.connection import get_current_tenant, get_database
 from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.database.conversation_stream_notifications import notify_conversation_streams_changed
-from framework.execution.model_policy_snapshot import require_runtime_model_policy_overlay
-from framework.execution.recording import ExecutionService
-from framework.execution.run_callback_delivery import RUN_CALLBACK_HANDLER, deliver_run_callback
-from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
-from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
-from framework.logging.enhanced_logger import get_logger
-from framework.outbox_contract import (
+from framework.database.outbox_contract import (
     HANDLER_ARTIFACT_ACTION_FOLLOW_UP,
     HANDLER_CLEANUP_DELETED_CONVERSATIONS,
-    HANDLER_COMPLETE_EXECUTION_PART,
     HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION,
     HANDLER_INTEGRATION_CONNECTED_FOLLOW_UP,
     HANDLER_QUESTION_ANSWER_FOLLOW_UP,
-    HANDLER_RECORD_AGENT_REASONING_SEGMENT,
-    HANDLER_RECORD_AGENT_TEXT_SEGMENT,
     HANDLER_RECORD_LLM_REQUEST_SNAPSHOT,
     HANDLER_RECORD_LLM_USAGE,
     HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP,
     HANDLER_TRIGGER_CHILD_MESSAGE_WAKE,
     TerminalOutboxError,
 )
+from framework.execution.model_policy_snapshot import require_runtime_model_policy_overlay
+from framework.execution.recording import ExecutionService
+from framework.execution.run_callback_delivery import RUN_CALLBACK_HANDLER, deliver_run_callback
+from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
+from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
+from framework.execution_contract import (
+    HANDLER_COMPLETE_EXECUTION_PART,
+    HANDLER_RECORD_AGENT_REASONING_SEGMENT,
+    HANDLER_RECORD_AGENT_TEXT_SEGMENT,
+)
+from framework.logging.enhanced_logger import get_logger
 from framework.outbox_service import OutboxPostCommit, OutboxRetryPolicy, register_outbox_handler
 from framework.plugins.knowledge_scope import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL

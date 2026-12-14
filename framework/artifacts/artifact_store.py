@@ -49,11 +49,14 @@ from framework.database.migration_models import (
     ConversationRun,
     ForegroundApprovalCheckpoint,
 )
+from framework.database.response_write_fences import (
+    fence_current_root_turn,
+    lock_current_processing_claim_in_session,
+    require_non_replay_writer,
+)
 from framework.exceptions import ArtifactActionEventLimitError, OptimisticLockError
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalStatus
-from framework.response_write_fences import lock_current_processing_claim_in_session, require_non_replay_writer
-from framework.services.conversation_root_turn_service import fence_current_root_turn
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
 from framework.utils.json_types import JsonObject

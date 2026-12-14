@@ -5,7 +5,7 @@ import pytest
 from framework.artifacts import Artifact
 from framework.artifacts.custom_renderer import CustomArtifactDefinition, validate_custom_artifact_component_data
 from framework.artifacts.specs import ArtifactContentValidationError
-from framework.services.artifact_service import _validate_custom_content
+from framework.artifacts.writer import _validate_custom_content
 
 SOURCE = '@surface locations catalog=basic\n@root\n<Map id="map" title="Delivery locations" markers="{{/places}}" />'
 POINT = {"lat": 45.5019, "lng": -73.5674, "label": "Café, Québec"}

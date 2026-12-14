@@ -107,8 +107,8 @@ async def test_tail_retry_keeps_unsettled_child_after_its_root_finishes(monkeypa
     from framework.cancellation import deregister_call
     from framework.context.call_registration import register_call
     from framework.database.base import ConversationTruncationBlocked
+    from framework.database.job_control.job_identity import TOOL_ASYNC_JOB_ID_PREFIX, async_job_id
     from framework.database.migration_models import ConversationRun
-    from framework.job_control.job_identity import TOOL_ASYNC_JOB_ID_PREFIX, async_job_id
 
     tenant = get_current_tenant()
     principal = set_full_context_fixture(None, tenant, canonical_test_user_id("truncate-descendant-owner"))

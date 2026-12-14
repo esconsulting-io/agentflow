@@ -4314,8 +4314,8 @@ async def test_layered_map_shared_refs_snapshot_identity_and_bounded_source_read
     from copy import deepcopy
 
     from framework.artifacts.authored_content import AuthoredArtifactContent, AuthoredArtifactValidationError
+    from framework.artifacts.writer import ArtifactContentPermissionError
     from framework.dataset_store import resolve_datasets
-    from framework.services.artifact_service import ArtifactContentPermissionError
 
     conversation_id = await data_view_harness.new_conversation()
     set_tenant_context(os.environ["TENANT"])
@@ -4571,7 +4571,7 @@ async def test_layered_map_shared_refs_snapshot_identity_and_bounded_source_read
     finally:
         sa.event.remove(db.engine.sync_engine, "before_cursor_execute", observe)
     assert reloaded.content["geography_snapshot"] == saved.content["geography_snapshot"]
-    from framework.services.artifact_service import _validate_a2mdx_assets_for_content
+    from framework.artifacts.writer import _validate_a2mdx_assets_for_content
 
     source = '@surface saved-map catalog=basic\n@root\n<Map id="saved-map" artifact_id="{{/map_artifact_id}}" />'
     from framework.artifacts.custom_renderer import (

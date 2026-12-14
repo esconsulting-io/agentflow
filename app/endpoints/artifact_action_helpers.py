@@ -18,13 +18,13 @@ from framework.artifacts.context_writer import ArtifactSystemEventPayload, build
 from framework.artifacts.follow_up import ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY
 from framework.context.tool_context import get_knowledge_base_scope
 from framework.database.base import ArtifactData
+from framework.database.outbox_contract import HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION
 from framework.error_codes import ErrorCode
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
 from framework.execution.scoped_runtime import runtime_model_policy_overlay
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
-from framework.outbox_contract import HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION
 from framework.outbox_service import enqueue_outbox
 from framework.plugins.budget_context import BudgetContext
 from framework.plugins.knowledge_scope import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection

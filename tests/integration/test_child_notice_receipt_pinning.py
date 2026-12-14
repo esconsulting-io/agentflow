@@ -443,8 +443,8 @@ async def test_large_canonical_receipts_fit_the_model_or_fail_the_whole_prompt(c
                 "next_start_seconds": None,
                 "duration_seconds": 60,
             }
+            from framework.database.job_control.job_claim import job_claim_scope
             from framework.execution.root_turn_authority import detached_root_turn
-            from framework.job_control.job_claim import job_claim_scope
 
             with job_claim_scope(private_ownership), detached_root_turn():
                 seq = await conversation_part_store.reserve_conversation_part_seq_block(state.cid, block_size=2)

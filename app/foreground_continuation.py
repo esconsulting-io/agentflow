@@ -16,9 +16,9 @@ from framework.agents.agent_factory import AgentFactory
 from framework.cancellation import cancel_call, deregister_call, owned_call_cancellation_outcome
 from framework.context.call_registration import register_call
 from framework.database.connection import get_database, tenant_session_scope
+from framework.database.job_control.root_turn_authority import current_root_turn
 from framework.database.migration_models import ConversationPart
 from framework.execution.runtime_context import RuntimeContext
-from framework.job_control.root_turn_authority import current_root_turn
 from framework.llm.message_seq import SEQ_KEY
 from framework.models.call_overrides import LLM_CALL_OVERRIDES_ADAPTER
 from framework.models.executable import Event

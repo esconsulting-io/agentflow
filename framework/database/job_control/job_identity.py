@@ -58,3 +58,10 @@ def async_job_id(job_id_prefix: str, conversation_id: str, tool_call_id: str) ->
 def sub_agent_async_job_id(conversation_id: str, tool_call_id: str) -> str:
     """Resolve a running sub-agent's own background job id from its conversation and call id."""
     return async_job_id(SUB_AGENT_ASYNC_JOB_ID_PREFIX, conversation_id, tool_call_id)
+
+
+def background_job_id(conversation_id: str | None, job_id_prefix: str, tool_call_id: str) -> str:
+    """A background job and its execution rows belong to one conversation, so dispatch without one fails."""
+    if not conversation_id:
+        raise ValueError(f"Non-blocking dispatch of tool call {tool_call_id!r} requires a conversation.")
+    return async_job_id(job_id_prefix, conversation_id, tool_call_id)

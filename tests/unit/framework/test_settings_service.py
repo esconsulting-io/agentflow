@@ -12,7 +12,9 @@ import pytest
 from framework.database import connection
 from framework.models.settings_patch import SettingsPatch
 from framework.services import settings_service as settings_service_module
-from framework.services.settings_service import DEFAULT_SETTINGS, SettingsService
+from framework.services.settings_service import SettingsService
+from framework.settings import reader
+from framework.settings.reader import DEFAULT_SETTINGS
 from framework.utils.settings_merge import merge_settings_objects
 
 
@@ -51,7 +53,7 @@ class _StubDB:
 async def _make_service(monkeypatch, override: Any = None) -> tuple[SettingsService, _StubDB]:
     service = SettingsService()
     database = _StubDB(override=override)
-    monkeypatch.setattr(settings_service_module, "get_user_settings_store", AsyncMock(return_value=database))
+    monkeypatch.setattr(reader, "get_user_settings_store", AsyncMock(return_value=database))
     return service, database
 
 
@@ -200,9 +202,7 @@ async def test_update_settings_rejects_invalid_persisted_result(monkeypatch, inv
 
 async def test_update_settings_dev_fallback_handles_database_errors(dev_auth_bypass, monkeypatch):
     monkeypatch.setattr(connection, "get_current_tenant", lambda: "tenant-a")
-    monkeypatch.setattr(
-        settings_service_module, "get_user_settings_store", AsyncMock(side_effect=RuntimeError("db down"))
-    )
+    monkeypatch.setattr(reader, "get_user_settings_store", AsyncMock(side_effect=RuntimeError("db down")))
     monkeypatch.setattr(settings_service_module, "invalidate_user_prompt_block_cache", lambda **_: None)
 
     current = await SettingsService().update_settings(
@@ -237,7 +237,7 @@ async def test_reset_settings_replaces_persisted_overrides(monkeypatch):
 async def test_settings_operations_require_tenant_context(monkeypatch, operation):
     monkeypatch.setattr(connection, "get_current_tenant", lambda: None)
     get_database = AsyncMock()
-    monkeypatch.setattr(settings_service_module, "get_user_settings_store", get_database)
+    monkeypatch.setattr(reader, "get_user_settings_store", get_database)
     service = SettingsService()
 
     with pytest.raises(RuntimeError, match="requires an active tenant context"):
@@ -258,7 +258,7 @@ async def test_get_settings_surfaces_database_errors(monkeypatch):
         (),
         {"get_user_settings": AsyncMock(side_effect=RuntimeError("db down"))},
     )()
-    monkeypatch.setattr(settings_service_module, "get_user_settings_store", AsyncMock(return_value=broken_database))
+    monkeypatch.setattr(reader, "get_user_settings_store", AsyncMock(return_value=broken_database))
 
     with pytest.raises(RuntimeError, match="db down"):
         await SettingsService().get_settings("user-1")
@@ -271,7 +271,7 @@ async def test_get_settings_dev_fallback_retries_database(dev_auth_bypass, monke
         (),
         {"get_user_settings": AsyncMock(side_effect=RuntimeError("db down"))},
     )()
-    monkeypatch.setattr(settings_service_module, "get_user_settings_store", AsyncMock(return_value=broken_database))
+    monkeypatch.setattr(reader, "get_user_settings_store", AsyncMock(return_value=broken_database))
 
     first = await SettingsService().get_settings("user-1")
     await SettingsService().get_settings("user-1")
@@ -289,7 +289,7 @@ async def test_service_resolves_database_per_tenant_call(monkeypatch):
     async def _get_database():
         return {"tenant-a": tenant_a_database, "tenant-b": tenant_b_database}[tenant["current"]]
 
-    monkeypatch.setattr(settings_service_module, "get_user_settings_store", _get_database)
+    monkeypatch.setattr(reader, "get_user_settings_store", _get_database)
     service = SettingsService()
 
     tenant_a_settings = await service.get_settings("user-1")

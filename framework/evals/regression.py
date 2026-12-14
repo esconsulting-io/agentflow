@@ -4,9 +4,9 @@ from typing import Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
-from framework.artifacts.json_contract import sorted_json_sha256
 from framework.evals.judge_contract import JUDGE_SERIALIZATION_VERSION, EvaluationJudgeContract
 from framework.llm.reasoning import ReasoningConfig
+from framework.utils.canonical_json import sorted_json_sha256
 
 
 class _Projection(BaseModel):

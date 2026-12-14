@@ -48,16 +48,16 @@ from framework.database.base import (
 from framework.database.connection import tenant_session_scope
 from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
+from framework.evals.agent_lab_source_change import AgentLabSourceChangeReceipt
+from framework.evals.evaluation_lab import EvaluationLabRunReference, EvaluationLabSource
 from framework.evals.tool_behavior import ToolBehavior
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_lab_recommendations import (
     AgentLabAutoState,
     AgentLabProposal,
 )
-from framework.models.agent_lab_source_change import AgentLabSourceChangeReceipt
 from framework.models.agent_models import AGENT_TOOL_COUNT_DESCRIPTION, AgentConfig
 from framework.models.candidate_config_overrides import CandidateConfigOverrides
-from framework.models.evaluation_lab import EvaluationLabRunReference, EvaluationLabSource
 from framework.models.legacy_paging import DeprecatedOffset
 from framework.models.system_prompt_provenance import SystemPromptUse
 from framework.models.tool_data import ToolData

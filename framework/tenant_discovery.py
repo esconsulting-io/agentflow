@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
 import os
-import re
 from typing import Any, LiteralString, cast
-from urllib.parse import unquote, urlparse
 
 import psycopg
 
+from framework.database.lineage import lineage_query
 from framework.database.tenant_catalog import (
     CATALOG_QUERY,
     catalog_lock_key,
@@ -18,12 +17,17 @@ from framework.database.tenant_catalog import (
     read_catalog,
     with_membership,
 )
+from framework.database.tenant_names import (
+    control_database_name,
+    dedupe_tenants,
+    parse_tenant_list,
+    reject_control_database_tenants,
+)
 from framework.database_endpoint import (
     DatabaseEndpoint,
     validate_tenant_name as normalize_tenant_name,
 )
 from framework.extensions import migrations
-from framework.extensions.lineage import lineage_query
 from framework.extensions.tenant_discovery import TENANT_DISCOVERY_PROVIDER_ENV, discover_extension_tenants
 from framework.logging.enhanced_logger import get_logger
 
@@ -38,47 +42,6 @@ AdminConnector = Callable[[str], AbstractContextManager[Any]]
 logger = get_logger()
 
 
-def parse_tenant_list(raw_tenant_list: str) -> list[str]:
-    """Parse a tenant list string supporting comma and whitespace delimiters."""
-    tenants = [token for token in re.split(r"[,\s]+", raw_tenant_list.strip()) if token]
-    return dedupe_tenants(normalize_tenant_name(tenant) for tenant in tenants)
-
-
-def dedupe_tenants(tenants: Iterable[str]) -> list[str]:
-    """Preserve order while removing duplicates."""
-    seen: set[str] = set()
-    unique: list[str] = []
-    for tenant in tenants:
-        if tenant in seen:
-            continue
-        seen.add(tenant)
-        unique.append(tenant)
-    return unique
-
-
-def _control_database_name(env: Mapping[str, str]) -> str | None:
-    raw_url = env.get("AGENTFLOW_CONTROL_DATABASE_URL", "").strip()
-    if not raw_url:
-        retired_name = env.get("AGENTFLOW_CONTROL_DATABASE_NAME", "").strip()
-        return normalize_tenant_name(retired_name) if retired_name else None
-    parsed = urlparse(raw_url)
-    database_name = unquote(parsed.path.removeprefix("/")).strip().lower()
-    if not parsed.scheme or not database_name or "/" in database_name:
-        raise ValueError("AGENTFLOW_CONTROL_DATABASE_URL must identify exactly one PostgreSQL database")
-    return database_name
-
-
-def reject_control_database_tenants(tenants: Iterable[str], env: Mapping[str, str]) -> None:
-    """Fail when an explicit or derived tenant targets installation control data."""
-    control_database = _control_database_name(env)
-    retired = set(parse_tenant_list(env.get("AGENTFLOW_RETIRED_DATABASE_NAMES", "agentflow_control")))
-    if control_database is not None:
-        retired.add(control_database)
-    selected_tenants = {normalize_tenant_name(tenant) for tenant in tenants}
-    if retired & selected_tenants:
-        raise ValueError("Retired control database cannot be configured as a tenant database")
-
-
 def excluded_tenant_database_names(env: Mapping[str, str]) -> set[str]:
     excluded = set(DEFAULT_EXCLUDED_DATABASES)
     excluded.update(parse_tenant_list(env.get("AGENTFLOW_RETIRED_DATABASE_NAMES", "agentflow_control")))
@@ -89,7 +52,7 @@ def excluded_tenant_database_names(env: Mapping[str, str]) -> set[str]:
     raw_extra = env.get("TENANT_DATABASES_EXCLUDE", "").strip()
     if raw_extra:
         excluded.update(parse_tenant_list(raw_extra))
-    control_database = _control_database_name(env)
+    control_database = control_database_name(env)
     if control_database is not None:
         excluded.add(control_database)
     return excluded

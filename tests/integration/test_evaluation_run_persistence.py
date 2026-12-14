@@ -66,6 +66,7 @@ from framework.database.connection import (
     tenant_context,
 )
 from framework.database.errors import DatabaseBusyError
+from framework.database.job_control.job_claim import BatchJobClaimLost
 from framework.database.migration_models import (
     Agent,
     Conversation,
@@ -88,7 +89,6 @@ from framework.evals.question_sets import packaged_question_set_page
 from framework.evals.run_models import EvaluationModelConfig
 from framework.evals.run_requests import EvaluationCandidateCreateRequest, EvaluationRunCreateRequest
 from framework.identity.principal import EVALUATION_SERVICE_IDENTITY
-from framework.job_control.job_claim import BatchJobClaimLost
 from framework.job_control.job_metadata import parse_metadata_dict
 from framework.llm import litellm_service as llm
 from framework.llm.providers import litellm_transport

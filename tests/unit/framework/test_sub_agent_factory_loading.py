@@ -19,8 +19,8 @@ from framework.integrations.availability import (
     clear_integration_availability_resolvers,
     register_integration_availability_resolver,
 )
-from framework.integrations.availability_types import IntegrationAvailability
 from framework.models.agent_models import AgentConfig
+from framework.provider_catalog.availability_types import IntegrationAvailability
 from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
 from framework.tools.tenant_registry import tenant_tools
 

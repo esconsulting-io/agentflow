@@ -73,8 +73,8 @@ from framework.memory.prompt_memory import MemoryScopePartition
 from framework.observability.metrics import safe_increment
 from framework.observability.usage_context import agent_usage_attribution, main_agent_usage_attribution
 from framework.security.redaction import exception_log_data
-from framework.services.settings_service import SettingsService
 from framework.services.tenant_llm_service import resolve_task_model
+from framework.settings.reader import SettingsReader
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import iso_or_none
 from framework.utils.redis_pool import get_shared_redis
@@ -533,9 +533,7 @@ def _scope_tag(updated_user: bool, updated_agent: bool) -> str | None:
 
 
 async def _memory_learning_enabled(user_id: str) -> bool:
-    user_settings = merge_runtime_effective_settings(
-        await SettingsService().get_settings(user_id), get_auth_principal()
-    )
+    user_settings = merge_runtime_effective_settings(await SettingsReader().get_settings(user_id), get_auth_principal())
     return user_settings["capabilities"]["memoryLearningEnabled"]
 
 

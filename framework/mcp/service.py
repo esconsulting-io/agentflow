@@ -19,7 +19,6 @@ from framework.credential_binding import secret_associated_data
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp import initial_assignment
-from framework.mcp.catalog import mcp_tool_requires_approval
 from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult, StreamableHttpMcpClient
 from framework.mcp.credentials import (
     McpCredentialRecord,
@@ -57,6 +56,7 @@ from framework.mcp_contract import (
     validate_oauth_scopes_string,
 )
 from framework.models.tool_data import ToolData
+from framework.provider_catalog.mcp_catalog import mcp_tool_requires_approval
 from framework.security.redaction import redact_text
 from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.services.execution_locks import acquire_locks, agent_lock_key, tool_lock_key

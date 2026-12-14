@@ -79,16 +79,16 @@ from framework.artifacts.json_contract import canonical_json_bytes
 from framework.context.turn_input import replay_turn_content
 from framework.database.bounded_transaction import TimeoutProfile, apply_profile
 from framework.database.connection import get_database, tenant_context
+from framework.database.job_control.job_claim import current_job_claim
+from framework.database.job_control.root_turn_authority import current_root_turn
 from framework.database.migration_models import LLMRequestBlob
+from framework.database.outbox_contract import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
 from framework.file_inputs.attachment_images import image_parts_as_references, image_references_digest
-from framework.job_control.job_claim import current_job_claim
-from framework.job_control.root_turn_authority import current_root_turn
 from framework.llm.llm_parameter_receipts import record_parameters, retain_parameters
 from framework.llm.message_seq import strip_seq_keys
 from framework.llm.provider_request import provider_request_snapshot, scrubbed_provider_value
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import MessageRole, normalize_role
-from framework.outbox_contract import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
 from framework.outbox_service import enqueue_outbox, schedule_outbox_apply
 from framework.security.redaction import exception_log_data, redact_value
 from framework.utils.db_session import session_scope, write_scope

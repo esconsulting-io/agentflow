@@ -136,7 +136,7 @@ async def test_memory_review_cannot_replace_or_delete_a_newer_user_correction(
     monkeypatch.setattr(prompt_memory, "get_database", AsyncMock(return_value=database))
     monkeypatch.setattr(memory_service, "invalidate_user_prompt_block_cache", lambda **_: None)
     monkeypatch.setattr(
-        sleep_time.SettingsService,
+        sleep_time.SettingsReader,
         "get_settings",
         AsyncMock(return_value=user_settings_fixture({"capabilities": {"memoryLearningEnabled": True}})),
     )

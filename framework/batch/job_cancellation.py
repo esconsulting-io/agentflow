@@ -17,13 +17,13 @@ from framework.batch.subtree_cancellation import (
     schedule_subtree_cancellation,
 )
 from framework.database.connection import get_database, require_resolved_tenant_name
+from framework.database.job_control.job_identity import (
+    sub_agent_async_job_id,
+)
 from framework.execution.completion_callback import enqueue_batch_completion
 from framework.execution.recording import ExecutionService
 from framework.execution_contract import (
     build_execution_part_id,
-)
-from framework.job_control.job_identity import (
-    sub_agent_async_job_id,
 )
 from framework.knowledge.source_job_failure import fail_source_job_in_session
 from framework.utils.db_session import write_scope

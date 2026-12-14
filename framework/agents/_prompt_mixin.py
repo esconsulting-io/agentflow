@@ -10,6 +10,7 @@ import json
 import time
 from typing import Any
 
+from framework.agents import prompt_composition
 from framework.agents._models import RuntimeContextInvariants
 from framework.agents.history_rebuilder import stamp_user_message
 from framework.artifacts.artifact_view_service import get_viewer
@@ -21,7 +22,6 @@ from framework.context.tool_context import (
 )
 from framework.database.base import PromptBlockData, PromptBlockDefinition
 from framework.evals.context import eval_environment_prompt_catalog_scope
-from framework.execution import request_preparation
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext, StoredSystemPrompt
 from framework.execution_contract import ExecutionType
 from framework.logging.enhanced_logger import get_logger
@@ -621,7 +621,7 @@ class PromptMixin:
             # deciding whether the old prefix still represents the current explicit definitions.
             if not context.parent_call_id and ctx.system_prompt_override is None:
                 ctx.prompt_configs, rows = await asyncio.gather(
-                    request_preparation.load_prompt_configs(context.user_id),
+                    prompt_composition.load_prompt_configs(context.user_id),
                     db_blocks.load_db_prompt_blocks(
                         None, include_unavailable=True, include_all_dynamic_overrides=False
                     ),

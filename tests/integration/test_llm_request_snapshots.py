@@ -30,7 +30,7 @@ import pytest
 import sqlalchemy as sa
 
 from framework.database.connection import get_current_tenant, get_database
-from framework.outbox_contract import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
+from framework.database.outbox_contract import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
 from framework.outbox_service import enqueue_outbox
 from framework.services.llm_request_snapshot_service import (
     _redacted_canonical_bytes,

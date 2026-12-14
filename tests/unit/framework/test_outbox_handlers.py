@@ -23,13 +23,12 @@ from asyncpg.exceptions import (
 import pytest
 from sqlalchemy.exc import IntegrityError
 
-from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
-from framework.outbox_contract import (
+from framework.database.outbox_contract import (
     HANDLER_ARTIFACT_ACTION_FOLLOW_UP,
     HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION,
-    HANDLER_RECORD_AGENT_REASONING_SEGMENT,
-    HANDLER_RECORD_AGENT_TEXT_SEGMENT,
 )
+from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+from framework.execution_contract import HANDLER_RECORD_AGENT_REASONING_SEGMENT, HANDLER_RECORD_AGENT_TEXT_SEGMENT
 from framework.outbox_service import get_registered_handlers
 from framework.plugins.contracts import ScopeRef
 from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection

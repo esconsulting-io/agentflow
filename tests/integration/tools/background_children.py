@@ -41,9 +41,9 @@ from framework.budget.funder_authority import FunderRedisAuthority
 from framework.database.base import ConversationPartData
 from framework.database.connection import _tenant_database_registry, get_database, tenant_context
 from framework.database.errors import DatabaseBusyError
+from framework.database.job_control.job_identity import sub_agent_async_job_id
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.job_control.job_identity import sub_agent_async_job_id
 from framework.models.executable import EventType
 from framework.security.redaction import redact_value
 from framework.services.agent_catalog_store import AgentCatalogStore

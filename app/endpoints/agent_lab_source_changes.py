@@ -15,7 +15,7 @@ from app.endpoints.principal_guards import require_user_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.agent_configuration_errors import AgentConfigurationConflict
 from framework.error_codes import ErrorCode
-from framework.models.agent_lab_source_change import (
+from framework.evals.agent_lab_source_change import (
     AgentLabSourceChangeReceipt,
     RetainedAssignmentRows,
     RetainedSourceConfiguration,

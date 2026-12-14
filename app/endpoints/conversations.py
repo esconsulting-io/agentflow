@@ -123,6 +123,7 @@ from framework.database.base import (
 from framework.database.connection import get_database
 from framework.database.conversation_pages import ConversationPageFilters, ConversationPagePosition
 from framework.database.conversation_timeline_store import ConversationTimelineStore
+from framework.database.job_control.root_turn_authority import RootTurnAuthorityUnavailable
 from framework.dataset_store import DatasetUnavailableError, resolve_dataset
 from framework.error_codes import ErrorCode
 from framework.exceptions import ToolError
@@ -133,9 +134,9 @@ from framework.execution.request_lock import (
 )
 from framework.execution.root_turn import RootTurnBusy
 from framework.execution.runtime_partition import current_runtime_scope_partition
+from framework.execution_contract import RootTurnAuthorityLost
 from framework.guardrails.review import index_runs_by_message_id
 from framework.identity.display import load_principal_displays
-from framework.job_control.root_turn_authority import RootTurnAuthorityLost, RootTurnAuthorityUnavailable
 from framework.llm.llm_parameter_receipts import get_final_saved_agent_definition
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.tracing import tag_span

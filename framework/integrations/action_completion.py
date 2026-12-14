@@ -24,16 +24,16 @@ from framework.database.migration_models import (
     PersistenceOutbox,
     visible_root_message_sql,
 )
+from framework.database.outbox_contract import HANDLER_INTEGRATION_CONNECTED_FOLLOW_UP
 from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
 from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.integrations.action_requests import action_request_id, parse_action_request_id
-from framework.integrations.directory import get_integration_directory
 from framework.integrations.integration_follow_up_tasks import stop_local_integration_follow_up
 from framework.integrations.states import UnknownIntegrationEntry, resolve_integration_states
 from framework.models.system_events import SystemEventKind
-from framework.outbox_contract import HANDLER_INTEGRATION_CONNECTED_FOLLOW_UP
 from framework.outbox_service import enqueue_outbox_in_session
+from framework.provider_catalog.directory import get_integration_directory
 from framework.services import agent_chat_runtime
 from framework.services.access_control_service import require_conversation_access
 from framework.services.agent_chat_runtime import start_conversation_run

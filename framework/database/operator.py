@@ -14,8 +14,8 @@ from framework.database.base import (
     with_pgbouncer_dialect_args,
 )
 from framework.database.bounded_transaction import TimeoutProfile, apply_profile
+from framework.database.tenant_names import reject_control_database_tenants
 from framework.database_endpoint import DatabaseEndpoint
-from framework.tenant_discovery import reject_control_database_tenants
 
 
 @asynccontextmanager

@@ -1,6 +1,6 @@
 """Artifact visibility for the current execution and conversation readers."""
 
-from framework.artifacts.child_drafts import current_artifact_authoring_scope
+from framework.artifact_authoring import current_artifact_authoring_scope
 from framework.artifacts.type_names import INTERNAL_ARTIFACT_TYPES
 from framework.database.artifact_read_store import ArtifactReadStore
 from framework.database.base import ArtifactData

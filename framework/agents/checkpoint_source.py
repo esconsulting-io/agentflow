@@ -36,11 +36,11 @@ from framework.database._root_memory_checkpoint_source import (
 )
 from framework.database.connection import get_database
 from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
-from framework.job_control.root_turn_authority import RootTurnAuthorityLost
+from framework.database.response_write_fences import guard_root_memory_checkpoint_source_in_session
+from framework.execution_contract import RootTurnAuthorityLost
 from framework.llm.memory_config import MemoryConfig
 from framework.llm.message_seq import strip_seq_keys
 from framework.models.system_events import SystemEventKind, build_system_event
-from framework.response_write_fences import guard_root_memory_checkpoint_source_in_session
 from framework.services.conversation_service import ConversationService
 from framework.utils.db_session import session_scope
 from framework.utils.json_types import JsonObject

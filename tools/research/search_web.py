@@ -8,7 +8,6 @@ from framework import ToolRuntimeContext, tool
 from framework.citations.assignment import assign_web_search_citations
 from framework.connections.requirements import Connection
 from framework.exceptions import ToolError
-from framework.integrations.web_search import WEB_SEARCH_CAPABILITY
 from framework.integrations.web_search_client import (
     MAX_SEARCH_WEB_RESULTS,
     TOOL_NAME,
@@ -17,6 +16,7 @@ from framework.integrations.web_search_client import (
     search_tenant_id,
 )
 from framework.integrations.web_search_providers import WEB_SEARCH_PROVIDERS
+from framework.provider_catalog.web_search import WEB_SEARCH_CAPABILITY
 from framework.tools.progress import ToolProgress
 
 MAX_SEARCH_WEB_QUERY_CHARS = 1000

@@ -42,7 +42,6 @@ from framework.connections.workspace_keys import (
 )
 from framework.database.connection import get_current_tenant, get_database
 from framework.exceptions import ToolError
-from framework.integrations.tenant_web_search import get_tenant_web_search_provider
 from framework.integrations.web_search import WebSearchProviderUnresolved, resolve_web_search_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.oauth.protocol import OAUTH_HTTP_TIMEOUT_SECONDS
@@ -55,6 +54,7 @@ from framework.provider_catalog.integrations import (
 )
 from framework.security.public_http import public_http_transport
 from framework.security.redaction import redact_text
+from framework.settings.tenant_web_search import get_tenant_web_search_provider
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope
 from framework.utils.http_client import create_http_client

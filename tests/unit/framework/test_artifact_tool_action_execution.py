@@ -394,7 +394,7 @@ async def test_artifact_review_rejects_lease_shorter_than_tool_budget(
 async def test_claim_binds_action_to_exact_reviewed_content(monkeypatch: pytest.MonkeyPatch) -> None:
     artifact = _artifact(content={"value": 4})
     monkeypatch.setattr(
-        action_execution.ArtifactService,
+        action_execution.ArtifactWriter,
         "update_artifact_state_if_matches",
         AsyncMock(return_value=(artifact, {}, False)),
     )
@@ -447,7 +447,7 @@ async def test_claim_canonicalizes_nonterminal_lifecycle_state(monkeypatch: pyte
         }
     )
     update = AsyncMock(return_value=(claimed, artifact.state, True))
-    monkeypatch.setattr(action_execution.ArtifactService, "update_artifact_state_if_matches", update)
+    monkeypatch.setattr(action_execution.ArtifactWriter, "update_artifact_state_if_matches", update)
 
     result = await action_execution.claim_artifact_tool_action(
         artifact,
@@ -481,7 +481,7 @@ async def test_completion_returns_exact_recorded_action_events(monkeypatch: pyte
     review_marker = SimpleNamespace(id="cm_review_1", state="resolved")
     update = AsyncMock(return_value=(artifact, {"executing": True}, True, [event], review_marker))
     monkeypatch.setattr(
-        action_execution.ArtifactService,
+        action_execution.ArtifactWriter,
         "update_artifact_state_and_record_action_events_if_matches_with_events",
         update,
     )
@@ -502,7 +502,7 @@ async def test_completion_returns_exact_recorded_action_events(monkeypatch: pyte
 async def test_unknown_outcome_does_not_overwrite_completed_state(monkeypatch: pytest.MonkeyPatch) -> None:
     completed = _artifact(state={"completed": True, "executing": False})
     update = AsyncMock(return_value=(completed, completed.state, False))
-    monkeypatch.setattr(action_execution.ArtifactService, "update_artifact_state_if_matches", update)
+    monkeypatch.setattr(action_execution.ArtifactWriter, "update_artifact_state_if_matches", update)
 
     await action_execution.mark_artifact_tool_action_outcome_unknown(
         completed.id,
@@ -526,7 +526,7 @@ async def test_unknown_outcome_persists_exact_domain_result_without_managed_over
 ) -> None:
     unknown = _artifact(state={"completed": None, "executing": False, "execute_outcome_unknown": True})
     update = AsyncMock(return_value=(unknown, {"executing": True}, True))
-    monkeypatch.setattr(action_execution.ArtifactService, "update_artifact_state_if_matches", update)
+    monkeypatch.setattr(action_execution.ArtifactWriter, "update_artifact_state_if_matches", update)
 
     result = await action_execution.mark_artifact_tool_action_outcome_unknown(
         unknown.id,
@@ -552,7 +552,7 @@ async def test_unknown_outcome_persists_exact_domain_result_without_managed_over
 async def test_prewrite_failure_release_is_snapshot_and_claim_bound(monkeypatch: pytest.MonkeyPatch) -> None:
     released = _artifact(state={"completed": None, "executing": False})
     update = AsyncMock(return_value=(released, {"executing": True}, True))
-    monkeypatch.setattr(action_execution.ArtifactService, "update_artifact_state_if_matches", update)
+    monkeypatch.setattr(action_execution.ArtifactWriter, "update_artifact_state_if_matches", update)
 
     await action_execution.release_artifact_tool_action_claim(
         released.id,
@@ -576,7 +576,7 @@ async def test_stale_claim_becomes_unknown_instead_of_retrying(monkeypatch: pyte
         }
     )
     update = AsyncMock(return_value=(artifact, artifact.state, True))
-    monkeypatch.setattr(action_execution.ArtifactService, "update_artifact_state_if_matches", update)
+    monkeypatch.setattr(action_execution.ArtifactWriter, "update_artifact_state_if_matches", update)
 
     with pytest.raises(action_execution.ArtifactToolActionOutcomeUnknownError):
         await action_execution.claim_artifact_tool_action(
@@ -597,7 +597,7 @@ async def test_stale_claim_race_returns_concurrent_completion(monkeypatch: pytes
     )
     completed = _artifact(state={"completed": True, "executing": False})
     monkeypatch.setattr(
-        action_execution.ArtifactService,
+        action_execution.ArtifactWriter,
         "update_artifact_state_if_matches",
         AsyncMock(return_value=(completed, completed.state, False)),
     )

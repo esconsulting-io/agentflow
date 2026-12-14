@@ -673,7 +673,7 @@ async def test_prepare_request_context_build_timeout_fails_the_request_that_rend
     monkeypatch.setattr(
         "framework.services.conversation_system_prompts.load_conversation_system_prompt", AsyncMock(return_value=None)
     )
-    monkeypatch.setattr("framework.execution.request_preparation.load_prompt_configs", AsyncMock(return_value={}))
+    monkeypatch.setattr("framework.agents.prompt_composition.load_prompt_configs", AsyncMock(return_value={}))
     monkeypatch.setattr(
         "framework.services.conversation_system_prompts.core_memory_withdrawal_revision",
         AsyncMock(return_value="no-withdrawals"),

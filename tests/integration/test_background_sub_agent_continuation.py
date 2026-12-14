@@ -38,13 +38,13 @@ from framework.conversation_part_store import ConversationPartStore
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_async_session, get_current_tenant, get_database
 from framework.database.conversation_part_read_store import ConversationPartReadStore
+from framework.database.job_control.job_identity import sub_agent_async_job_id
 from framework.database.migration_models import ConversationGrant
 from framework.exceptions import ToolError
 from framework.execution.recording import ExecutionService
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
-from framework.job_control.job_identity import sub_agent_async_job_id
 from framework.models.approval_models import ApprovalStatus
 from framework.models.executable import Event, EventType
 from framework.observability.usage_context import get_agent_id

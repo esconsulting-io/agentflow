@@ -18,7 +18,6 @@ from referencing.exceptions import Unresolvable
 from framework.approval_config import ApprovalConfig, validate_approval_timeout_seconds
 from framework.cancellation import await_with_cancellation
 from framework.exceptions import ToolExecutionError, ToolValidationError
-from framework.integrations.directory import directory_entry_id_for_server
 from framework.integrations.failure_actions import clear_integration_transport_failures
 from framework.mcp.client import McpClientError, McpRequestTimeoutError, McpToolResultError, StreamableHttpMcpClient
 from framework.mcp.credentials import (
@@ -43,6 +42,7 @@ from framework.mcp_contract import (
     parse_mcp_tool_configuration,
 )
 from framework.models.executable import ExecutionContext
+from framework.provider_catalog.directory import directory_entry_id_for_server
 from framework.security.redaction import redact_text, redact_value
 from framework.tool_arguments import compact_tool_schema
 from framework.tools.content_trust import UNTRUSTED_EXTERNAL

@@ -10,7 +10,12 @@ from framework.agents.tool_executor import ToolExecutor
 from framework.cancellation import OperationCancelled
 from framework.context.tool_context import clear_context
 from framework.execution.runtime_context import RuntimeContext
-from framework.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, TERMINAL_OUTCOME_USER_STOPPED, ExecutionType
+from framework.execution_contract import (
+    HANDLER_COMPLETE_EXECUTION_PART,
+    TERMINAL_OUTCOME_INCOMPLETE,
+    TERMINAL_OUTCOME_USER_STOPPED,
+    ExecutionType,
+)
 from framework.models.executable import (
     Event,
     EventMetadata,
@@ -18,7 +23,6 @@ from framework.models.executable import (
     Executable,
     ExecutionContext,
 )
-from framework.outbox_contract import HANDLER_COMPLETE_EXECUTION_PART
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 

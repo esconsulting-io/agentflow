@@ -23,8 +23,8 @@ from framework.batch.job_store import (
 from framework.batch.processor import process_kb_ingest_job
 from framework.budget.providers import tenant_budget_context
 from framework.database.connection import get_async_session, get_database
+from framework.database.job_control.job_claim import BatchJobClaimLost
 from framework.domain_errors import SourceGenerationConflict
-from framework.job_control.job_claim import BatchJobClaimLost
 from framework.knowledge.base import Document
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 from framework.knowledge.kb_persistence import build_kb_cache_fingerprint

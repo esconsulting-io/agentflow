@@ -12,11 +12,11 @@ from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.integrations.action_requests import offer_integrations
 from framework.integrations.attention import record_unattended_integration_attention
-from framework.integrations.directory import get_integration_directory
 from framework.integrations.failure_ledger import record_integration_failure
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp.client import McpClientError
 from framework.mcp.credentials import McpCredentialError
+from framework.provider_catalog.directory import get_integration_directory
 from framework.tools.runtime_context import ToolRuntimeContext
 from framework.utils.db_session import session_scope, write_scope
 

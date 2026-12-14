@@ -18,22 +18,21 @@ from app.endpoints import agent_lab as lab, eval_run_responses, evals
 from app.endpoints.agent_assignment_routes import load_configurable_agent_config
 from app.endpoints.execution_principal import get_execution_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
-from framework.artifacts.json_contract import sorted_json_sha256
 from framework.catalog.agent_catalog_access import AgentResourceNotVisible
 from framework.database.connection import get_database
 from framework.error_codes import ErrorCode
+from framework.evals.agent_lab_source_change import AgentLabSourceApplyIntent
 from framework.evals.environments import EvalEnvironmentError
+from framework.evals.evaluation_lab import EvaluationRunApplyEvidence, EvaluationRunCandidateScore
 from framework.evals.run_models import EvaluationModelConfig
 from framework.evals.run_requests import EvaluationRunCreateRequest, exact_question_set_ids
 from framework.llm.reasoning import ReasoningConfig
-from framework.models.agent_lab_source_change import AgentLabSourceApplyIntent
 from framework.models.candidate_config_overrides import (
     RecordedSetup,
     candidate_resource_overrides,
     recorded_setup,
     request_settings,
 )
-from framework.models.evaluation_lab import EvaluationRunApplyEvidence, EvaluationRunCandidateScore
 from framework.services.agent_lab_source_changes import SourceChangeConflict, source_change_replay
 from framework.services.evaluation_config_integrity import (
     EvaluationConfigurationConflict,
@@ -45,6 +44,7 @@ from framework.services.evaluation_run_service import (
     latest_candidate_attempts,
 )
 from framework.services.tenant_llm_service import resolve_tenant_model
+from framework.utils.canonical_json import sorted_json_sha256
 from framework.utils.json_types import JsonObject
 from framework.utils.validation import is_unpadded_str
 

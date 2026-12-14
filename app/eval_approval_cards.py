@@ -29,13 +29,13 @@ from framework.database.migration_models import (
     SkillModel,
     ToolModel,
 )
+from framework.evals.agent_lab_source_change import RetainedSourceConfiguration, RetainedSourceSettings
 from framework.evals.candidate_verdicts import candidate_slot_verdicts
 from framework.evals.improvement import LAUNCH_TOOL_NAME, launch_key_prefix
 from framework.evals.run_builder import question_texts
 from framework.evals.run_requests import EvaluationCandidateCreateRequest
 from framework.llm.llm_config import merge_inherited_llm_config
 from framework.llm.reasoning import ReasoningConfig, reasoning_in_use
-from framework.models.agent_lab_source_change import RetainedSourceConfiguration, RetainedSourceSettings
 from framework.models.candidate_config_overrides import AgentLabEvaluatedOverrides, EvaluationCandidateOverrides
 from framework.services.agent_lab_source_changes import current_source_settings, restored_settings
 from framework.services.tenant_llm_service import resolved_agent_llm_config

@@ -19,11 +19,11 @@ from framework.database.migration_models import (
     IntegrationActionRequest,
     PersistenceOutbox,
 )
+from framework.database.outbox_contract import HANDLER_INTEGRATION_CONNECTED_FOLLOW_UP
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.integrations.action_completion import integration_follow_up_call_id, integration_follow_up_pending_clause
 from framework.integrations.action_requests import parse_action_request_id
-from framework.outbox_contract import HANDLER_INTEGRATION_CONNECTED_FOLLOW_UP
 
 
 @dataclass(frozen=True)

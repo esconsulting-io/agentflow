@@ -17,9 +17,7 @@ from framework.connections.workspace_keys import WorkspaceApiKeyUnavailable, res
 from framework.context.tool_context import get_tenant_id
 from framework.database.connection import get_current_tenant
 from framework.exceptions import ToolError
-from framework.integrations.tenant_web_search import get_tenant_web_search_provider
 from framework.integrations.web_search import (
-    WEB_SEARCH_CAPABILITY,
     WebSearchProviderUnresolved,
     resolve_web_search_provider,
 )
@@ -31,7 +29,9 @@ from framework.integrations.web_search_providers.contract import (
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.provider_catalog.integrations import integration_error_details
+from framework.provider_catalog.web_search import WEB_SEARCH_CAPABILITY
 from framework.security.redaction import redact_text
+from framework.settings.tenant_web_search import get_tenant_web_search_provider
 from framework.tools.content_trust import UNTRUSTED_WEB
 from framework.tools.result_summarizers import TTL_REALTIME
 from framework.utils.client_registry import ClientRegistry

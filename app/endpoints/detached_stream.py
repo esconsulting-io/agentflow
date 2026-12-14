@@ -18,9 +18,9 @@ from app.endpoints.sse_event_shapes import (
 from config.settings import settings
 from framework.agent_chat_error_classifier import classification_from_error_info, enrich_error_info
 from framework.cancellation import cancel_call, is_call_active
+from framework.database.job_control.root_turn_authority import current_root_turn
 from framework.execution import detached_run_state
 from framework.execution.request_lock import RequestLockLease
-from framework.job_control.root_turn_authority import current_root_turn
 from framework.security.redaction import exception_log_data, redact_text, redact_value
 from framework.services import agent_chat_runtime
 from framework.services.budget_warning_service import (

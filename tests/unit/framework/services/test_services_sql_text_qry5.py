@@ -46,7 +46,7 @@ def _database_for(session: _RecordingSession) -> Any:
 
 
 async def test_brand_profile_update_uses_allowlisted_set_clauses_and_binds_values():
-    from framework.services import brand_profile_service as profile
+    from framework.first_party.brand import brand_profile_service as profile
 
     session = _RecordingSession()
     with (
@@ -71,7 +71,7 @@ async def test_brand_profile_update_uses_allowlisted_set_clauses_and_binds_value
 
 
 async def test_brand_profile_update_rejects_unknown_column_before_any_sql():
-    from framework.services import brand_profile_service as profile
+    from framework.first_party.brand import brand_profile_service as profile
 
     database = AsyncMock()
     with (
@@ -84,7 +84,7 @@ async def test_brand_profile_update_rejects_unknown_column_before_any_sql():
 
 
 async def test_brand_profile_reset_writes_every_column_from_fixed_clauses():
-    from framework.services import brand_profile_service as profile
+    from framework.first_party.brand import brand_profile_service as profile
 
     session = _RecordingSession()
     with (

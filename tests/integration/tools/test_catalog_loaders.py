@@ -502,7 +502,7 @@ async def _as(
 
 
 async def test_scoped_load_of_static_base_brand_uses_assigned_content(children, monkeypatch, tmp_path):
-    from framework.services import brand_profile_service
+    from framework.first_party.brand import brand_profile_service
     from framework.skills.defaults import scan_skill_root
 
     harness: BackgroundChildren = await children(CallOnCue())

@@ -8,7 +8,7 @@ import time
 from typing import Any
 from uuid import uuid4
 
-from framework.job_control import root_turn_authority
+from framework.database.job_control import root_turn_authority
 from framework.models.executable import Event
 from framework.streaming.artifact_draft_projection import LiveDraftWithholder
 from framework.streaming.event_json import event_to_public_dict, is_trace_phase_event

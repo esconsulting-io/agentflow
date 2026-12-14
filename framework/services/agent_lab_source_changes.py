@@ -36,6 +36,19 @@ from framework.database.migration_models import (
 from framework.database.prompt_block_history import capture_prompt_block_history, persist_prompt_block_history
 from framework.database.prompt_store import PromptStore
 from framework.database.proposed_assignments import ASSIGNMENT_COLUMNS
+from framework.evals.agent_lab_source_change import (
+    AgentLabSourceChangeReceipt,
+    RetainedAssignmentRows,
+    RetainedGuardrailInstance,
+    RetainedSourceConfiguration,
+    RetainedSourceSettings,
+)
+from framework.evals.evaluation_lab import (
+    SOURCE_CHANGE_EVIDENCE,
+    AgentLabPromotionEvidence,
+    EvaluationRunApplyEvidence,
+    source_change_validation,
+)
 from framework.execution_contract import ExecutionType
 from framework.guardrails.catalog import (
     GuardrailInstanceSettings,
@@ -52,21 +65,8 @@ from framework.identity.authorization import (
     principal_can_change_owned_resource,
 )
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.models.agent_lab_source_change import (
-    AgentLabSourceChangeReceipt,
-    RetainedAssignmentRows,
-    RetainedGuardrailInstance,
-    RetainedSourceConfiguration,
-    RetainedSourceSettings,
-)
 from framework.models.agent_models import SYSTEM_AGENT_OVERRIDDEN_FIELDS
 from framework.models.candidate_config_overrides import ResourceChange, ResourceChanges
-from framework.models.evaluation_lab import (
-    SOURCE_CHANGE_EVIDENCE,
-    AgentLabPromotionEvidence,
-    EvaluationRunApplyEvidence,
-    source_change_validation,
-)
 from framework.models.proposed_setup import AssignmentChange, unsaved_skill_id
 from framework.prompts.catalog import build_agent_prompt_block_catalog, prompt_block_snapshots
 from framework.services.agent_catalog_store import AgentCatalogStore, attach_agent_resource_with_required_tools

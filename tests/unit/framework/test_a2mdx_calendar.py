@@ -8,7 +8,7 @@ from framework.artifacts.custom_renderer import (
     validate_custom_artifact_component_data,
 )
 from framework.artifacts.specs import ArtifactContentValidationError
-from framework.services.artifact_service import _validate_custom_content
+from framework.artifacts.writer import _validate_custom_content
 
 SOURCE = (
     '@surface schedule catalog=basic\n@root\n<Calendar id="schedule" label="Launch schedule" '

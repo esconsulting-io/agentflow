@@ -8,7 +8,7 @@ import time
 from typing import Any
 import uuid
 
-from framework.job_control.root_turn_authority import RootTurnAuthority, RootTurnLease
+from framework.database.job_control.root_turn_authority import RootTurnAuthority, RootTurnLease
 
 
 @contextlib.asynccontextmanager

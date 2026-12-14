@@ -19,20 +19,20 @@ from config import settings
 from framework.batch.job_store import JobMetadata, create_job_in_session, mark_processing
 from framework.database.connection import get_async_session, get_database
 from framework.database.conversation_store import ConversationStore
+from framework.database.job_control.job_claim import job_claim_scope
+from framework.database.job_control.root_turn_authority import RootTurnLease
 from framework.database.migration_models import ApprovalDispatchWait, ForegroundApprovalCheckpoint
+from framework.database.response_write_fences import RUN_WRITER_KEY
 from framework.execution.background_errors import BackgroundTurnDeferred
 from framework.execution.detached_run_state import subscriber_count
 from framework.execution.root_turn_authority import bind_root_turn
 from framework.execution.root_turn_leases import acquire_root_turn, release_root_turn
 from framework.execution.writer_handoffs import park_root_writer_for_approval_in_session
-from framework.job_control.job_claim import job_claim_scope
-from framework.job_control.root_turn_authority import RootTurnAuthorityLost, RootTurnLease
+from framework.execution_contract import HANDLER_RECORD_AGENT_TEXT_SEGMENT, RootTurnAuthorityLost
 from framework.models.agent_models import AgentConfig
 from framework.models.approval_models import ApprovalPermissionError, ApprovalRequest, ApprovalStatus
 from framework.models.executable import Event
-from framework.outbox_contract import HANDLER_RECORD_AGENT_TEXT_SEGMENT
 from framework.outbox_service import _apply_with_claim, enqueue_outbox, enqueue_outbox_and_apply
-from framework.response_write_fences import RUN_WRITER_KEY
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_chat_runtime import start_conversation_run
 from framework.services.approval_manager import dispatch_request_payload, get_approval_manager

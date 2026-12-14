@@ -154,7 +154,15 @@ from framework.database.connection import (
     validate_tenant_name,
 )
 from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
+from framework.database.job_control.job_claim import (
+    BatchJobClaimLost,
+    BatchJobOwnership,
+    job_claim_scope,
+    lock_processing_claim_in_session,
+)
+from framework.database.job_control.job_identity import BACKGROUND_FOLLOW_UP_OPERATION, SUBTREE_CANCELLATION_OPERATION
 from framework.database.migration_models import BatchJob
+from framework.database.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.evals.context import job_setup_scope, optional_eval_environment_scope
 from framework.exceptions import ToolExecutionError
 from framework.execution.approval_dispatch import ApprovalDispatchParked
@@ -190,13 +198,6 @@ from framework.goals.wake_types import WakeReason
 from framework.identity.principal import AuthenticatedPrincipal, current_auth_principal
 from framework.integrations.action_completion import INTEGRATION_CONNECTED_FOLLOW_UP_OPERATION
 from framework.job_control.background_result import background_result_extra_metadata, background_result_output_data
-from framework.job_control.job_claim import (
-    BatchJobClaimLost,
-    BatchJobOwnership,
-    job_claim_scope,
-    lock_processing_claim_in_session,
-)
-from framework.job_control.job_identity import BACKGROUND_FOLLOW_UP_OPERATION, SUBTREE_CANCELLATION_OPERATION
 from framework.knowledge import refresh
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.source_files import SourceProcessingFailure, fail_source_processing
@@ -215,7 +216,6 @@ from framework.models.executable import (
 from framework.observability.llm_stream_diagnostics import summarize_llm_stream_diagnostics
 from framework.observability.metrics import safe_increment
 from framework.observability.usage_context import set_agent_name
-from framework.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
 from framework.plugins.budget_context import BudgetContext, budget_context_scope
 from framework.plugins.knowledge_scope import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection

@@ -3,16 +3,16 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Protocol
 import uuid
 
 from framework.context.system_context import escape_context_body
 from framework.context.tool_context import get_memory_policy, get_user_id
+from framework.core_memory_budget import core_memories_within_budget
 from framework.database.base import MemoryData
 from framework.evals.context import active_prompt_eval_environment, evaluation_prompt_active
 from framework.evals.dispatcher import get_eval_environment_initial_state_value
 from framework.execution.runtime_partition import PersonalScopePartitionRequired, current_personal_scope_partition
-from framework.memory import prompt_memory
-from framework.memory.core_budget import core_memories_within_budget
 from framework.observability.usage_context import get_agent_id
 from framework.prompts.errors import PromptBlockEmpty
 
@@ -52,7 +52,13 @@ def _eval_environment_core_memories(eval_environment: str, user_id: str) -> list
     ]
 
 
-async def _load_core_memory_sections() -> tuple[list[MemoryData], list[MemoryData]]:
+class CoreMemoryReader(Protocol):
+    async def __call__(
+        self, user_id: str, *, agent_id: str | None, include_user_core: bool, include_agent_core: bool
+    ) -> list[MemoryData]: ...
+
+
+async def _load_core_memory_sections(read_memories: CoreMemoryReader) -> tuple[list[MemoryData], list[MemoryData]]:
 
     user_id = get_user_id()
     if not user_id:
@@ -73,7 +79,7 @@ async def _load_core_memory_sections() -> tuple[list[MemoryData], list[MemoryDat
     if policy is None:
         raise RuntimeError("user_memory requires the run's resolved memory policy")
 
-    memories = await prompt_memory.list_prompt_core_memories(
+    memories = await read_memories(
         user_id,
         agent_id=agent_id,
         include_user_core=policy.include_user_core,
@@ -120,9 +126,9 @@ def _render_memory_sections(
     return sections
 
 
-async def render_user_memory() -> str:
+async def render_user_memory(read_memories: CoreMemoryReader) -> str:
     """Render current active core memories; conversation metadata is not consulted."""
-    user_memories, agent_memories = await _load_core_memory_sections()
+    user_memories, agent_memories = await _load_core_memory_sections(read_memories)
     sections = _render_memory_sections(user_memories, agent_memories)
     if not sections:
         raise PromptBlockEmpty()

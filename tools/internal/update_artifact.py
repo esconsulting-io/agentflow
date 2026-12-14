@@ -22,17 +22,14 @@ from framework.artifacts.json_contract import canonical_json_hash
 from framework.artifacts.markers import ARTIFACT_ID_PATTERN
 from framework.artifacts.progress import artifact_result_delta_payload
 from framework.artifacts.specs import ArtifactContentValidationError, get_content_edit_action
+from framework.artifacts.writer import ArtifactContentPermissionError
 from framework.database.base import ArtifactContentConflict
 from framework.database.connection import get_database
 from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.domain_errors import ToolDraftGenerationError
 from framework.exceptions import ToolError
 from framework.execution.scoped_runtime import filter_runtime_resource_catalog
-from framework.services.artifact_service import (
-    ARTIFACT_WRITE_ACCESS_LEVEL,
-    ArtifactContentPermissionError,
-    ArtifactService,
-)
+from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL, ArtifactService
 from framework.tools.draft import ToolDraftValidationUnavailableError
 
 

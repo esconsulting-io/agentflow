@@ -23,6 +23,7 @@ from framework.database.base import AGENT_TEXT_PART_TYPE, is_user_visible_part
 from framework.database.connection import get_database
 from framework.error_codes import ErrorCode
 from framework.evals.datasets import EvaluationQuestionInput
+from framework.evals.evaluation_lab import EvaluationLabRunLink, EvaluationLabSource
 from framework.evals.run_models import EvaluationModelConfig
 from framework.evals.run_requests import EvaluationJudgeCreateRequest
 from framework.llm.llm_parameter_receipts import get_parameters, response_format_digest
@@ -30,7 +31,6 @@ from framework.models.candidate_config_overrides import (
     request_settings,
 )
 from framework.models.evaluation_configuration import EvaluationAgentConfiguration
-from framework.models.evaluation_lab import EvaluationLabRunLink, EvaluationLabSource
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_trace_service import get_conversation_trace
 from framework.services.evaluation_config_integrity import configuration_fingerprint, require_configuration_fingerprint

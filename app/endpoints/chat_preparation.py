@@ -24,6 +24,12 @@ from app.endpoints.shared import (
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework import conversation_part_store
 from framework.agent_lab.tool_behavior import apply_lab_tool_behavior
+from framework.agents.conversation_records import format_conversation_recall_best_effort
+from framework.agents.prompt_composition import (
+    _prompt_config_for_agent,
+    compose_candidate_blocks,
+    load_turn_prompt_configs,
+)
 from framework.agents.root_history import rebuild_root_history, root_history_checkpoint
 from framework.context.attached_document import attached_document
 from framework.context.entity_resolvers import (
@@ -58,14 +64,7 @@ from framework.error_codes import ErrorCode
 from framework.evals.actor import eval_actor_email, eval_actor_name
 from framework.evals.context import eval_environment_prompt_catalog_scope
 from framework.evals.reference import eval_environment_guidance, eval_environment_timezone
-from framework.execution.request_preparation import (
-    _prompt_config_for_agent,
-    build_request_context,
-    compose_candidate_blocks,
-    fetch_user_profile,
-    load_turn_prompt_configs,
-    render_local_date_context,
-)
+from framework.execution.request_preparation import build_request_context, fetch_user_profile, render_local_date_context
 from framework.execution.runtime_context import RuntimeContext, StoredSystemPrompt
 from framework.execution_contract import NON_INTERACTIVE_ORIGIN_TYPES
 from framework.file_inputs.user_content import build_user_content
@@ -86,7 +85,6 @@ from framework.memory.auto_recall import (
     auto_recall_archival_memory,
     auto_recall_conversations,
 )
-from framework.memory.conversation_records import format_conversation_recall_best_effort
 from framework.memory.recall import build_archival_recall_items
 from framework.memory_policy import MemoryPolicy
 from framework.observability.metrics import safe_histogram, safe_increment

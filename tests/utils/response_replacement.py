@@ -6,8 +6,8 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework import response_write_fences
 from framework.conversation_part_store import ConversationPartStore
+from framework.database import response_write_fences
 from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.db_session import write_scope
 

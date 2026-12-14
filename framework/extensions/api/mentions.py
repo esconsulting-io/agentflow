@@ -1,6 +1,7 @@
 """Public mention definition, provider and entity resolver contracts."""
 
 from framework.context.entity_resolvers import entity_resolver
+from framework.integrations.availability import get_integration_availability
 from framework.mentions.defaults import (
     mention_display_config,
     register_mention_definitions,
@@ -20,7 +21,7 @@ from framework.mentions.models import (
 from framework.mentions.provider_contract import MentionProviderError, MentionSearchProvider
 from framework.mentions.providers import (
     is_mention_provider_registered,
-    register_mention_provider,
+    register_mention_provider as _register_mention_provider,
     register_placeholder_mention_provider,
 )
 
@@ -44,3 +45,8 @@ __all__ = [
     "register_placeholder_mention_provider",
     "system_mention_definition",
 ]
+
+
+def register_mention_provider(provider: MentionSearchProvider) -> None:
+    """Check live integration availability at lookup time, in the requesting tenant."""
+    _register_mention_provider(provider, availability=get_integration_availability)

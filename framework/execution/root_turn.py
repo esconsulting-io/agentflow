@@ -24,6 +24,7 @@ from typing import Any
 import uuid
 
 from framework.database.connection import resolved_tenant_name
+from framework.database.job_control.root_turn_authority import RootTurnLease
 from framework.execution.root_turn_leases import (
     ROOT_TURN_LEASE_SECONDS,
     ROOT_TURN_RENEWAL_SECONDS,
@@ -32,7 +33,7 @@ from framework.execution.root_turn_leases import (
     renew_root_turn,
 )
 from framework.execution.run_recovery import reap_orphaned_runs
-from framework.job_control.root_turn_authority import RootTurnAuthorityLost, RootTurnLease
+from framework.execution_contract import RootTurnAuthorityLost
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.redis_pool import get_shared_redis, redis_key_segment
 from framework.utils.redis_scripts import get_redis_script

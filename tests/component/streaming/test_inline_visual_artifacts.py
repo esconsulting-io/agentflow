@@ -9,7 +9,7 @@ from framework.artifacts.defaults import load_artifact_defaults
 from framework.artifacts.markers import artifact_marker_ids
 from framework.artifacts.specs import normalize_artifact_content
 from framework.database.base import ArtifactData
-from framework.streaming.artifact_middleware import ArtifactMiddleware, ArtifactService
+from framework.streaming.artifact_middleware import ArtifactMiddleware, ArtifactWriter
 
 
 @pytest.fixture
@@ -39,9 +39,9 @@ def persisted(monkeypatch):
         record.state.update(state)
         return record
 
-    monkeypatch.setattr(ArtifactService, "create_artifact_with_context", create)
-    monkeypatch.setattr(ArtifactService, "create_artifact", create)
-    monkeypatch.setattr(ArtifactService, "update_artifact_content_state_with_context", update)
+    monkeypatch.setattr(ArtifactWriter, "create_artifact_with_context", create)
+    monkeypatch.setattr(ArtifactWriter, "create_artifact", create)
+    monkeypatch.setattr(ArtifactWriter, "update_artifact_content_state_with_context", update)
     return records
 
 

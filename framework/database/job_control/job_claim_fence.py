@@ -4,11 +4,8 @@ from typing import Any
 
 import sqlalchemy as sa
 
-from framework.job_control.root_turn_authority import (
-    JobClaimStopped,
-    RootTurnAuthorityLost,
-    is_recording_own_cancellation,
-)
+from framework.database.job_control.root_turn_authority import JobClaimStopped, is_recording_own_cancellation
+from framework.execution_contract import RootTurnAuthorityLost
 
 
 def _claim_stopped(row: Any, claim: Any) -> bool:

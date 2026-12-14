@@ -23,12 +23,12 @@ from framework.integrations.action_requests import (
     offer_integrations,
     parse_action_request_id,
 )
-from framework.integrations.directory import get_integration_directory, record_catalog_install
 from framework.integrations.failure_ledger import record_integration_failure, record_integration_success
 from framework.integrations.states import resolve_integration_states
 from framework.mcp.service import McpService
 from framework.models.agent_models import AgentConfig
 from framework.prompts.block_registry import PromptBlockRegistry, prompt_block_registry
+from framework.provider_catalog.directory import get_integration_directory, record_catalog_install
 from framework.provider_catalog.integrations import CONNECTION_PROVIDERS
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.conversation_service import ConversationService

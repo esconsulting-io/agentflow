@@ -8,11 +8,10 @@ from unittest.mock import AsyncMock
 from pydantic import BaseModel, ConfigDict
 import pytest
 
-from framework.artifacts import defaults, specs
+from framework.artifacts import defaults, specs, writer as service
 from framework.artifacts.catalog import Artifact
 from framework.artifacts.content_edits import editable_artifact_content
 from framework.database.base import ArtifactData
-from framework.services import artifact_service as service
 
 
 @pytest.mark.parametrize("llm_authored", [True, False])
@@ -82,12 +81,12 @@ async def test_owner_preparation_recomputes_read_only_fields_and_rejects_native_
         updated_at=datetime.now(timezone.utc),
     )
     monkeypatch.setattr(service, "get_artifact", AsyncMock(return_value=catalog))
-    saved = await service.ArtifactService.update_artifact_content_for_user(
+    saved = await service.ArtifactWriter.update_artifact_content_for_user(
         current.id, {"text": "four five", "word_count": 999}, "user-edit", "writer"
     )
     assert saved.content == {"text": "four five", "source_id": "source", "word_count": 2}
     with pytest.raises(specs.ArtifactContentValidationError) as failure:
-        await service.ArtifactService.update_artifact_content_for_user(current.id, {"text": ""}, "user-edit", "writer")
+        await service.ArtifactWriter.update_artifact_content_for_user(current.id, {"text": ""}, "user-edit", "writer")
     assert failure.value.feedback == ": Document must have text"
     assert writes == [{"text": "four five", "source_id": "source", "word_count": 2}]
     assert current.content == writes[0]
@@ -252,9 +251,9 @@ async def test_visual_snapshots_rebind_only_authorized_sources_and_preserve_pres
         {**presentation, "source": forged["source"]},
     ):
         with pytest.raises(service.ArtifactContentPermissionError):
-            await service.ArtifactService.update_artifact_content_for_user(current.id, candidate, "part", "writer")
+            await service.ArtifactWriter.update_artifact_content_for_user(current.id, candidate, "part", "writer")
     save.assert_not_awaited()
-    result = await service.ArtifactService.update_artifact_content_for_user(
+    result = await service.ArtifactWriter.update_artifact_content_for_user(
         current.id, {"kind": "line", **presentation, "title": "Reviewed"}, "part", "writer"
     )
     assert result.content["dataset"] == saved["dataset"]

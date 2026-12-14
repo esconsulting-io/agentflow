@@ -40,6 +40,8 @@ from framework.database.prompt_store import PromptStore
 from framework.execution_contract import ExecutionType
 from framework.extensions.contributions import extension_contribution_registry
 from framework.extensions.loader import load_configured_extensions
+from framework.first_party.brand import brand_profile_service
+from framework.first_party.brand.brand_profile_service import validate_brand_rendering
 from framework.first_party.brand.rendering import render_brand_skill
 from framework.guardrails.catalog import default_guardrail_model
 from framework.guardrails.catalog_store import GuardrailCatalogStore
@@ -63,10 +65,8 @@ from framework.observability.usage_context import RESERVED_USAGE_AGENT_NAMES
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.prompts.catalog import build_agent_prompt_block_catalog, default_prompt_block_ids, prompt_block_snapshots
 from framework.security.redaction import exception_log_data
-from framework.services import brand_profile_service
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.services.agent_tool_requirements import sync_agent_tool_requirements
-from framework.services.brand_profile_service import validate_brand_rendering
 from framework.services.execution_locks import acquire_locks, agent_lock_key
 from framework.services.prompt_config_service import invalidate_prompt_block_caches
 from framework.services.tenant_llm_service import (

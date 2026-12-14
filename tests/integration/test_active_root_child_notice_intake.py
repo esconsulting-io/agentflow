@@ -12,19 +12,19 @@ import sqlalchemy as sa
 
 from framework.agents.agent import Agent
 from framework.agents.conversation_memory import ConversationMemoryManager
-from framework.artifacts.child_drafts import ArtifactAuthoringScope
+from framework.artifact_authoring import ArtifactAuthoringScope
 from framework.artifacts.result_preview import get_full_tool_result
 from framework.batch import background_follow_up, job_store
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_database
 from framework.database.conversation_part_read_store import ConversationPartReadStore
+from framework.database.job_control import job_claim
 from framework.database.migration_models import BatchJob, Conversation, ConversationGrant, ConversationPart
 from framework.exceptions import ToolError
 from framework.execution.root_turn import hold_root_turn
 from framework.execution.root_turn_authority import bind_root_turn, detached_root_turn
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
-from framework.job_control import job_claim
 from framework.services import background_follow_up_jobs
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.artifact_service import ArtifactService

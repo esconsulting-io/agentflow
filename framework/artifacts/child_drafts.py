@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Set
-from contextlib import contextmanager
-from contextvars import ContextVar
-from dataclasses import dataclass
+from collections.abc import Mapping, Set
 import json
 import re
 from typing import Any
 
+from framework.artifact_authoring import current_artifact_authoring_scope
 from framework.artifacts.defaults import get_artifact_default
 from framework.artifacts.markers import iter_artifact_markers
 from framework.artifacts.progress import (
@@ -23,40 +21,6 @@ _ARTIFACT_LIVE_CONTENT_TYPES = frozenset({ARTIFACT_PROGRESS_CONTENT_TYPE, ARTIFA
 ARTIFACT_PRIVATE_RESULT_METADATA_KEY = "artifact_private_result"
 _ARTIFACT_ID_IN_TEXT = re.compile(r"(?<![A-Za-z0-9_-])art_[A-Za-z0-9_-]{1,128}")
 _ARTIFACT_REF_TAG = re.compile(r'<artifact ref="(?P<artifact_id>art_[A-Za-z0-9_-]{1,128})" />')
-
-
-@dataclass(frozen=True, slots=True)
-class ArtifactAuthoringScope:
-    """The agent execution on whose behalf artifact writes and presentations run."""
-
-    conversation_id: str
-    agent_call_id: str
-    root_call_id: str
-    defer_publication: bool = False
-
-    @property
-    def delegated(self) -> bool:
-        return self.agent_call_id != self.root_call_id
-
-    @property
-    def writes_drafts(self) -> bool:
-        return self.delegated or self.defer_publication
-
-
-_authoring_scope: ContextVar[ArtifactAuthoringScope | None] = ContextVar("artifact_authoring_scope", default=None)
-
-
-def current_artifact_authoring_scope() -> ArtifactAuthoringScope | None:
-    return _authoring_scope.get()
-
-
-@contextmanager
-def artifact_authoring_scope(scope: ArtifactAuthoringScope | None) -> Iterator[None]:
-    token = _authoring_scope.set(scope)
-    try:
-        yield
-    finally:
-        _authoring_scope.reset(token)
 
 
 def artifact_draft_placeholder(artifact_type: Any) -> dict[str, Any]:
@@ -195,11 +159,8 @@ __all__ = [
     "ARTIFACT_DRAFT_CONTENT_TYPE",
     "ARTIFACT_PRIVATE_RESULT_METADATA_KEY",
     "NOT_DRAFTED",
-    "ArtifactAuthoringScope",
-    "artifact_authoring_scope",
     "artifact_draft_placeholder",
     "child_scope_live_payload",
-    "current_artifact_authoring_scope",
     "drafted_artifact_type",
     "referenced_artifact_ids",
     "withhold_artifact_drafts",

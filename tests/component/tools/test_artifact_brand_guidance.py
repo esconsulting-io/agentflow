@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.artifacts import Artifact
-from framework.services import brand_profile_service
+from framework.first_party.brand import brand_profile_service
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.internal import load_artifact_spec
 
@@ -24,7 +24,7 @@ def brand_reads(monkeypatch):
     )
     assets = AsyncMock(return_value={"logo_url": "https://example.com/available-logo.svg"})
     monkeypatch.setattr(brand_profile_service, "get_brand_profile", profile)
-    monkeypatch.setattr("framework.services.brand_profile_service.get_brand_assets", assets)
+    monkeypatch.setattr("framework.first_party.brand.brand_profile_service.get_brand_assets", assets)
     return profile, assets
 
 

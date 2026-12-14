@@ -35,6 +35,7 @@ from framework.database.base import (
 from framework.database.child_notice_receipts import is_root_receipt
 from framework.database.connection import get_database
 from framework.database.conversation_part_read_store import ConversationPartReadStore
+from framework.database.job_control.job_identity import async_job_id
 from framework.execution.sub_agent_model_choice import recorded_requested_arguments
 from framework.execution_contract import (
     CACHED_TOOL_RESULT_KEY,
@@ -49,7 +50,6 @@ from framework.guardrails.review import (
     guardrail_review_from_run_metadata,
     index_runs_by_message_id,
 )
-from framework.job_control.job_identity import async_job_id
 from framework.live_content import get_live_stream_content_type
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalStatus, ApprovalTimelineState

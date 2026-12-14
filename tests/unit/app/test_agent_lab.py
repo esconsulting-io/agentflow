@@ -1146,7 +1146,7 @@ async def test_get_session_exposes_terminal_lane_run_without_assistant_reply(
     )
     schedule_title_generation = Mock()
     monkeypatch.setattr("app.endpoints.agent_lab_session_state.fire_and_forget", schedule_title_generation)
-    from framework.models.evaluation_lab import EvaluationLabRunReference
+    from framework.evals.evaluation_lab import EvaluationLabRunReference
 
     references = [
         EvaluationLabRunReference(

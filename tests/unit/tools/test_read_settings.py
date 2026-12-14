@@ -14,7 +14,7 @@ from framework.exceptions import ToolError, ToolValidationError
 from framework.models.agent_models import AgentConfig
 from framework.models.settings_patch import SETTINGS_SECTION_MODELS
 from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
-from framework.services.settings_service import DEFAULT_SETTINGS
+from framework.settings.reader import DEFAULT_SETTINGS
 from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tools.settings import read_settings as read_settings_module

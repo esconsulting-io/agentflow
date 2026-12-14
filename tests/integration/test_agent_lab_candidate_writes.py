@@ -248,9 +248,9 @@ async def test_initial_session_child_failure_rolls_back_parent_grants_then_prese
 
 
 async def test_evaluation_source_and_seed_overrides_publish_together_or_rollback(processing_tenant):
+    from framework.evals.evaluation_lab import EvaluationLabSource
     from framework.evals.tool_behavior import EvaluationToolMock, tool_contract_hash
     from framework.llm.reasoning import ReasoningConfig
-    from framework.models.evaluation_lab import EvaluationLabSource
     from tools.basic.calculator import calculator
 
     owner, _, ids = await experiment(processing_tenant)

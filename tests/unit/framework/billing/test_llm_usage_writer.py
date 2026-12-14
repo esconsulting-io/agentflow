@@ -210,6 +210,6 @@ async def test_retry_cannot_cross_accounting_contract_versions() -> None:
 
 def test_usage_event_conflict_is_terminal_so_the_outbox_stops_retrying() -> None:
     """The durable row is immutable, so retrying the divergent payload is futile."""
-    from framework.outbox_contract import TerminalOutboxError
+    from framework.database.outbox_contract import TerminalOutboxError
 
     assert issubclass(LlmUsageEventConflict, TerminalOutboxError)

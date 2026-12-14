@@ -8,6 +8,9 @@ from typing import Any
 import sqlalchemy as sa
 
 from config.settings import settings
+from framework.database.job_control import job_claim
+from framework.database.job_control.job_claim_fence import lock_job_claim_row
+from framework.database.job_control.root_turn_authority import current_root_turn
 from framework.database.migration_models import (
     ApprovalDispatchWait,
     ArtifactInstance,
@@ -15,13 +18,7 @@ from framework.database.migration_models import (
     ForegroundApprovalCheckpoint,
     ForegroundContinuation,
 )
-from framework.execution.background_errors import BackgroundTurnDeferred
-from framework.execution.foreground_step_recovery import ForegroundStepRecovery
-from framework.job_control import job_claim
-from framework.job_control.job_claim_fence import lock_job_claim_row
-from framework.job_control.root_turn_authority import current_root_turn
-from framework.models.approval_models import ApprovalRequest, ApprovalStatus
-from framework.response_write_fences import (
+from framework.database.response_write_fences import (
     RUN_WRITER_KEY,
     _lock_live_root,
     _lost,
@@ -29,6 +26,9 @@ from framework.response_write_fences import (
     lock_current_processing_claim_in_session,
     register_root_writer_in_session,
 )
+from framework.execution.background_errors import BackgroundTurnDeferred
+from framework.execution.foreground_step_recovery import ForegroundStepRecovery
+from framework.models.approval_models import ApprovalRequest, ApprovalStatus
 from framework.utils.canonical_json import canonical_json_bytes
 
 

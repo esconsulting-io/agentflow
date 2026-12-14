@@ -18,12 +18,13 @@ from framework.database.connection import get_async_session, get_database
 from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.database.conversation_store import ConversationStore
 from framework.database.conversation_title_store import TITLE_STATE_KEY, TitleState
+from framework.database.job_control.root_turn_authority import RootTurnAuthorityUnavailable, RootTurnLease
 from framework.execution import root_turn
 from framework.execution.root_turn import hold_root_turn
 from framework.execution.root_turn_authority import bind_root_turn
 from framework.execution.root_turn_leases import acquire_root_turn, release_root_turn
 from framework.execution.run_callback_registry import read_run_callback_for_testing, register_run_callback
-from framework.job_control.root_turn_authority import RootTurnAuthorityLost, RootTurnAuthorityUnavailable, RootTurnLease
+from framework.execution_contract import RootTurnAuthorityLost
 from framework.models.agent_models import AgentConfig
 from framework.models.executable import Event, EventMetadata
 from framework.services import conversation_title_generation, root_agent_follow_up_service
@@ -321,8 +322,8 @@ async def test_async_job_admission_requires_its_live_root_in_the_insertion_trans
     """A stale root cannot queue paid child work, while independent and exact live-root dispatch still work."""
     from framework.batch.job_store import JobMetadata, create_job, get_status, mark_processing
     from framework.database.base import ConversationPartData
+    from framework.database.job_control.job_claim import job_claim_scope
     from framework.execution_contract import build_execution_part_id
-    from framework.job_control.job_claim import job_claim_scope
 
     run_id = await _start_run(conversation, "async-dispatch")
     grant = await acquire_root_turn(conversation.id, "async-dispatch", run_id=run_id)
@@ -607,8 +608,8 @@ async def test_follow_up_settles_its_run_before_releasing_the_turn(conversation,
     observed = status_at_release(run_id)
 
     async def turn(seed: str) -> AgentFollowUpResult:
+        from framework.database.job_control.root_turn_authority import current_root_turn
         from framework.execution.recording import ExecutionService
-        from framework.job_control.root_turn_authority import current_root_turn
 
         assert await _run_status(run_id) == "running"
         lease = current_root_turn()
@@ -872,9 +873,9 @@ async def test_stream_failure_keeps_bounded_redacted_diagnostics_through_run_set
 
 @pytest.mark.parametrize("background", [False, True], ids=["foreground", "background"])
 async def test_follow_up_without_precreated_run_uses_real_nullable_message_owner(conversation, monkeypatch, background):
+    from framework.database.job_control.root_turn_authority import current_root_turn
     from framework.database.migration_models import EXECUTION_KIND_KEY
     from framework.execution.recording import ExecutionService
-    from framework.job_control.root_turn_authority import current_root_turn
 
     observed = []
     seed_part_id = RealTestDataFactory.create_unique_id("nullable-seed")

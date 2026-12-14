@@ -26,8 +26,9 @@ from sqlalchemy.dialects.postgresql import JSONB, insert as pg_insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker as sessionmaker, create_async_engine
 
+from framework.database import response_write_fences
 from framework.database._agent_catalog_mixin import _AgentCatalogMixin
-from framework.database._conversation_parts_mixin import _ConversationPartsMixin, _fence_root_turn
+from framework.database._conversation_parts_mixin import _ConversationPartsMixin
 from framework.database.agent_mapping import agent_model_to_config
 from framework.database.asyncpg_dialect import pooled_asyncpg_url
 from framework.database.base import (
@@ -198,7 +199,7 @@ class PostgreSQLDatabase(
         """Update a conversation. A caller-supplied session owns the commit, and with it the stream wake."""
         try:
             async with write_scope(self, session) as scoped:
-                await _fence_root_turn(scoped, conversation_id)
+                await response_write_fences.fence_current_root_turn(scoped, conversation_id)
                 db_conversation = await scoped.get(Conversation, conversation_id)
                 if not db_conversation:
                     return None

@@ -5,8 +5,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from framework.evals.evaluation_lab import EvaluationLabRunLink
 from framework.evals.regression import IncomparableRuns, ProductRunReceipt, product_scoring_receipt
-from framework.models.evaluation_lab import EvaluationLabRunLink
 
 
 class TrialCandidateSummary(BaseModel):

@@ -34,6 +34,7 @@ from framework.context.tool_context import build_internal_proxy_principal, set_f
 from framework.database.approval_dispatch_queries import foreground_successor_query
 from framework.database.connection import get_async_session, get_database, tenant_context, tenant_session_scope
 from framework.database.errors import DatabaseBusyError
+from framework.database.job_control.job_claim import BatchJobOwnership, lock_processing_claim_in_session
 from framework.database.migration_models import ApprovalDispatchWait, ForegroundApprovalCheckpoint
 from framework.execution.approval_dispatch import ApprovalDispatchParked
 from framework.execution.background_errors import BackgroundTurnDeferred
@@ -53,7 +54,6 @@ from framework.execution_contract import (
     build_execution_response_part_id,
     execution_status_for_terminal_outcome,
 )
-from framework.job_control.job_claim import BatchJobOwnership, lock_processing_claim_in_session
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalRequest
 from framework.models.executable import Event

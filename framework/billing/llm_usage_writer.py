@@ -7,8 +7,8 @@ from typing import Any
 
 import sqlalchemy as sa
 
+from framework.database.outbox_contract import TerminalOutboxError
 from framework.logging.enhanced_logger import get_logger
-from framework.outbox_contract import TerminalOutboxError
 from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.utils.sql_identifiers import require_sql_identifiers
 

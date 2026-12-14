@@ -8,9 +8,9 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, StrictInt, field_validator, model_validator
 
 from framework.context import tool_context
+from framework.database.job_control import job_claim, job_identity, root_turn_authority
 from framework.execution.runtime_partition import current_runtime_scope_partition, verified_scope_path
 from framework.identity.scope_partition import canonical_scope_partition
-from framework.job_control import job_claim, job_identity, root_turn_authority
 from framework.plugins.contracts import ScopeRef
 from framework.utils.principal_ref import parse_canonical_principal_id
 from framework.utils.validation import is_exact_str

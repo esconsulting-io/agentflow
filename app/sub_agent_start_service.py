@@ -75,6 +75,7 @@ from framework.catalog.agent_relationship_authority_service import (
 from framework.context.tool_context import set_artifacts, set_knowledge_bases, set_memory_policy, set_skills
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.connection import get_database
+from framework.database.job_control.root_turn_authority import RootTurnLease
 from framework.error_codes import ErrorCode
 from framework.execution.request_lock import RequestLockUnavailable
 from framework.execution.root_turn import RootTurnBusy, hold_root_turn
@@ -87,7 +88,6 @@ from framework.execution.scoped_runtime import (
     runtime_resource_decisions,
 )
 from framework.guardrails.prompt_block import prepare_prompt_guardrails
-from framework.job_control.root_turn_authority import RootTurnLease
 from framework.observability.tracing import tag_span
 from framework.observability.usage_context import set_agent_id, set_agent_name
 from framework.services import agent_chat_runtime

@@ -218,7 +218,7 @@ async def exercise_native_request_provenance(model, monkeypatch, *, persist=None
 
 
 async def test_native_capture_rechecks_root_authority_before_http(monkeypatch):
-    from framework.job_control.root_turn_authority import RootTurnAuthorityLost
+    from framework.execution_contract import RootTurnAuthorityLost
 
     captured = False
 
@@ -233,7 +233,7 @@ async def test_native_capture_rechecks_root_authority_before_http(monkeypatch):
     async def must_not_send(*args, **kwargs):
         pytest.fail("The expired root must not reach the HTTP transport")
 
-    monkeypatch.setattr("framework.job_control.root_turn_authority.check_current_root_turn", check)
+    monkeypatch.setattr("framework.database.job_control.root_turn_authority.check_current_root_turn", check)
     monkeypatch.setattr(httpx.AsyncClient, "send", must_not_send)
     with pytest.raises(RootTurnAuthorityLost, match="writer expired"):
         await exercise_native_request_provenance(

@@ -12,8 +12,8 @@ from framework.agents.delegated_turn_checkpoint_service import (
 )
 from framework.batch.job_store import JobMetadata, create_job, mark_processing
 from framework.database.connection import get_async_session
-from framework.job_control.job_claim import BatchJobClaimLost
-from framework.job_control.job_identity import sub_agent_async_job_id
+from framework.database.job_control.job_claim import BatchJobClaimLost
+from framework.database.job_control.job_identity import sub_agent_async_job_id
 from framework.models.turn_budget import _TURN_CHECKPOINT_STATE_FIELDS, TurnBudget
 from framework.services.delegation_events import save_delegation_turn_budget_checkpoint
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture

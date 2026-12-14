@@ -21,25 +21,27 @@ import sqlalchemy as sa
 
 from framework.database.connection import get_database
 from framework.database.nul_characters import log_nul_characters_replaced, replace_nul_characters
-from framework.database.queue_claim import skip_locked_claim
-from framework.job_control.root_turn_authority import RootTurnAuthorityLost
-from framework.logging.enhanced_logger import get_logger
-from framework.observability.metrics import safe_histogram, safe_increment
-from framework.outbox_contract import (
-    HANDLER_COMPLETE_EXECUTION_PART,
-    HANDLER_RECORD_AGENT_REASONING_SEGMENT,
-    HANDLER_RECORD_AGENT_TEXT_SEGMENT,
+from framework.database.outbox_contract import (
     HANDLER_RECORD_LLM_REQUEST_SNAPSHOT,
     TerminalOutboxError,
     protected_outbox_target,
 )
-from framework.response_write_fences import (
+from framework.database.queue_claim import skip_locked_claim
+from framework.database.response_write_fences import (
     WriterIssuer,
     capture_current_writer_in_session,
     guard_saved_writer_in_session,
     register_writer_intent_in_session,
     release_writer_intent_in_session,
 )
+from framework.execution_contract import (
+    HANDLER_COMPLETE_EXECUTION_PART,
+    HANDLER_RECORD_AGENT_REASONING_SEGMENT,
+    HANDLER_RECORD_AGENT_TEXT_SEGMENT,
+    RootTurnAuthorityLost,
+)
+from framework.logging.enhanced_logger import get_logger
+from framework.observability.metrics import safe_histogram, safe_increment
 from framework.security.redaction import redact_text
 from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.utils.async_tasks import fire_and_forget

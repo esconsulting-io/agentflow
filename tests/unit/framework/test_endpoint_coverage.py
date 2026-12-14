@@ -46,7 +46,7 @@ from framework.memory.auto_recall import (
 )
 from framework.memory.recall import ArchivalRecall, MemoryRecallMatch
 from framework.memory_policy import MemoryPolicy
-from framework.services.settings_service import DEFAULT_SETTINGS
+from framework.settings.reader import DEFAULT_SETTINGS
 from framework.utils.settings_merge import merge_settings_objects
 from tests.fixtures.prompt_blocks import prompt_block_row
 

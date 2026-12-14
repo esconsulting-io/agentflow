@@ -2,7 +2,8 @@
 
 from typing import Any
 
-from framework.services.settings_service import SettingsDocument, StoredSettings
+from framework.models.stored_settings import StoredSettings
+from framework.settings.reader import SettingsDocument
 
 
 def user_settings_fixture(overrides: dict[str, Any] | None = None) -> dict[str, Any]:

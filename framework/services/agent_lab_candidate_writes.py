@@ -20,8 +20,8 @@ from framework.database.base import (
 from framework.database.connection import get_database
 from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.database.migration_models import BatchJob, Conversation, ConversationPart, ConversationRun
+from framework.database.outbox_contract import HANDLER_CLEANUP_DELETED_CONVERSATIONS
 from framework.evals.lab_seed_history import SEED_HISTORY_METADATA_KEY, SEED_HISTORY_TURNS, SeedHistoryTurn
-from framework.outbox_contract import HANDLER_CLEANUP_DELETED_CONVERSATIONS
 from framework.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
 from framework.services.conversation_service import ConversationService
 from framework.utils.datetime_utils import utc_now_aware

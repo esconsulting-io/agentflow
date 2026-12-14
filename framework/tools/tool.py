@@ -34,7 +34,8 @@ from pydantic import BaseModel, TypeAdapter, ValidationError as PydanticValidati
 
 from framework.agent_lab.tool_behavior import recorded_tool_replay_active, take_recorded_tool_call
 from framework.approval_config import ApprovalConfig
-from framework.artifacts.child_drafts import child_scope_live_payload, current_artifact_authoring_scope
+from framework.artifact_authoring import current_artifact_authoring_scope
+from framework.artifacts.child_drafts import child_scope_live_payload
 from framework.artifacts.defaults import ProgressPhraseInput, normalize_progress_phrases
 from framework.artifacts.json_contract import json_values_equal
 from framework.artifacts.result_preview import _ClientBoundedToolResult, bounded_tool_result_to_jsonable
@@ -50,18 +51,14 @@ from framework.context.tool_context import (
     is_interactive_client,
 )
 from framework.database.connection import get_current_tenant
+from framework.database.job_control import job_claim
 from framework.datasets import DatasetContractError
 from framework.evals import dispatcher as eval_dispatcher
 from framework.evals.attempt import verify_eval_attempt
 from framework.evals.context import live_tool_scope
 from framework.evals.environments import EvalEnvironmentAttemptPhase
 from framework.evals.tool_behavior import blocks_live_tool, find_tool_mock
-from framework.exceptions import (
-    MalformedSchemaError,
-    ToolError,
-    ToolExecutionError,
-    ToolValidationError,
-)
+from framework.exceptions import MalformedSchemaError, ToolError, ToolExecutionError, ToolValidationError
 from framework.execution import dispatch_wait_queries
 from framework.execution.approval_dispatch import ApprovalDispatchParked
 from framework.execution.tool_concurrency import tool_operation_slot
@@ -75,7 +72,6 @@ from framework.extensions.tool_runtime_policy import require_tool_runtime_enable
 from framework.goals.outbound_actions import enforce_unattended_goal_outbound_policy
 from framework.integrations.failure_actions import best_effort_integration_action, clear_integration_transport_failures
 from framework.integrations.tool_dependencies import IntegrationToolDependency
-from framework.job_control import job_claim
 from framework.live_content import validate_live_stream_content_type
 from framework.logging import runtime_events
 from framework.logging.enhanced_logger import get_logger

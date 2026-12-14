@@ -13,7 +13,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from framework.agents.shared_registry import get_agent_registry
 from framework.database.connection import get_database
 from framework.integrations import action_completion
-from framework.integrations.directory import directory_entry_id_for_server
 from framework.integrations.failure_ledger import record_integration_success
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp.client import McpClientError, McpDiscoveryResult
@@ -24,6 +23,7 @@ from framework.mcp.service import McpService
 from framework.mcp.token_refresh import oauth_token_needs_refresh, refresh_oauth_credential
 from framework.mcp_contract import McpServerRecord
 from framework.oauth.flow_states import complete_grant_flows
+from framework.provider_catalog.directory import directory_entry_id_for_server
 from framework.security.redaction import redact_text
 from framework.tools.registry import tool_registry
 from framework.utils.async_tasks import bounded_gather

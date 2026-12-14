@@ -771,7 +771,7 @@ class TestReadinessGatedOnAppInit:
 
         monkeypatch.setattr("framework.database.connection.health_check_database", db_ok)
         monkeypatch.setattr("app.asgi.health_check_database", db_ok)
-        monkeypatch.setattr("framework.database.connection.check_migrations_current", migrations_current)
+        monkeypatch.setattr("framework.bootstrap.readiness.check_migrations_current", migrations_current)
         monkeypatch.setattr("app.asgi.check_migrations_current", migrations_current)
 
         # 1. app.state.application not set yet (lifespan still bootstrapping).
@@ -821,7 +821,7 @@ class TestReadinessGatedOnAppInit:
         monkeypatch.setattr("config.settings.settings.CUSTOMER_TOOLKITS_REQUIRE_SANDBOX_RUNNER", True)
         monkeypatch.setattr("framework.database.connection.health_check_database", db_ok)
         monkeypatch.setattr("app.asgi.health_check_database", db_ok)
-        monkeypatch.setattr("framework.database.connection.check_migrations_current", migrations_current)
+        monkeypatch.setattr("framework.bootstrap.readiness.check_migrations_current", migrations_current)
         monkeypatch.setattr("app.asgi.check_migrations_current", migrations_current)
         monkeypatch.setattr(app.state, "application", _App(initialized=True), raising=False)
         monkeypatch.setattr(
@@ -901,7 +901,7 @@ async def test_health_docs_only_mode_without_database_is_not_ready(monkeypatch):
 
         monkeypatch.setattr("framework.database.connection.health_check_database", db_ok)
         monkeypatch.setattr("app.asgi.health_check_database", db_ok)
-        monkeypatch.setattr("framework.database.connection.check_migrations_current", migrations_current)
+        monkeypatch.setattr("framework.bootstrap.readiness.check_migrations_current", migrations_current)
         monkeypatch.setattr("app.asgi.check_migrations_current", migrations_current)
         monkeypatch.setattr(
             app.state,
@@ -943,7 +943,7 @@ async def test_health_docs_only_mode_without_database_is_not_ready(monkeypatch):
 
         monkeypatch.setattr("framework.database.connection.health_check_database", db_ok)
         monkeypatch.setattr("app.asgi.health_check_database", db_ok)
-        monkeypatch.setattr("framework.database.connection.check_migrations_current", migrations_pending)
+        monkeypatch.setattr("framework.bootstrap.readiness.check_migrations_current", migrations_pending)
         monkeypatch.setattr("app.asgi.check_migrations_current", migrations_pending)
         monkeypatch.setattr(app.state, "application", _App(initialized=True), raising=False)
 
@@ -962,7 +962,7 @@ async def test_ready_uses_tenant_and_code_catalog_health_without_control_databas
 
     monkeypatch.setattr("framework.database.connection.health_check_database", healthy)
     monkeypatch.setattr("app.asgi.health_check_database", healthy)
-    monkeypatch.setattr("framework.database.connection.check_migrations_current", healthy)
+    monkeypatch.setattr("framework.bootstrap.readiness.check_migrations_current", healthy)
     monkeypatch.setattr("app.asgi.check_migrations_current", healthy)
     monkeypatch.setattr(app.state, "application", _App(initialized=True), raising=False)
     response = await readiness_check()
@@ -981,7 +981,7 @@ async def test_production_readiness_recovers_when_redis_returns(monkeypatch):
     monkeypatch.setattr("app.lifespan.database_configured", lambda: True)
     monkeypatch.setattr("framework.database.connection.health_check_database", AsyncMock(return_value=True))
     monkeypatch.setattr("app.asgi.health_check_database", AsyncMock(return_value=True))
-    monkeypatch.setattr("framework.database.connection.check_migrations_current", AsyncMock(return_value=True))
+    monkeypatch.setattr("framework.bootstrap.readiness.check_migrations_current", AsyncMock(return_value=True))
     monkeypatch.setattr("app.asgi.check_migrations_current", AsyncMock(return_value=True))
     monkeypatch.setattr(app.state, "application", _App(initialized=True), raising=False)
     redis = SimpleNamespace(ping=AsyncMock(side_effect=[RedisConnectionError(), True]))

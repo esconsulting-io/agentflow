@@ -34,7 +34,6 @@ from framework.database.migration_models import (
     SlackThreadBinding,
     SlackUserLink,
 )
-from framework.integrations.availability_types import IntegrationAvailability
 from framework.integrations.shared_grants import (
     SharedIntegrationGrant,
     SharedIntegrationGrantRequirement,
@@ -43,6 +42,7 @@ from framework.integrations.shared_grants import (
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.oauth.flow_states import consume_flow_state, new_flow_state
+from framework.provider_catalog.availability_types import IntegrationAvailability
 from framework.provider_catalog.integrations import INTEGRATION_SPECS
 from framework.security.fingerprints import credential_fingerprint
 from framework.security.redaction import exception_log_data, redact_text, redact_value

@@ -22,12 +22,15 @@ from framework.conversations.agent_reply_service import await_delegated_reply
 from framework.database.base import ConversationPartData
 from framework.database.connection import tenant_write_scope
 from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
+from framework.database.job_control.job_claim import (
+    BatchJobClaimLost,
+    BatchJobOwnership,
+    lock_processing_claim_in_session,
+)
 from framework.database.migration_models import BatchJob, ConversationPart
 from framework.evals.reference import eval_environment_now
 from framework.exceptions import ToolError
-from framework.execution.request_preparation import load_follow_up_memory_capabilities
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext, ToolRuntimeContext
-from framework.job_control.job_claim import BatchJobClaimLost, BatchJobOwnership, lock_processing_claim_in_session
 from framework.security.redaction import redact_text
 from framework.services.conversation_service import ConversationService
 from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
@@ -43,6 +46,7 @@ from framework.services.sub_agent_messaging_service import (
     raise_task_error,
     require_runtime_scope,
 )
+from framework.settings.run_preferences import load_follow_up_memory_capabilities
 from framework.utils.json_types import JsonObject
 from framework.utils.validation import require_trimmed_str
 

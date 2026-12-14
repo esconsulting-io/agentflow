@@ -49,12 +49,12 @@ from framework.agent_mcp.run_service import (
 )
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
-from framework.execution.request_preparation import load_user_settings
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.scoped_runtime import merge_runtime_effective_settings, runtime_resource_is_enabled
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import USER_INTERACTION_EVENT_TYPES, EventType
 from framework.security.redaction import redact_text
+from framework.settings.run_preferences import load_user_settings
 from framework.skills import filter_skills_for_runtime, list_skills
 from framework.skills.skill import list_skill_file_entries
 from framework.tool_auth import require_tool_runtime_policy

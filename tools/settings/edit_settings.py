@@ -67,7 +67,8 @@ from framework.services.prompt_config_service import (
     PromptConfigRevisionConflict,
     get_prompt_config_service,
 )
-from framework.services.settings_service import SettingsDocument, get_settings_service
+from framework.services.settings_service import get_settings_service
+from framework.settings.reader import SettingsDocument
 from framework.tool_arguments import AppliesWhen
 from framework.tools.registry import tool_registry
 from framework.utils.db_session import session_scope, write_scope

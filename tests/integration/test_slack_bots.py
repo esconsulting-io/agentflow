@@ -375,7 +375,7 @@ async def test_file_delivery_resumes_saved_upload_without_regenerating_and_rejec
 
     from config.settings import settings
     from framework.database.migration_models import Attachment, PersistenceOutbox
-    from framework.outbox_contract import TerminalOutboxError
+    from framework.database.outbox_contract import TerminalOutboxError
     from framework.outbox_service import _apply_with_claim
     from framework.slack import file_delivery
 

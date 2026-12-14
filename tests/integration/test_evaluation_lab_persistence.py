@@ -143,8 +143,8 @@ async def test_promotion_compares_latest_persisted_baseline_and_draft_verdicts(p
 
     from app.agent_lab_winner import _require_paired_improvement
     from framework.database.connection import get_async_session
+    from framework.evals.evaluation_lab import EvaluationLabRunLink, EvaluationLabSource
     from framework.evals.judge_contract import capture_judge_contract
-    from framework.models.evaluation_lab import EvaluationLabRunLink, EvaluationLabSource
 
     reasoning = ReasoningConfig(mode="effort", effort="low")
     contract = capture_judge_contract(instructions="Fixture rubric", role="Fixture judge", response_format={})

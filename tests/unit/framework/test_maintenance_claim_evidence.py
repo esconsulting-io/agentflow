@@ -244,7 +244,7 @@ async def test_no_paid_provider_call_is_dispatched_before_the_review_digest_is_f
     monkeypatch.setattr(sleep_time.asyncio, "sleep", AsyncMock(return_value=None))
     monkeypatch.setattr(sleep_time, "get_shared_redis", AsyncMock(return_value=None))
     monkeypatch.setattr(
-        sleep_time.SettingsService,
+        sleep_time.SettingsReader,
         "get_settings",
         AsyncMock(return_value=user_settings_fixture({"capabilities": {"memoryLearningEnabled": True}})),
     )
@@ -365,7 +365,7 @@ async def test_only_a_failure_before_the_first_paid_call_hands_its_claim_back(
     monkeypatch.setattr(sleep_time.asyncio, "sleep", AsyncMock(return_value=None))
     monkeypatch.setattr(sleep_time, "get_shared_redis", AsyncMock(return_value=None))
     monkeypatch.setattr(
-        sleep_time.SettingsService,
+        sleep_time.SettingsReader,
         "get_settings",
         AsyncMock(return_value=user_settings_fixture({"capabilities": {"memoryLearningEnabled": True}})),
     )

@@ -37,7 +37,9 @@ from framework.database.base import ConversationGrantData
 from framework.database.connection import get_current_tenant, get_database, set_current_tenant, tenant_context
 from framework.database.conversation_grant_store import ConversationGrantStore
 from framework.database.prompt_store import PromptStore
+from framework.evals.agent_lab_source_change import AgentLabSourceApplyIntent
 from framework.evals.context import EvalChatContext
+from framework.evals.evaluation_lab import EvaluationRunApplyEvidence, EvaluationRunCandidateScore
 from framework.execution import request_preparation
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext, StoredSystemPrompt
 from framework.goals import GOAL_SKILL_NAME
@@ -46,9 +48,7 @@ from framework.goals.models import GoalCreate
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.reasoning import ReasoningConfig
 from framework.memory import memory_service, prompt_memory
-from framework.models.agent_lab_source_change import AgentLabSourceApplyIntent
 from framework.models.candidate_config_overrides import CandidateConfigOverrides
-from framework.models.evaluation_lab import EvaluationRunApplyEvidence, EvaluationRunCandidateScore
 from framework.models.system_prompt_provenance import prompt_sha256, system_prompt_provenance
 from framework.prompts import block_registry as block_registry_module
 from framework.prompts.block_registry import prompt_block_registry
@@ -365,8 +365,8 @@ async def test_persisted_company_edits_and_clear_reach_chat_and_wake_without_rew
     requires_database, monkeypatch, initial_name
 ):
     """Real profile writes must replace stale facts without busting the frozen prompt or historical user bytes."""
-    from framework.services.brand_profile_service import reset_brand_profile, update_brand_profile
-    from framework.services.tenant_config_service import update_brand_assets
+    from framework.first_party.brand.assets import update_brand_assets
+    from framework.first_party.brand.brand_profile_service import reset_brand_profile, update_brand_profile
 
     conversation = _Conversation(monkeypatch)
     await conversation.start()
@@ -437,8 +437,8 @@ async def test_company_refresh_uses_winning_authenticated_scope_snapshot_not_cac
     """The endpoint's trusted-principal boundary must preserve canonical configuration decisions on frozen turns."""
     from dataclasses import asdict
 
+    from framework.first_party.brand.brand_profile_service import update_brand_profile
     from framework.plugins.contracts import ScopeRef
-    from framework.services.brand_profile_service import update_brand_profile
     from framework.services.scoped_config_effective_service import compute_effective_resource_decisions
     from framework.services.scoped_resource_binding_service import ScopedResourceBinding
 

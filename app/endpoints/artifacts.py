@@ -52,12 +52,14 @@ from framework.artifacts.specs import (
     get_event_actions,
     get_event_schema,
 )
+from framework.artifacts.writer import ArtifactContentPermissionError
 from framework.attachments.docx_export import markdown_to_docx
 from framework.attachments.pdf_export import markdown_to_pdf
 from framework.context.tool_context import get_knowledge_base_scope
 from framework.database.base import ArtifactCatalogChangedError, ArtifactContentConflict
 from framework.database.connection import get_database
 from framework.database.conversation_part_read_store import ConversationPartReadStore
+from framework.database.outbox_contract import HANDLER_ARTIFACT_ACTION_FOLLOW_UP
 from framework.error_codes import ErrorCode
 from framework.exceptions import ArtifactActionEventLimitError, OptimisticLockError, ToolError
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
@@ -65,12 +67,10 @@ from framework.execution.scoped_runtime import runtime_model_policy_overlay
 from framework.listing_cursor import decode_timestamp_cursor, encode_timestamp_cursor, listing_context
 from framework.logging.enhanced_logger import get_logger
 from framework.models.legacy_paging import DeprecatedOffset
-from framework.outbox_contract import HANDLER_ARTIFACT_ACTION_FOLLOW_UP
 from framework.plugins.knowledge_scope import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY
 from framework.security.redaction import exception_log_data, redact_text
 from framework.services.artifact_service import (
     ARTIFACT_WRITE_ACCESS_LEVEL,
-    ArtifactContentPermissionError,
     ArtifactService,
     ArtifactStatePermissionError,
 )

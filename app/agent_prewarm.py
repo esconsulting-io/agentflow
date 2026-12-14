@@ -15,13 +15,10 @@ from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE, require_user_or_scoped_machine_principal_any
 from app.endpoints.shared import logger
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.agents.prompt_composition import load_prompt_configs
 from framework.budget import BudgetContext
 from framework.context.tool_context import get_tenant_id, set_is_tenant_admin
 from framework.error_codes import ErrorCode
-from framework.execution.request_preparation import (
-    load_prompt_configs,
-    load_run_memory_capabilities,
-)
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.llm.model_registry import get_model_spec
 from framework.llm.reasoning import agent_turn_reasoning, cheapest_supported_reasoning
@@ -30,6 +27,7 @@ from framework.observability.usage_context import set_agent_id, set_agent_name
 from framework.prompts.block_selection import registered_prompt_block_overrides
 from framework.prompts.db_blocks import load_db_prompt_blocks
 from framework.services.tenant_llm_service import resolve_tenant_model
+from framework.settings.run_preferences import load_run_memory_capabilities
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.loop_local import LoopLocal
 from framework.utils.redis_pool import get_shared_redis, redis_key_segment

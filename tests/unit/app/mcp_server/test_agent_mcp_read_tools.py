@@ -11,7 +11,7 @@ from app.endpoints import prompts, shared
 from app.endpoints.shared import RenderedPromptBlock
 from app.mcp_server import tools
 from app.mcp_server.context import AgentMcpRequestContext
-from framework.execution import request_preparation
+from framework.settings import run_preferences
 from framework.skills import skill as skill_module
 from framework.skills.skill import SkillFileEntry
 from tests.utils.principal_fakes import principal_namespace
@@ -60,7 +60,7 @@ async def test_get_prompt_renders_with_the_callers_authority(monkeypatch, is_ten
     monkeypatch.setattr("app.mcp_server.tools.get_agent_by_id", get_agent)
     monkeypatch.setattr("app.mcp_server.oauth.routes.get_agent_by_id", get_agent)
     monkeypatch.setattr("app.mcp_server.routes.get_agent_by_id", get_agent)
-    monkeypatch.setattr(request_preparation, "load_user_settings", user_settings)
+    monkeypatch.setattr(run_preferences, "load_user_settings", user_settings)
     monkeypatch.setattr("app.mcp_server.tools.load_user_settings", user_settings)
 
     result = await tools._get_prompt(_context(is_tenant_admin=is_tenant_admin), {})

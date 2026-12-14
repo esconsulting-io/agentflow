@@ -53,7 +53,6 @@ from framework.database.errors import ConstraintViolation
 from framework.error_codes import ErrorCode
 from framework.exceptions import ToolError
 from framework.integrations.availability import get_integration_availability
-from framework.integrations.availability_types import IntegrationAvailability
 from framework.integrations.custom_api_catalog import CustomApiIntegrationRecord
 from framework.integrations.custom_api_connection import test_custom_api_connection
 from framework.integrations.custom_api_models import custom_api_storage_integration_id
@@ -67,6 +66,7 @@ from framework.integrations.native_provisioning import (
 from framework.integrations.probes import run_integration_probe
 from framework.integrations.shared_actions import execute_shared_integration_action
 from framework.logging.enhanced_logger import get_logger
+from framework.provider_catalog.availability_types import IntegrationAvailability
 from framework.provider_catalog.integrations import (
     INTEGRATION_SPECS,
     IntegrationField,
