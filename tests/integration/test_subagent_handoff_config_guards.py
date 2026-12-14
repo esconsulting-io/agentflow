@@ -34,6 +34,7 @@ from framework.agents.configuration_service import (
     validate_skill_ids,
     validate_tool_ids,
 )
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog.guardrail_assignments import GuardrailAssignmentStore
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, ArtifactModel, SkillModel, ToolModel
@@ -68,7 +69,7 @@ async def test_bundled_agent_admin_edits_survive_catalog_convergence(monkeypatch
         "llm_config": {"model": "openai/gpt-5.4"},
     }
     try:
-        await db.upsert_agent(shipped, preserve_system_overrides=True)
+        await AgentDefinitionStore(db).upsert_agent(shipped, preserve_system_overrides=True)
         await AgentConfigurationService.update_agent(
             agent_id,
             {
@@ -80,7 +81,7 @@ async def test_bundled_agent_admin_edits_survive_catalog_convergence(monkeypatch
             },
         )
         assert validate_model.await_args.args[-1] == "openai/gpt-5.4-mini"
-        converged = await db.upsert_agent(
+        converged = await AgentDefinitionStore(db).upsert_agent(
             {**shipped, "icon": "circle", "max_turns": 10},
             preserve_system_overrides=True,
         )
@@ -94,7 +95,7 @@ async def test_bundled_agent_admin_edits_survive_catalog_convergence(monkeypatch
         assert converged.max_turns == 5
 
         await AgentConfigurationService.update_agent(agent_id, {"label": ""})
-        restored = await db.upsert_agent(shipped, preserve_system_overrides=True)
+        restored = await AgentDefinitionStore(db).upsert_agent(shipped, preserve_system_overrides=True)
         assert restored.metadata["label"] == "Shipped label"
     finally:
         await _delete_agents(db, [agent_id])
@@ -131,9 +132,11 @@ async def test_system_subagent_memory_policy_round_trip_preserves_code_managed_c
                     "kb_retrieval_options": kb_options.model_dump(),
                 },
             )
-            await db.upsert_agent({"name": agent_name, "description": description, "is_system_agent": True})
+            await AgentDefinitionStore(db).upsert_agent(
+                {"name": agent_name, "description": description, "is_system_agent": True}
+            )
 
-            saved = await db.get_agent(agent_id)
+            saved = await AgentDefinitionStore(db).get_agent(agent_id)
             assert saved is not None
             assert saved.memory_policy == policy
             assert saved.kb_retrieval_options == kb_options
@@ -317,13 +320,13 @@ async def test_main_agent_configuration_is_editable_but_always_available(monkeyp
             await session.commit()
 
         response = await AgentConfigurationService.update_agent(agent_id, {"description": "Updated"})
-        saved = await db.get_agent(agent_id)
+        saved = await AgentDefinitionStore(db).get_agent(agent_id)
         assert saved is not None and response is not None
         assert response.description == saved.description == "Updated"
 
         with pytest.raises(ValueError, match="always available"):
             await AgentConfigurationService.update_agent(agent_id, {"available": False})
-        saved = await db.get_agent(agent_id)
+        saved = await AgentDefinitionStore(db).get_agent(agent_id)
         assert saved is not None and saved.available is True
     finally:
         await _delete_agents(db, [agent_id])
@@ -473,7 +476,7 @@ async def test_evaluated_agent_clone_preserves_behavior_without_mutating_source_
                 {"id": parent_id, "slug": PII_GUARDRAIL_ID},
             )
             await session.commit()
-        source = await db.get_agent(parent_id)
+        source = await AgentDefinitionStore(db).get_agent(parent_id)
         from framework.catalog.evaluation_config_integrity import configuration_fingerprint
 
         source_fingerprint = await configuration_fingerprint(parent_id, "clone-test")
@@ -535,7 +538,7 @@ async def test_evaluated_agent_clone_preserves_behavior_without_mutating_source_
             clone_source_user_id="clone-test",
         )
         created_id = created.id
-        saved = await db.get_agent(created_id)
+        saved = await AgentDefinitionStore(db).get_agent(created_id)
         assert (saved.max_turns, saved.keep_messages, saved.verbosity, saved.additional_context) == (
             23,
             9,
@@ -608,7 +611,7 @@ async def test_evaluated_agent_clone_preserves_behavior_without_mutating_source_
             assert len(policies) == 2
             assert policies[0].instance_id != policies[1].instance_id
             assert all(row.config == {"clone-policy": True} for row in policies)
-        assert await db.get_agent(parent_id) == source
+        assert await AgentDefinitionStore(db).get_agent(parent_id) == source
     finally:
         extension_contribution_registry.restore(policy_snapshot)
         await _delete_agents(db, [parent_id, child_id, *([created_id] if created_id else [])])

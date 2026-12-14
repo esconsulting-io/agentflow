@@ -9,6 +9,7 @@ import pytest
 import sqlalchemy as sa
 
 from framework.agents.configuration_service import AgentConfigurationService
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_database, parse_database_url
 from framework.database.migration_models import Agent as AgentModel, AgentKnowledgeBases, KnowledgeBaseModel
@@ -76,7 +77,7 @@ async def test_agent_update_round_trips_without_replacing_kb_assignments(process
             response = await AgentConfigurationService.update_agent(
                 agent_id, {"kb_retrieval_options": preferences.model_dump()}
             )
-            persisted = await db.get_agent(agent_id)
+            persisted = await AgentDefinitionStore(db).get_agent(agent_id)
             assert response is not None and persisted is not None
             assert response.retrieval_mode == persisted.retrieval_mode == mode
             assert response.kb_retrieval_options == persisted.kb_retrieval_options == preferences

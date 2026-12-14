@@ -17,6 +17,7 @@ from framework.context.system_context import conversation_summary_event
 from framework.context.tool_context import clear_context
 from framework.conversation_part_store import ConversationPartStore
 from framework.conversations.history_rebuilder import rebuild
+from framework.database import conversation_part_queries
 from framework.database.connection import get_async_session, get_database
 from framework.database.job_control.root_turn_authority import current_root_turn
 from framework.database.migration_models import Agent, Conversation, ConversationPart
@@ -255,14 +256,14 @@ async def test_compaction_waits_for_verified_source_and_commits_events_atomicall
                     assert after is not None and after.replay_version > before.replay_version
                 with monkeypatch.context() as fault:
                     if mode == "atomic":
-                        original = database._insert_conversation_part_in_session
+                        original = conversation_part_queries.insert_conversation_part_in_session
 
                         async def fail_visible(session, part, *, commit):
                             if part.id == visible_id:
                                 raise RuntimeError("injected visible-event failure")
                             return await original(session, part, commit=commit)
 
-                        fault.setattr(database, "_insert_conversation_part_in_session", fail_visible)
+                        fault.setattr(conversation_part_queries, "insert_conversation_part_in_session", fail_visible)
                     summarizer.finish.set()
                     if mode in {"prefix", "atomic"}:
                         with pytest.raises(RuntimeError, match="history changed|injected visible-event failure"):

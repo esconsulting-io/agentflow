@@ -99,7 +99,7 @@ RULE = Rule(
     id=_ID,
     title="public methods on PostgreSQLDatabase",
     detector=Script(run),
-    mode="ratchet",
+    mode="block",
     metric=0,
     scope=Scope(include=("framework/database/**",)),
     fix=(

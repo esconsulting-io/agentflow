@@ -6,8 +6,8 @@ import hashlib
 from typing import TYPE_CHECKING, Literal, TypedDict
 
 from framework.agents.message_delivery import AgentMessageDelivery, _require_recipient
+from framework.batch.dispatch import process_async_job
 from framework.batch.job_store import create_job_in_session, parse_job_metadata
-from framework.batch.processor import process_async_job
 from framework.batch.wake_throttle import (
     conversation_wake_budget,
     increment_conversation_wake_count_in_session,

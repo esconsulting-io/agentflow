@@ -133,6 +133,7 @@ from framework.agent_lab.tool_behavior import stored_tool_behavior
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.catalog.agent_tool_assignment_service import get_active_agent_tool_counts
 from framework.conversations.system_events import SystemEventStore
+from framework.database import row_mapping
 from framework.database.agent_lab_rows import (
     read_lab_message_part,
     replace_conversation_metadata,
@@ -1292,7 +1293,7 @@ async def start_agent_lab_session(
                 ),
             },
         )
-        updated = db._conversation_to_data(row)
+        updated = row_mapping.conversation_to_data(row)
         seeded_message = None
         if loaded_seed is not None:
             seed = loaded_seed.seed

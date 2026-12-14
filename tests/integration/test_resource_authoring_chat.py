@@ -12,6 +12,7 @@ from app.resource_authoring import register_resource_authoring_runtime
 from framework.agent_catalog import shared_registry
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.database.connection import get_database
 from framework.models.approval_models import ApprovalStatus
 from framework.services import executable_approval
@@ -138,7 +139,7 @@ async def test_normal_chat_authoring_approval_and_catalog_isolation(
     # The user and provider are the only scripted actors; approval persistence and dispatch stay real.
     monkeypatch.setattr(manager, "register_pending_request", user_response)
     monkeypatch.setattr(executable_approval, "approval_can_reach_approver", lambda **_: True)
-    main = await db.get_agent_by_name("MainAgent" if entry == "chat" else "ResourceAuthorAgent")
+    main = await AgentDefinitionStore(db).get_agent_by_name("MainAgent" if entry == "chat" else "ResourceAuthorAgent")
     await agent_chat_execution.execute_agent_chat(
         request=BaseAgentRequest(
             message="Create a vendor contract review skill with an insurance checklist.",

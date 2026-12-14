@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from pydantic import ValidationError
 import pytest
 
-from framework.database.agent_mapping import agent_model_to_config
+from framework.catalog.agent_mapping import agent_model_to_config
 from framework.database.migration_models import Agent
 from framework.memory_policy import MemoryPolicy
 from framework.models.agent_models import AgentConfig

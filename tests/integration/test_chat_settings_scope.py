@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from framework.content_sources.registry import ExtensionRegistry, LoadedExtension
 from framework.database.connection import get_current_tenant, parse_database_url, tenant_context
 from framework.database.migration_models import UserSettings
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.database.user_settings_store import UserSettingsStore
 from framework.extensions import AgentFlowExtension
 from framework.models.settings_patch import SettingsPatch
@@ -90,7 +90,7 @@ async def test_settings_ownership_atomic_patch_reset_and_isolation(monkeypatch, 
                         migration.upgrade()
 
                 await connection.run_sync(upgrade)
-            database = PostgreSQLDatabase(config)
+            database = PostgreSQLSessionPool(config)
             database.async_session_factory = async_sessionmaker(
                 tenant_engine, class_=CoordinatedSession, expire_on_commit=False
             )

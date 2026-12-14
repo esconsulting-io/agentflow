@@ -45,6 +45,7 @@ from framework.batch import job_store
 from framework.batch.job_store import mark_completed, mark_processing
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog.evaluation_config_integrity import capture_configuration
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_async_session, get_database, tenant_context
@@ -266,7 +267,7 @@ async def seed_run(
     questions: int = 2,
 ) -> str:
     if judge_agent_id is None:
-        judge = await (await get_database()).get_agent_by_name("EvaluationJudgeAgent")
+        judge = await AgentDefinitionStore(await get_database()).get_agent_by_name("EvaluationJudgeAgent")
         assert judge is not None
         judge_agent_id = judge.id
     return await EvaluationRunService.create_run(
@@ -728,7 +729,7 @@ async def test_apply_configuration_always_asks_even_when_the_workspace_turns_app
 
     assert [(tool, arguments) for tool, arguments, _ in asked] == [("apply_configuration", apply)]
     assert "denied" in results[0].lower() or "rejected" in results[0].lower()
-    assert await (await get_database()).get_agent_by_name(name) is None
+    assert await AgentDefinitionStore(await get_database()).get_agent_by_name(name) is None
 
 
 async def test_launches_labeled_candidate_overrides_and_applies_the_winner_in_place(improver):
@@ -786,7 +787,7 @@ async def test_launches_labeled_candidate_overrides_and_applies_the_winner_in_pl
     assert candidates[1]["label"] == "Number only"
     assert candidates[1]["overrides"]["runtime_overrides"] == {"temperature": 1.0, "frequency_penalty": 0.5}
     assert [added["name"] for added in candidates[1]["overrides"]["prompt_blocks"]["unsaved"]] == [block]
-    evaluated = await db.get_agent(agent_id)
+    evaluated = await AgentDefinitionStore(db).get_agent(agent_id)
     agent_name, revision = evaluated.name, evaluated.revision
     changes = [
         {"setting": "frequency_penalty", "from": 0.0, "to": 0.5},
@@ -834,7 +835,7 @@ async def test_launches_labeled_candidate_overrides_and_applies_the_winner_in_pl
         queued["run_id"],
         revision + 1,
     )
-    updated = await db.get_agent(agent_id)
+    updated = await AgentDefinitionStore(db).get_agent(agent_id)
     assert updated.revision == revision + 1 and updated.llm_config["temperature"] == 1.0
     config = await (await get_prompt_config_service()).get_effective_prompt_config(
         agent_id=agent_id, user_id=improver.user_id
@@ -871,7 +872,7 @@ async def test_launches_labeled_candidate_overrides_and_applies_the_winner_in_pl
         ],
     }
     assert json.loads(rolled_back[0])["rollback_revision"] == revision + 2
-    restored = await db.get_agent(agent_id)
+    restored = await AgentDefinitionStore(db).get_agent(agent_id)
     assert restored.revision == revision + 2 and restored.llm_config.get("temperature") != 1.0
     config = await (await get_prompt_config_service()).get_effective_prompt_config(
         agent_id=agent_id, user_id=improver.user_id
@@ -977,7 +978,7 @@ async def test_in_place_apply_is_refused_without_asking_when_the_agent_changed_a
     await AgentConfigurationService.update_agent(
         agent_id, {"description": "Changed after the run"}, audit_principal=improver
     )
-    revision = (await db.get_agent(agent_id)).revision
+    revision = (await AgentDefinitionStore(db).get_agent(agent_id)).revision
 
     (refused,), asked = await chat(
         improver,
@@ -991,7 +992,7 @@ async def test_in_place_apply_is_refused_without_asking_when_the_agent_changed_a
 
     assert asked == []
     assert "status" in refused and "409" in refused
-    assert (await db.get_agent(agent_id)).revision == revision
+    assert (await AgentDefinitionStore(db).get_agent(agent_id)).revision == revision
 
 
 async def test_an_agent_on_inherited_settings_is_compared_applied_and_rolled_back_as_its_chats_run(
@@ -1056,7 +1057,7 @@ async def test_an_agent_on_inherited_settings_is_compared_applied_and_rolled_bac
         },
     ]
 
-    before = (await db.get_agent(agent_id)).llm_config
+    before = (await AgentDefinitionStore(db).get_agent(agent_id)).llm_config
 
     async def apply_then_roll_back(position: int) -> tuple[list, dict, list]:
         (applied,), [(_, _, card)] = await chat(
@@ -1069,11 +1070,11 @@ async def test_an_agent_on_inherited_settings_is_compared_applied_and_rolled_bac
             ],
         )
         change = json.loads(applied)["agent"]["source_change"]
-        changed = (await db.get_agent(agent_id)).llm_config
+        changed = (await AgentDefinitionStore(db).get_agent(agent_id)).llm_config
         _, [(_, _, preview)] = await chat(
             improver, [("rollback_configuration", {"agent_id": agent_id, "change_id": change["id"]})]
         )
-        assert (await db.get_agent(agent_id)).llm_config == before
+        assert (await AgentDefinitionStore(db).get_agent(agent_id)).llm_config == before
         return card["changes"], changed, preview["changes"]
 
     _, briefer, undone = await apply_then_roll_back(1)
@@ -1104,7 +1105,7 @@ async def test_in_place_apply_requires_a_run_that_compared_with_the_agent_as_it_
     db = await get_database()
     runtime = ApplicationEvalImprovement(app)
     agent_id = await evaluated_agent(improver, {"max_tokens": 4096})
-    revision = (await db.get_agent(agent_id)).revision
+    revision = (await AgentDefinitionStore(db).get_agent(agent_id)).revision
     questions = [await question_set(improver, count=1)]
     foreign = await runtime.launch_run(
         EvaluationRunCreateRequest(
@@ -1158,7 +1159,7 @@ async def test_in_place_apply_requires_a_run_that_compared_with_the_agent_as_it_
     set_default(other)
     await refused_in_place(launched["run_id"], default, other)
     assert await agent_now(launched["run_id"]) == {"model_id": other, "reasoning": LOW, "is_baseline": False}
-    assert (await db.get_agent(agent_id)).revision == revision
+    assert (await AgentDefinitionStore(db).get_agent(agent_id)).revision == revision
 
     await AgentCatalogStore(db).delete_agent(agent_id)
     path = f"{API_PREFIX}/evals/runs/{launched['run_id']}/report"
@@ -1230,7 +1231,7 @@ async def test_a_run_whose_agent_was_edited_or_whose_candidate_is_unproven_is_re
     if an apply that would be refused once approved asks first: either mode after that edit, or a new agent without a
     name, with a name in use, or from a run that is unfinished or lacks a verdict."""
     agent_id = await evaluated_agent(improver)
-    agent = await (await get_database()).get_agent(agent_id)
+    agent = await AgentDefinitionStore(await get_database()).get_agent(agent_id)
     assert agent is not None
     async with authoring(improver) as client:
         created = await client.post(
@@ -1336,7 +1337,7 @@ async def test_the_main_agent_delegates_an_improvement_to_the_improver(improver)
     user or launches without the user's approval."""
     agent_id = await evaluated_agent(improver)
     run_id = await seed_run(improver, agent_id=agent_id)
-    main_agent = await (await get_database()).get_agent_by_name(MAIN_AGENT_NAME)
+    main_agent = await AgentDefinitionStore(await get_database()).get_agent_by_name(MAIN_AGENT_NAME)
     assert main_agent is not None
     launch = {
         "agent_id": agent_id,
@@ -1354,7 +1355,7 @@ async def test_the_main_agent_delegates_an_improvement_to_the_improver(improver)
 
     assert json.loads(read)["id"] == run_id
     ((tool, _, card),) = asked
-    agent = await (await get_database()).get_agent(agent_id)
+    agent = await AgentDefinitionStore(await get_database()).get_agent(agent_id)
     assert agent is not None and tool == "launch_eval_run"
     source = await EvaluationRunService.get_run(run_id=run_id)
     assert source is not None
@@ -1536,17 +1537,17 @@ async def test_an_owner_improves_their_own_agent_through_every_tool(improver):
             ("apply_configuration", in_place),
         ],
     )
-    revision = (await db.get_agent(agent_id)).revision
+    revision = (await AgentDefinitionStore(db).get_agent(agent_id)).revision
     change_id = json.loads(applied)["agent"]["source_change"]["id"]
     (rolled_back,), _ = await chat(owner, [("rollback_configuration", {"agent_id": agent_id, "change_id": change_id})])
 
     assert json.loads(context)["id"] == agent_id
     assert [tool for tool, _, _ in asked] == ["launch_eval_run"]
     assert json.loads(waited)["finished"] is True
-    created = await db.get_agent(json.loads(adopted)["agent"]["agent_id"])
+    created = await AgentDefinitionStore(db).get_agent(json.loads(adopted)["agent"]["agent_id"])
     assert (created.name, created.created_by_user_id) == (name, owner.user_id)
     assert json.loads(rolled_back)["rollback_revision"] == revision + 1
-    assert (await db.get_agent(agent_id)).llm_config["reasoning"] == LOW
+    assert (await AgentDefinitionStore(db).get_agent(agent_id)).llm_config["reasoning"] == LOW
 
 
 async def test_the_improver_refuses_a_member_on_another_users_agent_and_lets_an_admin_act(improver, monkeypatch):
@@ -1561,7 +1562,7 @@ async def test_the_improver_refuses_a_member_on_another_users_agent_and_lets_an_
     in_place = {"run_id": run_id, "candidate_position": 1, "mode": "in_place", "reason": REASON}
     (applied,), _ = await chat(owner, [("apply_configuration", in_place)])
     change = {"agent_id": agent_id, "change_id": json.loads(applied)["agent"]["source_change"]["id"]}
-    revision = (await db.get_agent(agent_id)).revision
+    revision = (await AgentDefinitionStore(db).get_agent(agent_id)).revision
     name = f"Taken {uuid4().hex[:8]}"
 
     refused, asked = await chat(
@@ -1589,8 +1590,8 @@ async def test_the_improver_refuses_a_member_on_another_users_agent_and_lets_an_
     assert len(refused) == 6
     for result in refused:
         assert "agent_configuration_forbidden" in result, result
-    assert (await db.get_agent(agent_id)).revision == revision
-    assert await db.get_agent_by_name(name) is None
+    assert (await AgentDefinitionStore(db).get_agent(agent_id)).revision == revision
+    assert await AgentDefinitionStore(db).get_agent_by_name(name) is None
     async with get_async_session() as session:
         launches = await session.scalar(
             select(func.count())
@@ -1603,7 +1604,7 @@ async def test_the_improver_refuses_a_member_on_another_users_agent_and_lets_an_
     assert json.loads(rolled_back)["rollback_revision"] == revision + 1
 
     declare_admin_only(monkeypatch, ResourceAuthorAgent)
-    restricted = await db.get_agent_by_name(ResourceAuthorAgent.__name__)
+    restricted = await AgentDefinitionStore(db).get_agent_by_name(ResourceAuthorAgent.__name__)
     assert restricted is not None
     report = {"path": RUN_REPORT_ROUTE.format(run_id=await seed_run(improver, agent_id=restricted.id))}
     (hidden,), _ = await chat(outsider, [("agentflow_get", report)])
@@ -1658,6 +1659,6 @@ async def test_another_users_private_tool_is_refused_in_a_candidate_and_in_an_ad
     assert (guarded.status_code, guarded.json()["code"]) == (409, "tool_private_to_creator"), guarded.text
     name = "Owned " + uuid4().hex[:8]
     (adopted,), _ = await chat(owner, [("apply_configuration", {**adoption, "name": name})])
-    created = await db.get_agent(json.loads(adopted)["agent"]["agent_id"])
+    created = await AgentDefinitionStore(db).get_agent(json.loads(adopted)["agent"]["agent_id"])
     assert created.created_by_user_id == owner.user_id
     assert tool.name in await AgentAssignmentStore(db).get_agent_tool_configs(created.id)

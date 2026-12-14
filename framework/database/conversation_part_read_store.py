@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 from sqlalchemy.orm.attributes import set_committed_value
 
+from framework.database import conversation_part_queries
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     ConversationPartData,
@@ -34,12 +35,12 @@ from framework.utils.db_session import session_scope
 from framework.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLDatabase
+    from framework.database.postgresql import PostgreSQLSessionPool
 
 
 @dataclass(frozen=True, slots=True)
 class ConversationPartReadStore:
-    db: PostgreSQLDatabase
+    db: PostgreSQLSessionPool
 
     async def get_conversation_parts(
         self,
@@ -91,7 +92,7 @@ class ConversationPartReadStore:
         """
 
         async def _load_parts(db_session: AsyncSession) -> list[ConversationPartData]:
-            stmt = self.db._conversation_parts_query(
+            stmt = conversation_part_queries.conversation_parts_query(
                 conversation_id,
                 parent_call_id=parent_call_id,
                 limit=limit,
@@ -124,9 +125,9 @@ class ConversationPartReadStore:
                     parts.append(part)
             else:
                 parts = (await db_session.execute(stmt)).scalars().all()
-            part_data = [self.db._conversation_part_to_data(p) for p in parts]
+            part_data = [conversation_part_queries.conversation_part_to_data(p) for p in parts]
             if hydrate_trace_payloads:
-                return await self.db._hydrate_trace_phase_payloads(db_session, part_data)
+                return await conversation_part_queries.hydrate_trace_phase_payloads(db_session, part_data)
             return part_data
 
         try:
@@ -261,8 +262,8 @@ class ConversationPartReadStore:
         try:
             async with session_scope(self.db, session) as scoped:
                 parts = (await scoped.execute(statement)).scalars().all()
-                part_data = [self.db._conversation_part_to_data(part) for part in parts]
-                return await self.db._hydrate_trace_phase_payloads(scoped, part_data)
+                part_data = [conversation_part_queries.conversation_part_to_data(part) for part in parts]
+                return await conversation_part_queries.hydrate_trace_phase_payloads(scoped, part_data)
         except SQLAlchemyError as e:
             e.add_note(
                 f"Failed to load bounded conversation windows conversation_id={conversation_id} "
@@ -296,8 +297,8 @@ class ConversationPartReadStore:
                 db_part = (await scoped.execute(statement)).scalar_one_or_none()
                 if db_part is None:
                     return None
-                hydrated = await self.db._hydrate_trace_phase_payloads(
-                    scoped, [self.db._conversation_part_to_data(db_part)]
+                hydrated = await conversation_part_queries.hydrate_trace_phase_payloads(
+                    scoped, [conversation_part_queries.conversation_part_to_data(db_part)]
                 )
                 return hydrated[0]
         except SQLAlchemyError as e:
@@ -326,7 +327,7 @@ class ConversationPartReadStore:
                     select(ConversationPart).where(page_filter).order_by(order).limit(limit), legacy_offset
                 )
                 parts = sorted((await scoped.execute(stmt)).scalars().all(), key=lambda part: part.seq)
-                return [self.db._conversation_part_to_data(part) for part in parts], int(total or 0)
+                return [conversation_part_queries.conversation_part_to_data(part) for part in parts], int(total or 0)
         except SQLAlchemyError as e:
             e.add_note(f"Failed to list conversation messages for {conversation_id}")
             raise
@@ -381,7 +382,7 @@ class ConversationPartReadStore:
                 parts = result.scalars().all()
                 if exclude_part_ids:
                     parts = [p for p in parts if p.id not in exclude_part_ids]
-                return [self.db._conversation_part_to_data(p) for p in parts]
+                return [conversation_part_queries.conversation_part_to_data(p) for p in parts]
         except SQLAlchemyError as e:
             e.add_note(f"Failed to get pending injections for {parent_call_id} in {conversation_id}")
             raise
@@ -428,7 +429,7 @@ class ConversationPartReadStore:
                 parts = result.scalars().all()
                 if exclude_part_ids:
                     parts = [p for p in parts if p.id not in exclude_part_ids]
-                return [self.db._conversation_part_to_data(p) for p in parts]
+                return [conversation_part_queries.conversation_part_to_data(p) for p in parts]
         except SQLAlchemyError as e:
             e.add_note(f"Failed to get deliverable system events after seq {after_seq} in {conversation_id}")
             raise
@@ -463,7 +464,7 @@ class ConversationPartReadStore:
         except SQLAlchemyError as e:
             e.add_note(f"Failed to read latest conversation part with prefix {id_prefix!r}")
             raise
-        return self.db._conversation_part_to_data(db_part) if db_part is not None else None
+        return conversation_part_queries.conversation_part_to_data(db_part) if db_part is not None else None
 
     async def get_conversation_part(
         self,
@@ -482,8 +483,8 @@ class ConversationPartReadStore:
                 db_part = (await scoped.execute(statement)).scalar_one_or_none()
                 if db_part is None:
                     return None
-                hydrated = await self.db._hydrate_trace_phase_payloads(
-                    scoped, [self.db._conversation_part_to_data(db_part)]
+                hydrated = await conversation_part_queries.hydrate_trace_phase_payloads(
+                    scoped, [conversation_part_queries.conversation_part_to_data(db_part)]
                 )
                 return hydrated[0]
         except SQLAlchemyError as e:

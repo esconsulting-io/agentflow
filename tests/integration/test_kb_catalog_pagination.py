@@ -11,7 +11,7 @@ from app.api_errors import ApiError
 import app.endpoints.knowledge_bases.list_get as endpoint
 from framework.database.base import DatabaseConfig
 from framework.database.migration_models import KnowledgeBaseModel
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.knowledge.catalog import list_knowledge_bases
 from tests.fixtures.knowledge_bases import stored_config
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -20,7 +20,7 @@ from tests.fixtures.principals import authenticated_principal_fixture, canonical
 async def test_authorized_kb_page_preserves_counts_and_bounds_chunk_reads(
     requires_database: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    db = PostgreSQLDatabase(DatabaseConfig(database_type="postgresql", connection_string=requires_database))
+    db = PostgreSQLSessionPool(DatabaseConfig(database_type="postgresql", connection_string=requires_database))
     await db.initialize()
     assert db.engine is not None
     prefix = f"page-{uuid.uuid4().hex}"
@@ -144,7 +144,7 @@ async def test_kb_pages_with_tied_created_at_are_stable_and_disjoint(
     requires_database: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """KBs sharing one created_at (system KBs are seeded in one transaction) page by id."""
-    db = PostgreSQLDatabase(DatabaseConfig(database_type="postgresql", connection_string=requires_database))
+    db = PostgreSQLSessionPool(DatabaseConfig(database_type="postgresql", connection_string=requires_database))
     await db.initialize()
     prefix = f"tie-{uuid.uuid4().hex}"
     # Insert in ascending id order so heap order is the reverse of the expected page order.

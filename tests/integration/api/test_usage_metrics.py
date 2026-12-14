@@ -27,9 +27,10 @@ from framework.budget.contributions import (
     register_budget_reporting_entitlement_provider,
 )
 from framework.budget.identity import canonical_budget_subject_key_for
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.database.base import DatabaseConfig
 from framework.database.connection import get_database
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.database.tenant_registry import (
     TenantDatabaseRegistry,
     TenantDatabaseRegistrySettings,
@@ -565,7 +566,7 @@ async def test_usage_metrics_overlapping_reports_use_one_query_per_admission_lea
     monkeypatch.setenv("DB_MAX_OVERFLOW", "10")
     tenant_db = await get_database()
     registry = TenantDatabaseRegistry(
-        create_database=lambda _tenant: PostgreSQLDatabase(
+        create_database=lambda _tenant: PostgreSQLSessionPool(
             DatabaseConfig(
                 database_type="postgresql",
                 connection_string=tenant_db.engine.url.render_as_string(hide_password=False),
@@ -1436,7 +1437,7 @@ async def test_usage_metrics_by_agent_buckets_main_agent_and_system_attribution(
     from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
 
     db = await get_database()
-    main_agent = await db.get_agent_by_name(MAIN_AGENT_NAME)
+    main_agent = await AgentDefinitionStore(db).get_agent_by_name(MAIN_AGENT_NAME)
     if main_agent is None:
         main_agent_id = "usage_metrics_agent_platform_main"
         await _insert_agent(agent_id=main_agent_id, agent_name=MAIN_AGENT_NAME)

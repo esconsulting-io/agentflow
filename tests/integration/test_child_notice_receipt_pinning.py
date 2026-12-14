@@ -26,6 +26,7 @@ from framework.agents.conversation_memory import (
 )
 from framework.agents.memory_checkpoint import SummaryRequest
 from framework.batch import background_follow_up
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.context.tool_context import get_auth_principal
 from framework.database.base import ConversationPartData
 from framework.database.child_notice_receipts import UNCONSUMED_RECEIPT_SEQS_KEY
@@ -367,7 +368,7 @@ async def test_large_canonical_receipts_fit_the_model_or_fail_the_whole_prompt(c
 
             sibling_call, sibling_ownership, sibling_root = await running_child(state)
             sibling_job = sibling_ownership.job_id
-            child_agent = await (await get_database()).get_agent_by_name(state.child_name)
+            child_agent = await AgentDefinitionStore(await get_database()).get_agent_by_name(state.child_name)
             assert child_agent is not None
             sibling_runtime = build_tool_runtime_context(
                 call_id=f"hydrate_sibling_{uuid4().hex}",

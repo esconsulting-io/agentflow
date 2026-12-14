@@ -15,6 +15,7 @@ from app.endpoints.agent_assignment_routes import load_configurable_agent_config
 from app.endpoints.agent_lab_evaluations import LabEvaluationRequest
 from app.endpoints.execution_principal import get_execution_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog.evaluation_config_integrity import capture_configuration
 from framework.database.base import ConversationData
 from framework.database.connection import get_database
@@ -83,7 +84,7 @@ async def _target(
     if write and source_change_id is None:
         await agent_lab_sessions.require_writable_agent_lab_session(parent)
     db = await get_database()
-    agent = await db.get_agent(agent_id)
+    agent = await AgentDefinitionStore(db).get_agent(agent_id)
     if agent is None or not agent.is_active or agent.metadata is None:
         raise ApiError(404, ErrorCode.AGENT_NOT_FOUND, "Promoted agent not found")
     if source_change_id is not None:

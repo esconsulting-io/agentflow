@@ -26,7 +26,7 @@ from framework.database.response_write_fences import (
 )
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLDatabase
+    from framework.database.postgresql import PostgreSQLSessionPool
 
 
 @asynccontextmanager
@@ -49,5 +49,5 @@ async def _fence_checkpoint_writer(session: AsyncSession, conversation_id: str) 
     await fence_current_root_turn(session, conversation_id)
 
 
-def memory_checkpoint_store(db: PostgreSQLDatabase) -> MemoryCheckpointStore:
+def memory_checkpoint_store(db: PostgreSQLSessionPool) -> MemoryCheckpointStore:
     return MemoryCheckpointStore(db, _fence_checkpoint_writer)

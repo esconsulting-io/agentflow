@@ -257,9 +257,7 @@ async def _resolve_request_in_session(
         ". Its tools are now available. Finish the user's earlier request. "
         "Before retrying any earlier write whose outcome was uncertain, verify whether it completed."
     )
-    db = await get_database()
     await write_system_event_in_session(
-        db,
         session,
         conversation_id=row.conversation_id,
         part_id=part_id,

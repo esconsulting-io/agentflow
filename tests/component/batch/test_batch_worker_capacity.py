@@ -195,7 +195,7 @@ async def test_capacity_releases_when_durable_job_is_no_longer_claimable():
     job_id = f"job_{uuid4()}"
 
     with patch(
-        "framework.batch.processor.get_status",
+        "framework.workers.agent_jobs.get_status",
         new=AsyncMock(return_value={"id": job_id, "status": "processing"}),
     ):
         await worker._process_job(_async_job(job_id))

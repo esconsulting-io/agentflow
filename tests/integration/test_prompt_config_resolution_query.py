@@ -8,7 +8,7 @@ from sqlalchemy import delete, event
 
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import Agent, PromptConfig
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.database.prompt_store import PromptStore
 from framework.models.agent_models import AgentConfig
 from framework.services.agent_catalog_store import AgentCatalogStore
@@ -21,7 +21,7 @@ pytestmark = [
 
 
 async def test_prompt_config_defaults_and_user_overrides_use_one_select() -> None:
-    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+    database = PostgreSQLSessionPool(parse_database_url(os.environ["DATABASE_URL"]))
     await database.initialize()
     suffix = uuid4().hex
     agent_ids = [f"prompt-config-query-a-{suffix}", f"prompt-config-query-b-{suffix}"]

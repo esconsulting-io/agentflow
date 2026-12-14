@@ -22,6 +22,7 @@ import pytest_asyncio
 from app.api_errors import ApiError, api_error_handler
 from framework import conversation_part_store
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.conversation_part_store import ConversationPartStore
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, tenant_context
@@ -111,7 +112,7 @@ async def workspace(processing_tenant, funded_processing_tenant, monkeypatch) ->
         updated_by="admin",
     )
     await service.set_default_image_generation_model(processing_tenant, _GEMINI_IMAGE, updated_by="admin")
-    agent = await db.get_agent_by_name("MainAgent")
+    agent = await AgentDefinitionStore(db).get_agent_by_name("MainAgent")
     assert agent is not None
     image_row = await ToolService.get_tool_by_name("generate_image")
     assert image_row is not None
@@ -210,7 +211,7 @@ async def _agent_schema(tool_name: str) -> dict[str, Any]:
     """The parameters schema MainAgent offers its model for ``tool_name``."""
     from framework.agents.agent_factory import AgentFactory
 
-    agent_row = await (await get_database()).get_agent_by_name("MainAgent")
+    agent_row = await AgentDefinitionStore(await get_database()).get_agent_by_name("MainAgent")
     assert agent_row is not None
     agent = await AgentFactory.create_from_db(agent_row.id)
     (definition,) = [tool for tool in agent.tool_manager.get_openai_tools() if tool["function"]["name"] == tool_name]

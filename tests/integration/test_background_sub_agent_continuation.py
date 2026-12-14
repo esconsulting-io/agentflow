@@ -25,12 +25,6 @@ from framework.batch.job_store import (
     mark_failed,
     mark_processing,
 )
-from framework.batch.processor import (
-    _approved_sub_agent_runner,
-    _stored_sub_agent_arguments,
-    _validate_sub_agent_approval_arguments,
-    process_sub_agent_job,
-)
 from framework.cancellation import cancel_call, wait_for_call_inactive
 from framework.context.tool_context import clear_context, get_user_id, set_tool_approval_policies
 from framework.conversation_part_store import ConversationPartStore
@@ -58,6 +52,12 @@ from framework.tools.runtime_context import (
     ToolExecutionContext,
     ToolPrincipalContext,
     ToolRuntimeContext,
+)
+from framework.workers.background_execution import (
+    _approved_sub_agent_runner,
+    _stored_sub_agent_arguments,
+    _validate_sub_agent_approval_arguments,
+    process_sub_agent_job,
 )
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture

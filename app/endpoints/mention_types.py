@@ -48,7 +48,7 @@ from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.database.base import AgentRef
 from framework.database.connection import get_database
 from framework.database.errors import AgentsNotFoundError, ConstraintViolation
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
 from framework.icons.contracts import IconSelection
@@ -288,7 +288,7 @@ def _unavailable(definition: MentionDefinition) -> ApiError:
     )
 
 
-async def _require_mention_type(db: PostgreSQLDatabase, mention_type_id: str) -> MentionDefinition:
+async def _require_mention_type(db: PostgreSQLSessionPool, mention_type_id: str) -> MentionDefinition:
     definition = await get_mention_type_by_id(db, mention_type_id)
     if definition is None:
         raise _mention_type_not_found(mention_type_id)
@@ -410,7 +410,7 @@ async def _summaries(
 
 
 async def _read_summary(
-    db: PostgreSQLDatabase, definition: MentionDefinition, *, current_user: AuthenticatedPrincipal
+    db: PostgreSQLSessionPool, definition: MentionDefinition, *, current_user: AuthenticatedPrincipal
 ) -> MentionTypeSummary:
     [summary] = await _summaries(
         [definition], await MentionTypeStore(db).list_agent_mention_type_selections(), current_user=current_user
@@ -419,7 +419,7 @@ async def _read_summary(
 
 
 async def _read_detail(
-    db: PostgreSQLDatabase, definition: MentionDefinition, *, current_user: AuthenticatedPrincipal
+    db: PostgreSQLSessionPool, definition: MentionDefinition, *, current_user: AuthenticatedPrincipal
 ) -> MentionTypeDetail:
     summary = await _read_summary(db, definition, current_user=current_user)
     return MentionTypeDetail(

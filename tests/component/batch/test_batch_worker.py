@@ -974,7 +974,7 @@ async def test_eval_preclaim_failure_is_terminalized_by_the_run_service(monkeypa
 async def test_goal_claim_failure_reaches_worker_and_terminalizes_exact_queued_generation(
     monkeypatch, processor_name, arguments
 ):
-    from framework.batch import processor
+    from framework.workers import agent_jobs as processor
 
     failure = ValueError("invalid persisted claim configuration")
     from framework.batch import internal_wake_jobs

@@ -710,6 +710,8 @@ def prompt_api_harness(app_dependency_overrides, monkeypatch):
     monkeypatch.setattr(prompts_endpoints, "get_database", prompt_state_database)
     monkeypatch.setattr(prompts_endpoints, "PromptStore", lambda db: db)
     monkeypatch.setattr(agent_assignment_routes, "get_database", prompt_state_database)
+    monkeypatch.setattr(agent_assignment_routes, "AgentDefinitionStore", lambda db: db)
+    monkeypatch.setattr(agent_configuration_service, "AgentDefinitionStore", lambda db: db)
     monkeypatch.setattr(prompts_endpoints, "agent_metadata_read_session", _metadata_read_session)
     monkeypatch.setattr(prompts_endpoints, "agent_catalog_entry", lambda config: config.catalog_entry)
     monkeypatch.setattr(

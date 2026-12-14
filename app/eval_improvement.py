@@ -40,6 +40,7 @@ from app.endpoints.evaluation_configurations import (
 from app.eval_approval_cards import candidate_changes, candidate_comparison, candidate_results, rollback_changes
 from app.middleware.auth0_middleware import get_current_principal, get_current_user
 from framework.agent_configuration_errors import AgentConfigurationConflict
+from framework.catalog.agent_definition_store import require_agent_name_available
 from framework.catalog.agent_resource_tool_requirements import PrivateToolAssignmentError
 from framework.catalog.evaluation_config_integrity import (
     AgentInUse,
@@ -47,7 +48,6 @@ from framework.catalog.evaluation_config_integrity import (
     agent_in_use,
     require_person_editable_configuration,
 )
-from framework.database._agent_catalog_mixin import require_agent_name_available
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE
 from framework.database.connection import tenant_session_scope
 from framework.error_codes import ErrorCode

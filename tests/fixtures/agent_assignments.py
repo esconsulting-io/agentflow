@@ -6,20 +6,20 @@ tests that only need the write to land.
 
 from typing import Any
 
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.models.agent_models import AgentConfig
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.utils.db_session import write_scope
 
 
-async def replace_agent_tools(db: PostgreSQLDatabase, agent_id: str, tool_ids: list[str]) -> None:
+async def replace_agent_tools(db: PostgreSQLSessionPool, agent_id: str, tool_ids: list[str]) -> None:
     """Replace the agent's user-selected tools with exactly ``tool_ids``."""
     async with write_scope(db, None) as session:
         await AgentCatalogStore(db).replace_agent_assignments_in_session(session, agent_id, tool_ids=tool_ids)
 
 
 async def update_agent_configuration(
-    db: PostgreSQLDatabase,
+    db: PostgreSQLSessionPool,
     agent_id: str,
     updates: dict[str, Any],
     *,

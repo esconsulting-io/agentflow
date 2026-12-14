@@ -20,6 +20,7 @@ from app.endpoints.eval_request_models import EvaluationRerunRequest
 from app.endpoints.shared import AgentRuntimeOverrides, BaseAgentRequest
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.agent_lab.agent_lab_resource_reads import get_agent_lab_available_resource_ids
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.database.connection import get_database
 from framework.database.migration_models import (
@@ -74,7 +75,7 @@ class CandidateResolutionContext:
 
 
 async def load_candidate_resolution_context(db: Any, agent_id: str) -> CandidateResolutionContext:
-    source_agent = await db.get_agent(agent_id)
+    source_agent = await AgentDefinitionStore(db).get_agent(agent_id)
     if source_agent is None:
         raise ApiError(404, ErrorCode.AGENT_NOT_FOUND, "Source agent not found")
     assignments = await get_active_agent_tool_assignments(db, [agent_id])

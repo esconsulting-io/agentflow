@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from framework.database.base import PendingApprovalPosition
 from framework.database.migration_models import ArtifactInstance
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.services import artifact_service
 from framework.services.artifact_service import ArtifactService
 
@@ -81,7 +81,7 @@ async def test_pending_approvals_page_in_sql_with_exact_order_filters_and_totals
             await conn.execute(sa.text("INSERT INTO conversations(id) VALUES ('conversation')"))
             await conn.execute(sa.insert(ArtifactInstance), rows)
 
-        database = object.__new__(PostgreSQLDatabase)
+        database = object.__new__(PostgreSQLSessionPool)
         database.async_session_factory = async_sessionmaker(engine)
 
         async def get_database():

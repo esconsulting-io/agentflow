@@ -17,11 +17,12 @@ from framework.agent_tool_requirements import (
     sync_agent_tool_requirements,
 )
 from framework.agents.configuration_service import AgentConfigurationService
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog.agent_tool_assignment_service import AgentToolAuthorityError, require_active_agent_tools
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import Agent, ArtifactModel, SkillModel
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.services.agent_catalog_store import AgentCatalogStore, attach_agent_resource_with_required_tools
 from framework.services.content_catalog_store import ContentCatalogStore
 from framework.tools.tool_service import ToolService
@@ -36,7 +37,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 async def state(monkeypatch):
     if not os.getenv("DATABASE_URL"):
         pytest.fail("Tool requirement integration tests require a migrated disposable DATABASE_URL")
-    db = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+    db = PostgreSQLSessionPool(parse_database_url(os.environ["DATABASE_URL"]))
     await db.initialize()
     root, child = f"requirement-{uuid4()}", f"requirement-{uuid4()}"
     planning_skill_id = None
@@ -1037,7 +1038,7 @@ async def test_edit_settings_resource_callable_preserves_choices_and_rolls_back_
                 )
             ).scalar_one()
         assert set(after["resources.toolIds"]) == expected
-        before = (await db.get_agent(root)).description
+        before = (await AgentDefinitionStore(db).get_agent(root)).description
         async with db.async_session_factory() as session:
             await session.execute(text("UPDATE tools SET available = false WHERE id=CAST(:id AS uuid)"), {"id": search})
             await session.commit()
@@ -1046,7 +1047,7 @@ async def test_edit_settings_resource_callable_preserves_choices_and_rolls_back_
         with pytest.raises(ToolError, match="Required tools are missing or unavailable: search_web") as rejected:
             await edit([skill["id"]], description="must roll back")
         assert rejected.value.error_type == "INVALID_SETTING_VALUE"
-        assert (await db.get_agent(root)).description == before
+        assert (await AgentDefinitionStore(db).get_agent(root)).description == before
         assert await AgentAssignmentStore(db).get_skills(root) == []
         async with db.async_session_factory() as session:
             assert (

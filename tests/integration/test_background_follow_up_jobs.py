@@ -291,7 +291,7 @@ async def test_failed_handoff_rolls_back_job_and_retains_outbox_intent(completio
 
 
 async def deliver(completion, job):
-    from framework.batch.processor import process_async_job
+    from framework.workers.agent_jobs import process_async_job
     from framework.workers.batch_worker import _request_payload_from_job
 
     metadata = job["metadata"]

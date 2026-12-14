@@ -11,7 +11,7 @@ import pytest
 from sqlalchemy import event, text
 
 from framework.database.connection import parse_database_url
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.extensions import register_catalog_exposure_policy
 from framework.extensions.contributions import extension_contribution_registry
 from framework.tools import customer_toolkit_service as service, tool_service
@@ -21,7 +21,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 @asynccontextmanager
 async def toolkit_fixture(monkeypatch, noise):
-    db = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+    db = PostgreSQLSessionPool(parse_database_url(os.environ["DATABASE_URL"]))
     await db.initialize()
     assert db.engine is not None
     suffix = uuid4().hex[:12]

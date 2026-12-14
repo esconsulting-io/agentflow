@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel
 from sqlalchemy import select
 
-from framework.database import conversation_run_store
+from framework.database import conversation_part_queries, conversation_run_store, row_mapping
 from framework.database.attachment_store import AttachmentStore
 from framework.database.base import (
     ConversationData,
@@ -61,12 +61,12 @@ class ConversationTimelineData:
 
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLDatabase
+    from framework.database.postgresql import PostgreSQLSessionPool
 
 
 @dataclass(frozen=True, slots=True)
 class ConversationTimelineStore:
-    db: "PostgreSQLDatabase"
+    db: "PostgreSQLSessionPool"
 
     async def get_conversation_timeline_data(
         self,
@@ -130,7 +130,9 @@ class ConversationTimelineStore:
             )
             part_rows = (
                 await session.execute(
-                    self.db._conversation_parts_query(conversation_id).with_only_columns(*_TIMELINE_PART_COLUMNS)
+                    conversation_part_queries.conversation_parts_query(conversation_id).with_only_columns(
+                        *_TIMELINE_PART_COLUMNS
+                    )
                 )
             ).all()
             parts = [ConversationPartData.model_validate(row._mapping) for row in part_rows]
@@ -158,10 +160,10 @@ class ConversationTimelineStore:
                 .all()
             )
             # Required trace hydration shares this snapshot; database failures must propagate to the caller.
-            phase_payloads = await self.db._get_trace_phase_payload_rows(session, parts)
+            phase_payloads = await conversation_part_queries.get_trace_phase_payload_rows(session, parts)
 
         return ConversationTimelineData(
-            conversation=self.db._conversation_to_data(
+            conversation=row_mapping.conversation_to_data(
                 conversation[0],
                 latest_run_status=conversation[1],
                 has_positive_feedback=conversation[2],
@@ -170,7 +172,7 @@ class ConversationTimelineStore:
             ),
             metrics=[TimelineMetric.model_validate(row) for row in metrics],
             attachments=[TimelineAttachment.model_validate(row) for row in attachments],
-            parts=self.db._decode_trace_phase_payload_rows(parts, phase_payloads),
-            markers=[self.db._conversation_marker_to_data(row) for row in markers],
+            parts=conversation_part_queries.decode_trace_phase_payload_rows(parts, phase_payloads),
+            markers=[row_mapping.conversation_marker_to_data(row) for row in markers],
             runs=[conversation_run_store.conversation_run_to_data(row) for row in runs],
         )

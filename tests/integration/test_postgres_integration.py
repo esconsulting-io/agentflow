@@ -17,6 +17,7 @@ import uuid
 
 import pytest
 
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_database, tenant_context
 from framework.database.conversation_call_store import ConversationCallStore
@@ -108,13 +109,13 @@ class TestPostgreSQLIntegration:
         assert saved_agent.id == test_agent.id
 
         # Test retrieve by ID
-        retrieved = await db.get_agent(test_agent.id)
+        retrieved = await AgentDefinitionStore(db).get_agent(test_agent.id)
         assert retrieved is not None
         assert retrieved.name == test_agent.name
         assert retrieved.id == test_agent.id
 
         # Test retrieve by name
-        retrieved_by_name = await db.get_agent_by_name(test_agent.name)
+        retrieved_by_name = await AgentDefinitionStore(db).get_agent_by_name(test_agent.name)
         assert retrieved_by_name is not None
         assert retrieved_by_name.id == test_agent.id
 

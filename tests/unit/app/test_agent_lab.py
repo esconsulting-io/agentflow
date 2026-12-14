@@ -691,6 +691,7 @@ async def test_unavailable_candidate_makes_session_read_only_and_blocks_writes(m
 
 
 async def test_update_candidate_overrides_rejects_top_p_against_candidate_default_model(monkeypatch):
+    monkeypatch.setattr("app.candidate_config.AgentDefinitionStore", lambda db: db)
     now = datetime.utcnow()
     conversation = ConversationData(
         id="conv_lab",
@@ -765,6 +766,7 @@ async def test_update_candidate_overrides_rejects_top_p_against_candidate_defaul
 
 
 async def test_update_candidate_overrides_validates_top_p_against_effective_tenant_model(monkeypatch):
+    monkeypatch.setattr("app.candidate_config.AgentDefinitionStore", lambda db: db)
     now = datetime.utcnow()
     conversation = ConversationData(
         id="conv_lab",
@@ -1632,6 +1634,8 @@ async def test_candidate_catalog_preserves_runtime_defaults_and_display_override
 async def test_promoting_saved_response_preserves_overrides_or_rejects_per_call_settings(
     monkeypatch, overrides, expected, summary_location
 ):
+    monkeypatch.setattr("app.agent_lab_promotion.AgentDefinitionStore", lambda db: db)
+    monkeypatch.setattr("app.candidate_config.AgentDefinitionStore", lambda db: db)
     from app.endpoints import agent_lab
 
     source = AgentConfig(
@@ -1781,6 +1785,7 @@ def _stub_agent_lab_override_validation(monkeypatch, model: str) -> AsyncMock:
 
 
 async def test_update_candidate_overrides_validates_reasoning_and_preserves_typed_error(monkeypatch):
+    monkeypatch.setattr("app.candidate_config.AgentDefinitionStore", lambda db: db)
     now = datetime.utcnow()
     conversation = ConversationData(
         id="conv_lab",
@@ -1877,6 +1882,7 @@ def test_lab_rejects_invalid_attachment_sets(attachment_ids):
 
 async def test_promotion_refuses_to_drop_unassignable_knowledge_bases(monkeypatch):
 
+    monkeypatch.setattr("app.agent_lab_promotion.AgentDefinitionStore", lambda db: db)
     source = AgentConfig(id="source", name="Source", knowledge_bases=["restricted-kb"])
     db = SimpleNamespace(get_agent=AsyncMock(return_value=source))
     monkeypatch.setattr(promotion, "AgentAssignmentStore", lambda owner: owner)

@@ -14,7 +14,7 @@ import app.endpoints.prompt_blocks as endpoints
 from framework.context.tool_context import current_auth_principal
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import Agent, PromptBlock, PromptConfig
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.database.prompt_store import PromptStore
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.models.agent_models import AgentConfig
@@ -28,7 +28,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 @pytest.mark.parametrize("scope_type", ["tenant", "hq", "account"])
 async def test_shared_template_create_update_and_scoped_runtime_render(monkeypatch, scope_type):
-    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+    database = PostgreSQLSessionPool(parse_database_url(os.environ["DATABASE_URL"]))
     await database.initialize()
     suffix = uuid4().hex
     name, tenant = f"template_{suffix}", f"template_tenant_{suffix}"

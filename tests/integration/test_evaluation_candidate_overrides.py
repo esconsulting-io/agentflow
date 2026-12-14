@@ -18,6 +18,7 @@ from framework.agents.configuration_service import AgentConfigurationService
 from framework.batch import job_store
 from framework.batch.job_store import mark_completed, mark_processing
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.database.connection import get_database
 from framework.database.migration_models import Conversation, ToolModel
@@ -80,7 +81,7 @@ async def test_candidate_overrides_dispatch_then_adopt_and_apply_with_assignment
     tools = await ToolService.list_tools_by_names(["calculator", "search_web"])
     assert len(tools) == 2
     kept, narrowed_away = sorted(tools, key=lambda tool: tool.name)
-    built_in = await db.get_agent_by_name("ResearchAgent")
+    built_in = await AgentDefinitionStore(db).get_agent_by_name("ResearchAgent")
     assert built_in is not None and built_in.is_system_agent
     custom_tool_id = str(uuid4())
     async with db.async_session_factory() as session, session.begin():
@@ -162,7 +163,7 @@ async def test_candidate_overrides_dispatch_then_adopt_and_apply_with_assignment
         return {"conversation_id": conversation_id, "assistant_message": "4", "run_status": "completed"}
 
     registered_agents: dict[str, object] = {source.id: object()}
-    judge_agent = await db.get_agent_by_name(evals_endpoint.EVALUATION_JUDGE_AGENT_NAME)
+    judge_agent = await AgentDefinitionStore(db).get_agent_by_name(evals_endpoint.EVALUATION_JUDGE_AGENT_NAME)
     registry = SimpleNamespace(
         get_agents_by_id=AsyncMock(return_value=SimpleNamespace(errors_by_id={}, agents_by_id=registered_agents)),
         get_agent_by_name=AsyncMock(
@@ -288,10 +289,10 @@ async def test_candidate_overrides_dispatch_then_adopt_and_apply_with_assignment
         assert kept.id in await _active_tool_ids(adopted_id)
         assert narrowed_away.id not in await _active_tool_ids(adopted_id)
         assert added_block in await _block_ids(adopted_id, user.user_id)
-        assert (await db.get_agent(adopted_id)).llm_config["temperature"] == 1.0
+        assert (await AgentDefinitionStore(db).get_agent(adopted_id)).llm_config["temperature"] == 1.0
         assert await _active_tool_ids(source.id) == source_tools
 
-        revision = (await db.get_agent(source.id)).revision
+        revision = (await AgentDefinitionStore(db).get_agent(source.id)).revision
         await evaluation_configurations.check_run_candidate_apply(run_id, 1, expected_revision=revision, principal=user)
         apply_body = {"request_id": str(uuid4()), "expected_revision": revision}
         apply_path = f"/api/v1/evals/runs/{run_id}/configurations/1/apply"
@@ -322,7 +323,7 @@ async def test_candidate_overrides_dispatch_then_adopt_and_apply_with_assignment
                 raced = await client.post(apply_path, json=fresh_apply)
             assert raced.status_code == 409, raced.text
             assert "changed" in raced.json()["message"]
-            assert (await db.get_agent(source.id)).revision == revision
+            assert (await AgentDefinitionStore(db).get_agent(source.id)).revision == revision
 
         describe = "UPDATE tools SET description = :description WHERE id = CAST(:id AS uuid)"
         await execute(describe, description="V2", id=custom_tool_id)
@@ -361,7 +362,7 @@ async def test_candidate_overrides_dispatch_then_adopt_and_apply_with_assignment
         assert [block for block in applied_blocks if block != added_block] == source_blocks
         following = applied_blocks[applied_blocks.index(added_block) + 1 :]
         assert {prompt_block_registry.get_block(block).block_type for block in following} <= {"dynamic"}
-        assert (await db.get_agent(source.id)).llm_config["temperature"] == 1.0
+        assert (await AgentDefinitionStore(db).get_agent(source.id)).llm_config["temperature"] == 1.0
 
         compare = f"/api/v1/agents/{source.id}/lab-source-changes/{receipt['id']}"
         preview = await client.get(compare)
@@ -380,7 +381,7 @@ async def test_candidate_overrides_dispatch_then_adopt_and_apply_with_assignment
         assert (await client.get(compare)).json()["can_rollback"] is False
         assert await _active_tool_ids(source.id) == source_tools
         assert await _block_ids(source.id, user.user_id) == source_blocks
-        restored = await db.get_agent(source.id)
+        restored = await AgentDefinitionStore(db).get_agent(source.id)
         assert "temperature" not in restored.llm_config
         assert restored.revision == revision + 2
         assert await _tool_rows(source.id, [kept.id, narrowed_away.id]) == source_rows
@@ -406,7 +407,7 @@ async def test_candidate_overrides_dispatch_then_adopt_and_apply_with_assignment
             return tool_id
 
         # The run still applies after an apply, its rollback and a deploy, when nobody edited the agent.
-        await db.upsert_agent(
+        await AgentDefinitionStore(db).upsert_agent(
             {
                 "name": built_in.name,
                 "llm_config": {**built_in.llm_config, "reasoning": {"mode": "effort", "effort": "medium"}},
@@ -414,7 +415,7 @@ async def test_candidate_overrides_dispatch_then_adopt_and_apply_with_assignment
             },
             preserve_system_overrides=True,
         )
-        assert (await db.get_agent(built_in.id)).llm_config != built_in.llm_config
+        assert (await AgentDefinitionStore(db).get_agent(built_in.id)).llm_config != built_in.llm_config
         first_default = await ship_default_tool()
         await execute(describe, description="Reworded by a deploy", id=kept.id)
         revision = restored.revision
@@ -467,7 +468,7 @@ async def test_candidate_overrides_dispatch_then_adopt_and_apply_with_assignment
             second_default: ("system_default", None),
         }
         assert await _block_ids(source.id, user.user_id) == source_blocks
-        assert (await db.get_agent(source.id)).llm_config == restored.llm_config
+        assert (await AgentDefinitionStore(db).get_agent(source.id)).llm_config == restored.llm_config
 
         # An agent that follows the workspace default keeps following it when a prompt-only candidate is applied.
         inheriting = await AgentConfigurationService.create_agent(
@@ -484,7 +485,7 @@ async def test_candidate_overrides_dispatch_then_adopt_and_apply_with_assignment
             llm_config={"reasoning": _LOW},
         )
         registered_agents[inheriting.id] = object()
-        inherited_config = (await db.get_agent(inheriting.id)).llm_config
+        inherited_config = (await AgentDefinitionStore(db).get_agent(inheriting.id)).llm_config
         assert inherited_config.get("model") is None
         default_model = (await resolve_tenant_model(user.tenant_name, None, task="the test", principal=user)).model
         prompt_only = {
@@ -517,13 +518,13 @@ async def test_candidate_overrides_dispatch_then_adopt_and_apply_with_assignment
             ownership=ownership,
         )
         assert await mark_completed(ownership)
-        inheriting_revision = (await db.get_agent(inheriting.id)).revision
+        inheriting_revision = (await AgentDefinitionStore(db).get_agent(inheriting.id)).revision
         applied_prompt = await client.post(
             f"/api/v1/evals/runs/{inheriting_run_id}/configurations/1/apply",
             json={"request_id": str(uuid4()), "expected_revision": inheriting_revision},
         )
         assert applied_prompt.status_code == 200, applied_prompt.text
-        assert (await db.get_agent(inheriting.id)).llm_config.get("model") is None
+        assert (await AgentDefinitionStore(db).get_agent(inheriting.id)).llm_config.get("model") is None
         prompt_receipt = applied_prompt.json()["source_change"]
         rolled_prompt = await client.post(
             f"/api/v1/agents/{inheriting.id}/lab-source-changes/{prompt_receipt['id']}/rollback",
@@ -533,4 +534,4 @@ async def test_candidate_overrides_dispatch_then_adopt_and_apply_with_assignment
             },
         )
         assert rolled_prompt.status_code == 200, rolled_prompt.text
-        assert (await db.get_agent(inheriting.id)).llm_config == inherited_config
+        assert (await AgentDefinitionStore(db).get_agent(inheriting.id)).llm_config == inherited_config

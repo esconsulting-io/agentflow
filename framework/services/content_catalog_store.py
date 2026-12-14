@@ -19,6 +19,7 @@ from framework.artifacts.history import (
     ArtifactTypeRevisionConflict,
     archive_artifact_definition,
 )
+from framework.database import row_mapping
 from framework.database.agent_assignment_store import lock_active_agents_in_session
 from framework.database.base import ArtifactReviewMarkerProjection
 from framework.database.migration_models import ArtifactInstance, ConversationMarker
@@ -27,7 +28,7 @@ from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLDatabase
+    from framework.database.postgresql import PostgreSQLSessionPool
 
 from framework.agent_tool_requirements import (
     resource_consumer_agent_ids,
@@ -121,7 +122,7 @@ _CATALOG_UPSERT_COLUMNS: dict[str, frozenset[str]] = {
 
 @dataclass(frozen=True, slots=True)
 class ContentCatalogStore:
-    db: PostgreSQLDatabase
+    db: PostgreSQLSessionPool
 
     @staticmethod
     async def _lock_catalog_resource_agents_in_session(
@@ -1022,7 +1023,7 @@ class ContentCatalogStore:
         event_resolver = min(projection.review_resolves_on, default=None)
         artifacts = []
         for db_artifact in db_artifacts:
-            artifact = self.db._artifact_to_data(db_artifact)
+            artifact = row_mapping.artifact_to_data(db_artifact)
             if artifact.id in resolved_by_event and event_resolver is not None:
                 artifact = artifact.model_copy(update={"state": {**artifact.state, event_resolver: True}})
             artifacts.append(artifact)
@@ -1056,7 +1057,7 @@ class ContentCatalogStore:
             if artifact.draft is not None:
                 continue
             db_marker = markers.get((artifact.conversation_id, artifact.id))
-            existing = self.db._conversation_marker_to_data(db_marker) if db_marker is not None else None
+            existing = row_mapping.conversation_marker_to_data(db_marker) if db_marker is not None else None
             marker = projector(artifact, existing)
             if marker is None or marker == existing:
                 continue

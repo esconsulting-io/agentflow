@@ -31,11 +31,11 @@ from framework.utils.db_session import session_scope, write_scope
 from framework.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLDatabase
+    from framework.database.postgresql import PostgreSQLSessionPool
 
 
 async def list_all_conversation_runs(
-    db: PostgreSQLDatabase,
+    db: PostgreSQLSessionPool,
     *,
     status: str | None = None,
     since: datetime | None = None,
@@ -59,7 +59,7 @@ async def list_all_conversation_runs(
 
 
 async def count_all_conversation_runs(
-    db: PostgreSQLDatabase,
+    db: PostgreSQLSessionPool,
     *,
     status: str | None = None,
     since: datetime | None = None,
@@ -142,7 +142,7 @@ class _SealWriter(Protocol):
 class ConversationRunStore:
     """Run persistence. The root-turn service supplies the checks that share the write transaction."""
 
-    db: PostgreSQLDatabase
+    db: PostgreSQLSessionPool
     fence_admission: Callable[[AsyncSession, str], Awaitable[None]]
     generation_for: Callable[[str], int | None]
     fence_run: Callable[[AsyncSession, str], Awaitable[None]]

@@ -17,12 +17,12 @@ from framework.database.agent_assignment_store import _AGENT_GUARDRAIL_INSTANCE_
 from framework.utils.db_session import write_scope
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLDatabase
+    from framework.database.postgresql import PostgreSQLSessionPool
 
 
 @dataclass(frozen=True, slots=True)
 class GuardrailAssignmentStore:
-    db: PostgreSQLDatabase
+    db: PostgreSQLSessionPool
 
     async def validate_guardrail_assignments_in_session(
         self,

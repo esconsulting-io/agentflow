@@ -58,14 +58,14 @@ def _attachment_not_held_by_draft() -> Any:
 
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLDatabase
+    from framework.database.postgresql import PostgreSQLSessionPool
 
 
 @dataclass(frozen=True, slots=True)
 class AttachmentStore:
     """Attachment rows: create, read, search and link attachments to conversation parts."""
 
-    db: PostgreSQLDatabase
+    db: PostgreSQLSessionPool
 
     async def create_attachment(
         self, attachment: AttachmentData, *, session: AsyncSession | None = None

@@ -284,7 +284,8 @@ def test_scope_tag_values():
 
 
 @pytest.mark.asyncio
-async def test_resolve_agent_label_returns_name_from_db():
+async def test_resolve_agent_label_returns_name_from_db(monkeypatch):
+    monkeypatch.setattr("framework.memory.sleep_time.AgentDefinitionStore", lambda db: db)
     db = SimpleNamespace(get_agent=AsyncMock(return_value=SimpleNamespace(name="EmailsAgent")))
     label = await _resolve_agent_label(db, "agent-123")
     assert label == "EmailsAgent"
@@ -292,7 +293,8 @@ async def test_resolve_agent_label_returns_name_from_db():
 
 
 @pytest.mark.asyncio
-async def test_resolve_agent_label_falls_back_when_missing():
+async def test_resolve_agent_label_falls_back_when_missing(monkeypatch):
+    monkeypatch.setattr("framework.memory.sleep_time.AgentDefinitionStore", lambda db: db)
     db = SimpleNamespace(get_agent=AsyncMock(return_value=None))
     assert await _resolve_agent_label(db, "agent-missing") == "agent-missing"
 
@@ -1143,6 +1145,7 @@ async def test_operation_cap_failure_leaves_checkpoint_unchanged(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_create_agent_path_fetches_user_and_agent_memories(monkeypatch):
+    monkeypatch.setattr("framework.memory.sleep_time.AgentDefinitionStore", lambda db: db)
     from framework.observability.usage_context import get_agent_id, get_agent_name, set_agent_id, set_agent_name
 
     captured = []

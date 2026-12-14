@@ -45,6 +45,7 @@ from app.endpoints.tools import (
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, security
 from framework.catalog.agent_catalog_service import agent_metadata_read_session
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.context.system_context import PromptPart
 from framework.context.tool_context import get_runtime_resources
 from framework.database.connection import get_database
@@ -595,7 +596,7 @@ async def _read_workspace(agent_id: str, request: Request, current_user: Authent
     db = await get_database()
     async with agent_metadata_read_session(db, agent_id=agent_id) as session:
         composition = await _load_agent_prompt_blocks(agent_id, current_user, session=session)
-        config = await db.get_agent(agent_id, session=session)
+        config = await AgentDefinitionStore(db).get_agent(agent_id, session=session)
         assert config is not None, "The prompt composition read loaded the agent"
 
         async def assigned(spec: Any) -> Any:

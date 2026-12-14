@@ -51,6 +51,7 @@ from app.endpoints.shared import (
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework import conversation_part_store
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.context.tool_context import get_auth_principal, set_auth_principal
 from framework.conversation_access import verify_conversation_access
 from framework.database.connection import get_database
@@ -87,7 +88,7 @@ _STREAM_POLL_INTERVAL_SEC = 0.2
 async def _seeded_agent(fresh_database_instance):
     """``conversations.agent_id`` has an FK to ``agents.id`` — seed a real row."""
     db = await get_database()
-    if await db.get_agent(_AGENT_ID) is None:
+    if await AgentDefinitionStore(db).get_agent(_AGENT_ID) is None:
         now = utc_now_naive()
         await AgentCatalogStore(db).create_agent(
             AgentConfig(
@@ -554,7 +555,7 @@ async def test_follow_up_turn_access_owner_editor_tenant_viewer():
     from framework.bootstrap.database_registry import DatabaseBackedRegistry
 
     db = await get_database()
-    main_agent_row = await db.get_agent_by_name("MainAgent")
+    main_agent_row = await AgentDefinitionStore(db).get_agent_by_name("MainAgent")
     assert main_agent_row is not None
     seeded = await _create_in_flight_workflow_conversation(
         visibility="tenant",

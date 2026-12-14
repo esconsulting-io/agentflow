@@ -153,12 +153,12 @@ def conversation_grant_id(conversation_id: str, grantee_type: str, grantee_id: s
 
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLDatabase
+    from framework.database.postgresql import PostgreSQLSessionPool
 
 
 @dataclass(frozen=True, slots=True)
 class ConversationGrantStore:
-    db: PostgreSQLDatabase
+    db: PostgreSQLSessionPool
 
     @staticmethod
     def _levels_satisfying(required_access_level: str) -> list[str]:

@@ -1839,8 +1839,8 @@ async def test_forced_final_steering_text_matches_invocation_mode(
 @pytest.mark.parametrize("answer", ["Reached 5 of 6; one round remains.", ""])
 async def test_exhausted_child_remains_incomplete_through_background_consumer(monkeypatch, turn_steps, answer):
     """The relay's partial forced answer must never become a successful background result."""
-    from framework.batch.processor import _consume_background_runner_events
     from framework.job_control.background_result import background_result_extra_metadata
+    from framework.workers.background_execution import _consume_background_runner_events
 
     child = SubAgent(
         name="RelayChild",

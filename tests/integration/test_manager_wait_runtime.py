@@ -22,6 +22,7 @@ from framework import conversation_part_store
 from framework.agents.tool_executor import _background_child_context
 from framework.batch import async_job_recovery, job_store
 from framework.budget.providers import tenant_budget_context
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.database.connection import get_async_session, get_database, set_current_tenant
 from framework.database.job_control import job_identity
 from framework.execution.recording import ExecutionService
@@ -344,7 +345,7 @@ async def test_idle_manager_resumes_for_each_child_notice_without_redispatch(man
     from framework.tools.runtime_context import build_tool_runtime_context
     from tools.internal.background_sub_agents import get_agent_progress
 
-    manager = await (await get_database()).get_agent_by_name(tree.state.child_name)
+    manager = await AgentDefinitionStore(await get_database()).get_agent_by_name(tree.state.child_name)
     assert manager is not None
     successors = await manager_successor_calls(tree)
     assert successors
@@ -509,7 +510,7 @@ async def test_reclaimed_child_reuses_only_a_committed_final_answer(
     assistant-ending request is invalid. A fragment remains durable evidence
     while recovery asks the model to finish the invocation.
     """
-    from framework.batch import processor
+    from framework.workers import background_execution as processor
 
     state = completion_intent
     configure_test_internal_proxy(monkeypatch)
@@ -635,7 +636,7 @@ async def test_reclaimed_child_cannot_restart_its_admitted_model_round_budget(
     state = funded_agent_runtime
     configure_test_internal_proxy(monkeypatch)
     db = await get_database()
-    child = await db.get_agent_by_name(state.child_name)
+    child = await AgentDefinitionStore(db).get_agent_by_name(state.child_name)
     assert child is not None
     await AgentCatalogStore(db).update_agent(child.id, {"max_turns": 2})
     await assign_calculator(child.id)

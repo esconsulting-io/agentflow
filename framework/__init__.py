@@ -4,8 +4,9 @@ AgentFlow Framework
 This module provides the core framework for building AI agents, tools, and workflows.
 """
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
+from framework.batch import dispatch as _dispatch
 from framework.tenant_scope import provisioning as _provisioning
 
 if TYPE_CHECKING:
@@ -52,6 +53,17 @@ def _load_tenant_setup() -> _provisioning.TenantSetup:
     return setup
 
 
+async def _process_async_job(
+    job_id: str, *, request_payload: dict[str, Any], tenant_id: str | None, user_id: str | None
+) -> None:
+    from framework.workers.agent_jobs import (  # noqa: PLC0415  # LAYER-1[worker-dispatch]: enqueue and status reads must not start the agent runtime
+        process_async_job,
+    )
+
+    await process_async_job(job_id, request_payload=request_payload, tenant_id=tenant_id, user_id=user_id)
+
+
+_dispatch.process_async_job = _process_async_job
 _provisioning.tenant_setup = _load_tenant_setup
 
 

@@ -16,6 +16,7 @@ from framework.agents.agent_factory import AgentFactory
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.artifacts.writer import ArtifactContentLockedError
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.database.base import ConversationGrantData
 from framework.database.connection import get_async_session, get_database
 from framework.database.conversation_grant_store import ConversationGrantStore
@@ -56,7 +57,7 @@ async def revision_world(bootstrapped_tenant: str):  # noqa: ARG001 - binds the 
             grant_source="direct_share",
         )
     )
-    main = await db.get_agent_by_name("MainAgent")
+    main = await AgentDefinitionStore(db).get_agent_by_name("MainAgent")
     assert main is not None
     agent = await AgentFactory.create_from_db(main.id)
     await agent.bind_runtime_artifact_types(RuntimeContext(memory_enabled=True))

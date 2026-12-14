@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from framework.database import operator
 from framework.database.base import DatabaseConfig
 import framework.database.postgresql as postgresql_module
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 
 
 async def test_initialize_passes_pool_hygiene_options_to_sqlalchemy(monkeypatch):
@@ -32,7 +32,7 @@ async def test_initialize_passes_pool_hygiene_options_to_sqlalchemy(monkeypatch)
         lambda engine, **_kwargs: captured.update(metrics_engine=engine),
     )
 
-    db = PostgreSQLDatabase(
+    db = PostgreSQLSessionPool(
         DatabaseConfig(
             database_type="postgresql",
             connection_string="postgresql+asyncpg://u:p@h:5432/db",
@@ -77,7 +77,7 @@ async def test_close_disposes_engine_and_clears_session_factory():
         async def dispose(self):
             self.disposed = True
 
-    db = PostgreSQLDatabase(
+    db = PostgreSQLSessionPool(
         DatabaseConfig(
             database_type="postgresql",
             connection_string="postgresql+asyncpg://u:p@h:5432/db",
@@ -114,7 +114,7 @@ async def test_initialize_disposes_engine_when_sessionmaker_fails(monkeypatch):
 
     monkeypatch.setattr(postgresql_module, "create_async_engine", fake_create_async_engine)
     monkeypatch.setattr(postgresql_module, "sessionmaker", broken_sessionmaker)
-    db = PostgreSQLDatabase(
+    db = PostgreSQLSessionPool(
         DatabaseConfig(
             database_type="postgresql",
             connection_string="postgresql+asyncpg://u:p@h:5432/db",
@@ -150,3 +150,11 @@ async def test_operator_audit_engine_hides_bound_parameters(monkeypatch):
             pass
 
     assert captured["hide_parameters"] is True
+
+
+def test_session_pool_exposes_only_the_tenant_registry_lifecycle():
+    assert {name for name in dir(PostgreSQLSessionPool) if not name.startswith("_")} == {
+        "initialize",
+        "close",
+        "async_session_factory",
+    }

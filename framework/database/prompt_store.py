@@ -18,7 +18,6 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
-from framework.database._mixin_contract import SessionHost
 from framework.database.base import (
     PromptBlockData,
     PromptBlockReferenced,
@@ -40,6 +39,7 @@ from framework.database.prompt_block_history import (
     persist_prompt_block_history,
 )
 from framework.database.prompt_block_ownership import validate_prompt_block_owners_in_session
+from framework.database.session_host import SessionHost
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope

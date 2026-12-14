@@ -11,6 +11,7 @@ from alembic.operations import Operations
 import pytest
 import sqlalchemy as sa
 
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.guardrails import evaluation_store
 from framework.guardrails.catalog import assign_agent_guardrail, get_guardrail_settings
@@ -51,7 +52,7 @@ async def test_a_tenant_holding_the_retired_guardrails_lists_resolves_and_review
     guardrail stops rendering."""
     migration = importlib.import_module("migrations.versions.0371_retire_deterministic_guardrails")
     async with disposable_guardrail_tenant("retire-builtins") as (_tenant, db), legacy_lifecycle_schema(db):
-        agent = await db.upsert_agent({"name": f"Retired Guardrails {uuid.uuid4().hex}"})
+        agent = await AgentDefinitionStore(db).upsert_agent({"name": f"Retired Guardrails {uuid.uuid4().hex}"})
         await assign_agent_guardrail(agent.id, PII_GUARDRAIL_ID, settings=None, updated_by="retire-test")
         async with db.async_session_factory() as session:
             for slug, (stage, execution_mode, config) in _RETIRED.items():

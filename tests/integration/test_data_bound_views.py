@@ -57,6 +57,7 @@ from framework.attachments.markdown_render import CHART_PLACEHOLDER_TEXT, extrac
 from framework.attachments.pdf_export import prepare_report_pdf, render_report_pdf
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.context.tool_context import current_auth_principal, set_tenant_context
 from framework.conversations.history_rebuilder import invalidate_history_caches
 from framework.database.base import ConversationPartData
@@ -184,7 +185,7 @@ async def data_view_harness(processing_tenant: str, monkeypatch: pytest.MonkeyPa
         )
         await session.commit()
     await bootstrap_tenant(db)
-    agent = await db.get_agent_by_name("MainAgent")
+    agent = await AgentDefinitionStore(db).get_agent_by_name("MainAgent")
     assert agent is not None
     for name in (*sales_fixture.SALES_FIXTURE_TOOL_NAMES, "forecast_timeseries"):
         tool = await ToolService.get_tool_by_name(name)

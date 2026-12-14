@@ -28,6 +28,7 @@ from requests.structures import CaseInsensitiveDict
 
 from framework import conversation_part_store
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.context.tool_context import clear_context
 from framework.database.connection import _tenant_database_registry, get_database, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
@@ -255,7 +256,7 @@ async def test_get_youtube_transcript_largest_page_is_cached_and_readable_throug
     set_full_context_fixture(None, transcript_tenant, _USER_ID)
     try:
         async with tenant_context(transcript_tenant):
-            agent = await (await get_database()).get_agent_by_name("MainAgent")
+            agent = await AgentDefinitionStore(await get_database()).get_agent_by_name("MainAgent")
             assert agent is not None
             conversation = await ConversationService.create_conversation(
                 owner_user_id=_USER_ID, agent_id=agent.id, title="transcript cache read"

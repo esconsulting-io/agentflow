@@ -791,9 +791,9 @@ async def test_stream_failure_keeps_bounded_redacted_diagnostics_through_run_set
     conversation, processing_tenant, terminal_outcome
 ):
     """A terminal provider error survives trailing END in root and delegated persistence paths."""
-    from framework.batch.processor import _consume_background_runner_events
     from framework.models.executable import Event, EventMetadata
     from framework.services.agent_chat_runtime import consume_agent_chat_stream
+    from framework.workers.background_execution import _consume_background_runner_events
 
     run_id = await _start_run(conversation, "empty-provider-response")
     root_call_id = (await ConversationService.get_run(run_id)).root_call_id

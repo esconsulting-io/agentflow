@@ -10,6 +10,7 @@ from sqlalchemy import Select, and_, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.database import conversation_part_queries
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     ConversationPartData,
@@ -28,7 +29,7 @@ from framework.observability.enhanced_logger import get_logger
 from framework.utils.db_session import session_scope
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLDatabase
+    from framework.database.postgresql import PostgreSQLSessionPool
 
 logger = get_logger()
 
@@ -37,7 +38,7 @@ logger = get_logger()
 class ConversationCallStore:
     """Conversation-part lookups keyed by call id: execution parts, cached responses, cancellations, sub-agents."""
 
-    db: PostgreSQLDatabase
+    db: PostgreSQLSessionPool
 
     async def get_cancelled_call_roots(
         self, call_ids: list[str], *, session: AsyncSession | None = None
@@ -87,7 +88,7 @@ class ConversationCallStore:
                 )
                 result = await scoped.execute(stmt)
                 parts = result.scalars().all()
-                return [self.db._conversation_part_to_data(p) for p in parts]
+                return [conversation_part_queries.conversation_part_to_data(p) for p in parts]
         except SQLAlchemyError as e:
             e.add_note(f"Failed to get parts by call_id {call_id}")
             raise
@@ -129,7 +130,7 @@ class ConversationCallStore:
                 )
                 result = await scoped.execute(stmt)
                 part = result.scalar_one_or_none()
-                return self.db._conversation_part_to_data(part) if part is not None else None
+                return conversation_part_queries.conversation_part_to_data(part) if part is not None else None
         except SQLAlchemyError as e:
             e.add_note(f"Failed to get execution part by call_id {call_id} in conversation {conversation_id}")
             raise
@@ -159,7 +160,7 @@ class ConversationCallStore:
                 )
                 .limit(2)
             )
-            return [self.db._conversation_part_to_data(part) for part in result.scalars()]
+            return [conversation_part_queries.conversation_part_to_data(part) for part in result.scalars()]
 
     @staticmethod
     def _finished_sub_agent_invocations_stmt(
@@ -248,7 +249,7 @@ class ConversationCallStore:
                     children_stmt = children_stmt.where(ConversationPart.seq > min_seq)
                 result = await scoped.execute(children_stmt)
                 parts = result.scalars().all()
-                return [self.db._conversation_part_to_data(p) for p in parts]
+                return [conversation_part_queries.conversation_part_to_data(p) for p in parts]
         except SQLAlchemyError as e:
             e.add_note(f"Failed to get sub-agent history for {tool_name} in {conversation_id}")
             raise

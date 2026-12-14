@@ -33,6 +33,7 @@ from app.endpoints.request_context import set_request_tool_context
 from app.endpoints.shared import get_agent_by_id
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
 from config.agent_identity import MAIN_AGENT_NAME
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog_scope_policy import (
     can_manage_catalog_owner,
     can_read_catalog_owner,
@@ -489,7 +490,7 @@ async def _db_prompt_block(name: str, owner_agent_id: str | None = None):
 
 
 async def _bind_preview_agent_context(agent_name: str, db: Any) -> AgentConfig:
-    agent = await db.get_agent_by_name(agent_name)
+    agent = await AgentDefinitionStore(db).get_agent_by_name(agent_name)
     if agent is None:
         raise ApiError(
             status.HTTP_404_NOT_FOUND,

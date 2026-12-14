@@ -15,6 +15,7 @@ import pytest
 from sqlalchemy import text
 
 from framework.bootstrap.tenant_bootstrap import _sync_guardrail_catalog
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog.guardrail_assignments import GuardrailAssignmentStore
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.guardrails import catalog as guardrail_catalog, llm_evaluator
@@ -77,7 +78,7 @@ async def _shipped_pii_settings() -> GuardrailInstanceSettings:
 @pytest.mark.asyncio
 async def test_instance_customized_compares_against_its_catalog_rows_defaults() -> None:
     async with disposable_guardrail_tenant("customized") as (_tenant, db):
-        agent = await db.upsert_agent({"name": f"Guardrail Customized {uuid.uuid4().hex}"})
+        agent = await AgentDefinitionStore(db).upsert_agent({"name": f"Guardrail Customized {uuid.uuid4().hex}"})
         shipped = await _shipped_pii_settings()
         await assign_agent_guardrail(agent.id, PII_GUARDRAIL_ID, settings=None, updated_by="t")
         assert (await _instance(db, agent.id, PII_GUARDRAIL_ID))["customized"] is False
@@ -123,7 +124,7 @@ async def test_workspace_guardrail_delete_permissions_and_effect(monkeypatch: py
             return setting["id"]
 
         own = await create("creator")
-        agent = await db.upsert_agent({"name": f"Guardrail Delete {uuid.uuid4().hex}"})
+        agent = await AgentDefinitionStore(db).upsert_agent({"name": f"Guardrail Delete {uuid.uuid4().hex}"})
         await assign_agent_guardrail(agent.id, own, settings=None, updated_by="creator")
         assert own in {item.slug for item in (await resolve_guardrail_execution_plan(agent.id)).response_blocking}
 
@@ -168,7 +169,7 @@ async def test_archived_catalog_guardrail_is_hidden_from_readers_until_the_catal
     tenant catalog sync does not bring a built-in back, or when the legacy ``is_active`` stops following
     ``archived_at`` (CQ-093)."""
     async with disposable_guardrail_tenant("archived") as (tenant, db), legacy_lifecycle_schema(db):
-        agent = await db.upsert_agent({"name": f"Guardrail Archived {uuid.uuid4().hex}"})
+        agent = await AgentDefinitionStore(db).upsert_agent({"name": f"Guardrail Archived {uuid.uuid4().hex}"})
         await assign_agent_guardrail(agent.id, PII_GUARDRAIL_ID, settings=None, updated_by="t")
 
         async def readers() -> tuple[bool, ...]:
@@ -249,7 +250,7 @@ async def test_an_assignment_racing_a_delete_never_leaves_an_active_instance(mon
                 created_by="creator",
             )
         )["id"]
-        agent = await db.upsert_agent({"name": f"Guardrail Race {uuid.uuid4().hex}"})
+        agent = await AgentDefinitionStore(db).upsert_agent({"name": f"Guardrail Race {uuid.uuid4().hex}"})
 
         # The delete holds the catalog row; the assignment checked availability before the delete commits.
         async with db.async_session_factory() as deleting:
@@ -274,7 +275,7 @@ async def test_an_assignment_racing_a_delete_never_leaves_an_active_instance(mon
 @pytest.mark.asyncio
 async def test_assignment_and_its_settings_commit_together(monkeypatch: pytest.MonkeyPatch) -> None:
     async with disposable_guardrail_tenant("assign-atomic") as (_tenant, db):
-        agent = await db.upsert_agent({"name": f"Guardrail Atomic {uuid.uuid4().hex}"})
+        agent = await AgentDefinitionStore(db).upsert_agent({"name": f"Guardrail Atomic {uuid.uuid4().hex}"})
         settings = await _shipped_pii_settings()
 
         async def fail(*_args: object, **_kwargs: object) -> None:
@@ -329,7 +330,7 @@ async def test_a_failed_policy_native_evaluation_is_not_rerun_on_another_model(
 
     monkeypatch.setattr(llm_evaluator, "call_guardrail_model", model_call)
     async with disposable_guardrail_tenant("no-fallback") as (tenant, db):
-        agent = await db.upsert_agent({"name": f"Guardrail No Fallback {uuid.uuid4().hex}"})
+        agent = await AgentDefinitionStore(db).upsert_agent({"name": f"Guardrail No Fallback {uuid.uuid4().hex}"})
         for slug in (PII_GUARDRAIL_ID, ADHERENCE_GUARDRAIL_ID):
             await assign_agent_guardrail(agent.id, slug, settings=None, updated_by="t")
         other_model = (await get_guardrail_setting(ADHERENCE_GUARDRAIL_ID))["model"]

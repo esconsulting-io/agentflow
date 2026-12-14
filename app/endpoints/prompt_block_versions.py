@@ -19,7 +19,7 @@ from framework.database.definition_versions import (
     read_definition_document,
     use_repeatable_read,
 )
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.database.prompt_block_history import PROMPT_DEFINITION_FIELDS, prompt_definition_document
 from framework.database.prompt_store import PromptStore
 from framework.database.session import DbSession
@@ -84,7 +84,7 @@ class RestorePromptVersionRequest(BaseModel):
 
 
 async def _current(
-    db: PostgreSQLDatabase,
+    db: PostgreSQLSessionPool,
     session: DbSession,
     name: str,
     owner_agent_id: str | None,

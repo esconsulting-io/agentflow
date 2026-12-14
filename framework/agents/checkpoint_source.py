@@ -323,7 +323,6 @@ async def compare_and_set_root_memory_checkpoint_source(
                     return "checkpoint_compare_lost"
 
                 await write_compaction_events(
-                    db,
                     session,
                     conversation_id=conversation_id,
                     events=events,

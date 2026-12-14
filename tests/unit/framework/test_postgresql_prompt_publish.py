@@ -11,7 +11,7 @@ from sqlalchemy.sql.dml import Insert
 
 from framework.database.base import PromptBlockReferenced, PromptRevisionConflict
 from framework.database.connection import get_current_tenant, set_current_tenant
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.database.prompt_store import PromptStore
 import framework.services.prompt_config_service as prompt_config_service_module
 from framework.services.prompt_config_service import PromptConfigRevisionConflict, PromptConfigService
@@ -170,8 +170,8 @@ def _upsert(name: str, *, expected_revision: int, body: str) -> dict[str, object
     }
 
 
-def _db(session: _Session) -> PostgreSQLDatabase:
-    db = PostgreSQLDatabase.__new__(PostgreSQLDatabase)
+def _db(session: _Session) -> PostgreSQLSessionPool:
+    db = PostgreSQLSessionPool.__new__(PostgreSQLSessionPool)
     db._async_session_factory = _SessionFactory(session)
     return db
 

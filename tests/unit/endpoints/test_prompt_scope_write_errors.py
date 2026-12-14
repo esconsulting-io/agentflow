@@ -30,6 +30,7 @@ async def _no_op_transaction():
 async def test_prompt_ownership_failure_has_safe_http_response(
     monkeypatch: pytest.MonkeyPatch, caplog, seam: str, unavailable: bool
 ) -> None:
+    monkeypatch.setattr("app.endpoints.agent_assignment_routes.AgentDefinitionStore", lambda db: db)
     principal = authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|prompt-guard"),
         tenant_name="scope_guard",

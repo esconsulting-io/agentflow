@@ -10,7 +10,7 @@ from sqlalchemy import text
 from framework.database.base import CONVERSATION_OWNER_GRANT_SOURCE
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import Conversation, ConversationGrant
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.goals.models import GoalCheckpoint, GoalCreate
 from framework.services import goal_service as goal_service_module
 from framework.services.goal_service import GoalService
@@ -22,13 +22,13 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 @asynccontextmanager
 async def _goal_database(
     monkeypatch: pytest.MonkeyPatch,
-) -> AsyncIterator[tuple[PostgreSQLDatabase, str, str]]:
-    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+) -> AsyncIterator[tuple[PostgreSQLSessionPool, str, str]]:
+    database = PostgreSQLSessionPool(parse_database_url(os.environ["DATABASE_URL"]))
     await database.initialize()
     conversation_id = RealTestDataFactory.create_unique_id("goal_summary")
     user_id = f"auth0|{RealTestDataFactory.create_unique_id('goal_summary_user')}"
 
-    async def _get_database() -> PostgreSQLDatabase:
+    async def _get_database() -> PostgreSQLSessionPool:
         return database
 
     async def _no_op(*_args: object, **_kwargs: object) -> None:
@@ -75,7 +75,7 @@ async def _goal_database(
         await database.close()
 
 
-async def _conversation_metadata(database: PostgreSQLDatabase, conversation_id: str) -> dict[str, object]:
+async def _conversation_metadata(database: PostgreSQLSessionPool, conversation_id: str) -> dict[str, object]:
     async with database.async_session_factory() as session:
         return (
             await session.execute(

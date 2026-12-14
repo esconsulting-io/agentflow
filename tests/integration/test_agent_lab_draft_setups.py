@@ -17,6 +17,7 @@ from app.api_errors import ApiError
 from app.candidate_setup import resolve_candidate_setup
 from app.endpoints import agent_lab, agent_lab_session_state
 from framework.agents.configuration_service import AgentConfigurationService
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.conversations.system_events import SystemEventStore
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import ConversationRun
@@ -244,7 +245,7 @@ async def test_a_draft_lane_calls_its_added_tool_and_a_fork_saves_its_setup(lab,
     fork_id = forked.json()["agent_id"]
     source_tools, source_guardrails = await _live(lab.agent_id)
     assert await _live(fork_id) == (source_tools | {calculator}, source_guardrails | {slug})
-    fork = await (await get_database()).get_agent(fork_id)
+    fork = await AgentDefinitionStore(await get_database()).get_agent(fork_id)
     assert fork.metadata["candidate_setup"]["fingerprint"] == stored.setup.fingerprint
     assert await _assignments(lab.agent_id) == saved
 
@@ -278,7 +279,7 @@ async def test_an_evaluated_candidate_applies_its_tool_and_guardrail_to_the_sour
     assert adopted.status_code == 201, adopted.text
     assert await _live(adopted.json()["agent_id"]) == (before[0] | {calculator}, before[1] | {slug})
 
-    revision = (await (await get_database()).get_agent(lab.agent_id)).revision
+    revision = (await AgentDefinitionStore(await get_database()).get_agent(lab.agent_id)).revision
     applied = await lab.client.post(
         f"{run}/configurations/1/apply", json={"request_id": str(uuid4()), "expected_revision": revision}
     )
@@ -368,7 +369,7 @@ async def test_anyone_forks_a_setup_with_what_they_may_assign_but_only_its_owner
     assert forked.status_code == 201, forked.text
     fork_id = forked.json()["agent_id"]
     assert calculator in (await _live(fork_id))[0]
-    assert (await (await get_database()).get_agent(fork_id)).created_by_user_id == other.user_id
+    assert (await AgentDefinitionStore(await get_database()).get_agent(fork_id)).created_by_user_id == other.user_id
     assert (hidden.status_code, hidden.json()["code"]) == (422, "eval_candidate_settings_invalid"), hidden.text
     assert owners_tool in hidden.json()["message"]
     assert (applied.status_code, applied.json()["code"]) == (403, "agent_configuration_forbidden"), applied.text
@@ -464,7 +465,7 @@ async def test_promoting_a_setup_with_an_unsaved_skill_creates_the_skill_on_the_
     created = await lab.create(await lab.body({"skills": {"unsaved": [applied_skill]}}, mode="isolated"))
     baseline, changed = await lab.execute(created["id"])
     assert (baseline["status"], changed["status"]) == ("completed", "completed"), (baseline["error"], changed["error"])
-    revision = (await (await get_database()).get_agent(lab.agent_id)).revision
+    revision = (await AgentDefinitionStore(await get_database()).get_agent(lab.agent_id)).revision
     applied = await lab.client.post(
         f"/api/v1/evals/runs/{created['id']}/configurations/1/apply",
         json={"request_id": str(uuid4()), "expected_revision": revision},
@@ -604,7 +605,7 @@ async def test_a_reconfigured_guardrail_is_probed_once_per_approval_and_per_prom
     adopted = await lab.client.post(f"{run}/configurations/1/adopt", json={"name": "GuardedCopy" + uuid4().hex})
     assert adopted.status_code == 201, adopted.text
     assert len(probes.requests) == probed + 1
-    revision = (await (await get_database()).get_agent(lab.agent_id)).revision
+    revision = (await AgentDefinitionStore(await get_database()).get_agent(lab.agent_id)).revision
     applied = await lab.client.post(
         f"{run}/configurations/1/apply", json={"request_id": str(uuid4()), "expected_revision": revision}
     )

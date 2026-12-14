@@ -25,6 +25,7 @@ from sqlalchemy.engine import RowMapping
 
 from config.settings import settings as config_settings
 from framework.artifacts.json_contract import json_values_equal
+from framework.batch.dispatch import process_async_job
 from framework.batch.job_store import create_job_in_session
 from framework.cancellation import OperationCancelled, deliver_call_cancellation, wait_for_call_inactive
 from framework.database.connection import get_database
@@ -669,10 +670,6 @@ def schedule_subtree_cancellation(
     job_id: str, request_payload: dict[str, Any], *, tenant_id: str, user_id: str
 ) -> None:
     """Low-latency post-commit start; the batch worker recovers the queued job if this is lost."""
-    from framework.batch.processor import (  # noqa: PLC0415  # LAYER-1[worker-dispatch]: load the agent and provider worker only for immediate dispatch after commit, never for enqueue or status reads
-        process_async_job,
-    )
-
     fire_and_forget(
         process_async_job(job_id, request_payload=request_payload, tenant_id=tenant_id, user_id=user_id),
         description="subtree_cancellation.dispatch",

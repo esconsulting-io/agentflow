@@ -18,6 +18,7 @@ from sqlalchemy import func, literal, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.catalog.agent_definition_store import AgentDefinitionStore, lock_agent_model_policy_in_session
 from framework.catalog.agent_resource_tool_requirements import (
     InvalidToolAssignmentsError,
     PrivateToolAssignmentError,
@@ -31,7 +32,6 @@ from framework.catalog.evaluation_config_integrity import (
 )
 from framework.catalog.guardrail_assignments import GuardrailAssignmentStore
 from framework.catalog_scope_policy import can_manage_catalog_owner, can_read_catalog_owner
-from framework.database._agent_catalog_mixin import lock_agent_model_policy_in_session
 from framework.database.agent_definition_history import agent_definition_document
 from framework.database.catalog_locks import acquire_locks, agent_lock_key
 from framework.database.connection import get_database, resolved_tenant_name
@@ -212,7 +212,7 @@ async def _locked_agent(db, session: AsyncSession, agent_id: str, principal: Aut
     """The source agent, locked; ``principal`` must be allowed to change it under the owner rule."""
     await lock_agent_model_policy_in_session(session)
     await acquire_locks(session, [agent_lock_key(agent_id)])
-    agent = await db.get_agent(agent_id, session=session, for_update=True)
+    agent = await AgentDefinitionStore(db).get_agent(agent_id, session=session, for_update=True)
     if agent is None or not agent.is_active:
         raise SourceChangeConflict("The source agent no longer exists")
     if not principal_can_change_owned_resource(principal, agent.created_by_user_id):
@@ -245,7 +245,9 @@ async def _write_settings(db, session, agent, settings: RetainedSourceSettings, 
             )
         row.revision += 1
     await session.flush()
-    return await db.get_agent(agent.id, session=session)
+    return present(
+        await AgentDefinitionStore(db).get_agent(agent.id, session=session), "the locked agent exists after its update"
+    )
 
 
 async def get_source_change(
@@ -331,7 +333,9 @@ def _keeps_applied_state(
 
 
 async def current_source_settings(agent_id: str) -> RetainedSourceSettings:
-    agent = present(await (await get_database()).get_agent(agent_id), "the source change's agent exists")
+    agent = present(
+        await AgentDefinitionStore(await get_database()).get_agent(agent_id), "the source change's agent exists"
+    )
     return RetainedSourceSettings.model_validate(
         {name: getattr(agent, name) for name in RetainedSourceSettings.model_fields}
     )
@@ -361,7 +365,7 @@ async def can_rollback_source_change(
     """Run the source-state checks :func:`rollback_source_change` makes, without changing anything."""
     db = await get_database()
     async with session_scope(db, session) as read_session:
-        agent = await db.get_agent(row.agent_id, session=read_session)
+        agent = await AgentDefinitionStore(db).get_agent(row.agent_id, session=read_session)
         if row.rolled_back_at is not None or agent is None or not agent.is_active:
             return False
         try:

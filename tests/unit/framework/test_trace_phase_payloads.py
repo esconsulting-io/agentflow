@@ -5,14 +5,14 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 import gzip
 import hashlib
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
 from framework.conversation_part_store import ConversationPartStore
-from framework.database import _conversation_parts_mixin as conversation_parts_mixin
-from framework.database._conversation_parts_mixin import _ConversationPartsMixin
+from framework.database import conversation_part_queries
 from framework.database.base import AGENT_TEXT_PART_TYPE, TRACE_PHASE_REQUEST_PART_TYPE, ConversationPartData
 from framework.observability.trace_payloads import (
     TracePhasePayloadWrite,
@@ -196,7 +196,7 @@ async def test_conversation_part_hydration_restores_trace_phase_payloads():
         content="done",
     )
 
-    hydrated = await _ConversationPartsMixin()._hydrate_trace_phase_payloads(session, [phase_part, text_part])
+    hydrated = await conversation_part_queries.hydrate_trace_phase_payloads(session, [phase_part, text_part])
 
     assert session.params == {"part_ids": ["phase-1"]}
     assert hydrated[0].input_data == {"scope": "root"}
@@ -213,7 +213,7 @@ async def test_conversation_part_hydration_skips_lookup_without_phase_parts():
         content="done",
     )
 
-    hydrated = await _ConversationPartsMixin()._hydrate_trace_phase_payloads(_UnexpectedLookupSession(), [text_part])
+    hydrated = await conversation_part_queries.hydrate_trace_phase_payloads(_UnexpectedLookupSession(), [text_part])
 
     assert hydrated == [text_part]
 
@@ -224,7 +224,7 @@ async def test_conversation_part_hydration_propagates_sidecar_database_failure()
         id="phase-1", conversation_id="conv-1", part_type=TRACE_PHASE_REQUEST_PART_TYPE, seq=1
     )
     with pytest.raises(SQLAlchemyError, match="sidecar lookup unavailable"):
-        await _ConversationPartsMixin()._hydrate_trace_phase_payloads(_FailingLookupSession(), [phase_part])
+        await conversation_part_queries.hydrate_trace_phase_payloads(_FailingLookupSession(), [phase_part])
 
 
 @pytest.mark.asyncio
@@ -232,7 +232,7 @@ async def test_trace_phase_blob_insert_rejects_hash_collision():
     session = _HashCollisionSession()
 
     with pytest.raises(ValueError, match="trace phase payload hash collision detected"):
-        await _ConversationPartsMixin()._upsert_trace_phase_payloads_in_session(
+        await conversation_part_queries.upsert_trace_phase_payloads_in_session(
             session,
             [TracePhasePayloadWrite(part_id="phase-1", payload={"input_data": {"scope": "root"}})],
         )
@@ -246,7 +246,7 @@ async def test_trace_phase_payload_upsert_rejects_non_json_serializable_payload_
     session = _RecordingUpsertSession()
 
     with pytest.raises(ValueError, match="trace phase payload must be JSON-serializable"):
-        await _ConversationPartsMixin()._upsert_trace_phase_payloads_in_session(
+        await conversation_part_queries.upsert_trace_phase_payloads_in_session(
             session,
             [TracePhasePayloadWrite(part_id="phase-1", payload={"input_data": {"bad": {1, 2, 3}}})],
         )
@@ -258,7 +258,7 @@ async def test_trace_phase_payload_upsert_rejects_non_json_serializable_payload_
 @pytest.mark.asyncio
 async def test_trace_phase_payload_upsert_uses_fixed_payload_insert_sql_for_created_at_shapes():
     with_created_at = _RecordingUpsertSession()
-    await _ConversationPartsMixin()._upsert_trace_phase_payloads_in_session(
+    await conversation_part_queries.upsert_trace_phase_payloads_in_session(
         with_created_at,
         [
             TracePhasePayloadWrite(
@@ -268,7 +268,7 @@ async def test_trace_phase_payload_upsert_uses_fixed_payload_insert_sql_for_crea
     )
 
     without_created_at = _RecordingUpsertSession()
-    await _ConversationPartsMixin()._upsert_trace_phase_payloads_in_session(
+    await conversation_part_queries.upsert_trace_phase_payloads_in_session(
         without_created_at,
         [TracePhasePayloadWrite(part_id="phase-2", payload={"input_data": {"scope": "root"}})],
     )
@@ -285,10 +285,9 @@ async def test_trace_phase_payload_upsert_uses_fixed_payload_insert_sql_for_crea
 @pytest.mark.asyncio
 async def test_trace_phase_payload_upsert_commits_owned_session():
     session = _CommittingUpsertSession()
-    mixin = _ConversationPartsMixin()
-    mixin.async_session_factory = lambda: session  # type: ignore[attr-defined]
+    pool = SimpleNamespace(async_session_factory=lambda: session)
 
-    await ConversationPartStore(mixin).upsert_trace_phase_payloads(
+    await ConversationPartStore(pool).upsert_trace_phase_payloads(
         [TracePhasePayloadWrite(part_id="phase-1", payload={"input_data": {"scope": "root"}})]
     )
 
@@ -303,11 +302,11 @@ async def test_trace_phase_payload_upsert_with_supplied_session_propagates_sqlal
     def _error(message: str, **_kwargs: Any) -> None:
         errors.append(message)
 
-    monkeypatch.setattr(conversation_parts_mixin.logger, "error", _error)
+    monkeypatch.setattr(conversation_part_queries.logger, "error", _error)
     session = _FailingUpsertSession()
 
     with pytest.raises(SQLAlchemyError, match="sidecar write unavailable"):
-        await ConversationPartStore(_ConversationPartsMixin()).upsert_trace_phase_payloads(
+        await ConversationPartStore(SimpleNamespace()).upsert_trace_phase_payloads(
             [TracePhasePayloadWrite(part_id="phase-1", payload={"input_data": {"scope": "root"}})],
             session=session,
         )

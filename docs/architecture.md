@@ -202,7 +202,7 @@ change the owner encoded in existing accounting evidence.
   defines `_current_tenant: ContextVar[str | None]`.
   `set_current_tenant(name)` validates against `_VALID_TENANT_RE` and
   binds the contextvar. `get_database()` reads it, caches an async
-  `PostgreSQLDatabase` per tenant, and builds the URL via
+  `PostgreSQLSessionPool` per tenant, and builds the URL via
   `_build_tenant_database_url` (Aurora creds preferred; falls back to
   rewriting `DATABASE_URL`'s path).
 - **Engine and session lifecycle.** `TenantDatabaseRegistry` owns one

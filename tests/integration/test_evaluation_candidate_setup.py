@@ -36,10 +36,11 @@ from app.endpoints import (
 )
 from app.endpoints.shared import BaseAgentRequest
 from app.middleware.auth0_middleware import get_current_user
-from framework.batch import job_store, processor
+from framework.batch import job_store
 from framework.batch.job_store import mark_completed, mark_processing
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.database.connection import get_async_session, get_current_tenant, get_database
 from framework.database.prompt_store import PromptStore
 from framework.database.proposed_assignments import proposed_setup_payload, proposed_setup_scope
@@ -59,7 +60,7 @@ from framework.services.evaluation_run_service import EvaluationQuestionInput, E
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.tools.tool_service import ToolService
 from framework.utils.async_tasks import drain_background_tasks
-from framework.workers import batch_worker
+from framework.workers import agent_jobs as processor, batch_worker
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.fixtures.knowledge_bases import make_knowledge_base
@@ -546,7 +547,7 @@ async def _prompt_blocks(lab: _Lab) -> tuple[list[str], list[Any]]:
         agent_id=lab.agent_id, user_id=lab.user.user_id
     )
     catalog = await load_agent_prompt_block_catalog(
-        (await (await get_database()).get_agent(lab.agent_id)).name,
+        (await AgentDefinitionStore(await get_database()).get_agent(lab.agent_id)).name,
         owner_agent_id=lab.agent_id,
         role=ExecutionType.AGENT,
     )
@@ -839,7 +840,7 @@ async def _prompt_state(agent_id: str, user_id: str) -> tuple[list[str], dict[tu
 async def _compose(agent_id: str, role: ExecutionType, name: str, user: Any) -> None:
     """Add the block ``name`` to the agent's saved composition, after the blocks of its slot."""
     service = await get_prompt_config_service()
-    agent = await (await get_database()).get_agent(agent_id)
+    agent = await AgentDefinitionStore(await get_database()).get_agent(agent_id)
     config = await service.get_tenant_prompt_config(agent_id=agent_id)
     assert agent is not None and config is not None
     await service.publish_tenant_prompt_config(
@@ -866,7 +867,7 @@ async def _apply_replacing(lab: _Lab, name: str, body: str) -> dict[str, Any]:
     _, changed = await lab.execute(created["id"])
     assert changed["status"] == "completed", changed["error"]
     assert any(body in _prompt(call) for call in lab.calls)
-    revision = (await (await get_database()).get_agent(lab.agent_id)).revision
+    revision = (await AgentDefinitionStore(await get_database()).get_agent(lab.agent_id)).revision
     applied = await lab.client.post(
         f"/api/v1/evals/runs/{created['id']}/configurations/1/apply",
         json={"request_id": str(uuid4()), "expected_revision": revision},

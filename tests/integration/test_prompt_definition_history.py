@@ -12,6 +12,7 @@ from sqlalchemy import event, select, text
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import catalog_origins, prompt_block_versions as versions, prompt_blocks as blocks
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.database.connection import get_database
 from framework.database.migration_models import AdminAuditEvent, PromptBlockDefinitionVersion
 from framework.database.prompt_store import PromptStore
@@ -342,7 +343,7 @@ async def test_prompt_create_and_delete_join_content_free_audit_and_roll_back_on
     _actor[0] = owner.model_copy(update={"token_scopes": []})
     assert (await client.get(origin_path)).status_code == 403
     _actor[0] = owner
-    main = await db.get_agent_by_name("MainAgent")
+    main = await AgentDefinitionStore(db).get_agent_by_name("MainAgent")
     async with db.async_session_factory() as sql, sql.begin():
         sql.add(
             PromptBlock(name=name, owner_agent_id=main.id, body="Private shadow must not inherit shared provenance")

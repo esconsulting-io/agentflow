@@ -10,7 +10,7 @@ from sqlalchemy import text
 
 from framework.batch import job_store
 from framework.database.connection import parse_database_url
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.evals.datasets import EvaluationQuestionInput
 from framework.evals.run_models import EvaluationModelConfig
 from framework.llm.reasoning import ReasoningConfig
@@ -22,7 +22,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 async def test_same_model_proposals_preserve_frozen_inputs_overrides_and_retry(monkeypatch):
-    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+    database = PostgreSQLSessionPool(parse_database_url(os.environ["DATABASE_URL"]))
     await database.initialize()
 
     async def owned_database():

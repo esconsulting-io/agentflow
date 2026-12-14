@@ -22,7 +22,7 @@ from framework.mentions.assignments import (
 from framework.utils.db_session import session_scope, write_scope
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLDatabase
+    from framework.database.postgresql import PostgreSQLSessionPool
 
 
 def _json_object_config(value: dict[str, Any] | None, field_name: str) -> dict[str, Any]:
@@ -35,7 +35,7 @@ def _json_object_config(value: dict[str, Any] | None, field_name: str) -> dict[s
 
 @dataclass(frozen=True, slots=True)
 class MentionTypeStore:
-    db: PostgreSQLDatabase
+    db: PostgreSQLSessionPool
 
     async def get_db_mention_type_availability(
         self, mention_type_key: str, *, session: AsyncSession | None = None

@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.endpoints import conversation_views, conversations
 from app.endpoints.conversation_principal import resolve_conversation_principal
 from framework import request_capture as snapshots
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.database.connection import get_current_tenant, get_database
 from framework.llm import llm_parameter_receipts as receipts
 from framework.llm.llm_parameter_receipts import get_final_saved_agent_definition
@@ -34,7 +35,7 @@ async def test_feedback_uses_exact_root_version_without_current_or_later_call_fa
 ):
     client, agent_id, conversation_id = chat
     db = await get_database()
-    before = await db.get_agent(agent_id)
+    before = await AgentDefinitionStore(db).get_agent(agent_id)
     assert before is not None
     # Base-version evidence must not depend on optional message/prompt snapshots.
     monkeypatch.setattr(snapshots, "LLM_REQUEST_SNAPSHOT_ENABLED", False)

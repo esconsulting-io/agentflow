@@ -13,7 +13,7 @@ from framework.database.base import ConversationGrantData
 from framework.database.connection import parse_database_url
 from framework.database.conversation_grant_store import conversation_grant_id
 from framework.database.migration_models import Conversation, ConversationGrant
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.services.conversation_service import ConversationService
 
 pytestmark = [
@@ -25,7 +25,7 @@ _MANAGED_SOURCES = frozenset({"conversation_access_visibility", "conversation_ac
 
 
 async def _conversation_grants(
-    database: PostgreSQLDatabase,
+    database: PostgreSQLSessionPool,
     conversation_id: str,
 ) -> list[ConversationGrant]:
     async with database.async_session_factory() as session:
@@ -54,7 +54,7 @@ async def _sync(
 
 
 async def test_managed_grant_reconciliation_preserves_protected_rows_and_is_idempotent() -> None:
-    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+    database = PostgreSQLSessionPool(parse_database_url(os.environ["DATABASE_URL"]))
     await database.initialize()
     suffix = uuid4().hex
     conversation_id = f"conv_grant_mixed_{suffix}"
@@ -188,7 +188,7 @@ async def test_managed_grant_reconciliation_preserves_protected_rows_and_is_idem
 
 
 async def test_managed_grant_reconciliation_rolls_back_revokes_when_upsert_fails() -> None:
-    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+    database = PostgreSQLSessionPool(parse_database_url(os.environ["DATABASE_URL"]))
     await database.initialize()
     suffix = uuid4().hex
     conversation_id = f"conv_grant_rollback_{suffix}"
@@ -247,7 +247,7 @@ async def test_managed_grant_reconciliation_rolls_back_revokes_when_upsert_fails
 
 
 async def test_concurrent_managed_grant_reconciliations_commit_one_complete_policy() -> None:
-    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+    database = PostgreSQLSessionPool(parse_database_url(os.environ["DATABASE_URL"]))
     await database.initialize()
     suffix = uuid4().hex
     conversation_id = f"conv_grant_concurrent_{suffix}"

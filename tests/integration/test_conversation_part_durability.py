@@ -25,7 +25,7 @@ from framework.conversation_part_store import ConversationPartStore
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database
 from framework.database.migration_models import ArtifactModel, Conversation, ConversationPart
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.execution.recording import ExecutionService
 from framework.execution_contract import (
     HANDLER_COMPLETE_EXECUTION_PART,
@@ -48,7 +48,7 @@ pytestmark = [
 ]
 
 
-async def _make_database() -> PostgreSQLDatabase:
+async def _make_database() -> PostgreSQLSessionPool:
     return await get_database()
 
 

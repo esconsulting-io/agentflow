@@ -12,7 +12,7 @@ from sqlalchemy import text
 from framework.database import clock as database_clock
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import Conversation
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.goals.conversation_markers import goal_attention_marker_id
 from framework.goals.models import GoalCheckpoint, GoalContinuationCreate, GoalCreate, GoalSnapshot
 from framework.services import conversation_service as conversation_service_module, goal_service as goal_service_module
@@ -32,12 +32,12 @@ REMINDER_AFTER_SECONDS = 2 * 24 * 60 * 60
 @asynccontextmanager
 async def _goal_database(
     monkeypatch: pytest.MonkeyPatch,
-) -> AsyncIterator[tuple[PostgreSQLDatabase, str]]:
-    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+) -> AsyncIterator[tuple[PostgreSQLSessionPool, str]]:
+    database = PostgreSQLSessionPool(parse_database_url(os.environ["DATABASE_URL"]))
     await database.initialize()
     conversation_id = f"goal_attention_reminder_{uuid4().hex}"
 
-    async def _get_database() -> PostgreSQLDatabase:
+    async def _get_database() -> PostgreSQLSessionPool:
         return database
 
     async def _notify_conversation_stream_changed(_conversation_id: str) -> None:
@@ -88,7 +88,7 @@ async def test_attention_episode_reminders_dismissal_and_reentry_persist_one_lif
 
     monkeypatch.setattr(database_clock, "now_naive", controlled_database_clock)
     monkeypatch.setattr(database_clock, "utc_now", controlled_aware_database_clock)
-    monkeypatch.setattr("framework.database.postgresql.utc_now_aware", lambda: clock["now"])
+    monkeypatch.setattr("framework.database.conversation_part_queries.utc_now_aware", lambda: clock["now"])
 
     async with _goal_database(monkeypatch) as (database, conversation_id):
         creator_id = f"auth0|{uuid4().hex}"

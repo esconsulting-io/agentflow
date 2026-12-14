@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy.exc import IntegrityError
 
 from framework import conversation_part_store
+from framework.database import conversation_part_queries
 from framework.database._sqlstate import is_conversation_part_seq_collision
 from framework.database.base import SYSTEM_EVENT_PART_TYPE, ConversationPartData
 from framework.database.connection import get_database
@@ -32,8 +33,6 @@ from framework.utils.json_types import JsonObject, json_object_arg
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
-
-    from framework.database.postgresql import PostgreSQLDatabase
 
 
 class SystemEventStore:
@@ -191,7 +190,6 @@ async def write_system_event(
 
 
 async def write_system_event_in_session(
-    database: PostgreSQLDatabase,
     session: AsyncSession,
     *,
     conversation_id: str,
@@ -212,7 +210,7 @@ async def write_system_event_in_session(
         metadata=metadata,
         internal_action=internal_action,
     )
-    await database._upsert_system_event_parts(
+    await conversation_part_queries.upsert_system_event_parts(
         session,
         conversation_id=conversation_id,
         system_events=[{"part_id": part_id, "content": event.content, "extra_metadata": event.extra_metadata}],

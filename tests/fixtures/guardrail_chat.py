@@ -21,6 +21,7 @@ from framework.agent_catalog import shared_registry
 from framework.agents.root_agent_follow_up_service import trigger_agent_follow_up
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.database.connection import get_database
 from framework.guardrails import llm_evaluator
 from framework.guardrails.llm_evaluator import GuardrailModelResponse
@@ -136,8 +137,8 @@ async def bootstrapped_agents() -> tuple[Any, Any]:
     register_runtime_catalog_modules()
     db = await get_database()
     await bootstrap_tenant(db)
-    main = await db.get_agent_by_name("MainAgent")
-    research = await db.get_agent_by_name("ResearchAgent")
+    main = await AgentDefinitionStore(db).get_agent_by_name("MainAgent")
+    research = await AgentDefinitionStore(db).get_agent_by_name("ResearchAgent")
     assert main is not None and research is not None
     return main, research
 

@@ -18,6 +18,7 @@ import pytest
 from sqlalchemy import text
 
 from framework.cancellation import cancelled_outcome, deregister_call
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.context.call_registration import register_call
 from framework.database.connection import get_database
 from framework.execution_contract import TERMINAL_OUTCOME_BLOCKED
@@ -111,7 +112,7 @@ class _Turn:
     @classmethod
     async def create(cls, tenant: str) -> _Turn:
         db = await get_database()
-        agent = await db.upsert_agent({"name": f"Prompt Block Apply {uuid.uuid4().hex}"})
+        agent = await AgentDefinitionStore(db).upsert_agent({"name": f"Prompt Block Apply {uuid.uuid4().hex}"})
         await assign_agent_guardrail(agent.id, PII_GUARDRAIL_ID, settings=None, updated_by="block-apply-test")
         plan = await resolve_guardrail_execution_plan(agent.id)
         conversation = await ConversationService.create_conversation(owner_user_id=_OWNER, agent_id=agent.id)

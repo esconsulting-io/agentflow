@@ -10,6 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from framework import ToolRuntimeContext, tool
 from framework.agent_catalog.access import agent_is_accessible
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.context.tool_context import get_auth_principal, get_is_tenant_admin
 from framework.database.agent_assignment_store import AgentAssignmentStore
@@ -29,7 +30,7 @@ from framework.utils.validation import is_exact_str
 from tools.settings._agent_values import agent_base_values
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLDatabase
+    from framework.database.postgresql import PostgreSQLSessionPool
 
 
 _TOOL_NAME = "read_settings"
@@ -363,7 +364,7 @@ def _build_user_values_result(settings: SettingsDocument, paths: tuple[str, ...]
 
 
 async def _load_agent_resource_values(
-    db: PostgreSQLDatabase, agent_id: str, paths: tuple[str, ...]
+    db: PostgreSQLSessionPool, agent_id: str, paths: tuple[str, ...]
 ) -> dict[str, JsonValue]:
     async def tool_ids() -> list[str]:
         assignments = (await get_active_agent_tool_assignments(db, [agent_id])).get(agent_id)
@@ -414,7 +415,7 @@ async def _load_agent_prompt_values(agent_id: str, paths: tuple[str, ...]) -> di
 async def _read_agent_values(agent_id: str, paths: tuple[str, ...]) -> ReadAgentSettingsValuesResult:
     try:
         db = await get_database()
-        agent = await db.get_agent(agent_id)
+        agent = await AgentDefinitionStore(db).get_agent(agent_id)
         if agent is None or not agent.is_active or not agent_is_accessible(agent.name, get_auth_principal()):
             raise ToolError("Agent not found or unavailable.", tool_name=_TOOL_NAME)
 

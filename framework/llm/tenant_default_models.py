@@ -18,7 +18,7 @@ from framework.utils.db_session import session_scope, write_scope
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from framework.database.postgresql import PostgreSQLDatabase
+    from framework.database.postgresql import PostgreSQLSessionPool
 
 _TENANT_CONFIG_SINGLETON_ID = "00000000-0000-0000-0000-000000000001"
 
@@ -67,7 +67,7 @@ StateT = TypeVar("StateT", bound=_PolicyState)
 class CredentialedDefaultService(Protocol[StateT_co, PolicyT]):
     """What a credentialed default write needs from ``TenantLLMService``; framework.llm does not import services."""
 
-    def _database_for_tenant(self, tenant_id: str) -> AbstractAsyncContextManager[PostgreSQLDatabase]: ...
+    def _database_for_tenant(self, tenant_id: str) -> AbstractAsyncContextManager[PostgreSQLSessionPool]: ...
     async def _lock_model_policy_state_in_session(self, session: AsyncSession) -> StateT_co: ...
     def _model_policy_state_from_row(self, row: Sequence[object]) -> StateT_co: ...
     async def _build_model_policy_from_configs(

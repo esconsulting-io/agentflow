@@ -16,6 +16,7 @@ from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent, sub_agent_tool_definition
 from framework.catalog.agent_catalog_service import read_catalog_rows
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog_exposure import exposed_tool_names
 from framework.context.tool_context import get_auth_principal
 from framework.database.connection import get_database
@@ -117,7 +118,7 @@ async def get_active_agent_catalog_entry(agent_id: str, *, session: AsyncSession
     try:
         db = await get_database()
         try:
-            config = await db.get_agent(validated_id, session=session)
+            config = await AgentDefinitionStore(db).get_agent(validated_id, session=session)
         except ValueError as exc:
             raise AgentRegistryUnavailable(
                 "Agent registry could not build the requested agent.",

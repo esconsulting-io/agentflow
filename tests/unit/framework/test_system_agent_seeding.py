@@ -8,7 +8,7 @@ from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent
 from framework.bootstrap import tenant_bootstrap
 from framework.bootstrap.tenant_bootstrap import _build_agent_data
-from framework.database.agent_mapping import tenant_configurable_llm_from_metadata
+from framework.catalog.agent_mapping import tenant_configurable_llm_from_metadata
 from framework.decorators.agent import agent
 from framework.decorators.sub_agent import sub_agent
 from framework.models.agent_models import TENANT_CONFIGURABLE_LLM_METADATA_KEY, AgentConfig
@@ -100,6 +100,8 @@ def test_subagent_decorator_persists_model_opt_in_and_default_exclusions(monkeyp
 @pytest.mark.asyncio
 @pytest.mark.parametrize("already_editable", [False, True])
 async def test_agent_bootstrap_preserves_saved_model_after_opt_in(monkeypatch, already_editable):
+    monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.AgentDefinitionStore", lambda db: db)
+
     @agent(
         tenant_configurable_llm=True,
         llm_config={"model": "openai/gpt-5.4-mini"},

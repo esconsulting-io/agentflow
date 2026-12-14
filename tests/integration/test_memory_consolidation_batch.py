@@ -20,7 +20,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.database.base import MemoryData, MemoryMutationData
 from framework.database.connection import parse_database_url
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.memory import memory_service, prompt_memory, sleep_time
 from framework.memory.memory_service import MAX_MEMORY_OPERATIONS, MemoryOperation
 from framework.memory.prompt_memory import MemoryScopePartition
@@ -37,7 +37,7 @@ pytestmark = [
 
 @dataclass(frozen=True)
 class MemoryTestCase:
-    database: PostgreSQLDatabase
+    database: PostgreSQLSessionPool
     user_id: str
 
 
@@ -54,7 +54,7 @@ def _full_core_contents() -> list[str]:
 
 @pytest.fixture
 async def memory_case() -> AsyncIterator[MemoryTestCase]:
-    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+    database = PostgreSQLSessionPool(parse_database_url(os.environ["DATABASE_URL"]))
     await database.initialize()
     user_id = f"memory-batch-{uuid4().hex}"
     try:
@@ -69,7 +69,7 @@ async def memory_case() -> AsyncIterator[MemoryTestCase]:
 
 
 @contextmanager
-def _capture_statements(database: PostgreSQLDatabase) -> Iterator[list[str]]:
+def _capture_statements(database: PostgreSQLSessionPool) -> Iterator[list[str]]:
     assert database.engine is not None
     statements: list[str] = []
 
@@ -84,7 +84,7 @@ def _capture_statements(database: PostgreSQLDatabase) -> Iterator[list[str]]:
 
 
 async def _seed(
-    database: PostgreSQLDatabase,
+    database: PostgreSQLSessionPool,
     user_id: str,
     operations: list[MemoryMutationData],
 ) -> list[MemoryData]:
@@ -247,7 +247,7 @@ async def test_tenant_embedding_write_batch_and_recall_preserve_model_and_partit
 
 
 async def _insert_unlabelled_archival(
-    database: PostgreSQLDatabase,
+    database: PostgreSQLSessionPool,
     user_id: str,
     content: str,
     vector: list[float],
@@ -275,7 +275,7 @@ async def _insert_unlabelled_archival(
 
 
 async def _insert_archival_with_model(
-    database: PostgreSQLDatabase,
+    database: PostgreSQLSessionPool,
     user_id: str,
     content: str,
     vector: list[float],

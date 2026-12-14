@@ -17,7 +17,7 @@ from framework.utils.db_session import session_scope
 from framework.utils.sql_identifiers import require_sql_identifiers
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLDatabase
+    from framework.database.postgresql import PostgreSQLSessionPool
 
 logger = get_logger()
 _BATCH_SIZE = 256
@@ -78,7 +78,7 @@ def _stored_skill(default: SkillDefault, rendered_overrides: dict[str, RenderedS
 
 
 async def sync_resource_defaults(
-    db: "PostgreSQLDatabase",
+    db: "PostgreSQLSessionPool",
     skills: list[SkillDefault],
     artifacts: list[ArtifactDefault],
     rendered_overrides: dict[str, RenderedSkill],
@@ -100,7 +100,7 @@ async def sync_resource_defaults(
 
 
 async def _sync_resource_defaults(
-    db: "PostgreSQLDatabase",
+    db: "PostgreSQLSessionPool",
     skills: list[SkillDefault],
     artifacts: list[ArtifactDefault],
     rendered_overrides: dict[str, RenderedSkill],

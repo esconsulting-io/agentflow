@@ -11,7 +11,7 @@ from sqlalchemy.engine.url import make_url
 
 from framework.database.base import DatabaseConfig
 from framework.database.errors import DatabaseBusyError
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
 
 pytestmark = [
@@ -21,14 +21,14 @@ pytestmark = [
 
 def _postgres_registry(
     *, managed: bool = True, max_instances: int = 2
-) -> tuple[TenantDatabaseRegistry, list[PostgreSQLDatabase]]:
-    databases: list[PostgreSQLDatabase] = []
+) -> tuple[TenantDatabaseRegistry, list[PostgreSQLSessionPool]]:
+    databases: list[PostgreSQLSessionPool] = []
     database_url = make_url(os.environ["DATABASE_URL"])
     if database_url.drivername in {"postgres", "postgresql"}:
         database_url = database_url.set(drivername="postgresql+asyncpg")
 
-    def create_database(tenant_name: str) -> PostgreSQLDatabase:  # noqa: ARG001
-        database = PostgreSQLDatabase(
+    def create_database(tenant_name: str) -> PostgreSQLSessionPool:  # noqa: ARG001
+        database = PostgreSQLSessionPool(
             DatabaseConfig(
                 database_type="postgresql",
                 connection_string=database_url.render_as_string(hide_password=False),
@@ -300,7 +300,7 @@ async def test_effective_defaults_bound_managed_burst_and_retain_one_idle_connec
     assert settings.enabled is True
     assert settings.idle_eviction_enabled is True
     registry = TenantDatabaseRegistry(
-        create_database=lambda _tenant: PostgreSQLDatabase(config), max_instances=2, settings=settings
+        create_database=lambda _tenant: PostgreSQLSessionPool(config), max_instances=2, settings=settings
     )
     try:
         database = await registry.get_or_create("bounded-defaults")
@@ -342,7 +342,7 @@ async def test_database_timezone_cannot_shift_utc_naive_orm_defaults(processing_
     # with either supported prepared-statement mode. This is a direct PG test,
     # not a claim that a proxy was deployed for this fixture.
     for pgbouncer_mode in (False, True):
-        database = PostgreSQLDatabase(current.config.model_copy(update={"pgbouncer_mode": pgbouncer_mode}))
+        database = PostgreSQLSessionPool(current.config.model_copy(update={"pgbouncer_mode": pgbouncer_mode}))
         try:
             await database.initialize()
             async with database.async_session_factory() as session, session.begin():

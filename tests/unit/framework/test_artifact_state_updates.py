@@ -35,6 +35,7 @@ from framework.artifacts.plans import (
 from framework.artifacts.specs import ArtifactContentValidationError, ArtifactStateValidationError
 from framework.artifacts.type_names import APPROVAL_ARTIFACT_TYPE
 from framework.artifacts.writer import ArtifactContentPermissionError
+from framework.database import conversation_part_queries
 from framework.database.base import (
     ApprovalArtifactPersistenceProjection,
     ArtifactData,
@@ -43,7 +44,7 @@ from framework.database.base import (
     InternalArtifactPersistenceProjection,
 )
 from framework.database.migration_models import ArtifactInstance as ArtifactRow
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.exceptions import ArtifactActionEventLimitError, OptimisticLockError
 from framework.models.agent_models import PlanOperation, StepStatus
 from framework.models.approval_models import ApprovalRequest, ApprovalStatus
@@ -1204,7 +1205,7 @@ async def test_artifact_action_event_and_review_projection_share_one_transaction
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     session = _ActionSession()
-    database = PostgreSQLDatabase(
+    database = PostgreSQLSessionPool(
         DatabaseConfig(database_type="postgresql", connection_string="postgresql://localhost/test")
     )
     database._async_session_factory = lambda: session
@@ -1234,7 +1235,7 @@ async def test_artifact_action_event_and_review_projection_share_one_transaction
         assert callback is projector
         return True
 
-    monkeypatch.setattr(database, "_upsert_system_event_parts", _upsert)
+    monkeypatch.setattr(conversation_part_queries, "upsert_system_event_parts", _upsert)
     monkeypatch.setattr(store, "_project_artifact_review_marker", _project)
     notify = AsyncMock()
     monkeypatch.setattr(artifact_store_module, "notify_conversation_stream_changed", notify)
@@ -1273,7 +1274,7 @@ async def test_postgres_state_update_normalizes_after_locked_merge(monkeypatch: 
         state={"last_operation": "pause", "paused": True, "concurrent": "keep"},
     )
     session = _FakeSession(db_artifact)
-    database = PostgreSQLDatabase(
+    database = PostgreSQLSessionPool(
         DatabaseConfig(database_type="postgresql", connection_string="postgresql://localhost/test")
     )
     database._async_session_factory = lambda: session
@@ -1312,13 +1313,13 @@ async def test_postgres_state_update_normalizes_after_locked_merge(monkeypatch: 
 async def test_postgres_state_action_update_notifies_conversation_stream(monkeypatch: pytest.MonkeyPatch) -> None:
     db_artifact = _db_artifact(state={"sent": False})
     session = _FakeSession(db_artifact)
-    database = PostgreSQLDatabase(
+    database = PostgreSQLSessionPool(
         DatabaseConfig(database_type="postgresql", connection_string="postgresql://localhost/test")
     )
     database._async_session_factory = lambda: session
     upsert = AsyncMock()
     notify = AsyncMock()
-    monkeypatch.setattr(database, "_upsert_system_events_or_bump_conversation_activity", upsert)
+    monkeypatch.setattr(conversation_part_queries, "upsert_system_events_or_bump_conversation_activity", upsert)
     monkeypatch.setattr(artifact_store_module, "notify_conversation_stream_changed", notify)
 
     artifact, previous = await ArtifactStore(database).update_artifact_state_and_system_events(
@@ -1338,12 +1339,12 @@ async def test_postgres_state_action_update_notifies_conversation_stream(monkeyp
 async def test_postgres_state_update_projects_marker_before_commit(monkeypatch: pytest.MonkeyPatch) -> None:
     db_artifact = _db_artifact(state={"sent": False})
     session = _FakeSession(db_artifact)
-    database = PostgreSQLDatabase(
+    database = PostgreSQLSessionPool(
         DatabaseConfig(database_type="postgresql", connection_string="postgresql://localhost/test")
     )
     database._async_session_factory = lambda: session
     store = ArtifactStore(database)
-    monkeypatch.setattr(database, "_upsert_system_events_or_bump_conversation_activity", AsyncMock())
+    monkeypatch.setattr(conversation_part_queries, "upsert_system_events_or_bump_conversation_activity", AsyncMock())
 
     def projector(_artifact: ArtifactData, _existing):
         raise AssertionError("database projection seam should own invocation")
@@ -1369,7 +1370,7 @@ async def test_postgres_state_update_projects_marker_before_commit(monkeypatch: 
 async def test_postgres_system_event_only_update_notifies_conversation_stream(monkeypatch: pytest.MonkeyPatch) -> None:
     db_artifact = _db_artifact(state={"sent": True})
     session = _FakeSession(db_artifact)
-    database = PostgreSQLDatabase(
+    database = PostgreSQLSessionPool(
         DatabaseConfig(database_type="postgresql", connection_string="postgresql://localhost/test")
     )
     database._async_session_factory = lambda: session
@@ -1382,7 +1383,7 @@ async def test_postgres_system_event_only_update_notifies_conversation_stream(mo
             "extra_metadata": {"trigger_type": "artifact_action"},
         },
     )
-    monkeypatch.setattr(database, "_upsert_system_event_parts", upsert)
+    monkeypatch.setattr(conversation_part_queries, "upsert_system_event_parts", upsert)
     monkeypatch.setattr(artifact_store_module, "notify_conversation_stream_changed", notify)
 
     artifact, previous = await ArtifactStore(database).update_artifact_state_and_system_events(
@@ -1405,7 +1406,7 @@ async def test_postgres_content_update_rejects_missing_expected_version() -> Non
         content={"steps": []},
     )
     session = _FakeSession(db_artifact)
-    database = PostgreSQLDatabase(
+    database = PostgreSQLSessionPool(
         DatabaseConfig(database_type="postgresql", connection_string="postgresql://localhost/test")
     )
     database._async_session_factory = lambda: session
@@ -1432,7 +1433,7 @@ async def test_postgres_content_merge_preserves_keys_changed_since_base() -> Non
         },
     )
     session = _FakeSession(db_artifact)
-    database = PostgreSQLDatabase(
+    database = PostgreSQLSessionPool(
         DatabaseConfig(database_type="postgresql", connection_string="postgresql://localhost/test")
     )
     database._async_session_factory = lambda: session
@@ -1458,7 +1459,7 @@ async def test_postgres_content_merge_preserves_keys_changed_since_base() -> Non
 async def test_postgres_content_update_can_skip_parent_conversation_touch(monkeypatch: pytest.MonkeyPatch) -> None:
     db_artifact = _db_artifact(content={"title": "Draft"})
     session = _FakeSession(db_artifact)
-    database = PostgreSQLDatabase(
+    database = PostgreSQLSessionPool(
         DatabaseConfig(database_type="postgresql", connection_string="postgresql://localhost/test")
     )
     database._async_session_factory = lambda: session
@@ -1467,7 +1468,9 @@ async def test_postgres_content_update_can_skip_parent_conversation_touch(monkey
     async def _bump_conversation_activity_for_artifact(_session: Any, conversation_id: str) -> None:
         touch_calls.append(conversation_id)
 
-    monkeypatch.setattr(database, "_bump_conversation_activity_for_artifact", _bump_conversation_activity_for_artifact)
+    monkeypatch.setattr(
+        conversation_part_queries, "bump_conversation_activity_for_artifact", _bump_conversation_activity_for_artifact
+    )
 
     await ArtifactStore(database).update_artifact_content(
         "art_1",
@@ -1490,7 +1493,7 @@ async def test_postgres_content_merge_treats_missing_base_key_as_conflict_with_c
         },
     )
     session = _FakeSession(db_artifact)
-    database = PostgreSQLDatabase(
+    database = PostgreSQLSessionPool(
         DatabaseConfig(database_type="postgresql", connection_string="postgresql://localhost/test")
     )
     database._async_session_factory = lambda: session
@@ -1520,7 +1523,7 @@ async def test_postgres_conditional_state_update_normalizes_after_matched_merge(
         state={"last_operation": "pause", "paused": True, "concurrent": "keep"},
     )
     session = _FakeSession(db_artifact)
-    database = PostgreSQLDatabase(
+    database = PostgreSQLSessionPool(
         DatabaseConfig(database_type="postgresql", connection_string="postgresql://localhost/test")
     )
     database._async_session_factory = lambda: session
@@ -1566,7 +1569,7 @@ async def test_postgres_orphan_transition_projects_marker_before_commit(
         state={"status": ApprovalStatus.PENDING.value, "escalated": False},
     )
     session = _FakeSession(db_artifact)
-    database = PostgreSQLDatabase(
+    database = PostgreSQLSessionPool(
         DatabaseConfig(database_type="postgresql", connection_string="postgresql://localhost/test")
     )
     database._async_session_factory = lambda: session
@@ -1739,7 +1742,7 @@ async def test_postgres_conditional_state_update_rejects_changed_reviewed_conten
         state={"applying": False},
     )
     session = _FakeSession(db_artifact)
-    database = PostgreSQLDatabase(
+    database = PostgreSQLSessionPool(
         DatabaseConfig(database_type="postgresql", connection_string="postgresql://localhost/test")
     )
     database._async_session_factory = lambda: session
@@ -1767,7 +1770,7 @@ async def test_postgres_conditional_state_update_uses_strict_json_identity() -> 
         state={"applying": False},
     )
     session = _FakeSession(db_artifact)
-    database = PostgreSQLDatabase(
+    database = PostgreSQLSessionPool(
         DatabaseConfig(database_type="postgresql", connection_string="postgresql://localhost/test")
     )
     database._async_session_factory = lambda: session
@@ -1793,7 +1796,7 @@ async def test_postgres_conditional_state_update_uses_strict_state_identity() ->
         state={"applying": 1},
     )
     session = _FakeSession(db_artifact)
-    database = PostgreSQLDatabase(
+    database = PostgreSQLSessionPool(
         DatabaseConfig(database_type="postgresql", connection_string="postgresql://localhost/test")
     )
     database._async_session_factory = lambda: session
@@ -1817,7 +1820,7 @@ async def test_postgres_content_update_appends_explicit_system_events_to_builder
 ) -> None:
     db_artifact = _db_artifact(content={"version": 1}, state={"status": "draft"})
     session = _FakeSession(db_artifact)
-    database = PostgreSQLDatabase(
+    database = PostgreSQLSessionPool(
         DatabaseConfig(database_type="postgresql", connection_string="postgresql://localhost/test")
     )
     database._async_session_factory = lambda: session
@@ -1842,7 +1845,7 @@ async def test_postgres_content_update_appends_explicit_system_events_to_builder
         assert previous_content == {"version": 1}
         return [builder_event]
 
-    monkeypatch.setattr(database, "_upsert_system_events_or_bump_conversation_activity", _record_events)
+    monkeypatch.setattr(conversation_part_queries, "upsert_system_events_or_bump_conversation_activity", _record_events)
 
     await ArtifactStore(database).update_artifact_content_with_system_events(
         "art_1",
@@ -1860,7 +1863,7 @@ async def test_postgres_content_update_appends_explicit_system_events_to_builder
 async def test_postgres_content_update_preserves_keys_from_locked_row(monkeypatch: pytest.MonkeyPatch) -> None:
     db_artifact = _db_artifact(content={"title": "Ep 1", "audio_file_id": "att_locked"})
     session = _FakeSession(db_artifact)
-    database = PostgreSQLDatabase(
+    database = PostgreSQLSessionPool(
         DatabaseConfig(database_type="postgresql", connection_string="postgresql://localhost/test")
     )
     database._async_session_factory = lambda: session
@@ -1874,7 +1877,7 @@ async def test_postgres_content_update_preserves_keys_from_locked_row(monkeypatc
         assert conversation_id == "conv_1"
         assert list(system_events) == []
 
-    monkeypatch.setattr(database, "_upsert_system_events_or_bump_conversation_activity", _record_events)
+    monkeypatch.setattr(conversation_part_queries, "upsert_system_events_or_bump_conversation_activity", _record_events)
 
     await ArtifactStore(database).update_artifact_content_with_system_events(
         "art_1",
@@ -1893,7 +1896,7 @@ async def test_postgres_content_state_update_appends_explicit_system_events_to_b
 ) -> None:
     db_artifact = _db_artifact(content={"version": 1}, state={"status": "draft"})
     session = _FakeSession(db_artifact)
-    database = PostgreSQLDatabase(
+    database = PostgreSQLSessionPool(
         DatabaseConfig(database_type="postgresql", connection_string="postgresql://localhost/test")
     )
     database._async_session_factory = lambda: session
@@ -1916,7 +1919,7 @@ async def test_postgres_content_state_update_appends_explicit_system_events_to_b
         return [builder_event]
 
     monkeypatch.setattr(artifact_store_module, "normalize_artifact_state", lambda _type_name, state: state)
-    monkeypatch.setattr(database, "_upsert_system_events_or_bump_conversation_activity", _record_events)
+    monkeypatch.setattr(conversation_part_queries, "upsert_system_events_or_bump_conversation_activity", _record_events)
 
     await ArtifactStore(database).update_artifact_content_state_with_system_events(
         "art_1",

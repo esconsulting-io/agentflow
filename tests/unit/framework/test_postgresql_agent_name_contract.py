@@ -10,7 +10,7 @@ from framework.database._postgresql_helpers import (
 )
 from framework.database.base import DatabaseConfig
 from framework.database.execution_metric_store import ExecutionMetricStore
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 
 
 def test_validate_agent_name_preserves_exact_valid_name() -> None:
@@ -30,7 +30,7 @@ def test_postgresql_helper_reexports_preserve_legacy_imports() -> None:
 
 
 def test_execution_metric_method_remains_bound_after_split() -> None:
-    db = PostgreSQLDatabase(
+    db = PostgreSQLSessionPool(
         DatabaseConfig(
             database_type="postgresql",
             connection_string="postgresql://test",

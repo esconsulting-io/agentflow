@@ -22,6 +22,7 @@ from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.exc import InvalidRequestError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.database import row_mapping
 from framework.database._conversation_list_predicates import (
     context_ref_filter_clause,
     feedback_filter,
@@ -71,7 +72,7 @@ from framework.utils.db_session import session_scope
 from framework.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLDatabase
+    from framework.database.postgresql import PostgreSQLSessionPool
 
 logger = get_logger()
 
@@ -181,7 +182,7 @@ def conversation_summary_columns() -> tuple[sa.ColumnElement, sa.ColumnElement, 
 
 @dataclass
 class ConversationReadStore:
-    db: PostgreSQLDatabase
+    db: PostgreSQLSessionPool
 
     async def has_active_foreground_conversation_run(
         self, conversation_id: str, *, session: AsyncSession | None = None
@@ -945,7 +946,7 @@ class ConversationReadStore:
                         continue
                     matches.append(
                         ConversationRecallMatch(
-                            conversation=self.db._conversation_to_data(conv),
+                            conversation=row_mapping.conversation_to_data(conv),
                             anchor_seq=int(row["anchor_seq"]),
                             score=float(row["score"]),
                             snippet=str(row["snippet"]),
@@ -1287,7 +1288,7 @@ class ConversationReadStore:
             user_id=attention_user_id,
         )
         return [
-            self.db._conversation_to_data(
+            row_mapping.conversation_to_data(
                 conv,
                 has_active_generation=(conv.id in busy_ids),
                 message_count=message_counts.get(conv.id, 0) if include_message_counts else None,

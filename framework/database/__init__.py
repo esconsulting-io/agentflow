@@ -31,7 +31,7 @@ if TYPE_CHECKING:
         health_check_database,
         set_current_tenant,
     )
-    from framework.database.postgresql import PostgreSQLDatabase
+    from framework.database.postgresql import PostgreSQLSessionPool
     from framework.database.tenant_provisioning import TenantProvisioner, provision_tenant_handler
 
 
@@ -42,12 +42,12 @@ def __getattr__(name: str) -> Any:
         )
 
         return getattr(connection, name)
-    if name == "PostgreSQLDatabase":
+    if name == "PostgreSQLSessionPool":
         from framework.database.postgresql import (  # noqa: PLC0415  # LAYER-1[public-export]: database records load without connection pools, provisioning or PostgreSQL startup
-            PostgreSQLDatabase,
+            PostgreSQLSessionPool,
         )
 
-        return PostgreSQLDatabase
+        return PostgreSQLSessionPool
     if name in {"TenantProvisioner", "provision_tenant_handler"}:
         from framework.database import (  # noqa: PLC0415  # LAYER-1[public-export]: database records load without connection pools, provisioning or PostgreSQL startup
             tenant_provisioning,
@@ -79,5 +79,5 @@ __all__ = [
     "TenantProvisioner",
     "provision_tenant_handler",
     # Implementations
-    "PostgreSQLDatabase",
+    "PostgreSQLSessionPool",
 ]

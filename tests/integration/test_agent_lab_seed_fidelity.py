@@ -16,6 +16,7 @@ import sqlalchemy as sa
 
 from app.endpoints import agent_lab, agent_lab_evidence, agent_lab_session_state
 from framework.agent_lab.tool_behavior import agent_lab_tool_behavior_scope, stored_tool_behavior
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.conversations import history_rebuilder
 from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.database.connection import get_database
@@ -98,7 +99,7 @@ async def _seeded_chat(owner_user_id: str) -> tuple[AgentConfig, agent_lab.Agent
                 llm_config={"model": _MODEL, "max_tokens": 4096},
             )
         )
-    agent = present(await db.get_agent(agent_id), "the fixture agent was just written")
+    agent = present(await AgentDefinitionStore(db).get_agent(agent_id), "the fixture agent was just written")
     conversation = await ConversationService.create_conversation(
         owner_user_id=owner_user_id, agent_id=agent.id, title="Account risk"
     )

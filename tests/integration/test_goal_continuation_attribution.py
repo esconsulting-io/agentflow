@@ -11,7 +11,7 @@ from sqlalchemy import text
 from app.schemas.goals import goal_overview_response
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import Conversation
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.goals.models import GoalContinuationCreate, GoalCreate
 from framework.services import goal_service as goal_service_module
 from framework.services.goal_service import GoalService
@@ -26,11 +26,11 @@ pytestmark = [
 async def _goal_database(
     monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncIterator[str]:
-    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+    database = PostgreSQLSessionPool(parse_database_url(os.environ["DATABASE_URL"]))
     await database.initialize()
     conversation_id = f"goal_continuation_actor_{uuid4().hex}"
 
-    async def _get_database() -> PostgreSQLDatabase:
+    async def _get_database() -> PostgreSQLSessionPool:
         return database
 
     async def _notify_conversation_stream_changed(_conversation_id: str) -> None:

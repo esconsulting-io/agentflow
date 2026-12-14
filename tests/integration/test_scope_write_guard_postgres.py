@@ -27,7 +27,7 @@ from framework.database.migration_models import (
     SkillModel,
     TenantMappingModel,
 )
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.database.prompt_store import PromptBlockSnapshot, PromptStore
 from framework.knowledge import knowledge_base
 from framework.plugins.contracts import (
@@ -111,8 +111,8 @@ class _Store:
     async def database(self) -> SimpleNamespace:
         return SimpleNamespace(async_session_factory=self.sessions)
 
-    def prompt_database(self) -> PostgreSQLDatabase:
-        database = PostgreSQLDatabase.__new__(PostgreSQLDatabase)
+    def prompt_database(self) -> PostgreSQLSessionPool:
+        database = PostgreSQLSessionPool.__new__(PostgreSQLSessionPool)
         database.async_session_factory = self.sessions
         return database
 

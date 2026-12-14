@@ -24,7 +24,7 @@ from framework.models.tool_data import ToolData
 from framework.tools.history import MAX_TOOL_DEFINITION_REVISION, ToolDefinitionDocument, tool_definition_document
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLDatabase
+    from framework.database.postgresql import PostgreSQLSessionPool
 
 router = APIRouter(prefix="/tools", tags=["Tools"])
 ToolVersionPath = Annotated[int, Path(ge=1, le=MAX_TOOL_DEFINITION_REVISION)]
@@ -43,7 +43,7 @@ class RestoreToolVersionRequest(BaseModel):
     expected_revision: int = Field(strict=True, ge=1, le=MAX_TOOL_DEFINITION_REVISION)
 
 
-async def _history_database(current_user: tools.AuthenticatedPrincipal) -> PostgreSQLDatabase:
+async def _history_database(current_user: tools.AuthenticatedPrincipal) -> PostgreSQLSessionPool:
     await tools._require_tool_reader(current_user, include_unavailable=False)
     return await get_database()
 

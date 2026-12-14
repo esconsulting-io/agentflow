@@ -259,9 +259,9 @@ async def test_completion_during_active_turn_waits_then_reloads_new_tool_catalog
         return await original_factory(agent_id, llm_service=llm, **kwargs)
 
     monkeypatch.setattr(AgentFactory, "create_from_db", fresh_factory)
-    from framework.batch.processor import process_artifact_goal_follow_up_job
     from framework.integrations.action_completion import integration_follow_up_call_id
     from framework.outbox_service import drain_outbox
+    from framework.workers.agent_jobs import process_artifact_goal_follow_up_job
     from framework.workers.batch_worker import _request_payload_from_job
 
     await drain_outbox()

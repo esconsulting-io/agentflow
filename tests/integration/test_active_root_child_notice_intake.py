@@ -17,6 +17,7 @@ from framework.artifacts.result_preview import get_full_tool_result
 from framework.batch import background_follow_up, background_follow_up_jobs, job_store
 from framework.batch.child_notice_receipts import pending_root_child_notices
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.conversations.history_reads import attach_child_notice_result
 from framework.database.connection import get_database
 from framework.database.conversation_part_read_store import ConversationPartReadStore
@@ -134,7 +135,7 @@ async def test_active_receipts_revalidate_current_authority_without_query_fanout
 
         sibling_call, sibling_ownership, sibling_root = await running_child(state)
         sibling_job = sibling_ownership.job_id
-        child_agent = await db.get_agent_by_name(state.child_name)
+        child_agent = await AgentDefinitionStore(db).get_agent_by_name(state.child_name)
         assert child_agent is not None
         sibling_runtime = build_tool_runtime_context(
             call_id=f"artifact_alias_{uuid4().hex}",

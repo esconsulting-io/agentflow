@@ -10,6 +10,7 @@ from sqlalchemy import event, text
 from framework.agent_catalog import shared_registry
 from framework.agents import agent_build_snapshot
 from framework.agents.agent_factory import AgentFactory
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog.agent_relationship_authority_service import (
     InactiveSubAgentRelationshipError,
     get_active_sub_agent_relationships,
@@ -247,13 +248,15 @@ async def test_snapshot_relationship_fingerprints_equal_the_live_recheck(process
         await require_active_sub_agent_relationships(db, root, set(children), agent._active_sub_agent_fingerprints)
         # A cold worker converges the same definition while the parent still
         # holds this snapshot. No configuration changed, so dispatch stays valid.
-        await db.upsert_agent({"agent_id": children[0], "metadata": metadata[0]})
+        await AgentDefinitionStore(db).upsert_agent({"agent_id": children[0], "metadata": metadata[0]})
         await require_active_sub_agent_relationships(db, root, set(children), agent._active_sub_agent_fingerprints)
         # A real configuration change still refuses the stale runtime.
-        await db.upsert_agent({"agent_id": children[0], "description": "Changed execution policy"})
+        await AgentDefinitionStore(db).upsert_agent(
+            {"agent_id": children[0], "description": "Changed execution policy"}
+        )
         with pytest.raises(InactiveSubAgentRelationshipError, match=children[0]):
             await require_active_sub_agent_relationships(db, root, set(children), agent._active_sub_agent_fingerprints)
-        cleared = await db.upsert_agent(
+        cleared = await AgentDefinitionStore(db).upsert_agent(
             {"agent_id": children[0], "description": None, "metadata": None}, clear_none_keys={"description"}
         )
         assert cleared.description is None
@@ -524,9 +527,9 @@ async def test_cold_registry_build_needs_no_catalog_revision_marker(owned_tenant
 async def test_all_build_callers_work_without_catalog_revision_selection(owned_tenant, monkeypatch, caller):
     """Registry, follow-up, batch and lazy builds require no deployment selection."""
     from framework.agents.root_agent_follow_up_service import trigger_agent_follow_up
-    from framework.batch import processor
     from framework.bootstrap.database_registry import DatabaseBackedRegistry
     from framework.services.conversation_service import ConversationService
+    from framework.workers import agent_jobs as processor
     from tests.fixtures.principals import canonical_test_user_id
 
     db = await get_database()

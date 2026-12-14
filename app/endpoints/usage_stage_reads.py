@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import Any
 from weakref import WeakKeyDictionary
 
-from framework.database import PostgreSQLDatabase
+from framework.database import PostgreSQLSessionPool
 
 
 @dataclass
@@ -23,7 +23,7 @@ class UsageStageReads:
     __slots__ = ("by_db",)
 
     def __init__(self) -> None:
-        self.by_db: WeakKeyDictionary[PostgreSQLDatabase, dict[datetime, UsageStageRead]] = WeakKeyDictionary()
+        self.by_db: WeakKeyDictionary[PostgreSQLSessionPool, dict[datetime, UsageStageRead]] = WeakKeyDictionary()
 
 
 stage_reads = UsageStageReads()

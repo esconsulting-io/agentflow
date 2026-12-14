@@ -27,6 +27,7 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from framework.agent_catalog.access import agent_is_accessible
 from framework.agent_request_options import validate_exact_non_empty_string
 from framework.catalog.agent_catalog_service import agent_metadata_read_session
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.database.base import AgentRef
 from framework.database.connection import get_database
 from framework.database.session import DbSession
@@ -108,7 +109,7 @@ async def load_visible_agent_config(
 ) -> AgentConfig:
     """The active agent ``principal`` may see, or ``agent_not_found`` / ``agent_admin_required``."""
     db = await get_database()
-    config = await db.get_agent(agent_id, session=session)
+    config = await AgentDefinitionStore(db).get_agent(agent_id, session=session)
     if config is None or not config.is_active:
         raise ApiError(
             status.HTTP_404_NOT_FOUND,

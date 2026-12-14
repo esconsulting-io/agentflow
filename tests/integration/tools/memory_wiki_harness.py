@@ -22,6 +22,7 @@ import httpx
 import sqlalchemy as sa
 
 from config.settings import DEFAULT_EMBEDDING_MODEL
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_database, tenant_context
 from framework.execution.runtime_context import RuntimeContext
@@ -165,7 +166,7 @@ class Tenant:
             set_full_context_fixture(bearer_token=None, tenant_id=self.name, user_id=owner)
             try:
                 db = await get_database()
-                main_agent = await db.get_agent_by_name("MainAgent")
+                main_agent = await AgentDefinitionStore(db).get_agent_by_name("MainAgent")
                 assert main_agent is not None
                 conversation = await ConversationService.create_conversation(
                     owner_user_id=owner, agent_id=main_agent.id, title="Wiki history"

@@ -24,6 +24,7 @@ from sqlalchemy import event, text
 
 from framework.agents.conversation_memory import ConversationMemoryManager
 from framework.agents.tool_executor import ToolExecutor
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.context.tool_context import clear_context
 from framework.database.base import MemoryMutationData
 from framework.database.connection import get_database, resolved_tenant_name, set_current_tenant
@@ -119,7 +120,7 @@ async def _executed(
     tenant = resolved_tenant_name()
     assert tenant is not None
     set_current_tenant(tenant)
-    agent = await (await get_database()).get_agent_by_name("MainAgent")
+    agent = await AgentDefinitionStore(await get_database()).get_agent_by_name("MainAgent")
     assert agent is not None
     principal = set_full_context_fixture(
         None, tenant, canonical_test_user_id("result-fitting-reader"), agent_id=agent.id
@@ -241,7 +242,7 @@ async def test_bounded_memory_listing_pages_back_every_authorized_fact():
     """Every policy-one DB page remains bounded, preserves scope, and survives model fitting without lost facts."""
     set_current_tenant(TENANT)
     database = await get_database()
-    agent = await database.get_agent_by_name("MainAgent")
+    agent = await AgentDefinitionStore(database).get_agent_by_name("MainAgent")
     assert agent is not None
     owner = canonical_test_user_id("result-fitting-reader")
     contents = [f"Project Heronfield fact {index}: " + "reference " * 80 for index in range(12)]

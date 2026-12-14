@@ -10,7 +10,7 @@ from framework.context.tool_context import current_auth_principal
 from framework.database.base import PromptBlockReferenced
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import Agent, PromptBlock, PromptConfig
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.database.prompt_store import PromptStore
 from framework.models.agent_models import AgentConfig
 from framework.prompts import db_blocks
@@ -21,7 +21,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 async def test_scope_survives_database_reads_and_delete_rechecks_references(monkeypatch):
-    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+    database = PostgreSQLSessionPool(parse_database_url(os.environ["DATABASE_URL"]))
     await database.initialize()
     suffix = uuid4().hex
     global_name = f"global_{suffix}"

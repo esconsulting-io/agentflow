@@ -13,7 +13,7 @@ from app.endpoints import (
     conversation_views,
 )
 from framework.conversation_part_store import ConversationPartStore
-from framework.database import conversation_run_store
+from framework.database import conversation_part_queries, conversation_run_store
 from framework.database.connection import get_database
 from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.database.conversation_recovery import ConversationStreamStore, get_conversation_recovery_source
@@ -618,7 +618,7 @@ async def test_live_subscribers_project_only_tail_and_reuse_historical_sidecars(
         return result
 
     monkeypatch.setattr(AsyncSession, "execute", counted_execute)
-    read_sidecars = db._get_trace_phase_payload_rows
+    read_sidecars = conversation_part_queries.get_trace_phase_payload_rows
     signature = stream_projection.snapshot_signature
 
     class CountedTimelineBuilder(TimelineBuilder):
@@ -636,7 +636,7 @@ async def test_live_subscribers_project_only_tail_and_reuse_historical_sidecars(
         return signature(value)
 
     monkeypatch.setattr(conversation_views, "TimelineBuilder", CountedTimelineBuilder)
-    monkeypatch.setattr(db, "_get_trace_phase_payload_rows", counted_sidecars)
+    monkeypatch.setattr(conversation_part_queries, "get_trace_phase_payload_rows", counted_sidecars)
     monkeypatch.setattr(stream_projection, "snapshot_signature", counted_signature)
     waiting = asyncio.Event()
     waiting_count = 0

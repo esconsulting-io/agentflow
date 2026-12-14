@@ -242,7 +242,7 @@ class FakeDatabase:
         return FakeSessionContext(self.session)
 
     async def get_agent_refs_by_kb(self, kb_ids: list[str]) -> dict[str, list[AgentRef]]:
-        """Mirror ``PostgreSQLDatabase.get_agent_refs_by_kb``: every input id
+        """Mirror ``PostgreSQLSessionPool.get_agent_refs_by_kb``: every input id
         keyed in the result, agents sorted by name within each kb."""
         mapping: dict[str, list[AgentRef]] = {kb_id: [] for kb_id in kb_ids}
         wanted = set(kb_ids)

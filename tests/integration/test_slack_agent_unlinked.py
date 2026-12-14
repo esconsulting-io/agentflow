@@ -19,6 +19,7 @@ from sqlalchemy import text
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.tool_executor import ToolExecutor
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog.agent_relationship_authority_service import get_active_sub_agent_relationships
 from framework.context.message_roles import MessageRole, normalize_role
 from framework.context.tool_context import clear_context
@@ -50,8 +51,8 @@ async def test_bootstrap_unlinks_slack_agent_from_main_agent_and_keeps_the_row(p
     register_runtime_catalog_modules()
     db = await get_database()
     await bootstrap_tenant(db)
-    main = await db.get_agent_by_name("MainAgent")
-    slack = await db.get_agent_by_name("SlackAgent")
+    main = await AgentDefinitionStore(db).get_agent_by_name("MainAgent")
+    slack = await AgentDefinitionStore(db).get_agent_by_name("SlackAgent")
     assert main is not None and slack is not None
     custom_id = str(uuid.uuid4())
     async with db.async_session_factory() as session, session.begin():
@@ -77,7 +78,7 @@ async def test_bootstrap_unlinks_slack_agent_from_main_agent_and_keeps_the_row(p
         assert "SlackAgent" not in await _active_child_names(main.id)
         assert await _active_child_names(custom_id) == {"SlackAgent"}
         assert "DefaultSubAgent" in await _active_child_names(slack.id)
-        persisted = await db.get_agent_by_name("SlackAgent")
+        persisted = await AgentDefinitionStore(db).get_agent_by_name("SlackAgent")
         assert persisted is not None
         assert (persisted.id, persisted.is_system_agent, persisted.is_active) == (slack.id, True, True)
     finally:
@@ -154,7 +155,7 @@ async def test_stored_slack_agent_delegation_replays_and_a_reissued_call_runs_no
         async with tenant_context(processing_tenant):
             set_full_context_fixture(bearer_token=None, tenant_id=processing_tenant, user_id=_USER)
             try:
-                main_agent_id = (await db.get_agent_by_name("MainAgent")).id
+                main_agent_id = (await AgentDefinitionStore(db).get_agent_by_name("MainAgent")).id
                 agent = await AgentFactory.create_from_db(main_agent_id)
                 main_tool_names = agent._tool_names_from_definitions(agent.tool_manager.list_tools())
                 executor = ToolExecutor(

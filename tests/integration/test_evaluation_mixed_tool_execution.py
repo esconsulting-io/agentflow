@@ -24,6 +24,7 @@ from framework.agent_catalog import shared_registry
 from framework.batch.job_store import get_status
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import EvaluationEnvironmentSession
 from framework.evals.judge_input import JUDGE_INSTRUCTIONS
@@ -103,7 +104,7 @@ async def test_candidate_turn_persists_one_live_and_one_mocked_tool_call(
     register_runtime_catalog_modules()
     db = await get_database()
     await bootstrap_tenant(db)
-    agent = await db.get_agent_by_name("MainAgent")
+    agent = await AgentDefinitionStore(db).get_agent_by_name("MainAgent")
     assert agent is not None
     web_search_requests: list[httpx.Request] = []
 

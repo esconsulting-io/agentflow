@@ -72,6 +72,9 @@ _TRUNCATION_MARKER = re.compile(r"\.\.\.<truncated (\d+) chars>$")
 
 @pytest.fixture(autouse=True)
 def resource_read_boundary(monkeypatch):
+    monkeypatch.setattr("app.endpoints.agent_lab_evidence.AgentDefinitionStore", lambda db: db)
+    monkeypatch.setattr("app.candidate_config.AgentDefinitionStore", lambda db: db)
+
     async def options(db, agent_id):
         skill_ids, artifact_ids = set(await db.get_skills(agent_id)), set(await db.get_artifacts(agent_id))
         return AgentLabResourceCatalog(

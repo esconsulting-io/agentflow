@@ -35,8 +35,6 @@ from framework.batch.kb_purge import process_kb_purge_job
 from framework.batch.legacy_extraction_backfill import process_legacy_extraction_job
 from framework.batch.processor import (
     poll_submitted_provider_batch_job,
-    process_artifact_goal_follow_up_job,
-    process_async_job,
     process_batch_job,
     process_kb_index_job,
     process_kb_ingest_job,
@@ -61,6 +59,7 @@ from framework.slack.jobs import process_slack_turn_job
 from framework.teams.jobs import process_teams_turn_job
 from framework.utils.datetime_utils import utc_now_aware
 from framework.workers import agent_lab_recommendation_jobs, outbox_handlers  # noqa: F401 - register outbox handlers
+from framework.workers.agent_jobs import process_artifact_goal_follow_up_job, process_async_job
 from framework.workers.agent_lab_dispatch_jobs import lab_lane_job_processor
 from framework.workers.batch_capacity import (
     BatchJobBackgroundCapacity,

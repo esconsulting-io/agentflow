@@ -16,7 +16,7 @@ from framework.guardrails.definition import GuardrailDefinition
 from framework.utils.db_session import session_scope, write_scope
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLDatabase
+    from framework.database.postgresql import PostgreSQLSessionPool
 
 
 # Upsert the code-declared guardrails and move untouched agent instances to the new defaults; see upsert_db_guardrails.
@@ -155,7 +155,7 @@ def _guardrail_catalog_row(definition: GuardrailDefinition, default_model: str |
 
 @dataclass(frozen=True, slots=True)
 class GuardrailCatalogStore:
-    db: PostgreSQLDatabase
+    db: PostgreSQLSessionPool
 
     _GUARDRAIL_COLUMNS = (
         "id::text AS id, slug, label, description, stage, execution_mode, evaluator_type, policy, model, config, "

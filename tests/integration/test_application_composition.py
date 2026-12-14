@@ -164,6 +164,7 @@ _TENANT_PROBE = (
 import asyncio
 from framework.agents.agent_factory import AgentFactory
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.database.connection import close_database, get_database, tenant_context
 from framework.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.tool_catalog import BASELINE_TOOL_LABELS
@@ -173,7 +174,7 @@ async def run():
         async with tenant_context(os.environ['COMPOSITION_TENANT']):
             db = await get_database()
             await bootstrap_tenant(db)
-            config = await db.get_agent_by_name('CompositionAgent')
+            config = await AgentDefinitionStore(db).get_agent_by_name('CompositionAgent')
             assert config is not None
             loaded = await AgentFactory.create_from_db(config.id)
             assert loaded.name == 'CompositionAgent'

@@ -13,6 +13,7 @@ from sqlalchemy.exc import IntegrityError
 
 from framework.agent_tool_requirements import sync_agent_tool_requirements
 from framework.bootstrap.tenant_tools import create_tenant_tool_state
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog.agent_tool_assignment_service import (
     get_active_agent_tool_assignments,
     get_active_agent_tool_counts,
@@ -20,7 +21,7 @@ from framework.catalog.agent_tool_assignment_service import (
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import Agent, ToolModel
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.extensions.contributions import extension_contribution_registry
 from framework.services.agent_catalog_store import AgentCatalogStore
 from framework.tool_catalog import BASELINE_TOOL_LABELS
@@ -141,8 +142,8 @@ async def test_canonical_reader_counts_only_active_direct_catalog_assignments() 
         await database.close()
 
 
-async def _make_database() -> PostgreSQLDatabase:
-    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+async def _make_database() -> PostgreSQLSessionPool:
+    database = PostgreSQLSessionPool(parse_database_url(os.environ["DATABASE_URL"]))
     await database.initialize()
     return database
 
@@ -176,7 +177,7 @@ async def test_main_agent_can_read_saved_drafts_after_tool_convergence(monkeypat
         await database.close()
 
 
-async def _tool_updated_at(database: PostgreSQLDatabase, tool_name: str):
+async def _tool_updated_at(database: PostgreSQLSessionPool, tool_name: str):
     async with database.async_session_factory() as session:
         row = (
             await session.execute(
@@ -239,7 +240,7 @@ async def test_noop_system_tool_convergence_leaves_updated_at_stable(monkeypatch
         await database.close()
 
 
-async def _assignment(database: PostgreSQLDatabase, agent_id: str, tool_name: str) -> tuple[bool, str] | None:
+async def _assignment(database: PostgreSQLSessionPool, agent_id: str, tool_name: str) -> tuple[bool, str] | None:
     async with database.async_session_factory() as session:
         row = (
             await session.execute(
@@ -255,7 +256,7 @@ async def _assignment(database: PostgreSQLDatabase, agent_id: str, tool_name: st
     return (bool(row.is_active), str(row.assignment_source)) if row is not None else None
 
 
-async def _tool_id(database: PostgreSQLDatabase, tool_name: str) -> str:
+async def _tool_id(database: PostgreSQLSessionPool, tool_name: str) -> str:
     async with database.async_session_factory() as session:
         value = await session.scalar(
             text("SELECT id::text FROM tools WHERE name = :tool_name"),
@@ -266,7 +267,7 @@ async def _tool_id(database: PostgreSQLDatabase, tool_name: str) -> str:
 
 
 async def _artifact_assignment(
-    database: PostgreSQLDatabase,
+    database: PostgreSQLSessionPool,
     agent_id: str,
     artifact_id,
 ) -> tuple[bool, str] | None:
@@ -736,7 +737,7 @@ async def test_agent_configuration_rolls_back_scalar_and_tools_when_approval_ove
                 tool_approval_overrides={str(missing_tool_id): True},
             )
 
-        persisted_agent = await database.get_agent(agent_id)
+        persisted_agent = await AgentDefinitionStore(database).get_agent(agent_id)
         assert persisted_agent is not None
         assert persisted_agent.description == "Original"
         assert await _assignment(database, agent_id, tool_name) == (True, USER_ASSIGNMENT_SOURCE)
@@ -748,7 +749,7 @@ async def test_agent_configuration_rolls_back_scalar_and_tools_when_approval_ove
         await database.close()
 
 
-async def _seed_active_tool(database: PostgreSQLDatabase, tool_id, tool_name: str) -> None:
+async def _seed_active_tool(database: PostgreSQLSessionPool, tool_id, tool_name: str) -> None:
     async with database.async_session_factory() as session:
         session.add(
             ToolModel(
@@ -763,7 +764,7 @@ async def _seed_active_tool(database: PostgreSQLDatabase, tool_id, tool_name: st
 
 
 async def _seed_assignment(
-    database: PostgreSQLDatabase,
+    database: PostgreSQLSessionPool,
     agent_id: str,
     tool_id,
     assignment_source: str,

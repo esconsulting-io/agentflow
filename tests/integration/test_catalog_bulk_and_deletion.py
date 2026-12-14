@@ -18,7 +18,7 @@ from framework.database.migration_models import (
     ConversationPart,
     ToolModel,
 )
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
 from framework.services import conversation_service
 from framework.services.agent_catalog_store import AgentCatalogStore
@@ -35,7 +35,7 @@ async def cleanup_database(processing_tenant, monkeypatch):
     original = await get_database()
     config = original.config.model_copy(update={"pool_size": 1, "max_overflow": 0})
     registry = TenantDatabaseRegistry(
-        create_database=lambda _tenant: PostgreSQLDatabase(config),
+        create_database=lambda _tenant: PostgreSQLSessionPool(config),
         max_instances=1,
         settings=TenantDatabaseRegistrySettings(enabled=True, tenant_admission_limit=1, admission_timeout_seconds=0.05),
     )

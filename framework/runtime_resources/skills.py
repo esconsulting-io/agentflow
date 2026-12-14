@@ -10,12 +10,12 @@ from framework.runtime_resources.composition import runtime_resource_catalog
 from framework.skills.skill import Skill
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLDatabase
+    from framework.database.postgresql import PostgreSQLSessionPool
 
 
 async def list_runtime_skills(
     *,
-    db: PostgreSQLDatabase,
+    db: PostgreSQLSessionPool,
     agent_id: str,
     scope: list[str] | None = None,
     goal_mode_active: bool = False,

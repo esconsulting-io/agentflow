@@ -17,6 +17,8 @@ from framework.agent_tool_requirements import (
     require_resource_not_included,
     sync_agent_tool_requirements,
 )
+from framework.catalog.agent_definition_store import lock_agent_model_policy_in_session, require_agent_name_available
+from framework.catalog.agent_mapping import agent_model_to_config
 from framework.catalog.agent_resource_tool_requirements import (
     AgentResourceType,
     InvalidToolAssignmentsError,
@@ -29,7 +31,7 @@ from framework.catalog.assignment import (
     AssignmentSource,
     ToolAssignmentSource,
 )
-from framework.database._agent_catalog_mixin import lock_agent_model_policy_in_session, require_agent_name_available
+from framework.database import row_mapping
 from framework.database._postgresql_helpers import _validate_agent_name
 from framework.database.agent_assignment_store import (
     _assignment_identifiers,
@@ -40,7 +42,6 @@ from framework.database.agent_definition_history import (
     agent_definition_document,
     retain_agent_definition_change,
 )
-from framework.database.agent_mapping import agent_model_to_config
 from framework.database.catalog_locks import acquire_locks, agent_lock_key, tool_lock_key
 from framework.database.migration_models import Agent
 from framework.knowledge.knowledge_base_assignments import (
@@ -62,14 +63,14 @@ from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLDatabase
+    from framework.database.postgresql import PostgreSQLSessionPool
 
 logger = get_logger()
 
 
 @dataclass(frozen=True, slots=True)
 class AgentCatalogStore:
-    db: PostgreSQLDatabase
+    db: PostgreSQLSessionPool
 
     @staticmethod
     async def _validate_agent_model_change_in_session(
@@ -222,7 +223,7 @@ class AgentCatalogStore:
         updates = dict(updates)
         if "is_active" in updates:
             db_agent.set_live(bool(updates.pop("is_active")))
-        self.db._apply_updates(db_agent, updates)
+        row_mapping.apply_updates(db_agent, updates)
         retain_agent_definition_change(session, db_agent, before_definition, actor_user_id)
         db_agent.updated_at = utc_now_aware()
         return db_agent

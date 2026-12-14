@@ -26,7 +26,7 @@ from framework.database.migration_models import (
     SkillModel,
     WikiPage,
 )
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.memory_policy import MemoryPolicy
 import framework.prompts  # noqa: F401 - discover the production builders
@@ -114,7 +114,7 @@ async def preparation_fixture(monkeypatch, count):
 
     mentions = sys.modules[prompt_block_registry.get_block("available_mention_types").builder.__module__]
 
-    db = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+    db = PostgreSQLSessionPool(parse_database_url(os.environ["DATABASE_URL"]))
     await db.initialize()
     suffix = uuid4().hex
     agent_id = str(uuid4())
@@ -291,7 +291,7 @@ async def test_overlapping_uncached_chats_share_four_checkouts(monkeypatch):
 async def test_cancelled_prompt_queries_return_real_pool_slots(requires_database):
     from framework.utils.prompt_read_budget import prompt_database_read, prompt_database_reads
 
-    db = PostgreSQLDatabase(parse_database_url(requires_database))
+    db = PostgreSQLSessionPool(parse_database_url(requires_database))
     await db.initialize()
     lock_key = uuid4().int & 0x7FFFFFFF
     params = {"namespace": 1956, "key": lock_key}

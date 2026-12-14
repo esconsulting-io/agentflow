@@ -641,6 +641,7 @@ async def test_agent_lookup_failures_stay_registry_unavailable(
 
     catalog_db = SimpleNamespace(async_session_factory=lease, get_agent=get_agent)
     monkeypatch.setattr(catalog_service, "get_database", AsyncMock(return_value=catalog_db))
+    monkeypatch.setattr(catalog_service, "AgentDefinitionStore", lambda db: db)
     monkeypatch.setattr(
         attachments_endpoints, "get_active_agent_catalog_entry", catalog_service.get_active_agent_catalog_entry
     )

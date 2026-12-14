@@ -12,6 +12,7 @@ from typing import Any
 import redis.exceptions
 
 from config.settings import settings
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.citations.egress import expand_citation_arguments, expand_visible_citation_parts
 from framework.context.tool_context import (
     build_internal_proxy_principal,
@@ -517,7 +518,7 @@ async def _read_generation(run: "_MaintenanceRun") -> int:
 
 async def _resolve_agent_label(db: Any, agent_id: str) -> str:
     """Return the agent's name for the review prompt, or its id when no agent row matches."""
-    agent = await db.get_agent(agent_id)
+    agent = await AgentDefinitionStore(db).get_agent(agent_id)
     return agent.name if agent is not None else agent_id
 
 

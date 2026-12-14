@@ -42,6 +42,7 @@ from framework.batch import job_store
 from framework.batch.goal_timer_jobs import GOAL_TIMER_OPERATION, goal_timer_job_id
 from framework.batch.job_store import get_status
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.database.connection import get_database
 from framework.goals import feature_policy
 from framework.job_control.job_metadata import parse_metadata_dict
@@ -126,7 +127,7 @@ async def test_internal_eval_goal_turn_persists_real_wait_and_runs_continuation_
     register_runtime_catalog_modules()
     db = await get_database()
     await bootstrap_tenant(db)
-    agent = await db.get_agent_by_name("MainAgent")
+    agent = await AgentDefinitionStore(db).get_agent_by_name("MainAgent")
     assert agent is not None
     monkeypatch.setattr(conversations, "get_active_agent_catalog_entry", AsyncMock(return_value=agent))
 
@@ -303,7 +304,7 @@ async def test_internal_eval_goal_turn_creates_review_artifact_before_arming_wai
     register_runtime_catalog_modules()
     db = await get_database()
     await bootstrap_tenant(db)
-    agent = await db.get_agent_by_name("MainAgent")
+    agent = await AgentDefinitionStore(db).get_agent_by_name("MainAgent")
     assert agent is not None
     monkeypatch.setattr(conversations, "get_active_agent_catalog_entry", AsyncMock(return_value=agent))
 

@@ -13,7 +13,7 @@ from framework.database.response_write_fences import (
 )
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLDatabase
+    from framework.database.postgresql import PostgreSQLSessionPool
 
 
 def _bound_root_turn_generation(conversation_id: str) -> int | None:
@@ -24,7 +24,7 @@ def _bound_root_turn_generation(conversation_id: str) -> int | None:
     return lease.authority.generation
 
 
-def conversation_run_store(db: PostgreSQLDatabase) -> ConversationRunStore:
+def conversation_run_store(db: PostgreSQLSessionPool) -> ConversationRunStore:
     return ConversationRunStore(
         db=db,
         fence_admission=fence_run_admission_in_session,

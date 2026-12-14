@@ -32,6 +32,7 @@ from framework.artifacts.html_safety import (
 )
 from framework.artifacts.specs import ArtifactContentValidationError
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.context.tool_context import clear_context
 from framework.conversation_part_store import ConversationPartStore
 from framework.database.base import ConversationPartData
@@ -159,7 +160,7 @@ async def canvas_tenant() -> AsyncIterator[str]:
 async def canvas_conversation(canvas_tenant: str) -> AsyncIterator[tuple[str, str]]:
     """A real owned conversation; its attribution part is written by the actual consuming root."""
     async with tenant_context(canvas_tenant):
-        agent = await (await get_database()).get_agent_by_name("MainAgent")
+        agent = await AgentDefinitionStore(await get_database()).get_agent_by_name("MainAgent")
         assert agent is not None
         conv = await ConversationService.create_conversation(
             title="html canvas integration", owner_user_id=_OWNER, agent_id=agent.id

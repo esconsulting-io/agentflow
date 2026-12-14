@@ -10,7 +10,7 @@ from framework.database.base import (
     DatabaseConfig,
 )
 from framework.database.conversation_recovery import ConversationStreamStore
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.execution_contract import EXECUTION_REQUEST_PART_TYPES, PENDING_EXECUTION_STATUSES
 
 
@@ -59,8 +59,8 @@ class _SessionFactory:
         return self.session
 
 
-def _db_with_session(session: _Session) -> PostgreSQLDatabase:
-    db = PostgreSQLDatabase(DatabaseConfig(database_type="postgresql", connection_string="postgresql://test"))
+def _db_with_session(session: _Session) -> PostgreSQLSessionPool:
+    db = PostgreSQLSessionPool(DatabaseConfig(database_type="postgresql", connection_string="postgresql://test"))
     db._async_session_factory = _SessionFactory(session)  # type: ignore[assignment]
     return db
 

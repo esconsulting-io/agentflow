@@ -106,8 +106,11 @@ INVALID_FILTERS = [
 
 
 @pytest.mark.parametrize(("invalid", "filter_status"), INVALID_FILTERS)
-async def test_unknown_agent_filter_is_reported_before_other_filter_errors(agent_row, invalid, filter_status) -> None:
+async def test_unknown_agent_filter_is_reported_before_other_filter_errors(
+    agent_row, invalid, filter_status, monkeypatch
+) -> None:
     """A request that is invalid twice keeps answering 404 for its unknown agent."""
+    monkeypatch.setattr("framework.agents.catalog.AgentDefinitionStore", lambda db: db)
     with pytest.raises(HTTPException) as raised:
         await conversations_endpoint.list_all_conversations(**{**LIST_ALL, **invalid})
     assert raised.value.status_code == 404
@@ -129,7 +132,8 @@ async def test_unknown_agent_filter_is_reported_before_other_filter_errors(agent
     assert raised.value.status_code == filter_status
 
 
-async def test_valid_agent_filtered_read_validates_the_agent_once_on_the_read_lease(agent_row) -> None:
+async def test_valid_agent_filtered_read_validates_the_agent_once_on_the_read_lease(agent_row, monkeypatch) -> None:
+    monkeypatch.setattr("framework.agents.catalog.AgentDefinitionStore", lambda db: db)
     agent_row.get_agent.return_value = AgentConfig(
         id=AGENT_ID, name="Custom Helper", description="d", is_system_agent=False
     )

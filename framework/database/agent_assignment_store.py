@@ -19,7 +19,7 @@ from framework.utils.db_session import session_scope
 from framework.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLDatabase
+    from framework.database.postgresql import PostgreSQLSessionPool
 
 # Instance rows always join their catalog row (alias g) for the slug; the instance (alias a) holds only the
 # editable settings plus identity and audit columns.
@@ -92,7 +92,7 @@ class GuardrailInstanceRow(_GuardrailSettingsRow):
 
 @dataclass(frozen=True, slots=True)
 class AgentAssignmentStore:
-    db: PostgreSQLDatabase
+    db: PostgreSQLSessionPool
 
     async def get_agent_tool_configs(
         self, agent_id: str, *, session: AsyncSession | None = None

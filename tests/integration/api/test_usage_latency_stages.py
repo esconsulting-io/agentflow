@@ -151,9 +151,9 @@ async def test_latency_stage_polls_share_metrics_gate_and_return_connections_aft
     import asyncio
 
     from framework.database.base import DatabaseConfig
-    from framework.database.postgresql import PostgreSQLDatabase
+    from framework.database.postgresql import PostgreSQLSessionPool
 
-    db = PostgreSQLDatabase(DatabaseConfig(database_type="postgresql", connection_string=os.environ["DATABASE_URL"]))
+    db = PostgreSQLSessionPool(DatabaseConfig(database_type="postgresql", connection_string=os.environ["DATABASE_URL"]))
     await db.initialize()
     assert db.engine is not None
 
@@ -261,9 +261,9 @@ async def test_latency_stages_deadline_cancels_real_postgres_lock_wait_and_retur
     import asyncio
 
     from framework.database.base import DatabaseConfig
-    from framework.database.postgresql import PostgreSQLDatabase
+    from framework.database.postgresql import PostgreSQLSessionPool
 
-    db = PostgreSQLDatabase(
+    db = PostgreSQLSessionPool(
         DatabaseConfig(
             database_type="postgresql", connection_string=os.environ["DATABASE_URL"], pool_size=2, max_overflow=0
         )
@@ -302,9 +302,9 @@ async def test_shared_latency_stage_read_caller_cancellation_drains_only_the_las
     import asyncio
 
     from framework.database.base import DatabaseConfig
-    from framework.database.postgresql import PostgreSQLDatabase
+    from framework.database.postgresql import PostgreSQLSessionPool
 
-    db = PostgreSQLDatabase(
+    db = PostgreSQLSessionPool(
         DatabaseConfig(
             database_type="postgresql", connection_string=os.environ["DATABASE_URL"], pool_size=2, max_overflow=0
         )

@@ -10,7 +10,7 @@ from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database import conversation_run_store
+from framework.database import conversation_part_queries, conversation_run_store
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR,
@@ -27,7 +27,7 @@ from framework.execution_contract import EXECUTION_REQUEST_PART_TYPES, PENDING_E
 from framework.utils.db_session import session_scope
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLDatabase
+    from framework.database.postgresql import PostgreSQLSessionPool
 
 # Committed root-wake intents not yet run: they keep a conversation stream live
 # between a child's completion or message and its parent's turn.
@@ -90,7 +90,7 @@ class ConversationRecoverySource:
 
 
 async def get_conversation_recovery_source(
-    db: "PostgreSQLDatabase", conversation_id: str, previous: ConversationRecoverySource | None = None
+    db: "PostgreSQLSessionPool", conversation_id: str, previous: ConversationRecoverySource | None = None
 ) -> ConversationRecoverySource:
     """Read changed bodies and deletion identities in one repeatable-read snapshot.
 
@@ -212,7 +212,9 @@ async def get_conversation_recovery_source(
         changed_parts.update(changed_traces)
         previous_hydrated = {part.id: part for part in previous.hydrated_parts} if previous is not None else {}
         hydrate = [part for key, part in next_parts.items() if previous is None or key in changed_parts]
-        refreshed = {part.id: part for part in await db._hydrate_trace_phase_payloads(session, hydrate)}
+        refreshed = {
+            part.id: part for part in await conversation_part_queries.hydrate_trace_phase_payloads(session, hydrate)
+        }
         hydrated_parts = [
             refreshed[part.id] if part.id in refreshed else previous_hydrated[part.id]
             for part in sorted(next_parts.values(), key=lambda part: (part.seq, part.started_at, part.id))
@@ -257,7 +259,7 @@ class ConversationChangeToken(TypedDict):
 
 @dataclass(frozen=True, slots=True)
 class ConversationStreamStore:
-    db: "PostgreSQLDatabase"
+    db: "PostgreSQLSessionPool"
 
     async def get_conversation_parts_stats(
         self, conversation_id: str, *, session: AsyncSession | None = None

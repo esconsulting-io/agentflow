@@ -81,6 +81,7 @@ from framework.catalog.agent_catalog_access import (
     AgentNotConfigurable,
     AgentResourceNotVisible,
 )
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.database.agent_definition_history import AgentDefinitionRevisionConflict
 from framework.database.connection import get_database
 from framework.database.errors import AgentsNotFoundError
@@ -995,7 +996,7 @@ async def _sub_agent_summary(child_id: str, current_user: AuthenticatedPrincipal
 async def _assign_sub_agent(agent: Any, sub_agent_id: str, current_user: AuthenticatedPrincipal) -> AgentSummary:
     child = await load_assignment_agent(sub_agent_id, current_user)
     db = await get_database()
-    child_config = await db.get_agent(sub_agent_id)
+    child_config = await AgentDefinitionStore(db).get_agent(sub_agent_id)
     if child_config is None or not child_config.is_active:
         raise _not_found(sub_agent_id)
     if not child_config.available:

@@ -51,6 +51,7 @@ from framework.budget.providers import tenant_budget_context
 from framework.budget.run_budget import RunCounter, RunRedisCounter
 from framework.budget.user_redis import UserCounter, UserRedisCounter
 from framework.cancellation import OperationCancelled, await_with_cancellation
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.context.tool_context import current_auth_principal, get_tenant_id
 from framework.context.usage import LLMUsageContext
 from framework.database.base import CONVERSATION_ORIGIN_TYPES
@@ -74,7 +75,7 @@ from framework.database.migration_models import (
     EvaluationRun,
     ExecutionMetric,
 )
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.evals import run_job
 from framework.evals.context import EvalChatContext
@@ -1218,7 +1219,7 @@ async def test_ledger_conversation_lookups_have_planner_statistics_on_the_indexe
     """Fails when the ledger's conversation key has no planner statistics, or they cover another expression than its
     index: the partial index keeps none of its own, so every evaluation measures query is then estimated from
     defaults and scans the tenant's whole ledger."""
-    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+    database = PostgreSQLSessionPool(parse_database_url(os.environ["DATABASE_URL"]))
     await database.initialize()
     try:
         async with database.async_session_factory() as session:
@@ -2135,10 +2136,10 @@ async def test_concurrent_runs_for_two_tenants_progress_together_within_the_fan_
     reach exactly its configured bound, both jobs must be in flight at once, and
     every durable item, attempt and job must finish.
     """
-    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+    database = PostgreSQLSessionPool(parse_database_url(os.environ["DATABASE_URL"]))
     await database.initialize()
 
-    async def get_test_database() -> PostgreSQLDatabase:
+    async def get_test_database() -> PostgreSQLSessionPool:
         return database
 
     monkeypatch.setattr(evaluation_run_service, "get_database", get_test_database)
@@ -2308,10 +2309,10 @@ async def test_slow_attempt_does_not_idle_the_other_slots_and_each_item_saves_as
     The worker is then killed with the first and fourth in flight: exactly the two finished items stay saved.
     Each judge must see its candidate completed when it is dispatched.
     """
-    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+    database = PostgreSQLSessionPool(parse_database_url(os.environ["DATABASE_URL"]))
     await database.initialize()
 
-    async def get_test_database() -> PostgreSQLDatabase:
+    async def get_test_database() -> PostgreSQLSessionPool:
         return database
 
     monkeypatch.setattr(evaluation_run_service, "get_database", get_test_database)
@@ -3582,7 +3583,7 @@ async def test_evaluations_are_shared_by_every_user_of_the_tenant(
     register_runtime_catalog_modules()
     db = await get_database()
     await bootstrap_tenant(db)
-    agent = await db.get_agent_by_name("MainAgent")
+    agent = await AgentDefinitionStore(db).get_agent_by_name("MainAgent")
     assert agent is not None
     monkeypatch.setenv("AGENTFLOW_WEB_BASE_URL", "https://app.agentflow.test")
     llm = _SharingScriptedLLM()
@@ -4017,7 +4018,7 @@ async def test_cancelled_run_stops_dispatch_keeps_results_and_survives_worker_re
     register_runtime_catalog_modules()
     database = await get_database()
     await bootstrap_tenant(database)
-    agent = await database.get_agent_by_name("MainAgent")
+    agent = await AgentDefinitionStore(database).get_agent_by_name("MainAgent")
     assert agent is not None
     monkeypatch.setattr(evals_endpoint, "EVALUATION_CANDIDATE_CONCURRENCY_LIMIT", 2)
     monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)
@@ -4443,7 +4444,7 @@ async def test_run_detail_reports_each_attempts_own_cost_time_tokens_and_tool_ca
     register_runtime_catalog_modules()
     database = await get_database()
     await bootstrap_tenant(database)
-    agent = await database.get_agent_by_name("MainAgent")
+    agent = await AgentDefinitionStore(database).get_agent_by_name("MainAgent")
     assert agent is not None
     monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)
     # Usage rows land when the outbox is drained below, not from a background task racing the reads.

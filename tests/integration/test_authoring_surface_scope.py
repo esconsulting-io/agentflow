@@ -10,6 +10,7 @@ from sqlalchemy import text
 
 from framework.agents.agent_factory import AgentFactory
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.context.tool_context import (
     get_runtime_resources,
     set_auth_principal,
@@ -38,8 +39,8 @@ ARTIFACTS = {pair[1] for pair in AUTHORING.values()}
 async def test_authoring_catalog_is_owned_by_the_child_not_navigation(processing_tenant):
     db = await get_database()
     await bootstrap_tenant(db)
-    main = await db.get_agent_by_name("MainAgent")
-    author = await db.get_agent_by_name("ResourceAuthorAgent")
+    main = await AgentDefinitionStore(db).get_agent_by_name("MainAgent")
+    author = await AgentDefinitionStore(db).get_agent_by_name("ResourceAuthorAgent")
     principal = authenticated_principal_fixture(
         user_id="auth0|author", tenant_name=processing_tenant, token_scopes=("agentflow:admin",)
     )
@@ -67,7 +68,7 @@ async def test_authoring_catalog_is_owned_by_the_child_not_navigation(processing
 async def test_explicit_same_value_selection_and_upsert_remain_user_owned_after_bootstrap(processing_tenant):
     db = await get_database()
     await bootstrap_tenant(db)
-    main = await db.get_agent_by_name("MainAgent")
+    main = await AgentDefinitionStore(db).get_agent_by_name("MainAgent")
     chosen = skill_id_for("skill-authoring")
     async with db.async_session_factory() as session:
         assert (
@@ -153,7 +154,7 @@ async def test_populated_author_cutover_preserves_user_grants_and_old_history(
 
     db = await get_database()
     await bootstrap_tenant(db)
-    main = await db.get_agent_by_name("MainAgent")
+    main = await AgentDefinitionStore(db).get_agent_by_name("MainAgent")
     legacy_id = "5b1f3a7c-9d2e-4e62-9a31-7f7b9d4a1c20"
     async with db.async_session_factory() as session, session.begin():
         session.add(Agent(id=legacy_id, name="ArtifactAuthorAgent", is_system_agent=True))

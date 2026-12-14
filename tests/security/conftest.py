@@ -76,7 +76,7 @@ async def _drop_tenant_engine_cache(tenants: list[str]) -> None:
     for name in tenants:
         entry = _tenant_database_registry.detach_for_testing(name)
         if entry is not None:
-            # ``PostgreSQLDatabase.close()`` disposes the engine + clears
+            # ``PostgreSQLSessionPool.close()`` disposes the engine + clears
             # the session factory; that's exactly what we need here.
             with contextlib.suppress(Exception):
                 await entry.close()
@@ -185,7 +185,7 @@ async def _drop_engine_cache_between_tests(isolated_tenants: tuple[str, str]) ->
 
     Works in tandem with ``_force_null_pool_for_security_tests``: NullPool
     guarantees no connection is cached across event loops, but the
-    tenant database registry still caches the ``PostgreSQLDatabase``
+    tenant database registry still caches the ``PostgreSQLSessionPool``
     wrapper itself. Dropping that between tests ensures each test rebuilds
     a fresh interface on its own loop — avoids any stale state bleeding
     from test N into test N+1.

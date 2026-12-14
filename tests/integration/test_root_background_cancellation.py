@@ -362,7 +362,7 @@ async def test_completed_root_with_only_settled_history_conflicts_without_a_stop
 
 async def test_retained_stop_retry_keeps_its_original_intent_cutoff(completion_intent, monkeypatch):
     """A linked retry re-signals work settled after its first intent, while older history stays untouched."""
-    from framework.batch import processor
+    from framework.workers import agent_jobs as processor
 
     state = completion_intent
     run_id = await root_run(state, status="completed")

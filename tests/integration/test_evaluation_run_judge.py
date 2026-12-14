@@ -17,6 +17,7 @@ from framework.agent_catalog import shared_registry
 from framework.batch.job_store import get_status
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.budget.providers import tenant_budget_context
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.database.connection import get_database, set_current_tenant
 from framework.database.migration_models import Conversation
 from framework.evals.judge_contract import JUDGE_SERIALIZATION_VERSION, EvaluationJudgeContract
@@ -73,14 +74,14 @@ async def test_run_judge_dispatches_every_judge_attempt_and_rerun_and_is_reporte
     monkeypatch.setattr(shared_registry.agent_registry_slot, "value", registry)
     await registry.ensure_tenant_ready()
     db = await get_database()
-    judge_agent = await db.get_agent_by_name("EvaluationJudgeAgent")
+    judge_agent = await AgentDefinitionStore(db).get_agent_by_name("EvaluationJudgeAgent")
     assert judge_agent is not None
     original_judge_config = dict(judge_agent.llm_config)
     await AgentCatalogStore(db).update_agent(
         judge_agent.id,
         {"llm_config": {"model": "openai/gpt-5.4-mini", "reasoning": {"mode": "effort", "effort": "low"}}},
     )
-    agent = await db.get_agent_by_name("MainAgent")
+    agent = await AgentDefinitionStore(db).get_agent_by_name("MainAgent")
     assert agent is not None
     llm = _JudgeWireLLM()
     ServiceRegistry.register("llm_service", llm)

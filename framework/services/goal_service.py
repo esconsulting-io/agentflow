@@ -2227,7 +2227,6 @@ class GoalService:
         else:
             part_id = goal_transition_part_id(goal.id, event_sequence)
             await write_system_event_in_session(
-                await get_database(),
                 session,
                 conversation_id=goal.conversation_id,
                 part_id=part_id,

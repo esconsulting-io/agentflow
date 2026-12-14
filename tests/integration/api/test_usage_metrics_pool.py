@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 import app.endpoints.usage as usage_endpoint
 from framework.database.base import DatabaseConfig
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
 
 
@@ -21,7 +21,7 @@ from framework.database.tenant_registry import TenantDatabaseRegistry, TenantDat
 async def test_stopped_usage_batch_cancels_postgres_waits_and_returns_pool_connections(
     requires_database: str, monkeypatch: pytest.MonkeyPatch, stop: str
 ) -> None:
-    db = PostgreSQLDatabase(
+    db = PostgreSQLSessionPool(
         DatabaseConfig(
             database_type="postgresql",
             connection_string=requires_database,
@@ -96,8 +96,8 @@ def _tenant_registry(
     monkeypatch.setenv("DB_MAX_OVERFLOW", "10")
     checkouts: list[int] = []
 
-    def create_database(_tenant_name: str) -> PostgreSQLDatabase:
-        return PostgreSQLDatabase(
+    def create_database(_tenant_name: str) -> PostgreSQLSessionPool:
+        return PostgreSQLSessionPool(
             DatabaseConfig(database_type="postgresql", connection_string=database_url, pool_size=5, max_overflow=10)
         )
 
@@ -114,7 +114,7 @@ def _tenant_registry(
     return registry, checkouts
 
 
-def _count_statements_per_checkout(db: PostgreSQLDatabase, checkouts: list[int]) -> None:
+def _count_statements_per_checkout(db: PostgreSQLSessionPool, checkouts: list[int]) -> None:
     assert db.engine is not None
 
     def checkout(_conn: object, record: object, _proxy: object) -> None:
@@ -133,7 +133,7 @@ async def test_usage_report_holds_a_managed_lease_for_one_query_and_a_pool_sessi
     requires_database: str, monkeypatch: pytest.MonkeyPatch, managed: bool
 ) -> None:
     registry, checkouts = _tenant_registry(requires_database, monkeypatch, managed=managed)
-    db = cast(PostgreSQLDatabase, await registry.get_or_create("usage-leases"))
+    db = cast(PostgreSQLSessionPool, await registry.get_or_create("usage-leases"))
     try:
         _count_statements_per_checkout(db, checkouts)
         rows = await usage_endpoint._execute_usage_metric_query_batch(

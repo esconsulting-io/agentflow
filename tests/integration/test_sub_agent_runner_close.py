@@ -23,6 +23,7 @@ from app.endpoints.shared import BaseAgentRequest
 from framework.agent_catalog import shared_registry
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.database.connection import get_database
 from framework.services.conversation_service import ConversationService
 from framework.utils.service_registry import ServiceRegistry
@@ -89,7 +90,7 @@ async def test_a_delegated_turn_closes_the_sub_agent_runner_without_a_cross_cont
         register_runtime_catalog_modules()
         db = await get_database()
         await bootstrap_tenant(db)
-        agent = await db.get_agent_by_name("MainAgent")
+        agent = await AgentDefinitionStore(db).get_agent_by_name("MainAgent")
         assert agent is not None
         monkeypatch.setattr(shared_registry.agent_registry_slot, "value", DatabaseBackedRegistry(cache_enabled=False))
         llm = _DelegateOnceLLM()

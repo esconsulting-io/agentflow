@@ -22,6 +22,7 @@ from sqlalchemy import (
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.database import row_mapping
 from framework.database.base import (
     ATTENTION_REMINDERS_METADATA_KEY,
     CONVERSATION_ATTENTION_PRIORITIES,
@@ -42,12 +43,12 @@ from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLDatabase
+    from framework.database.postgresql import PostgreSQLSessionPool
 
 
 @dataclass(frozen=True, slots=True)
 class ConversationMarkerStore:
-    db: PostgreSQLDatabase
+    db: PostgreSQLSessionPool
 
     # Conversation marker operations
     async def create_conversation_marker(
@@ -73,7 +74,7 @@ class ConversationMarkerStore:
                 await scoped.flush()
             if session is None:
                 await notify_conversation_stream_changed(marker.conversation_id)
-            return self.db._conversation_marker_to_data(db_marker)
+            return row_mapping.conversation_marker_to_data(db_marker)
         except SQLAlchemyError as e:
             e.add_note(f"Failed to create conversation marker {marker.id}")
             raise
@@ -85,7 +86,7 @@ class ConversationMarkerStore:
         try:
             async with session_scope(self.db, session) as scoped:
                 db_marker = await scoped.get(ConversationMarker, marker_id)
-                return self.db._conversation_marker_to_data(db_marker) if db_marker else None
+                return row_mapping.conversation_marker_to_data(db_marker) if db_marker else None
         except SQLAlchemyError as e:
             e.add_note(f"Failed to get conversation marker {marker_id}")
             raise
@@ -106,14 +107,14 @@ class ConversationMarkerStore:
 
                 if "value" in updates and not isinstance(updates["value"], dict):
                     raise ValueError("Conversation marker value must be a JSON object")
-                self.db._apply_updates(db_marker, updates)
+                row_mapping.apply_updates(db_marker, updates)
                 db_marker.updated_at = utc_now_aware()
                 if typing_cast(str, db_marker.state) == "resolved" and db_marker.resolved_at is None:
                     db_marker.resolved_at = db_marker.updated_at
                 await scoped.flush()
             if session is None:
                 await notify_conversation_stream_changed(db_marker.conversation_id)
-            return self.db._conversation_marker_to_data(db_marker)
+            return row_mapping.conversation_marker_to_data(db_marker)
         except SQLAlchemyError as e:
             e.add_note(f"Failed to update conversation marker {marker_id}")
             raise
@@ -148,7 +149,7 @@ class ConversationMarkerStore:
             await self._clear_goal_attention_reminders_in_session(scoped, [marker])
         if session is None:
             await notify_conversation_stream_changed(marker.conversation_id)
-        return self.db._conversation_marker_to_data(marker)
+        return row_mapping.conversation_marker_to_data(marker)
 
     async def resolve_conversation_attention_markers(
         self,
@@ -197,7 +198,7 @@ class ConversationMarkerStore:
             await self._clear_goal_attention_reminders_in_session(scoped, markers)
         if session is None:
             await notify_conversation_stream_changed(conversation_id)
-        return [self.db._conversation_marker_to_data(marker) for marker in markers]
+        return [row_mapping.conversation_marker_to_data(marker) for marker in markers]
 
     @staticmethod
     async def _clear_goal_attention_reminders_in_session(
@@ -314,7 +315,7 @@ class ConversationMarkerStore:
                     after=after,
                 )
                 result = await scoped.execute(with_legacy_offset(stmt, legacy_offset))
-                return [self.db._conversation_marker_to_data(marker) for marker in result.scalars().all()]
+                return [row_mapping.conversation_marker_to_data(marker) for marker in result.scalars().all()]
         except SQLAlchemyError as e:
             e.add_note(f"Failed to list conversation markers for {conversation_id}")
             raise
@@ -371,7 +372,7 @@ class ConversationMarkerStore:
                         .order_by(ConversationMarker.conversation_id, desc(ConversationMarker.updated_at))
                     )
                 result = await scoped.execute(stmt)
-                return [self.db._conversation_marker_to_data(marker) for marker in result.scalars().all()]
+                return [row_mapping.conversation_marker_to_data(marker) for marker in result.scalars().all()]
         except SQLAlchemyError as e:
             e.add_note(f"Failed to list conversation markers for {len(conversation_scope)} conversations")
             raise

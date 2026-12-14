@@ -25,7 +25,6 @@ from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.batch.job_store import get_job, parse_job_metadata
-from framework.batch.processor import process_sub_agent_job
 from framework.context.tool_context import (
     build_internal_proxy_principal,
     clear_context,
@@ -46,6 +45,7 @@ from framework.services.response_write_fences import bind_response_root, standal
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.principal_ref import canonical_principal_id
+from framework.workers.background_execution import process_sub_agent_job
 from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.utils.agent_dispatch import execute_agent_sub_agent
 

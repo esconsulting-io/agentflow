@@ -10,7 +10,7 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import settings as config_settings
-from framework.batch.processor import process_async_job
+from framework.batch.dispatch import process_async_job
 from framework.batch.subtree_cancellation import (
     ConversationRunCancellationSource,
     RootCancellationScope,

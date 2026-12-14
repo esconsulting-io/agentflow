@@ -26,6 +26,7 @@ from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.tool_executor import ToolExecutor
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.context.message_roles import MessageRole
 from framework.context.tool_context import clear_context
 from framework.database.connection import _tenant_database_registry, get_database, tenant_context
@@ -87,7 +88,7 @@ async def delete_wiki_tenant() -> AsyncIterator[Tenant]:
         async with tenant_context(name):
             db = await get_database()
             await bootstrap_tenant(db)
-            main_agent = await db.get_agent_by_name("MainAgent")
+            main_agent = await AgentDefinitionStore(db).get_agent_by_name("MainAgent")
             assert main_agent is not None
             set_full_context_fixture(bearer_token=None, tenant_id=name, user_id=user_id, agent_id=main_agent.id)
             conversation = await ConversationService.create_conversation(

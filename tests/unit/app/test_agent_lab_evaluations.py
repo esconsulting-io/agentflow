@@ -568,6 +568,7 @@ async def test_retained_parameters_require_the_exact_saved_schema_and_provider_m
 async def test_comparison_endpoint_queues_frozen_questions_and_exact_judge_and_proposal(
     monkeypatch, scope, count, fresh, positions
 ):
+    monkeypatch.setattr("app.candidate_config.AgentDefinitionStore", lambda db: db)
     from starlette.requests import Request
 
     from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -777,6 +778,7 @@ async def test_comparison_endpoint_queues_frozen_questions_and_exact_judge_and_p
     ],
 )
 async def test_promotion_creates_the_validated_agent_or_returns_an_actionable_conflict(monkeypatch, creation_error):
+    monkeypatch.setattr("app.agent_lab_promotion.AgentDefinitionStore", lambda db: db)
     from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
     lab = improvements.lab

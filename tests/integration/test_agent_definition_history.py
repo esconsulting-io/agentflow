@@ -19,6 +19,7 @@ from config.agent_identity import MAIN_AGENT_NAME
 from framework.agent_catalog.shared_registry import set_agent_registry
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.database.agent_definition_history import AGENT_PRESENTATION_FIELDS
 from framework.database.connection import get_database
 from framework.database.migration_models import AdminAuditEvent, AgentDefinitionVersion
@@ -119,7 +120,7 @@ async def test_agent_restore_replaces_settings_but_preserves_live_policy_and_pro
             )
         ).all()
     before_prompt = await PromptStore(db).get_prompt_config(created["id"], None)
-    before = await db.get_agent(created["id"])
+    before = await AgentDefinitionStore(db).get_agent(created["id"])
     changed = await client.patch(
         path,
         json={
@@ -171,7 +172,7 @@ async def test_agent_restore_replaces_settings_but_preserves_live_policy_and_pro
         final["llm_config"],
         final["available"],
     ) == (3, "Original guidance", created["icon"], None, {}, False)
-    current = await db.get_agent(created["id"])
+    current = await AgentDefinitionStore(db).get_agent(created["id"])
     assert {key: value for key, value in current.metadata.items() if key not in AGENT_PRESENTATION_FIELDS} == {
         key: value for key, value in before.metadata.items() if key not in AGENT_PRESENTATION_FIELDS
     }
@@ -222,7 +223,7 @@ async def test_agent_source_history_and_audit_rollback_together_and_concurrent_r
             await client.patch(path, json={"expected_revision": 1, "description": "Must roll back"})
     finally:
         event.remove(db.engine.sync_engine, "before_cursor_execute", reject_audit)
-    assert (await db.get_agent(created["id"])).revision == 1
+    assert (await AgentDefinitionStore(db).get_agent(created["id"])).revision == 1
     async with db.async_session_factory() as session:
         assert (
             await session.scalars(
@@ -236,7 +237,7 @@ async def test_agent_source_history_and_audit_rollback_together_and_concurrent_r
     assert sorted(r.status_code for r in result) == [200, 409]
     loser = next(r for r in result if r.status_code == 409)
     assert loser.json()["details"]["current_revision"] == 3
-    assert (await db.get_agent(created["id"])).revision == 3
+    assert (await AgentDefinitionStore(db).get_agent(created["id"])).revision == 3
 
 
 async def test_programmatic_agent_edits_and_idempotent_upserts_retain_exact_prior_settings(history_api):
@@ -245,15 +246,15 @@ async def test_programmatic_agent_edits_and_idempotent_upserts_retain_exact_prio
     db = await get_database()
     updated = await AgentCatalogStore(db).update_agent(created["id"], {"description": "Programmatic"})
     assert updated.revision == 2
-    same = await db.upsert_agent({"agent_id": created["id"], "description": "Programmatic"})
+    same = await AgentDefinitionStore(db).upsert_agent({"agent_id": created["id"], "description": "Programmatic"})
     assert same.revision == 2
-    changed = await db.upsert_agent({"agent_id": created["id"], "description": "Replacement"})
+    changed = await AgentDefinitionStore(db).upsert_agent({"agent_id": created["id"], "description": "Replacement"})
     assert changed.revision == 3
     with pytest.raises(ValueError, match="revision is server-managed"):
         await AgentCatalogStore(db).update_agent(created["id"], {"revision": 99})
     with pytest.raises(ValueError, match="revision is server-managed"):
-        await db.upsert_agent({"agent_id": created["id"], "revision": 99})
-    assert (await db.get_agent(created["id"])).revision == 3
+        await AgentDefinitionStore(db).upsert_agent({"agent_id": created["id"], "revision": 99})
+    assert (await AgentDefinitionStore(db).get_agent(created["id"])).revision == 3
     async with db.async_session_factory() as session:
         rows = (
             await session.scalars(
@@ -346,7 +347,7 @@ async def test_agent_restore_cannot_reenable_a_model_removed_from_current_worksp
     get_tenant_llm_service()._invalidate_tenant_caches(owner.tenant_name)
     rejected = await client.post(path + "/versions/2/restore", json={"expected_revision": 3})
     assert (rejected.status_code, rejected.json()["code"]) == (422, "agent_invalid"), rejected.text
-    current = await db.get_agent(created["id"])
+    current = await AgentDefinitionStore(db).get_agent(created["id"])
     assert (current.revision, current.llm_config["model"]) == (3, retained)
     async with db.async_session_factory() as session:
         assert (
@@ -438,7 +439,7 @@ async def test_agent_create_delete_audit_commits_with_source_history_and_origin(
     response = await client.post("/api/v1/agents", json=payload)
     assert response.status_code == 201, response.text
     id = response.json()["id"]
-    stored = await db.get_agent(id)
+    stored = await AgentDefinitionStore(db).get_agent(id)
     digest = hashlib.sha256(
         json.dumps(stored.model_dump(mode="json"), sort_keys=True, separators=(",", ":"), default=str).encode()
     ).hexdigest()
@@ -476,7 +477,7 @@ async def test_agent_create_delete_audit_commits_with_source_history_and_origin(
     path = "/api/v1/agents/" + id
     changed = await client.patch(path, json={"description": "Private changed guidance", "expected_revision": 1})
     assert changed.status_code == 200 and changed.json()["revision"] == 2
-    current = await db.get_agent(id)
+    current = await AgentDefinitionStore(db).get_agent(id)
     foreign = owner.model_copy(update={"tenant_name": "different-tenant"})
     for operation in (
         lambda: AgentConfigurationService.update_agent(id, {"description": "Must not apply"}, audit_principal=foreign),
@@ -578,7 +579,7 @@ async def test_identity_scoped_alias_and_combined_settings_save_share_audit_tran
             )
     finally:
         event.remove(db.engine.sync_engine, "before_cursor_execute", reject_identity_audit)
-    assert (await db.get_agent(id)).description == "Original guidance"
+    assert (await AgentDefinitionStore(db).get_agent(id)).description == "Original guidance"
     async with db.async_session_factory() as session:
         assert (
             await session.scalar(select(AgentDefinitionVersion.revision).where(AgentDefinitionVersion.agent_id == id))

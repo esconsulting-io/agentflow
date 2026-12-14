@@ -13,7 +13,6 @@ from unittest.mock import Mock
 import pytest
 
 from framework.bootstrap.tenant_bootstrap import _report_reserved_attribution_name_collisions
-from framework.database._agent_catalog_mixin import _AgentCatalogMixin
 from framework.database.migration_models import Agent
 from framework.models.agent_models import AgentConfig
 from framework.observability.usage_context import (
@@ -74,7 +73,7 @@ class _RecordingTransaction:
         return False
 
 
-class _Catalog(_AgentCatalogMixin):
+class _Catalog:
     def __init__(self, existing: Agent | None = None) -> None:
         self.session = _RecordingSession(existing)
 

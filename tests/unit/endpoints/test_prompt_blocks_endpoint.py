@@ -699,7 +699,9 @@ async def test_revert_prompt_block_override_rejects_non_object_snapshot(fake_db)
     assert exc.value.code == "prompt_block_snapshot_missing"
 
 
-async def test_preview_dynamic_prompt_block_uses_override_without_treating_it_as_static(fake_db):
+async def test_preview_dynamic_prompt_block_uses_override_without_treating_it_as_static(fake_db, monkeypatch):
+    monkeypatch.setattr("app.endpoints.prompt_blocks.AgentDefinitionStore", lambda db: db)
+
     @prompt_block(name="dynamic_context", agents=["MainAgent"])
     async def dynamic_context() -> str:
         return "runtime body"
@@ -723,6 +725,7 @@ async def test_preview_dynamic_prompt_block_uses_override_without_treating_it_as
 
 
 async def test_preview_static_prompt_block_does_not_expose_validation_exception(fake_db, monkeypatch):
+    monkeypatch.setattr("app.endpoints.prompt_blocks.AgentDefinitionStore", lambda db: db)
     static_block("tenant_role", "Code default role.", description="Role")
     fake_db.rows["tenant_role"] = _make_prompt_block(name="tenant_role", body="Tenant role.")
     secret = "password=caller-controlled-diagnostic"
@@ -751,7 +754,8 @@ def test_preview_prompt_block_request_rejects_whitespace_repair():
         PromptBlockPreviewRequest(agent_name=" MainAgent ")
 
 
-async def test_preview_prompt_block_rejects_unknown_agent(fake_db):
+async def test_preview_prompt_block_rejects_unknown_agent(fake_db, monkeypatch):
+    monkeypatch.setattr("app.endpoints.prompt_blocks.AgentDefinitionStore", lambda db: db)
     fake_db.missing_agent_names.add("MissingAgent")
 
     with pytest.raises(ApiError) as exc:
@@ -766,7 +770,8 @@ async def test_preview_prompt_block_rejects_unknown_agent(fake_db):
     assert exc.value.code == "agent_not_found"
 
 
-async def test_preview_dynamic_prompt_block_binds_agent_context(fake_db):
+async def test_preview_dynamic_prompt_block_binds_agent_context(fake_db, monkeypatch):
+    monkeypatch.setattr("app.endpoints.prompt_blocks.AgentDefinitionStore", lambda db: db)
     from framework.context.tool_context import clear_context
     from framework.observability.usage_context import get_agent_id, get_agent_name
 

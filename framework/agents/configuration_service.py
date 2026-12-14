@@ -24,6 +24,7 @@ from framework.catalog.agent_catalog_access import (
     require_agent_resource_visibility,
     require_configurable_agents,
 )
+from framework.catalog.agent_definition_store import AgentDefinitionStore, lock_agent_model_policy_in_session
 from framework.catalog.agent_resource_tool_requirements import (
     InvalidToolAssignmentsError,
     lock_catalog_resource_assignments,
@@ -32,7 +33,6 @@ from framework.catalog.agent_resource_tool_requirements import (
 from framework.catalog.evaluation_config_integrity import capture_configuration, require_person_editable_configuration
 from framework.catalog.guardrail_assignments import GuardrailAssignmentStore
 from framework.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
-from framework.database._agent_catalog_mixin import lock_agent_model_policy_in_session
 from framework.database._sqlstate import constraint_name
 from framework.database.agent_definition_history import (
     AGENT_NULLABLE_DEFINITION_FIELDS,
@@ -594,7 +594,11 @@ class AgentConfigurationService:
         _require_agent_audit_actor(audit_principal, user_id=user_id)
         tenant_name = require_prompt_cache_tenant_name()
         db = await get_database()
-        source_agent = await db.get_agent(clone_source_agent_id) if clone_source_agent_id is not None else None
+        source_agent = (
+            await AgentDefinitionStore(db).get_agent(clone_source_agent_id)
+            if clone_source_agent_id is not None
+            else None
+        )
         if clone_source_agent_id is not None and (source_agent is None or not source_agent.is_active):
             raise AgentConfigurationTargetMissing(f"Clone source agent '{clone_source_agent_id}' not found or inactive")
         if (clone_source_agent_id is None) != (clone_source_user_id is None):
@@ -959,7 +963,7 @@ class AgentConfigurationService:
                     .values(extra_metadata=agent_config.metadata, updated_at=agent_config.updated_at)
                 )
             if audit_principal is not None:
-                stored = await db.get_agent(agent_id, session=session)
+                stored = await AgentDefinitionStore(db).get_agent(agent_id, session=session)
                 if stored is None:
                     raise RuntimeError("Created agent unavailable before catalog audit")
                 await record_catalog_mutation(
@@ -997,7 +1001,7 @@ class AgentConfigurationService:
         """
         _require_agent_audit_actor(audit_principal)
         db = await get_database()
-        agent = await db.get_agent(agent_id)
+        agent = await AgentDefinitionStore(db).get_agent(agent_id)
         if not agent:
             return None
 
@@ -1030,7 +1034,7 @@ class AgentConfigurationService:
             if "llm_config" in updates:
                 await lock_agent_model_policy_in_session(session)
             await acquire_locks(session, [agent_lock_key(agent_id)])
-            locked = await db.get_agent(agent_id, session=session, for_update=True)
+            locked = await AgentDefinitionStore(db).get_agent(agent_id, session=session, for_update=True)
             if locked is None or not locked.is_active:
                 raise LookupError(f"Agent '{agent_id}' no longer exists")
             if locked.is_system_agent != agent.is_system_agent:
@@ -1088,7 +1092,7 @@ class AgentConfigurationService:
         db = await get_database()
         async with write_scope(db, session) as scoped:
             await AgentConfigurationService._acquire_graph_lock(scoped)
-            agent = await db.get_agent(agent_id, session=scoped, for_update=True)
+            agent = await AgentDefinitionStore(db).get_agent(agent_id, session=scoped, for_update=True)
             if agent is None or (audit_principal is not None and not agent.is_active):
                 return False
             if is_main_agent(agent) or agent.is_system_agent:
@@ -1140,7 +1144,7 @@ class AgentConfigurationService:
         async with write_scope(db, session) as scoped:
             await AgentConfigurationService._acquire_graph_lock(scoped)
             if assigned:
-                child = await db.get_agent(child_id, session=scoped)
+                child = await AgentDefinitionStore(db).get_agent(child_id, session=scoped)
                 if child is None or not child.is_active:
                     raise AgentConfigurationTargetMissing(f"Agent '{child_id}' not found")
                 if is_main_agent(child) or (child.is_system_agent and not AgentFactory.is_sub_agent(child.name)):

@@ -14,6 +14,7 @@ import pytest
 import sqlalchemy as sa
 
 from app.endpoints.conversation_principal import resolve_conversation_principal
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.services.agent_catalog_store import AgentCatalogStore
 from tests.fixtures.provider_http import block_external_provider_http  # noqa: F401
 from tests.integration.test_chat_turn_admission import OWNER, chat  # noqa: F401
@@ -134,7 +135,7 @@ async def test_nested_approval_restores_child_then_parent_after_worker_and_redis
             )
         )
     if scenario == "inherited":
-        child = await db.get_agent_by_name("DefaultSubAgent")
+        child = await AgentDefinitionStore(db).get_agent_by_name("DefaultSubAgent")
         assert child is not None
         async with get_async_session() as session, session.begin():
             await AgentCatalogStore(db).update_agent_configuration_in_session(

@@ -13,7 +13,7 @@ from framework.execution_contract import ExecutionType
 from framework.utils.db_session import session_scope, write_scope
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLDatabase
+    from framework.database.postgresql import PostgreSQLSessionPool
 
 
 def conversation_metrics_query(conversation_id: str) -> Select[tuple[ExecutionMetric]]:
@@ -49,7 +49,7 @@ def execution_metric_to_data(db_metric: ExecutionMetric) -> ExecutionMetricData:
 
 @dataclass(frozen=True, slots=True)
 class ExecutionMetricStore:
-    db: "PostgreSQLDatabase"
+    db: "PostgreSQLSessionPool"
 
     async def create_execution_metric(
         self, metric: ExecutionMetricData, *, session: AsyncSession | None = None

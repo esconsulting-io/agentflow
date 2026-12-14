@@ -14,7 +14,7 @@ import app.endpoints.usage as usage_endpoint
 from framework.billing.usage_rows import usage_rows_cte
 from framework.budget.contributions import BudgetReportingEntitlement, get_budget_reporting_entitlement_provider
 from framework.database.base import DatabaseConfig
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = pytest.mark.integration
@@ -24,7 +24,7 @@ pytestmark = pytest.mark.integration
 async def test_ledger_reporting_keeps_exact_totals_and_index_only_reads_at_scale(requires_database, monkeypatch):
     migration = importlib.import_module("migrations.versions.0450_usage_ledger_reporting_indexes")
     maintenance = importlib.import_module("migrations.versions.0451_usage_ledger_visibility")
-    db = PostgreSQLDatabase(DatabaseConfig(database_type="postgresql", connection_string=requires_database))
+    db = PostgreSQLSessionPool(DatabaseConfig(database_type="postgresql", connection_string=requires_database))
     await db.initialize()
     assert db.engine is not None
     queries = {}

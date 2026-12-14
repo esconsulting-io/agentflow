@@ -526,6 +526,7 @@ class TestExplicitAgentCacheInvalidation:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("invalid_agent_id", [None, "", " agent-x "])
     async def test_get_agent_by_name_rejects_rows_without_exact_ids(self, registry, monkeypatch, invalid_agent_id):
+        monkeypatch.setattr("framework.bootstrap.database_registry.AgentDefinitionStore", lambda db: db)
         from framework.agent_registry_errors import AgentRegistryUnavailable
 
         class _BadNameDB(_FakeDB):

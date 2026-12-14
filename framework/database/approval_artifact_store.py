@@ -9,16 +9,17 @@ from sqlalchemy.dialects.postgresql import TIMESTAMP
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.database import row_mapping
 from framework.database.base import PendingApprovalArtifactPage, PendingApprovalPosition
 from framework.database.migration_models import ArtifactInstance
 from framework.utils.db_session import session_scope
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLDatabase
+    from framework.database.postgresql import PostgreSQLSessionPool
 
 
 async def list_pending_approval_artifacts(
-    db: PostgreSQLDatabase,
+    db: PostgreSQLSessionPool,
     artifact_type: str,
     *,
     status: str,
@@ -83,7 +84,7 @@ async def list_pending_approval_artifacts(
                 stmt = stmt.limit(limit)
             artifacts = (await read_session.execute(stmt)).scalars().all()
             return PendingApprovalArtifactPage(
-                artifacts=[db._artifact_to_data(artifact) for artifact in artifacts],
+                artifacts=[row_mapping.artifact_to_data(artifact) for artifact in artifacts],
                 total=total,
                 expired=expired_total,
             )

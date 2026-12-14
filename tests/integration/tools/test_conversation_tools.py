@@ -22,6 +22,7 @@ import pytest_asyncio
 from sqlalchemy import event, text
 
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.context.tool_context import clear_context
 from framework.conversations.conversation_records import RECALL_RECORDS_PREFACE, format_conversation_recall
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
@@ -71,8 +72,8 @@ async def conversation_tools_tenant() -> AsyncIterator[Tenant]:
         async with tenant_context(name):
             db = await get_database()
             await bootstrap_tenant(db)
-            main_agent = await db.get_agent_by_name("MainAgent")
-            research_agent = await db.get_agent_by_name("ResearchAgent")
+            main_agent = await AgentDefinitionStore(db).get_agent_by_name("MainAgent")
+            research_agent = await AgentDefinitionStore(db).get_agent_by_name("ResearchAgent")
         assert main_agent is not None and research_agent is not None
         yield Tenant(name, main_agent.id, research_agent.id)
     finally:

@@ -7,6 +7,7 @@ import pytest
 from framework.bootstrap.tenant_bootstrap import (
     _retire_removed_system_skills,
 )
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from tests.utils.postgresql_helpers import make_postgresql_db
 
 
@@ -72,7 +73,7 @@ async def test_upsert_agent_rejects_non_set_clear_none_keys():
     db = make_postgresql_db()
 
     with pytest.raises(TypeError, match=r"clear_none_keys must be a set\[str\]"):
-        await db.upsert_agent({"name": "MainAgent"}, clear_none_keys="true")  # type: ignore[arg-type]
+        await AgentDefinitionStore(db).upsert_agent({"name": "MainAgent"}, clear_none_keys="true")  # type: ignore[arg-type]
 
 
 async def test_retire_removed_system_skills_skips_empty_active_skill_ids():

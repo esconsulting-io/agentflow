@@ -7,7 +7,7 @@ import sqlalchemy as sa
 
 from framework.database.base import DatabaseConfig
 from framework.database.migration_models import PromptBlock
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.database.prompt_store import PromptStore
 from framework.prompts import db_blocks
 
@@ -15,7 +15,7 @@ from framework.prompts import db_blocks
 async def test_runtime_prompt_reads_omit_history_preserving_current_body(
     requires_database: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    db = PostgreSQLDatabase(DatabaseConfig(database_type="postgresql", connection_string=requires_database))
+    db = PostgreSQLSessionPool(DatabaseConfig(database_type="postgresql", connection_string=requires_database))
     await db.initialize()
     assert db.engine is not None
     name = f"revision_{uuid.uuid4().hex}"

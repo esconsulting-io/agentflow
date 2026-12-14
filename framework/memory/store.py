@@ -24,7 +24,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import set_committed_value
 
 from framework.core_memory_budget import CORE_MEMORY_SCOPE_MAX_TOKENS, core_memory_scope_outgrows_budget
-from framework.database._mixin_contract import SessionHost
 from framework.database._postgresql_helpers import FTS_QUERY_TSQUERY_SQL
 from framework.database.base import (
     SHORTHAND_MEMORY_PREFIX,
@@ -40,6 +39,7 @@ from framework.database.base import (
     shorthand_terms,
 )
 from framework.database.migration_models import Memory
+from framework.database.session_host import SessionHost
 from framework.memory.listing import MemoryListPosition
 from framework.memory.recall import (
     ArchivalRecall,

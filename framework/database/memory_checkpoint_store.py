@@ -17,12 +17,12 @@ from framework.utils.db_session import session_scope, write_scope
 from framework.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLDatabase
+    from framework.database.postgresql import PostgreSQLSessionPool
 
 
 @dataclass(frozen=True, slots=True)
 class MemoryCheckpointStore:
-    db: PostgreSQLDatabase
+    db: PostgreSQLSessionPool
     fence_writer: Callable[[AsyncSession, str], Awaitable[None]]
 
     async def compare_and_set_memory_checkpoint(

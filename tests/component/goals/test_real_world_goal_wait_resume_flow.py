@@ -16,7 +16,6 @@ from framework.agents.goal_follow_up_context import GoalFollowUpContext
 from framework.agents.goal_wake import WakeResult
 from framework.agents.root_agent_follow_up_service import AgentFollowUpResult
 from framework.batch import internal_wake_jobs
-import framework.batch.processor as processor_module
 from framework.execution.runtime_context import RuntimeContext
 from framework.goals.models import GoalEventData, GoalRunData, GoalSnapshot
 from framework.goals.turn_context import add_goal_prompt_blocks
@@ -26,6 +25,7 @@ from framework.services.goal_continuation_jobs import (
     goal_continuation_follow_up_job_id,
 )
 from framework.services.goal_service import GoalContinuationRequestRecord, GoalService
+import framework.workers.agent_jobs as processor_module
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.internal_wake_jobs import internal_wake_backend  # noqa: F401
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture

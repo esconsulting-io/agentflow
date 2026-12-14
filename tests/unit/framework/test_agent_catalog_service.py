@@ -233,6 +233,7 @@ async def test_sub_agent_entries_keep_the_keys_of_a_loaded_sub_agent(monkeypatch
 
 
 async def test_system_agent_metadata_is_not_validated_as_user_approval_policy(monkeypatch):
+    monkeypatch.setattr("framework.agents.catalog.AgentDefinitionStore", lambda db: db)
     db, _bootstraps = _wire_unconverged_tenant(monkeypatch)
     main = AgentConfig(id=MAIN_ID, name="MainAgent", is_system_agent=True, metadata={"require_approval": "yes"})
     db.rows = [main]
@@ -249,6 +250,7 @@ async def test_system_agent_metadata_is_not_validated_as_user_approval_policy(mo
 
 async def test_settings_identity_lookup_keeps_the_registry_error_contract(monkeypatch):
     """The settings read routes resolve their agent through this entry lookup."""
+    monkeypatch.setattr("framework.agents.catalog.AgentDefinitionStore", lambda db: db)
     db, _ = _wire_unconverged_tenant(monkeypatch)
 
     async def pool_exhausted(_agent_id, **_kwargs):
@@ -312,6 +314,7 @@ async def test_metadata_lease_preserves_registry_unavailable_and_returns_the_ses
 
 
 async def test_expected_metadata_lookup_refusals_remain_domain_errors(monkeypatch):
+    monkeypatch.setattr("framework.agents.catalog.AgentDefinitionStore", lambda db: db)
     from unittest.mock import AsyncMock
 
     from framework.domain_errors import DomainOperationError

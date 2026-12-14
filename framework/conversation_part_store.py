@@ -11,7 +11,7 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database import response_write_fences
+from framework.database import conversation_part_queries, response_write_fences
 from framework.database._execution_completion import new_execution_response_row, stamp_completion_timing
 from framework.database._postgresql_helpers import _attachment_link_conflicts, _escape_like_pattern
 from framework.database.base import (
@@ -43,7 +43,7 @@ from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLDatabase
+    from framework.database.postgresql import PostgreSQLSessionPool
 
 logger = get_logger()
 
@@ -64,7 +64,7 @@ async def reserve_conversation_part_seq_block(
 
 @dataclass(frozen=True, slots=True)
 class ConversationPartStore:
-    db: PostgreSQLDatabase
+    db: PostgreSQLSessionPool
 
     async def reserve_conversation_part_seq_block(
         self,
@@ -74,15 +74,15 @@ class ConversationPartStore:
         session: AsyncSession | None = None,
     ) -> int:
         """Atomically reserve a contiguous seq block for a conversation."""
-        self.db._validate_conversation_part_seq_block_size(block_size)
+        conversation_part_queries.validate_conversation_part_seq_block_size(block_size)
 
         try:
             if session is not None:  # joined: the caller's transaction need not be open yet
-                return await self.db._reserve_conversation_part_seq_block_in_session(
+                return await conversation_part_queries.reserve_conversation_part_seq_block_in_session(
                     session, conversation_id=conversation_id, block_size=block_size
                 )
             async with write_scope(self.db, None) as owned:
-                return await self.db._reserve_conversation_part_seq_block_in_session(
+                return await conversation_part_queries.reserve_conversation_part_seq_block_in_session(
                     owned, conversation_id=conversation_id, block_size=block_size
                 )
         except SQLAlchemyError as e:
@@ -136,12 +136,12 @@ class ConversationPartStore:
             return
 
         if session is not None:
-            await self.db._upsert_trace_phase_payloads_in_session(session, payloads)
+            await conversation_part_queries.upsert_trace_phase_payloads_in_session(session, payloads)
             return
 
         try:
             async with write_scope(self.db, None) as own_session:
-                changed = await self.db._upsert_trace_phase_payloads_in_session(own_session, payloads)
+                changed = await conversation_part_queries.upsert_trace_phase_payloads_in_session(own_session, payloads)
                 conversations = (
                     list(
                         (
@@ -170,7 +170,7 @@ class ConversationPartStore:
     ) -> ConversationPartData:
 
         await response_write_fences.fence_part_writer_in_session(session, part)
-        return await self.db._insert_conversation_part_in_session(session, part, commit=commit)
+        return await conversation_part_queries.insert_conversation_part_in_session(session, part, commit=commit)
 
     async def create_conversation_part(
         self,
@@ -251,9 +251,9 @@ class ConversationPartStore:
                         already_linked_ids=already_linked_ids,
                     )
 
-                db_part = self.db._conversation_part_model_from_data(part)
+                db_part = conversation_part_queries.conversation_part_model_from_data(part)
                 scoped.add(db_part)
-                await self.db._bump_conversation_activity_for_part(scoped, part)
+                await conversation_part_queries.bump_conversation_activity_for_part(scoped, part)
                 # The attachment FK targets this row; flush before mutating attachments
                 # so SQLAlchemy cannot emit attachment UPDATEs before the part INSERT.
                 await scoped.flush()
@@ -264,7 +264,7 @@ class ConversationPartStore:
                     if attachment.conversation_id is None:
                         attachment.conversation_id = part.conversation_id
 
-                created = self.db._conversation_part_to_data(db_part)
+                created = conversation_part_queries.conversation_part_to_data(db_part)
             # Post-commit, and outside the session, so the pooled connection is
             # already back in the pool before the Redis wake goes out.
             if session is None:
@@ -315,7 +315,7 @@ class ConversationPartStore:
                 {"conversation_id": db_part.conversation_id},
             )
 
-            canonical_replay_change = self.db._apply_part_updates(db_part, updates)
+            canonical_replay_change = conversation_part_queries.apply_part_updates(db_part, updates)
 
             if updates.get("status") in ["completed", "failed", "cancelled"] and db_part.completed_at is None:
                 db_part.completed_at = utc_now_aware()
@@ -388,7 +388,7 @@ class ConversationPartStore:
                 await active_session.commit()
             else:
                 await active_session.flush()
-            return self.db._conversation_part_to_data(db_part)
+            return conversation_part_queries.conversation_part_to_data(db_part)
 
         try:
             if session is not None:
@@ -451,7 +451,11 @@ class ConversationPartStore:
                 )
             if is_terminal_status(request_row.status):
                 response_row = await active_session.get(ConversationPart, response_part_id)
-                return self.db._conversation_part_to_data(response_row) if response_row is not None else None
+                return (
+                    conversation_part_queries.conversation_part_to_data(response_row)
+                    if response_row is not None
+                    else None
+                )
 
             request_values = dict(request_updates)
             response_values = dict(response_updates)
@@ -460,19 +464,19 @@ class ConversationPartStore:
 
             response_row = await active_session.get(ConversationPart, response_part_id)
             if "seq" in response_values:
-                self.db._conversation_part_update_value("seq", response_values["seq"])
+                conversation_part_queries.conversation_part_update_value("seq", response_values["seq"])
                 response_seq = response_values["seq"]
             else:
                 response_seq = None
             if response_row is None and response_seq is None:
-                response_seq = await self.db._reserve_conversation_part_seq_block_in_session(
+                response_seq = await conversation_part_queries.reserve_conversation_part_seq_block_in_session(
                     active_session,
                     conversation_id=request_row.conversation_id,
                     block_size=1,
                 )
                 response_values["seq"] = response_seq
 
-            canonical_replay_change = self.db._apply_part_updates(request_row, request_values)
+            canonical_replay_change = conversation_part_queries.apply_part_updates(request_row, request_values)
             terminal_status = request_values.get("status") in ("completed", "failed", "cancelled")
             if terminal_status and request_row.completed_at is None:
                 request_row.completed_at = completed_at
@@ -485,7 +489,8 @@ class ConversationPartStore:
             response_row_created = response_row is None
             if response_row is not None:
                 canonical_replay_change = (
-                    self.db._apply_part_updates(response_row, response_values) or canonical_replay_change
+                    conversation_part_queries.apply_part_updates(response_row, response_values)
+                    or canonical_replay_change
                 )
                 if request_row.replaced_at is not None and response_row.replaced_at is None:
                     response_row.replaced_at = request_row.replaced_at
@@ -500,7 +505,7 @@ class ConversationPartStore:
                     status=response_values.get("status"),
                     completed_at=completed_at,
                 )
-                self.db._apply_part_updates(response_row, response_values)
+                conversation_part_queries.apply_part_updates(response_row, response_values)
                 if response_terminal_status and response_row.completed_at is None:
                     response_row.completed_at = completed_at
                 active_session.add(response_row)
@@ -531,7 +536,7 @@ class ConversationPartStore:
                 await active_session.commit()
             else:
                 await active_session.flush()
-            return self.db._conversation_part_to_data(response_row)
+            return conversation_part_queries.conversation_part_to_data(response_row)
 
         try:
             if session is not None:

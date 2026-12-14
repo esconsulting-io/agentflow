@@ -28,6 +28,7 @@ from framework.agents.tool_executor import ToolExecutor
 from framework.attachment_metadata import metadata_conversation_id
 from framework.attachments import get_attachment_metadata
 from framework.attachments.ingestion import ingest_file
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.citations.authority import admitted_citation_authority
 from framework.citations.egress import prepare_citation_invocation
 from framework.citations.keys import CITATION_SOURCE_HINT_KEY
@@ -818,7 +819,7 @@ async def test_stored_calls_to_retired_and_deleted_tools_execute_nothing(attachm
     async with tenant_context(attachment_world.tenant):
         set_full_context_fixture(bearer_token=None, tenant_id=attachment_world.tenant, user_id=_U1)
         try:
-            main_agent_id = (await (await get_database()).get_agent_by_name("MainAgent")).id
+            main_agent_id = (await AgentDefinitionStore(await get_database()).get_agent_by_name("MainAgent")).id
             agent = await AgentFactory.create_from_db(main_agent_id)
             executor = ToolExecutor(
                 tool_manager=agent.tool_manager,

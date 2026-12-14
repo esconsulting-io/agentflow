@@ -28,6 +28,7 @@ import pytest
 from sqlalchemy.dialects import postgresql
 
 from framework.conversation_part_store import ConversationPartStore
+from framework.database import row_mapping
 from framework.database.base import ConversationPartData
 from framework.database.conversation_call_store import ConversationCallStore
 from tests.utils.postgresql_helpers import make_postgresql_db
@@ -800,21 +801,19 @@ async def test_update_conversation_part_rejects_unknown_update_key():
 
 
 def test_apply_updates_rejects_unknown_update_key():
-    db = make_postgresql_db()
     row = SimpleNamespace(extra_metadata={})
 
-    db._apply_updates(row, {"metadata": {"ok": True}})
+    row_mapping.apply_updates(row, {"metadata": {"ok": True}})
     assert row.extra_metadata == {"ok": True}
 
     with pytest.raises(ValueError, match="Unknown update field 'metdata'"):
-        db._apply_updates(row, {"metdata": {"typo": True}})
+        row_mapping.apply_updates(row, {"metdata": {"typo": True}})
 
 
 def test_apply_updates_can_clear_allowlisted_none_keys_while_skipping_other_none_values():
-    db = make_postgresql_db()
     row = SimpleNamespace(system_prompt="legacy prompt", custom_instructions="keep me")
 
-    db._apply_updates(
+    row_mapping.apply_updates(
         row,
         {"system_prompt": None, "custom_instructions": None},
         skip_none=True,

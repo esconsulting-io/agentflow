@@ -140,7 +140,7 @@ from framework.budget.funder_authority import AuthorityUnavailable
 from framework.budget.funder_runtime import AuthorityNotEnrolled
 from framework.budget.providers import tenant_budget_context
 from framework.budget.user_admission import user_caps_in_session
-from framework.database import PostgreSQLDatabase
+from framework.database import PostgreSQLSessionPool
 from framework.database.connection import get_database
 from framework.database.errors import DatabaseBusyError, DatabaseError
 from framework.database.session import DbSession
@@ -176,8 +176,8 @@ _USAGE_METRICS_QUERIES_PER_SESSION = 2
 # Both settings are read when a report runs, so a test or operator override of this module's value applies.
 # The database object owns one tenant pool in this process. Weak keys release
 # the shared reporting gate when the tenant registry evicts that database instance.
-_usage_metric_query_gates: WeakKeyDictionary[PostgreSQLDatabase, asyncio.Semaphore] = WeakKeyDictionary()
-_interactive_usage_metric_query_gates: WeakKeyDictionary[PostgreSQLDatabase, asyncio.Semaphore] = WeakKeyDictionary()
+_usage_metric_query_gates: WeakKeyDictionary[PostgreSQLSessionPool, asyncio.Semaphore] = WeakKeyDictionary()
+_interactive_usage_metric_query_gates: WeakKeyDictionary[PostgreSQLSessionPool, asyncio.Semaphore] = WeakKeyDictionary()
 _active_usage_metric_deadline: ContextVar[asyncio.Timeout | None] = ContextVar("usage_metric_deadline", default=None)
 _UsageMetricQueryMode = Literal["one", "all"]
 _UsageMetricQuerySpec = tuple[str, ReportQuery, dict[str, object], _UsageMetricQueryMode]
@@ -188,7 +188,7 @@ _ReportingParams = ParamSpec("_ReportingParams")
 _ReportingResult = TypeVar("_ReportingResult")
 
 
-async def _read_usage_latency_stages(db: PostgreSQLDatabase, sql: ReportQuery, since: datetime) -> Any:
+async def _read_usage_latency_stages(db: PostgreSQLSessionPool, sql: ReportQuery, since: datetime) -> Any:
     """Share only unfinished equal reads; completed results are never cached."""
     reads = _stage_reads.by_db.setdefault(db, {})
     read = reads.get(since)
@@ -269,7 +269,7 @@ def _bounded_usage_metric_read(
     return bounded
 
 
-def _usage_metric_query_gate(db: PostgreSQLDatabase, *, interactive: bool = False) -> asyncio.Semaphore:
+def _usage_metric_query_gate(db: PostgreSQLSessionPool, *, interactive: bool = False) -> asyncio.Semaphore:
     # Managed pools share two reporting leases per database. Acquire this gate before session admission so
     # overlapping reports queue without exhausting tenant capacity. Unmanaged pools retain a per-report gate unless
     # opted in. Two readers outperformed four on a million-event report by reducing I/O and sort contention, while
@@ -286,7 +286,7 @@ def _usage_metric_query_gate(db: PostgreSQLDatabase, *, interactive: bool = Fals
 
 
 async def _execute_usage_metric_query_batch(
-    db: PostgreSQLDatabase,
+    db: PostgreSQLSessionPool,
     specs: list[_UsageMetricQuerySpec],
     *,
     interactive: bool = False,

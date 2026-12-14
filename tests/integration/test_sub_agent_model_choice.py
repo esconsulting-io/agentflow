@@ -27,9 +27,9 @@ from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.approval_config import ApprovalConfig
 from framework.batch.job_store import get_job
-from framework.batch.processor import _approved_sub_agent_runner, _stored_sub_agent_arguments, process_sub_agent_job
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.context.tool_context import clear_context
 from framework.conversations.history_rebuilder import rebuild
 from framework.database.base import ConversationPartData
@@ -56,6 +56,11 @@ from framework.tools.argument_locks import (
 )
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.service_registry import ServiceRegistry
+from framework.workers.background_execution import (
+    _approved_sub_agent_runner,
+    _stored_sub_agent_arguments,
+    process_sub_agent_job,
+)
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.internal_proxy import configure_test_internal_proxy
@@ -144,7 +149,7 @@ async def _chat(
 ) -> str:
     """Run one chat turn; with ``live_events``, stream it verbosely and collect every SSE event there."""
     db = await _bootstrapped(monkeypatch)
-    agent = await db.get_agent_by_name("MainAgent")
+    agent = await AgentDefinitionStore(db).get_agent_by_name("MainAgent")
     assert agent is not None
     ServiceRegistry.register("llm_service", llm)
     principal = authenticated_principal_fixture(
@@ -193,7 +198,7 @@ async def test_delegation_uses_child_configuration_despite_parent_model_and_reti
 ) -> None:
     """The actual child LLM request uses its saved settings; stale locks neither disable nor override it."""
     db = await _bootstrapped(monkeypatch)
-    research = await db.get_agent_by_name("ResearchAgent")
+    research = await AgentDefinitionStore(db).get_agent_by_name("ResearchAgent")
     assert research is not None
     saved_config = research.llm_config.copy()
     saved_metadata = research.metadata

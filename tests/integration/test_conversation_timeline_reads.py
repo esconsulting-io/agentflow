@@ -11,6 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.conversations.timeline_service import TimelineBuilder
 from app.endpoints import conversation_streams
 from framework.conversations.system_events import SystemEventStore
+from framework.database import conversation_part_queries
 from framework.database.attachment_store import AttachmentStore
 from framework.database.connection import get_database
 from framework.database.conversation_marker_store import ConversationMarkerStore
@@ -402,13 +403,13 @@ async def test_timeline_preserves_filtered_data_with_one_lease_and_decodes_after
         def checkout(*args):
             counts["checkouts"] += 1
 
-        original = db._decode_trace_phase_payload_rows
+        original = conversation_part_queries.decode_trace_phase_payload_rows
 
         def decode(parts, rows):
             assert engine.pool.checkedout() == 0, "Decoding must not occupy a pool slot"
             return original(parts, rows)
 
-        monkeypatch.setattr(db, "_decode_trace_phase_payload_rows", decode)
+        monkeypatch.setattr(conversation_part_queries, "decode_trace_phase_payload_rows", decode)
         event.listen(engine, "after_cursor_execute", query)
         event.listen(engine, "checkout", checkout)
         try:

@@ -5,13 +5,13 @@ from typing import Any
 from sqlalchemy.dialects import postgresql
 
 from framework.database.base import DatabaseConfig
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 
 DEFAULT_POSTGRESQL_TEST_DSN = "postgresql+asyncpg://example/db"
 
 
-def make_postgresql_db(connection_string: str = DEFAULT_POSTGRESQL_TEST_DSN) -> PostgreSQLDatabase:
-    return PostgreSQLDatabase(
+def make_postgresql_db(connection_string: str = DEFAULT_POSTGRESQL_TEST_DSN) -> PostgreSQLSessionPool:
+    return PostgreSQLSessionPool(
         DatabaseConfig(
             database_type="postgresql",
             connection_string=connection_string,

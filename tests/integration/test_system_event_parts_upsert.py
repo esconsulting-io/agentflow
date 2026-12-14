@@ -6,10 +6,11 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import select, text
 
+from framework.database import conversation_part_queries
 from framework.database.base import SYSTEM_EVENT_PART_TYPE
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import Conversation, ConversationPart
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 
 pytestmark = [
     pytest.mark.integration,
@@ -19,7 +20,7 @@ pytestmark = [
 
 async def test_postgresql_system_event_parts_upsert_insert_update_and_reject_invalid_existing_parts() -> None:
     database_url = os.environ["DATABASE_URL"]
-    database = PostgreSQLDatabase(parse_database_url(database_url))
+    database = PostgreSQLSessionPool(parse_database_url(database_url))
     await database.initialize()
 
     suffix = uuid4().hex
@@ -67,7 +68,7 @@ async def test_postgresql_system_event_parts_upsert_insert_update_and_reject_inv
             await session.commit()
 
         async with database.async_session_factory() as session:
-            await database._upsert_system_event_parts(
+            await conversation_part_queries.upsert_system_event_parts(
                 session,
                 conversation_id=conversation_id,
                 system_events=[
@@ -95,7 +96,7 @@ async def test_postgresql_system_event_parts_upsert_insert_update_and_reject_inv
             assert conversation.replay_version == 1
 
         async with database.async_session_factory() as session:
-            await database._upsert_system_event_parts(
+            await conversation_part_queries.upsert_system_event_parts(
                 session,
                 conversation_id=conversation_id,
                 system_events=[
@@ -132,7 +133,7 @@ async def test_postgresql_system_event_parts_upsert_insert_update_and_reject_inv
             updated_completed_at = part.completed_at
 
         async with database.async_session_factory() as session:
-            await database._upsert_system_event_parts(
+            await conversation_part_queries.upsert_system_event_parts(
                 session,
                 conversation_id=conversation_id,
                 system_events=[
@@ -157,7 +158,7 @@ async def test_postgresql_system_event_parts_upsert_insert_update_and_reject_inv
 
         async with database.async_session_factory() as session:
             with pytest.raises(ValueError, match="belongs to conversation"):
-                await database._upsert_system_event_parts(
+                await conversation_part_queries.upsert_system_event_parts(
                     session,
                     conversation_id=conversation_id,
                     system_events=[
@@ -171,7 +172,7 @@ async def test_postgresql_system_event_parts_upsert_insert_update_and_reject_inv
 
         async with database.async_session_factory() as session:
             with pytest.raises(ValueError, match="is not a system_event part"):
-                await database._upsert_system_event_parts(
+                await conversation_part_queries.upsert_system_event_parts(
                     session,
                     conversation_id=conversation_id,
                     system_events=[

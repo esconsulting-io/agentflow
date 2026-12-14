@@ -12,14 +12,7 @@ from framework.agent_catalog import shared_registry
 from framework.agent_catalog.shared_registry import set_agent_registry
 from framework.agent_registry_errors import AgentRegistryUnavailable
 from framework.approval_config import ApprovalConfig
-import framework.batch.processor as processor_module
-from framework.batch.processor import (
-    BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
-    _consume_background_runner_events,
-    _load_async_job_parent_agent,
-    process_artifact_goal_follow_up_job,
-    process_async_job,
-)
+from framework.batch.async_job_payloads import BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS
 from framework.budget.providers import tenant_budget_context
 from framework.context.tool_context import clear_context as clear_tool_context, get_auth_principal
 from framework.database.connection import get_current_tenant, set_current_tenant
@@ -29,6 +22,13 @@ from framework.models.executable import Event, EventType
 from framework.observability.usage_context import get_agent_name
 from framework.tools.runtime_context import ToolRuntimeSnapshot
 from framework.utils.principal_ref import PrincipalRef
+import framework.workers.agent_jobs as processor_module
+from framework.workers.agent_jobs import (
+    _load_async_job_parent_agent,
+    process_artifact_goal_follow_up_job,
+    process_async_job,
+)
+from framework.workers.background_execution import _consume_background_runner_events
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.fixtures.internal_wake_jobs import internal_wake_backend  # noqa: F401
@@ -354,12 +354,14 @@ async def test_process_async_job_uses_database_registry_for_parent_agent():
     }
 
     with (
-        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
+        patch("framework.workers.agent_jobs.get_status", new=AsyncMock(return_value={"status": "queued"})),
         installed_agent_registry(registry, tenant="tenant_a"),
         patch("framework.agents.agent_factory.AgentFactory.create_from_db", new=AsyncMock()) as create_agent_mock,
-        patch("framework.batch.processor.set_full_context"),
-        patch("framework.batch.processor.clear_context"),
-        patch("framework.batch.processor.process_tool_job", new=AsyncMock(return_value=None)) as process_tool_job_mock,
+        patch("framework.workers.agent_jobs.set_full_context"),
+        patch("framework.workers.agent_jobs.clear_context"),
+        patch(
+            "framework.workers.agent_jobs.process_tool_job", new=AsyncMock(return_value=None)
+        ) as process_tool_job_mock,
     ):
         await _process_unrestricted_async_job(
             job_id="job_tool_registry",
@@ -387,17 +389,17 @@ async def test_process_async_job_dispatches_goal_progress_payload(wake):
     }
 
     with (
-        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
+        patch("framework.workers.agent_jobs.get_status", new=AsyncMock(return_value={"status": "queued"})),
         patch(
-            "framework.batch.processor.ConversationService.get_conversation",
+            "framework.workers.agent_jobs.ConversationService.get_conversation",
             new=AsyncMock(
                 return_value=SimpleNamespace(agent_id="agent_db_1", scope_partition_key=None, creation_scope=None)
             ),
         ),
-        patch("framework.batch.processor.set_full_context"),
-        patch("framework.batch.processor.clear_context"),
+        patch("framework.workers.agent_jobs.set_full_context"),
+        patch("framework.workers.agent_jobs.clear_context"),
         patch(
-            "framework.batch.processor.process_goal_progress_follow_up_job",
+            "framework.workers.agent_jobs.process_goal_progress_follow_up_job",
             new=AsyncMock(),
         ) as process_goal_progress_mock,
     ):
@@ -435,17 +437,17 @@ async def test_process_async_job_dispatches_goal_timer_wake():
     }
 
     with (
-        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
+        patch("framework.workers.agent_jobs.get_status", new=AsyncMock(return_value={"status": "queued"})),
         patch(
-            "framework.batch.processor.ConversationService.get_conversation",
+            "framework.workers.agent_jobs.ConversationService.get_conversation",
             new=AsyncMock(
                 return_value=SimpleNamespace(agent_id="agent_db_1", scope_partition_key=None, creation_scope=None)
             ),
         ),
-        patch("framework.batch.processor.set_full_context"),
-        patch("framework.batch.processor.clear_context"),
+        patch("framework.workers.agent_jobs.set_full_context"),
+        patch("framework.workers.agent_jobs.clear_context"),
         patch(
-            "framework.batch.processor.process_goal_timer_job",
+            "framework.workers.agent_jobs.process_goal_timer_job",
             new=AsyncMock(),
         ) as process_goal_timer,
     ):
@@ -488,11 +490,13 @@ async def test_process_async_job_preserves_empty_tool_assignment_snapshot():
     }
 
     with (
-        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
+        patch("framework.workers.agent_jobs.get_status", new=AsyncMock(return_value={"status": "queued"})),
         patch("framework.agents.agent_factory.AgentFactory.create_from_db", new=AsyncMock(return_value=agent)),
-        patch("framework.batch.processor.set_full_context"),
-        patch("framework.batch.processor.clear_context"),
-        patch("framework.batch.processor.process_tool_job", new=AsyncMock(return_value=None)) as process_tool_job_mock,
+        patch("framework.workers.agent_jobs.set_full_context"),
+        patch("framework.workers.agent_jobs.clear_context"),
+        patch(
+            "framework.workers.agent_jobs.process_tool_job", new=AsyncMock(return_value=None)
+        ) as process_tool_job_mock,
     ):
         await _process_unrestricted_async_job(
             job_id="job_tool_assignment_snapshot",
@@ -536,16 +540,18 @@ async def test_process_async_job_falls_back_to_agent_factory_when_registry_unava
     }
 
     with (
-        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
+        patch("framework.workers.agent_jobs.get_status", new=AsyncMock(return_value={"status": "queued"})),
         installed_agent_registry(registry, tenant="tenant_a"),
         patch(
             "framework.agents.agent_factory.AgentFactory.create_from_db",
             new=AsyncMock(return_value=agent),
         ) as create_agent_mock,
-        patch("framework.batch.processor.safe_increment") as safe_increment_mock,
-        patch("framework.batch.processor.set_full_context"),
-        patch("framework.batch.processor.clear_context"),
-        patch("framework.batch.processor.process_tool_job", new=AsyncMock(return_value=None)) as process_tool_job_mock,
+        patch("framework.workers.agent_jobs.safe_increment") as safe_increment_mock,
+        patch("framework.workers.agent_jobs.set_full_context"),
+        patch("framework.workers.agent_jobs.clear_context"),
+        patch(
+            "framework.workers.agent_jobs.process_tool_job", new=AsyncMock(return_value=None)
+        ) as process_tool_job_mock,
     ):
         await _process_unrestricted_async_job(
             job_id="job_tool_registry_fallback",
@@ -569,7 +575,7 @@ async def test_load_async_job_parent_agent_propagates_unexpected_registry_errors
     with (
         installed_agent_registry(registry, tenant="tenant_a"),
         patch("framework.agents.agent_factory.AgentFactory.create_from_db", new=AsyncMock()) as create_agent_mock,
-        patch("framework.batch.processor.safe_increment") as safe_increment_mock,
+        patch("framework.workers.agent_jobs.safe_increment") as safe_increment_mock,
         pytest.raises(RuntimeError, match="registry exploded"),
     ):
         await _load_async_job_parent_agent("agent_db_1")
@@ -585,7 +591,7 @@ async def test_load_async_job_parent_agent_records_fallback_metric_only_after_su
     with (
         installed_agent_registry(registry, tenant="tenant_a"),
         patch("framework.agents.agent_factory.AgentFactory.create_from_db", new=AsyncMock(return_value=None)),
-        patch("framework.batch.processor.safe_increment") as safe_increment_mock,
+        patch("framework.workers.agent_jobs.safe_increment") as safe_increment_mock,
         pytest.raises(AgentRegistryUnavailable, match="could not be loaded"),
     ):
         await _load_async_job_parent_agent("agent_db_1")
@@ -603,7 +609,7 @@ async def test_load_async_job_parent_agent_wraps_fallback_database_errors():
             "framework.agents.agent_factory.AgentFactory.create_from_db",
             new=AsyncMock(side_effect=SQLAlchemyError("connection lost")),
         ),
-        patch("framework.batch.processor.safe_increment") as safe_increment_mock,
+        patch("framework.workers.agent_jobs.safe_increment") as safe_increment_mock,
         pytest.raises(AgentRegistryUnavailable) as exc_info,
     ):
         await _load_async_job_parent_agent("agent_db_1")
@@ -620,7 +626,7 @@ async def test_load_async_job_parent_agent_preserves_registry_failure_when_fallb
     with (
         installed_agent_registry(registry, tenant="tenant_a"),
         patch("framework.agents.agent_factory.AgentFactory.create_from_db", new=AsyncMock(return_value=None)),
-        patch("framework.batch.processor.safe_increment") as safe_increment_mock,
+        patch("framework.workers.agent_jobs.safe_increment") as safe_increment_mock,
         pytest.raises(AgentRegistryUnavailable) as exc_info,
     ):
         await _load_async_job_parent_agent("agent_db_1")
@@ -660,15 +666,15 @@ async def test_process_async_job_dispatches_tool_run_from_persisted_payload():
     }
 
     with (
-        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
+        patch("framework.workers.agent_jobs.get_status", new=AsyncMock(return_value={"status": "queued"})),
         patch(
             "framework.agents.agent_factory.AgentFactory.create_from_db",
             new=AsyncMock(return_value=agent),
         ),
-        patch("framework.batch.processor.set_full_context") as set_full_context_mock,
-        patch("framework.batch.processor.clear_context") as clear_context_mock,
+        patch("framework.workers.agent_jobs.set_full_context") as set_full_context_mock,
+        patch("framework.workers.agent_jobs.clear_context") as clear_context_mock,
         patch(
-            "framework.batch.processor.process_tool_job",
+            "framework.workers.agent_jobs.process_tool_job",
             new=AsyncMock(return_value=None),
         ) as process_tool_job_mock,
     ):
@@ -737,11 +743,13 @@ async def test_process_async_job_normalizes_empty_tool_raw_args_to_empty_object(
     }
 
     with (
-        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
+        patch("framework.workers.agent_jobs.get_status", new=AsyncMock(return_value={"status": "queued"})),
         patch("framework.agents.agent_factory.AgentFactory.create_from_db", new=AsyncMock(return_value=agent)),
-        patch("framework.batch.processor.set_full_context"),
-        patch("framework.batch.processor.clear_context"),
-        patch("framework.batch.processor.process_tool_job", new=AsyncMock(return_value=None)) as process_tool_job_mock,
+        patch("framework.workers.agent_jobs.set_full_context"),
+        patch("framework.workers.agent_jobs.clear_context"),
+        patch(
+            "framework.workers.agent_jobs.process_tool_job", new=AsyncMock(return_value=None)
+        ) as process_tool_job_mock,
     ):
         await _process_unrestricted_async_job(
             job_id="job_empty_tool_args",
@@ -779,15 +787,15 @@ async def test_process_async_job_preserves_tool_approval_override_from_parent_ag
     }
 
     with (
-        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
+        patch("framework.workers.agent_jobs.get_status", new=AsyncMock(return_value={"status": "queued"})),
         patch(
             "framework.agents.agent_factory.AgentFactory.create_from_db",
             new=AsyncMock(return_value=agent),
         ),
-        patch("framework.batch.processor.set_full_context"),
-        patch("framework.batch.processor.clear_context"),
+        patch("framework.workers.agent_jobs.set_full_context"),
+        patch("framework.workers.agent_jobs.clear_context"),
         patch(
-            "framework.batch.processor.process_tool_job",
+            "framework.workers.agent_jobs.process_tool_job",
             new=AsyncMock(return_value=None),
         ) as process_tool_job_mock,
     ):
@@ -824,11 +832,11 @@ async def test_process_async_job_rejects_tool_async_support_drift():
     }
 
     with (
-        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
+        patch("framework.workers.agent_jobs.get_status", new=AsyncMock(return_value={"status": "queued"})),
         patch("framework.agents.agent_factory.AgentFactory.create_from_db", new=AsyncMock(return_value=agent)),
-        patch("framework.batch.processor.set_full_context"),
-        patch("framework.batch.processor.clear_context"),
-        patch("framework.batch.processor.process_tool_job", new=AsyncMock()) as process_tool_job_mock,
+        patch("framework.workers.agent_jobs.set_full_context"),
+        patch("framework.workers.agent_jobs.clear_context"),
+        patch("framework.workers.agent_jobs.process_tool_job", new=AsyncMock()) as process_tool_job_mock,
         pytest.raises(ValueError, match="no longer supports async execution"),
     ):
         await _process_unrestricted_async_job(
@@ -866,9 +874,9 @@ async def test_process_async_job_rejects_tool_auth_drift_or_unlinked_workspace_a
     }
 
     with (
-        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
+        patch("framework.workers.agent_jobs.get_status", new=AsyncMock(return_value={"status": "queued"})),
         patch("framework.agents.agent_factory.AgentFactory.create_from_db", new=AsyncMock(return_value=agent)),
-        patch("framework.batch.processor.process_tool_job", new=AsyncMock()) as process_tool_job_mock,
+        patch("framework.workers.agent_jobs.process_tool_job", new=AsyncMock()) as process_tool_job_mock,
         pytest.raises(ValueError, match="connected personal account" if workspace_member else "auth policy drifted"),
     ):
         await _process_unrestricted_async_job(
@@ -892,7 +900,9 @@ async def test_background_runner_only_projects_interactions_for_plain_tool_jobs(
     reserve_seq = AsyncMock(return_value=17)
     record_interaction = AsyncMock()
     monkeypatch.setattr("framework.conversation_part_store.reserve_conversation_part_seq_block", reserve_seq)
-    monkeypatch.setattr("framework.batch.processor.ExecutionService.record_interaction_event", record_interaction)
+    monkeypatch.setattr(
+        "framework.workers.background_execution.ExecutionService.record_interaction_event", record_interaction
+    )
 
     interaction = Event(
         EventType.APPROVAL_REQUIRED,
@@ -1033,15 +1043,15 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
             return_value=current_approval,
             create=True,
         ),
-        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
+        patch("framework.workers.agent_jobs.get_status", new=AsyncMock(return_value={"status": "queued"})),
         patch(
             "framework.agents.agent_factory.AgentFactory.create_from_db",
             new=AsyncMock(return_value=agent),
         ),
-        patch("framework.batch.processor.set_full_context") as set_full_context_mock,
-        patch("framework.batch.processor.clear_context") as clear_context_mock,
+        patch("framework.workers.agent_jobs.set_full_context") as set_full_context_mock,
+        patch("framework.workers.agent_jobs.clear_context") as clear_context_mock,
         patch(
-            "framework.batch.processor.process_sub_agent_job",
+            "framework.workers.agent_jobs.process_sub_agent_job",
             new=AsyncMock(return_value=None),
         ) as process_sub_agent_job_mock,
     ):
@@ -1124,11 +1134,11 @@ async def test_process_async_job_rejects_empty_sub_agent_raw_args():
     }
 
     with (
-        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
+        patch("framework.workers.agent_jobs.get_status", new=AsyncMock(return_value={"status": "queued"})),
         patch("framework.agents.agent_factory.AgentFactory.create_from_db", new=AsyncMock(return_value=agent)),
-        patch("framework.batch.processor.set_full_context"),
-        patch("framework.batch.processor.clear_context"),
-        patch("framework.batch.processor.process_sub_agent_job", new=AsyncMock()) as process_sub_agent_job_mock,
+        patch("framework.workers.agent_jobs.set_full_context"),
+        patch("framework.workers.agent_jobs.clear_context"),
+        patch("framework.workers.agent_jobs.process_sub_agent_job", new=AsyncMock()) as process_sub_agent_job_mock,
         pytest.raises(ValueError, match="raw_args is required"),
     ):
         await _process_unrestricted_async_job(
@@ -1170,11 +1180,11 @@ async def test_process_async_job_rejects_invalid_sub_agent_controls(invalid_cont
     }
 
     with (
-        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
+        patch("framework.workers.agent_jobs.get_status", new=AsyncMock(return_value={"status": "queued"})),
         patch("framework.agents.agent_factory.AgentFactory.create_from_db", new=AsyncMock(return_value=agent)),
-        patch("framework.batch.processor.set_full_context"),
-        patch("framework.batch.processor.clear_context"),
-        patch("framework.batch.processor.process_sub_agent_job", new=AsyncMock()) as process_sub_agent_job_mock,
+        patch("framework.workers.agent_jobs.set_full_context"),
+        patch("framework.workers.agent_jobs.clear_context"),
+        patch("framework.workers.agent_jobs.process_sub_agent_job", new=AsyncMock()) as process_sub_agent_job_mock,
         pytest.raises(ValueError, match=error),
     ):
         await _process_unrestricted_async_job(
@@ -1206,11 +1216,11 @@ async def test_process_async_job_rejects_non_bool_persist_trace_phases_flag():
     }
 
     with (
-        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
+        patch("framework.workers.agent_jobs.get_status", new=AsyncMock(return_value={"status": "queued"})),
         patch("framework.agents.agent_factory.AgentFactory.create_from_db", new=AsyncMock(return_value=agent)),
-        patch("framework.batch.processor.set_full_context"),
-        patch("framework.batch.processor.clear_context"),
-        patch("framework.batch.processor.process_sub_agent_job", new=AsyncMock()) as process_sub_agent_job_mock,
+        patch("framework.workers.agent_jobs.set_full_context"),
+        patch("framework.workers.agent_jobs.clear_context"),
+        patch("framework.workers.agent_jobs.process_sub_agent_job", new=AsyncMock()) as process_sub_agent_job_mock,
         pytest.raises(ValueError, match="persist_trace_phases must be a boolean"),
     ):
         await _process_unrestricted_async_job(
@@ -1243,11 +1253,11 @@ async def test_process_async_job_rejects_sub_agent_without_delegated_depth():
     }
 
     with (
-        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
+        patch("framework.workers.agent_jobs.get_status", new=AsyncMock(return_value={"status": "queued"})),
         patch("framework.agents.agent_factory.AgentFactory.create_from_db", new=AsyncMock(return_value=agent)),
-        patch("framework.batch.processor.set_full_context"),
-        patch("framework.batch.processor.clear_context"),
-        patch("framework.batch.processor.process_sub_agent_job", new=AsyncMock()) as process_sub_agent_job_mock,
+        patch("framework.workers.agent_jobs.set_full_context"),
+        patch("framework.workers.agent_jobs.clear_context"),
+        patch("framework.workers.agent_jobs.process_sub_agent_job", new=AsyncMock()) as process_sub_agent_job_mock,
         pytest.raises(ValueError, match="depth"),
     ):
         await _process_unrestricted_async_job(
@@ -1285,11 +1295,11 @@ async def test_async_dispatch_rejects_invalid_explicit_ids_before_lookup(field_n
     }
     registry = SimpleNamespace(get_agent_by_id=AsyncMock())
     with (
-        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
+        patch("framework.workers.agent_jobs.get_status", new=AsyncMock(return_value={"status": "queued"})),
         installed_agent_registry(registry, tenant="tenant_a"),
-        patch("framework.batch.processor.ConversationService.get_conversation", new=AsyncMock()) as conversation,
+        patch("framework.workers.agent_jobs.ConversationService.get_conversation", new=AsyncMock()) as conversation,
         patch("framework.agents.agent_factory.AgentFactory.create_from_db", new=AsyncMock()) as create_agent,
-        patch("framework.batch.processor.process_sub_agent_job", new=AsyncMock()) as process_sub_agent_job_mock,
+        patch("framework.workers.agent_jobs.process_sub_agent_job", new=AsyncMock()) as process_sub_agent_job_mock,
         pytest.raises(ValueError, match=error),
     ):
         await _process_unrestricted_async_job(
@@ -1316,10 +1326,10 @@ async def test_process_async_job_skips_cancelled_job_before_agent_resolution():
     }
 
     with (
-        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "cancelled"})),
+        patch("framework.workers.agent_jobs.get_status", new=AsyncMock(return_value={"status": "cancelled"})),
         patch("framework.agents.agent_factory.AgentFactory.create_from_db", new=AsyncMock()) as create_agent,
-        patch("framework.batch.processor.set_full_context") as set_full_context_mock,
-        patch("framework.batch.processor.process_tool_job", new=AsyncMock()) as process_tool_job_mock,
+        patch("framework.workers.agent_jobs.set_full_context") as set_full_context_mock,
+        patch("framework.workers.agent_jobs.process_tool_job", new=AsyncMock()) as process_tool_job_mock,
     ):
         await _process_unrestricted_async_job(
             job_id="job_cancelled",
@@ -1344,7 +1354,7 @@ async def test_process_async_job_rejects_missing_background_auth_mode():
     }
 
     with (
-        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
+        patch("framework.workers.agent_jobs.get_status", new=AsyncMock(return_value={"status": "queued"})),
         pytest.raises(ValueError, match="background_auth_mode='internal_proxy'"),
     ):
         await _process_unrestricted_async_job(
@@ -1377,8 +1387,8 @@ async def test_queued_job_requires_current_proxy_before_conversation_lookup(monk
         payload["background_auth_mode"] = marker
 
     with (
-        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
-        patch("framework.batch.processor.ConversationService.get_conversation", new=AsyncMock()) as get_conversation,
+        patch("framework.workers.agent_jobs.get_status", new=AsyncMock(return_value={"status": "queued"})),
+        patch("framework.workers.agent_jobs.ConversationService.get_conversation", new=AsyncMock()) as get_conversation,
         pytest.raises(ValueError, match=message),
     ):
         await _process_unrestricted_async_job(
@@ -1448,15 +1458,15 @@ async def test_process_async_job_runs_queued_tool_in_the_queuing_conversation_pa
         )
 
     with (
-        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
+        patch("framework.workers.agent_jobs.get_status", new=AsyncMock(return_value={"status": "queued"})),
         patch(
-            "framework.batch.processor.ConversationService.get_conversation",
+            "framework.workers.agent_jobs.ConversationService.get_conversation",
             new=AsyncMock(
                 return_value=SimpleNamespace(agent_id="agent_db_1", scope_partition_key=partition, creation_scope=scope)
             ),
         ) as get_conversation,
         patch("framework.agents.agent_factory.AgentFactory.create_from_db", new=AsyncMock(return_value=agent)),
-        patch("framework.batch.processor.process_tool_job", new=AsyncMock(side_effect=_observe_partition)),
+        patch("framework.workers.agent_jobs.process_tool_job", new=AsyncMock(side_effect=_observe_partition)),
     ):
         await _process_unrestricted_async_job(
             job_id="job_scoped_tool",

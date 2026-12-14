@@ -9,7 +9,7 @@ from sqlalchemy import delete, event
 from framework.database.connection import parse_database_url
 from framework.database.conversation_marker_store import ConversationMarkerStore
 from framework.database.migration_models import Conversation, ConversationMarker
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = [
@@ -19,7 +19,7 @@ pytestmark = [
 
 
 async def test_bulk_marker_read_preserves_visibility_state_order_limit_and_missing_conversations() -> None:
-    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+    database = PostgreSQLSessionPool(parse_database_url(os.environ["DATABASE_URL"]))
     await database.initialize()
     assert database.engine is not None
 

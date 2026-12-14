@@ -12,7 +12,7 @@ import sqlalchemy as sa
 import app.endpoints.usage as usage_endpoint
 from app.endpoints.usage import get_usage_latency_stages
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
-from framework.database import PostgreSQLDatabase
+from framework.database import PostgreSQLSessionPool
 from framework.database.errors import DatabaseBusyError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -67,8 +67,8 @@ async def test_latency_stages_binds_aware_utc_and_preserves_utc_response(
     async def allow_admin(_current_user: AuthenticatedPrincipal, *, detail: str) -> None:
         assert detail == "Tenant admin permission required for usage metrics."
 
-    async def fake_get_database() -> PostgreSQLDatabase:
-        return cast(PostgreSQLDatabase, _FakeDatabase())
+    async def fake_get_database() -> PostgreSQLSessionPool:
+        return cast(PostgreSQLSessionPool, _FakeDatabase())
 
     monkeypatch.setattr(usage_endpoint, "datetime", FixedDateTime)
     monkeypatch.setattr(usage_endpoint, "require_tenant_admin_principal", allow_admin)

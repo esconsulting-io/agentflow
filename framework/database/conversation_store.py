@@ -19,7 +19,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database import response_write_fences
+from framework.database import response_write_fences, row_mapping
 from framework.database.base import (
     CONVERSATION_GRANT_ACCESS_ORDER,
     CONVERSATION_OWNER_GRANT_SOURCE,
@@ -48,12 +48,12 @@ from framework.utils.db_session import session_scope, write_scope
 from framework.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLDatabase
+    from framework.database.postgresql import PostgreSQLSessionPool
 
 
 @dataclass(frozen=True, slots=True)
 class ConversationStore:
-    db: PostgreSQLDatabase
+    db: PostgreSQLSessionPool
 
     @staticmethod
     def _context_ref_id(
@@ -88,7 +88,7 @@ class ConversationStore:
                         **updates,
                         "metadata": metadata.op("||")(cast({TITLE_STATE_KEY: state.model_dump()}, JSONB)),
                     }
-                self.db._apply_updates(db_conversation, updates)
+                row_mapping.apply_updates(db_conversation, updates)
                 db_conversation.updated_at = utc_now_aware()
                 await scoped.flush()
                 await scoped.refresh(db_conversation)  # an archive writes archived_at as a SQL expression
@@ -97,7 +97,7 @@ class ConversationStore:
                 )
             if session is None:
                 await notify_conversation_stream_changed(conversation_id)
-            return self.db._conversation_to_data(db_conversation, has_active_generation=has_busy)
+            return row_mapping.conversation_to_data(db_conversation, has_active_generation=has_busy)
         except SQLAlchemyError as e:
             e.add_note(f"Failed to update conversation {conversation_id}")
             raise
@@ -222,7 +222,7 @@ class ConversationStore:
                     await session.commit()
                 else:
                     await session.flush()
-                return self.db._conversation_to_data(db_conversation)
+                return row_mapping.conversation_to_data(db_conversation)
 
         except SQLAlchemyError as e:
             e.add_note(f"Failed to create conversation {conversation.id}")
@@ -257,7 +257,7 @@ class ConversationStore:
                 access_levels = await ConversationGrantStore(self.db).conversation_access_levels(
                     scoped, [conversation_id], user_id=user_id
                 )
-                return self.db._conversation_to_data(
+                return row_mapping.conversation_to_data(
                     db_conversation,
                     has_active_generation=has_busy,
                     latest_run_status=latest_status,
@@ -310,7 +310,7 @@ class ConversationStore:
                     scoped,
                     db_conversation.id,
                 )
-                return self.db._conversation_to_data(
+                return row_mapping.conversation_to_data(
                     db_conversation,
                     has_active_generation=has_busy,
                 )
@@ -433,7 +433,7 @@ class ConversationStore:
                     persisted_refs.append(db_ref)
 
                 await session.flush()  # load server defaults before the scope commits
-                return [self.db._conversation_context_ref_to_data(db_ref) for db_ref in persisted_refs]
+                return [row_mapping.conversation_context_ref_to_data(db_ref) for db_ref in persisted_refs]
         except SQLAlchemyError as e:
             e.add_note(f"Failed to replace conversation context refs for {conversation_id}")
             raise

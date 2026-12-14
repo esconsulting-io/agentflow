@@ -39,6 +39,7 @@ async def main():
     # Test database connection
     print("Testing database connection...")
     try:
+        from framework.catalog.agent_definition_store import AgentDefinitionStore
         from framework.context.tool_context import get_auth_principal
         from framework.database.connection import get_database, health_check_database
         from framework.database.conversation_store import ConversationStore
@@ -110,7 +111,7 @@ async def main():
             )
 
             await AgentCatalogStore(db).create_agent(test_agent)
-            retrieved_agent = await db.get_agent("test-validation-agent")
+            retrieved_agent = await AgentDefinitionStore(db).get_agent("test-validation-agent")
 
             if retrieved_agent and retrieved_agent.id == "test-validation-agent":
                 print("    ✅ Agent CRUD operations work")

@@ -8,17 +8,18 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.database import row_mapping
 from framework.database.base import ArtifactData
 from framework.database.migration_models import ArtifactInstance
 from framework.utils.db_session import session_scope
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLDatabase
+    from framework.database.postgresql import PostgreSQLSessionPool
 
 
 @dataclass(frozen=True, slots=True)
 class ArtifactReadStore:
-    db: "PostgreSQLDatabase"
+    db: "PostgreSQLSessionPool"
 
     async def get_artifacts_by_conversation(
         self,
@@ -46,7 +47,7 @@ class ArtifactReadStore:
                 result = await scoped.execute(stmt)
                 artifacts = result.scalars().all()
 
-                return [self.db._artifact_to_data(a) for a in artifacts]
+                return [row_mapping.artifact_to_data(a) for a in artifacts]
 
         except SQLAlchemyError as e:
             e.add_note(f"Failed to get artifacts for conversation {conversation_id}")
@@ -68,7 +69,7 @@ class ArtifactReadStore:
                     ArtifactInstance.draft_owner_call_id.is_(None),
                 )
                 result = await scoped.execute(stmt)
-                return [self.db._artifact_to_data(artifact) for artifact in result.scalars().all()]
+                return [row_mapping.artifact_to_data(artifact) for artifact in result.scalars().all()]
 
         except SQLAlchemyError as e:
             e.add_note(f"Failed to get artifacts by ID for conversation {conversation_id}")
@@ -79,7 +80,7 @@ class ArtifactReadStore:
         try:
             async with session_scope(self.db, session) as scoped:
                 db_artifact = await scoped.get(ArtifactInstance, artifact_id)
-                return self.db._artifact_to_data(db_artifact) if db_artifact else None
+                return row_mapping.artifact_to_data(db_artifact) if db_artifact else None
 
         except SQLAlchemyError as e:
             e.add_note(f"Failed to get artifact {artifact_id}")
@@ -108,7 +109,7 @@ class ArtifactReadStore:
                 result = await scoped.execute(stmt)
                 artifacts = result.scalars().all()
 
-                return [self.db._artifact_to_data(a) for a in artifacts]
+                return [row_mapping.artifact_to_data(a) for a in artifacts]
 
         except SQLAlchemyError as e:
             e.add_note(f"Failed to get artifacts for type {artifact_type} conversation {conversation_id}")
@@ -125,7 +126,7 @@ class ArtifactReadStore:
                     ArtifactInstance.draft_owner_call_id == owner_call_id,
                 )
             )
-            return self.db._artifact_to_data(db_artifact) if db_artifact is not None else None
+            return row_mapping.artifact_to_data(db_artifact) if db_artifact is not None else None
 
     async def get_artifact_draft_states(
         self, artifact_ids: Sequence[str], *, session: AsyncSession | None = None

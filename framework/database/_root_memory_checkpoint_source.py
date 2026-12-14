@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Callable
 import json
-from typing import Any, Protocol, cast as typing_cast
+from typing import Any, cast as typing_cast
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.database import conversation_part_queries
 from framework.database.base import SYSTEM_EVENT_PART_TYPE, is_user_visible_part
 from framework.database.migration_models import ConversationPart
 from framework.utils.datetime_utils import utc_now_aware
@@ -17,12 +18,6 @@ from framework.utils.json_types import JsonObject
 # How many times a root checkpoint re-verifies its source when the conversation moved between the unlocked
 # verification and the locked compare-and-write.
 CHECKPOINT_SOURCE_ATTEMPTS = 3
-
-
-class _PartWriter(Protocol):
-    def _apply_part_updates(self, row: ConversationPart, updates: dict[str, Any]) -> bool: ...
-
-    async def _insert_conversation_part_in_session(self, session: AsyncSession, part: Any, *, commit: bool) -> Any: ...
 
 
 def checkpoint_source_inputs_unverifiable(
@@ -92,7 +87,6 @@ async def update_root_checkpoint(session: AsyncSession, conversation_id: str, ch
 
 
 async def write_compaction_events(
-    db: _PartWriter,
     session: AsyncSession,
     *,
     conversation_id: str,
@@ -119,7 +113,7 @@ async def write_compaction_events(
         start_seq = await _reserve_part_seq_block(session, conversation_id, len(new_events))
 
     for event in existing_parts.values():
-        await _refresh_compaction_event(db, session, conversation_id, event)
+        await _refresh_compaction_event(session, conversation_id, event)
 
     for offset, event in enumerate(new_events):
         part = system_event_part_data(
@@ -131,7 +125,7 @@ async def write_compaction_events(
             root_call_id=event["root_call_id"],
             seq=typing_cast(int, start_seq) + offset,
         )
-        await db._insert_conversation_part_in_session(session, part, commit=False)
+        await conversation_part_queries.insert_conversation_part_in_session(session, part, commit=False)
 
 
 async def _reserve_part_seq_block(session: AsyncSession, conversation_id: str, block_size: int) -> int:
@@ -151,13 +145,11 @@ async def _reserve_part_seq_block(session: AsyncSession, conversation_id: str, b
     return int(reserved.scalar_one())
 
 
-async def _refresh_compaction_event(
-    db: _PartWriter, session: AsyncSession, conversation_id: str, event: dict[str, Any]
-) -> None:
+async def _refresh_compaction_event(session: AsyncSession, conversation_id: str, event: dict[str, Any]) -> None:
     existing = await session.get(ConversationPart, event["part_id"], with_for_update=True)
     if existing is None:
         raise RuntimeError("Existing compaction event disappeared during checkpoint write")
-    db._apply_part_updates(
+    conversation_part_queries.apply_part_updates(
         existing,
         {
             "content": event["content"],

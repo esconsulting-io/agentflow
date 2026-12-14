@@ -202,7 +202,7 @@ def _messages_text(llm_call: dict[str, Any]) -> str:
 
 async def _process_follow_up_job(question_chat: SimpleNamespace, request_id: str) -> None:
     """Drain the committed outbox row and run the batch job it created, as the workers do."""
-    from framework.batch.processor import process_artifact_goal_follow_up_job
+    from framework.workers.agent_jobs import process_artifact_goal_follow_up_job
     from framework.workers.batch_worker import _request_payload_from_job
 
     async with tenant_context(question_chat.tenant):

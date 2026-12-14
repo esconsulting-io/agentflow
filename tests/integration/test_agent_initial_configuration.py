@@ -5,6 +5,7 @@ from uuid import uuid4
 import pytest
 
 from framework.agents.configuration_service import AgentConfigurationService
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog.evaluation_config_integrity import capture_configuration
 from framework.database.connection import get_database
 from tests.fixtures.principals import canonical_test_user_id
@@ -31,7 +32,7 @@ async def test_initial_configuration_is_atomic_excludes_its_receipt_and_is_not_i
         record_initial_configuration=True,
     )
     db = await get_database()
-    stored = await db.get_agent(created.id)
+    stored = await AgentDefinitionStore(db).get_agent(created.id)
     initial = stored.metadata["initial_configuration"]
     assert created.metadata["initial_configuration"] == initial
     configuration = await capture_configuration(created.id, owner)
@@ -55,7 +56,7 @@ async def test_initial_configuration_is_atomic_excludes_its_receipt_and_is_not_i
         ),
     )
     assert "initial_configuration" not in copied.metadata
-    assert "initial_configuration" not in (await db.get_agent(copied.id)).metadata
+    assert "initial_configuration" not in (await AgentDefinitionStore(db).get_agent(copied.id)).metadata
 
 
 async def test_initial_configuration_failure_rolls_back_the_agent_and_assignments(processing_tenant):

@@ -15,6 +15,7 @@ from framework.agent_lab.agent_lab_resource_reads import (
     get_agent_lab_resource_options,
 )
 from framework.agent_tool_requirements import sync_agent_tool_requirements
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_database
 from framework.database.migration_models import (
@@ -330,8 +331,8 @@ async def test_lab_promotion_preserves_source_owned_prompts_and_runtime_resource
             creation_metadata={},
         )
         created_id = created.agent_id
-        assert (await db.get_agent(created_id)).llm_config == tested_runtime
-        assert (await db.get_agent(source_id)).llm_config == source_llm_config
+        assert (await AgentDefinitionStore(db).get_agent(created_id)).llm_config == tested_runtime
+        assert (await AgentDefinitionStore(db).get_agent(source_id)).llm_config == source_llm_config
         assert await configuration_fingerprint(source_id, principal.user_id) == fingerprint
         assert await AgentAssignmentStore(db).get_skills(created_id) == [str(skill_ids[0])]
         assert await AgentAssignmentStore(db).get_artifacts(created_id) == [str(artifact_ids[0])]

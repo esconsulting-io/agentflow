@@ -30,11 +30,11 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.endpoints import direct_runs
-from framework.batch import processor
-from framework.batch.processor import _execute_background_job
 from framework.execution.recording import ExecutionService
 from framework.execution_contract import build_execution_part_id
 from framework.models.executable import Event, EventType
+from framework.workers import background_execution as processor
+from framework.workers.background_execution import _execute_background_job
 from framework.workers.outbox_handlers import _complete_execution_part
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.utils.postgresql_helpers import make_postgresql_db
@@ -144,7 +144,7 @@ class _FakeSession:
 
 
 def _database_over(rows: dict[str, _FakePartRow]) -> Any:
-    """A real ``PostgreSQLDatabase`` whose sessions are backed by ``rows``.
+    """A real ``PostgreSQLSessionPool`` whose sessions are backed by ``rows``.
 
     The duration arithmetic under test lives in
     ``complete_execution_part_atomic``; stubbing the database out would test a

@@ -16,7 +16,6 @@ import sqlalchemy as sa
 
 from framework import conversation_part_store
 from framework.batch.job_store import create_job, get_results, get_status
-from framework.batch.processor import process_tool_job
 from framework.context.tool_context import (
     build_internal_proxy_principal,
     clear_context,
@@ -44,6 +43,7 @@ from framework.tools.runtime_context import (
     build_tool_runtime_context,
 )
 from framework.utils.async_tasks import drain_background_tasks
+from framework.workers.background_execution import process_tool_job
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.internal.ask_question import ask_question
 from tools.settings.edit_settings import edit_settings

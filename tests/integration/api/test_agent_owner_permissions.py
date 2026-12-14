@@ -21,6 +21,7 @@ from agents.research_agent import ResearchAgent
 from app.asgi import app
 from framework.agent_catalog.shared_registry import set_agent_registry
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.guardrails.constants import PII_GUARDRAIL_ID
 from framework.services.content_catalog_store import ContentCatalogStore
@@ -661,7 +662,7 @@ async def test_a_members_own_top_level_agent_is_an_evaluation_candidate(
     """Fails if the agent a member created without a parent is not an evaluation candidate for them or for another
     member who can see it, or if a member is offered an agent they cannot see."""
     declare_admin_only(monkeypatch, ResearchAgent)
-    restricted = await (await get_database()).get_agent_by_name(ResearchAgent.__name__)
+    restricted = await AgentDefinitionStore(await get_database()).get_agent_by_name(ResearchAgent.__name__)
     assert restricted is not None
     act_as(_OWNER)
     agent = await _create_agent(owner_client)

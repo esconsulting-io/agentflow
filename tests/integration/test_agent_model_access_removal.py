@@ -14,10 +14,11 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from framework.agents import configuration_service as agent_configuration_service
 from framework.bootstrap.tenant_tools import create_tenant_tool_state
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.database.base import DatabaseConfig
 from framework.database.connection import require_current_tenant, tenant_context
 from framework.database.migration_models import Agent, LLMConfigurationModel, TenantConfigModel
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.models.agent_models import AgentConfig
 from framework.services import tenant_llm_service
 from framework.services.agent_catalog_store import AgentCatalogStore
@@ -39,7 +40,7 @@ async def model_access_database(owned_database_url, monkeypatch):
     engine = create_async_engine(sa.engine.make_url(owned_database_url).set(drivername="postgresql+asyncpg"))
     try:
         factory = async_sessionmaker(engine, expire_on_commit=False)
-        db = PostgreSQLDatabase(DatabaseConfig(database_type="postgresql", connection_string=owned_database_url))
+        db = PostgreSQLSessionPool(DatabaseConfig(database_type="postgresql", connection_string=owned_database_url))
         db.async_session_factory = factory
         import_tool_modules()
         await create_tenant_tool_state().sync_system_tools_to_db(db)
@@ -284,7 +285,7 @@ async def test_system_bootstrap_defaults_retain_runtime_fallback(model_access_da
     # Production bootstrap is the sole upsert caller. Its code-owned default is
     # not an admin selection and must be seedable on restricted installations.
     for _ in range(2):
-        await db.upsert_agent(
+        await AgentDefinitionStore(db).upsert_agent(
             {
                 "agent_id": agent_id,
                 "name": f"System default {agent_id}",
@@ -292,7 +293,7 @@ async def test_system_bootstrap_defaults_retain_runtime_fallback(model_access_da
                 "llm_config": {"model": SELECTED},
             }
         )
-    agent = await db.get_agent(agent_id)
+    agent = await AgentDefinitionStore(db).get_agent(agent_id)
     assert agent.llm_config["model"] == SELECTED
     resolved = await service.resolve_model(
         tenant,

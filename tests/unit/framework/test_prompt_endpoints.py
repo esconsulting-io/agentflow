@@ -257,6 +257,7 @@ def _saved_state(**runtime_overrides: object) -> SimpleNamespace:
 async def test_agent_prompt_blocks_fail_loudly_on_unusable_saved_composition(
     monkeypatch: pytest.MonkeyPatch, runtime: dict[str, object], code: str
 ) -> None:
+    monkeypatch.setattr("app.endpoints.agent_assignment_routes.AgentDefinitionStore", lambda db: db)
     catalog = [
         SimpleNamespace(
             id="role",
@@ -369,6 +370,7 @@ async def test_save_maps_reset_of_baseline_less_block_to_422(monkeypatch: pytest
 
 
 async def test_root_full_preview_wrapper_uses_selected_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("app.endpoints.agent_assignment_routes.AgentDefinitionStore", lambda db: db)
     rendered = ApiError(418, ErrorCode.PROMPT_PREVIEW_FAILED, "Preview reached the selected agent.")
     agent = _agent()
     agent.config.memory_policy = MemoryPolicy()

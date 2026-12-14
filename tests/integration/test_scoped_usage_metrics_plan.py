@@ -10,7 +10,7 @@ from framework.billing.scoped_usage_metrics import scope_usage_metrics_queries
 from framework.budget.contributions import BudgetReportingEntitlement
 from framework.budget.identity import canonical_budget_subject_key_for
 from framework.database.base import DatabaseConfig
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.identity.scope_partition import canonical_scope_partition
 from framework.plugins.budget_context import BudgetContext, BudgetSubject
 
@@ -30,7 +30,7 @@ async def test_legacy_ownership_plan_is_bounded_at_one_and_one_thousand_conversa
         (subject,), conversation_scope_partition_keys=(partition,)
     )
     key = canonical_budget_subject_key_for(subject, context_provider="test")
-    db = PostgreSQLDatabase(DatabaseConfig(database_type="postgresql", connection_string=requires_database))
+    db = PostgreSQLSessionPool(DatabaseConfig(database_type="postgresql", connection_string=requires_database))
     await db.initialize()
     assert db.engine is not None
     try:

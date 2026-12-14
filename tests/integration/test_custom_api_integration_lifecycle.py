@@ -11,7 +11,7 @@ from sqlalchemy import text
 
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import Agent
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.extensions import register_catalog_exposure_policy
 from framework.extensions.contributions import extension_contribution_registry
 from framework.integrations import custom_api_catalog
@@ -27,7 +27,7 @@ pytestmark = [
 async def test_custom_api_lifecycle_reconciles_authoritative_agent_assignments(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+    database = PostgreSQLSessionPool(parse_database_url(os.environ["DATABASE_URL"]))
     await database.initialize()
     suffix = uuid4().hex
     agent_a = f"custom-api-a-{suffix}"
@@ -35,7 +35,7 @@ async def test_custom_api_lifecycle_reconciles_authoritative_agent_assignments(
     slug = f"orders_{suffix}"
     integration_id: str | None = None
 
-    async def fake_get_database() -> PostgreSQLDatabase:
+    async def fake_get_database() -> PostgreSQLSessionPool:
         return database
 
     monkeypatch.setattr(custom_api_catalog, "get_database", fake_get_database)
@@ -194,7 +194,7 @@ async def test_custom_api_lifecycle_reconciles_authoritative_agent_assignments(
 async def test_custom_api_visible_replacement_preserves_hidden_operation_and_blocks_hidden_mutations(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+    database = PostgreSQLSessionPool(parse_database_url(os.environ["DATABASE_URL"]))
     await database.initialize()
     suffix = uuid4().hex
     agent_id = f"custom-api-policy-{suffix}"
@@ -206,7 +206,7 @@ async def test_custom_api_visible_replacement_preserves_hidden_operation_and_blo
     integration_id: str | None = None
     policy_snapshot = extension_contribution_registry.snapshot()
 
-    async def fake_get_database() -> PostgreSQLDatabase:
+    async def fake_get_database() -> PostgreSQLSessionPool:
         return database
 
     monkeypatch.setattr(custom_api_catalog, "get_database", fake_get_database)
@@ -334,7 +334,7 @@ async def test_custom_api_auth_and_probe_metadata_round_trip(monkeypatch, auth_t
     from framework.connections.key_provider import get_key_provider
     from framework.database.connection import tenant_context
 
-    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+    database = PostgreSQLSessionPool(parse_database_url(os.environ["DATABASE_URL"]))
     await database.initialize()
 
     async def local_database():
@@ -422,7 +422,7 @@ async def test_tool_save_rejects_missing_and_unconfigured_integration_references
     from framework.tools import tool_service
     from tests.fixtures.principals import authenticated_principal_fixture
 
-    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+    database = PostgreSQLSessionPool(parse_database_url(os.environ["DATABASE_URL"]))
     await database.initialize()
 
     async def local_database():
@@ -515,13 +515,13 @@ async def test_tool_save_rejects_missing_and_unconfigured_integration_references
 async def test_custom_api_parameters_reach_agent_schema_blocking_is_refused_and_bindings_survive_replace(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+    database = PostgreSQLSessionPool(parse_database_url(os.environ["DATABASE_URL"]))
     await database.initialize()
     suffix = uuid4().hex
     slug = f"params_{suffix}"
     integration_id: str | None = None
 
-    async def fake_get_database() -> PostgreSQLDatabase:
+    async def fake_get_database() -> PostgreSQLSessionPool:
         return database
 
     monkeypatch.setattr(custom_api_catalog, "get_database", fake_get_database)

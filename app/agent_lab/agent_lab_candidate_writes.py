@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from framework.agent_lab.conversations import agent_lab_candidate_experiment_id, agent_lab_lane_job_id
 from framework.context.turn_input import TURN_INPUT_ENRICHMENT_KEY, extract_turn_input_content
 from framework.conversations.system_events import SystemEventStore
+from framework.database import row_mapping
 from framework.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
     AGENT_TEXT_PART_TYPE,
@@ -90,11 +91,10 @@ class AgentLabCandidateLocked(AgentLabCandidateConflict):
 
 async def lock_candidate_configuration(session: AsyncSession, conversation: ConversationData) -> ConversationData:
     """Serialize structural edits and prompt admission against the same configuration snapshot."""
-    db = await get_database()
     parent = await session.scalar(select(Conversation).where(Conversation.id == conversation.id).with_for_update())
     if parent is None:
         raise AgentLabCandidateConflict("Experiment changed. Refresh it before changing candidates.")
-    parent_data = db._conversation_to_data(parent)
+    parent_data = row_mapping.conversation_to_data(parent)
     if (
         parent_data.metadata.get("agent_lab") != conversation.metadata["agent_lab"]
         or parent_data.owner_user_id != conversation.owner_user_id
@@ -108,9 +108,8 @@ async def lock_candidate_child(
     session: AsyncSession, parent: ConversationData, *, candidate_id: str, conversation_id: str
 ) -> ConversationData:
     """Lock a candidate's child conversation and require that it still belongs to this slot of ``parent``."""
-    db = await get_database()
     child_row = await session.scalar(select(Conversation).where(Conversation.id == conversation_id).with_for_update())
-    child = None if child_row is None else db._conversation_to_data(child_row)
+    child = None if child_row is None else row_mapping.conversation_to_data(child_row)
     if (
         child is None
         or child.owner_user_id != parent.owner_user_id
@@ -250,7 +249,7 @@ async def commit_candidate_change(
             .returning(Conversation)
             .execution_options(populate_existing=True)
         )
-        updated = db._conversation_to_data(updated_row)
+        updated = row_mapping.conversation_to_data(updated_row)
     if session is not None:
         return updated
     if cleanup is not None:

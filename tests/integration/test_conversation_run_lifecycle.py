@@ -339,7 +339,7 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
                     if delay > 0:
                         await asyncio.sleep(delay)
                 if legacy_source:
-                    from framework.batch.processor import process_async_job
+                    from framework.workers.agent_jobs import process_async_job
 
                     # The batch worker binds the job's tenant; the legacy async job clears its context on exit.
                     async with tenant_context(state.tenant):

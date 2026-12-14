@@ -23,7 +23,7 @@ from sqlalchemy.orm import aliased
 
 from framework import conversation_part_store
 from framework.conversation_part_store import ConversationPartStore
-from framework.database import conversation_run_store
+from framework.database import conversation_part_queries, conversation_run_store
 from framework.database.base import (
     AGENT_REASONING_PART_TYPE,
     AGENT_TEXT_PART_TYPE,
@@ -668,7 +668,7 @@ async def _require_original_user_part(
         if current_cursor != receipt["prior_user_seq"]:
             raise FailedTurnRetryRefused("turn_superseded", **run_ref)
         return None
-    part = (await get_database())._conversation_part_to_data(user_part)
+    part = conversation_part_queries.conversation_part_to_data(user_part)
     if (
         part.part_type != "user"
         or part.parent_call_id is not None

@@ -16,6 +16,7 @@ from framework.agent_catalog.shared_registry import set_agent_registry
 from framework.agents.configuration_service import AgentConfigurationService
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.database.connection import get_database
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -34,7 +35,7 @@ def _agent_registry():
 
 async def _agent(name: str):
     db = await get_database()
-    agent = await db.get_agent_by_name(name)
+    agent = await AgentDefinitionStore(db).get_agent_by_name(name)
     assert agent is not None and agent.is_system_agent
     return agent
 

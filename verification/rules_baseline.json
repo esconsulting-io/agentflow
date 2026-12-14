@@ -1,21 +1,6 @@
 {
   "_comment": "Shrink-only rule baseline (scripts/af_rules.py). Per rule, per key (usually a file): today's count. Counts only go down: run `make rules-update` after fixing violations. Never raise a count by hand.",
   "rules": {
-    "LAYER-1/framework-layers": {
-      "framework.batch -> framework.agents": 1,
-      "framework.batch -> framework.integrations": 1,
-      "framework.batch -> framework.services": 1,
-      "framework.database -> framework.models": 2,
-      "framework.database -> framework.services": 1
-    },
-    "LAYER-1/framework-mutual-pairs": {
-      "framework.agents <-> framework.batch": 1,
-      "framework.batch <-> framework.services": 1,
-      "framework.database <-> framework.services": 1
-    },
-    "LAYER-2/postgresql-database-methods": {
-      "framework/database/postgresql.py::PostgreSQLDatabase": 7
-    },
     "NEUT-1/customer-names": {
       ".github/workflows/auto-promote.yml": 5,
       ".github/workflows/release-cut.yml": 17,
@@ -82,11 +67,10 @@
       "framework/agents/agent.py": 6789,
       "framework/agents/tool_executor.py": 3881,
       "framework/batch/job_store.py": 2693,
-      "framework/batch/processor.py": 3770,
       "framework/llm/litellm_service.py": 6071,
       "framework/mcp/service.py": 2384,
       "framework/services/evaluation_run_service.py": 2726,
-      "framework/services/goal_service.py": 2416,
+      "framework/services/goal_service.py": 2415,
       "framework/services/tenant_llm_service.py": 3122,
       "framework/streaming/artifact_middleware.py": 2699,
       "framework/tools/tool.py": 2502

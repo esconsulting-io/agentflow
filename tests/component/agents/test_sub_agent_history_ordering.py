@@ -24,7 +24,6 @@ from framework import conversation_part_store
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutionPersistenceError, ToolExecutor
-from framework.batch.processor import process_sub_agent_job
 from framework.context.tool_context import clear_context
 from framework.conversations.history_rebuilder import build_sub_agent_scoped_history
 from framework.database.base import ConversationPartData
@@ -35,6 +34,7 @@ from framework.models.call_overrides import LLMCallOverrides
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.service_registry import ServiceRegistry
+from framework.workers.background_execution import process_sub_agent_job
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.fixtures.nonpersistent_agent import nonpersistent_agent_admission
@@ -929,15 +929,15 @@ class TestInitialSeqPropagation:
 
         with (
             patch(
-                "framework.batch.processor.mark_processing",
+                "framework.workers.background_execution.mark_processing",
                 new=AsyncMock(side_effect=make_batch_job_ownership),
             ),
-            patch("framework.batch.processor.save_results", new_callable=AsyncMock, return_value=None),
-            patch("framework.batch.processor.mark_completed", new_callable=AsyncMock, return_value=True),
-            patch("framework.batch.processor.mark_failed", new_callable=AsyncMock, return_value=None),
-            patch("framework.batch.processor.mark_cancelled", new_callable=AsyncMock, return_value=None),
+            patch("framework.workers.background_execution.save_results", new_callable=AsyncMock, return_value=None),
+            patch("framework.workers.background_execution.mark_completed", new_callable=AsyncMock, return_value=True),
+            patch("framework.workers.background_execution.mark_failed", new_callable=AsyncMock, return_value=None),
+            patch("framework.workers.background_execution.mark_cancelled", new_callable=AsyncMock, return_value=None),
             patch(
-                "framework.batch.processor.ExecutionService.complete_execution_part",
+                "framework.workers.background_execution.ExecutionService.complete_execution_part",
                 new_callable=AsyncMock,
                 return_value=None,
             ),

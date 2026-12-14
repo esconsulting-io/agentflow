@@ -10,7 +10,7 @@ import pytest
 
 from framework import conversation_part_store
 from framework.approval_config import ApprovalConfig
-from framework.batch import internal_wake_jobs, processor
+from framework.batch import internal_wake_jobs
 from framework.batch.job_store import RetryProcessingOutcome
 from framework.budget.providers import tenant_budget_context
 from framework.context.tool_context import build_internal_proxy_principal, clear_context
@@ -23,6 +23,7 @@ from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, Knowl
 from framework.services.approval_manager import get_approval_manager
 from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
 from framework.services.goal_service import GoalContinuationRequestRecord
+from framework.workers import agent_jobs as processor, background_execution
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.internal_wake_jobs import internal_wake_backend  # noqa: F401
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
@@ -203,7 +204,7 @@ async def test_goal_continuation_job_stops_when_retry_claim_is_lost(
     record_checkpoint = AsyncMock()
     monkeypatch.setattr(internal_wake_jobs, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
     monkeypatch.setattr(
-        processor,
+        internal_wake_jobs,
         "defer_processing_job",
         AsyncMock(return_value=False),
     )
@@ -225,6 +226,7 @@ async def test_goal_continuation_job_stops_when_retry_claim_is_lost(
         user_id=canonical_test_user_id("auth0|user_1"),
     )
 
+    internal_wake_jobs.defer_processing_job.assert_awaited_once()
     record_checkpoint.assert_not_awaited()
     internal_wake_jobs.save_results.assert_not_awaited()
     internal_wake_jobs.mark_failed.assert_not_awaited()
@@ -523,9 +525,11 @@ def interaction_store(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         resolve_marker=AsyncMock(),
     )
     monkeypatch.setattr(conversation_part_store, "reserve_conversation_part_seq_block", store.reserve_seq)
-    monkeypatch.setattr(processor.ExecutionService, "record_interaction_event", store.record_interaction_event)
+    monkeypatch.setattr(
+        background_execution.ExecutionService, "record_interaction_event", store.record_interaction_event
+    )
     for name in ("get_marker", "create_marker", "update_marker", "resolve_marker"):
-        monkeypatch.setattr(processor.ConversationService, name, getattr(store, name))
+        monkeypatch.setattr(background_execution.ConversationService, name, getattr(store, name))
     return store
 
 
@@ -539,7 +543,7 @@ async def test_background_sub_agent_interaction_projects_marker_without_duplicat
             content={"id": "approval-1", "tool_name": "send_email"},
         )
 
-    await processor._consume_background_runner_events(
+    await background_execution._consume_background_runner_events(
         runner=_runner(),
         conversation_id="conv-1",
         root_call_id="root-1",
@@ -562,7 +566,7 @@ async def test_background_sub_agent_boundary_interaction_persists_part(interacti
             content={"id": "approval-1", "tool_name": "ResearchAgent"},
         )
 
-    await processor._consume_background_runner_events(
+    await background_execution._consume_background_runner_events(
         runner=_runner(),
         conversation_id="conv-1",
         root_call_id="root-1",
@@ -585,7 +589,7 @@ async def test_background_tool_interaction_still_persists_event_and_marker(inter
             content={"id": "question-1", "question": "Need input?"},
         )
 
-    await processor._consume_background_runner_events(
+    await background_execution._consume_background_runner_events(
         runner=_runner(),
         conversation_id="conv-1",
         root_call_id="root-1",
@@ -639,7 +643,7 @@ async def test_approved_sub_agent_runner_gates_child_until_approved() -> None:
     async with tenant_context("tenant-a"):
         try:
             sub_agent = FakeSubAgent()
-            runner = processor._approved_sub_agent_runner(
+            runner = background_execution._approved_sub_agent_runner(
                 sub_agent=sub_agent,
                 approval_config=ApprovalConfig(timeout_seconds=30),
                 tool_args={"message": "go"},
@@ -713,9 +717,9 @@ async def test_background_sub_agent_job_uses_saved_controls_without_approval(mon
 
     sub_agent = FakeSubAgent()
     # The job is no longer queued, so the claimed lifecycle is skipped once the runner is built.
-    monkeypatch.setattr(processor, "mark_processing", AsyncMock(return_value=None))
+    monkeypatch.setattr(background_execution, "mark_processing", AsyncMock(return_value=None))
 
-    await processor.process_sub_agent_job(
+    await background_execution.process_sub_agent_job(
         job_id="job-bg",
         sub_agent=sub_agent,
         raw_args='{"message":"go","blocking":false,"temperature":0.2,"voice":"friendly"}',
@@ -736,8 +740,8 @@ async def test_background_sub_agent_job_uses_saved_controls_without_approval(mon
 
 
 async def test_background_execution_timeout_pauses_while_waiting_for_user() -> None:
-    assert processor._remaining_execution_timeout(10, elapsed=1200, waiting_for_user=True) == 10
-    assert processor._remaining_execution_timeout(10, elapsed=3, waiting_for_user=False) == 7
+    assert background_execution._remaining_execution_timeout(10, elapsed=1200, waiting_for_user=True) == 10
+    assert background_execution._remaining_execution_timeout(10, elapsed=3, waiting_for_user=False) == 7
 
 
 async def test_background_runner_excludes_approval_wait_from_execution_timeout(
@@ -774,9 +778,9 @@ async def test_background_runner_excludes_approval_wait_from_execution_timeout(
         await execution_finished.wait()
         yield Event.end(call_id="call-1", result={"success": True})
 
-    monkeypatch.setattr(processor, "monotonic", _monotonic)
+    monkeypatch.setattr(background_execution, "monotonic", _monotonic)
     result_task = asyncio.create_task(
-        processor.await_background_runner_result(
+        background_execution.await_background_runner_result(
             runner=_runner(),
             conversation_id=None,
             root_call_id=None,
@@ -803,7 +807,7 @@ async def test_background_runner_times_out_when_execution_budget_is_exhausted() 
         yield Event.end(call_id="call-1", result={"success": True})
 
     with pytest.raises(asyncio.TimeoutError):
-        await processor.await_background_runner_result(
+        await background_execution.await_background_runner_result(
             runner=_runner(),
             conversation_id=None,
             root_call_id=None,
@@ -836,7 +840,7 @@ async def test_background_runner_reports_approval_wait_state_changes() -> None:
         )
         yield Event.end(call_id="call-1", result={"success": True})
 
-    result, status, _run_metadata = await processor._consume_background_runner_events(
+    result, status, _run_metadata = await background_execution._consume_background_runner_events(
         runner=_runner(),
         conversation_id=None,
         root_call_id=None,
@@ -855,7 +859,7 @@ async def test_background_runner_reports_approval_wait_state_changes() -> None:
 
 async def test_background_approval_pending_heartbeat_is_transport_only(interaction_store: SimpleNamespace) -> None:
 
-    await processor._persist_background_interaction_event(
+    await background_execution._persist_background_interaction_event(
         conversation_id="conv-1",
         root_call_id="root-1",
         job_id="job-1",
@@ -873,8 +877,10 @@ async def test_background_approval_pending_heartbeat_is_transport_only(interacti
 
 
 async def test_nested_approval_pending_heartbeat_keeps_marker_active(monkeypatch: pytest.MonkeyPatch) -> None:
-    approval_marker_id = processor._background_interaction_marker_id("conv-1", "needs_approval", "approval-1")
-    reply_marker_id = processor._background_interaction_marker_id("conv-1", "needs_reply", "approval-1")
+    approval_marker_id = background_execution._background_interaction_marker_id(
+        "conv-1", "needs_approval", "approval-1"
+    )
+    reply_marker_id = background_execution._background_interaction_marker_id("conv-1", "needs_reply", "approval-1")
     get_marker = AsyncMock(
         return_value=SimpleNamespace(
             state="active",
@@ -885,12 +891,12 @@ async def test_nested_approval_pending_heartbeat_keeps_marker_active(monkeypatch
     create_marker = AsyncMock()
     update_marker = AsyncMock()
     resolve_marker = AsyncMock()
-    monkeypatch.setattr(processor.ConversationService, "get_marker", get_marker)
-    monkeypatch.setattr(processor.ConversationService, "create_marker", create_marker)
-    monkeypatch.setattr(processor.ConversationService, "update_marker", update_marker)
-    monkeypatch.setattr(processor.ConversationService, "resolve_marker", resolve_marker)
+    monkeypatch.setattr(background_execution.ConversationService, "get_marker", get_marker)
+    monkeypatch.setattr(background_execution.ConversationService, "create_marker", create_marker)
+    monkeypatch.setattr(background_execution.ConversationService, "update_marker", update_marker)
+    monkeypatch.setattr(background_execution.ConversationService, "resolve_marker", resolve_marker)
 
-    await processor._sync_background_interaction_marker(
+    await background_execution._sync_background_interaction_marker(
         conversation_id="conv-1",
         root_call_id="root-1",
         job_id="job-1",
@@ -945,10 +951,10 @@ async def test_repeated_approval_pending_heartbeat_does_not_rewrite_unchanged_ma
         )
     )
     update_marker = AsyncMock()
-    monkeypatch.setattr(processor.ConversationService, "get_marker", get_marker)
-    monkeypatch.setattr(processor.ConversationService, "update_marker", update_marker)
+    monkeypatch.setattr(background_execution.ConversationService, "get_marker", get_marker)
+    monkeypatch.setattr(background_execution.ConversationService, "update_marker", update_marker)
 
-    await processor._sync_background_interaction_marker(
+    await background_execution._sync_background_interaction_marker(
         conversation_id="conv-1",
         root_call_id="root-1",
         job_id="job-1",

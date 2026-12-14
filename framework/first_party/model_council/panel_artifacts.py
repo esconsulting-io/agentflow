@@ -9,6 +9,7 @@ from typing import Annotated, Any
 from pydantic import Field
 
 from framework.artifacts.progress import ArtifactProgress, artifact_result_delta_payload
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.context.tool_context import get_tenant_id
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
@@ -91,7 +92,7 @@ async def resolve_panel_models(
             model, argument="models", tool_name=tool_name, purpose=f"sit on the {panel_label}"
         )
 
-    council_agent = await (await get_database()).get_agent_by_name(MODEL_COUNCIL_AGENT_NAME)
+    council_agent = await AgentDefinitionStore(await get_database()).get_agent_by_name(MODEL_COUNCIL_AGENT_NAME)
     if council_agent is None:
         raise RuntimeError(f"The {MODEL_COUNCIL_AGENT_NAME} agent is not available in this tenant.")
     configured = council_agent.llm_config.get("model")

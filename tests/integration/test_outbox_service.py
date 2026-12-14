@@ -353,8 +353,8 @@ class TestDrainOutbox:
         or runs its wake outside the conversation's durable partition."""
         from framework import outbox_service
         from framework.agents import child_message_wake_jobs
-        from framework.batch.processor import process_async_job
         from framework.budget.providers import tenant_budget_context
+        from framework.workers.agent_jobs import process_async_job
         from framework.workers.batch_worker import _request_payload_from_job
 
         def _capture_post_commit(coro, **_kwargs):
@@ -644,7 +644,6 @@ async def test_protected_intent_survives_its_real_normal_settlement(
             await ConversationService.finalize_run(writer.run_id, status=outcome)
     else:
         from framework.batch.job_store import BatchJobDeletionConflict, create_job, delete_job, get_job
-        from framework.batch.processor import _execute_background_job
         from framework.cancellation import wait_for_call_inactive
         from framework.context.call_registration import register_call
         from framework.database.job_control.job_claim import BatchJobOwnership, current_job_claim, job_claim_scope
@@ -653,6 +652,7 @@ async def test_protected_intent_survives_its_real_normal_settlement(
         from framework.execution.recording import ExecutionService
         from framework.job_admission import JobMetadata
         from framework.models.executable import Event, EventType
+        from framework.workers.background_execution import _execute_background_job
         from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 
         async with protected_writer() as root:
@@ -757,7 +757,7 @@ async def test_protected_intent_survives_its_real_normal_settlement(
             )
 
         if outcome == "save_failed":
-            from framework.batch import processor
+            from framework.workers import background_execution as processor
 
             save_results = processor.save_results
 

@@ -19,6 +19,7 @@ import pytest_asyncio
 
 from config import settings as config_settings
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.context.message_roles import MessageRole, normalize_role
 from framework.context.tool_context import set_conversation_id
 from framework.conversations import history_rebuilder
@@ -68,7 +69,7 @@ async def _render(agent_name: str, conversation_id: str | None) -> str | None:
 async def test_bootstrap_assigns_block_to_every_agent(conversation_block_tenant: str) -> None:
     db = await get_database()
     for agent_name in _SYSTEM_AGENTS:
-        agent = await db.get_agent_by_name(agent_name)
+        agent = await AgentDefinitionStore(db).get_agent_by_name(agent_name)
         assert agent is not None
         config = await PromptStore(db).get_prompt_config(agent.id, None)
         assert config is not None

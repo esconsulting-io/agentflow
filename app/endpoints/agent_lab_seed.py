@@ -15,6 +15,7 @@ from app.endpoints.attachment_access import gather_authorized_attachment_metadat
 from app.endpoints.attachments import AttachmentFileMetadataResponse, _attachment_file_metadata_response
 from app.endpoints.shared import AgentRuntimeOverrides
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.citations.egress import expand_visible_citation_parts
 from framework.context.saved_agent_definition import SavedAgentDefinition
 from framework.conversations.history_rebuilder import drop_superseded_compare_variants
@@ -325,7 +326,7 @@ async def load_agent_lab_seed(
         raise ApiError(422, ErrorCode.AGENT_LAB_SOURCE_PROMPT_MISMATCH, "Source prompt is not the response trigger")
 
     db = await get_database()
-    source_agent = await db.get_agent(request.source_agent_id)
+    source_agent = await AgentDefinitionStore(db).get_agent(request.source_agent_id)
     if source_agent is None:
         raise ApiError(409, ErrorCode.AGENT_UNAVAILABLE, "The selected response's source agent is unavailable")
     if evaluation_source is None:

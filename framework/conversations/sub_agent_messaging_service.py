@@ -52,8 +52,10 @@ from framework.batch.wake_throttle import (
     increment_conversation_wake_count_in_session,
 )
 from framework.cancellation import cancel_call, queue_call_cancellation
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.conversation_part_store import ConversationPartStore
 from framework.conversations.sub_agent_continuation import SubAgentJob
+from framework.database import conversation_part_queries
 from framework.database.base import ConversationPartData
 from framework.database.connection import (
     get_current_tenant,
@@ -519,7 +521,7 @@ async def persist_parent_agent_message(
             "source_agent_name": source_agent_name,
         },
     )
-    created = await db._insert_conversation_part_in_session(session, part, commit=False)
+    created = await conversation_part_queries.insert_conversation_part_in_session(session, part, commit=False)
     return created
 
 
@@ -539,7 +541,7 @@ async def deliver_to_sub_agent(
             input_part.model_copy(update={"parent_call_id": job.tool_call_id, "root_call_id": job.root_call_id}),
             session=session,
         )
-    parent_agent = await db.get_agent(require_runtime_scope(runtime, "message_agent").agent_id)
+    parent_agent = await AgentDefinitionStore(db).get_agent(require_runtime_scope(runtime, "message_agent").agent_id)
     source_agent_name = parent_agent.name if parent_agent is not None else None
 
     return await persist_parent_agent_message(

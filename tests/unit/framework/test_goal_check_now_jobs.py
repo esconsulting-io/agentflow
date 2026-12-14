@@ -92,7 +92,7 @@ async def test_enqueue_goal_check_now_rejects_existing_running_job(monkeypatch: 
 async def test_batch_worker_routes_goal_check_now_job_to_reassessment_processor(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.batch import processor
+    from framework.workers import agent_jobs as processor
 
     user_id = canonical_test_user_id(f"auth0|{RealTestDataFactory.create_unique_id('goal-editor')}")
     process_job = AsyncMock()

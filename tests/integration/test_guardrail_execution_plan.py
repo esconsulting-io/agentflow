@@ -10,6 +10,7 @@ import uuid
 
 import pytest
 
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.context.tool_context import set_auth_principal
 from framework.database.connection import get_database, require_resolved_tenant_name
 from framework.guardrails.catalog import assign_agent_guardrail, set_guardrail_setting
@@ -37,7 +38,7 @@ async def test_every_built_in_lands_in_its_stage_and_mode_and_first_message_chec
     """Fails when a built-in runs at the wrong stage or mode, a first-message check keeps running on later messages,
     or a built-in loses the dialogue use its definition declares."""
     db = await get_database()
-    agent = await db.upsert_agent({"name": f"Guardrail Plan {uuid.uuid4().hex}"})
+    agent = await AgentDefinitionStore(db).upsert_agent({"name": f"Guardrail Plan {uuid.uuid4().hex}"})
     for definition in load_guardrail_definitions():
         await assign_agent_guardrail(agent.id, definition.slug, settings=None, updated_by="plan-test")
 
@@ -85,7 +86,7 @@ async def test_a_scoped_caller_can_remove_a_guardrail_but_never_restore_an_unava
     """Fails when a scope's removal decision does not stop an assigned guardrail for that caller, or a scope's
     enablement runs a guardrail the workspace made unavailable."""
     async with disposable_guardrail_tenant("plan-scope") as (_tenant, db):
-        agent = await db.upsert_agent({"name": f"Guardrail Scope {uuid.uuid4().hex}"})
+        agent = await AgentDefinitionStore(db).upsert_agent({"name": f"Guardrail Scope {uuid.uuid4().hex}"})
         for slug in (ADHERENCE_GUARDRAIL_ID, PII_GUARDRAIL_ID):
             await assign_agent_guardrail(agent.id, slug, settings=None, updated_by="scope-test")
 

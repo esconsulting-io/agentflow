@@ -21,6 +21,7 @@ from framework.agents._models import ChatTurnResult, RuntimeContextInvariants, T
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.context.message_roles import INJECTED_CONTINUATION_KEY
+from framework.database import conversation_part_queries
 from framework.database.conversation_part_read_store import ConversationPartReadStore
 from framework.execution.runtime_context import RuntimeContext
 from framework.model_requests.message_seq import SEQ_KEY, message_seq
@@ -380,7 +381,7 @@ async def test_root_deliverable_parts_after_seq_excludes_already_appended_ids(mo
             return _Result()
 
     db._async_session_factory = lambda: _RowSession()
-    monkeypatch.setattr(db, "_conversation_part_to_data", lambda part: part)
+    monkeypatch.setattr(conversation_part_queries, "conversation_part_to_data", lambda part: part)
 
     result = await ConversationPartReadStore(db).get_root_deliverable_system_event_parts_after_seq(
         "conv_1",

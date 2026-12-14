@@ -19,6 +19,7 @@ from app.middleware.auth0_middleware import get_current_principal
 from framework.agent_catalog import shared_registry
 from framework.batch.job_store import get_status
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.database.connection import get_current_tenant, get_database, tenant_context
 from framework.job_control.job_metadata import parse_metadata_dict
 from framework.llm.providers import litellm_transport
@@ -175,14 +176,14 @@ async def evaluation_harness(funded_processing_tenant, monkeypatch, provider: _S
     monkeypatch.setattr(shared_registry.agent_registry_slot, "value", registry)
     await registry.ensure_tenant_ready()
     database = await get_database()
-    judge = await database.get_agent_by_name("EvaluationJudgeAgent")
+    judge = await AgentDefinitionStore(database).get_agent_by_name("EvaluationJudgeAgent")
     assert judge is not None
     original_judge_config = dict(judge.llm_config)
     await AgentCatalogStore(database).update_agent(
         judge.id,
         {"llm_config": {"model": "openai/gpt-5.4-mini", "reasoning": {"mode": "effort", "effort": "low"}}},
     )
-    agent = await database.get_agent_by_name("MainAgent")
+    agent = await AgentDefinitionStore(database).get_agent_by_name("MainAgent")
     assert agent is not None
     monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)
     ServiceRegistry.register("llm_service", provider)

@@ -68,7 +68,7 @@ from framework.agents.child_message_wake_jobs import (
 from framework.agents.integration_connected_follow_up import enqueue_integration_connected_follow_up
 from framework.agents.question_answer_follow_up import enqueue_question_answer_follow_up_job
 from framework.artifacts.follow_up import ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY
-from framework.batch import artifact_follow_up as follow_up, processor
+from framework.batch import artifact_follow_up as follow_up
 from framework.batch.background_follow_up_jobs import enqueue_background_follow_up_job
 from framework.batch.subtree_cancellation import enqueue_subtree_cancellation_job_in_session
 from framework.budget.provider_dispatch_attempt import (
@@ -119,6 +119,7 @@ from framework.services.llm_request_snapshot_service import parse_request_manife
 from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload, UnsupportedUsageContract
 from framework.utils.datetime_utils import as_utc_aware
 from framework.utils.validation import require_trimmed_str
+from framework.workers import agent_jobs
 
 logger = get_logger()
 
@@ -288,7 +289,9 @@ async def _complete_execution_part(payload: dict[str, Any], *, session: Any | No
 
     async def _dispatch() -> None:
 
-        await processor.process_async_job(job_id, request_payload=request_payload, tenant_id=tenant_id, user_id=user_id)
+        await agent_jobs.process_async_job(
+            job_id, request_payload=request_payload, tenant_id=tenant_id, user_id=user_id
+        )
 
     return OutboxPostCommit(callback=_dispatch, description="subtree_cancellation.dispatch")
 
@@ -731,7 +734,7 @@ async def _trigger_background_follow_up(payload: dict[str, Any], *, session: Any
 
     async def _dispatch() -> None:
 
-        await processor.process_async_job(job_id, request_payload=request_payload, tenant_id=tenant_id, user_id=None)
+        await agent_jobs.process_async_job(job_id, request_payload=request_payload, tenant_id=tenant_id, user_id=None)
 
     return OutboxPostCommit(callback=_dispatch, description="background_completion_follow_up.dispatch")
 
@@ -767,7 +770,7 @@ async def _trigger_child_message_wake(payload: dict[str, Any], *, session: Any) 
 
     async def _dispatch() -> None:
 
-        await processor.process_async_job(
+        await agent_jobs.process_async_job(
             wake_job_id,
             request_payload=request_payload,
             tenant_id=tenant_id,

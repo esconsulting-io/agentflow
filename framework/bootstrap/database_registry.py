@@ -26,6 +26,7 @@ from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory, AgentNotFoundError
 from framework.bootstrap import tenant_bootstrap
 from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred, TenantBootstrapError
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog.agent_relationship_authority_service import (
     ActiveSubAgentRelationship,
     get_active_sub_agent_child_ids,
@@ -713,7 +714,7 @@ class DatabaseBackedRegistry:
                 agent_name=name,
             )
             try:
-                agent_data = await db.get_agent_by_name(name)
+                agent_data = await AgentDefinitionStore(db).get_agent_by_name(name)
             except _DATABASE_UNAVAILABLE_ERRORS as exc:
                 logger.error(
                     "Error looking up agent by name",

@@ -39,6 +39,7 @@ from framework.agents.conversation_system_prompts import (
 from framework.agents.goal_follow_up_context import load_goal_follow_up_context
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog.evaluation_config_integrity import capture_configuration, require_person_editable_configuration
 from framework.context.tool_context import clear_context
 from framework.database.base import ConversationGrantData
@@ -163,7 +164,7 @@ class _Conversation:
         register_runtime_catalog_modules()
         db = await get_database()
         await bootstrap_tenant(db)
-        agent = await db.get_agent_by_name("MainAgent")
+        agent = await AgentDefinitionStore(db).get_agent_by_name("MainAgent")
         assert agent is not None
         self.agent_id = agent.id
         self.monkeypatch.setattr(
@@ -674,7 +675,7 @@ async def test_changed_agent_defaults_reach_the_next_turn_without_replacing_its_
     conversation = _Conversation(monkeypatch)
     await conversation.start()
     db = await get_database()
-    agent = await db.get_agent(conversation.agent_id)
+    agent = await AgentDefinitionStore(db).get_agent(conversation.agent_id)
     initial_voice = agent.voice
     conversation_id = await conversation.send("First turn.")
     initial = _system(conversation.llm.root_calls[0])
@@ -696,13 +697,15 @@ async def test_a_changed_turn_limit_renders_a_system_prompt_stating_the_new_limi
     conversation = _Conversation(monkeypatch)
     await conversation.start()
     db = await get_database()
-    source = await db.get_agent(conversation.agent_id)
+    source = await AgentDefinitionStore(db).get_agent(conversation.agent_id)
     conversation_id = await conversation.send("First turn.")
     initial = _system(conversation.llm.root_calls[0])
     assert f"This request may use up to {source.max_turns} tool-calling turns." in initial
 
     async def deploy_turn_limit(limit: int) -> None:
-        await db.upsert_agent({"name": source.name, "max_turns": limit, "metadata": {}}, preserve_system_overrides=True)
+        await AgentDefinitionStore(db).upsert_agent(
+            {"name": source.name, "max_turns": limit, "metadata": {}}, preserve_system_overrides=True
+        )
 
     try:
         await deploy_turn_limit(source.max_turns + 3)
@@ -924,7 +927,7 @@ async def test_an_evaluated_candidate_renders_the_system_prompt_its_apply_saves(
         token_scopes=("agentflow:admin",),
     )
     db = await get_database()
-    source = await db.get_agent(conversation.agent_id)
+    source = await AgentDefinitionStore(db).get_agent(conversation.agent_id)
     recorded = await capture_configuration(source.id, conversation.principal.user_id)
     overrides = CandidateConfigOverrides(
         prompt_blocks=[
@@ -990,7 +993,7 @@ async def test_an_evaluated_candidate_renders_the_system_prompt_its_apply_saves(
     try:
         assert await evaluated_system() == candidate
         # A deploy changes a default nobody overrode.
-        refreshed = await db.upsert_agent(
+        refreshed = await AgentDefinitionStore(db).upsert_agent(
             {"name": source.name, "max_turns": source.max_turns + 7, "metadata": {}}, preserve_system_overrides=True
         )
         assert refreshed.max_turns == source.max_turns + 7
@@ -1006,7 +1009,7 @@ async def test_an_evaluated_candidate_renders_the_system_prompt_its_apply_saves(
     assert await evaluated_system() == baseline.replace(
         f"up to {source.max_turns} tool-calling turns", f"up to {source.max_turns + 7} tool-calling turns"
     )
-    restored = await db.get_agent(source.id)
+    restored = await AgentDefinitionStore(db).get_agent(source.id)
     assert (restored.max_turns, restored.llm_config) == (refreshed.max_turns, source.llm_config)
     await require_person_editable_configuration(source.id, conversation.principal.user_id, recorded.definition)
 
@@ -1226,7 +1229,7 @@ async def test_authorized_catalog_deltas_reach_frozen_root_and_child_without_cha
             "resource_catalog:available_knowledge_bases",
         }
         assert baseline["resource_catalog:available_knowledge_bases"] == prompt_sha256("")
-        child = await db.get_agent_by_name("ResearchAgent")
+        child = await AgentDefinitionStore(db).get_agent_by_name("ResearchAgent")
         for name, agent_id in ((root_skill, conversation.agent_id), (child_skill, child.id)):
             row = await ContentCatalogStore(db).create_db_skill(
                 name=name,

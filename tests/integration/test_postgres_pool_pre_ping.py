@@ -7,13 +7,13 @@ import pytest
 from sqlalchemy import text
 
 from framework.database.base import DatabaseConfig
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 async def test_pool_probes_reused_connection_once_and_replaces_stale_socket():
-    db = PostgreSQLDatabase(
+    db = PostgreSQLSessionPool(
         DatabaseConfig(
             database_type="postgresql",
             connection_string=os.environ["DATABASE_URL"],

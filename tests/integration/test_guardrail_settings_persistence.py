@@ -9,6 +9,7 @@ from sqlalchemy import text
 
 from framework.agents.configuration_service import AgentConfigurationService
 from framework.bootstrap import tenant_bootstrap
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog.guardrail_assignments import GuardrailAssignmentStore
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import get_current_tenant
@@ -42,8 +43,10 @@ pytestmark = [
 @pytest.mark.asyncio
 async def test_unavailable_guardrail_suspends_custom_agent_instances_without_rewriting_assignments() -> None:
     async with disposable_guardrail_tenant("tenant-disable") as (_tenant, db):
-        agent = await db.upsert_agent({"name": f"Guardrail Tenant Gate {uuid.uuid4().hex}"})
-        unassigned_agent = await db.upsert_agent({"name": f"Guardrail Unassigned {uuid.uuid4().hex}"})
+        agent = await AgentDefinitionStore(db).upsert_agent({"name": f"Guardrail Tenant Gate {uuid.uuid4().hex}"})
+        unassigned_agent = await AgentDefinitionStore(db).upsert_agent(
+            {"name": f"Guardrail Unassigned {uuid.uuid4().hex}"}
+        )
         catalog = await GuardrailCatalogStore(db).get_db_guardrail(PII_GUARDRAIL_ID)
         assert catalog is not None
         await assign_agent_guardrail(agent.id, PII_GUARDRAIL_ID, settings=None, updated_by="guardrail-test")
@@ -134,7 +137,7 @@ async def test_unavailable_guardrail_suspends_custom_agent_instances_without_rew
 @pytest.mark.asyncio
 async def test_assignment_committed_by_another_worker_applies_to_the_next_resolve() -> None:
     async with disposable_guardrail_tenant("other-worker") as (_tenant, db):
-        agent = await db.upsert_agent({"name": f"Guardrail Other Worker {uuid.uuid4().hex}"})
+        agent = await AgentDefinitionStore(db).upsert_agent({"name": f"Guardrail Other Worker {uuid.uuid4().hex}"})
         catalog = await GuardrailCatalogStore(db).get_db_guardrail(PII_GUARDRAIL_ID)
         assert catalog is not None
         await assign_agent_guardrail(agent.id, PII_GUARDRAIL_ID, settings=None, updated_by="guardrail-test")
@@ -452,7 +455,7 @@ async def test_agent_instances_are_isolated_and_reassignment_takes_current_setti
 @pytest.mark.asyncio
 async def test_unavailable_guardrail_stops_running_for_agents_that_hold_it() -> None:
     async with disposable_guardrail_tenant("available-gate") as (_tenant, db):
-        agent = await db.upsert_agent({"name": f"Guardrail Available Gate {uuid.uuid4().hex}"})
+        agent = await AgentDefinitionStore(db).upsert_agent({"name": f"Guardrail Available Gate {uuid.uuid4().hex}"})
         catalog = await GuardrailCatalogStore(db).get_db_guardrail(PII_GUARDRAIL_ID)
         assert catalog is not None
         await assign_agent_guardrail(agent.id, PII_GUARDRAIL_ID, settings=None, updated_by="guardrail-test")
@@ -486,7 +489,7 @@ async def test_archived_guardrail_instance_is_hidden_and_reassigning_restores_th
     from framework.catalog.evaluation_config_integrity import configuration_fingerprint
 
     async with disposable_guardrail_tenant("instance-archive") as (_tenant, db), legacy_lifecycle_schema(db):
-        agent_id = (await db.upsert_agent({"name": f"Guardrail Archive {uuid.uuid4().hex}"})).id
+        agent_id = (await AgentDefinitionStore(db).upsert_agent({"name": f"Guardrail Archive {uuid.uuid4().hex}"})).id
 
         async def readers() -> list[object]:
             plan = await resolve_guardrail_execution_plan(agent_id)

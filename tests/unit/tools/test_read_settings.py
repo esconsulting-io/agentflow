@@ -26,6 +26,7 @@ _AGENT_ID = "agent-123"
 
 @pytest.fixture(autouse=True)
 def _assignment_store(monkeypatch):
+    monkeypatch.setattr(read_settings_module, "AgentDefinitionStore", lambda db: db)
     monkeypatch.setattr(read_settings_module, "AgentAssignmentStore", lambda db: db)
 
 

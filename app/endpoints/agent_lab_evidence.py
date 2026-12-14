@@ -21,6 +21,7 @@ from app.endpoints.meta import tenant_model_payloads
 from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.agent_lab.agent_lab_resource_reads import get_agent_lab_resource_options
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.citations.egress import expand_visible_citation_parts
 from framework.database.base import (
@@ -105,7 +106,7 @@ async def _build_agent_lab_recommendation_evidence(
         )
     source_agent_id = seed.source_agent_id
     db = await get_database()
-    source_agent = await db.get_agent(source_agent_id)
+    source_agent = await AgentDefinitionStore(db).get_agent(source_agent_id)
     if source_agent is None:
         raise ApiError(404, ErrorCode.AGENT_NOT_FOUND, "Source agent not found")
 

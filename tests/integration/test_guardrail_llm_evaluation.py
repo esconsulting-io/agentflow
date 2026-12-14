@@ -23,6 +23,7 @@ import pytest
 from sqlalchemy import text
 
 from config.settings import DEFAULT_GUARDRAIL_BACKGROUND_REQUEST_TIMEOUT, DEFAULT_GUARDRAIL_REQUEST_TIMEOUT
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.database.connection import get_database
 from framework.execution.scoped_runtime import RuntimeModelPolicyOverlay
 from framework.guardrails import catalog as guardrail_catalog, prompt_block
@@ -104,7 +105,7 @@ async def _no_probe(**_kwargs: object) -> None:
 
 async def _agent(*slugs: str, settings: dict[str, GuardrailInstanceSettings] | None = None) -> str:
     db = await get_database()
-    agent = await db.upsert_agent({"name": f"Guardrail Evaluation {uuid.uuid4().hex}"})
+    agent = await AgentDefinitionStore(db).upsert_agent({"name": f"Guardrail Evaluation {uuid.uuid4().hex}"})
     for slug in slugs:
         await assign_agent_guardrail(agent.id, slug, settings=(settings or {}).get(slug), updated_by="evaluation-test")
     return agent.id

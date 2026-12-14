@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, call, patch
 import pytest
 
 from framework.batch import job_store, processor as processor_module
-from framework.batch.processor import process_batch_job, process_kb_ingest_job, process_tool_job
+from framework.batch.processor import process_batch_job, process_kb_ingest_job
 from framework.budget.providers import tenant_budget_context
 from framework.context.tool_context import get_auth_principal
 from framework.database.job_control.job_claim import BatchJobClaimLost, BatchJobOwnership
@@ -17,6 +17,7 @@ from framework.models.executable import Event, EventType
 from framework.plugins.budget_context import budget_context_scope, get_current_budget_context
 from framework.tools.runtime_context import ToolRuntimeSnapshot
 from framework.utils.principal_ref import canonical_principal_id
+from framework.workers.background_execution import process_tool_job
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 
 _process_batch_job = process_batch_job
@@ -701,13 +702,16 @@ async def test_process_tool_job_refreshes_processing_lease_while_running(monkeyp
     monkeypatch.setattr("framework.batch.async_job_payloads.ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS", 0.01)
 
     with (
-        patch("framework.batch.processor.register_call", new=AsyncMock(return_value=asyncio.Event())),
-        patch("framework.batch.processor.deregister_call", new=AsyncMock()),
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
-        patch("framework.batch.processor.save_results", new=AsyncMock()),
-        patch("framework.batch.processor.mark_completed", new=AsyncMock(return_value=True)),
+        patch("framework.workers.background_execution.register_call", new=AsyncMock(return_value=asyncio.Event())),
+        patch("framework.workers.background_execution.deregister_call", new=AsyncMock()),
+        patch(
+            "framework.workers.background_execution.mark_processing",
+            new=AsyncMock(side_effect=make_batch_job_ownership),
+        ),
+        patch("framework.workers.background_execution.save_results", new=AsyncMock()),
+        patch("framework.workers.background_execution.mark_completed", new=AsyncMock(return_value=True)),
         patch("framework.batch.processor.refresh_processing_lease", new=AsyncMock(side_effect=_renew)) as refresh_lease,
-        patch("framework.batch.processor.ExecutionService.begin_queued_execution_part", new=AsyncMock()),
+        patch("framework.workers.background_execution.ExecutionService.begin_queued_execution_part", new=AsyncMock()),
     ):
         await process_tool_job(
             job_id="tool_job_heartbeat",

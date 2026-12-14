@@ -12,7 +12,7 @@ from framework.context.tool_context import get_auth_principal
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE, ConversationData
 from framework.database.connection import parse_database_url
 from framework.database.conversation_store import ConversationStore
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 
 pytestmark = [
     pytest.mark.integration,
@@ -22,7 +22,7 @@ pytestmark = [
 
 async def test_experiment_origin_round_trips_through_conversations(requires_database) -> None:
     """The eval route's experiment origin survives the same database API used by chat."""
-    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+    database = PostgreSQLSessionPool(parse_database_url(os.environ["DATABASE_URL"]))
     conversation_id = f"experiment-origin-{uuid4().hex}"
     origin_id = str(uuid4())
     now = datetime.now(timezone.utc).replace(tzinfo=None)

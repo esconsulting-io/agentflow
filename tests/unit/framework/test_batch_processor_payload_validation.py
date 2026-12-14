@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from framework.batch import processor
+from framework.batch import async_job_payloads as processor
 
 
 def test_optional_bool_from_payload_accepts_only_booleans() -> None:

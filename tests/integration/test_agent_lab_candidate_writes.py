@@ -10,6 +10,7 @@ from sqlalchemy.exc import DBAPIError
 
 from app.endpoints import agent_lab, agent_lab_session_state
 from framework.bootstrap.tenant_tools import tenant_tools
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.conversations.system_events import SystemEventStore
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, BatchJob, Conversation, ConversationGrant, ConversationPart
@@ -624,7 +625,10 @@ async def test_seeded_lane_takes_overrides_at_start_and_then_locks_its_slot(proc
             ]
         )
     await record_final_request(
-        source.id, root_call_id, present(await db.get_agent(ids[0]), "the fixture agent exists"), model="openai/gpt-5.4"
+        source.id,
+        root_call_id,
+        present(await AgentDefinitionStore(db).get_agent(ids[0]), "the fixture agent exists"),
+        model="openai/gpt-5.4",
     )
     created = await agent_lab.create_agent_lab_session(
         agent_lab_session_state.AgentLabCreateSessionRequest(

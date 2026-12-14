@@ -80,7 +80,7 @@ def persisted_system_events(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, A
     async def _write_system_event(**kwargs: Any) -> None:
         recorded.append(kwargs)
 
-    async def _write_in_session(_db: Any, _session: Any, **kwargs: Any) -> None:
+    async def _write_in_session(_session: Any, **kwargs: Any) -> None:
         recorded.append(kwargs)
 
     async def _latest_transition_part(_session: Any, goal: GoalRunData) -> tuple[str | None, str | None]:

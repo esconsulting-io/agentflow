@@ -27,6 +27,7 @@ from framework.agents.configuration_service import (
     InvalidPromptCompositionError,
 )
 from framework.catalog.agent_catalog_access import AgentCatalogAccessDenied
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog.agent_resource_tool_requirements import InvalidToolAssignmentsError
 from framework.catalog.agent_tool_assignment_service import (
     get_active_agent_tool_assignments,
@@ -313,7 +314,7 @@ async def create_improved_agent(
     transaction.
     """
     db = await get_database()
-    source_agent = await db.get_agent(source_agent_id)
+    source_agent = await AgentDefinitionStore(db).get_agent(source_agent_id)
     if source_agent is None:
         raise ApiError(404, ErrorCode.AGENT_NOT_FOUND, "The candidate agent no longer exists")
     if recorded_definition is None:
@@ -468,7 +469,7 @@ async def source_change_result(
     receipt: AgentLabSourceChangeReceipt, principal: AuthenticatedPrincipal
 ) -> AgentLabPromotedAgent:
     db = await get_database()
-    agent = await db.get_agent(receipt.agent_id)
+    agent = await AgentDefinitionStore(db).get_agent(receipt.agent_id)
     evidence = await load_source_change_evidence(receipt.agent_id, receipt.id, principal)
     if agent is None or evidence is None:
         raise ApiError(404, ErrorCode.AGENT_NOT_FOUND, "Applied source agent not found")

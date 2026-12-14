@@ -9,6 +9,7 @@ from alembic.operations import Operations
 import pytest
 from sqlalchemy import event
 
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_async_session, get_database, tenant_context
 from framework.execution.request_preparation import _isolate_evaluation_settings, build_request_context
@@ -82,7 +83,7 @@ async def test_independent_controls_survive_child_and_durable_tool_snapshot(
             clear_context()
     async with tenant_context(tenant.name):
         db = await get_database()
-        main_agent = await db.get_agent_by_name("MainAgent")
+        main_agent = await AgentDefinitionStore(db).get_agent_by_name("MainAgent")
         assert main_agent is not None
     result = await tenant.run(
         search_past_conversations,

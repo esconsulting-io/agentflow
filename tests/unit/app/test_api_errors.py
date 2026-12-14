@@ -399,6 +399,7 @@ def test_domain_conversation_denial_preserves_http_not_found_contract(monkeypatc
 
 
 def test_catalog_domain_lookup_failures_keep_public_400_and_404(monkeypatch):
+    monkeypatch.setattr("framework.agents.catalog.AgentDefinitionStore", lambda db: db)
     from types import SimpleNamespace
 
     from framework.agents import catalog as agent_catalog_service

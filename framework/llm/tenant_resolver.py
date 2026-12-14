@@ -20,6 +20,8 @@ if TYPE_CHECKING:
 
 
 class TenantModelResolver(Protocol):
+    async def _lock_model_policy_state_in_session(self, session: AsyncSession) -> object: ...
+
     async def get_model_policy(self, tenant_id: str, *, session: AsyncSession | None = None) -> TenantModelPolicy: ...
 
     async def get_model_configuration_snapshot(

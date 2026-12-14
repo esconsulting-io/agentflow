@@ -10,6 +10,7 @@ from alembic.operations import Operations
 import pytest
 from sqlalchemy import text
 
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent
 from framework.services.agent_catalog_store import AgentCatalogStore
@@ -56,13 +57,13 @@ async def test_retired_agent_is_hidden_and_restorable(_legacy_lifecycle_database
     agent_id, name = await _seed_agent()
     assert await _flags(agent_id) == (True, True)
     assert agent_id in await _listed_ids()
-    assert await db.get_agent_by_name(name) is not None
+    assert await AgentDefinitionStore(db).get_agent_by_name(name) is not None
 
     retired = await AgentCatalogStore(db).update_agent(agent_id, {"is_active": False})
     assert retired is not None and retired.is_active is False
     assert await _flags(agent_id) == (False, False)
     assert agent_id not in await _listed_ids()
-    assert await db.get_agent_by_name(name) is None
+    assert await AgentDefinitionStore(db).get_agent_by_name(name) is None
 
     first_retirement = await _archived_at(agent_id)
     await AgentCatalogStore(db).update_agent(agent_id, {"is_active": False})

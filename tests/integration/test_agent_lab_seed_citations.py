@@ -16,6 +16,7 @@ import pytest_asyncio
 from app.endpoints import agent_lab
 from app.endpoints.principal_guards import MACHINE_TENANT_ADMIN_SCOPE
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.citations.assignment import assign_web_search_citations
 from framework.citations.authority import CitationAuthority
 from framework.citations.handles import build_web_citation, render_cite_tag
@@ -48,7 +49,7 @@ async def agent_lab_client(bootstrapped_tenant: str) -> AsyncIterator[tuple[http
 
 async def test_seed_response_expands_source_citations_to_canonical_tags(agent_lab_client) -> None:
     client, user_id = agent_lab_client
-    agent = await (await get_database()).get_agent_by_name("MainAgent")
+    agent = await AgentDefinitionStore(await get_database()).get_agent_by_name("MainAgent")
     assert agent is not None
     conversation = await ConversationService.create_conversation(
         owner_user_id=user_id, agent_id=agent.id, title="Quarterly revenue"

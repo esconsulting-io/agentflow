@@ -27,6 +27,7 @@ from app.endpoints import (
 )
 from framework.agents.configuration_service import AgentConfigurationService
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog.evaluation_config_integrity import capture_configuration, configuration_fingerprint
 from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.database.connection import get_database
@@ -333,7 +334,7 @@ async def test_reviewed_source_apply_compares_and_rolls_back_one_version_with_re
         )
         with pytest.raises(RuntimeError, match="Audit unavailable"):
             await client.post(path, json=body)
-        assert (await db.get_agent(source.id)).revision == source.revision
+        assert (await AgentDefinitionStore(db).get_agent(source.id)).revision == source.revision
         async with db.async_session_factory() as sql:
             assert (
                 await sql.scalar(select(AgentLabSourceChange.id).where(AgentLabSourceChange.agent_id == source.id))
@@ -377,7 +378,7 @@ async def test_reviewed_source_apply_compares_and_rolls_back_one_version_with_re
         assert result["agent_id"] == source.id
         assert receipt["before_revision"] == source.revision
         assert receipt["after_revision"] == source.revision + 1
-        updated = await db.get_agent(source.id)
+        updated = await AgentDefinitionStore(db).get_agent(source.id)
         assert updated.name == source.name and updated.description == source.description
         assert updated.llm_config["max_tokens"] == 8192
         compare = f"/api/v1/agents/{source.id}/lab-source-changes/{receipt['id']}"
@@ -439,7 +440,7 @@ async def test_reviewed_source_apply_compares_and_rolls_back_one_version_with_re
         )
         with pytest.raises(RuntimeError, match="Audit unavailable"):
             await client.post(compare + "/rollback", json=rollback)
-        assert (await db.get_agent(source.id)).revision == receipt["after_revision"]
+        assert (await AgentDefinitionStore(db).get_agent(source.id)).revision == receipt["after_revision"]
         assert (await client.get(compare)).json()["can_rollback"] is True
         monkeypatch.setattr(source_changes, "record_catalog_mutation", audit)
         rolled = await asyncio.gather(
@@ -447,7 +448,7 @@ async def test_reviewed_source_apply_compares_and_rolls_back_one_version_with_re
         )
         assert [r.status_code for r in rolled] == [200, 200], [r.text for r in rolled]
         assert rolled[0].json() == rolled[1].json()
-        restored = await db.get_agent(source.id)
+        restored = await AgentDefinitionStore(db).get_agent(source.id)
         assert restored.llm_config == source.llm_config
         assert restored.revision == source.revision + 2
         assert (await client.get(compare)).json()["can_rollback"] is False

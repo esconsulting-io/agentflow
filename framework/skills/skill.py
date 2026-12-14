@@ -30,7 +30,7 @@ from framework.plugins.contracts import ScopeRef
 from framework.utils.db_session import session_scope
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLDatabase
+    from framework.database.postgresql import PostgreSQLSessionPool
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,7 +130,7 @@ class Skill:
 
 
 async def get_skill_file_content(
-    db: PostgreSQLDatabase, skill_id: str, path: str, *, session: AsyncSession | None = None
+    db: PostgreSQLSessionPool, skill_id: str, path: str, *, session: AsyncSession | None = None
 ) -> str | None:
     """Return one support file's content, or ``None`` when the skill has no file at ``path``."""
     async with session_scope(db, session) as scoped_session:
@@ -142,7 +142,7 @@ async def get_skill_file_content(
 
 
 async def list_skill_file_contents(
-    db: PostgreSQLDatabase, skill_id: str, *, session: AsyncSession | None = None
+    db: PostgreSQLSessionPool, skill_id: str, *, session: AsyncSession | None = None
 ) -> list[tuple[str, str]]:
     """Return every support file of a skill as ``(path, content)``, sorted by path."""
     async with session_scope(db, session) as scoped_session:
@@ -154,7 +154,7 @@ async def list_skill_file_contents(
 
 
 async def list_skill_file_entries(
-    db: PostgreSQLDatabase, skill_ids: Sequence[str], *, session: AsyncSession | None = None
+    db: PostgreSQLSessionPool, skill_ids: Sequence[str], *, session: AsyncSession | None = None
 ) -> dict[str, list[SkillFileEntry]]:
     """Return support-file metadata grouped by skill id in one tenant DB query.
 
@@ -236,7 +236,7 @@ def filter_skills_for_runtime(skills: Sequence[Skill], available_tool_names: fro
 
 async def list_skills(
     *,
-    db: PostgreSQLDatabase,
+    db: PostgreSQLSessionPool,
     agent_id: str | None = None,
     scope: list[str] | None = None,
     include_unavailable: bool = False,
@@ -285,7 +285,7 @@ async def list_skills(
 
 
 async def _readable_skill(
-    db: PostgreSQLDatabase, sql: str, params: dict[str, Any], *, session: AsyncSession | None
+    db: PostgreSQLSessionPool, sql: str, params: dict[str, Any], *, session: AsyncSession | None
 ) -> Skill | None:
     """Run a single-row skill query and return the row only when the caller may read its owner scope."""
     async with session_scope(db, session) as scoped_session:
@@ -302,7 +302,7 @@ async def _readable_skill(
 
 
 async def get_skill_by_id(
-    db: PostgreSQLDatabase,
+    db: PostgreSQLSessionPool,
     skill_id: uuid.UUID,
     *,
     include_unavailable: bool,

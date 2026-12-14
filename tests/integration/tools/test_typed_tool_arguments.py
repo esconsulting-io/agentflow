@@ -22,6 +22,7 @@ import pytest_asyncio
 
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.budget.providers import tenant_budget_context
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.context.tool_context import clear_context
 from framework.database.connection import _tenant_database_registry, get_database, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
@@ -150,7 +151,7 @@ async def typed_arguments_tenant(monkeypatch: pytest.MonkeyPatch) -> AsyncIterat
         async with tenant_context(name):
             db = await get_database()
             await bootstrap_tenant(db)
-            main_agent = await db.get_agent_by_name("MainAgent")
+            main_agent = await AgentDefinitionStore(db).get_agent_by_name("MainAgent")
             assert main_agent is not None
         yield Tenant(
             name=name,

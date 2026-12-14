@@ -1,7 +1,8 @@
 # pyright: reportCallIssue=false, reportArgumentType=false
 from __future__ import annotations
 
-from typing import Any, cast
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, cast
 import uuid
 
 from sqlalchemy import func, select
@@ -10,25 +11,28 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.agent_execution import DEFAULT_MAX_TURNS
 from framework.agent_configuration_errors import AgentConfigurationConflict
-from framework.database._mixin_contract import AgentCatalogHost
+from framework.catalog.agent_mapping import agent_model_to_config
+from framework.database import row_mapping
 from framework.database._postgresql_helpers import _validate_agent_name
 from framework.database.agent_definition_history import (
     agent_definition_document,
     retain_agent_definition_change,
 )
-from framework.database.agent_mapping import agent_model_to_config
 from framework.database.catalog_locks import acquire_locks, agent_lock_key
 from framework.database.migration_models import Agent
+from framework.llm.tenant_resolver import tenant_model_resolver
 from framework.models.agent_models import (
     SYSTEM_AGENT_OVERRIDDEN_FIELDS,
     AgentConfig,
 )
 from framework.observability.enhanced_logger import get_logger
 from framework.observability.usage_context import is_reserved_usage_agent_name
-from framework.services import tenant_llm_service
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import session_scope, write_scope
 from framework.utils.retrieval_mode import DEFAULT_RETRIEVAL_MODE
+
+if TYPE_CHECKING:
+    from framework.database.postgresql import PostgreSQLSessionPool
 
 logger = get_logger()
 
@@ -56,16 +60,19 @@ async def require_agent_name_available(
 
 async def lock_agent_model_policy_in_session(session: AsyncSession) -> None:
     """Take the policy lock before any agent/resource locks in a selection write."""
-    await tenant_llm_service.get_tenant_llm_service()._lock_model_policy_state_in_session(session)
+    await tenant_model_resolver()._lock_model_policy_state_in_session(session)
 
 
-class _AgentCatalogMixin(AgentCatalogHost):
+@dataclass(frozen=True, slots=True)
+class AgentDefinitionStore:
+    db: PostgreSQLSessionPool
+
     async def get_agent(
         self, agent_id: str, *, session: AsyncSession | None = None, for_update: bool = False
     ) -> AgentConfig | None:
         """Get an agent by ID."""
         try:
-            async with session_scope(self, session) as scoped_session:
+            async with session_scope(self.db, session) as scoped_session:
                 db_agent = await scoped_session.get(
                     Agent, agent_id, with_for_update=for_update, populate_existing=for_update
                 )
@@ -78,7 +85,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
     async def get_agent_by_name(self, name: str, *, session: AsyncSession | None = None) -> AgentConfig | None:
         """Get an agent by name."""
         try:
-            async with session_scope(self, session) as scoped:
+            async with session_scope(self.db, session) as scoped:
                 agent_name = _validate_agent_name(name)
                 stmt = select(Agent).where(
                     func.lower(Agent.name) == agent_name.lower(),
@@ -125,7 +132,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
             raise TypeError("clear_none_keys must be a set[str] when provided")
 
         try:
-            async with write_scope(self, session) as session:
+            async with write_scope(self.db, session) as session:
                 await lock_agent_model_policy_in_session(session)
                 db_agent = None
 
@@ -173,7 +180,7 @@ class _AgentCatalogMixin(AgentCatalogHost):
                     before_definition = agent_definition_document(db_agent)
                     if agent_data.get("is_active") is not None:
                         db_agent.set_live(bool(agent_data["is_active"]))
-                    self._apply_updates(
+                    row_mapping.apply_updates(
                         db_agent,
                         agent_data,
                         skip_keys={"agent_id", "created_at", "is_active"},

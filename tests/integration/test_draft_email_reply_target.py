@@ -14,6 +14,7 @@ from framework.artifacts.defaults import get_artifact_default
 from framework.artifacts.specs import ArtifactContentValidationError
 from framework.artifacts.summarizers import get_summarizer
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.database.base import ConversationGrantData
 from framework.database.connection import get_async_session, get_database
 from framework.database.conversation_grant_store import ConversationGrantStore
@@ -196,7 +197,7 @@ async def _run_blocked_send(arguments: dict[str, object], *, conversation_id: st
 
 
 async def test_supervised_goal_reply_send_becomes_threaded_review_draft(conversation_id: str) -> None:
-    agent = await (await get_database()).get_agent_by_name("MainAgent")
+    agent = await AgentDefinitionStore(await get_database()).get_agent_by_name("MainAgent")
     assert agent is not None
     user_id = canonical_test_user_id(conversation_id)
     await GoalService.create_goal(

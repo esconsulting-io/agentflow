@@ -27,9 +27,9 @@ from framework.agent_catalog import shared_registry
 from framework.agents.agent import Agent
 from framework.agents.tool_executor import ToolExecutor
 from framework.batch.job_store import get_status, parse_job_metadata
-from framework.batch.processor import process_tool_job
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.database.connection import get_database
 from framework.models.executable import ExecutionContext
 from framework.services.agent_chat_runtime import settle_conversation_run
@@ -38,6 +38,7 @@ from framework.services.response_write_fences import bind_response_root, standal
 from framework.tools.runtime_context import ToolRuntimeSnapshot
 from framework.tools.tool import Tool
 from framework.utils.service_registry import ServiceRegistry
+from framework.workers.background_execution import process_tool_job
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.fixtures.principals import (
@@ -85,7 +86,7 @@ async def test_repeated_provider_call_id_keeps_every_conversations_tool_rows(
     register_runtime_catalog_modules()
     db = await get_database()
     await bootstrap_tenant(db)
-    agent = await db.get_agent_by_name("MainAgent")
+    agent = await AgentDefinitionStore(db).get_agent_by_name("MainAgent")
     assert agent is not None
     await assign_calculator(agent.id)
     monkeypatch.setattr(shared_registry.agent_registry_slot, "value", DatabaseBackedRegistry(cache_enabled=False))
@@ -188,7 +189,7 @@ async def test_tool_call_whose_row_cannot_be_recorded_fails_the_turn(
     register_runtime_catalog_modules()
     db = await get_database()
     await bootstrap_tenant(db)
-    agent = await db.get_agent_by_name("MainAgent")
+    agent = await AgentDefinitionStore(db).get_agent_by_name("MainAgent")
     assert agent is not None
     await assign_calculator(agent.id)
     monkeypatch.setattr(shared_registry.agent_registry_slot, "value", DatabaseBackedRegistry(cache_enabled=False))

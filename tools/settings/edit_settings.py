@@ -23,6 +23,7 @@ from framework.agent_request_options import (
 from framework.agents.configuration_service import validate_artifact_ids, validate_skill_ids, validate_tool_ids
 from framework.agents.runtime_cache_invalidation import invalidate_runtime_caches_after_commit
 from framework.catalog.agent_catalog_access import AgentResourceNotVisible, require_agent_resource_visibility
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog.agent_resource_tool_requirements import (
     PrivateToolAssignmentError,
     lock_catalog_resource_assignments,
@@ -79,7 +80,7 @@ from tools.settings._agent_values import agent_base_values
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from framework.database.postgresql import PostgreSQLDatabase
+    from framework.database.postgresql import PostgreSQLSessionPool
 
 
 _TOOL_NAME = "edit_settings"
@@ -404,7 +405,7 @@ async def _update_settings(
 
 
 async def _load_agent_resource_values(
-    db: PostgreSQLDatabase, agent_id: str, paths: set[str], *, session: AsyncSession | None = None
+    db: PostgreSQLSessionPool, agent_id: str, paths: set[str], *, session: AsyncSession | None = None
 ) -> dict[str, list[str]]:
     async def tool_ids() -> list[str]:
         assignments = (await get_active_agent_tool_assignments(db, [agent_id], session=session)).get(agent_id)
@@ -453,7 +454,7 @@ async def _load_agent_resource_values(
 
 
 async def _validate_resource_updates(
-    db: PostgreSQLDatabase,
+    db: PostgreSQLSessionPool,
     agent_id: str,
     raw_resources: dict[str, list[str]],
     authorize_kb_assignment: KnowledgeBaseAssignmentAuthorizer | None = None,
@@ -560,7 +561,7 @@ async def _prompt_role(agent: AgentConfig, block_ids: list[str]) -> str | None:
 
 
 async def _require_visible_resources(
-    db: PostgreSQLDatabase, raw_resources: dict[str, list[str]], *, session: AsyncSession | None = None
+    db: PostgreSQLSessionPool, raw_resources: dict[str, list[str]], *, session: AsyncSession | None = None
 ) -> None:
     """A tenant admin assigns any resource; the agent's creator assigns only the tools and knowledge bases they see.
 
@@ -586,7 +587,7 @@ async def _require_visible_resources(
 async def _check_agent_edit(agent_id: str, changes: list[EditSettingChange]) -> _AgentEdit:
     try:
         db = await get_database()
-        agent = await db.get_agent(agent_id)
+        agent = await AgentDefinitionStore(db).get_agent(agent_id)
         if (
             agent is None
             or not agent.is_active

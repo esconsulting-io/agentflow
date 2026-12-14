@@ -17,6 +17,7 @@ from sqlalchemy.exc import DBAPIError
 from app.endpoints import evals
 from framework.batch import job_store
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.database.connection import get_database
 from framework.database.migration_models import EvaluationRequestReceipt, EvaluationRun
 from framework.evals.datasets import EvaluationQuestionInput
@@ -36,7 +37,7 @@ async def test_create_recovery_is_owned_atomic_concurrent_and_survives_job_delet
     )
     actor = [principal]
     key = "receipt-" + uuid4().hex
-    agent = await db.get_agent_by_name("MainAgent")
+    agent = await AgentDefinitionStore(db).get_agent_by_name("MainAgent")
     model = EvaluationModelConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig(mode="omitted"))
     arguments = {
         "question_set_ids": ["snapshot"],

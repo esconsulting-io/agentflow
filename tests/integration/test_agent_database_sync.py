@@ -11,6 +11,7 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import text
 
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.database.connection import _tenant_database_registry, get_current_tenant, get_database, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.services.agent_catalog_store import AgentCatalogStore
@@ -85,8 +86,8 @@ class TestAgentDatabaseSync:
         assert system_agent_ids == EXPECTED_CORE_AGENTS
 
         for name, expected_id in EXPECTED_CORE_AGENTS.items():
-            by_name = await db.get_agent_by_name(name)
-            by_id = await db.get_agent(expected_id)
+            by_name = await AgentDefinitionStore(db).get_agent_by_name(name)
+            by_id = await AgentDefinitionStore(db).get_agent(expected_id)
             assert by_name is not None, f"System agent '{name}' is missing from name lookup"
             assert by_id is not None, f"System agent '{name}' is missing from ID lookup"
             assert (by_name.name, by_name.id, by_name.is_system_agent) == (name, expected_id, True)
@@ -128,7 +129,7 @@ class TestAgentDatabaseSync:
             )
         for _ in range(2):
             await bootstrap_tenant(db)
-            assert (await db.get_agent_by_name("ResourceAuthorAgent")).id == author_id
+            assert (await AgentDefinitionStore(db).get_agent_by_name("ResourceAuthorAgent")).id == author_id
         async with db.async_session_factory() as session:
             history = (
                 await session.execute(

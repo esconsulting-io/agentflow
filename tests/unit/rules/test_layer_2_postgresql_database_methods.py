@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 import textwrap
 
@@ -63,7 +64,8 @@ def test_a_new_public_method_exceeds_the_baselined_count(tmp_path: Path) -> None
     _tree(tmp_path, extra_method="async def save_agent(self, agent): ...")
     current = core.measure(list(rule.run(Repo(tmp_path))), {rule.RULE.id: rule.RULE})
 
-    regressions = core.regressions(current, {rule.RULE.id: {KEY: 4}}, [rule.RULE])
+    ratchet = replace(rule.RULE, mode="ratchet")
+    regressions = core.regressions(current, {rule.RULE.id: {KEY: 4}}, [ratchet])
 
     assert [(r.id, key, value, limit) for r, key, value, limit in regressions] == [(rule.RULE.id, KEY, 5, 4)]
 
@@ -73,7 +75,8 @@ def test_moving_a_method_out_lowers_the_count(tmp_path: Path) -> None:
     _write(tmp_path, "framework/database/_reads_mixin.py", "class _ReadsMixin:\n    async def get_agent(self): ...\n")
     current = core.measure(list(rule.run(Repo(tmp_path))), {rule.RULE.id: rule.RULE})
 
-    updated, _changed, _seeded = core.updated_baseline({rule.RULE.id: rule.RULE}, {rule.RULE.id: {KEY: 4}}, current, {})
+    ratchet = replace(rule.RULE, mode="ratchet")
+    updated, _changed, _seeded = core.updated_baseline({rule.RULE.id: ratchet}, {rule.RULE.id: {KEY: 4}}, current, {})
 
     assert current[rule.RULE.id] == {KEY: 3}
     assert updated[rule.RULE.id] == {KEY: 3}
@@ -81,3 +84,11 @@ def test_moving_a_method_out_lowers_the_count(tmp_path: Path) -> None:
 
 def test_no_finding_without_the_class(tmp_path: Path) -> None:
     assert list(rule.run(Repo(tmp_path))) == []
+
+
+def test_blocking_rule_rejects_even_one_method_despite_a_stale_baseline(tmp_path: Path) -> None:
+    _write(tmp_path, rule.CLASS_FILE, f"class {rule.CLASS_NAME}:\n    def get_agent(self): ...\n")
+    current = core.measure(list(rule.run(Repo(tmp_path))), {rule.RULE.id: rule.RULE})
+
+    assert rule.RULE.mode == "block"
+    assert core.regressions(current, {rule.RULE.id: {KEY: 4}}, [rule.RULE]) == [(rule.RULE, KEY, 1, 0)]

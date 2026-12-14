@@ -20,7 +20,7 @@ import sqlalchemy as sa
 from app.endpoints import slack_admin
 from framework.database.connection import get_async_session, parse_database_url
 from framework.database.migration_models import Agent, OAuthFlowState, SlackBot, SlackUserLink
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.oauth.flow_states import new_flow_state
 from framework.services.slack_integration_service import SlackIntegrationService
 from framework.slack import user_links as service_module
@@ -42,7 +42,7 @@ pytestmark = [
 ]
 
 
-def _bind_database(service: SlackUserLinkService, database: PostgreSQLDatabase) -> None:
+def _bind_database(service: SlackUserLinkService, database: PostgreSQLSessionPool) -> None:
     @contextlib.asynccontextmanager
     async def database_for_tenant(_tenant_id: str):
         yield database
@@ -53,7 +53,7 @@ def _bind_database(service: SlackUserLinkService, database: PostgreSQLDatabase) 
 async def test_slack_user_link_state_and_identity_conflicts_are_concurrency_safe(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+    database = PostgreSQLSessionPool(parse_database_url(os.environ["DATABASE_URL"]))
     await database.initialize()
     service_a = SlackUserLinkService()
     service_b = SlackUserLinkService()

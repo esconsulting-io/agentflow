@@ -11,7 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import Conversation
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.goals.models import (
     GoalCheckpoint,
     GoalCreate,
@@ -58,12 +58,12 @@ class _CriterionMutationCounter:
 @asynccontextmanager
 async def _goal_database(
     monkeypatch: pytest.MonkeyPatch,
-) -> AsyncIterator[tuple[PostgreSQLDatabase, str, _CriterionMutationCounter]]:
-    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+) -> AsyncIterator[tuple[PostgreSQLSessionPool, str, _CriterionMutationCounter]]:
+    database = PostgreSQLSessionPool(parse_database_url(os.environ["DATABASE_URL"]))
     await database.initialize()
     conversation_id = f"goal_criteria_batch_{uuid4().hex}"
 
-    async def _get_database() -> PostgreSQLDatabase:
+    async def _get_database() -> PostgreSQLSessionPool:
         return database
 
     async def _notify_conversation_stream_changed(_conversation_id: str) -> None:

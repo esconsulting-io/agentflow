@@ -10,7 +10,7 @@ from sqlalchemy import delete, event, select
 
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import WikiPage
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.database.wiki_store import UNPARTITIONED_WIKI_SCOPE_PARTITION_KEY, WikiStore
 from framework.identity.scope_partition import canonical_scope_partition
 
@@ -21,7 +21,7 @@ pytestmark = [
 
 
 async def test_personal_wiki_storage_is_exactly_partitioned_for_the_same_owner_and_path() -> None:
-    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+    database = PostgreSQLSessionPool(parse_database_url(os.environ["DATABASE_URL"]))
     await database.initialize()
     suffix = uuid4().hex
     owner_user_id = f"wiki-partition-owner-{suffix}"
@@ -216,7 +216,7 @@ async def test_personal_wiki_storage_is_exactly_partitioned_for_the_same_owner_a
 
 
 async def test_personal_wiki_list_query_counts_stay_constant_as_result_cardinality_grows() -> None:
-    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+    database = PostgreSQLSessionPool(parse_database_url(os.environ["DATABASE_URL"]))
     await database.initialize()
     assert database.engine is not None
     suffix = uuid4().hex
@@ -285,7 +285,7 @@ async def test_personal_wiki_list_query_counts_stay_constant_as_result_cardinali
 
 
 async def test_wiki_save_advances_cas_when_application_clock_moves_backward() -> None:
-    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+    database = PostgreSQLSessionPool(parse_database_url(os.environ["DATABASE_URL"]))
     await database.initialize()
     suffix = uuid4().hex
     owner_user_id = f"wiki-save-clock-{suffix}"
@@ -350,7 +350,7 @@ async def test_wiki_save_advances_cas_when_application_clock_moves_backward() ->
 
 
 async def test_wiki_move_preserves_page_and_distinguishes_cas_collision_and_owner_scope() -> None:
-    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+    database = PostgreSQLSessionPool(parse_database_url(os.environ["DATABASE_URL"]))
     await database.initialize()
     suffix = uuid4().hex
     owner_user_id = f"wiki-move-owner-{suffix}"
@@ -479,7 +479,7 @@ async def test_wiki_move_preserves_page_and_distinguishes_cas_collision_and_owne
 
 
 async def test_concurrent_wiki_moves_to_same_destination_have_one_winner_and_preserve_loser() -> None:
-    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+    database = PostgreSQLSessionPool(parse_database_url(os.environ["DATABASE_URL"]))
     await database.initialize()
     suffix = uuid4().hex
     owner_user_id = f"wiki-move-race-{suffix}"

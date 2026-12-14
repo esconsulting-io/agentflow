@@ -63,7 +63,7 @@ from framework.database.definition_versions import (
     use_repeatable_read,
 )
 from framework.database.errors import AgentsNotFoundError, ConstraintViolation
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
 from framework.first_party.brand.brand_profile_service import is_managed_brand_skill
@@ -258,7 +258,7 @@ def _skill_not_found(skill_id: UUID | str) -> ApiError:
 
 
 async def _require_visible_skill(
-    db: PostgreSQLDatabase,
+    db: PostgreSQLSessionPool,
     skill_id: UUID,
     *,
     current_user: AuthenticatedPrincipal,
@@ -272,7 +272,7 @@ async def _require_visible_skill(
     return skill
 
 
-async def _require_any_skill(db: PostgreSQLDatabase, skill_id: UUID) -> Skill:
+async def _require_any_skill(db: PostgreSQLSessionPool, skill_id: UUID) -> Skill:
     """A skill for a caller that passed the write gate, available or not."""
     skill = await get_skill_by_id(db, skill_id, include_unavailable=True)
     if skill is None:
@@ -345,7 +345,7 @@ SKILL_LIST_LIMIT = 200
 
 
 async def _load_summaries(
-    db: PostgreSQLDatabase,
+    db: PostgreSQLSessionPool,
     *,
     current_user: AuthenticatedPrincipal,
     include_files: bool,
@@ -387,7 +387,7 @@ async def _load_summaries(
 
 
 async def _load_detail_parts(
-    db: PostgreSQLDatabase, skill: Skill, *, session: DbSession | None = None
+    db: PostgreSQLSessionPool, skill: Skill, *, session: DbSession | None = None
 ) -> tuple[list[AgentRef], list[SkillFileEntry]]:
     """The assigned agents (before visibility filtering) and support-file listing of one skill."""
     agents = (await AgentAssignmentStore(db).get_agent_refs_by_skill([skill.id], session=session))[skill.id]
@@ -415,7 +415,7 @@ def _skill_detail_response(
 
 
 async def _skill_detail_for_writer(
-    db: PostgreSQLDatabase, skill: Skill, *, current_user: AuthenticatedPrincipal
+    db: PostgreSQLSessionPool, skill: Skill, *, current_user: AuthenticatedPrincipal
 ) -> SkillDetail:
     """Detail for a caller that passed ``_require_skill_write``."""
     agents, file_entries = await _load_detail_parts(db, skill)
@@ -425,7 +425,7 @@ async def _skill_detail_for_writer(
 
 
 async def _written_skill_detail(
-    db: PostgreSQLDatabase, skill_id: UUID, *, current_user: AuthenticatedPrincipal
+    db: PostgreSQLSessionPool, skill_id: UUID, *, current_user: AuthenticatedPrincipal
 ) -> SkillDetail:
     """Detail of a skill the caller just wrote."""
     skill = await get_skill_by_id(db, skill_id, include_unavailable=True)
@@ -524,7 +524,7 @@ async def export_skill(skill_id: SkillIdPath, current_user: CurrentUser) -> Skil
 
 
 async def _read_skill_document(
-    db: PostgreSQLDatabase, skill_id: UUID, include_unavailable: bool, session: DbSession
+    db: PostgreSQLSessionPool, skill_id: UUID, include_unavailable: bool, session: DbSession
 ) -> tuple[SkillDraftContent, int]:
     skill = await get_skill_by_id(db, skill_id, include_unavailable=include_unavailable, session=session)
     if skill is None:
@@ -559,7 +559,7 @@ SkillVersionPath = Annotated[int, Path(ge=1)]
 
 
 async def _require_skill_history_access(
-    db: PostgreSQLDatabase, skill_id: UUID, principal: AuthenticatedPrincipal
+    db: PostgreSQLSessionPool, skill_id: UUID, principal: AuthenticatedPrincipal
 ) -> None:
     await _require_skill_write(principal)
     _guard_editable_definition(await _require_any_skill(db, skill_id))
@@ -988,7 +988,7 @@ def _assignment_conflict(exc: Exception) -> ApiError:
 
 
 async def _require_assignable_skill(
-    db: PostgreSQLDatabase, skill_id: UUID, current_user: AuthenticatedPrincipal
+    db: PostgreSQLSessionPool, skill_id: UUID, current_user: AuthenticatedPrincipal
 ) -> Skill:
     """A skill the caller can see at its selected catalog scope, available or not."""
     skill = await _require_any_skill(db, skill_id)

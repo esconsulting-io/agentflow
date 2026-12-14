@@ -13,6 +13,7 @@ from framework.batch.job_store import create_job_in_session, is_running_async_jo
 from framework.context.tool_context import get_tool_approval_policy
 from framework.conversation_part_store import ConversationPartStore
 from framework.conversations.history_rebuilder import rebuild
+from framework.database import conversation_part_queries
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database
 from framework.database.conversation_part_read_store import ConversationPartReadStore
@@ -171,7 +172,7 @@ async def continue_sub_agent(
     )
     # This is the server's admission of the next conversation input, not model-generated output.
     # Ownership, recipient state and the stable address are locked by ordinary message admission above.
-    await db._insert_conversation_part_in_session(
+    await conversation_part_queries.insert_conversation_part_in_session(
         session,
         ConversationPartData(
             id=build_execution_part_id(conversation_id, call_id),

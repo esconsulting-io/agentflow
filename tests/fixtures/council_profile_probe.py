@@ -11,6 +11,7 @@ from framework.agents.agent_factory import AgentFactory
 from framework.agents.catalog import list_agent_catalog
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.context.tool_context import current_auth_principal
 from framework.database.connection import close_database, get_database, tenant_context
 from framework.services.artifact_service import ArtifactService
@@ -33,7 +34,7 @@ async def probe(tenant: str, artifact_id: str, expected_digest: str, enabled: bo
                 assert (
                     hashlib.sha256(json.dumps(artifact.content, sort_keys=True).encode()).hexdigest() == expected_digest
                 )
-                member = await db.get_agent_by_name("ModelCouncilAgent")
+                member = await AgentDefinitionStore(db).get_agent_by_name("ModelCouncilAgent")
                 assert member is not None and member.id == "c0dec0de-dead-beef-cafe-5ed1c0de0001"
                 async with db.async_session_factory() as session:
                     archived, source, active = (
@@ -61,7 +62,7 @@ async def probe(tenant: str, artifact_id: str, expected_digest: str, enabled: bo
                 registry = DatabaseBackedRegistry()
                 entries = await list_agent_catalog(registry)
                 assert all(entry.name != "ModelCouncilAgent" for entry, _ in entries)
-                main = await db.get_agent_by_name("MainAgent")
+                main = await AgentDefinitionStore(db).get_agent_by_name("MainAgent")
                 assert main is not None
                 loaded = await AgentFactory.create_from_db(main.id)
                 assert ("model_council" in {tool.name for tool in loaded.get_tools()}) == enabled

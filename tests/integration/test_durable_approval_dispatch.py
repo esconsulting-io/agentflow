@@ -20,7 +20,6 @@ from framework.agents.agent import Agent
 from framework.agents.tool_executor import ToolExecutor
 from framework.approval_config import ApprovalConfig
 from framework.batch.job_store import fail_queued_job_if_generation, get_status, parse_job_metadata
-from framework.batch.processor import process_tool_job
 from framework.cancellation import active_calls
 from framework.database.connection import get_async_session, get_database
 from framework.database.migration_models import ToolModel
@@ -45,6 +44,7 @@ from framework.services.response_write_fences import bind_response_root, standal
 from framework.tools.runtime_context import ToolRuntimeContext, ToolRuntimeSnapshot
 from framework.tools.tool import Tool
 from framework.utils.redis_pool import close_shared_redis
+from framework.workers.background_execution import process_tool_job
 from framework.workers.batch_capacity import BatchJobBackgroundCapacity
 from framework.workers.batch_worker import BatchJobWorker
 from tests.fixtures.internal_proxy import configure_test_internal_proxy
@@ -108,7 +108,7 @@ async def _dispatch(monkeypatch, tenant, *, with_evidence=False):
     # This journey owns approval dispatch through its terminal tool receipt.
     # Keep the real root-notice outbox intent; its separate root model turn is
     # qualified by the background-completion journeys.
-    monkeypatch.setattr("framework.batch.processor.schedule_outbox_apply", lambda *_args: None)
+    monkeypatch.setattr("framework.workers.background_execution.schedule_outbox_apply", lambda *_args: None)
     configure_test_internal_proxy(monkeypatch)
     monkeypatch.setattr(settings.settings, "AGENTFLOW_DURABLE_BACKGROUND_APPROVALS_ENABLED", True)
     principal = set_full_context_fixture(None, tenant, canonical_test_user_id(f"approval-owner-{uuid4().hex}"))

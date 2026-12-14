@@ -25,6 +25,7 @@ from framework.batch.child_notice_receipts import (
     note_turn_receipts_consumed,
     turn_input_receipts,
 )
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.conversations.chat_event_fields import event_call_ids, event_metadata, event_type_value
 from framework.database.connection import get_database
 from framework.database.errors import DatabaseBusyError
@@ -1291,7 +1292,7 @@ async def consume_agent_chat_stream(
 async def resolve_agent_db_id_by_name_or_id(agent_ref: str) -> str | None:
     """Resolve a configured agent id/name without importing API endpoint helpers."""
     db = await get_database()
-    agent = await db.get_agent(agent_ref)
+    agent = await AgentDefinitionStore(db).get_agent(agent_ref)
     if agent is not None:
         return agent.id
     agents = await AgentCatalogStore(db).list_agents()

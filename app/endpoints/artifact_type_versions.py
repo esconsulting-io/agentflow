@@ -21,7 +21,7 @@ from framework.database.definition_versions import (
     read_definition_document,
     use_repeatable_read,
 )
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
 from framework.services.content_catalog_store import ContentCatalogStore
@@ -75,7 +75,7 @@ class RestoreArtifactVersionRequest(BaseModel):
     expected_revision: int = Field(strict=True, ge=1, le=2_147_483_647)
 
 
-async def _current(session: DbSession, db: PostgreSQLDatabase, artifact_type_id: UUID) -> dict[str, Any]:
+async def _current(session: DbSession, db: PostgreSQLSessionPool, artifact_type_id: UUID) -> dict[str, Any]:
     spec = await types._require_artifact_type(db, artifact_type_id, session=session)
     types._guard_editable_definition(spec)
     row = await ContentCatalogStore(db).get_db_artifact(

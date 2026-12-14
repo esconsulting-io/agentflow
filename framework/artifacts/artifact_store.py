@@ -24,6 +24,7 @@ from sqlalchemy.orm.attributes import flag_modified
 from framework import outbox_service
 from framework.artifacts.json_contract import canonical_json_hash, json_values_equal
 from framework.artifacts.specs import normalize_artifact_state
+from framework.database import conversation_part_queries, row_mapping
 from framework.database.approval_dispatch_queries import foreground_dispatch_run_query
 from framework.database.base import (
     ApprovalArtifactPersistenceProjection,
@@ -62,14 +63,14 @@ from framework.utils.db_session import session_scope, write_scope
 from framework.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLDatabase
+    from framework.database.postgresql import PostgreSQLSessionPool
 
 logger = get_logger()
 
 
 @dataclass
 class ArtifactStore:
-    db: PostgreSQLDatabase
+    db: PostgreSQLSessionPool
 
     # ArtifactInstance operations
     @staticmethod
@@ -132,7 +133,7 @@ class ArtifactStore:
             .with_for_update()
         )
         db_marker = result.scalar_one_or_none()
-        existing = self.db._conversation_marker_to_data(db_marker) if db_marker is not None else None
+        existing = row_mapping.conversation_marker_to_data(db_marker) if db_marker is not None else None
         marker = projector(artifact, existing)
         if marker is None or marker == existing:
             return False
@@ -294,13 +295,13 @@ class ArtifactStore:
                     draft_publisher_call_id=draft.publisher_call_id if draft is not None else None,
                 )
                 scoped.add(db_artifact)
-                await self.db._upsert_system_events_or_bump_conversation_activity(
+                await conversation_part_queries.upsert_system_events_or_bump_conversation_activity(
                     scoped,
                     conversation_id=artifact.conversation_id,
                     system_events=system_events,
                 )
                 await scoped.flush()
-                created = self.db._artifact_to_data(db_artifact)
+                created = row_mapping.artifact_to_data(db_artifact)
                 marker_changed = await self._project_artifact_review_marker(
                     scoped,
                     created,
@@ -373,7 +374,7 @@ class ArtifactStore:
                 if after is not None:
                     stmt = stmt.where(tuple_(ArtifactInstance.created_at, ArtifactInstance.id) < after)
                 result = await scoped.execute(with_legacy_offset(stmt, legacy_offset))
-                return [self.db._artifact_to_data(artifact) for artifact in result.scalars().all()]
+                return [row_mapping.artifact_to_data(artifact) for artifact in result.scalars().all()]
         except SQLAlchemyError as e:
             e.add_note(f"Failed to list artifacts for user {user_id}")
             raise
@@ -501,7 +502,7 @@ class ArtifactStore:
                         .with_for_update(read=True, of=BatchJob)
                     )
                     if active_dispatch is None:
-                        return self.db._artifact_to_data(db_artifact), previous_state, False
+                        return row_mapping.artifact_to_data(db_artifact), previous_state, False
                     if active_dispatch == "foreground_v1":
                         live_run = await scoped.scalar(
                             foreground_dispatch_run_query(required_approval_dispatch_job_id).with_for_update(
@@ -509,12 +510,12 @@ class ArtifactStore:
                             )
                         )
                         if live_run is None:
-                            return self.db._artifact_to_data(db_artifact), previous_state, False
+                            return row_mapping.artifact_to_data(db_artifact), previous_state, False
                 matches = (expected_content is None or json_values_equal(current_content, expected_content)) and all(
                     json_values_equal(previous_state.get(key), value) for key, value in expected_state.items()
                 )
                 if not matches:
-                    return self.db._artifact_to_data(db_artifact), previous_state, False
+                    return row_mapping.artifact_to_data(db_artifact), previous_state, False
 
                 next_state = self._merge_artifact_state(
                     db_artifact.artifact_type,
@@ -522,13 +523,15 @@ class ArtifactStore:
                     state,
                 )
                 if json_values_equal(next_state, previous_state):
-                    return self.db._artifact_to_data(db_artifact), previous_state, True
+                    return row_mapping.artifact_to_data(db_artifact), previous_state, True
 
                 db_artifact.state = next_state
                 flag_modified(db_artifact, "state")
                 db_artifact.updated_at = utc_now_aware()
-                await self.db._bump_conversation_activity_for_artifact(scoped, db_artifact.conversation_id)
-                updated_artifact = self.db._artifact_to_data(db_artifact)
+                await conversation_part_queries.bump_conversation_activity_for_artifact(
+                    scoped, db_artifact.conversation_id
+                )
+                updated_artifact = row_mapping.artifact_to_data(db_artifact)
                 marker_changed = await self._project_artifact_review_marker(
                     scoped,
                     updated_artifact,
@@ -577,13 +580,13 @@ class ArtifactStore:
                 state,
             )
             if json_values_equal(next_state, previous_state):
-                return self.db._artifact_to_data(db_artifact), previous_state
+                return row_mapping.artifact_to_data(db_artifact), previous_state
 
             db_artifact.state = next_state
             flag_modified(db_artifact, "state")
             db_artifact.updated_at = utc_now_aware()  # ArtifactInstance.updated_at is TIMESTAMPTZ
-            await self.db._bump_conversation_activity_for_artifact(scoped, db_artifact.conversation_id)
-            updated_artifact = self.db._artifact_to_data(db_artifact)
+            await conversation_part_queries.bump_conversation_activity_for_artifact(scoped, db_artifact.conversation_id)
+            updated_artifact = row_mapping.artifact_to_data(db_artifact)
             marker_changed = await self._project_artifact_review_marker(
                 scoped,
                 updated_artifact,
@@ -629,8 +632,8 @@ class ArtifactStore:
                     db_artifact.state = next_state
                     flag_modified(db_artifact, "state")
                     db_artifact.updated_at = utc_now_aware()
-                updated_artifact = self.db._artifact_to_data(db_artifact)
-                resolved_system_events = await self.db._build_system_events(
+                updated_artifact = row_mapping.artifact_to_data(db_artifact)
+                resolved_system_events = await conversation_part_queries.build_system_events(
                     system_event_builder,
                     updated_artifact,
                     previous_state,
@@ -641,13 +644,13 @@ class ArtifactStore:
                 conversation_changed = bool(state_changed or resolved_system_events)
 
                 if state_changed:
-                    await self.db._upsert_system_events_or_bump_conversation_activity(
+                    await conversation_part_queries.upsert_system_events_or_bump_conversation_activity(
                         scoped,
                         conversation_id=updated_artifact.conversation_id,
                         system_events=resolved_system_events,
                     )
                 elif resolved_system_events:
-                    await self.db._upsert_system_event_parts(
+                    await conversation_part_queries.upsert_system_event_parts(
                         scoped,
                         conversation_id=updated_artifact.conversation_id,
                         system_events=resolved_system_events,
@@ -698,7 +701,7 @@ class ArtifactStore:
                     json_values_equal(previous_state.get(key), value) for key, value in expected_state.items()
                 )
                 if not matches:
-                    return self.db._artifact_to_data(db_artifact), previous_state, False
+                    return row_mapping.artifact_to_data(db_artifact), previous_state, False
 
                 next_state = self._merge_artifact_state(
                     db_artifact.artifact_type,
@@ -710,8 +713,8 @@ class ArtifactStore:
                     db_artifact.state = next_state
                     flag_modified(db_artifact, "state")
                     db_artifact.updated_at = utc_now_aware()
-                updated_artifact = self.db._artifact_to_data(db_artifact)
-                resolved_system_events = await self.db._build_system_events(
+                updated_artifact = row_mapping.artifact_to_data(db_artifact)
+                resolved_system_events = await conversation_part_queries.build_system_events(
                     system_event_builder,
                     updated_artifact,
                     previous_state,
@@ -722,13 +725,13 @@ class ArtifactStore:
                 conversation_changed = bool(state_changed or resolved_system_events)
 
                 if state_changed:
-                    await self.db._upsert_system_events_or_bump_conversation_activity(
+                    await conversation_part_queries.upsert_system_events_or_bump_conversation_activity(
                         scoped,
                         conversation_id=updated_artifact.conversation_id,
                         system_events=resolved_system_events,
                     )
                 elif resolved_system_events:
-                    await self.db._upsert_system_event_parts(
+                    await conversation_part_queries.upsert_system_event_parts(
                         scoped,
                         conversation_id=updated_artifact.conversation_id,
                         system_events=resolved_system_events,
@@ -778,7 +781,7 @@ class ArtifactStore:
                 if not db_artifact:
                     return None
 
-                self.db._raise_if_artifact_version_mismatch(db_artifact, artifact_id, expected_version)
+                conversation_part_queries.raise_if_artifact_version_mismatch(db_artifact, artifact_id, expected_version)
 
                 current_content = db_artifact.content if isinstance(db_artifact.content, dict) else {}
                 if merge_content:
@@ -791,15 +794,17 @@ class ArtifactStore:
                             merged_content[key] = value
                     content = merged_content
                 if json_values_equal(content, current_content):
-                    return self.db._artifact_to_data(db_artifact)
+                    return row_mapping.artifact_to_data(db_artifact)
 
                 db_artifact.content = content
                 flag_modified(db_artifact, "content")
                 db_artifact.updated_by_part_id = updated_by_part_id
                 db_artifact.updated_at = utc_now_aware()  # ArtifactInstance.updated_at is TIMESTAMPTZ
                 if bump_conversation_activity:
-                    await self.db._bump_conversation_activity_for_artifact(scoped, db_artifact.conversation_id)
-                updated_artifact = self.db._artifact_to_data(db_artifact)
+                    await conversation_part_queries.bump_conversation_activity_for_artifact(
+                        scoped, db_artifact.conversation_id
+                    )
+                updated_artifact = row_mapping.artifact_to_data(db_artifact)
                 marker_changed = await self._project_artifact_review_marker(
                     scoped,
                     updated_artifact,
@@ -842,7 +847,7 @@ class ArtifactStore:
                 if not db_artifact:
                     return None
 
-                self.db._raise_if_artifact_version_mismatch(db_artifact, artifact_id, expected_version)
+                conversation_part_queries.raise_if_artifact_version_mismatch(db_artifact, artifact_id, expected_version)
                 if expected_updated_at is not None and db_artifact.updated_at.isoformat() != expected_updated_at:
                     raise OptimisticLockError("This artifact changed. Refresh it before editing.")
 
@@ -858,8 +863,8 @@ class ArtifactStore:
                     flag_modified(db_artifact, "content")
                     db_artifact.updated_by_part_id = updated_by_part_id
                     db_artifact.updated_at = utc_now_aware()
-                updated_artifact = self.db._artifact_to_data(db_artifact)
-                resolved_system_events = await self.db._build_system_events(
+                updated_artifact = row_mapping.artifact_to_data(db_artifact)
+                resolved_system_events = await conversation_part_queries.build_system_events(
                     system_event_builder,
                     updated_artifact,
                     current_content,
@@ -869,13 +874,13 @@ class ArtifactStore:
                 )
 
                 if content_changed:
-                    await self.db._upsert_system_events_or_bump_conversation_activity(
+                    await conversation_part_queries.upsert_system_events_or_bump_conversation_activity(
                         scoped,
                         conversation_id=updated_artifact.conversation_id,
                         system_events=resolved_system_events,
                     )
                 elif resolved_system_events:
-                    await self.db._upsert_system_event_parts(
+                    await conversation_part_queries.upsert_system_event_parts(
                         scoped,
                         conversation_id=updated_artifact.conversation_id,
                         system_events=resolved_system_events,
@@ -968,7 +973,7 @@ class ArtifactStore:
                         .with_for_update()
                     )
                     self._verify_selected_artifact_draft(
-                        self.db._artifact_to_data(revision) if revision is not None else None, selected_draft
+                        row_mapping.artifact_to_data(revision) if revision is not None else None, selected_draft
                     )
                     if (
                         typing_cast(str, db_artifact.conversation_id) != selected_draft.conversation_id
@@ -981,7 +986,7 @@ class ArtifactStore:
                 if expected_content_hash is not None and canonical_json_hash(current_content) != expected_content_hash:
                     raise ArtifactContentConflict("Artifact content changed. Read the current content before retrying.")
                 if content_transformer is not None:
-                    content = content_transformer(self.db._artifact_to_data(db_artifact))
+                    content = content_transformer(row_mapping.artifact_to_data(db_artifact))
                 next_state = self._merge_artifact_state(db_artifact.artifact_type, previous_state, state)
                 content_changed = not json_values_equal(content, current_content)
                 state_changed = not json_values_equal(next_state, previous_state)
@@ -994,21 +999,23 @@ class ArtifactStore:
                     flag_modified(db_artifact, "state")
                 if content_changed or state_changed:
                     db_artifact.updated_at = utc_now_aware()
-                updated_artifact = self.db._artifact_to_data(db_artifact)
-                resolved_system_events = await self.db._build_system_events(system_event_builder, updated_artifact)
+                updated_artifact = row_mapping.artifact_to_data(db_artifact)
+                resolved_system_events = await conversation_part_queries.build_system_events(
+                    system_event_builder, updated_artifact
+                )
                 resolved_system_events = self._published_artifact_system_events(
                     updated_artifact, [*resolved_system_events, *system_events]
                 )
                 conversation_changed = bool(content_changed or state_changed or resolved_system_events)
 
                 if content_changed or state_changed:
-                    await self.db._upsert_system_events_or_bump_conversation_activity(
+                    await conversation_part_queries.upsert_system_events_or_bump_conversation_activity(
                         scoped,
                         conversation_id=updated_artifact.conversation_id,
                         system_events=resolved_system_events,
                     )
                 elif resolved_system_events:
-                    await self.db._upsert_system_event_parts(
+                    await conversation_part_queries.upsert_system_event_parts(
                         scoped,
                         conversation_id=updated_artifact.conversation_id,
                         system_events=resolved_system_events,
@@ -1092,7 +1099,7 @@ class ArtifactStore:
                     ArtifactInstance.draft_owner_call_id == owner_call_id,
                 )
             )
-            return self.db._artifact_to_data(typing_cast(ArtifactInstance, revision))
+            return row_mapping.artifact_to_data(typing_cast(ArtifactInstance, revision))
 
     async def publish_artifact_draft(
         self,
@@ -1114,8 +1121,8 @@ class ArtifactStore:
             )
             if db_artifact is None:
                 raise ArtifactContentConflict(f"Selected draft {artifact_id!r} no longer exists")
-            self._verify_selected_artifact_draft(self.db._artifact_to_data(db_artifact), selected_draft)
-            draft = self.db._artifact_to_data(db_artifact).draft
+            self._verify_selected_artifact_draft(row_mapping.artifact_to_data(db_artifact), selected_draft)
+            draft = row_mapping.artifact_to_data(db_artifact).draft
             if (
                 draft is None
                 or draft.owner_call_id != owner_call_id
@@ -1126,8 +1133,8 @@ class ArtifactStore:
             conversation_id = typing_cast(str, db_artifact.conversation_id)
             db_artifact.draft_owner_call_id = None
             db_artifact.draft_publisher_call_id = None
-            published = self.db._artifact_to_data(db_artifact)
-            await self.db._upsert_system_events_or_bump_conversation_activity(
+            published = row_mapping.artifact_to_data(db_artifact)
+            await conversation_part_queries.upsert_system_events_or_bump_conversation_activity(
                 scoped,
                 conversation_id=conversation_id,
                 system_events=await system_event_builder(published),
@@ -1157,11 +1164,11 @@ class ArtifactStore:
                     select(ArtifactInstance).where(ArtifactInstance.id == artifact_id).with_for_update()
                 )
                 self._verify_selected_artifact_draft(
-                    self.db._artifact_to_data(db_artifact) if db_artifact is not None else None, selected_draft
+                    row_mapping.artifact_to_data(db_artifact) if db_artifact is not None else None, selected_draft
                 )
                 if (
                     db_artifact is None
-                    or (draft := self.db._artifact_to_data(db_artifact).draft) is None
+                    or (draft := row_mapping.artifact_to_data(db_artifact).draft) is None
                     or draft.owner_call_id != owner_call_id
                     or draft.publisher_call_id != presenter_call_id
                 ):
@@ -1169,7 +1176,7 @@ class ArtifactStore:
                 db_artifact.draft_owner_call_id = presenter_call_id
                 db_artifact.draft_publisher_call_id = publisher_call_id
                 await session.flush()
-                return self.db._artifact_to_data(db_artifact)
+                return row_mapping.artifact_to_data(db_artifact)
         except IntegrityError as exc:
             raise ArtifactContentConflict(
                 f"Draft {artifact_id!r} revises an artifact this agent already holds its own draft of"
@@ -1240,7 +1247,7 @@ class ArtifactStore:
                     f"Artifact action {action_name!r} already has {event_limit} recorded events "
                     f"for artifact {artifact_id}."
                 )
-            await self.db._upsert_system_event_parts(
+            await conversation_part_queries.upsert_system_event_parts(
                 scoped,
                 conversation_id=conversation_id,
                 system_events=(system_event,),
@@ -1248,7 +1255,7 @@ class ArtifactStore:
             if outbox_intent is not None:
                 outbox_id = await outbox_service.enqueue_outbox_in_session(scoped, outbox_intent[0], outbox_intent[1])
             if action_name in review_marker_projection.review_resolves_on:
-                artifact = self.db._artifact_to_data(db_artifact)
+                artifact = row_mapping.artifact_to_data(db_artifact)
                 artifact = artifact.model_copy(update={"state": {**artifact.state, action_name: True}})
                 await self._project_artifact_review_marker(
                     scoped,

@@ -25,6 +25,7 @@ from agents.model_council_agent import MODEL_COUNCIL_AGENT_NAME, ModelCouncilAge
 from app.api_errors import ApiError, api_error_handler
 from framework import conversation_part_store
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.conversation_part_store import ConversationPartStore
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database, tenant_context
@@ -135,7 +136,7 @@ async def council(processing_tenant, monkeypatch) -> AsyncIterator[_Council]:
     use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY", "ANTHROPIC_API_KEY")
     db = await get_database()
     await bootstrap_tenant(db)
-    agent = await db.get_agent_by_name("MainAgent")
+    agent = await AgentDefinitionStore(db).get_agent_by_name("MainAgent")
     assert agent is not None
     conversation = await ConversationService.create_conversation(
         title="council models", owner_user_id=_OWNER, agent_id=agent.id

@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy import event, text
 
 from framework.database.connection import parse_database_url
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.skills import SkillFileEntry, list_skill_file_entries
 
 pytestmark = [
@@ -18,8 +18,8 @@ pytestmark = [
 ]
 
 
-async def _make_database() -> PostgreSQLDatabase:
-    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+async def _make_database() -> PostgreSQLSessionPool:
+    database = PostgreSQLSessionPool(parse_database_url(os.environ["DATABASE_URL"]))
     await database.initialize()
     return database
 

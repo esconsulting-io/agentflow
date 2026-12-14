@@ -15,6 +15,7 @@ from app.endpoints import evals
 from framework.agent_catalog import shared_registry
 from framework.batch.job_store import get_status
 from framework.bootstrap.database_registry import DatabaseBackedRegistry
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.database.connection import get_database, set_current_tenant
 from framework.evals.judge_input import JUDGE_INSTRUCTIONS
 from framework.identity.principal import DelegatedActor
@@ -92,7 +93,7 @@ async def test_queue_product_lifecycle_binary_result_and_lost_acceptance_recover
         monkeypatch.setenv("EVAL_M2M_USER_ID", principal.user_id)
         provider = LocalProvider()
         monkeypatch.setitem(ServiceRegistry._services, "llm_service", provider)
-        agent = await db.get_agent_by_name("MainAgent")
+        agent = await AgentDefinitionStore(db).get_agent_by_name("MainAgent")
         app = FastAPI()
         app.include_router(evals.router, prefix="/api/v1")
 

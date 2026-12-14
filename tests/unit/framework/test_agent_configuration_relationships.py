@@ -606,6 +606,7 @@ def _agent(agent_id: str, name: str) -> AgentConfig:
 def fake_database(monkeypatch):
     # Requirement persistence is exercised against PostgreSQL; this fixture owns
     # relationship validation and intentionally has no SQL tool catalog.
+    monkeypatch.setattr("framework.agents.configuration_service.AgentDefinitionStore", lambda db: db)
     monkeypatch.setattr(agent_configuration_service, "sync_agent_tool_requirements", AsyncMock(return_value=0))
     previous_tenant = get_current_tenant()
     db = _FakeDB(

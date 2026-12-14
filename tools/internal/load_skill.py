@@ -39,7 +39,7 @@ from framework.skills.validation import MAX_SKILL_FILE_PATH_LENGTH, MAX_SKILL_NA
 from framework.tool_arguments import AppliesWhen
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLDatabase
+    from framework.database.postgresql import PostgreSQLSessionPool
 
 logger = get_logger()
 
@@ -116,7 +116,7 @@ def _rendered_skill_files(files: Mapping[str, str]) -> _SkillFiles:
     return _SkillFiles(paths=paths, read=read, read_all=read_all)
 
 
-async def _support_file_paths(db: PostgreSQLDatabase, skill_id: str) -> list[str]:
+async def _support_file_paths(db: PostgreSQLSessionPool, skill_id: str) -> list[str]:
     return [entry.path for entry in (await list_skill_file_entries(db, [skill_id]))[skill_id]]
 
 

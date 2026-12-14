@@ -19,6 +19,7 @@ from app.endpoints.agent_assignment_routes import load_configurable_agent_config
 from app.endpoints.execution_principal import get_execution_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.catalog.agent_catalog_access import AgentResourceNotVisible
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog.evaluation_config_integrity import (
     EvaluationConfigurationConflict,
     require_person_editable_configuration,
@@ -263,7 +264,7 @@ async def _require_unchanged_agent(
         await require_person_editable_configuration(agent_id, principal.user_id, configuration["definition"])
     except EvaluationConfigurationConflict as exc:
         raise ApiError(409, ErrorCode.EVAL_AGENT_CONFIGURATION_CHANGED, str(exc)) from exc
-    agent = await (await get_database()).get_agent(agent_id)
+    agent = await AgentDefinitionStore(await get_database()).get_agent(agent_id)
     if agent is None:
         raise ApiError(404, ErrorCode.AGENT_NOT_FOUND, "The run's agent no longer exists")
     if agent.revision != expected_revision:
@@ -362,7 +363,7 @@ async def _pins_model(agent_id: str, model_id: str, principal: AuthenticatedPrin
     An agent with its own model keeps an explicit model. An agent that follows the workspace default keeps
     following it when the candidate ran on the model that default resolves to now.
     """
-    agent = await (await get_database()).get_agent(agent_id)
+    agent = await AgentDefinitionStore(await get_database()).get_agent(agent_id)
     if agent is None:
         raise ApiError(404, ErrorCode.AGENT_NOT_FOUND, "The run's agent no longer exists")
     if agent.llm_config.get("model") is not None:

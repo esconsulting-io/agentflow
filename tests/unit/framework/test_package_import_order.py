@@ -102,7 +102,8 @@ def test_cancellation_storage_does_not_start_the_agent_worker():
     script = (
         "import sys\n"
         "import framework.batch.subtree_cancellation\n"
-        "assert not {'framework.batch.processor', 'framework.agents.agent_factory', "
+        "assert not {'framework.batch.processor', 'framework.workers.agent_jobs', "
+        "'framework.workers.background_execution', 'framework.agents.agent_factory', "
         "'framework.llm.litellm_service'}.intersection(sys.modules)\n"
     )
     subprocess.run([sys.executable, "-c", script], cwd=REPO_ROOT, check=True)

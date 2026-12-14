@@ -21,6 +21,7 @@ from framework.conversation_list_filters import (
 )
 from framework.conversation_part_store import ConversationPartStore
 from framework.conversations.history_reads import ConversationHistoryReader
+from framework.database import row_mapping
 from framework.database.agent_lab_approvals import update_agent_lab_auto_if_current
 from framework.database.connection import get_database
 from framework.database.conversation_call_store import ConversationCallStore
@@ -761,7 +762,7 @@ class ConversationService(ConversationHistoryReader):
             if conversation is None:
                 return False
             candidates = ConversationService._agent_lab_candidate_conversation_ids(
-                db._conversation_to_data(conversation)
+                row_mapping.conversation_to_data(conversation)
             )
             if candidates:
                 children = (

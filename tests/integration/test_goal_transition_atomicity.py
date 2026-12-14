@@ -12,6 +12,7 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 
+from framework.database import conversation_part_queries
 from framework.database.connection import get_database
 from framework.database.migration_models import Conversation
 from framework.goals.models import GoalCreate, GoalDetailsUpdate
@@ -66,14 +67,14 @@ async def _projection(db, goal_id):
 
 async def test_goal_mutation_and_rendered_transition_roll_back_together(goal_conversation, monkeypatch):
     db, conversation_id = goal_conversation
-    upsert = db._upsert_system_event_parts
+    upsert = conversation_part_queries.upsert_system_event_parts
 
     async def fail_after_insert(*args, **kwargs):
         await upsert(*args, **kwargs)
         raise RuntimeError("storage transaction interrupted")
 
     with monkeypatch.context() as fault:
-        fault.setattr(db, "_upsert_system_event_parts", fail_after_insert)
+        fault.setattr(conversation_part_queries, "upsert_system_event_parts", fail_after_insert)
         with pytest.raises(RuntimeError, match="storage transaction interrupted"):
             await GoalService.create_goal(_create(conversation_id))
     async with db.async_session_factory() as session:

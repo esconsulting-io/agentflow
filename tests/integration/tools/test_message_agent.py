@@ -686,7 +686,7 @@ async def test_stop_agent_cancels_a_queued_update_before_the_stopped_child_finis
     before it records its result, so the foreground turn ends and releases the deferred update while the child
     has not fenced it: only a fence written by ``stop_agent`` itself can stop that delivery.
     """
-    from framework.batch import processor
+    from framework.workers import background_execution as processor
 
     release = asyncio.Event()
     foreground_held = asyncio.Event()

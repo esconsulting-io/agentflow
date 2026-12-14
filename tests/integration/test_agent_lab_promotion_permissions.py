@@ -12,6 +12,7 @@ from app.api_errors import ApiError, api_error_handler
 from app.endpoints import agent_lab as lab, agent_lab_evidence, agent_lab_session_state
 from framework.agents.configuration_service import AgentConfigurationService
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.database.connection import get_database
 from framework.database.migration_models import ConversationRun
 from framework.database.prompt_store import PromptStore
@@ -136,7 +137,7 @@ async def test_members_fork_any_lab_response_but_configure_only_agents_they_crea
         )
         denied_change = await client.patch(other_overrides, json={"runtime_overrides": {"max_tokens": 1024}})
         assert denied_change.status_code == 403, denied_change.text
-    assert (await (await get_database()).get_agent(agent_id)).revision == 1
+    assert (await AgentDefinitionStore(await get_database()).get_agent(agent_id)).revision == 1
 
 
 async def test_fork_rejects_an_agent_changed_after_its_response_ran(lab_tenant):
@@ -179,7 +180,7 @@ async def test_fork_saves_a_replaced_prompt_block_without_changing_the_source(la
     db = await get_database()
 
     async def body(agent_id: str) -> str:
-        agent = await db.get_agent(agent_id)
+        agent = await AgentDefinitionStore(db).get_agent(agent_id)
         prompt = await (await agent_lab_evidence.get_prompt_config_service()).get_effective_prompt_config(
             agent_id=agent_id, user_id=owner.user_id
         )

@@ -27,6 +27,7 @@ from app.endpoints.tools import TOOL_WRITE_GATE
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.agents.configuration_service import validate_tool_ids
 from framework.catalog.agent_catalog_access import AgentResourceNotVisible, require_agent_resource_visibility
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.catalog.agent_resource_tool_requirements import PrivateToolAssignmentError
 from framework.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.catalog.evaluation_config_integrity import EvaluationConfigurationConflict, capture_configuration
@@ -294,7 +295,7 @@ async def _require_addable_prompt_blocks(
         raise ApiError(
             422, ErrorCode.PROMPT_COMPOSITION_INVALID, "The agent has no prompt composition to add saved blocks to"
         )
-    agent = await db.get_agent(agent_id)
+    agent = present(await AgentDefinitionStore(db).get_agent(agent_id), "the prompt composition belongs to an agent")
     catalog = await load_agent_prompt_block_catalog(agent.name, owner_agent_id=agent_id, role=ExecutionType.AGENT)
     if unavailable := sorted(set(added) - {block.id for block in catalog if block.available}):
         raise ApiError(

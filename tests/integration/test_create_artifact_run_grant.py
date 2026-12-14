@@ -21,6 +21,7 @@ from agents.evaluation_judge_agent import EVALUATION_JUDGE_AGENT_NAME
 from framework.agents.goal_follow_up_context import load_goal_follow_up_context
 from framework.agents.root_agent_follow_up_service import trigger_agent_follow_up
 from framework.bootstrap.tenant_tools import tenant_tools
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_database, set_current_tenant
 from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
@@ -115,7 +116,7 @@ async def test_structured_output_without_an_authoring_catalog_or_with_an_explici
     evaluation judge), or when a run whose explicit selected_tools exclude it fails or receives it."""
     _main, research = await bootstrapped_agents()
     db = await get_database()
-    judge = await db.get_agent_by_name(EVALUATION_JUDGE_AGENT_NAME)
+    judge = await AgentDefinitionStore(db).get_agent_by_name(EVALUATION_JUDGE_AGENT_NAME)
     assert judge is not None
     answer = ('{"answer":"ok"}', None)
     llm = _ScriptedLLM(answer, answer, answer)

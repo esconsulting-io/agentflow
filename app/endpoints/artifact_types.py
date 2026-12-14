@@ -87,7 +87,7 @@ from framework.database.catalog_locks import RESOURCE_DEPENDENCY_EDIT_LOCK, acqu
 from framework.database.connection import get_database
 from framework.database.conversation_stream_notifications import notify_conversation_streams_changed
 from framework.database.errors import AgentsNotFoundError, ConstraintViolation
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.database.session import DbSession
 from framework.error_codes import ErrorCode
 from framework.execution.runtime_partition import (
@@ -315,7 +315,7 @@ def _not_editable(message: str) -> ApiError:
 
 
 async def _require_artifact_type(
-    db: PostgreSQLDatabase, artifact_type_id: UUID, *, session: DbSession | None = None
+    db: PostgreSQLSessionPool, artifact_type_id: UUID, *, session: DbSession | None = None
 ) -> Artifact:
     """A catalog-exposed artifact type, available or not."""
     spec = await get_artifact(db, str(artifact_type_id), include_unavailable=True, session=session)
@@ -492,7 +492,7 @@ ARTIFACT_TYPE_LIST_LIMIT = 200
 
 
 async def _load_summaries(
-    db: PostgreSQLDatabase,
+    db: PostgreSQLSessionPool,
     *,
     current_user: AuthenticatedPrincipal,
     agent_id: str | None = None,
@@ -534,7 +534,7 @@ async def _load_summaries(
 
 
 async def _detail(
-    db: PostgreSQLDatabase,
+    db: PostgreSQLSessionPool,
     spec: Artifact,
     *,
     current_user: AuthenticatedPrincipal,
@@ -552,7 +552,7 @@ async def _detail(
 
 
 async def _written_detail(
-    db: PostgreSQLDatabase, artifact_type_id: str, *, current_user: AuthenticatedPrincipal
+    db: PostgreSQLSessionPool, artifact_type_id: str, *, current_user: AuthenticatedPrincipal
 ) -> ArtifactTypeDetail:
     """Detail of a type the caller (a writer) just wrote."""
     spec = await get_artifact(db, artifact_type_id, include_unavailable=True)
@@ -1020,7 +1020,7 @@ def _assignment_conflict(exc: Exception) -> ApiError:
 
 
 async def _require_assignable_artifact_type(
-    db: PostgreSQLDatabase, artifact_type_id: UUID, current_user: AuthenticatedPrincipal
+    db: PostgreSQLSessionPool, artifact_type_id: UUID, current_user: AuthenticatedPrincipal
 ) -> Artifact:
     """An artifact type the caller can see at its selected catalog scope, available or not."""
     spec = await _require_artifact_type(db, artifact_type_id)

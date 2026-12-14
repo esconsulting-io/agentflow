@@ -22,6 +22,7 @@ import pytest
 
 from app.endpoints import conversations as conversation_endpoints
 from app.endpoints.chat_message_persistence import reserve_seq_and_persist_user_message
+from framework.catalog.agent_definition_store import AgentDefinitionStore
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.guardrails import llm_evaluator, prompt_block
 from framework.guardrails.catalog import assign_agent_guardrail
@@ -104,7 +105,7 @@ async def test_review_reports_how_a_background_prompt_block_settled(
 ) -> None:
     monkeypatch.setattr(llm_evaluator, "call_guardrail_model", _block_verdict)
     db = await get_database()
-    agent = await db.upsert_agent({"name": f"Prompt Guardrail Review {uuid.uuid4().hex}"})
+    agent = await AgentDefinitionStore(db).upsert_agent({"name": f"Prompt Guardrail Review {uuid.uuid4().hex}"})
     await assign_agent_guardrail(agent.id, PII_GUARDRAIL_ID, settings=None, updated_by="prompt-review-test")
     catalog = await GuardrailCatalogStore(db).get_db_guardrail(PII_GUARDRAIL_ID)
     plan = await resolve_guardrail_execution_plan(agent.id)

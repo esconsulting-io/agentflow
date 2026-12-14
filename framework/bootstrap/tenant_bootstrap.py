@@ -34,9 +34,10 @@ from framework.bootstrap.resource_catalog import RenderedSkill, sync_resource_de
 from framework.bootstrap.tenant_tools import tenant_tools
 from framework.budget.contributed_context import snapshot_budget_policy_defaults
 from framework.budget.policy_initialization import initialize_budget_policies_in_session
+from framework.catalog.agent_definition_store import AgentDefinitionStore
+from framework.catalog.agent_mapping import tenant_configurable_llm_from_metadata
 from framework.connections.workspace_keys import converge_platform_api_keys
 from framework.content_sources.first_party import BRAND_MODULE, first_party_enabled
-from framework.database.agent_mapping import tenant_configurable_llm_from_metadata
 from framework.database.catalog_locks import acquire_locks, agent_lock_key
 from framework.database.connection import get_current_tenant
 from framework.database.prompt_store import PromptStore
@@ -88,7 +89,7 @@ logger = get_logger()
 
 if TYPE_CHECKING:
     from framework.database.base import PromptBlockData, PromptBlockDefinition
-    from framework.database.postgresql import PostgreSQLDatabase
+    from framework.database.postgresql import PostgreSQLSessionPool
     from framework.database.prompt_store import PromptSnapshotSeed
 
 
@@ -216,7 +217,7 @@ def _is_uuid(value: str) -> bool:
     return True
 
 
-async def _assert_tenant_database(db: PostgreSQLDatabase, tenant: str) -> None:
+async def _assert_tenant_database(db: PostgreSQLSessionPool, tenant: str) -> None:
     """Fail unless ``db`` is connected to the current tenant's database.
 
     AgentFlow's isolation boundary is database-per-tenant (the database name is
@@ -229,7 +230,7 @@ async def _assert_tenant_database(db: PostgreSQLDatabase, tenant: str) -> None:
         raise RuntimeError(f"Tenant bootstrap received database {database_name!r} while current tenant is {tenant!r}")
 
 
-async def _upsert_system_agents(db: PostgreSQLDatabase) -> int:
+async def _upsert_system_agents(db: PostgreSQLSessionPool) -> int:
     """Upsert all registered system agent implementations into the DB.
 
     A tenant-created agent that already holds a system agent's name keeps it;
@@ -285,11 +286,11 @@ async def _upsert_system_agents(db: PostgreSQLDatabase) -> int:
 
     # Validate every saved choice before converging any of this catalog's agent rows.
     for agent_data in prepared:
-        await db.upsert_agent(agent_data, preserve_system_overrides=True)
+        await AgentDefinitionStore(db).upsert_agent(agent_data, preserve_system_overrides=True)
     return len(prepared)
 
 
-async def _report_reserved_attribution_name_collisions(db: PostgreSQLDatabase, tenant: str) -> int:
+async def _report_reserved_attribution_name_collisions(db: PostgreSQLSessionPool, tenant: str) -> int:
     """Report existing agents that collide with current or historical usage bars."""
     reserved_by_lookup_key = {name.lower(): name for name in RESERVED_USAGE_AGENT_NAMES}
     reserved_lookup_keys = sorted(reserved_by_lookup_key)
@@ -325,7 +326,7 @@ async def _report_reserved_attribution_name_collisions(db: PostgreSQLDatabase, t
     return len(rows)
 
 
-async def _sync_relationships(db: PostgreSQLDatabase) -> int:
+async def _sync_relationships(db: PostgreSQLSessionPool) -> int:
     """Sync agent_subagents from each sub-agent's declared parents.
 
     Each `@sub_agent(parents=...)` can list one or more parents. Parents may be
@@ -393,7 +394,7 @@ async def _sync_relationships(db: PostgreSQLDatabase) -> int:
     return cast(CursorResult[Any], inserted).rowcount
 
 
-async def _sync_sub_agent_counts(db: PostgreSQLDatabase) -> int:
+async def _sync_sub_agent_counts(db: PostgreSQLSessionPool) -> int:
     """Recompute denormalized sub-agent relationship counts on system agents; returns the number changed."""
     async with session_scope(db, None) as session:
         rows = await session.execute(text("SELECT id FROM agents WHERE is_system_agent = true"))
@@ -498,7 +499,7 @@ _PROMPT_SNAPSHOT_AGENTS = text("""
 """)
 
 
-async def _sync_prompt_defaults(db: PostgreSQLDatabase, tenant: str) -> int:
+async def _sync_prompt_defaults(db: PostgreSQLSessionPool, tenant: str) -> int:
     """Converge changed snapshots, leaving already-current agents free of publication locks."""
     implementations = AgentFactory.list_implementations()
     system_roles = {
@@ -557,7 +558,7 @@ async def _sync_prompt_defaults(db: PostgreSQLDatabase, tenant: str) -> int:
     return synced
 
 
-async def _seed_scheduled_jobs(db: PostgreSQLDatabase, tenant: str) -> int:
+async def _seed_scheduled_jobs(db: PostgreSQLSessionPool, tenant: str) -> int:
     """Seed the canonical per-tenant scheduled jobs when they do not yet exist.
 
     Inserts one row per composed code-defined job type,
@@ -597,7 +598,7 @@ async def _seed_scheduled_jobs(db: PostgreSQLDatabase, tenant: str) -> int:
     return seeded
 
 
-async def _sync_resource_catalog(db: PostgreSQLDatabase, tenant: str) -> tuple[int, int]:
+async def _sync_resource_catalog(db: PostgreSQLSessionPool, tenant: str) -> tuple[int, int]:
     """Converge bundled skills and artifacts, their default grants, and the tools they require.
 
     Upserts the shipped defaults and retires removed system skills, grants
@@ -617,7 +618,7 @@ async def _sync_resource_catalog(db: PostgreSQLDatabase, tenant: str) -> tuple[i
     return len(skills), len(artifacts)
 
 
-async def _upsert_resource_defaults(db: PostgreSQLDatabase) -> tuple[list[SkillDefault], list[ArtifactDefault]]:
+async def _upsert_resource_defaults(db: PostgreSQLSessionPool) -> tuple[list[SkillDefault], list[ArtifactDefault]]:
     """Upsert shipped skill and artifact defaults and retire system skills no longer shipped.
 
     Brand-templated skills are rendered against this tenant's brand profile and
@@ -653,7 +654,7 @@ async def _upsert_resource_defaults(db: PostgreSQLDatabase) -> tuple[list[SkillD
 
 
 async def _grant_default_resources(
-    db: PostgreSQLDatabase, skills: list[SkillDefault], artifacts: list[ArtifactDefault]
+    db: PostgreSQLSessionPool, skills: list[SkillDefault], artifacts: list[ArtifactDefault]
 ) -> None:
     """Grant accepted defaults to their default agents, then apply extension exclusions.
 
@@ -722,7 +723,7 @@ def _resolve_default_grants(
     return sorted((agent_ids[agent_name], resource_id) for agent_name, resource_id in grants if agent_name in agent_ids)
 
 
-async def _sync_guardrail_catalog(db: PostgreSQLDatabase, tenant: str) -> int:
+async def _sync_guardrail_catalog(db: PostgreSQLSessionPool, tenant: str) -> int:
     """Converge the code-declared guardrails into the tenant catalog in one statement.
 
     Code-owned metadata and defaults are refreshed and tenant edits preserved. A guardrail's default model is
@@ -747,7 +748,7 @@ async def _sync_guardrail_catalog(db: PostgreSQLDatabase, tenant: str) -> int:
 
 
 async def _retire_removed_system_skills(
-    db: PostgreSQLDatabase, *, active_skill_ids: list[str], unavailable_skill_ids: list[str] | tuple[str, ...] = ()
+    db: PostgreSQLSessionPool, *, active_skill_ids: list[str], unavailable_skill_ids: list[str] | tuple[str, ...] = ()
 ) -> int:
     """Deactivate bootstrap-owned skills no longer shipped by the current code, with their grants.
 
@@ -793,7 +794,7 @@ async def _retire_removed_system_skills(
         return retired_count
 
 
-async def _initialize_budget_policies(db: PostgreSQLDatabase) -> None:
+async def _initialize_budget_policies(db: PostgreSQLSessionPool) -> None:
     defaults = snapshot_budget_policy_defaults()
     async with session_scope(db, None) as session:
         await initialize_budget_policies_in_session(session, defaults)
@@ -813,11 +814,11 @@ async def _register_code_definitions() -> None:
     validate_composition(AgentFactory.list_implementations())
 
 
-async def _sync_knowledge_bases(db: PostgreSQLDatabase, tenant: str) -> dict[str, int]:
+async def _sync_knowledge_bases(db: PostgreSQLSessionPool, tenant: str) -> dict[str, int]:
     return await sync_system_kb_catalog(db, specs=await load_tenant_system_kb_specs(tenant), tenant=tenant)
 
 
-async def _sync_platform_api_keys(db: PostgreSQLDatabase, tenant: str) -> tuple[list[str], list[str]]:
+async def _sync_platform_api_keys(db: PostgreSQLSessionPool, tenant: str) -> tuple[list[str], list[str]]:
     """Offer the workspace each API-key provider's platform key exactly while this deployment configures it."""
     async with session_scope(db, None) as session:
         added, removed = await converge_platform_api_keys(session)
@@ -839,7 +840,7 @@ RESERVED_NAME_REPORT_STEP = "reserved-name report"
 
 
 async def bootstrap_tenant(
-    db: PostgreSQLDatabase,
+    db: PostgreSQLSessionPool,
     *,
     step_overrides: Mapping[str, BootstrapStep] | None = None,
 ) -> BootstrapResult:

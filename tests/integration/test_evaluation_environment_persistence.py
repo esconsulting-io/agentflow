@@ -13,7 +13,7 @@ from sqlalchemy import delete, func, select
 
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import Conversation, EvaluationEnvironmentSession
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.evals import dispatcher
 from framework.evals.environment_registry import eval_environment_registry
 from framework.evals.environments import EvalEnvironmentContribution
@@ -30,7 +30,7 @@ async def test_eval_environment_state_survives_process_cache_reset_and_serialize
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
 ) -> None:
-    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+    database = PostgreSQLSessionPool(parse_database_url(os.environ["DATABASE_URL"]))
     await database.initialize()
     environment_name = f"persist_{uuid4().hex}"
     conversation_ids = [f"conv_{uuid4().hex[:16]}" for _ in range(3)]

@@ -16,7 +16,7 @@ from framework.artifacts.catalog import get_artifact
 from framework.context.tool_context import get_auth_principal, set_auth_principal
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import parse_database_url, set_current_tenant
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 from framework.mcp import notifications as mcp_notifications
 from framework.skills import get_skill_by_id, list_skills
 from tests.fixtures.principals import authenticated_principal_fixture
@@ -26,7 +26,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 @asynccontextmanager
 async def catalog_fixture(monkeypatch, count):
-    db = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+    db = PostgreSQLSessionPool(parse_database_url(os.environ["DATABASE_URL"]))
     await db.initialize()
     assert db.engine is not None
     suffix = uuid4().hex[:12]

@@ -29,14 +29,14 @@ from framework.database.migration_models import (
     SkillModel,
     ToolModel,
 )
-from framework.database.postgresql import PostgreSQLDatabase
+from framework.database.postgresql import PostgreSQLSessionPool
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 async def test_configuration_redaction_releases_owned_lease_and_keeps_other_work_responsive(monkeypatch):
     config = parse_database_url(os.environ["DATABASE_URL"]).model_copy(update={"pool_size": 1, "max_overflow": 0})
-    database = PostgreSQLDatabase(config)
+    database = PostgreSQLSessionPool(config)
     await database.initialize()
     agent_id = f"integrity-{uuid4().hex}"
     entered, release, expired = threading.Event(), threading.Event(), threading.Event()
@@ -79,7 +79,7 @@ async def test_configuration_redaction_releases_owned_lease_and_keeps_other_work
 
 
 async def test_descendant_resource_edits_stop_continuation_without_operational_churn(monkeypatch):
-    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+    database = PostgreSQLSessionPool(parse_database_url(os.environ["DATABASE_URL"]))
     await database.initialize()
     monkeypatch.setattr(integrity.prompt_block_registry, "get_all_blocks", lambda: [])
     root_id, child_id = f"integrity-{uuid4().hex}", f"integrity-{uuid4().hex}"

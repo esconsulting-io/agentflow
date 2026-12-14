@@ -31,6 +31,7 @@ def _custom_agent() -> SimpleNamespace:
 async def test_agent_update_preserves_typed_reasoning_error_from_database_write(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr("framework.agents.configuration_service.AgentDefinitionStore", lambda db: db)
     error = ReasoningNotSupportedError("the selected model cannot honor this reasoning intent")
 
     class _Session:
