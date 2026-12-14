@@ -39,6 +39,7 @@ from framework.plugins.contracts import (
 )
 from framework.plugins.registry import plugin_registry
 from framework.plugins.scope_lifecycle import validate_scope_writes_in_session
+from framework.scoping.tenant_mapping_service import TenantMappingService
 from framework.services.catalog_ownership_activation import change_catalog_ownership_activation
 from framework.services.content_catalog_store import ContentCatalogStore
 from framework.services.scoped_config_override_service import ScopedConfigOverrideService
@@ -46,7 +47,6 @@ from framework.services.scoped_resource_binding_service import (
     ScopedResourceBindingService,
     upsert_scoped_resource_binding_in_session,
 )
-from framework.services.tenant_mapping_service import TenantMappingService
 from tests.fixtures.catalog_ownership import drain_receipt
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.prerequisites import require_env

@@ -9,9 +9,9 @@ import pytest
 from sqlalchemy.dialects import postgresql
 
 from framework.plugins.contracts import ScopeRef
+from framework.scoping.tenant_mapping_service import TenantMappingService
 from framework.services.scoped_config_override_service import ScopedConfigOverrideService
 from framework.services.scoped_resource_binding_service import ScopedResourceBindingService
-from framework.services.tenant_mapping_service import TenantMappingService
 
 
 class _ScalarRows:

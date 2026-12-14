@@ -43,7 +43,7 @@ from framework.execution_contract import build_execution_part_id
 from framework.plugins.contracts import PluginProviderUnavailableError, ValidatedScopePathResolver
 from framework.plugins.principal_adapter import to_plugin_auth_principal
 from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
-from framework.services.scope_tenant_authorization import require_scope_tenant_mapping
+from framework.scoping.scope_tenant_authorization import require_scope_tenant_mapping
 
 
 def _admitted_identity(metadata: dict[str, Any], *, owner: str) -> AdmittedRuntimeIdentity:

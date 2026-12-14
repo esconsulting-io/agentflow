@@ -318,14 +318,14 @@ TABLE_LIFECYCLE: dict[str, Lifecycle] = {
     "rejected_admission_usage_archive": Keep(
         reason="One-time archive from migration 0236; retained financial evidence.",
     ),
-    # framework/services/runtime_scope_policy_snapshot_service.py:60 (batched)
+    # framework/scoping/runtime_scope_policy_snapshot_service.py:60 (batched)
     "runtime_session_generations": Retention(
         job_type="runtime_scope_policy_snapshot_reaper",
         clock="expires_at",
         window="RUNTIME_POLICY_RETENTION (30 days past expires_at), once no snapshot references the family",
     ),
     "runtime_session_scope_members": Cascade(parent="runtime_session_snapshots"),
-    # framework/services/runtime_scope_policy_snapshot_service.py:50 (batched)
+    # framework/scoping/runtime_scope_policy_snapshot_service.py:50 (batched)
     "runtime_session_snapshots": Retention(
         job_type="runtime_scope_policy_snapshot_reaper",
         clock="expires_at",

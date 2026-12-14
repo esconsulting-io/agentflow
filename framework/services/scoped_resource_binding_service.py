@@ -16,8 +16,7 @@ from framework.database.migration_models import ArtifactModel, ScopedResourceBin
 from framework.execution.runtime_sessions import revoke_runtime_snapshots_for_scope_in_session
 from framework.plugins.contracts import ScopeRef, ScopeWriteRequest
 from framework.plugins.scope_lifecycle import validate_scope_writes_in_session
-from framework.security.redaction import is_sensitive_key
-from framework.services._scoped_storage_common import (
+from framework.scoping._scoped_storage_common import (
     DatabaseProvider,
     default_database_provider,
     validate_json_object,
@@ -26,6 +25,7 @@ from framework.services._scoped_storage_common import (
     validate_scope_path,
     validate_string_list,
 )
+from framework.security.redaction import is_sensitive_key
 from framework.utils.db_session import session_scope, write_scope
 from framework.utils.json_types import JsonObject
 

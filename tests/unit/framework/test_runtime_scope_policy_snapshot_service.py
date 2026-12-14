@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy.dialects import postgresql
 
 from framework.execution.runtime_scope_keys import canonical_scope_partition
-from framework.services import runtime_scope_policy_snapshot_service as snapshots
+from framework.scoping import runtime_scope_policy_snapshot_service as snapshots
 
 
 class _SessionContext:

@@ -18,7 +18,7 @@ from framework.extensions.contributions import extension_contribution_registry
 from framework.plugins.contracts import ScopeRef, ScopeWriteRequest
 from framework.plugins.scope_lifecycle import validate_scope_writes_in_session
 from framework.plugins.scoped_config import ScopedConfigSectionHandler
-from framework.services._scoped_storage_common import (
+from framework.scoping._scoped_storage_common import (
     DatabaseProvider,
     default_database_provider,
     validate_json_object,

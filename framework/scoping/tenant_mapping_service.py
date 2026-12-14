@@ -13,7 +13,7 @@ from framework.database.connection import validate_tenant_name
 from framework.database.migration_models import TenantMappingModel
 from framework.plugins.contracts import ScopeRef, ScopeWriteRequest
 from framework.plugins.scope_lifecycle import validate_scope_writes_in_session
-from framework.services._scoped_storage_common import (
+from framework.scoping._scoped_storage_common import (
     DatabaseProvider,
     default_database_provider,
     validate_key,

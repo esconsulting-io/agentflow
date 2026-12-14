@@ -39,7 +39,8 @@ from framework.plugins.registry import (
     is_builtin_provider,
     plugin_registry,
 )
-from framework.services._scoped_storage_common import validate_key, validate_required_string
+from framework.scoping._scoped_storage_common import validate_key, validate_required_string
+from framework.scoping.tenant_mapping_service import TenantMapping, TenantMappingService
 from framework.services.scoped_config_effective_service import (
     EffectiveConfigSource,
     EffectiveResourceDecision,
@@ -52,7 +53,6 @@ from framework.services.scoped_config_override_service import (
     ScopedConfigOverrideService,
 )
 from framework.services.scoped_resource_binding_service import ScopedResourceBinding, ScopedResourceBindingService
-from framework.services.tenant_mapping_service import TenantMapping, TenantMappingService
 
 logger = get_logger()
 router = APIRouter(prefix="/admin/scopes", tags=["admin-scopes"])

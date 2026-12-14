@@ -6,7 +6,7 @@ from framework.plugins.contracts import AuthPrincipal, PluginProviderUnavailable
 from framework.plugins.registry import (
     PluginProviderNotFoundError,
 )
-from framework.services.scope_tenant_authorization import require_scope_tenant_mapping as require_tenant_mapping
+from framework.scoping.scope_tenant_authorization import require_scope_tenant_mapping as require_tenant_mapping
 
 
 async def require_scope_tenant_mapping(*, principal: AuthPrincipal, path: tuple[ScopeRef, ...]) -> None:
