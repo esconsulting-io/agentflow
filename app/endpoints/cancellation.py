@@ -376,7 +376,7 @@ async def _require_conversation_in_current_partition(conversation_id: str) -> No
     db = await get_database()
     conversation = await ConversationStore(db).get_conversation(conversation_id)
     if conversation is None or conversation.scope_partition_key != current_runtime_scope_partition():
-        raise ApiError(404, ErrorCode.NOT_FOUND, "Conversation not found")
+        raise ApiError(404, ErrorCode.CONVERSATION_NOT_FOUND, "Conversation not found")
 
 
 async def _cancel_conversation_run(
@@ -396,13 +396,13 @@ async def _cancel_conversation_run(
     request_id = request_id_var.get(None) or "unknown"
     run = await ConversationService.get_run(run_id)
     if run is None:
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Conversation run '{run_id}' not found")
+        raise ApiError(404, ErrorCode.CONVERSATION_RUN_NOT_FOUND, f"Conversation run '{run_id}' not found")
 
     if authority == "tenant_admin":
         if not conversation_access_checked:
             await _require_conversation_in_current_partition(run.conversation_id)
         if run.user_id is None:
-            raise ApiError(409, ErrorCode.CONFLICT, f"Conversation run '{run_id}' has no owner to cancel as")
+            raise ApiError(409, ErrorCode.RUN_OWNER_MISSING, f"Conversation run '{run_id}' has no owner to cancel as")
         execution_user_id = run.user_id
         logger.info(
             f"Tenant admin cancelling conversation run {run_id}",
@@ -422,7 +422,7 @@ async def _cancel_conversation_run(
                 required_access_level=CONVERSATION_WRITE_ACCESS_LEVEL,
             )
         if run.user_id and run.user_id != current_user.user_id:
-            raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Not authorized to cancel this conversation run")
+            raise ApiError(403, ErrorCode.RUN_CANCEL_DENIED, "Not authorized to cancel this conversation run")
         execution_user_id = current_user.user_id
 
     async def cancellation_response(
@@ -476,10 +476,12 @@ async def _cancel_conversation_run(
         try:
             stopped = await stop_retained_run(terminal_run, current_user, authority=authority)
         except PermissionError as exc:
-            raise ApiError(404, ErrorCode.NOT_FOUND, "The owned terminal run source is no longer available") from exc
+            raise ApiError(
+                404, ErrorCode.TERMINAL_RUN_MISSING, "The owned terminal run source is no longer available"
+            ) from exc
         except (DatabaseError, ConnectionError, TimeoutError, ValueError) as exc:
             raise ApiError(
-                503, ErrorCode.SERVICE_UNAVAILABLE, "Retained run cancellation evidence is unavailable"
+                503, ErrorCode.CANCEL_EVIDENCE_UNAVAILABLE, "Retained run cancellation evidence is unavailable"
             ) from exc
         receipt = stopped.receipt
         if not children_settled:
@@ -517,7 +519,11 @@ async def _cancel_conversation_run(
     if run.status in {"cancelled", "completed", "failed"}:
         return await terminal_response(run, conflict_detail=already_finished(run.status))
     if not run.root_call_id:
-        raise ApiError(409, ErrorCode.CONFLICT, f"Conversation run '{run_id}' does not have a cancellation handle yet")
+        raise ApiError(
+            409,
+            ErrorCode.RUN_CANCEL_HANDLE_MISSING,
+            f"Conversation run '{run_id}' does not have a cancellation handle yet",
+        )
 
     success = await cancel_call(
         run.root_call_id,
@@ -536,7 +542,7 @@ async def _cancel_conversation_run(
         if not queued:
             raise ApiError(
                 503,
-                ErrorCode.SERVICE_UNAVAILABLE,
+                ErrorCode.CANCELLATION_DELIVERY_UNAVAILABLE,
                 f"Cancellation delivery for conversation run '{run_id}' is temporarily unavailable",
             )
         # The call may not have registered yet, or its registry entry may have
@@ -803,7 +809,7 @@ async def cancel_active_runs_for_conversation(
         if require_settled:
             raise ApiError(
                 409,
-                ErrorCode.CONFLICT,
+                ErrorCode.CANCELLATION_UNCONFIRMED,
                 "The previous turn's cancellation is not yet confirmed. Reload the conversation and try again.",
             )
     return cancelled_root_call_ids
@@ -982,7 +988,7 @@ async def cancel_conversation_message(
             or exact_run.conversation_id != request.conversation_id
             or exact_run.message_id != request.message_id
         ):
-            raise ApiError(404, ErrorCode.NOT_FOUND, "The exact conversation run was not found")
+            raise ApiError(404, ErrorCode.CONVERSATION_RUN_NOT_FOUND, "The exact conversation run was not found")
         return await _cancel_conversation_run(
             exact_run.id, current_user, authority=authority, conversation_access_checked=True
         )
@@ -996,12 +1002,14 @@ async def cancel_conversation_message(
     if not matching_runs:
         raise ApiError(
             404,
-            ErrorCode.NOT_FOUND,
+            ErrorCode.CONVERSATION_RUN_NOT_FOUND,
             "No conversation run found for "
             f"conversation_id='{request.conversation_id}' and message_id='{request.message_id}'",
         )
     if request.require_unique_run and len(matching_runs) != 1:
-        raise ApiError(409, ErrorCode.CONFLICT, "Conversation run target is ambiguous; provide its exact run_id")
+        raise ApiError(
+            409, ErrorCode.RUN_TARGET_AMBIGUOUS, "Conversation run target is ambiguous; provide its exact run_id"
+        )
     # ``list_runs`` orders by ``updated_at`` for the inbox view, but "newest run"
     # for cancellation must be the most recently *started* one — sort explicitly.
     # `started_at` is NOT NULL on `conversation_runs` (migration 0040 sets a
@@ -1025,20 +1033,22 @@ async def cancel_background_task(
     """Cancel a queued or running background async task."""
     job = await get_status(task_id)
     if not job:
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Background task '{task_id}' not found")
+        raise ApiError(404, ErrorCode.BACKGROUND_TASK_NOT_FOUND, f"Background task '{task_id}' not found")
 
     try:
         metadata = validate_async_job_access(job, current_user.user_id)
     except PermissionError as exc:
-        raise ApiError(403, ErrorCode.PERMISSION_DENIED, str(exc)) from exc
+        raise ApiError(403, ErrorCode.TASK_CANCEL_DENIED, str(exc)) from exc
     except ValueError as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
+        raise ApiError(409, ErrorCode.TASK_CANCEL_CONFLICT, str(exc)) from exc
 
     status = str(job.get("status") or "")
     if metadata.get("operation") == "evaluation_run":
         # Cancelling the job alone would strand its run and leave its in-flight chats running.
         raise ApiError(
-            409, ErrorCode.CONFLICT, "Evaluation runs are cancelled with POST /api/v1/evals/runs/{run_id}/cancel"
+            409,
+            ErrorCode.EVALUATION_CANCEL_REQUIRED,
+            "Evaluation runs are cancelled with POST /api/v1/evals/runs/{run_id}/cancel",
         )
     if status == "cancelled":
         return {
@@ -1049,7 +1059,9 @@ async def cancel_background_task(
         }
     if status in {"completed", "failed"}:
         raise ApiError(
-            409, ErrorCode.CONFLICT, f"Background task '{task_id}' is already {status} and cannot be cancelled"
+            409,
+            ErrorCode.TASK_STATE_CONFLICT,
+            f"Background task '{task_id}' is already {status} and cannot be cancelled",
         )
 
     config = metadata.get("config", {})
@@ -1060,15 +1072,17 @@ async def cancel_background_task(
         try:
             status, should_signal = await cancel_processing_sub_agent(task_id, current_user.user_id)
         except LookupError as exc:
-            raise ApiError(404, ErrorCode.NOT_FOUND, str(exc)) from exc
+            raise ApiError(404, ErrorCode.BACKGROUND_TASK_NOT_FOUND, str(exc)) from exc
         except PermissionError as exc:
-            raise ApiError(403, ErrorCode.PERMISSION_DENIED, str(exc)) from exc
+            raise ApiError(403, ErrorCode.TASK_CANCEL_DENIED, str(exc)) from exc
         except ValueError as exc:
-            raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
+            raise ApiError(409, ErrorCode.TASK_CANCEL_CONFLICT, str(exc)) from exc
 
         if status in {"completed", "failed"}:
             raise ApiError(
-                409, ErrorCode.CONFLICT, f"Background task '{task_id}' is already {status} and cannot be cancelled"
+                409,
+                ErrorCode.TASK_STATE_CONFLICT,
+                f"Background task '{task_id}' is already {status} and cannot be cancelled",
             )
         if not should_signal:
             return {
@@ -1097,7 +1111,7 @@ async def cancel_background_task(
             fresh_status = str(fresh.get("status") or "unknown") if fresh else "unknown"
             raise ApiError(
                 409,
-                ErrorCode.CONFLICT,
+                ErrorCode.TASK_STATE_CONFLICT,
                 f"Background task '{task_id}' could not be cancelled from state '{fresh_status}'",
             )
 
@@ -1127,11 +1141,13 @@ async def cancel_background_task(
         if fresh_status in {"completed", "failed"}:
             raise ApiError(
                 409,
-                ErrorCode.CONFLICT,
+                ErrorCode.TASK_STATE_CONFLICT,
                 f"Background task '{task_id}' is already {fresh_status} and cannot be cancelled",
             )
         raise ApiError(
-            409, ErrorCode.CONFLICT, f"Background task '{task_id}' is running but has no active cancellation handle"
+            409,
+            ErrorCode.TASK_CANCEL_HANDLE_MISSING,
+            f"Background task '{task_id}' is running but has no active cancellation handle",
         )
 
     logger.info(
@@ -1162,9 +1178,13 @@ async def prepare_durable_client_request(
     try:
         return await prepare_client_request_scope(request.client_call_id)
     except PermissionError as exc:
-        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Client-request execution identity is unavailable.") from exc
+        raise ApiError(
+            403, ErrorCode.CANCEL_IDENTITY_MISSING, "Client-request execution identity is unavailable."
+        ) from exc
     except (DatabaseError, ConnectionError, TimeoutError, ValueError) as exc:
-        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Client-request scope preparation is unavailable.") from exc
+        raise ApiError(
+            503, ErrorCode.CANCEL_SCOPE_UNAVAILABLE, "Client-request scope preparation is unavailable."
+        ) from exc
 
 
 @router.post("/client-request", response_model=ClientRequestCancellationReceipt)
@@ -1183,9 +1203,13 @@ async def cancel_durable_client_request(
             after_admission_id=UUID(request.after_admission_id) if request.after_admission_id is not None else None,
         )
     except PermissionError as exc:
-        raise ApiError(404, ErrorCode.NOT_FOUND, "Client-request cancellation scope was not found.") from exc
+        raise ApiError(
+            404, ErrorCode.CANCEL_SCOPE_NOT_FOUND, "Client-request cancellation scope was not found."
+        ) from exc
     except (DatabaseError, ConnectionError, TimeoutError, ValueError) as exc:
-        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Client-request cancellation state is unavailable.") from exc
+        raise ApiError(
+            503, ErrorCode.CANCEL_STATE_UNAVAILABLE, "Client-request cancellation state is unavailable."
+        ) from exc
 
 
 @router.post(
@@ -1234,11 +1258,11 @@ async def cancel_execution(
         if run_lookup_failed:
             raise ApiError(
                 503,
-                ErrorCode.SERVICE_UNAVAILABLE,
+                ErrorCode.CANCELLATION_DELIVERY_UNAVAILABLE,
                 f"Cancellation delivery for call '{call_id}' is temporarily unavailable",
             )
         logger.warning(f"Call not found for cancellation: {call_id}", event="cancellation.call.not_found")
-        raise ApiError(404, ErrorCode.NOT_FOUND, f"Active call with ID '{call_id}' not found")
+        raise ApiError(404, ErrorCode.ACTIVE_CALL_NOT_FOUND, f"Active call with ID '{call_id}' not found")
 
     if run_lookup_failed:
         # Cancellation was delivered, but without the durable run lookup we

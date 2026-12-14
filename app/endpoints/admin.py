@@ -133,7 +133,7 @@ async def list_admin_runs(
             ConversationService.count_all_runs(status=status, since=since),
         )
     except ValueError as exc:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
+        raise ApiError(400, ErrorCode.ADMIN_RUN_FILTER_INVALID, str(exc)) from exc
     runs, next_cursor = keyset_page(runs, limit, context=context)
     return ConversationRunListResponse(
         runs=[conversation_run_to_response(run) for run in runs],
@@ -280,9 +280,9 @@ async def attach_admin_provider_batch_recovery(
             actor_principal_kind=current_user.principal_kind,
         )
     except ProviderBatchRecoveryNotFoundError as exc:
-        raise ApiError(404, ErrorCode.NOT_FOUND, "Provider-batch recovery was not found.") from exc
+        raise ApiError(404, ErrorCode.BATCH_RECOVERY_NOT_FOUND, "Provider-batch recovery was not found.") from exc
     except ProviderBatchRecoveryConflictError as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, redact_text(str(exc))) from exc
+        raise ApiError(409, ErrorCode.BATCH_RECOVERY_CONFLICT, redact_text(str(exc))) from exc
     except ProviderBatchRecoveryVerificationError as exc:
         logger.warning(
             "Provider batch could not be verified for recovery attach",
@@ -291,10 +291,10 @@ async def attach_admin_provider_batch_recovery(
         )
         raise ApiError(
             502,
-            ErrorCode.SERVER_ERROR,
+            ErrorCode.BATCH_LOOKUP_FAILED,
             "The provider batch could not be retrieved with the tenant's credential, so it was not attached.",
             {"error": redact_text(str(exc), max_chars=500)},
         ) from exc
     except ValueError as exc:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, redact_text(str(exc))) from exc
+        raise ApiError(400, ErrorCode.BATCH_RECOVERY_INVALID, redact_text(str(exc))) from exc
     return AttachProviderBatchResponse(**result)

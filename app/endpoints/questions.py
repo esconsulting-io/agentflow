@@ -70,12 +70,12 @@ async def respond_to_question(
                 principal=current_user,
             )
     except QuestionPermissionError:
-        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Not authorized to respond to this question") from None
+        raise ApiError(403, ErrorCode.QUESTION_RESPONSE_DENIED, "Not authorized to respond to this question") from None
     except ValueError as e:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, str(e)) from e
+        raise ApiError(400, ErrorCode.QUESTION_RESPONSE_INVALID, str(e)) from e
 
     if not success:
-        raise ApiError(404, ErrorCode.NOT_FOUND, "Question request not found, expired, or already processed")
+        raise ApiError(404, ErrorCode.QUESTION_CLOSED, "Question request not found, expired, or already processed")
 
     return QuestionAnswerReceipt(
         success=True,

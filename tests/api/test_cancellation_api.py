@@ -1015,5 +1015,5 @@ async def test_root_call_cancel_returns_unavailable_when_no_delivery_can_be_conf
     response = await asgi_client.post("/api/v1/cancel/call-db-and-registry-outage")
 
     assert response.status_code == 503
-    assert response.json()["code"] == "service_unavailable"
+    assert response.json()["code"] == "cancellation_delivery_unavailable"
     assert cancellation_harness["system_event_calls"] == []

@@ -35,7 +35,9 @@ def _require_idempotent_budget_context(
 ) -> None:
     if existing_metadata.get("budget_context", _MISSING_BUDGET_CONTEXT) != expected_budget_context:
         raise ApiError(
-            409, ErrorCode.CONFLICT, "An existing batch job was created under a different runtime budget context."
+            409,
+            ErrorCode.BATCH_BUDGET_MISMATCH,
+            "An existing batch job was created under a different runtime budget context.",
         )
 
 
@@ -49,7 +51,7 @@ async def submit_async_operation(
     tenant = current_user.tenant_name
     user_id = current_user.user_id
     if current_user.runtime_budget_context is None:
-        raise ApiError(503, ErrorCode.SERVICE_UNAVAILABLE, "Budget context is unavailable for batch execution.")
+        raise ApiError(503, ErrorCode.BATCH_BUDGET_UNAVAILABLE, "Budget context is unavailable for batch execution.")
     model_policy_overlay = capture_runtime_model_policy_overlay(current_user)
     runtime_scope_snapshot = RuntimeScopeSnapshot.capture(current_user)
     expected_overlay = model_policy_overlay.to_payload() if model_policy_overlay is not None else None
@@ -67,13 +69,13 @@ async def submit_async_operation(
                 require_json_schema=response_format_type == "json_schema",
             )
         except TenantModelPolicyError as exc:
-            raise ApiError(422, ErrorCode.REQUEST_INVALID, str(exc)) from exc
+            raise ApiError(422, ErrorCode.TENANT_MODEL_POLICY_VIOLATION, str(exc)) from exc
         request = request.model_copy(update={"model": resolved.model})
     if is_provider_batch_request(request):
         try:
             await validate_provider_batch_request(request, tenant, principal=current_user)
         except (ProviderBatchError, RuntimeError) as exc:
-            raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
+            raise ApiError(400, ErrorCode.BATCH_SUBMISSION_INVALID, str(exc)) from exc
     if idempotency_key:
         existing = await find_job_by_idempotency_key(
             user_id=user_id,
@@ -83,11 +85,15 @@ async def submit_async_operation(
             existing_metadata = parse_metadata_dict(existing.get("metadata")) or {}
             if existing_metadata.get("model_policy_overlay", object()) != expected_overlay:
                 raise ApiError(
-                    409, ErrorCode.CONFLICT, "An existing batch job was created under a different runtime model policy."
+                    409,
+                    ErrorCode.BATCH_POLICY_MISMATCH,
+                    "An existing batch job was created under a different runtime model policy.",
                 )
             if existing_metadata.get("runtime_scope_snapshot", object()) != expected_scope_snapshot:
                 raise ApiError(
-                    409, ErrorCode.CONFLICT, "An existing batch job was created under a different runtime scope."
+                    409,
+                    ErrorCode.BATCH_SCOPE_MISMATCH,
+                    "An existing batch job was created under a different runtime scope.",
                 )
             _require_idempotent_budget_context(
                 existing_metadata,
@@ -104,7 +110,7 @@ async def submit_async_operation(
         and request.temperature is not None
         and (error := temperature_range_error(request.model, request.temperature))
     ):
-        raise ApiError(422, ErrorCode.REQUEST_INVALID, error)
+        raise ApiError(422, ErrorCode.BATCH_TEMPERATURE_INVALID, error)
 
     job_id = str(uuid.uuid4())
     items_serialized = request.serialized_items()
@@ -137,12 +143,14 @@ async def submit_async_operation(
                 if existing_metadata.get("model_policy_overlay", object()) != expected_overlay:
                     raise ApiError(
                         409,
-                        ErrorCode.CONFLICT,
+                        ErrorCode.BATCH_POLICY_MISMATCH,
                         "An existing batch job was created under a different runtime model policy.",
                     ) from exc
                 if existing_metadata.get("runtime_scope_snapshot", object()) != expected_scope_snapshot:
                     raise ApiError(
-                        409, ErrorCode.CONFLICT, "An existing batch job was created under a different runtime scope."
+                        409,
+                        ErrorCode.BATCH_SCOPE_MISMATCH,
+                        "An existing batch job was created under a different runtime scope.",
                     ) from exc
                 try:
                     _require_idempotent_budget_context(

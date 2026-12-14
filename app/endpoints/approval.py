@@ -257,11 +257,11 @@ async def get_approval_request(
     approval = await approval_manager.get_approval_request(approval_id)
 
     if not approval:
-        raise ApiError(404, ErrorCode.NOT_FOUND, "Approval request not found")
+        raise ApiError(404, ErrorCode.APPROVAL_NOT_FOUND, "Approval request not found")
 
     # Check if user can view this approval
     if approval.user_id != current_user.user_id:
-        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Not authorized to view this approval")
+        raise ApiError(403, ErrorCode.APPROVAL_VIEW_DENIED, "Not authorized to view this approval")
 
     return approval
 
@@ -304,11 +304,11 @@ async def respond_to_approval(
             modified_arguments=response_data.modified_arguments,
         )
     except ApprovalNotFoundError:
-        raise ApiError(404, ErrorCode.NOT_FOUND, "Approval request not found") from None
+        raise ApiError(404, ErrorCode.APPROVAL_NOT_FOUND, "Approval request not found") from None
     except ApprovalPermissionError:
-        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Not authorized to respond to this approval") from None
+        raise ApiError(403, ErrorCode.APPROVAL_RESPONSE_DENIED, "Not authorized to respond to this approval") from None
     except (ApprovalInvalidStatusError, ApprovalArgumentsLockedError) as exc:
-        raise ApiError(422, ErrorCode.REQUEST_INVALID, str(exc)) from None
+        raise ApiError(422, ErrorCode.APPROVAL_RESPONSE_INVALID, str(exc)) from None
     except ApprovalOrphanedError:
         outcome = ApprovalDecisionOutcome.REJECTED
 
@@ -321,7 +321,7 @@ async def respond_to_approval(
             }
             raise ApiError(
                 503,
-                ErrorCode.SERVICE_UNAVAILABLE,
+                ErrorCode.APPROVAL_RESOLUTION_PENDING,
                 legacy_detail_message(error_detail),
                 error_detail,
                 legacy_detail=error_detail,
@@ -337,7 +337,11 @@ async def respond_to_approval(
             else round(resolved.response_time_seconds * 1000),
         }
         raise ApiError(
-            409, ErrorCode.CONFLICT, legacy_detail_message(error_detail), error_detail, legacy_detail=error_detail
+            409,
+            ErrorCode.APPROVAL_RESOLVED,
+            legacy_detail_message(error_detail),
+            error_detail,
+            legacy_detail=error_detail,
         )
 
     if outcome == ApprovalDecisionOutcome.ACCEPTED:
@@ -386,14 +390,14 @@ async def cancel_approval(
             request_id=approval_id, reason=reason, canceller_id=current_user.user_id
         )
     except ApprovalPermissionError:
-        raise ApiError(403, ErrorCode.PERMISSION_DENIED, "Not authorized to cancel this approval") from None
+        raise ApiError(403, ErrorCode.APPROVAL_CANCEL_DENIED, "Not authorized to cancel this approval") from None
     except ApprovalOrphanedError as exc:
-        raise ApiError(409, ErrorCode.CONFLICT, str(exc)) from exc
+        raise ApiError(409, ErrorCode.APPROVAL_ORPHANED, str(exc)) from exc
 
     if outcome == ApprovalDecisionOutcome.REJECTED:
         if await approval_manager.get_approval_request(approval_id) is None:
-            raise ApiError(404, ErrorCode.NOT_FOUND, "Approval request not found")
-        raise ApiError(409, ErrorCode.CONFLICT, "Approval request is unavailable or already processed")
+            raise ApiError(404, ErrorCode.APPROVAL_NOT_FOUND, "Approval request not found")
+        raise ApiError(409, ErrorCode.APPROVAL_RESOLVED, "Approval request is unavailable or already processed")
 
     if outcome == ApprovalDecisionOutcome.ACCEPTED:
         response.status_code = 202
@@ -440,13 +444,13 @@ async def get_tool_approval_stats(
         logger.warning("Tool approval statistics unavailable", event="approval.tool_stats_unavailable", exc_info=True)
         raise ApiError(
             503,
-            ErrorCode.SERVICE_UNAVAILABLE,
+            ErrorCode.APPROVAL_STATISTICS_UNAVAILABLE,
             "Approval statistics for this tool are temporarily unavailable. Try again shortly.",
             headers={"Retry-After": "30"},
         ) from exc
 
     if not stats:
-        raise ApiError(404, ErrorCode.NOT_FOUND, "No approval statistics found for this tool")
+        raise ApiError(404, ErrorCode.APPROVAL_STATISTICS_MISSING, "No approval statistics found for this tool")
 
     return ApprovalStatsResponse(
         tool_id=stats.tool_id,
@@ -490,7 +494,7 @@ async def get_approval_dashboard_summary(current_user: AuthenticatedPrincipal = 
         )
         raise ApiError(
             503,
-            ErrorCode.SERVICE_UNAVAILABLE,
+            ErrorCode.APPROVAL_SUMMARY_UNAVAILABLE,
             "The approval dashboard summary is temporarily unavailable. Try again shortly.",
             headers={"Retry-After": "30"},
         ) from exc
@@ -594,5 +598,5 @@ async def get_tool_approval_contracts(
             continue
         contracts.append(ToolApprovalContract(**approval_contract(name, getattr(tool, "approval_config", None))))
     if unknown:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, f"Unknown tools: {sorted(unknown)}")
+        raise ApiError(400, ErrorCode.APPROVAL_TOOLS_UNKNOWN, f"Unknown tools: {sorted(unknown)}")
     return contracts

@@ -57,7 +57,7 @@ def _upload_file_format(filename: str | None) -> UploadFileFormat:
         accepted = ", ".join(UPLOAD_FORMAT_BY_EXTENSION)
         raise ApiError(
             415,
-            ErrorCode.UNSUPPORTED_MEDIA_TYPE,
+            ErrorCode.BATCH_FILE_UNSUPPORTED,
             f"Unsupported batch file {filename!r}. The file name must end in one of: {accepted}.",
         )
     return file_format
@@ -99,12 +99,12 @@ async def submit_uploaded_batch_file(
     try:
         items_raw = parse_upload_file(content_bytes.decode("utf-8-sig"), file_format=file_format)
     except ValueError as exc:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, str(exc)) from exc
+        raise ApiError(400, ErrorCode.BATCH_FILE_INVALID, str(exc)) from exc
     except RecursionError as exc:  # json nesting deeper than the interpreter's recursion limit: the file is at fault
-        raise ApiError(400, ErrorCode.BAD_REQUEST, f"Failed to parse file: {exc}") from exc
+        raise ApiError(400, ErrorCode.BATCH_FILE_INVALID, f"Failed to parse file: {exc}") from exc
 
     if not items_raw:
-        raise ApiError(400, ErrorCode.BAD_REQUEST, "No items detected in uploaded file")
+        raise ApiError(400, ErrorCode.BATCH_FILE_EMPTY, "No items detected in uploaded file")
 
     # Check item count
     if len(items_raw) > MAX_ITEMS_PER_FILE:
@@ -118,16 +118,18 @@ async def submit_uploaded_batch_file(
         try:
             response_format_dict = json.loads(response_format)
         except json.JSONDecodeError as exc:
-            raise ApiError(400, ErrorCode.BAD_REQUEST, f"Invalid response_format JSON: {exc}") from exc
+            raise ApiError(
+                400, ErrorCode.BATCH_RESPONSE_FORMAT_INVALID, f"Invalid response_format JSON: {exc}"
+            ) from exc
 
     fields_list = None
     if fields:
         try:
             parsed_fields = json.loads(fields)
         except json.JSONDecodeError as exc:
-            raise ApiError(400, ErrorCode.BAD_REQUEST, f"Invalid fields JSON: {exc}") from exc
+            raise ApiError(400, ErrorCode.BATCH_FIELDS_INVALID, f"Invalid fields JSON: {exc}") from exc
         if not isinstance(parsed_fields, list):
-            raise ApiError(400, ErrorCode.BAD_REQUEST, "fields must be a JSON array")
+            raise ApiError(400, ErrorCode.BATCH_FIELDS_INVALID, "fields must be a JSON array")
         fields_list = parsed_fields
 
     runtime_categories_dict = None
@@ -135,9 +137,9 @@ async def submit_uploaded_batch_file(
         try:
             parsed_runtime_categories = json.loads(runtime_categories)
         except json.JSONDecodeError as exc:
-            raise ApiError(400, ErrorCode.BAD_REQUEST, f"Invalid runtime_categories JSON: {exc}") from exc
+            raise ApiError(400, ErrorCode.BATCH_CATEGORIES_INVALID, f"Invalid runtime_categories JSON: {exc}") from exc
         if not isinstance(parsed_runtime_categories, dict):
-            raise ApiError(400, ErrorCode.BAD_REQUEST, "runtime_categories must be a JSON object")
+            raise ApiError(400, ErrorCode.BATCH_CATEGORIES_INVALID, "runtime_categories must be a JSON object")
         runtime_categories_dict = parsed_runtime_categories
 
     category_list = None

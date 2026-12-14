@@ -110,7 +110,7 @@ async def list_scheduled_jobs_internal(
     try:
         jobs = await list_scheduled_jobs(execution_limit=execution_limit)
     except ValueError as exc:
-        raise ApiError(422, ErrorCode.REQUEST_INVALID, str(exc)) from exc
+        raise ApiError(422, ErrorCode.SCHEDULE_FILTER_INVALID, str(exc)) from exc
     except Exception as exc:  # noqa: BLE001 — map unexpected DB faults to a clean 500
         logger.error(
             "Failed to list scheduled jobs",
@@ -118,7 +118,7 @@ async def list_scheduled_jobs_internal(
             data={"tenant": current_principal.tenant_name},
             exc_info=True,
         )
-        raise ApiError(500, ErrorCode.SERVER_ERROR, "Failed to list scheduled jobs.") from exc
+        raise ApiError(500, ErrorCode.SCHEDULE_LIST_FAILED, "Failed to list scheduled jobs.") from exc
 
     return ScheduledJobListResponse(
         jobs=[
@@ -143,7 +143,7 @@ async def activate_scheduled_job_internal(
     try:
         job = await activate_scheduled_job(job_type)
     except UnknownScheduledJobTypeError as exc:
-        raise ApiError(404, ErrorCode.NOT_FOUND, str(exc)) from exc
+        raise ApiError(404, ErrorCode.SCHEDULE_NOT_FOUND, str(exc)) from exc
     except Exception as exc:  # noqa: BLE001 — map unexpected DB faults to a clean 500
         logger.error(
             "Failed to activate scheduled job",
@@ -151,7 +151,7 @@ async def activate_scheduled_job_internal(
             data={"tenant": current_principal.tenant_name, "job_type": job_type},
             exc_info=True,
         )
-        raise ApiError(500, ErrorCode.SERVER_ERROR, "Failed to activate scheduled job.") from exc
+        raise ApiError(500, ErrorCode.SCHEDULE_ACTIVATION_FAILED, "Failed to activate scheduled job.") from exc
 
     logger.info(
         f"Activated scheduled job {job_type} for tenant {current_principal.tenant_name}",
