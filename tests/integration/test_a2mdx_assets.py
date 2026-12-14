@@ -6,6 +6,10 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
+from app.artifacts.custom_artifact_service import (
+    CustomArtifactDraftInvalidError,
+    finalize_custom_artifact_draft,
+)
 from framework.artifacts.assets import validate_a2mdx_assets
 from framework.artifacts.custom_renderer import (
     CustomArtifactDefinition,
@@ -21,10 +25,6 @@ from framework.database.migration_models import (
     ConversationGrant,
 )
 from framework.services.artifact_service import ArtifactService
-from framework.services.custom_artifact_service import (
-    CustomArtifactDraftInvalidError,
-    finalize_custom_artifact_draft,
-)
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("processing_tenant")]
 

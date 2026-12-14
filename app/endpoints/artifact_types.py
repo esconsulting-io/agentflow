@@ -30,6 +30,12 @@ from pydantic import (
 )
 
 from app.api_errors import ApiError, api_error_responses
+from app.artifacts.custom_artifact_service import (
+    CustomArtifactDraftAuthoringDetailsError,
+    CustomArtifactDraftInvalidError,
+    CustomArtifactDraftNotFoundError,
+    finalize_custom_artifact_draft,
+)
 from app.authorization import authorize, resource_author, resource_writer
 from app.conversation_access import require_conversation_access
 from app.endpoints.agent_assignment_routes import (
@@ -60,6 +66,7 @@ from framework.agents.new_agent_template import new_agent_default_artifact_type_
 from framework.artifacts import Artifact, get_artifact, get_event_actions, list_artifacts
 from framework.artifacts.action_metadata import resolve_artifact_action_surface
 from framework.artifacts.artifact_review_markers import artifact_review_marker_projection
+from framework.artifacts.custom_artifact_prompt import build_custom_artifact_mdx_teaching_prompt
 from framework.artifacts.custom_renderer import (
     CUSTOM_ARTIFACT_DRAFT_TYPE,
     CustomArtifactAuthoringContext,
@@ -104,13 +111,6 @@ from framework.services.agent_catalog_store import AgentCatalogStore, attach_age
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
 from framework.services.catalog_audit_service import record_catalog_mutation
 from framework.services.content_catalog_store import ContentCatalogStore
-from framework.services.custom_artifact_service import (
-    CustomArtifactDraftAuthoringDetailsError,
-    CustomArtifactDraftInvalidError,
-    CustomArtifactDraftNotFoundError,
-    build_custom_artifact_mdx_teaching_prompt,
-    finalize_custom_artifact_draft,
-)
 from framework.streaming.artifact_parsers import invalidate_tenant_artifact_type_cache
 from framework.tool_catalog import ARTIFACT_LOADER_TOOL_NAME
 from framework.utils.db_session import session_scope, write_scope

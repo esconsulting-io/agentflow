@@ -8,8 +8,9 @@ import uuid
 
 import pytest
 
+from app.artifacts import custom_artifact_service
+from framework.artifacts import custom_artifact_prompt
 from framework.artifacts.custom_renderer import CustomArtifactAuthoringContext, validate_custom_artifact_runtime_data
-from framework.services import custom_artifact_service
 from framework.streaming.artifact_parsers import parse_artifact_xml
 from framework.tool_results.result_bounding import dumps_tool_message
 
@@ -53,7 +54,7 @@ def test_teaching_prompt_contains_a_parseable_runtime_envelope() -> None:
         '<DonutChart id="chart" rows="{{/shares}}" /></Column>'
     )
     before = deepcopy(example)
-    prompt = custom_artifact_service.build_custom_artifact_mdx_teaching_prompt(
+    prompt = custom_artifact_prompt.build_custom_artifact_mdx_teaching_prompt(
         name=name,
         label="Studio summary",
         description="Summarize studio performance.",
@@ -227,7 +228,7 @@ def test_teaching_prompt_constrains_every_enum_bound_key_and_stays_silent_otherw
         "</Column>"
     )
 
-    prompt = custom_artifact_service.build_custom_artifact_mdx_teaching_prompt(
+    prompt = custom_artifact_prompt.build_custom_artifact_mdx_teaching_prompt(
         name="custom_artifact_abc",
         label="Renewal scorecard",
         description="Summarize renewal risk for one account.",
@@ -247,7 +248,7 @@ def test_teaching_prompt_constrains_every_enum_bound_key_and_stays_silent_otherw
     assert "Never copy the example's choice when your content means something else." in prompt
     assert "account_name` must be exactly one of" not in prompt
 
-    unconstrained = custom_artifact_service.build_custom_artifact_mdx_teaching_prompt(
+    unconstrained = custom_artifact_prompt.build_custom_artifact_mdx_teaching_prompt(
         name="custom_artifact_abc",
         label="Renewal scorecard",
         description="Summarize renewal risk for one account.",
@@ -377,11 +378,11 @@ async def test_finalize_rejects_drafts_outside_artifact_settings(
 
 
 def _pinned_teaching_prompt(monkeypatch, *, contracts: dict, assets: bool, constrained: dict) -> str:
-    monkeypatch.setattr(custom_artifact_service, "validate_custom_artifact_runtime_data", lambda *_a, **_k: None)
-    monkeypatch.setattr(custom_artifact_service, "component_data_contracts", lambda _source: contracts)
-    monkeypatch.setattr(custom_artifact_service, "a2mdx_asset_references", lambda *_a: ["file"] if assets else [])
-    monkeypatch.setattr(custom_artifact_service, "enum_bound_data_keys", lambda _source: constrained)
-    return custom_artifact_service.build_custom_artifact_mdx_teaching_prompt(
+    monkeypatch.setattr(custom_artifact_prompt, "validate_custom_artifact_runtime_data", lambda *_a, **_k: None)
+    monkeypatch.setattr(custom_artifact_prompt, "component_data_contracts", lambda _source: contracts)
+    monkeypatch.setattr(custom_artifact_prompt, "a2mdx_asset_references", lambda *_a: ["file"] if assets else [])
+    monkeypatch.setattr(custom_artifact_prompt, "enum_bound_data_keys", lambda _source: constrained)
+    return custom_artifact_prompt.build_custom_artifact_mdx_teaching_prompt(
         name="custom_artifact_pinned",
         label="Pinned label",
         description="Pinned description.",

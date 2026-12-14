@@ -16,6 +16,7 @@ from pydantic import Field
 
 from framework import tool
 from framework.artifacts import get_artifact, is_llm_authored_artifact_type
+from framework.artifacts.custom_artifact_prompt import build_custom_artifact_mdx_teaching_prompt
 from framework.artifacts.specs import artifact_spec_body_problem
 from framework.context.tool_context import get_artifacts, get_auth_principal
 from framework.database.connection import get_database
@@ -25,7 +26,6 @@ from framework.first_party.brand.brand_profile_service import get_artifact_brand
 from framework.observability.enhanced_logger import get_logger
 from framework.observability.usage_context import get_agent_id
 from framework.runtime_resources.artifacts import list_runtime_artifacts
-from framework.services.custom_artifact_service import build_custom_artifact_mdx_teaching_prompt
 
 logger = get_logger()
 

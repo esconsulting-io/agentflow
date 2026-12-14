@@ -125,8 +125,8 @@ action names must match `^[a-z0-9_]+$`.
 - `artifacts/draft_artifact_renderer/PROMPT.md` — the teaching prompt.
 - `framework/artifacts/custom_renderer.py` — MDX + draft-state Pydantic contracts.
 - `framework/artifacts/legacy_custom_renderer.py` — deprecated render-spec contracts for existing catalog rows.
-- `framework/services/custom_artifact_service.py` — atomic `finalize_custom_artifact_draft`
-  + `build_custom_artifact_mdx_teaching_prompt`.
+- `app/artifacts/custom_artifact_service.py` — atomic `finalize_custom_artifact_draft`
+- `framework/artifacts/custom_artifact_prompt.py` — `build_custom_artifact_mdx_teaching_prompt`.
 - `app/endpoints/artifact_types.py` — catalog CRUD + `/from-draft/{draft_id}`.
 - `app/endpoints/conversations.py` — `ConversationCreateRequest` with `origin_metadata`.
 - `app/endpoints/artifacts.py` — runtime instance endpoints (`GET /{id}`, `PATCH /{id}/state`, `POST /{id}/action`).

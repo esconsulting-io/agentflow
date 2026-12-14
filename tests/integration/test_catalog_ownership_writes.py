@@ -5,10 +5,10 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import event, text
 
+from app.artifacts.custom_artifact_service import finalize_custom_artifact_draft
 from framework.catalog_ownership import CatalogOwnershipUnavailable
 from framework.database.connection import get_database
 from framework.services.content_catalog_store import ContentCatalogStore
-from framework.services.custom_artifact_service import finalize_custom_artifact_draft
 from tests.integration import test_scoped_custom_artifact_creation as scoped_tests
 
 scoped_draft = scoped_tests.scoped_draft
