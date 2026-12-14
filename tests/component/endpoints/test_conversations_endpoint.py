@@ -33,6 +33,12 @@ from app.endpoints import (
     conversations,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.agent_lab.conversations import (
+    AGENT_LAB_CANDIDATE_ID_KEY,
+    AGENT_LAB_CANDIDATES_KEY,
+    AGENT_LAB_EXPERIMENT_ID_KEY,
+    AGENT_LAB_METADATA_KEY,
+)
 from framework.budget import tenant_budget_context
 from framework.context_usage import (
     CONTEXT_USAGE_DETAIL_METRIC_KEY,
@@ -74,12 +80,6 @@ from framework.goals.models import (
     GoalSnapshot,
 )
 from framework.services import conversation_service
-from framework.services.agent_lab_conversations import (
-    AGENT_LAB_CANDIDATE_ID_KEY,
-    AGENT_LAB_CANDIDATES_KEY,
-    AGENT_LAB_EXPERIMENT_ID_KEY,
-    AGENT_LAB_METADATA_KEY,
-)
 from framework.services.conversation_info_service import ConversationInfo
 from framework.services.goal_service import GoalServiceError, GoalVersionConflictError
 from framework.streaming.artifact_draft_projection import ArtifactPrivacyContext

@@ -2066,7 +2066,7 @@ class Tool(Executable):
 
         prepare_phase = None
         eval_environment = runtime.client.eval_environment
-        from framework.services.agent_lab_tool_behavior import (  # noqa: PLC0415  # LAYER-1: cycle via framework.services.agent_lab_tool_behavior
+        from framework.agent_lab.tool_behavior import (  # noqa: PLC0415  # LAYER-1: cycle via framework.agent_lab.tool_behavior
             recorded_tool_replay_active,
             take_recorded_tool_call,
         )

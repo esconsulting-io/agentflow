@@ -6,6 +6,7 @@ from typing import Protocol
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.agent_lab.conversations import agent_lab_lane_job_id
 from framework.batch import job_store
 from framework.batch.job_store import (
     BatchJobOwnership,
@@ -24,7 +25,6 @@ from framework.domain_errors import DomainOperationError
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.services.agent_lab_conversations import agent_lab_lane_job_id
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.db_session import write_scope
 from framework.utils.json_types import JsonObject

@@ -85,6 +85,7 @@ from config.settings import settings as config_settings
 from framework.agent_chat_error_classifier import (
     enrich_error_info,
 )
+from framework.agent_lab.conversations import is_agent_lab_candidate_conversation
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.conversation_memory import (
     HistoryBudgetExceeded,
@@ -150,7 +151,6 @@ from framework.memory.sleep_time import schedule_memory_creation
 from framework.models.memory_policy import effective_memory_policy
 from framework.security.redaction import redact_text, redact_value
 from framework.services import agent_chat_runtime
-from framework.services.agent_lab_conversations import is_agent_lab_candidate_conversation
 from framework.services.budget_warning_service import (
     BudgetWarningPreflight,
     project_completed_turn,

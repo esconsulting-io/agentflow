@@ -400,8 +400,8 @@ async def test_response_retries_use_server_ids_are_idempotent_and_keep_unadmitte
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
 
+    from framework.agent_lab.conversations import agent_lab_lane_job_id
     from framework.database.migration_models import ConversationRun
-    from framework.services.agent_lab_conversations import agent_lab_lane_job_id
 
     owner, saved, ids = await experiment(processing_tenant)
     saved = await agent_lab.add_agent_lab_candidate(
@@ -589,8 +589,8 @@ async def test_retry_refuses_active_or_observed_responses_without_changing_saved
 
 
 async def test_seeded_lane_takes_overrides_at_start_and_then_locks_its_slot(processing_tenant):
+    from framework.agent_lab.conversations import agent_lab_lane_job_id
     from framework.error_codes import ErrorCode
-    from framework.services.agent_lab_conversations import agent_lab_lane_job_id
 
     owner, _, ids = await experiment(processing_tenant)
     source = await ConversationService.create_conversation(

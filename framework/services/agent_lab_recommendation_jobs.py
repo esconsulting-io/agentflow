@@ -7,6 +7,7 @@ import hashlib
 from typing import Any
 import uuid
 
+from framework.agent_lab.conversations import is_agent_lab_session_conversation
 from framework.batch.job_store import (
     JobMetadata,
     create_job,
@@ -33,7 +34,6 @@ from framework.models.agent_lab_recommendations import (
     AgentLabStoredProposal,
 )
 from framework.security.redaction import redact_text
-from framework.services.agent_lab_conversations import is_agent_lab_session_conversation
 from framework.services.agent_lab_recommendations import (
     agent_lab_auto_state,
     recommend_agent_lab_configurations,

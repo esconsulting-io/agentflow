@@ -22,6 +22,7 @@ from app.endpoints.shared import (
     prompt_block_payloads_for_principal,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.agent_lab.tool_behavior import apply_lab_tool_behavior
 from framework.agents.root_history import rebuild_root_history, root_history_checkpoint
 from framework.context.entity_resolvers import (
     ResolvedMention,
@@ -115,7 +116,6 @@ from framework.prompts.user_templates import (
 )
 from framework.services import agent_chat_runtime
 from framework.services.agent_chat_runtime import conversation_run_freshness
-from framework.services.agent_lab_tool_behavior import apply_lab_tool_behavior
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_system_prompts import (
     core_memory_withdrawal_revision,

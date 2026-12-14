@@ -6,6 +6,9 @@ from unittest.mock import ANY, AsyncMock, call, patch
 import pytest
 from sqlalchemy.exc import IntegrityError
 
+from framework.agent_lab.conversations import (
+    AGENT_LAB_METADATA_KEY,
+)
 from framework.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
     SYSTEM_EVENT_PART_TYPE,
@@ -15,9 +18,6 @@ from framework.database.base import (
 )
 from framework.database.conversation_store import build_access_grant_rows, build_context_ref_rows
 from framework.guardrails.constants import GuardrailEvaluationStatus
-from framework.services.agent_lab_conversations import (
-    AGENT_LAB_METADATA_KEY,
-)
 from framework.services.conversation_service import ConversationService
 
 

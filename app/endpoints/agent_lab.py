@@ -114,6 +114,13 @@ from app.endpoints.shared import (
     RecordedAgentRuntimeOverrides,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
+from framework.agent_lab.conversations import (
+    AGENT_LAB_CANDIDATE_ID_KEY,
+    AGENT_LAB_CANDIDATES_KEY,
+    AGENT_LAB_EXPERIMENT_ID_KEY,
+    AGENT_LAB_METADATA_KEY,
+)
+from framework.agent_lab.tool_behavior import stored_tool_behavior
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.database.agent_lab_rows import (
     read_lab_message_part,
@@ -162,12 +169,6 @@ from framework.services.agent_lab_candidate_writes import (
     lock_candidate_configuration,
     write_seed_history,
 )
-from framework.services.agent_lab_conversations import (
-    AGENT_LAB_CANDIDATE_ID_KEY,
-    AGENT_LAB_CANDIDATES_KEY,
-    AGENT_LAB_EXPERIMENT_ID_KEY,
-    AGENT_LAB_METADATA_KEY,
-)
 from framework.services.agent_lab_reads import source_turn_tool_errors
 from framework.services.agent_lab_recommendation_jobs import (
     enqueue_agent_lab_recommendation,
@@ -185,7 +186,6 @@ from framework.services.agent_lab_source_changes import (
     source_change_replay,
     source_changes_for_session,
 )
-from framework.services.agent_lab_tool_behavior import stored_tool_behavior
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_counts
 from framework.services.conversation_service import ConversationService
 from framework.services.evaluation_run_service import EvaluationRunService

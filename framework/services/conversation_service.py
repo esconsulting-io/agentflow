@@ -50,6 +50,12 @@ from sqlalchemy import delete, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.agent_lab.conversations import (
+    AGENT_LAB_CANDIDATES_KEY,
+    AGENT_LAB_CONVERSATION_ID_KEY,
+    AGENT_LAB_METADATA_KEY,
+    agent_lab_candidate_experiment_id,
+)
 from framework.conversation_visibility import ConversationReadVisibility
 from framework.database import base as conversation_rows
 from framework.database._sqlstate import (
@@ -101,12 +107,6 @@ from framework.logging.enhanced_logger import get_logger
 from framework.prompts.context_aggregation import (
     TURN_INPUT_ENRICHMENT_KEY,
     extract_turn_input_content,
-)
-from framework.services.agent_lab_conversations import (
-    AGENT_LAB_CANDIDATES_KEY,
-    AGENT_LAB_CONVERSATION_ID_KEY,
-    AGENT_LAB_METADATA_KEY,
-    agent_lab_candidate_experiment_id,
 )
 from framework.utils.datetime_utils import as_utc_aware, utc_now_aware
 from framework.utils.db_session import session_scope, write_scope

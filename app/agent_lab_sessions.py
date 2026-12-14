@@ -8,18 +8,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api_errors import ApiError
 from app.endpoints.shared import AgentRuntimeOverrides, RecordedAgentRuntimeOverrides
+from framework.agent_lab.conversations import (
+    AGENT_LAB_CANDIDATES_KEY,
+    AGENT_LAB_METADATA_KEY,
+    agent_lab_candidate_experiment_id,
+    is_agent_lab_session_conversation,
+)
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent as SubAgentBase
 from framework.database.base import AGENT_LAB_ORIGIN_TYPE, ConversationData
 from framework.error_codes import ErrorCode
 from framework.models.candidate_config_overrides import CandidateConfigOverrides, RecordedSetup
 from framework.models.evaluation_lab import EvaluationLabSource
-from framework.services.agent_lab_conversations import (
-    AGENT_LAB_CANDIDATES_KEY,
-    AGENT_LAB_METADATA_KEY,
-    agent_lab_candidate_experiment_id,
-    is_agent_lab_session_conversation,
-)
 from framework.services.agent_lab_reads import list_available_agent_lab_agent_ids
 from framework.services.conversation_service import ConversationService
 from framework.services.evaluation_config_integrity import (

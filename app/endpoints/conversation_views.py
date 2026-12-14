@@ -37,6 +37,7 @@ from app.schemas.goals import (
     GoalOverviewResponse,
     goal_overview_response,
 )
+from framework.agent_lab.conversations import contains_agent_lab_metadata
 from framework.conversation_scope import (
     ConversationCreationScopeAttribution,
     UnrecordedConversationCreationScope,
@@ -78,7 +79,6 @@ from framework.models.approval_models import ApprovalTimelineState
 from framework.models.child_notice import CHILD_NOTICE_RESULT_KEY
 from framework.models.legacy_paging import DeprecatedOffset
 from framework.models.saved_agent_definition import SavedAgentDefinition
-from framework.services.agent_lab_conversations import contains_agent_lab_metadata
 from framework.services.artifact_service import ArtifactService
 from framework.services.budget_warning_service import BudgetWarningPayload
 from framework.services.conversation_service import ConversationService

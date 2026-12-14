@@ -149,8 +149,8 @@ async def test_lab_catalog_keeps_visibility_and_direct_counts_without_payload_fa
 
 @pytest.mark.parametrize("lane_count", [1, 4])
 async def test_lab_history_reads_latest_exact_message_state_in_one_lease(lab_rows, lane_count):
+    from framework.agent_lab.conversations import agent_lab_lane_job_id
     from framework.database.migration_models import BatchJob
-    from framework.services.agent_lab_conversations import agent_lab_lane_job_id
 
     db = await get_database()
     lanes = [uuid4().hex for _ in range(lane_count)]

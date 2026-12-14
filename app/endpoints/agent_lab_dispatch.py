@@ -11,20 +11,20 @@ from pydantic import ValidationError
 from app import agent_lab_sessions
 from app.api_errors import ApiError
 from app.endpoints.shared import BaseAgentRequest
-from framework.batch.job_store import current_job_claim, lock_processing_claim_in_session
-from framework.database.base import AGENT_LAB_ORIGIN_TYPE, ConversationData
-from framework.database.connection import get_database
-from framework.error_codes import ErrorCode
-from framework.evals.tool_behavior import ToolBehavior
-from framework.execution_contract import ExecutionType
-from framework.services.agent_lab_conversations import (
+from framework.agent_lab.conversations import (
     AGENT_LAB_CANDIDATE_ID_KEY,
     AGENT_LAB_METADATA_KEY,
     agent_lab_candidate_experiment_id,
     agent_lab_lane_job_id,
     is_agent_lab_session_conversation,
 )
-from framework.services.agent_lab_tool_behavior import lab_tool_needs_live_credentials
+from framework.agent_lab.tool_behavior import lab_tool_needs_live_credentials
+from framework.batch.job_store import current_job_claim, lock_processing_claim_in_session
+from framework.database.base import AGENT_LAB_ORIGIN_TYPE, ConversationData
+from framework.database.connection import get_database
+from framework.error_codes import ErrorCode
+from framework.evals.tool_behavior import ToolBehavior
+from framework.execution_contract import ExecutionType
 from framework.services.conversation_service import ConversationService
 from framework.tools.tool import Tool
 from framework.utils.db_session import session_scope

@@ -42,6 +42,14 @@ from app.endpoints.agent_lab_session_state import (
     require_agent_lab_session,
 )
 from app.endpoints.shared import AgentRuntimeOverrides
+from framework.agent_lab.conversations import (
+    AGENT_LAB_CANDIDATE_ID_KEY,
+    AGENT_LAB_CANDIDATES_KEY,
+    AGENT_LAB_EXPERIMENT_ID_KEY,
+    AGENT_LAB_METADATA_KEY,
+    is_agent_lab_candidate_conversation,
+    is_agent_lab_session_conversation,
+)
 from framework.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
     ConversationData,
@@ -54,14 +62,6 @@ from framework.models.agent_lab_recommendations import AgentLabProposal
 from framework.models.agent_models import AgentConfig
 from framework.models.candidate_config_overrides import CandidateConfigOverrides
 from framework.models.system_prompt_provenance import SystemPromptUse
-from framework.services.agent_lab_conversations import (
-    AGENT_LAB_CANDIDATE_ID_KEY,
-    AGENT_LAB_CANDIDATES_KEY,
-    AGENT_LAB_EXPERIMENT_ID_KEY,
-    AGENT_LAB_METADATA_KEY,
-    is_agent_lab_candidate_conversation,
-    is_agent_lab_session_conversation,
-)
 from framework.services.agent_lab_reads import AgentLabCandidateData, AgentLabRunState
 from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
 from framework.services.tool_service import ToolData

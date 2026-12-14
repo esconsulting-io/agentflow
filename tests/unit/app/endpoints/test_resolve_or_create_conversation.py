@@ -18,13 +18,13 @@ import pytest
 from app import agent_start_service as execution_module
 from app.endpoints import chat_configuration_events
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
-from framework.llm.reasoning import ReasoningConfig
-from framework.services.agent_lab_conversations import (
+from framework.agent_lab.conversations import (
     AGENT_LAB_CANDIDATE_ID_KEY,
     AGENT_LAB_CANDIDATES_KEY,
     AGENT_LAB_EXPERIMENT_ID_KEY,
     AGENT_LAB_METADATA_KEY,
 )
+from framework.llm.reasoning import ReasoningConfig
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
