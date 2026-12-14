@@ -13,6 +13,7 @@ from framework.mcp.notifications import McpServiceError
 from framework.mcp.service import McpService
 from framework.mcp_contract import index_imported_mcp_tools
 from framework.services.tool_service import ToolService
+from framework.tools.persistence import ToolPersistence
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -55,7 +56,7 @@ async def test_auto_import_rolls_back_failed_insert_and_retries_available_withou
         )
         await ToolService.archive_tool(archived.id)
         archived = await ToolService.get_tool(archived.id)
-        insert = ToolService.insert_mcp_tools_in_session
+        insert = ToolPersistence.insert_mcp_tools_in_session
         failed_once = False
 
         async def fail_after_insert(session, tools):
@@ -65,7 +66,7 @@ async def test_auto_import_rolls_back_failed_insert_and_retries_available_withou
                 failed_once = True
                 raise RuntimeError("failure after SQL insertion before commit")
 
-        monkeypatch.setattr(ToolService, "insert_mcp_tools_in_session", fail_after_insert)
+        monkeypatch.setattr(ToolPersistence, "insert_mcp_tools_in_session", fail_after_insert)
         activate = AsyncMock(side_effect=AssertionError("auto-import must insert available tools atomically"))
         monkeypatch.setattr(ToolService, "set_tool_available", activate)
         kwargs = {
@@ -122,7 +123,7 @@ async def test_import_refresh_same_tool_uses_current_catalog_after_concurrent_re
     catalog_read = asyncio.Event()
     resume_import = asyncio.Event()
     create = ToolService.create_mcp_tool
-    bulk_insert = ToolService.insert_mcp_tools_in_session
+    bulk_insert = ToolPersistence.insert_mcp_tools_in_session
     get_server = McpService.get_server
 
     async def observed_get_server(*args, **kwargs):
@@ -142,7 +143,7 @@ async def test_import_refresh_same_tool_uses_current_catalog_after_concurrent_re
     try:
         await McpService.update_server_catalog(server.id, discovery=discovery("a"), expected_server=server)
         monkeypatch.setattr(ToolService, "create_mcp_tool", paused_create)
-        monkeypatch.setattr(ToolService, "insert_mcp_tools_in_session", paused_insert)
+        monkeypatch.setattr(ToolPersistence, "insert_mcp_tools_in_session", paused_insert)
         monkeypatch.setattr(McpService, "get_server", observed_get_server)
         db = await get_database()
         async with db.async_session_factory() as owner:

@@ -97,13 +97,14 @@ async def test_reporting_worker_advances_coverage_without_claiming_or_reaping_ot
 
     monkeypatch.setattr(usage_summary, "datetime", Clock)
     monkeypatch.setattr(
-        scheduled_job_worker,
+        scheduled_job_registry,
         "job_handlers",
         {
             "sleep_time_memory_recovery": forbidden_handler,
             "funder_reservation_recovery": forbidden_handler,
         },
     )
+    monkeypatch.setattr(scheduled_job_worker, "job_handlers", scheduled_job_registry.job_handlers)
     db = await get_database()
     job_types = ("usage_summary_daily", "sleep_time_memory_recovery", "funder_reservation_recovery")
     ids = {name: uuid4() for name in job_types}
@@ -355,7 +356,8 @@ async def test_goal_reconciliation_is_seeded_claimed_once_and_records_failures(p
     from framework.services import goal_continuation_reconciliation as reconciliation
     from framework.workers import scheduled_job_handlers
 
-    monkeypatch.setattr(scheduled_job_worker, "job_handlers", {})
+    monkeypatch.setattr(scheduled_job_registry, "job_handlers", {})
+    monkeypatch.setattr(scheduled_job_worker, "job_handlers", scheduled_job_registry.job_handlers)
     scheduled_job_handlers.register_all_handlers()
     db = await get_database()
     await _seed_scheduled_jobs(db, processing_tenant)

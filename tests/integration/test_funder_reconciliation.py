@@ -149,7 +149,7 @@ async def test_unacknowledged_member_outcomes_block_rebuild_until_both_baselines
     from unittest.mock import AsyncMock
     import uuid
 
-    from framework.budget import user_reconciliation
+    from framework.budget import funder_rebuild
     from framework.budget.funder_admission import admit_prepared_attempt
     from framework.budget.funder_authority import AuthorityUnavailable
     from framework.budget.funder_delivery import deliver_funder_events
@@ -172,7 +172,7 @@ async def test_unacknowledged_member_outcomes_block_rebuild_until_both_baselines
         assert (await runs.read(run))[1:] == (0, 0)
         await expire_operator_lease(sessions)
         with monkeypatch.context() as raced:
-            raced.setattr(user_reconciliation, "reconcile_runs", AsyncMock(return_value=False))
+            raced.setattr(funder_rebuild, "reconcile_runs", AsyncMock(return_value=False))
             with pytest.raises(AuthorityUnavailable, match="Run baseline changed"):
                 await rebuild_funder(sessions, authority, fence, actor="qa", reason="member receipt race")
         async with sessions() as session:

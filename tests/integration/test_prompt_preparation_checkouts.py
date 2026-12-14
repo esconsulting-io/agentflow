@@ -104,8 +104,9 @@ async def counted_pool(db):
 async def preparation_fixture(monkeypatch, count):
     """Only database resolution is replaced; SQL, auth filters, builders and caches are real."""
     from framework.database import connection
+    from framework.first_party.brand import overview
     from framework.knowledge import kb_lookup, kb_persistence
-    from framework.memory import memory_service
+    from framework.memory import prompt_memory, wiki_summaries
     from framework.prompts import catalog_block
     from framework.services import brand_profile_service, tenant_config_service
     from framework.wiki import wiki_service
@@ -128,7 +129,9 @@ async def preparation_fixture(monkeypatch, count):
         catalog_block,
         kb_lookup,
         kb_persistence,
-        memory_service,
+        overview,
+        wiki_summaries,
+        prompt_memory,
         wiki_service,
         brand_profile_service,
         tenant_config_service,

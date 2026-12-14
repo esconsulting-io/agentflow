@@ -21,6 +21,7 @@ async def main():
     from framework.database.connection import get_async_session, tenant_context
     from framework.llm.litellm_service import LiteLLMService
     from framework.services import foreground_continuations
+    from framework.services.outbox_handlers import register_default_outbox_handlers
     from framework.tools.registry import tool_registry
     from framework.tools.runtime_context import ToolRuntimeContext
     from framework.tools.tool import Tool
@@ -41,6 +42,7 @@ async def main():
     settings.settings.AGENTFLOW_FOREGROUND_STEP_RECOVERY_ENABLED = True
     settings.settings.AGENTFLOW_DURABLE_FOREGROUND_APPROVALS_ENABLED = phase == "approval-after-recovery"
     register_agent_implementations()
+    register_default_outbox_handlers()
     ServiceRegistry._services["llm_service"] = LiteLLMService()
     shared.set_agent_registry(DatabaseBackedRegistry())
 

@@ -154,7 +154,7 @@ async def test_available_wiki_keeps_strict_prompt_assembly_available_without_a_p
 
 async def test_available_wiki_propagates_errors_other_than_storage_and_partition(user: str) -> None:
     with (
-        patch("framework.wiki.wiki_service.get_database", AsyncMock(side_effect=RuntimeError("defect"))),
+        patch("framework.memory.wiki_summaries.get_database", AsyncMock(side_effect=RuntimeError("defect"))),
         pytest.raises(RuntimeError, match="defect"),
     ):
         await _render(_DOWNTOWN)

@@ -14,12 +14,13 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from app.endpoints.conversation_principal import resolve_conversation_principal
+from framework.agents import message_queue
 from framework.batch import job_identity
 from framework.database.connection import get_database, tenant_context
 from framework.database.conversation_store import ConversationStore
 from framework.database.tenant_registry import TenantDatabaseRegistrySettings
 from framework.models.executable import Event, EventType
-from framework.services import agent_chat_runtime, agent_message_service, retained_run_cancellation
+from framework.services import agent_chat_runtime, retained_run_cancellation
 from framework.services.agent_chat_runtime import record_conversation_run_event_markers
 from framework.services.conversation_root_turn_service import conversation_run_store
 from framework.services.conversation_service import ConversationService
@@ -284,7 +285,7 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
         from app import agent_start_service as execution, compare_variant_turns
         from app.endpoints import conversations as conversations_endpoint
         from app.endpoints.shared import ChatResponseVariant
-        from framework.batch import job_store
+        from framework.batch import job_cancellation, job_store
         from framework.batch.subtree_cancellation import read_subtree_cancellation_results
         from framework.batch.subtree_cancellation_job import process_subtree_cancellation_job
         from framework.cancellation import cancel_call, deregister_call, is_call_active, register_call
@@ -464,7 +465,7 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
 
                         cancellation_signals = []
                         if compare_outcome == "compare_selected" or legacy_source:
-                            from framework.batch import job_cancellation, subtree_cancellation
+                            from framework.batch import subtree_cancellation
 
                             old_call = RealTestDataFactory.create_unique_id("compare-old-cancelled")
                             old_job = job_identity.sub_agent_async_job_id(owned_conversation.id, old_call)
@@ -684,7 +685,7 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
                                 async def unavailable_dispatch(*args, **kwargs):
                                     raise ConnectionError("Postcommit retained dispatcher unavailable")
 
-                                for consumer in (agent_message_service, retained_run_cancellation):
+                                for consumer in (message_queue, retained_run_cancellation):
                                     dispatch_profile.setattr(consumer, "process_async_job", unavailable_dispatch)
                             stopped = await stop_retained_run(settled, principal, authority="owner")
                         assert stopped.receipt.stop_job_id is not None

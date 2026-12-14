@@ -17,7 +17,7 @@ from framework.context.tool_context import get_auth_principal, set_auth_principa
 from framework.database.agent_assignment_store import AgentAssignmentStore
 from framework.database.connection import parse_database_url, set_current_tenant
 from framework.database.postgresql import PostgreSQLDatabase
-from framework.mcp import service as mcp_service
+from framework.mcp import notifications as mcp_notifications
 from framework.skills import get_skill_by_id, list_skills
 from tests.fixtures.principals import authenticated_principal_fixture
 
@@ -42,7 +42,7 @@ async def catalog_fixture(monkeypatch, count):
         assert db.engine.sync_engine.pool.checkedout() == 0
         return True
 
-    for module in (skills, artifact_types, mcp_servers, mcp_service):
+    for module in (skills, artifact_types, mcp_servers, mcp_notifications):
         monkeypatch.setattr(module, "get_database", database)
     # Admin checks pass, and must run before any catalog read takes a database connection.
     monkeypatch.setattr(artifact_types, "is_tenant_admin_principal", permitted)

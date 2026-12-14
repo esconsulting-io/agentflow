@@ -428,13 +428,8 @@ async def test_regenerate_overwrites_profile(admin_client):
             "/api/v1/tenant/brand-assets",
             json={"website_url": "https://example.com/"},
         )
-        # Patch the *source* module — ``brand_profile_service`` imports
-        # ``suggest_brand_profile_from_url`` lazily inside
-        # ``regenerate_brand_profile_from_website``, so the symbol never
-        # binds onto the service module's namespace. Patching there would
-        # raise AttributeError before the test even ran.
         with patch(
-            "framework.first_party.brand.website.suggest_brand_profile_from_url",
+            "framework.services.brand_profile_service.suggest_brand_profile_from_url",
             new=AsyncMock(return_value=suggestion),
         ):
             resp = await client.post("/api/v1/brand-profile/regenerate")

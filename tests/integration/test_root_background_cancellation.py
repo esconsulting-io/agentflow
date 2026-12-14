@@ -26,6 +26,7 @@ from app.endpoints.cancellation import (
 )
 from app.endpoints.principal_guards import MACHINE_TENANT_ADMIN_SCOPE
 from framework import cancellation
+from framework.agents import message_queue
 from framework.batch import job_cancellation, job_identity, job_store
 from framework.budget.providers import tenant_budget_context
 from framework.cancellation import cancelled_outcome, deregister_call, register_call
@@ -40,7 +41,7 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.execution_contract import TERMINAL_OUTCOME_USER_STOPPED, build_execution_part_id
 from framework.identity.principal import AuthenticatedPrincipal, DelegatedActor
-from framework.services import agent_message_service, retained_run_cancellation
+from framework.services import retained_run_cancellation
 from framework.services.conversation_service import ConversationService
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.datetime_utils import utc_now_aware
@@ -384,7 +385,7 @@ async def test_retained_stop_retry_keeps_its_original_intent_cutoff(completion_i
     # Fault only the dispatch boundary after the actual owner has committed its
     # Stop job/backlink. No synthetic failure status or authority is inserted.
     with monkeypatch.context() as patch:
-        for consumer in (agent_message_service, retained_run_cancellation):
+        for consumer in (message_queue, retained_run_cancellation):
             patch.setattr(consumer, "process_async_job", unavailable_dispatch)
         first = await stop_run(state, run_id)
     assert isinstance(first, JSONResponse) and first.status_code == 409
@@ -399,7 +400,7 @@ async def test_retained_stop_retry_keeps_its_original_intent_cutoff(completion_i
     assert pending_marker is None
 
     with monkeypatch.context() as patch:
-        for consumer in (agent_message_service, retained_run_cancellation):
+        for consumer in (message_queue, retained_run_cancellation):
             patch.setattr(consumer, "process_async_job", unavailable_dispatch)
         second = await stop_run(state, run_id)
     assert isinstance(second, JSONResponse) and second.status_code == 409

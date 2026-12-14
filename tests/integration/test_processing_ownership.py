@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock
 import pytest
 import sqlalchemy as sa
 
-from framework.batch import job_claim, job_identity, job_store
+from framework.batch import job_identity, job_store
 from framework.batch.async_job_recovery import recover_stale_async_jobs
 from framework.batch.job_cancellation import mark_cancelled
 from framework.batch.job_claim import BatchJobClaimLost, BatchJobOwnership
@@ -495,7 +495,7 @@ async def test_result_publication_serializes_concurrent_cancellation(
     assert claim is not None
     publication_locked = asyncio.Event()
     release_publication = asyncio.Event()
-    lock_claim = job_claim.lock_processing_claim_in_session
+    lock_claim = job_store.lock_processing_claim_in_session
 
     async def paused_after_claim_lock(*args, **kwargs):
         # Publication has locked its claim and not yet written results.
@@ -503,7 +503,7 @@ async def test_result_publication_serializes_concurrent_cancellation(
         publication_locked.set()
         await release_publication.wait()
 
-    monkeypatch.setattr(job_claim, "lock_processing_claim_in_session", paused_after_claim_lock)
+    monkeypatch.setattr(job_store, "lock_processing_claim_in_session", paused_after_claim_lock)
     publication = asyncio.create_task(
         save_results(claim, [{"index": 0, "success": True, "result": {"published": True}, "error": None}])
     )

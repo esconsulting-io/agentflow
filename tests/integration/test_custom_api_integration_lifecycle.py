@@ -14,7 +14,7 @@ from framework.database.migration_models import Agent
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.extensions import register_catalog_exposure_policy
 from framework.extensions.contributions import extension_contribution_registry
-from framework.integrations import custom_api_service
+from framework.integrations import custom_api_catalog, custom_api_service
 from framework.services.tool_service import ToolService, tool_runtime_from_data
 
 pytestmark = [
@@ -37,6 +37,7 @@ async def test_custom_api_lifecycle_reconciles_authoritative_agent_assignments(
     async def fake_get_database() -> PostgreSQLDatabase:
         return database
 
+    monkeypatch.setattr(custom_api_catalog, "get_database", fake_get_database)
     monkeypatch.setattr(custom_api_service, "get_database", fake_get_database)
     service = custom_api_service.CustomApiIntegrationService()
     try:
@@ -207,6 +208,7 @@ async def test_custom_api_visible_replacement_preserves_hidden_operation_and_blo
     async def fake_get_database() -> PostgreSQLDatabase:
         return database
 
+    monkeypatch.setattr(custom_api_catalog, "get_database", fake_get_database)
     monkeypatch.setattr(custom_api_service, "get_database", fake_get_database)
     service = custom_api_service.CustomApiIntegrationService()
 
@@ -337,6 +339,7 @@ async def test_custom_api_auth_and_probe_metadata_round_trip(monkeypatch, auth_t
     async def local_database():
         return database
 
+    monkeypatch.setattr(custom_api_catalog, "get_database", local_database)
     monkeypatch.setattr(custom_api_service, "get_database", local_database)
     monkeypatch.setattr(workspace_keys, "get_database", local_database)
     monkeypatch.setenv("ENCRYPTION_KEY", "ab" * 32)
@@ -424,6 +427,7 @@ async def test_tool_save_rejects_missing_and_unconfigured_integration_references
     async def local_database():
         return database
 
+    monkeypatch.setattr(custom_api_catalog, "get_database", local_database)
     monkeypatch.setattr(custom_api_service, "get_database", local_database)
     monkeypatch.setattr(custom_api_references, "get_database", local_database)
     monkeypatch.setattr(tool_service, "get_database", local_database)
@@ -519,6 +523,7 @@ async def test_custom_api_parameters_reach_agent_schema_blocking_is_refused_and_
     async def fake_get_database() -> PostgreSQLDatabase:
         return database
 
+    monkeypatch.setattr(custom_api_catalog, "get_database", fake_get_database)
     monkeypatch.setattr(custom_api_service, "get_database", fake_get_database)
     service = custom_api_service.CustomApiIntegrationService()
 
